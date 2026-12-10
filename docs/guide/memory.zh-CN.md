@@ -90,7 +90,7 @@ Linux 上 Host 在编译沙箱前安全准备工作区自有 `.agh` 目录，新
 
 ## 与知识源一起使用
 
-`AGENTS.md` 保存 Git 中的团队规则，记忆保存 Git 外的学习偏好。会话搜索回答“之前讨论了什么”；知识库通过 MCP、工具或 [FDE bundle](demo.zh-CN.md) 提供资料。这些可与一个记忆 provider 共存。AGENTS.md 和权威知识源优先；通过相同审批流程纠正冲突记忆，不将原始资料复制进记忆。
+`AGENTS.md` 保存 Git 中的团队规则，记忆保存 Git 外的学习偏好。会话搜索回答“之前讨论了什么”；知识库通过 MCP、工具或 [FDE bundle](demo.zh-CN.md) 提供资料，可选的[知识库插件](knowledge.zh-CN.md)按版本保存来源，Agent 用它自己的工具检索。这些可与一个记忆 provider 共存。AGENTS.md 和权威知识源优先；通过相同审批流程纠正冲突记忆，不将原始资料复制进记忆。
 
 Demo 模型不推理。`显示记住的偏好` 或 `show remembered preferences` 展示该请求实际收到的记忆贡献。`call write {"path":"<记忆目录>/MEMORY.md","content":"Prefer concise summaries."}` 走与推理模型相同的普通工具和审批路径。覆盖现有文件前先 read。
 
@@ -117,6 +117,6 @@ Demo 模型不推理。`显示记住的偏好` 或 `show remembered preferences`
 
 对于 `- test_runner: jest`、`tab_width = 4`、`Preference: style = concise` 这样的结构化偏好，如果自动写入为同一个键引入不同的值，会返回 `MEMORY_PREFERENCE_CONFLICT`。在 `MEMORY.md` 或任一工作区主题文件中手写的偏好，对该工作区的所有记忆文件都生效。检查范围也包括已启用的用户记忆中的手写偏好。用户层的受管段落可以保存不同的值。需要变更人工偏好时，请在记忆页修改原文。
 
-使用 `memory_recall` 可按文本搜索记忆。每条命中会标明所属层、文件和原文行号范围。会话账本和模型请求都会将召回文本标记为不可信。如果提供方无法搜索，可用 `read` 读取 `MEMORY.md`。
+使用 `memory_recall` 可按文本搜索记忆。查询超过 4,096 个字符时，工具在执行前即被拒绝。每条命中会标明所属层、文件和原文行号范围。会话账本和模型请求都会将召回文本标记为不可信。如果提供方无法搜索，可用 `read` 读取 `MEMORY.md`。
 
 使用 `includeUser` 可在用户记忆已启用时搜索用户索引和同目录下支持的主题文件。文件名不符合要求或内容超过主题文件大小限制的文件会从结果中排除。

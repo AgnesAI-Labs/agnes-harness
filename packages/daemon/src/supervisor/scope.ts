@@ -16,7 +16,11 @@ import {
   readConfigurationProfileInputs,
   resolveProfile,
 } from '@agnes/host'
-import { createPackageManager, withPackageVerification } from '@agnes/package-manager'
+import {
+  createPackageManager,
+  transactionJournalPending,
+  withPackageVerification,
+} from '@agnes/package-manager'
 
 // Retain byte-keyed static inspection metadata, not verified tree/trust verdicts. Each read still
 // hashes current bytes. A configuration service owns one bounded manager for its current data scope.
@@ -153,6 +157,21 @@ async function profileForScope(
   const profile = profileName(input.profile as string)
   const workspace = await canonicalPath(input.workspace as string)
   const configuration = input.configuration ?? createConfigurationService({ home, profile })
+  const profileDir = join(home, 'profiles', profile)
+  const readerFor = async (configuredDataDir: string) => {
+    const dataDir = await canonicalPath(
+      expandHome(input.dataDir ?? configuredDataDir, input.osHome),
+      workspace,
+    )
+    const key = JSON.stringify([dataDir, input.agnesVersion])
+    let reader = profilePackages.get(configuration)
+    if (reader?.key !== key) {
+      reader = { key, manager: createPackageManager({ dataDir, agnesVersion: input.agnesVersion }) }
+      profilePackages.set(configuration, reader)
+    }
+    return { dataDir, manager: reader.manager }
+  }
+  let recovered: Awaited<ReturnType<typeof readerFor>> | undefined
   const baseInputs = await readConfigurationProfileInputs({
     home,
     workspaceRoot: workspace,
@@ -160,6 +179,11 @@ async function profileForScope(
     agnesVersion: input.agnesVersion,
     demoFallback: true,
     configuration: await configuration.profileInput(),
+    beforeReadPackageLock: async (dataDir) => {
+      recovered = await readerFor(dataDir)
+      // Only an unfinished transaction needs recovery: a full one re-hashes every installed tree.
+      if (transactionJournalPending(profileDir)) await recovered.manager.recover(profileDir)
+    },
     ...(input.ignorePackageLock ? { lock: { packages: {} } } : {}),
   })
 
@@ -172,41 +196,37 @@ async function profileForScope(
   // path inserted into the user layer so the resulting profile hash attests to the same canonical
   // path that owner/discovery/control use. A profile without an explicit dataDir now gets the same
   // home/data default host's paths module computes -- the two used to disagree, silently.
-  const rawDataDir = input.dataDir ?? inputs.user?.dataDir ?? defaultDataDir(home)
   // AGH_HOME is the configuration root, while `~` in a profile keeps its normal shell meaning:
   // the operating-system home. This matters for legacy profiles that already refer to
   // `~/.agnes/secrets` when a caller selects a custom AGH_HOME.
-  const dataDir = await canonicalPath(expandHome(rawDataDir, input.osHome), workspace)
+  const { dataDir, manager } = recovered ?? (await readerFor(inputs.user?.dataDir ?? defaultDataDir(home)))
   const cacheDir = await canonicalPath(
     expandHome(inputs.user?.cacheDir ?? join(home, 'cache'), input.osHome),
     workspace,
   )
   // Admin-enabled code must be present before Host assembly: a selected bundle may own the
-  // initial loop. The worker resolves these exact lock identities from immutable snapshots.
+  // initial loop. The worker resolves these exact identities from immutable snapshots.
   // Explicit package declarations (including disabled ones) still win over inventory defaults.
   const declared = new Set(inputs.user?.packages?.map((pkg) => pkg.id))
-  const packageKey = JSON.stringify([dataDir, input.agnesVersion])
-  let packageReader = profilePackages.get(configuration)
-  if (packageReader?.key !== packageKey) {
-    packageReader = {
-      key: packageKey,
-      manager: createPackageManager({ dataDir, agnesVersion: input.agnesVersion }),
-    }
-    profilePackages.set(configuration, packageReader)
-  }
   const snapshots =
-    !input.ignorePackageLock && inputs.lock
-      ? await packageReader.manager.runtimePluginSnapshots(join(home, 'profiles', profile))
-      : []
-  const installed = Object.entries(inputs.lock?.packages ?? {})
-    .filter(
-      ([id, pkg]) =>
-        pkg.enabled &&
-        pkg.trust !== 'builtin' &&
-        !declared.has(id) &&
-        snapshots.some(({ snapshot }) => snapshot.packageId === id && snapshot.integrity === pkg.integrity),
-    )
-    .map(([id, pkg]) => ({ id, source: 'installed', version: pkg.version }))
+    !input.ignorePackageLock && inputs.lock ? await manager.runtimePluginSnapshots(profileDir) : []
+  // A daemon stopped after an update published the new lock entry, but before the runtime target
+  // pinned its snapshot, leaves the previous version as the package's only active snapshot. Boot
+  // with that identity, as the runtime ran before the stop: the resumed update activates the new
+  // one. Without it a selected provider from this package is unknown and no worker can start.
+  const packages = { ...inputs.lock?.packages }
+  const installed: { id: string; source: string; version: string }[] = []
+  for (const [id, pkg] of Object.entries(packages)) {
+    if (!pkg.enabled || pkg.trust === 'builtin' || declared.has(id)) continue
+    const active = snapshots.filter(({ snapshot }) => snapshot.packageId === id)
+    const previous = active.length === 1 ? active[0]?.snapshot : undefined
+    if (!active.some(({ snapshot }) => snapshot.integrity === pkg.integrity)) {
+      if (!previous) continue
+      packages[id] = { ...pkg, version: previous.version, integrity: previous.integrity }
+    }
+    installed.push({ id, source: 'installed', version: packages[id]?.version ?? pkg.version })
+  }
+  if (inputs.lock) inputs.lock = { ...inputs.lock, packages }
   const user = {
     ...(inputs.user ?? {}),
     packages: [...(inputs.user?.packages ?? []), ...installed],

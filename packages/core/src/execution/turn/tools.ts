@@ -180,6 +180,12 @@ function dispatchErrorResult(code: string, message: string): ToolResult {
  */
 const STOPPED_CALL_REST_MS = 1500
 
+/** The session owner a tool sees, asked per call: an owner the Host finds later reaches the next call. */
+function principalOf(s: SessionImpl): { principal?: string } {
+  const principal = s.d.sessionPrincipal?.(s.key)
+  return principal ? { principal } : {}
+}
+
 type SyntheticFailure = {
   code: string
   message: string
@@ -1225,6 +1231,7 @@ export async function approveAndExecute(
             ...(approvalProof ? { approval: approvalProof } : {}),
             cwd: s.d.cwd,
             workspaceRoot: s.workspaceRoot,
+            ...principalOf(s),
             fullAccess: s.yolo || automaticPermissionDecision(s.permissionContext) !== undefined,
             runtime: s.d.runtime,
             preset: s.preset,

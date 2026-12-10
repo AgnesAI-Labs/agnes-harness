@@ -17,6 +17,7 @@ import { liveTicket, threadKey } from './model.js'
 import { type EngineOptions, EnginePart } from './part.js'
 import type { AssessmentOutcome, Candidate, Policy } from './ports.js'
 import { type Reason, said } from './reasons.js'
+import type { Replies } from './replies.js'
 import type { Tickets } from './tickets.js'
 
 /** An outcome for the Eval that holds a Trigger; `evalId` names the Eval it was judged for, so a later Eval refuses it. */
@@ -46,6 +47,7 @@ export class Evals extends EnginePart {
   constructor(
     options: EngineOptions,
     private readonly tickets: Tickets,
+    private readonly replies: Replies,
   ) {
     super(options)
   }
@@ -87,7 +89,9 @@ export class Evals extends EnginePart {
   private expire(thread: Thread): void {
     const expired = (thread.expired ?? 0) + 1
     if (expired > REQUEUES) {
-      this.finish(thread, thread.evaluating!, { kind: 'unavailable', reason: [{ code: 'timeout' }] })
+      const evaluation = thread.evaluating!
+      const decision = this.finish(thread, evaluation, { kind: 'unavailable', reason: [{ code: 'timeout' }] })
+      this.tell(evaluation, decision)
       return
     }
     const { id, triggerIds } = thread.evaluating!
@@ -410,12 +414,15 @@ export class Evals extends EnginePart {
       outcome.kind === 'ignore' && evaluation.strength !== 'explicit' && !outcome.audit
         ? [{ code: 'ignoredFromCard' }]
         : []
-    if (outcome.kind === 'ignore' || outcome.kind === 'unavailable')
-      return this.finish(thread, evaluation, {
+    if (outcome.kind === 'ignore' || outcome.kind === 'unavailable') {
+      const decision = this.finish(thread, evaluation, {
         kind: outcome.kind,
         reason: [...unassessed, ...reasonOf(outcome.reason)],
         ...audit,
       })
+      if (outcome.kind === 'unavailable') this.tell(evaluation, decision)
+      return decision
+    }
     if (outcome.kind === 'stop') {
       const ticket = this.repo.tickets.get(outcome.ticketId)
       if (!ticket || !liveTicket(ticket))
@@ -468,6 +475,14 @@ export class Evals extends EnginePart {
     })
     this.tickets.create(ticketId, decision.id, mandate, evaluation, outcome, at)
     return decision
+  }
+  /**
+   * Tell the person whose message made an Eval explicit, where they wrote it, that the Eval ended `unavailable` (see
+   * `Replies.unavailable`); an inferred candidate's senders did not address the agent and hear nothing.
+   */
+  private tell(evaluation: Evaluation, decision: Decision): void {
+    const trigger = this.repo.triggers.get(evaluation.primary ?? evaluation.triggerIds[0] ?? '')
+    if (evaluation.strength === 'explicit' && trigger) this.replies.unavailable(decision, trigger)
   }
   /** Record an Eval's Decision; the Thread's own Eval ends with it, while a gate-only one leaves the Thread's Eval going. */
   private finish(thread: Thread, evaluation: Evaluation, outcome: Finished): Decision {

@@ -26,6 +26,7 @@ function setup(
     remainingMs?: number
     defaultTimeoutMs?: number
     workspace?: Parameters<typeof buildToolContext>[0]['workspace']
+    principal?: string
   } = {},
 ) {
   const created: unknown[] = []
@@ -83,6 +84,7 @@ function setup(
       artifactJobEvent: async () => undefined,
       lease: { remainingMs: () => over.remainingMs ?? 1_000 },
       ...(over.workspace ? { workspace: over.workspace } : {}),
+      ...(over.principal === undefined ? {} : { principal: over.principal }),
     },
     {
       toolUseId: 'tool-1',
@@ -95,6 +97,13 @@ function setup(
   )
   return { context, created, run, close }
 }
+
+describe('ToolContext session owner', () => {
+  it('carries the Host-resolved principal and omits the key when it is unknown', () => {
+    expect(setup(fakeSeams(), undefined, { principal: 'alice' }).context.session.principal).toBe('alice')
+    expect('principal' in setup().context.session).toBe(false)
+  })
+})
 
 describe('ToolContext subagent options', () => {
   it('always propagates parent cancellation to nested tools while allowing a child to narrow it', async () => {

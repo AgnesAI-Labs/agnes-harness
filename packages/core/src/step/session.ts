@@ -152,8 +152,7 @@ import { ToolRegistryView } from '../registry/tool-allow.js'
 import type { RegistrySnapshot, ToolRegistry, ToolSource } from '../registry/tools.js'
 import type { ContextPorts } from '../request/context-history.js'
 import { contextProvider, invalidateContext } from '../request/context-send.js'
-import type { PromptSection } from '../request/contribute.js'
-import { mergeContributions } from '../request/contribute.js'
+import { mergeContributions, type PromptSection } from '../request/contribute.js'
 import type { ContractRef, DeriveOutput, RequestHeaderData } from '../request/derive.js'
 import { sanitize, UNTRUSTED_RULE_SECTION } from '../request/derive.js'
 import { createEnvelopeCache, type EnvelopeCache } from '../request/envelope-cache.js'
@@ -557,6 +556,8 @@ export interface SessionDeps
   /** Runs refinement plans and applies them between turns; omitted means refinement is unavailable. */
   refinement?: RefinementDeps
   agnesVersion?: string
+  /** Host-resolved session owner, asked per tool call; undefined when unknown (never empty). */
+  sessionPrincipal?: (sessionKey: string) => string | undefined
   /**
    * Shared across every session the owning Kernel assembles; `@agnes/core`'s own checks are always
    * registered against it (see `Kernel`'s constructor). Not read anywhere in this file yet: wiring

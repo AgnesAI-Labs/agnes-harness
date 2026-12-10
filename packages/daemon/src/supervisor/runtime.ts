@@ -44,7 +44,7 @@ import { createProfileInspection } from './profile-inspection.js'
 import { openDaemonLogs } from './runtime-log.js'
 import { canonicalPath, daemonProfileLoader, resolveDaemonProfile, resolveDaemonScope } from './scope.js'
 import { storageReads } from './session-reads.js'
-import { prepareDaemonSocketPaths } from './socket-paths.js'
+import { prepareDaemonSocketPaths, removeDaemonSocketFallback } from './socket-paths.js'
 import { watchWindowsStopRequest } from './stop-request.js'
 import { adaptHostTables } from './storage-adapters.js'
 import { openProductionTelemetry } from './telemetry/production.js'
@@ -117,6 +117,7 @@ export async function startSupervisor(
     }))
   const lifetime = new AssemblyLifetime(o.config.limits.shutdownGraceMs)
   if (!ownership) lifetime.own({ dispose: () => lock.release() })
+  lifetime.own({ dispose: () => removeDaemonSocketFallback(o.config.fallbackDirectory) })
   const base = {
     o,
     workerEntry,

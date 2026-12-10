@@ -15,6 +15,8 @@ const stop = new Set(
     .join(' ')
     .split(' '),
 )
+/** More distinct isolated Han characters than this read as noise, not a lookup: no single-character channel. */
+export const SINGLE_CHAR_MAX = 8
 const quote = (term: string) => `"${term.replaceAll('"', '""')}"`
 const expression = (terms: Set<string>) => Array.from(terms).slice(0, 128).map(quote).join(' OR ')
 
@@ -34,5 +36,8 @@ export function buildQuery(input: string, aliases: AliasMap = technicalAliases) 
       for (const word of expanded.words) cjk.add(word)
     }
   }
-  return { en: expression(en), cjk: expression(cjk) }
+  // Han characters that form no bigram anywhere in the query are matched in the raw text instead.
+  const han = bigrams.length ? [] : [...new Set(normalized.match(/\p{Script=Han}/gu))]
+  const chars = han.length > SINGLE_CHAR_MAX ? [] : han
+  return { en: expression(en), cjk: expression(cjk), chars }
 }

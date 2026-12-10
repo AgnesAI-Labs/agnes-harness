@@ -61,13 +61,30 @@ export class PackageOperationFailure extends Error {
   readonly blockerCodes: readonly string[]
   readonly blockerReferences: readonly string[]
   readonly operationId: string
-  constructor(operation: PackageOperation, message: string) {
+  readonly diagnostics: NonNullable<PackageOperation['error']>['diagnostics']
+  constructor(
+    operation: PackageOperation,
+    message: string,
+    readonly rollbackMessage?: string,
+  ) {
     super(message)
     this.code = operation.error?.code
     this.blockerCodes = (operation.error?.blockers ?? []).map((b) => b.code)
     this.blockerReferences = (operation.error?.blockers ?? []).flatMap((b) => b.references)
     this.operationId = operation.operationId
+    this.diagnostics = operation.error?.diagnostics
   }
+}
+
+export function rolledBackLine(
+  operation: PackageOperation,
+  preview: Pick<PackagePreview, 'id' | 'version'>,
+): string {
+  const code = operation.error?.code ?? 'E_PACKAGE_STATE'
+  const installed = operation.installed
+  const restored = installed ? ` to ${installed.version}` : ''
+  const state = installed?.trusted && installed.desired === 'enabled' ? ' (trusted, enabled)' : ''
+  return `${code}: ${preview.id}@${preview.version} did not start; rolled back${restored}${state}. Inspect it with agh plugins status.`
 }
 
 function terminalError(operation: PackageOperation): Error {
@@ -233,6 +250,10 @@ export async function activateReviewedPackage(
           : {}),
       }),
     )
+    if (last.state === 'rolled-back') {
+      const line = rolledBackLine(last, preview)
+      throw new PackageOperationFailure(last, line, line)
+    }
     if (previous.trusted) return last
   }
   if (!previous.trusted)
@@ -255,6 +276,34 @@ export async function activateReviewedPackage(
       }),
     )
   return last
+}
+
+export async function rollbackReviewed(
+  client: NodeClient,
+  profile: string,
+  installed: PackageInstalledDescriptor,
+  target: NonNullable<PackageInstalledDescriptor['rollbackTarget']>,
+): Promise<PackageOperation> {
+  return waitForPackageOperation(
+    client,
+    await client.packages.rollback({
+      profile,
+      clientId: await client.clientId(),
+      commandId: newPackageCommandId('rollback'),
+      id: installed.id,
+      expectedTargetIntegrity: target.integrity,
+      ...(installed.trusted
+        ? {
+            activation: {
+              expectedInstalledIntegrity: installed.integrity,
+              expectedActiveIntegrity:
+                installed.actualIntegrity ?? (installed.actual === 'running' ? installed.integrity : null),
+              trust: { integrity: target.integrity, capabilityHash: target.capabilityHash },
+            },
+          }
+        : {}),
+    }),
+  )
 }
 
 // ponytail: numeric major.minor.patch only; a prerelease tag is ignored, so 1.0.0-rc.1 vs 1.0.0 reads as equal.

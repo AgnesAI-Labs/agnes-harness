@@ -1,10 +1,11 @@
 import { chmodSync, existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { backfillCjk, ensureCjk } from './cjk-backfill.js'
+import { backfillCjk } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
-import { physicalProjectionHash, sourceStamp, withLegacyIdentities } from './ledger.js'
+import { physicalProjectionHash, SourceWatch, sourceStamp, withLegacyIdentities } from './ledger.js'
 import { type HistoryView, inHistoryView, recallEvents } from './recall.js'
+import { DIRECTORY_APPLICATION_ID, EXPLICIT_APPLICATION_ID, prepareSchema } from './schema.js'
 import { syncLedger, TITLE_SEQ } from './sync.js'
 import {
   cursorFilters,
@@ -15,11 +16,6 @@ import {
   HISTORY_PAGE_MAX,
   likeContains,
 } from './text.js'
-
-const LEGACY_APPLICATION_ID = 0x41474858
-const EXPLICIT_V5_ID = 0x41474845
-// v5 adds physical event identity, lane and the session creation/parent basis.
-const SCHEMA_VERSION = 5
 
 export type HistoryAccess =
   | { kind: 'caller'; self: string; workspace: string; principal: string }
@@ -118,12 +114,6 @@ function tighten(path: string): void {
   }
 }
 
-function pragmaNumber(db: DatabaseSync, name: 'application_id' | 'user_version'): number {
-  const row = db.prepare(`PRAGMA ${name}`).get() as Record<string, number> | undefined
-  const value = row?.[name]
-  return typeof value === 'number' ? value : Number(value ?? 0)
-}
-
 function pageLimit(value: number | undefined): number {
   if (value === undefined) return 20
   if (!Number.isSafeInteger(value) || value < 1 || value > HISTORY_PAGE_MAX)
@@ -132,7 +122,7 @@ function pageLimit(value: number | undefined): number {
 }
 
 export function openHistoryIndex(indexPath: string): HistoryIndex {
-  return openGeneration(indexPath, EXPLICIT_V5_ID)
+  return openGeneration(indexPath, EXPLICIT_APPLICATION_ID)
 }
 
 function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
@@ -144,79 +134,13 @@ function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
   } catch {
     // Windows rejects POSIX modes.
   }
-  const ledger = join(expectedId === V2_APPLICATION_ID ? dirname(dir) : dir, 'sessions.db')
+  const ledger = join(expectedId === DIRECTORY_APPLICATION_ID ? dirname(dir) : dir, 'sessions.db')
   if (existsSync(ledger) && existsSync(indexPath) && realpathSync(ledger) === realpathSync(indexPath))
     throw new HistoryIndexError('INDEX')
   const db = new DatabaseSync(indexPath)
   try {
     tighten(indexPath)
-    db.exec('PRAGMA journal_mode = WAL')
-    db.exec('PRAGMA synchronous = NORMAL')
-    db.exec('PRAGMA busy_timeout = 2000')
-    db.exec('PRAGMA journal_size_limit = 4194304')
-    db.exec('BEGIN IMMEDIATE')
-    const applicationId = pragmaNumber(db, 'application_id')
-    const version = pragmaNumber(db, 'user_version')
-    const tables = db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'`).get() as {
-      n: number
-    }
-    const migrateExplicit = expectedId === EXPLICIT_V5_ID && applicationId === LEGACY_APPLICATION_ID
-    if (!migrateExplicit && applicationId !== expectedId && (applicationId !== 0 || tables.n > 0))
-      throw new HistoryIndexError('INDEX')
-    if (version > SCHEMA_VERSION) throw new HistoryIndexError('INDEX')
-    if (migrateExplicit || (applicationId === expectedId && version !== SCHEMA_VERSION)) {
-      db.exec('DROP TABLE IF EXISTS docs_cjk')
-      db.exec('DROP TABLE IF EXISTS docs_fts')
-      db.exec('DROP TABLE IF EXISTS docs')
-      db.exec('DROP TABLE IF EXISTS readers')
-      db.exec('DROP TABLE IF EXISTS sessions')
-      db.exec('DROP TABLE IF EXISTS meta')
-    }
-    db.exec(`PRAGMA application_id = ${expectedId}`)
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
-    db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
-    db.exec("INSERT OR IGNORE INTO meta VALUES('instance',lower(hex(randomblob(16))))")
-    db.exec(`CREATE TABLE IF NOT EXISTS sessions (
-      session_id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL,
-      title TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      parent_id TEXT,
-      principal TEXT,
-      basis TEXT NOT NULL,
-      indexed_seq INTEGER NOT NULL DEFAULT 0,
-      indexed_id TEXT,
-      first_ts TEXT,
-      generated_title TEXT,
-      prompt TEXT
-    )`)
-    db.exec('CREATE INDEX IF NOT EXISTS sessions_workspace ON sessions(workspace)')
-    db.exec('CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id, session_id)')
-    db.exec(`CREATE TABLE IF NOT EXISTS docs (
-      rowid INTEGER PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      seq INTEGER NOT NULL,
-      event_id TEXT,
-      digest TEXT,
-      trusted_title TEXT,
-      derived INTEGER NOT NULL DEFAULT 0,
-      lane BLOB NOT NULL,
-      ts TEXT NOT NULL,
-      type TEXT NOT NULL,
-      text TEXT NOT NULL,
-      body TEXT NOT NULL,
-      sources TEXT NOT NULL,
-      truncated INTEGER NOT NULL DEFAULT 0,
-      UNIQUE(session_id, seq)
-    )`)
-    db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
-      text,
-      content = 'docs',
-      content_rowid = 'rowid',
-      tokenize = 'unicode61'
-    )`)
-    db.exec('COMMIT')
-    ensureCjk(db)
+    prepareSchema(db, expectedId)
     return new HistoryIndex(db, indexPath, dirname(ledger))
   } catch (error) {
     db.close()
@@ -225,7 +149,6 @@ function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
   }
 }
 
-const V2_APPLICATION_ID = 0x41474835
 const V2_DIRECTORY = 'history-index-v5'
 const V2_FILENAME = 'index.db'
 export class HistoryIndex {
@@ -234,7 +157,7 @@ export class HistoryIndex {
   }
 
   static openV2(dataDir: string): HistoryIndex {
-    return openGeneration(HistoryIndex.v2Path(dataDir), V2_APPLICATION_ID)
+    return openGeneration(HistoryIndex.v2Path(dataDir), DIRECTORY_APPLICATION_ID)
   }
 
   /** Read the pinned index snapshot, then recheck the Host prefix before delivering the result. */
@@ -290,6 +213,9 @@ export class HistoryIndex {
 
   private viewEpoch: string | undefined
   private closed = false
+  private readonly watch = new SourceWatch()
+  /** What the sources looked like when this handle last synced successfully. */
+  private synced: { stamp: string; versions: string } | undefined
 
   constructor(
     private readonly db: DatabaseSync,
@@ -302,17 +228,13 @@ export class HistoryIndex {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.watch.close()
     this.db.close()
   }
 
   generation(): number {
     this.live()
     return Number(this.meta('generation') ?? '0')
-  }
-
-  stamp(): string {
-    this.live()
-    return this.meta('source_stamp') ?? ''
   }
 
   principals(): string[] {
@@ -344,17 +266,24 @@ export class HistoryIndex {
 
   /**
    * Bring the index up to the ledger and side tables in `dataDir`, reading only what was appended
-   * since the last sync. Nothing is read while no source file has changed.
+   * since the last sync. The ledger is skipped only when this handle synced before and no source
+   * changed since: same files, sizes and mtimes, and no commit seen on its watch connections. The
+   * first sync of a handle, and any sync after a source could not be read, reads the ledger. Both
+   * are read before the ledger: a commit in between is either read now or changes the next check.
    */
   sync(dataDir: string): { generation: number; synced: boolean } {
     this.live()
     this.dataDir = dataDir
     backfillCjk(this.db)
     const stamp = sourceStamp(dataDir)
-    if (this.stamp() === stamp && this.generation() > 0)
+    const versions = this.watch.versions(dataDir)
+    const last = this.synced
+    if (last && last.stamp === stamp && last.versions === versions)
       return { generation: this.generation(), synced: false }
+    this.synced = undefined
     syncLedger(this.db, dataDir, stamp)
     tighten(this.path)
+    if (stamp !== undefined && versions !== undefined) this.synced = { stamp, versions }
     return { generation: this.generation(), synced: true }
   }
 

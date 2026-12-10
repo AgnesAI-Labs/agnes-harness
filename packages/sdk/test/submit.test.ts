@@ -1,4 +1,5 @@
-import { rpcError } from '@agnes/protocol'
+import { rpcError, validateAgainst } from '@agnes/protocol'
+import { SessionSteerParams } from '@agnes/protocol/gen/agnes-v1'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createClient } from '../src/client.js'
 import { ProtocolViolation, RequestTimeout } from '../src/errors.js'
@@ -55,6 +56,27 @@ it('owns input before yielding and persists the exact pending command before wir
     commandId: 'cid:s:1',
   })
 })
+it.each(['steer', 'followUp'] as const)(
+  '%s says nobody attends the input only when asked, in a payload the steer schema accepts',
+  async (kind) => {
+    const s = await setup(() => ({ seq: 9, replayed: false }))
+    await s.session[kind]('unattended', { unattended: true })
+    await s.session[kind]('attended')
+    await s.session[kind]('attended', { unattended: false })
+    const sent = s.f.calls
+      .filter((call) => call.method === '_agnes/v1/submit')
+      .map((call) => call.params as { kind: string; commandId: string; payload: Record<string, unknown> })
+    expect(sent.map((params) => [params.kind, params.payload])).toEqual([
+      [kind, { sessionId: 's', content: [{ type: 'text', text: 'unattended' }], unattended: true }],
+      [kind, { sessionId: 's', content: [{ type: 'text', text: 'attended' }] }],
+      [kind, { sessionId: 's', content: [{ type: 'text', text: 'attended' }] }],
+    ])
+    for (const params of sent)
+      expect(validateAgainst(SessionSteerParams, { ...params.payload, commandId: params.commandId }).ok).toBe(
+        true,
+      )
+  },
+)
 it.each(['followUp', 'removeQueued'] as const)(
   'retains pending %s on overload and replays the same command then clears it',
   async (kind) => {

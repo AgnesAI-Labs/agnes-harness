@@ -75,6 +75,7 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | [Set up Agnes Sys1 for judgment](guide/judgment.md#configure-a-judgment-model-then-enable-detection) | Configure AGH's default judgment decision model and enable the features you want |
 | [Use TypeSafe Jev for decision model calls](guide/typesafe-jev.md) | Configure the built-in payload-only adapter that loop plugins call outside the conversation |
 | [Use the Jev agent loop](guide/jev-loop.md) | Install and configure the optional loop that lets TypeSafe Jev choose each step |
+| [Use the knowledge base](guide/knowledge.md) | Install the optional plugin that keeps versioned sources and claims the agent searches and cites |
 | [Judgment](guide/judgment.md) | Opt in to a check for replies that promise to act but end early; review what it sends |
 | [Talk to the agent](guide/voice.md) | Dictate with the microphone, hold a spoken conversation and have replies read aloud, through a voice account in the voice settings |
 | [Security and trust](guide/security.md) | Choose a working directory and understand authorization and execution boundaries |

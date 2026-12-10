@@ -242,16 +242,16 @@ An installed dependent blocks a parent update only when its declared range does 
 
 Version matching accepts a valid prerelease for `*` and its exact version, including `0.1.0-alpha.0`. Other supported comparator sets admit prereleases only when an explicit prerelease comparator names the same major/minor/patch tuple, following npm semver rules. API compatibility ranges retain this restriction; an unrelated prerelease never satisfies a stable API range.
 
-`agh plugins add <source>` updates an installed package from any source, including archives (see Sharing). It refuses a plugin that requires a restart, and if the new version fails to start it exits with the reason and leaves the new version installed; check `agh plugins status` and use `agh package rollback <id>`. The shell `package` command has no `update` subcommand. Otherwise use the installed package's update-from-source action in Web, or inspect the source and submit TUI `/package update <id> <source> <integrity>`. The TUI command does not provide the installation confirmation wizard. Programmatic callers use Node SDK `client.packages.update`.
+`agh plugins add <source>` updates an installed package from any source, including archives (see Sharing). It refuses a plugin that requires a restart. If a single-package upgrade fails to start and the runtime can restore the verified, previously trusted version, the command exits with an error and names the restored version. Check `agh plugins status` for the installed and running versions after a failed upgrade. The shell `package` command has no `update` subcommand. Otherwise use the installed package's update-from-source action in Web, or inspect the source and submit TUI `/package update <id> <source> <integrity>`. The TUI command does not provide the installation confirmation wizard. Programmatic callers use Node SDK `client.packages.update`.
 
 Practice with `hot-service/v1` and `v2`, or `client-panel/v1` and `v2`. Install and enable v1, then select the v2 source with the same package ID. Check new hashes and capability changes, and follow the interface's review and activation prompts. Inspect actual state and interface/service values, rather than relying only on 100% operation progress.
 
 ```sh
-node agnes.mjs package rollback PACKAGE_ID
+node agnes.mjs plugins rollback PACKAGE_ID
 node agnes.mjs package operation OPERATION_ID
 ```
 
-An ordinary rollback without activation leaves the target untrusted and disabled. After a shell rollback, inspect the target hashes, trust and enable it, then check the service or interface. SDK activation can include current installed/active hashes and an explicit trust decision for the target; these checks cannot be omitted.
+The shell shows the retained version, integrity and capability hash before asking for confirmation. Use `--yes` after reviewing those details for a script. When the current version is trusted, the confirmed rollback trusts and enables the reviewed target. When the current version is untrusted, the target remains disabled until you trust and enable it. SDK callers can bind an activation request to the current installed and active hashes and an explicit trust decision for the target.
 
 Rollback depends on the retained previous version and current authorization. Retention is bounded and is not a repository of arbitrary past versions. Revoked, deleted, or unverifiable snapshots cannot be automatically revived. A failed candidate may trigger fallback, but inspect the operation and actual state rather than inferring success from a submitted request.
 

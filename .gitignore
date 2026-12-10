@@ -68,6 +68,10 @@ packages/package-manager/bundled-plugins/browser/NOTICE
 packages/package-manager/bundled-plugins/judgment/index.mjs
 packages/package-manager/bundled-plugins/judgment/index.mjs.*.tmp
 
+# Generated from packages/knowledge by `pnpm --filter @agnes/package-manager build:knowledge-payload`.
+packages/package-manager/bundled-plugins/knowledge/index.mjs
+packages/package-manager/bundled-plugins/knowledge/index.mjs.*.tmp
+
 # Browser client generated into the existing optional judgment package.
 packages/package-manager/bundled-plugins/judgment/src/client.js
 

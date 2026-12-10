@@ -224,8 +224,8 @@ describe('compaction inside long tool loops', () => {
     expect(m.replaces).toBe(1)
     expect(m.quotes).toBe(0)
     expect(m.failed).toBe(0)
-    // The persistent Skill note shifts the segment boundary; one replacement now summarizes two spans.
-    expect(m.summaryRequests).toBe(2)
+    // The Skill note is a runtime note, not the turn's input: the first turn is one in-progress range.
+    expect(m.summaryRequests).toBe(1)
     expect(m.peakMainInput).toBeLessThan(128_000)
     expect(m.coldStarts).toBe(1)
     const instructions = provider.requests

@@ -104,6 +104,8 @@ steps, and the defaults. Ask for one confirmation.
       Keep credentials in the wrapper/CLI's own private configuration; do not put them in Superagent settings.
    3. Enable `im.message.receive_v1` and the message/history/member/resource permissions needed by the bot,
       then add the bot to the chats it should receive. Coordinate the event consumer handover before enabling it.
+      In group chats Feishu pushes only the messages that mention the bot; Superagent reads topic replies without a
+      mention from the chat history, which needs `im:message.group_msg`. Without it those replies are not received.
 
    Superagent uses this CLI directly in its trusted backend. It does not require an AGH Feishu plugin,
    channel instance, pairing or instance/group claim.
@@ -115,11 +117,17 @@ steps, and the defaults. Ask for one confirmation.
    ```
 
    Create it with the first command that uses it, and configure a model provider in it as in
-   [Install](../../../docs/guide/install.md). Start the daemon once as usual (`agh serve`).
+   [Install](../../../docs/guide/install.md). Enter the model account's API key in the model settings (the Web
+   settings page, or `/provider` in the TUI), which keep it in this home's credential store. Do not use a `secret://`
+   reference to an `AGNES_SECRET_*` environment variable: the daemon checks the runtime in a process that does not
+   receive `AGNES_*` variables, and start-up fails with `E_SECRET_UNRESOLVED`. Start the daemon once as usual
+   (`agh serve`).
 3. **Open the plugin.** Select **Superagent** in the sidebar. AGH installs and enables the official bundled package by
    default, preserving earlier disable or uninstall choices and capability ceilings. If previously disabled, enable it
    from **Plugins**; if removed, reinstall from **Plugins → Marketplace** after reviewing its capabilities
-   (see [Plugins](../../../docs/guide/packages.md)). It waits for configuration without listening to sources, opening
+   (see [Plugins](../../../docs/guide/packages.md)). From a terminal, install or upgrade it with
+   `agh plugins add file:./bundled-plugins/superagent`, never with the payload's absolute path: only this reserved
+   source gets the bundled-app grant Superagent runs with, and the install review refuses any other. It waits for configuration without listening to sources, opening
    work sessions or calling models; the setup problem is expected until the agent's environment is ready.
 4. **Fix the state directory.** Superagent writes the agent's environment into its state directory, the plugin setting
    `stateDir`. Either set `stateDir` to an absolute path of your choice on the plugin's settings page, or leave it unset
@@ -184,9 +192,12 @@ steps, and the defaults. Ask for one confirmation.
 6. **Keep the daemon as it is.** It needs no `HOME` or `PATH` of the agent's: Superagent opens each of its sessions with
    the agent's environment (the shims first on `PATH`, `<stateDir>/worker-gitconfig` as the git configuration, no
    `GH_TOKEN` or `GITHUB_TOKEN`), so they act as the agent account and never as the operator, even when the operator is
-   signed in on the same machine. On every start it checks, in that environment, that git asks only the agent's CLI
-   for github.com credentials and that the CLI acts as the agent, and reports a setup problem with its cause otherwise;
-   select **Check again** on the overview after fixing it. Sessions keep the daemon's `HOME`, so a `machine github.com`
+   signed in on the same machine. On every start and every check it resolves the agent account, rewrites that
+   environment and checks, in it, that git asks only the agent's CLI for github.com credentials and that the CLI acts
+   as the agent, and reports a setup problem with its cause otherwise. After fixing a problem, changing the agent
+   account or repairing the CLI's sign-in, select **Check again** on the overview (`superagent.setup.check`), or save
+   the GitHub Source unchanged in the panel. Restarting the daemon does not necessarily restart Superagent, so it may
+   keep the account it found at its last start until you do. Sessions keep the daemon's `HOME`, so a `machine github.com`
    or `default` entry in its `~/.netrc` would sign git in before the agent's CLI; Superagent refuses one (`agentNetrc`). An earlier setup whose daemon starts with
    `HOME="<stateDir>/home"` and the shims on `PATH` keeps working; the deployment guide's
    [Run as a service](../../../docs/guide/superagent.md#run-as-a-service) says how to move it to the wrapper.
@@ -198,6 +209,8 @@ steps, and the defaults. Ask for one confirmation.
       direct messages and other chats. Saving verifies authentication, strict-mode bot and the bot's identity;
       the saved field displays its name, app ID and open ID. The service field is `config.cli`.
       Old channel-instance settings open with existing chat choices preserved, but need this path before listening.
+      Add a group to the received chats before people ask there: messages sent before it was added are not processed
+      later, so ask them to mention the bot again.
    2. **Policy:** the requester allowlist; optionally sync it from a chat the bot has joined. Incomplete member
       reads do not replace the existing list. Only listed people can originate explicit work.
    3. **Execution:** the ticket directory root and the prepare command from question 7, for example
@@ -283,7 +296,11 @@ The panel's overview shows no setup problem, and the Sources are ready. Then sen
 
 - Where to look: the **Superagent** entry on the AGH home page.
 - How to try it: from an account on the allowed list, comment `@<agent login> <request>` on an issue in the repository.
-  A ticket appears on the overview within about a minute.
+  A ticket appears on the overview within about a minute. Mentioning the agent in a closed issue opens no ticket;
+  reopen the issue first.
+- How tickets continue: follow-up messages in the same conversation continue its ticket, including a ticket that has
+  ended. For new work, start a new conversation: a new issue, or a new Feishu message (in a direct message, a new
+  message rather than a reply to the old one).
 - Three rules for the operator: start narrow, tune for less noise, and own what the agent says.
 - How to stop it: use **Pause** on the Execution tab to stop new work at once, or disable the plugin under Plugins; a
   running ticket's session is stopped and its work is picked up again after the plugin is enabled.

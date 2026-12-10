@@ -64,7 +64,9 @@ function operation(kind: 'inspect' | 'install' | 'trust' | 'enable' | 'update', 
   }
 }
 
-function client(options: { installed?: unknown[]; preview?: unknown; updated?: unknown } = {}): {
+function client(
+  options: { installed?: unknown[]; preview?: unknown; updated?: unknown; updateState?: 'rolled-back' } = {},
+): {
   value: NodeClient
   installs: () => number
   trusts: unknown[]
@@ -134,7 +136,16 @@ function client(options: { installed?: unknown[]; preview?: unknown; updated?: u
             return params.operationId === 'inspect'
               ? { ...operation('inspect'), preview: options.preview ?? preview }
               : params.operationId === 'update'
-                ? { ...operation('update'), installed: options.updated }
+                ? {
+                    ...operation('update'),
+                    installed: options.updated,
+                    ...(options.updateState
+                      ? {
+                          state: options.updateState,
+                          error: { code: 'E_PACKAGE_STATE', safeMessage: 'Runtime failed.', blockers: [] },
+                        }
+                      : {}),
+                  }
                 : params.operationId === 'trust'
                   ? operation('trust')
                   : params.operationId === 'enable'
@@ -217,6 +228,54 @@ describe('package command', () => {
         expect(fixture.enables).toEqual([])
       }
     }
+  })
+
+  it.each([true, false])('rolls back to a reviewed target (trusted: %s)', async (trusted) => {
+    const rollbackTarget = {
+      integrity: `sha256-${'c'.repeat(64)}`,
+      version: '0.9.0',
+      capabilityHash: 'd'.repeat(64),
+    }
+    const installed = { ...operation('install', true).installed!, trusted, rollbackTarget }
+    const fixture = client({ installed: [installed] })
+    const rollback = vi
+      .spyOn(fixture.value.packages, 'rollback')
+      .mockResolvedValue({ operationId: 'rollback', profile })
+    const output: string[] = []
+    await runPackageCommand(parseArgs(['plugins', 'rollback', 'example', '--yes']), fixture.value, {
+      write: (line) => output.push(line),
+      confirm: async () => {
+        throw new Error('--yes should skip confirmation')
+      },
+    })
+    expect(rollback).toHaveBeenCalledWith({
+      profile,
+      clientId: 'cli-client',
+      commandId: expect.any(String),
+      id: 'example',
+      expectedTargetIntegrity: rollbackTarget.integrity,
+      ...(trusted
+        ? {
+            activation: {
+              expectedInstalledIntegrity: integrity,
+              expectedActiveIntegrity: null,
+              trust: { integrity: rollbackTarget.integrity, capabilityHash: rollbackTarget.capabilityHash },
+            },
+          }
+        : {}),
+    })
+    expect(output.join('')).toContain(rollbackTarget.capabilityHash)
+    if (!trusted) expect(output.join('')).toContain('Trust and enable')
+  })
+
+  it('explains when a package has no verified rollback target', async () => {
+    const fixture = client()
+    await expect(
+      runPackageCommand(parseArgs(['plugins', 'rollback', 'example', '--yes']), fixture.value, {
+        write: () => {},
+        confirm: async () => true,
+      }),
+    ).rejects.toThrow(/no verified rollback target/)
   })
 
   it('does not install after a rejected preview confirmation', async () => {
@@ -566,12 +625,25 @@ describe('plugins add on an installed package', () => {
     expect(written.join('')).toContain('cancelled')
   })
 
-  it('fails with the reason when the updated version does not start', async () => {
+  it('exits unsuccessfully and reports the restored version when the updated version does not start', async () => {
     const { fixture, result } = await run(['plugins', 'add', source.ref, '--yes'], {
       installed: [installed],
-      updated: { ...running, actual: 'failed', actualReason: 'factory exploded' },
+      updated: installed,
+      updateState: 'rolled-back',
     })
-    await expect(result).rejects.toThrow(/factory exploded[\s\S]*agh plugins status/)
+    const error = await result.then(
+      () => undefined,
+      (failure: unknown) => failure,
+    )
+    const output: string[] = []
+    const stderr = new Writable({
+      write(chunk, _encoding, done) {
+        output.push(String(chunk))
+        done()
+      },
+    })
+    expect(reportCommandFailure(error, 'plugins', { env: {}, stderr })).toBe(1)
+    expect(output.join('')).toContain('rolled back to 0.9.0')
     expect(fixture.updates).toHaveLength(1)
   })
 
@@ -629,6 +701,23 @@ it.each([
     },
   })
   expect(output.join('')).toContain('existing sessions keep their generation')
+  vi.spyOn(rpc.packages.operation, 'get').mockImplementation(async ({ operationId }) =>
+    operationId === 'inspect'
+      ? { ...operation('inspect'), preview: next }
+      : {
+          ...operation('update'),
+          state: 'rolled-back',
+          installed: { ...installed, desired: 'enabled', actual: 'running' },
+          error: {
+            code: 'E_PACKAGE_STATE',
+            safeMessage: 'Runtime activation failed.',
+            blockers: [],
+          },
+        },
+  )
+  await expect(runPluginDevelopmentCommand(parseArgs(args), rpc, () => {})).rejects.toThrow(
+    'rolled back to 1.0.0',
+  )
   installed.desired = 'installed-disabled'
   await expect(
     runPluginDevelopmentCommand(parseArgs(['plugins', 'reload', 'example']), rpc, () => {}),
@@ -788,8 +877,12 @@ describe('a package named instead of a source', () => {
     id: '@agnes/superagent',
     source: { type: 'file' as const, ref: 'file:./bundled-plugins/superagent' },
   }
-  async function failure(argv: string[], catalog: unknown[] = [bundled]) {
-    const fixture = client()
+  async function failure(
+    argv: string[],
+    catalog: unknown[] = [bundled],
+    options: Parameters<typeof client>[0] = {},
+  ) {
+    const fixture = client(options)
     const packages = fixture.value.packages as unknown as {
       catalog: { get(params: { id: string }): Promise<unknown> }
     }
@@ -811,6 +904,7 @@ describe('a package named instead of a source', () => {
     })
     const code = reportCommandFailure(caught, argv[0], { env: {}, stderr: sink })
     expect(fixture.installs()).toBe(0)
+    expect(fixture.updates).toEqual([])
     return { code, stderr }
   }
 
@@ -830,6 +924,24 @@ describe('a package named instead of a source', () => {
     expect(code).toBe(2)
     expect(stderr).toContain('Use a git HTTPS URL, folder/archive path, or npm:package@version')
     expect(stderr).toContain('marketplace')
+  })
+
+  it.each([
+    ['install', []],
+    ['upgrade', [{ ...bundled, trusted: true, desired: 'enabled', actual: 'running' }]],
+  ])('names the bundled source when the shipped copy is added from a path (%s)', async (_name, installed) => {
+    const path = join(process.cwd(), 'bundled-plugins', 'superagent')
+    const { code, stderr } = await failure(['plugins', 'add', path, '--yes'], [bundled], {
+      installed,
+      preview: {
+        ...bundled,
+        source: { type: 'file' as const, ref: `file:${path.split(sep).join('/')}` },
+        blockers: [{ code: 'policy', references: ['bundled-origin-required', bundled.source.ref] }],
+      },
+    })
+    expect(code).toBe(2)
+    expect(stderr).toContain('@agnes/superagent')
+    expect(stderr).toContain('agh plugins add file:./bundled-plugins/superagent')
   })
 })
 

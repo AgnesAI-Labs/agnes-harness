@@ -86,14 +86,16 @@ it('pages the directory inside the available workspace domain, including session
     expect(() => searchHistoryDirectory(dataDir, { ...q, cursor: before.next! })).toThrow(
       expect.objectContaining({ code: 'STALE_CURSOR' }),
     )
+    side.exec('CREATE TABLE session_principal_ownership(session_id PRIMARY KEY,principal_id)')
+    side.exec("INSERT INTO session_principal_ownership SELECT session_key,'owner-a' FROM session_workspaces")
     using writer = new DatabaseSync(HistoryIndex.v2Path(dataDir))
-    writer.exec("UPDATE sessions SET principal='owner-a'")
     const principals = HistoryIndex.prototype.principals
     const inject = vi.spyOn(HistoryIndex.prototype, 'principals').mockImplementationOnce(function (
       this: HistoryIndex,
     ) {
       const result = principals.call(this)
       writer.exec("UPDATE sessions SET principal='owner-b' WHERE session_id='last'")
+      side.exec("UPDATE session_principal_ownership SET principal_id='owner-b' WHERE session_id='last'")
       return result
     })
     try {

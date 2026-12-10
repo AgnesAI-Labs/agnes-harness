@@ -2,9 +2,11 @@
 // GitHub, an authenticated git remote and a loopback model whose answers the test scripts per session: a notification
 // of Alice's Issue is admitted and routed to a ticket; its worker session, in the ticket directory, commits, pushes its
 // branch and opens a PR, and reports; the main session replies on the Issue; Alice's follow-up wakes the same ticket;
-// the PR is merged and the ticket ends. A second case restarts the daemon while the worker is busy and a comment waits
-// for it: the comment is taken once, within ten seconds of the daemon serving that session again.
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+// the PR is merged and the ticket ends; Alice's next request resumes it, and the worker's PR from another branch is
+// refused before gh runs, so its next PR comes from the ticket's branch. A second case restarts the daemon while the
+// worker is busy and a comment waits for it: the comment is taken once, within ten seconds of the daemon serving that
+// session again.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { UITimeline } from '@agnes/protocol'
@@ -33,9 +35,13 @@ import {
 } from '../runtime/integration-fixtures.js'
 import { githubWorld, PR } from './github-world.js'
 
+/** The PR the worker opens for Alice's next request, once PR #7 merged. */
+const SECOND_PR = 8
+
 afterAll(stopAllDaemons)
 
 const FOLLOW_UP = 'Please also check the logout page'
+const README = 'Please also update the README'
 const LATE = 'One more thing: keep the session cookie'
 const RESULT = 'The login page is fixed in PR #7.'
 const ACKNOWLEDGEMENT = 'Fixing the login page now.'
@@ -56,8 +62,8 @@ const textOf = (content: unknown): string =>
 const windows = process.platform === 'win32'
 const RESTART_READY_MS = windows ? 180_000 : 120_000
 /** The worker's commands as Windows PowerShell runs them in a session there: the same steps as the `sh` ones. */
-const powershellWork = (followUp: boolean): string =>
-  followUp
+const powershellWork = (work: 'fix' | 'follow-up' | 'readme', branch: string): string =>
+  work === 'follow-up'
     ? [
         'cd repo',
         "Add-Content LOGIN.md 'logout'",
@@ -65,18 +71,56 @@ const powershellWork = (followUp: boolean): string =>
         'git push -q origin HEAD',
         'if ($LASTEXITCODE -eq 0) { echo pushed-again }',
       ].join('\n')
+    : work === 'readme'
+      ? [
+          "$ErrorActionPreference = 'Stop'",
+          'cd repo',
+          "Set-Content README.md 'readme'",
+          'git add README.md',
+          "git commit -q -m 'Update the README'",
+          `git push -q origin HEAD:${branch}`,
+          `gh pr create --title 'Update the README' --body 'Fixes #12' --head ${branch}`,
+          `echo "BRANCH=${branch}"`,
+        ].join('\n')
+      : [
+          "$ErrorActionPreference = 'Stop'",
+          'cd repo',
+          `git checkout -q -b ${branch}`,
+          "Set-Content LOGIN.md 'fixed'",
+          'git add LOGIN.md',
+          "git commit -q -m 'Fix the login page'",
+          `git push -q origin ${branch}`,
+          `gh pr create --title 'Fix the login page' --body 'Fixes #12' --head ${branch}`,
+          `echo "BRANCH=${branch}"`,
+        ].join('\n')
+/** The worker's commands in `sh`. */
+const shellWork = (work: 'fix' | 'follow-up' | 'readme', branch: string): string =>
+  work === 'follow-up'
+    ? 'cd repo && echo logout >> LOGIN.md && git commit -qam "Check the logout page" && git push -q origin HEAD 2>&1 && echo pushed-again'
     : [
-        "$ErrorActionPreference = 'Stop'",
-        '$BRANCH = "agent/$(Split-Path -Leaf $PWD)"',
+        'set -e',
         'cd repo',
-        'git checkout -q -b $BRANCH',
-        "Set-Content LOGIN.md 'fixed'",
-        'git add LOGIN.md',
-        "git commit -q -m 'Fix the login page'",
-        'git push -q origin $BRANCH',
-        "gh pr create --title 'Fix the login page' --body 'Fixes #12' --head $BRANCH",
-        'echo "BRANCH=$BRANCH"',
+        ...(work === 'readme'
+          ? ['echo readme > README.md', 'git add README.md', 'git commit -q -m "Update the README"']
+          : [
+              `git checkout -q -b ${branch}`,
+              'echo fixed > LOGIN.md',
+              'git add LOGIN.md',
+              'git commit -q -m "Fix the login page"',
+            ]),
+        `git push -q origin HEAD:${branch} 2>&1`,
+        `gh pr create --title "${work === 'readme' ? 'Update the README' : 'Fix the login page'}" --body "Fixes #12" --head ${branch}`,
+        `echo "BRANCH=${branch}"`,
       ].join('\n')
+/** The ticket branch named in the worker's `SUPERAGENT.md`, which its session's system prompt points at. */
+function ticketBranch(request: ScriptRequest): string | undefined {
+  const file = request.messages
+    .map((message) => /execution environment is in (.+?SUPERAGENT\.md):/.exec(textOf(message.content))?.[1])
+    .find((path) => path !== undefined)
+  return file && existsSync(file)
+    ? /^- Ticket branch = "([^"]+)"/m.exec(readFileSync(file, 'utf8'))?.[1]
+    : undefined
+}
 
 /**
  * The turn the request continues: the messages people and Superagent sent it (the run of user messages before its first
@@ -114,6 +158,8 @@ function scriptedSessions(world: ReturnType<typeof githubWorld>, opts: { busy?: 
     held: false,
     /** What each main-session request ended with, for diagnostics. */
     main: [] as string[],
+    /** What refused the worker's PR from another branch than the ticket's. */
+    refusal: undefined as string | undefined,
   }
   const respond = async (request: ScriptRequest, closed: AbortSignal) => {
     const { input, results: done } = turnOf(request)
@@ -156,36 +202,43 @@ function scriptedSessions(world: ReturnType<typeof githubWorld>, opts: { busy?: 
       await new Promise((resolve) => closed.addEventListener('abort', resolve, { once: true }))
       return undefined
     }
-    const followUp = input.includes(FOLLOW_UP)
-    const assignment = !followUp && /ticket_id/.test(input) && /\\?"title\\?"/.test(input)
-    if (!followUp && !assignment) return { text: 'ACK worker' }
-    if (done.length === 0)
-      return {
-        tool: {
-          name: 'shell',
-          args: {
-            command: windows
-              ? powershellWork(followUp)
-              : followUp
-                ? 'cd repo && echo logout >> LOGIN.md && git commit -qam "Check the logout page" && git push -q origin HEAD 2>&1 && echo pushed-again'
-                : [
-                    'set -e',
-                    'BRANCH="agent/$(basename "$PWD")"',
-                    'cd repo',
-                    'git checkout -q -b "$BRANCH"',
-                    'echo fixed > LOGIN.md',
-                    'git add LOGIN.md',
-                    'git commit -q -m "Fix the login page"',
-                    'git push -q origin "$BRANCH" 2>&1',
-                    'gh pr create --title "Fix the login page" --body "Fixes #12" --head "$BRANCH"',
-                    'echo "BRANCH=$BRANCH"',
-                  ].join('\n'),
-          },
-        },
+    const readme = input.includes(README)
+    const followUp = !readme && input.includes(FOLLOW_UP)
+    const assignment = !readme && !followUp && /ticket_id/.test(input) && /\\?"title\\?"/.test(input)
+    if (!readme && !followUp && !assignment) return { text: 'ACK worker' }
+    const branch = ticketBranch(request)
+    if (!branch) return { text: 'ACK worker: SUPERAGENT.md names no ticket branch' }
+    const work = readme ? 'readme' : followUp ? 'follow-up' : 'fix'
+    const shell = (command: string) => ({ tool: { name: 'shell', args: { command } } })
+    if (readme) {
+      // The worker first tries a branch of its own for the new change, as it did in the field.
+      if (done.length === 0)
+        return shell(
+          `cd repo\ngh pr create --title "Update the README" --body "Fixes #12" --head ${branch}-readme`,
+        )
+      if (done.length === 1) {
+        seen.refusal = done[0]
+        return shell(windows ? powershellWork(work, branch) : shellWork(work, branch))
       }
+      if (done.length === 2) {
+        world.pull(/BRANCH=(\S+)/.exec(done[1]!)?.[1] ?? '', false, SECOND_PR)
+        return {
+          tool: {
+            name: 'orchestrator_report',
+            args: {
+              state: 'ready',
+              summary: `Updated the README in PR #${SECOND_PR}.`,
+              pr_number: SECOND_PR,
+            },
+          },
+        }
+      }
+      return { text: 'ACK worker' }
+    }
+    if (done.length === 0) return shell(windows ? powershellWork(work, branch) : shellWork(work, branch))
     if (done.length === 1) {
-      const branch = /BRANCH=(\S+)/.exec(done[0]!)?.[1]
-      if (branch) world.pull(branch)
+      const pushed = /BRANCH=(\S+)/.exec(done[0]!)?.[1]
+      if (pushed) world.pull(pushed)
       return {
         tool: {
           name: 'orchestrator_report',
@@ -272,7 +325,11 @@ async function deploy(
 const tickets = (database: string) =>
   (readAll(database, 'SELECT value FROM ticket') as { value: string }[]).map(
     (row) =>
-      JSON.parse(row.value) as StoredTicket & { id: string; execution?: { name: string; directory: string } },
+      JSON.parse(row.value) as StoredTicket & {
+        id: string
+        execution?: { name: string; directory: string }
+        follows?: { thread: string; own: boolean; closed?: { outcome: string } }[]
+      },
   )
 
 it('routes a GitHub request to a ticket whose worker pushes and opens a PR, replies, wakes on a follow-up and ends on the merge', async () => {
@@ -377,6 +434,30 @@ it('routes a GitHub request to a ticket whose worker pushes and opens a PR, repl
     expect(posted.filter((body) => body.includes(ACKNOWLEDGEMENT))).toHaveLength(1)
     expect(posted).toHaveLength(2)
     expect(model.seen.replies).toBe(1)
+    expect(world.unmatched().map((call) => call.argv.join(' '))).toEqual([])
+
+    // Alice asks for more on the Issue: the ended ticket resumes. Its worker's PR from another branch is refused before gh
+    // runs, with the ticket's branch named; its PR from that branch binds as the ticket's second own PR.
+    world.comment(503, README)
+    const second = await until(
+      'the second PR bound',
+      () =>
+        tickets(database)
+          .find((item) => item.id === ticket.id)
+          ?.follows?.find((follow) => follow.thread === `github:${SECOND_PR}`),
+      POLL_MS,
+    ).catch(diagnose)
+    expect(second).toEqual({ thread: `github:${SECOND_PR}`, own: true })
+    expect(tickets(database)[0]?.follows).toEqual([
+      { thread: `github:${PR}`, own: true, closed: expect.objectContaining({ outcome: 'merged' }) },
+      { thread: `github:${SECOND_PR}`, own: true },
+    ])
+    expect(model.seen.refusal).toContain(
+      `This ticket's PRs use branch ${branch}; push your commits there and open the PR with gh pr create --head ${branch}.`,
+    )
+    const opened = world.calls().filter((call) => call.argv[0] === 'pr' && call.argv[1] === 'create')
+    expect(opened.map((call) => call.argv.at(-1))).toEqual([branch, branch])
+    expect(tickets(database)).toHaveLength(1)
     expect(world.unmatched().map((call) => call.argv.join(' '))).toEqual([])
   } finally {
     await run?.stop()

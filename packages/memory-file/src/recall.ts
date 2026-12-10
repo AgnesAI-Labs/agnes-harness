@@ -44,7 +44,10 @@ function recall(
       const visible = chunks.get(hit.doc) ?? chunkView(doc.file, doc.view)
       chunks.set(hit.doc, visible)
       const part = visible[hit.ord]
-      if (part && part.text === hit.text) hits.push({ layer, ...part, score: hit.score })
+      if (!part || part.text !== hit.text) continue
+      // The heading path only feeds ranking; hits keep the fields they always had.
+      const { title: _title, ...rest } = part
+      hits.push({ layer, ...rest, score: hit.score })
     }
   }
   collect('workspace')

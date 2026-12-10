@@ -31,7 +31,7 @@ it.each([
   roots.push(root)
   const output = join(root, 'runtime')
   await copyBundledPlugins(output)
-  expect(OPTIONAL_BUNDLED_PACKAGES.map((pkg) => pkg.name)).toEqual(['jev-loop', 'judgment'])
+  expect(OPTIONAL_BUNDLED_PACKAGES.map((pkg) => pkg.name)).toEqual(['jev-loop', 'judgment', 'knowledge'])
   // The release digest is the same formula boot would otherwise compute over the final payload.
   const payload = { root: output, path: `bundled-plugins/${helper.name}` }
   expect(bundledPluginDigest(payload)).toBe(hashDirectory(join(output, payload.path)))
@@ -198,6 +198,30 @@ it('ships the optional judgment payload with its callable plugin and release dig
   expect(bundle).toMatch(/^export \{[^}]*\bjudgmentPlugin\b[^}]*\}/m)
   expect(bundle).toContain('from "@agnes/extension-api"')
   expect(bundle).not.toContain('from "@agnes/core"')
+})
+
+it('ships the optional knowledge payload with a bundle generated from packages/knowledge', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agnes-knowledge-delivery-'))
+  roots.push(root)
+  await copyBundledPlugins(root)
+  const payload = join(root, 'bundled-plugins', 'knowledge')
+  expect((await readdir(payload)).sort()).toEqual([
+    'LICENSE',
+    'NOTICE',
+    'README.md',
+    'index.mjs',
+    'package.json',
+  ])
+  expect(bundledPluginDigest({ root, path: 'bundled-plugins/knowledge' })).toBe(hashDirectory(payload))
+  expect(JSON.parse(await readFile(join(root, BUNDLED_PLUGIN_DIGESTS), 'utf8'))).toHaveProperty(
+    'bundled-plugins/knowledge',
+    hashDirectory(payload),
+  )
+  // @agnes/extension-api and @agnes/protocol are host-provided; check the bundle text instead of loading it.
+  const bundle = await readFile(join(payload, 'index.mjs'), 'utf8')
+  expect(bundle).toMatch(/^export \{[^}]*\bknowledgePlugin\b[^}]*\}/m)
+  expect(bundle).not.toContain('from "@agnes/core"')
+  expect(bundle).not.toMatch(/from "@agnes\/(?!extension-api"|protocol")/)
 })
 
 it('ships the default Superagent payload with its resource folders, callable plugin and release digest', async () => {

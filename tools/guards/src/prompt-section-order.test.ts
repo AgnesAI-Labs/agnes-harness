@@ -40,7 +40,7 @@ const root = repoRoot()
 const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   id: string
   order: number
-  owner: 'code' | 'base' | 'core' | 'superagent'
+  owner: 'code' | 'base' | 'core' | 'superagent' | 'knowledge'
 }> = [
   // packages/core/src/request/envelope.ts's UNTRUSTED_RULE_SECTION. Prepended ahead of every sorted
   // section rather than sorted in with them, but it still occupies order 0 in the same numbering
@@ -65,6 +65,8 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'jobs:completed', order: 117, owner: 'base' },
   // The MCP search extension's live note naming configured servers still connecting or failed.
   { id: 'mcp:readiness', order: 118, owner: 'base' },
+  // The knowledge base plugin's live note: titles of the workspace's trusted sources.
+  { id: 'knowledge:index', order: 119, owner: 'knowledge' },
   { id: 'agents-md', order: 120, owner: 'base' },
   { id: 'core:permissions', order: 121, owner: 'core' },
   { id: 'core:session-rules', order: 122, owner: 'core' },
@@ -76,8 +78,10 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'skills', order: 160, owner: 'base' },
   { id: 'plan-mode', order: 162, owner: 'base' },
   { id: 'persistent-goal', order: 164, owner: 'base' },
+  { id: 'core:context-permission', order: 167, owner: 'core' },
   { id: 'session-query', order: 168, owner: 'base' },
-  { id: 'core:context-permission', order: 169, owner: 'core' },
+  // The knowledge base plugin's fixed rules for answering from its results.
+  { id: 'knowledge', order: 169, owner: 'knowledge' },
   { id: 'channel-style', order: 170, owner: 'code' },
   // packages/core/src/loop/request-options.ts: a loop's own system text, after everything else.
   // packages/superagent's context hook: its prompt section after channel style, and its one live note right after it.
@@ -142,26 +146,34 @@ describe('prompt section order table has one claimant per order, across both con
       if (s.owner === 'base') expect(seenBaseIds.has(s.id), s.id).toBe(true)
   })
 
-  it('packages/superagent registers its context-hook sections at the orders the table gives them', () => {
-    const byId = new Map(CANONICAL_PROMPT_SECTIONS.map((s) => [s.id, s]))
-    const seen = new Set<string>()
-    for (const f of listSourceFiles(join(root, 'packages/superagent/src'))) {
-      if (isTestFile(f)) continue
-      const text = readFileSync(f, 'utf8')
-      if (!/hooks\.register\(\s*['"]context['"]/.test(text)) continue
-      for (const { id, order } of extract(HOOK_SECTION_RE, text)) {
-        const row = byId.get(id)
-        expect(
-          row?.owner,
-          `${relative(root, f)} writes section '${id}' that the table does not give it`,
-        ).toBe('superagent')
-        expect(order, `${relative(root, f)} writes '${id}' at order ${order}`).toBe(row?.order)
-        seen.add(id)
+  // Plugin packages that register context-hook sections: each may write only the rows the table
+  // gives it, at their orders, and must keep writing every one of them.
+  it.each([
+    ['superagent', 'packages/superagent/src'],
+    ['knowledge', 'packages/knowledge/src'],
+  ] as const)(
+    'packages/%s registers its context-hook sections at the orders the table gives them',
+    (owner, dir) => {
+      const byId = new Map(CANONICAL_PROMPT_SECTIONS.map((s) => [s.id, s]))
+      const seen = new Set<string>()
+      for (const f of listSourceFiles(join(root, dir))) {
+        if (isTestFile(f)) continue
+        const text = readFileSync(f, 'utf8')
+        if (!/hooks\.register\(\s*['"]context['"]/.test(text)) continue
+        for (const { id, order } of extract(HOOK_SECTION_RE, text)) {
+          const row = byId.get(id)
+          expect(
+            row?.owner,
+            `${relative(root, f)} writes section '${id}' that the table does not give it`,
+          ).toBe(owner)
+          expect(order, `${relative(root, f)} writes '${id}' at order ${order}`).toBe(row?.order)
+          seen.add(id)
+        }
       }
-    }
-    for (const s of CANONICAL_PROMPT_SECTIONS)
-      if (s.owner === 'superagent') expect(seen.has(s.id), s.id).toBe(true)
-  })
+      for (const s of CANONICAL_PROMPT_SECTIONS)
+        if (s.owner === owner) expect(seen.has(s.id), s.id).toBe(true)
+    },
+  )
 
   it('every literal section in packages/core/src claims its canonical row', () => {
     const byId = new Map(CANONICAL_PROMPT_SECTIONS.map((s) => [s.id, s]))

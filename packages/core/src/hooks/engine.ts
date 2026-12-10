@@ -18,8 +18,12 @@ import { authorHookReturn } from './returns.js'
 
 /** Host-private, non-wire capability read only by the bundled hooks runner adapter. */
 export const WORKSPACE_HOOK_SANDBOX: unique symbol = Symbol('agnes.workspace-hook-sandbox')
-/** Host-private sentinel for a pre-registered adapter with no participant this invocation. */
-export const HOOK_UNHANDLED: unique symbol = Symbol('agnes.hook-unhandled')
+/**
+ * Sentinel for a pre-registered adapter with no participant this invocation. A registry symbol:
+ * the source-mode package loader evaluates @agnes/base against its own copy of this module, and a
+ * module-local symbol from that copy would read as an invalid return. Returning it only opts out.
+ */
+export const HOOK_UNHANDLED: unique symbol = Symbol.for('agnes.hook-unhandled')
 
 // The engine fills platform itself (assembly-time facts handed in at construction), so a dispatch
 // caller never supplies it - one source, one snapshot, identical for every hook of the kernel.

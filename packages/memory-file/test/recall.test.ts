@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { MemoryFilePort, MemoryRecallQuery, MemoryValidityView } from '@agnes/extension-api'
+import { lastRebuild, rebuildAll } from '@agnes/lexical-search'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chunkView } from '../src/chunker.js'
-import { file } from '../src/content.js'
+import { file, hash } from '../src/content.js'
 import {
   buildView,
   createDefaultPipeline,
@@ -178,6 +179,9 @@ describe('file memory recall', () => {
         text: 'Visible lighthouse\nsecond line',
       },
     ])
+    expect((await f.recall(1, 'notes')).hits.map((hit) => hit.text)).toContain(
+      'Visible lighthouse\nsecond line',
+    )
     expect((await f.recall(1, 'observatory')).hits).toHaveLength(1)
     valid = false
     expect((await f.recall(1, 'observatory')).hits).toEqual([])
@@ -576,10 +580,175 @@ describe('file memory recall', () => {
     expect((await fresh.recall(4, 'example')).hits).toHaveLength(1)
   })
 
-  it('splits long headings and paragraphs without splitting a Unicode code point', () => {
+  it('splits paragraphs under their heading path without splitting a Unicode code point', () => {
     const entry = file('topic.md', '# title\n' + 'a'.repeat(599) + '🐕end\n\nnext')
     const chunks = chunkView(entry, buildView(entry, [], 'read'))
-    expect(chunks.map((chunk) => chunk.text)).toEqual(['# title', 'a'.repeat(599), '🐕end', 'next'])
-    expect(chunks.map((chunk) => chunk.lineStart)).toEqual([1, 2, 2, 4])
+    expect(chunks.map((chunk) => chunk.text)).toEqual(['a'.repeat(599), '🐕end', 'next'])
+    expect(chunks.map((chunk) => chunk.lineStart)).toEqual([2, 2, 4])
+    expect(chunks.map((chunk) => chunk.title)).toEqual(['title', 'title', 'title'])
+  })
+
+  it.each([
+    {
+      name: 'headings without a body keep their own lines',
+      content: '# A\n## B ##\n# C\nbody',
+      chunks: [
+        { text: '# A', lineStart: 1, lineEnd: 1 },
+        { text: '## B ##', lineStart: 2, lineEnd: 2 },
+        { text: 'body', lineStart: 4, lineEnd: 4, title: 'C' },
+      ],
+    },
+    {
+      name: 'a closing # run',
+      content: '# 部署\n## 回滚 ##\n正文',
+      chunks: [{ text: '正文', lineStart: 3, lineEnd: 3, title: '部署 / 回滚' }],
+    },
+    {
+      name: 'an empty subheading',
+      content: '# A\n##\nbody',
+      chunks: [{ text: 'body', lineStart: 3, lineEnd: 3, title: 'A' }],
+    },
+    {
+      name: 'an empty top heading',
+      content: '# A\n#\nbody',
+      chunks: [
+        { text: '# A', lineStart: 1, lineEnd: 1 },
+        { text: 'body', lineStart: 3, lineEnd: 3 },
+      ],
+    },
+    {
+      name: 'text before any heading and a # inside the heading text',
+      content: 'intro\n\n  ### C# \t\nbody\n## Up\n\ntail',
+      chunks: [
+        { text: 'intro', lineStart: 1, lineEnd: 1 },
+        { text: 'body', lineStart: 4, lineEnd: 4, title: 'C#' },
+        { text: 'tail', lineStart: 7, lineEnd: 7, title: 'Up' },
+      ],
+    },
+    {
+      name: 'a # line inside a fenced code block is body text',
+      content: '## Deploy\n```sh\n# install deps\npnpm i\n```\nafter',
+      chunks: [
+        { text: '```sh', lineStart: 2, lineEnd: 2, title: 'Deploy' },
+        { text: '# install deps', lineStart: 3, lineEnd: 3, title: 'Deploy' },
+        { text: 'pnpm i\n```\nafter', lineStart: 4, lineEnd: 6, title: 'Deploy' },
+      ],
+    },
+    {
+      name: 'a heading-only file',
+      content: '# 仅有标题',
+      chunks: [{ text: '# 仅有标题', lineStart: 1, lineEnd: 1 }],
+    },
+  ])('titles paragraphs with their heading path: $name', ({ content, chunks }) => {
+    const entry = file('topic.md', content)
+    expect(chunkView(entry, buildView(entry, [], 'read'))).toEqual(
+      chunks.map((chunk) => ({ path: 'topic.md', ...chunk })),
+    )
+  })
+
+  it('carries headings across hidden text but never takes one from an inserted notice', () => {
+    const content = '# Notes\n\nsecret\n\nVisible lighthouse'
+    const entry = file('topic.md', content)
+    const start = content.indexOf('secret')
+    const view = buildView(
+      entry,
+      [{ start, end: start + 6, appliesTo: 'both', reason: 'private', notice: '# Phantom' }],
+      'read',
+    )
+    expect(view.content).toContain('# Phantom')
+    expect(chunkView(entry, view)).toEqual([
+      { path: 'topic.md', text: 'Visible lighthouse', lineStart: 5, lineEnd: 5, title: 'Notes' },
+    ])
+  })
+
+  it('recalls paragraphs by their heading path and returns hits without a title', async () => {
+    const f = fixture()
+    await f.session.configure({ mode: 'auto' })
+    await f.port(0).write(join(f.root, 'deploy.md'), '# 部署\n## 回滚\n正文')
+    await f.port(0).write(join(f.root, 'heading.md'), '# 仅有标题')
+    await f.port(0).write(join(f.root, 'lighthouse.md'), 'keeper rota')
+    const titled = (await f.recall(1, '回滚')).hits
+    expect(titled).toMatchObject([{ path: 'deploy.md', text: '正文', lineStart: 3, lineEnd: 3 }])
+    expect(Object.keys(titled[0] ?? {}).sort()).toEqual([
+      'layer',
+      'lineEnd',
+      'lineStart',
+      'path',
+      'score',
+      'text',
+    ])
+    expect((await f.recall(1, '仅有标题')).hits).toMatchObject([{ path: 'heading.md', text: '# 仅有标题' }])
+    expect((await f.recall(1, 'lighthouse')).hits).toMatchObject([
+      { path: 'lighthouse.md', text: 'keeper rota' },
+    ])
+  })
+
+  it('rebuilds an index chunked without heading paths once, then recalls without writing', async () => {
+    const content = '# 部署\n## 回滚\n正文 rollback steps'
+    const fresh = fixture()
+    await fresh.session.configure({ mode: 'auto' })
+    await fresh.port(0).write(join(fresh.root, 'deploy.md'), content)
+    expect((await fresh.recall(1, 'rollback')).hits).toHaveLength(1)
+    const f = fixture()
+    await f.session.configure({ mode: 'auto' })
+    await f.port(0).write(join(f.root, 'deploy.md'), content)
+    expect((await f.recall(1, 'rollback')).hits).toHaveLength(1)
+    const entry = f.store.files().find((candidate) => candidate.path === 'deploy.md')
+    if (!entry) throw new Error('deploy.md was not written')
+    const view = buildView(entry, [], 'read')
+    // The fingerprint and chunks an index built before heading paths holds for this file.
+    const old = hash(JSON.stringify([entry.hash, view.content, view.segments]))
+    const db = new DatabaseSync(f.meta.pathOf('index.sqlite'))
+    clean.push(() => db.close())
+    rebuildAll(db, [
+      {
+        doc: 'deploy.md',
+        fingerprint: old,
+        chunks: [
+          { text: '# 部署', lineStart: 1, lineEnd: 1 },
+          { text: '## 回滚', lineStart: 2, lineEnd: 2 },
+          { text: '正文 rollback steps', lineStart: 3, lineEnd: 3 },
+        ],
+      },
+    ])
+    db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('files',?)").run(
+      JSON.stringify({ 'deploy.md': old }),
+    )
+    // An index from before heading paths records no chunking version.
+    db.exec("DELETE FROM meta WHERE key='chunking'")
+    expect(f.internal.inspectIndexedChunks()).toHaveLength(3)
+    expect((await f.recall(2, '回滚')).hits).toMatchObject([{ text: '正文 rollback steps' }])
+    expect(f.internal.inspectIndexedChunks()).toEqual(fresh.internal.inspectIndexedChunks())
+    const note = lastRebuild(db)
+    expect(note).toMatchObject({ reason: 'schema', docs: 1, chunks: 1 })
+    expect(note).not.toHaveProperty('from')
+    const version = () => db.prepare('PRAGMA data_version').get()?.data_version
+    const before = version()
+    for (let turn = 0; turn < 60; turn++) await f.recall(3, turn % 2 ? '回滚' : 'rollback')
+    expect(version()).toBe(before)
+  })
+
+  it('records the cause of each rebuild and catches up an outside edit without one', async () => {
+    const f = fixture()
+    await f.session.configure({ mode: 'auto' })
+    const path = join(f.root, 'topic.md')
+    await f.port(0).write(path, 'green mountain')
+    const db = new DatabaseSync(f.meta.pathOf('index.sqlite'))
+    clean.push(() => db.close())
+    const created = lastRebuild(db)
+    expect(created).toMatchObject({ reason: 'new' })
+    writeFileSync(path, 'blue lake')
+    expect((await f.recall(1, 'lake')).hits).toMatchObject([{ text: 'blue lake' }])
+    expect(lastRebuild(db)).toEqual(created)
+    // Another chunking changes every fingerprint as well.
+    db.exec(`UPDATE meta SET value='older' WHERE key='chunking';
+      UPDATE meta SET value='{"topic.md":"older"}' WHERE key='files'`)
+    expect((await f.recall(2, 'lake')).hits).toMatchObject([{ text: 'blue lake' }])
+    expect(lastRebuild(db)).toMatchObject({ reason: 'schema', from: 'older', docs: 1, chunks: 1 })
+    db.exec("DELETE FROM meta WHERE key='files'")
+    expect((await f.recall(3, 'lake')).hits).toMatchObject([{ text: 'blue lake' }])
+    expect(lastRebuild(db)).toMatchObject({ reason: 'new', docs: 1, chunks: 1 })
+    expect(await rebuildMemoryIndex(f.session)).toEqual({ indexedEntries: 1 })
+    expect(lastRebuild(db)).toMatchObject({ reason: 'explicit', docs: 1, chunks: 1 })
   })
 })

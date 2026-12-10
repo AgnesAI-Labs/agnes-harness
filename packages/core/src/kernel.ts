@@ -170,6 +170,8 @@ export type KernelOptions = {
   onRunFailure?: SessionDeps['onRunFailure']
   logger?: Logger
   agnesVersion?: string
+  /** Host-resolved session owner by session key, asked per tool call; undefined when unknown. */
+  sessionPrincipal?: SessionDeps['sessionPrincipal']
   leaseTtlMs?: number
   /** Shared reconcile gate handed to every session this Kernel assembles, including descendants. */
   quiet?: NonNullable<SessionImpl['d']['quiet']>
@@ -771,6 +773,7 @@ export class Kernel {
           : {}),
         logger,
         ...(this.o.onRunFailure ? { onRunFailure: this.o.onRunFailure } : {}),
+        ...(this.o.sessionPrincipal ? { sessionPrincipal: this.o.sessionPrincipal } : {}),
         invariants: this.invariants,
         segments,
         ...(this.o.timers ? { timers: this.o.timers } : {}),

@@ -32,7 +32,8 @@ import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { createNetFetch } from '../adapters/index.js'
 import type { ComputerUseHost } from '../computer-use/index.js'
 import { capabilityEnabled } from '../profile/session-capabilities.js'
-import { createSessionHookPort, readTelemetryConsent } from '../sessions/session-hooks.js'
+import { createSessionHookPort, hookSessionRef, readTelemetryConsent } from '../sessions/session-hooks.js'
+import { createSessionPrincipal, type SessionPrincipal } from '../sessions/session-principal.js'
 import { scopeWithGeneration } from './child-agents.js'
 import { hostCommandPathScope } from './command-path-scope.js'
 import type { AssemblyContext } from './context.js'
@@ -217,19 +218,18 @@ function createKernelHooksFactory(
   presets: PresetCatalog,
   extensionSessions: ExtensionSessions<HookPort>,
   discoveredResources: WeakMap<SessionImpl, readonly ResourceEntry[]>,
+  sessionPrincipal: SessionPrincipal,
 ) {
   const { deps } = ctx
   const { publicationDispatch } = ctx.gates
   return extensionSessions.factory(
     (session: SessionImpl) =>
-      Object.freeze({
-        key: session.key,
-        lane: session.lane,
-        workspaceRoot: session.workspaceRoot,
+      hookSessionRef(session, {
         telemetryConsent: readTelemetryConsent(
           resolvePreset(session.preset.name, presets.presets, { limits: ctx.profile.limits }).doc,
         ),
         telemetryConsentPendingAudit: presets.profileConsent !== undefined,
+        principal: sessionPrincipal(session.key),
       }),
     (session: SessionImpl, sessionRef, engine: HookEngine) =>
       createSessionHookPort(
@@ -315,6 +315,8 @@ export async function createKernel(
     : undefined
   const sessionChannelLease = createSessionChannelLease()
   const extensionSessions = new ExtensionSessions<HookPort>()
+  // One owner lookup per profile: hooks read it once as the session opens, tools on every call.
+  const sessionPrincipal = createSessionPrincipal(ctx.profile.dataDir)
   const { compaction, loop, systemPromptProvider } = await selectCoreProviders(ctx, pluginTree, view)
   const memory = sessionMemory(ctx, pluginTree, input.refinement, input.pkgs.grants)
   const toolProviderCatalog = (kind: 'tool-runtime' | 'tool-policy') =>
@@ -405,6 +407,7 @@ export async function createKernel(
       }),
     clock,
     agnesVersion: deps.agnesVersion ?? '0.0.0',
+    sessionPrincipal,
     hookLeaseFor: (source) =>
       source === 'agnes/observability'
         ? observabilityLease.view()
@@ -424,7 +427,13 @@ export async function createKernel(
     // A spawned child's run is its own turn: activation waits for it, and one started while an
     // activation holds the gate queues behind it.
     detachedChildRun: async (run) => (await activationBarrier.enqueue('turn').start()).run(run),
-    hooksFactory: createKernelHooksFactory(ctx, presets, extensionSessions, discoveredResources),
+    hooksFactory: createKernelHooksFactory(
+      ctx,
+      presets,
+      extensionSessions,
+      discoveredResources,
+      sessionPrincipal,
+    ),
     ...(compaction ? { compaction } : {}),
     ...(ctx.profile.limits['lease.ttl_ms'] !== undefined
       ? { leaseTtlMs: ctx.profile.limits['lease.ttl_ms'] }

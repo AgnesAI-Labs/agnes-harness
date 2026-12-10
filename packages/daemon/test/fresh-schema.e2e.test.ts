@@ -203,10 +203,11 @@ describe('fresh data directory schema', () => {
       expect(db['tables/metadata_3a_40agnes_2fbase.db'].tables).toEqual(['persistence_kv'])
 
       const history = db['history-index.db']
-      expect(history.version).toBe(5)
+      expect(history.version).toBe(6)
       expect(history.columns.sessions).toContain('principal')
       expect(history.tables).not.toContain('readers')
       expect(history.tables).not.toContain('docs_fts_content')
+      expect(history.tables).not.toContain('docs_en_content')
 
       const tableFiles = readdirSync(join(dir, 'tables')).filter((f) => f.endsWith('.db'))
       expect(tableFiles.length).toBeGreaterThan(0)

@@ -4,6 +4,7 @@ export function publicPluginFailureReason(reason: string): string {
     return 'Plugin export is missing.'
   if (/api.*(?:range|mismatch|incompatib)|(?:range|mismatch).*api/i.test(reason))
     return 'Plugin API range is incompatible.'
+  if (reason === 'dependency-missing') return 'A required plugin service is missing.'
   if (/missing[-_ ]?inject|inject.*(?:missing|unavailable)|missing.*(?:service|dependency)/i.test(reason))
     return 'A required plugin service is missing.'
   if (/schema|invalid.*config|config.*invalid/i.test(reason)) return 'Plugin configuration schema is invalid.'

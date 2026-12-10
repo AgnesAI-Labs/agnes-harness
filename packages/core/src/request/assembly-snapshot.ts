@@ -65,7 +65,7 @@ export function permissionSection(history: ContextHistory): PromptSection | unde
   if (!committedPrefix(history).changedAuthority) return
   return {
     id: 'core:context-permission',
-    order: 169,
+    order: 167,
     source: 'core',
     delivery: 'live-note',
     text:

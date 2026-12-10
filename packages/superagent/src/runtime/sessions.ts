@@ -55,9 +55,13 @@ export interface SessionAdapter {
   ensureOrchestrator(): Promise<string>
   ensureWorker(ticket: Ticket, dir: string): Promise<string>
   cancel(sessionId: string): Promise<void>
-  state(
-    sessionId: string,
-  ): Promise<{ running: boolean; pending: { commandId?: string; itemId: string }[]; jobs: number }>
+  /** `running` is a turn that runs; `parked`, one that waits on a decision, which does not count as running. */
+  state(sessionId: string): Promise<{
+    running: boolean
+    parked: boolean
+    pending: { commandId?: string; itemId: string }[]
+    jobs: number
+  }>
   dropPending(sessionId: string, itemIds: readonly string[]): Promise<void>
 }
 
@@ -388,6 +392,7 @@ export class Sessions implements SessionAdapter {
     const [ui, jobs] = await Promise.all([sessionHead(session), this.jobs(sessionId)])
     return {
       running: ui.opState !== null && !ui.opState.parked,
+      parked: !!ui.opState?.parked,
       pending: (ui.pendingInputs ?? []).map((item) => ({
         itemId: item.itemId,
         ...(item.commandId ? { commandId: item.commandId } : {}),

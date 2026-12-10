@@ -112,6 +112,18 @@ const failFrame = (store: CompositeTargetStore, artifact: RuntimeTargetArtifact)
   })
 
 describe('package state after a failed target', () => {
+  it('requires worker confirmation for automatic rollback to a reviewed target', async () => {
+    const { store, activation, first } = setup({ settle: { timeoutMs: 10, intervalMs: 2 } })
+    store.publishDesired(bad())
+    await expect(
+      activation.reconcile({
+        ...input('pkg-a'),
+        operation: 'rollback',
+        rollbackTargetDigest: first.digest,
+      }),
+    ).resolves.toMatchObject({ error: { code: 'E_PACKAGE_STATE' } })
+  })
+
   async function failedThenConfirmed() {
     const ctx = setup({
       settle: { timeoutMs: 500, intervalMs: 2 },

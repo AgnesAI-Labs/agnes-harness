@@ -28,7 +28,8 @@ async function setup() {
 }
 
 describe('delivery', () => {
-  it("steers a busy session and follows up an idle one, under the message's command id", async () => {
+  // Nobody sits at a Superagent session, so every input says so: a decision nobody can answer does not park its turn.
+  it("steers a busy session and follows up an idle one, under the message's command id, unattended", async () => {
     const { session, id, delivery } = await setup()
     session.running = true
     expect(await delivery.deliver(id, { id: 'm1', content: 'report', mode: 'steer' })).toEqual({
@@ -39,9 +40,9 @@ describe('delivery', () => {
     session.running = true
     await delivery.deliver(id, { id: 'm3', content: 'queued', mode: 'followUp' })
     expect(session.calls.filter((call) => ['steer', 'followUp'].includes(call.method))).toEqual([
-      { method: 'steer', args: ['report', { commandId: 'superagent:m1' }] },
-      { method: 'followUp', args: ['candidate', { commandId: 'superagent:m2' }] },
-      { method: 'followUp', args: ['queued', { commandId: 'superagent:m3' }] },
+      { method: 'steer', args: ['report', { commandId: 'superagent:m1', unattended: true }] },
+      { method: 'followUp', args: ['candidate', { commandId: 'superagent:m2', unattended: true }] },
+      { method: 'followUp', args: ['queued', { commandId: 'superagent:m3', unattended: true }] },
     ])
   })
 

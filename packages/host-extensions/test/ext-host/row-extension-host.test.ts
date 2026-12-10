@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Context, type Fiber } from '@agnes/cordis'
 import { EXTENSION_ID_PATTERN, type SkillInstallPort, type ToolDef } from '@agnes/extension-api'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
@@ -11,6 +14,7 @@ import {
   pluginRowSource,
   type RowExtensionActivation,
 } from '../../src/ext-host/row-extension-host.js'
+import { pluginStateDirectory } from '../../src/profile/plugin-state.js'
 import type { SkillInstallBridge } from '../../src/resources/skill-install-port.js'
 
 const log = { debug() {}, info() {}, warn() {}, error() {} }
@@ -1082,4 +1086,109 @@ it('lets a live installed hook read only its declared own projection and revokes
   await row.dispose()
   await expect(reader?.readOwn('usage')).rejects.toThrow()
   await root.fiber.dispose()
+})
+
+describe('plugin row reads info.stateDir under plugin-state, keyed by profile and package id', () => {
+  const load = async (pluginStateRoot: string | undefined) => {
+    const root = new Context()
+    const origins = new WeakMap<Fiber, RowOrigin>()
+    const host = createRowExtensionHost({
+      ...(pluginStateRoot ? { pluginStateRoot } : {}),
+      info,
+      log,
+      order: createExtensionOrder(),
+      describePackage: (_pkg, snapshot) => ({ version: snapshot, integrity: 'fixture' }),
+    })
+    host.installRoot(root, { lookup: (fiber) => origins.get(fiber) })
+    const row = async (packageId: string, snapshotId: string) => {
+      let info: import('@agnes/extension-api').ExtensionContext['info'] | undefined
+      const fiber = root.plugin((ctx) => {
+        origins.set(ctx.fiber, {
+          trustTier: 'third-party',
+          packageId,
+          snapshotId,
+          rowId: `ext:${packageId.slice(1)}/main`,
+          exportName: 'main',
+          declaredProvides: [],
+        })
+        info = (ctx as unknown as { self: import('@agnes/extension-api').ExtensionContext }).self.info
+      })
+      await fiber
+      await fiber.dispose()
+      return { info: info as import('@agnes/extension-api').ExtensionContext['info'] }
+    }
+    return { row, close: () => root.fiber.dispose() }
+  }
+
+  it('creates one private directory per package id, shared across versions, on first read', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'agh-plugin-state-'))
+    const stateRoot = join(dataDir, 'plugin-state')
+    try {
+      const t = await load(stateRoot)
+      const first = await t.row('@acme/notes', '1.0.0')
+      const expected = pluginStateDirectory(stateRoot, 'test', '@acme/notes')
+      expect(Object.isFrozen(first.info)).toBe(true)
+      expect(existsSync(expected)).toBe(false)
+      expect(first.info.stateDir).toBe(expected)
+      expect(existsSync(expected)).toBe(true)
+      expect(first.info.stateDir).toBe(expected)
+      const upgraded = await t.row('@acme/notes', '2.0.0')
+      expect(upgraded.info.stateDir).toBe(expected)
+      const other = await t.row('@acme/other', '1.0.0')
+      expect(other.info.stateDir).toBe(pluginStateDirectory(stateRoot, 'test', '@acme/other'))
+      expect(other.info.stateDir).not.toBe(expected)
+      expect(pluginStateDirectory(stateRoot, 'other-profile', '@acme/notes')).not.toBe(expected)
+      expect(expected.startsWith(join(stateRoot, ''))).toBe(true)
+      expect(expected.slice(stateRoot.length + 1)).toMatch(/^[0-9a-f]{32}$/)
+      expect(first.info).toMatchObject({ agnesVersion: '0.0.0', apiVersion: '1.0.0', profileName: 'test' })
+      await t.close()
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps stateDir out of copies of info, so copying it creates no directory', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'agh-plugin-state-'))
+    const stateRoot = join(dataDir, 'plugin-state')
+    try {
+      const t = await load(stateRoot)
+      const { info } = await t.row('@acme/notes', '1.0.0')
+      const expected = pluginStateDirectory(stateRoot, 'test', '@acme/notes')
+      expect(Object.keys(info)).not.toContain('stateDir')
+      expect({ ...info }).not.toHaveProperty('stateDir')
+      expect(JSON.parse(JSON.stringify(info))).not.toHaveProperty('stateDir')
+      expect(structuredClone(info)).not.toHaveProperty('stateDir')
+      expect(existsSync(expected)).toBe(false)
+      expect('stateDir' in info).toBe(true)
+      expect(info.stateDir).toBe(expected)
+      expect(existsSync(expected)).toBe(true)
+      await t.close()
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'creates the directory and its root owner-only (0700)',
+    async () => {
+      const dataDir = mkdtempSync(join(tmpdir(), 'agh-plugin-state-'))
+      const stateRoot = join(dataDir, 'plugin-state')
+      try {
+        const t = await load(stateRoot)
+        const dir = (await t.row('@acme/notes', '1.0.0')).info.stateDir as string
+        expect(statSync(stateRoot).mode & 0o777).toBe(0o700)
+        expect(statSync(dir).mode & 0o777).toBe(0o700)
+        await t.close()
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it('gives no stateDir when the Host has no plugin state root', async () => {
+    const t = await load(undefined)
+    const ctx = await t.row('@acme/notes', '1.0.0')
+    expect('stateDir' in ctx.info).toBe(false)
+    await t.close()
+  })
 })

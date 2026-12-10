@@ -171,6 +171,8 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
   const attached = new Map<string, AttachedFeed>()
   const factRead: (key: string) => ScanRead<import('@agnes/protocol').EventEnvelope> =
     o.sessionFactRead ?? ((key) => (query) => cx.registry.require(key).session.scan(query))
+  // The ledger workers decide create-or-resume by; this read reaches it only under the default persistence.
+  const ledgerRead = o.profile.persistence === undefined ? o.sessionFactRead : undefined
   const cx: AgnesContext = {
     profileFeatures: [...profilePorts.features, ...(effectivePackageAdmin?.service.features ?? [])],
     sessionServices: {
@@ -213,6 +215,12 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
     hasSessionFact: (sessionId: string) =>
       supervisorRegistry.get(sessionId) !== undefined ||
       workspaceCatalog.sessionPath(sessionId) !== undefined,
+    ...(ledgerRead
+      ? {
+          hasSessionLedger: async (sessionId: string) =>
+            (await ledgerRead(sessionId)({ limit: 1 })).length > 0,
+        }
+      : {}),
     configurationReadOnly: (context) =>
       configurationReadOnly(async () =>
         effectivePackageAdmin?.service.call(

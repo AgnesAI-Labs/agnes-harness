@@ -575,6 +575,7 @@ export { createHost, type Host, type HostOptions, type HostSession } from './run
 export {
   assertHostPublication,
   type HostConvergenceReport,
+  HostDependencyMissing,
   HostPublicationError,
   type HostPublicationReport,
   hostInspectionSource,

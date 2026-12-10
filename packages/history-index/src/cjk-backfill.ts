@@ -10,15 +10,27 @@ const read = (db: DatabaseSync, key: string) =>
 const put = (db: DatabaseSync, key: string, value: string | number) =>
   db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)').run(key, String(value))
 
+/**
+ * Reset the CJK table when its tokenizer version changed; the backfill refills it. A rebuild record is
+ * written only when an older version was recorded: without one the tables were just created, and the
+ * schema setup already wrote the record.
+ */
 export function ensureCjk(db: DatabaseSync): void {
   if (read(db, versionKey) === historyTokenizerVersion) return
   transaction(db, () => {
-    if (read(db, versionKey) === historyTokenizerVersion) return
+    const previous = read(db, versionKey)
+    if (previous === historyTokenizerVersion) return
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs_cjk USING fts5(tokens, tokenize='unicode61')")
     db.exec('DELETE FROM docs_cjk')
     put(db, cursorKey, 0)
     put(db, endKey, Number(db.prepare('SELECT max(rowid) AS top FROM docs').get()?.top ?? 0))
     put(db, versionKey, historyTokenizerVersion)
+    if (typeof previous === 'string')
+      put(
+        db,
+        'last_rebuild',
+        JSON.stringify({ reason: 'tokenizer', from: previous, at: new Date().toISOString() }),
+      )
   })
 }
 

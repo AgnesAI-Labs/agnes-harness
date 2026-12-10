@@ -137,6 +137,9 @@
       "path": "packages/history-index"
     },
     {
+      "path": "packages/knowledge-store"
+    },
+    {
       "path": "packages/core/tsconfig.test.json"
     },
     {
@@ -342,6 +345,12 @@
     },
     {
       "path": "packages/judgment-ui"
+    },
+    {
+      "path": "packages/knowledge"
+    },
+    {
+      "path": "packages/knowledge/tsconfig.test.json"
     },
     {
       "path": "packages/superagent"

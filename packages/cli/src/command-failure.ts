@@ -1,4 +1,5 @@
 import { escapeControl, PackageOperationFailure } from '@agnes/cli-tui'
+import { authoringDiagnosticText } from '@agnes/error-sanitization'
 import { AGNES_ERRORS, JSONRPC_ERRORS, publicErrorHelp } from '@agnes/protocol'
 import {
   isResourceOperationFailure,
@@ -29,7 +30,7 @@ export function safeDaemonDisconnectLine(error: unknown): string | undefined {
   return 'DAEMON_CONNECTION_CLOSED: local Daemon connection closed; retry the command.'
 }
 
-// Fixed text per package error code; the daemon's message, hint and references never reach stderr.
+// Fixed text per package error code. Render provider references only after checking their shape.
 const PACKAGE_FAILURES: Readonly<Record<string, string>> = {
   E_PACKAGE_SOURCE: 'the package source was rejected. Check the path or URL and retry.',
   E_PACKAGE_INTEGRITY: 'the package bytes do not match the reviewed integrity. Inspect the package again.',
@@ -47,11 +48,24 @@ const PACKAGE_FAILURES: Readonly<Record<string, string>> = {
 
 /** A failed package operation: map its known code (and the running-package blocker) to fixed text. */
 export function safePackageFailureLine(error: unknown): string | undefined {
-  if (!(error instanceof PackageOperationFailure) || !error.code) return undefined
+  if (!(error instanceof PackageOperationFailure)) return undefined
+  if (error.rollbackMessage) return error.rollbackMessage
+  if (!error.code) return undefined
   if (error.code === 'E_PACKAGE_STATE' && error.blockerReferences.includes('package-running'))
     return 'E_PACKAGE_STATE: the package is still running. Run `agh package disable <id>`, wait until it stops, then retry.'
+  if (error.blockerCodes.includes('profile')) {
+    const references = error.blockerReferences.filter(
+      (ref) =>
+        /^providers\.[A-Za-z0-9_-]+:[A-Za-z0-9_.@/-]+$/.test(ref) &&
+        ref.length <= 128 &&
+        !/[A-Za-z0-9_-]{40,}/.test(ref),
+    )
+    if (references.length)
+      return `${error.code}: The profile or a running session still selects a provider from this package (${references.join(', ')}). Change providers in profile.yaml, close sessions that use it and wait for them to go idle, or restart the daemon, then retry.`
+  }
   const reason = Object.hasOwn(PACKAGE_FAILURES, error.code) ? PACKAGE_FAILURES[error.code] : undefined
-  return reason && `${error.code}: ${reason}`
+  const diagnostics = authoringDiagnosticText(error.diagnostics)
+  return reason && `${error.code}: ${reason}${diagnostics ? `\n${diagnostics}` : ''}`
 }
 
 type RpcFailureShape = Readonly<{

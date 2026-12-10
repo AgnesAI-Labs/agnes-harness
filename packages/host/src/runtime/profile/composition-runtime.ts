@@ -23,7 +23,7 @@ import {
   sameGenerationSourceIdentity,
   withPackageVerification,
 } from '@agnes/package-manager'
-import type { PluginRow, RuntimeTarget } from '@agnes/plugin-runtime/host'
+import type { PluginRow, RuntimeConvergenceRow, RuntimeTarget } from '@agnes/plugin-runtime/host'
 import { createRuntimeGenerationHost, type PluginGenerationStatus } from '../generation/host.js'
 import { generationPackages, selectGenerationSources } from '../generation/packages.js'
 import { projectGenerationStatus } from '../generation/runtime-descriptor.js'
@@ -35,6 +35,7 @@ import type { Host, HostOptions } from '../lifecycle/host.js'
 import {
   assertHostPublication,
   createHostFacade,
+  HostDependencyMissing,
   type HostPublicationReport,
 } from '../lifecycle/host-facade.js'
 import { createHostCallQueue, createIdleCollection, generationIdleMs } from '../lifecycle/host-idle.js'
@@ -59,6 +60,7 @@ import {
   effectiveCompositionTarget,
   profileForComposition,
   projectCompositionRows,
+  retainedBundlePackage,
 } from './composition-selection.js'
 import { mergeCompositionStatuses } from './composition-status.js'
 import { modelCatalogPublisher } from './model-catalog-publication.js'
@@ -146,17 +148,11 @@ export async function createCompositionHost(
       [...containers.values()].flatMap((container) => builtinRows.get(container.host) ?? []),
     )
   const draining = (rows: readonly PluginRow[], tree: ResolvedComposition, host?: Host) => {
-    const loop = tree.selection.loop
-    const source =
-      loop &&
-      host?.kernel.loops.catalog().find((entry) => entry.id === loop.id && entry.version === loop.version)
-        ?.sourcePackage
+    const source = retainedBundlePackage(tree, trustedPackages, host)
     // Only a removed package-provided selected loop makes this composition dormant.
     // Bundles containing solely live resources need no retained code container.
     return (
       !!source &&
-      trustedPackages.has(source) &&
-      (tree.toolScope?.activePackages ?? []).includes(source) &&
       !rows.some((row) => !row.disabled && pluginSnapshotIdentity(row.plugin)?.packageId === source)
     )
   }
@@ -451,11 +447,26 @@ export async function createCompositionHost(
       if (operation !== 'runtime-target') delete container.applied
       try {
         const report = await apply(container)
-        if (report && typeof report === 'object' && 'ok' in report && report.ok === false)
+        if (report && typeof report === 'object' && 'ok' in report && report.ok === false) {
+          const rows =
+            'rows' in report && Array.isArray(report.rows)
+              ? (report.rows as readonly RuntimeConvergenceRow[])
+              : []
+          const waiting = rows.filter((row) => row.state !== 'active' && row.state !== 'disabled')
+          if (
+            waiting.length &&
+            waiting.every(
+              (row) => row.state === 'pending' && /^waiting for services?: /.test(row.reason ?? ''),
+            )
+          )
+            throw new HostDependencyMissing()
           throw new Error('Container did not converge; inspect ordinaryConvergence for row failures')
+        }
         results.push({ compositionHash: container.tree.hash, status: 'applied' })
       } catch (error) {
-        failure ??= error
+        if (!(error instanceof HostDependencyMissing)) {
+          if (failure === undefined || failure instanceof HostDependencyMissing) failure = error
+        } else failure ??= error
         results.push({ compositionHash: container.tree.hash, status: 'failed', error: String(error) })
       }
     }
@@ -465,6 +476,7 @@ export async function createCompositionHost(
       operation,
       ok: results.every((result) => result.status === 'applied'),
       recovery: 'retry-same-input',
+      ...(failure instanceof HostDependencyMissing ? { failurePhase: 'dependency-missing' as const } : {}),
       containers: Object.freeze(results.map((result) => Object.freeze(result))),
     })
     // Live-source admission adds composition isolation without changing legacy publication errors.
@@ -510,6 +522,13 @@ export async function createCompositionHost(
     kernel,
     runtimeTargetSnapshot: () => latestTarget ?? initial.host.runtimeTargetSnapshot!(),
     ordinaryConvergence: () => convergence(),
+    // A retained bundle package keeps serving its own sessions after disable, so its selections
+    // there do not hold the package.
+    providerCatalogs: () =>
+      [...containers.values()].map(({ host, tree }) => {
+        const retained = retainedBundlePackage(tree, trustedPackages, host)
+        return host.providers.catalog().filter((entry) => entry.sourcePackage !== retained)
+      }),
     compositionSessions: liveStatus.sessions,
     securityStatus: () => {
       const initialStatus = initial.host.securityStatus?.()

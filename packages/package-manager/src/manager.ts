@@ -96,6 +96,7 @@ import {
   type RuntimeSnapshotCommitPoint,
   recoverPackageStore,
 } from './store.js'
+import { transactionJournalAbandoned } from './transaction-journal.js'
 import { runTrustGate, verifyInstalledIntegrity } from './trust-gate.js'
 import { dependentUpdateBlockers, updatePackages } from './update.js'
 import { withoutPackageVerification, withPackageVerification } from './verification-operation.js'
@@ -762,6 +763,8 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
       })
     },
     async runtimePluginSnapshots(profileDir) {
+      // This lock-free read would wait forever for a writer killed mid-commit: recover it first.
+      if (transactionJournalAbandoned(profileDir)) await manager.recover(profileDir)
       // One read boundary, as the daemon's reader uses: inventory reads share its verified digests.
       return withPackageVerification(
         () =>

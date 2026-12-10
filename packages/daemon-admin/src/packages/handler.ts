@@ -107,6 +107,7 @@ import { packageReadOperation, readPackageDocs } from './read-operation.js'
 import { Skins } from './skins.js'
 import { packageSourceFailure } from './source-failure.js'
 import { type TrustParams, trustAndRefresh } from './trust-workspace.js'
+import { isRestoringUpdate, type PackageActivationInput, restoreFailedUpdate } from './update-restore.js'
 
 export type PackageActivationActual = PackageInstalledDescriptor['actual']
 export type PackageActivationObservation = Readonly<{
@@ -140,17 +141,13 @@ export type PackageActivationAdapter = Readonly<{
     profile: string,
     packageId: string,
   ): Promise<PackageActivationActual | PackageActivationObservation | undefined>
+  previousTarget?(): RuntimeTargetArtifact | undefined
+  assertProviderRemoval?(packageId: string): Promise<void>
   /** Remove dormant target references and active pins before PackageManager's hard removal gate. */
   prepareRemoval?(profile: string, packageId: string): Promise<void>
-  reconcile(input: {
-    profile: string
-    packageId: string
-    packageIds?: readonly string[]
-    operationId: string
-    operation: 'enable' | 'disable' | 'update' | 'rollback' | 'remove'
-    signal: AbortSignal
-    admission?: import('@agnes/protocol').PermissionEffectAdmission
-  }): Promise<PackageActivationObservation & { error?: PackageAdminError }>
+  reconcile(
+    input: PackageActivationInput,
+  ): Promise<PackageActivationObservation & { error?: PackageAdminError }>
 }>
 
 export type RuntimePinReleaseOutcome = RuntimePinReleaseResult['outcome']
@@ -1451,6 +1448,8 @@ class Service implements PackageAdminService {
       if (!record || packageOperationTerminal(record.operation.state)) return
       const pending = record
       if (pending.cancelRequested || controller.signal.aborted) return await this.cancelled(operationId)
+      if (isRestoringUpdate(pending))
+        return await this.activationFailed(pending, directory, undefined, controller.signal)
       // Explicit local reload re-reads source even when enable is already applied. Recovery still
       // uses the same durable command; a completed command never reaches this scan again.
       if (
@@ -1474,7 +1473,8 @@ class Service implements PackageAdminService {
         const state = pending.request.kind === 'remove' ? 'draining' : 'switching'
         if (!(await this.advance(operationId, state, { committed: true }))) return
         const reconciliation = await this.reconcile(pending, controller.signal)
-        if (reconciliation?.error) return await this.activationFailed(pending, directory, reconciliation)
+        if (reconciliation?.error)
+          return await this.activationFailed(pending, directory, reconciliation, controller.signal)
         return await this.completeFromInventory(pending, directory, reconciliation)
       }
       // Remove without a staging fact is deliberately ambiguous: record the installed target
@@ -1556,7 +1556,8 @@ class Service implements PackageAdminService {
         }),
       )
       const reconciliation = await this.reconcile(executing, controller.signal)
-      if (reconciliation?.error) return await this.activationFailed(executing, directory, reconciliation)
+      if (reconciliation?.error)
+        return await this.activationFailed(executing, directory, reconciliation, controller.signal)
       return await this.completeFromInventory(executing, directory, reconciliation)
     } catch (error) {
       if (controller.signal.aborted || packageError(error).code === 'E_PACKAGE_CANCELLED') {
@@ -1781,6 +1782,7 @@ class Service implements PackageAdminService {
 
   private async assertRemovalReady(profile: string, packageId: string): Promise<void> {
     if (!this.options.activation) throw removalRefusal('activation-unavailable', packageId)
+    await this.options.activation.assertProviderRemoval?.(packageId)
     const observed = normalizeObservation(await this.options.activation.actual(profile, packageId))
     // `stopped()` is the adapter's precise assertion that nothing is running *or about to run*.
     // Client-only modules can remain visually `starting` while their roster settles, even after
@@ -1817,9 +1819,11 @@ class Service implements PackageAdminService {
         )
           ? 'yes'
           : 'no'
-      case 'update':
+      case 'update': {
         if (!dependentUpdatesApplied(record.request.params, inventory)) return 'no'
         if (!row || row.entry.integrity !== record.request.params.expectedIntegrity) return 'no'
+        const source = record.request.params.source as PackageSource
+        if (row.entry.source.type !== source.type || row.entry.source.ref !== source.ref) return 'no'
         if (record.request.params.activation !== undefined) {
           const activation = record.request.params.activation as Record<string, unknown>
           const trust = activation.trust as Record<string, unknown>
@@ -1831,6 +1835,7 @@ class Service implements PackageAdminService {
             : 'no'
         }
         return 'yes'
+      }
       case 'trust':
         return row?.trusted &&
           row.entry.integrity === record.request.params.expectedIntegrity &&
@@ -2000,42 +2005,44 @@ class Service implements PackageAdminService {
   private async activationFailed(
     record: StoredPackageOperation,
     directory: string,
-    reconciliation: PackageActivationObservation & { error?: PackageAdminError },
+    reconciliation: (PackageActivationObservation & { error?: PackageAdminError }) | undefined,
+    signal: AbortSignal,
   ): Promise<void> {
+    const operationId = record.operation.operationId
+    const { error = record.operation.error, ...observation } = reconciliation ?? { actual: 'failed' as const }
+    const restored =
+      this.options.activation &&
+      (await restoreFailedUpdate(
+        {
+          manager: this.options.manager,
+          activation: this.options.activation,
+          markRestoring: async (rollbackTargetIntegrity) => {
+            await this.update(operationId, (value) =>
+              withOperationState(value, {
+                state: 'switching',
+                now: this.options.clock(),
+                recovery: { rollbackTargetIntegrity },
+                ...(error ? { error } : {}),
+              }),
+            )
+          },
+        },
+        record,
+        directory,
+        signal,
+      ))
     const inventory = await this.options.manager.inventory(directory)
     const installed = (await this.projectInventory(record.operation.profile, inventory)).find(
       (entry) => entry.id === record.request.params.id,
     )
-    await this.update(record.operation.operationId, (value) =>
+    await this.update(operationId, (value) =>
       withOperationState(value, {
-        state: 'failed',
+        state: restored ? 'rolled-back' : 'failed',
         now: this.options.clock(),
         ...(installed
-          ? {
-              installed: {
-                ...installed,
-                actual: reconciliation.actual,
-                ...(reconciliation.actualVersion === undefined
-                  ? {}
-                  : { actualVersion: reconciliation.actualVersion }),
-                ...(reconciliation.actualIntegrity === undefined
-                  ? {}
-                  : { actualIntegrity: reconciliation.actualIntegrity }),
-                ...(reconciliation.actualReason === undefined
-                  ? {}
-                  : { actualReason: reconciliation.actualReason }),
-                ...(reconciliation.cleanupPending === undefined
-                  ? {}
-                  : { cleanupPending: reconciliation.cleanupPending }),
-                ...(reconciliation.draining === undefined ? {} : { draining: reconciliation.draining }),
-              },
-            }
+          ? { installed: { ...installed, ...(normalizeObservation(restored) ?? observation) } }
           : {}),
-        error: reconciliation.error ?? {
-          code: 'E_PACKAGE_STATE',
-          safeMessage: safeMessage.E_PACKAGE_STATE,
-          blockers: [],
-        },
+        error: error ?? { code: 'E_PACKAGE_STATE', safeMessage: safeMessage.E_PACKAGE_STATE, blockers: [] },
       }),
     )
     await this.refreshClientModules(

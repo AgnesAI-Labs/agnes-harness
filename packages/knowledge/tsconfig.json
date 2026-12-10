@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "outDir": "dist" },
+  "include": ["src/**/*.ts"],
+  "references": [
+    { "path": "../extension-api" },
+    { "path": "../knowledge-store" },
+    { "path": "../lexical-search" },
+    { "path": "../plugin-runtime" },
+    { "path": "../protocol" }
+  ]
+}

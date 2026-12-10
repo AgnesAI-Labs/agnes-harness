@@ -82,6 +82,7 @@ describe('package plugin loader', () => {
       },
       capabilityHash: snapshot.capabilityHash,
       trusted: true,
+      enabled: true,
       blockers: [],
     } as unknown as InstalledPackage
     const inventory = { profile: snapshot.profile, hash: 'fixture', packages: [pkg] } as InstalledInventory
@@ -108,7 +109,12 @@ describe('package plugin loader', () => {
       runtimePluginSnapshotsFromPins(inventory, [
         { ...active, pinId: activeRuntimePinId(historical), snapshot: historical },
       ]),
-    ).toMatchObject([{ snapshot: { directory: snapshot.directory }, enabled: false, trusted: true }])
+    ).toMatchObject([{ snapshot: { directory: snapshot.directory }, enabled: true, trusted: true }])
+    expect(
+      runtimePluginSnapshotsFromPins({ ...inventory, packages: [{ ...pkg, enabled: false }] }, [
+        { ...active, pinId: activeRuntimePinId(historical), snapshot: historical },
+      ]),
+    ).toMatchObject([{ enabled: false, trusted: true }])
     expect(
       runtimePluginSnapshotsFromPins({ ...inventory, packages: [{ ...pkg, trusted: false }] }, [active]),
     ).toEqual([])

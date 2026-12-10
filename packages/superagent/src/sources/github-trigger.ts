@@ -64,6 +64,9 @@ export const IssueSchema = CommentSchema.extend({
   pull_request: z.looseObject({ url: z.string() }).nullish(),
 })
 export type GithubIssue = z.infer<typeof IssueSchema>
+/** True for an Issue, not a PR, that is closed: its body and comments start no work, so a backlog read late opens no tickets. */
+export const closedIssue = (issue: Pick<GithubIssue, 'state' | 'pull_request'>): boolean =>
+  !issue.pull_request && issue.state === 'closed'
 type Opened = Pick<GithubIssue, 'number' | 'title' | 'body' | 'user' | 'created_at' | 'html_url'>
 export interface PullRef {
   number: number

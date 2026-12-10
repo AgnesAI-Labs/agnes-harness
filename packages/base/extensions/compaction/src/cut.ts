@@ -21,8 +21,12 @@ function previousCutPoint(nodes: readonly SurfaceNode[], from: number): number {
   return -1
 }
 
+/** The turn's input: the nearest user message that is not a runtime note written after it. */
 function turnStart(nodes: readonly SurfaceNode[], from: number): number {
-  for (let index = from; index >= 0; index--) if (nodes[index]?.type === 'user/message') return index
+  for (let index = from; index >= 0; index--) {
+    const node = nodes[index]
+    if (node?.type === 'user/message' && node.messageKind !== 'runtime_context') return index
+  }
   return -1
 }
 

@@ -23,7 +23,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'plugin-helper',
     id: '@agnes/plugin-helper',
-    version: '0.2.52',
+    version: '0.2.53',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/plugin-helper',
   },
@@ -91,6 +91,16 @@ export const OPTIONAL_BUNDLED_PACKAGES: readonly BundledPackage[] = Object.freez
     ref: 'file:./bundled-plugins/judgment',
     sourcePath: 'package-manager/bundled-plugins/judgment',
     build: 'pnpm --filter @agnes/package-manager build:judgment-payload',
+  },
+  {
+    name: 'knowledge',
+    id: '@agnes/knowledge',
+    version: '0.1.0',
+    license: 'Apache-2.0',
+    ref: 'file:./bundled-plugins/knowledge',
+    // index.mjs is generated from packages/knowledge and is not committed.
+    sourcePath: 'package-manager/bundled-plugins/knowledge',
+    build: 'pnpm --filter @agnes/package-manager build:knowledge-payload',
   },
 ])
 

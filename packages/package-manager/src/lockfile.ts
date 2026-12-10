@@ -56,6 +56,12 @@ function ownerIsDead(file: string): boolean {
   }
 }
 
+/** Whether a running process (this one included) holds the profile's package lock. */
+export function packageLockHeld(profileDir: string): boolean {
+  const lockFile = join(profileDir, '.agnes-lock.lock')
+  return existsSync(lockFile) && !ownerIsDead(lockFile)
+}
+
 /**
  * Remove a lock artifact without relying on `fs.rmSync`.
  *

@@ -229,6 +229,24 @@ describe('shared daemon scope', () => {
       join(scope.profileDir, 'profile.yaml'),
       'packages:\n  - id: "@example/explicit"\n    source: installed\n    enabled: false\n',
     )
+    const sourceManifest = join(sourceDir, 'package.json')
+    const manifest = JSON.parse(await readFile(sourceManifest, 'utf8'))
+    await writeFile(sourceManifest, JSON.stringify({ ...manifest, version: '1.2.4' }))
+    const interrupted = createPackageManager({
+      dataDir: scope.dataDir,
+      cwd: workspace,
+      agnesVersion: '0.0.0',
+      references: async () => [],
+      checkpoint(point) {
+        if (point === 'new-moved') throw new Error('interrupted update')
+      },
+    })
+    const after = await interrupted.inspect(scope.profileDir, source)
+    await expect(
+      interrupted.update(scope.profileDir, installed.id, source, { expectedIntegrity: after.integrity }),
+    ).rejects.toThrow('interrupted update')
+    const journal = join(scope.profileDir, '.agnes-package-transaction.json')
+    await expect(readFile(journal)).resolves.toBeDefined()
     const resolved = (await resolveDaemonProfile(scope)).profile
     expect(resolved.packages.filter((pkg) => pkg.id.startsWith('@example/'))).toEqual([
       expect.objectContaining({
@@ -239,6 +257,37 @@ describe('shared daemon scope', () => {
       }),
       expect.objectContaining({ id: '@example/explicit', enabled: false }),
     ])
+    await expect(readFile(journal)).rejects.toMatchObject({ code: 'ENOENT' })
+    // Stopped after the lock named the update, before the runtime target pinned it: the package
+    // still boots, on the only snapshot the runtime had, and the lock keeps the update.
+    await writeFile(sourceManifest, JSON.stringify({ ...manifest, version: '1.2.5' }))
+    const stopped = createPackageManager({
+      dataDir: scope.dataDir,
+      cwd: workspace,
+      agnesVersion: '0.0.0',
+      references: async () => [],
+      checkpoint(point) {
+        if (point === 'lock-written') throw new Error('stopped after the lock')
+      },
+    })
+    const next = await stopped.inspect(scope.profileDir, source)
+    if (!next.capabilityHash) throw new Error('missing capability hash')
+    await expect(
+      stopped.update(scope.profileDir, installed.id, source, {
+        expectedIntegrity: next.integrity,
+        activation: {
+          expectedInstalledIntegrity: installed.entry.integrity,
+          trust: { integrity: next.integrity, capabilityHash: next.capabilityHash },
+        },
+      }),
+    ).rejects.toThrow('stopped after the lock')
+    await expect(readFile(journal)).resolves.toBeDefined()
+    expect(
+      (await resolveDaemonProfile(scope)).profile.packages.find((pkg) => pkg.id === installed.id),
+    ).toMatchObject({ version: '1.2.3', integrity: installed.entry.integrity, enabled: true })
+    expect(
+      (await manager.inventory(scope.profileDir)).packages.find((pkg) => pkg.id === installed.id),
+    ).toMatchObject({ enabled: true, trusted: true, entry: { version: '1.2.5', integrity: next.integrity } })
     expect((await resolveDaemonScope({ home, workspace, profile: 'local-dev' })).scopeID).toBe(scope.scopeID)
   })
 

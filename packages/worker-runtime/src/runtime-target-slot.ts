@@ -1,4 +1,10 @@
-import { assertHostPublication, type Host, type PluginGenerationStatus } from '@agnes/host'
+import {
+  assertHostPublication,
+  type Host,
+  HostDependencyMissing,
+  HostPublicationError,
+  type PluginGenerationStatus,
+} from '@agnes/host'
 import {
   encodeRuntimeTargetArtifact,
   type RuntimeConvergenceReport,
@@ -223,6 +229,11 @@ export function createRuntimeTargetSlot<Result = void>(
   port: RuntimeTargetApplyPort<Result>,
 ): RuntimeTargetSlot<Result> {
   return new LatestRuntimeTargetSlot(port)
+}
+
+export function runtimeTargetFailurePhase(error: unknown): string {
+  if (error instanceof HostDependencyMissing) return 'dependency-missing'
+  return (error instanceof HostPublicationError ? error.report.failurePhase : undefined) ?? 'apply'
 }
 
 /** Preserve the plugin's original refusal through Host transaction wrappers; the admin redacts it. */

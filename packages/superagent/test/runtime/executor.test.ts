@@ -139,7 +139,10 @@ describe('the executor', () => {
     const session = worker(ticketId)!
     expect(session.options).toMatchObject({ cwd: ticket.execution!.directory, preset: 'superagent-worker' })
     const first = session.calls.find((call) => call.method === 'followUp')!
-    expect(first.args[1]).toEqual({ commandId: `superagent:${key(`assignment:${ticketId}`)}` })
+    expect(first.args[1]).toEqual({
+      commandId: `superagent:${key(`assignment:${ticketId}`)}`,
+      unattended: true,
+    })
     expect(JSON.parse(first.args[0] as string)).toMatchObject({
       ticket_id: ticketId,
       title: 'Fix login',
@@ -162,7 +165,10 @@ describe('the executor', () => {
     expect(deliveries).toEqual(
       expect.arrayContaining([
         first.args[1],
-        { commandId: `superagent:${key(`assignment:${ticketId}:${ticketOf(ticketId).assignments[1]!.id}`)}` },
+        {
+          commandId: `superagent:${key(`assignment:${ticketId}:${ticketOf(ticketId).assignments[1]!.id}`)}`,
+          unattended: true,
+        },
       ]),
     )
     expect(new Set(deliveries.map((item) => JSON.stringify(item))).size).toBe(deliveries.length)

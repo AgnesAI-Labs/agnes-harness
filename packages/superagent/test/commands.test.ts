@@ -153,6 +153,39 @@ it('reports Feishu failures with their code and without command arguments', asyn
     await expect(failed).rejects.not.toBeInstanceOf(FeishuRefusal)
     await expect(failed).rejects.toThrow('delivery may be uncertain')
   }
+  // A missing permission names its scopes and only them: the rest of the output may hold credentials.
+  const envelope = {
+    ok: false,
+    identity: 'bot',
+    error: {
+      type: 'authorization',
+      subtype: 'missing_scope',
+      code: 99991672,
+      message: 'App is missing a scope; app_secret=s3cr3t-value',
+      hint: 'tenant_access_token t-g1044secret',
+      console_url: 'https://open.feishu.cn/app/cli_app/auth?token=u-g1044secret',
+      missing_scopes: ['im:chat.members:read', 'Bearer u-g1044secret', 'IM:Upper', 'token=t-g1044secret'],
+      access_token: 'u-g1044secret',
+    },
+  }
+  for (const failing of ['exit', 'output']) {
+    const commands = new Commands(() => deployment, {}, new AbortController().signal)
+    const run = vi
+      .spyOn(commands, 'run')
+      .mockResolvedValueOnce(JSON.stringify({ bot: { open_id: 'ou_bot' } }))
+    if (failing === 'exit')
+      run.mockRejectedValueOnce(commandError({ stderr: JSON.stringify(envelope), code: 1 }))
+    else run.mockResolvedValueOnce(JSON.stringify(envelope))
+    const refused = await commands.lark(['im', '+chat-members-list']).catch((error: unknown) => error)
+    expect(refused, failing).toBeInstanceOf(FeishuRefusal)
+    expect(refused, failing).toMatchObject({ code: 99991672, scopes: ['im:chat.members:read'] })
+    const { message } = refused as FeishuRefusal
+    expect(message, failing).toContain('im:chat.members:read')
+    expect(message, failing).toContain('publish a new version')
+    expect(JSON.stringify({ ...(refused as object), message }), failing).not.toMatch(
+      /s3cr3t|g1044secret|open\.feishu|Bearer|IM:Upper/,
+    )
+  }
 })
 describe('Channels', () => {
   // The arguments a POSIX daemon passes; on Windows a reply's text goes through standard input.

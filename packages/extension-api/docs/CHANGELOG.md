@@ -56,9 +56,19 @@ API additions require a minor version; removals or semantic changes require a ma
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
-## 5.29.0
+## 5.30.0
 
 - Add optional tool result policies, a Host-bound paged reference reader and read-only compaction capability pins. Existing tools and engines may omit these fields.
+
+## 5.29.0
+
+- `ExtensionContext.info.stateDir` is an optional private directory for a plugin package in the
+  current profile. The Host creates it, readable only by its owner, the first time a plugin reads
+  it; the path stays the same across package versions and the directory is kept when the package
+  is uninstalled. Built-in extensions do not receive it and keep using their profile data directory.
+- `SessionRef.principal` is the optional owner of the session, resolved by the Host from the same
+  source as session history. It is absent when the owner is unknown and is never empty. It is data
+  about the session, not an authorization grant by itself.
 
 ## 5.28.0
 

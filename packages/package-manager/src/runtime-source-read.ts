@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { PackageError } from './errors.js'
 import { type InventoryVerificationCache, readInventoryAsync } from './inventory.js'
@@ -10,6 +8,7 @@ import {
   runtimePluginSnapshotsFromPins,
 } from './package-plugin-loader.js'
 import { listRuntimePinsStoreAsync, type RuntimeSnapshotStore } from './runtime-snapshots.js'
+import { transactionJournalPending } from './transaction-journal.js'
 import { invalidatePackageVerification, withPackageVerification } from './verification-operation.js'
 
 /** Share only an unfinished read with the same policy/runtime boundary, never a completed verdict. */
@@ -66,10 +65,7 @@ export async function readRuntimePluginSnapshots(
   // Package and runtime-snapshot writers publish a journal before moving any tree and replace
   // the lock or runtime state when they commit; either explains a torn lock-free read.
   const committed = () => readBoundary(profileDir, ['agnes-lock.json', '.agnes-runtime-snapshots.json'])
-  const transacting = () =>
-    ['.agnes-package-transaction.json', '.agnes-runtime-transaction.json'].some((file) =>
-      existsSync(join(profileDir, file)),
-    )
+  const transacting = () => transactionJournalPending(profileDir)
   // Unexplained changes get a few retries. An announced writer is waited out instead, for as long as
   // it holds its journal: collecting a large snapshot tree verifies and removes it under one journal.
   let retries = 0,

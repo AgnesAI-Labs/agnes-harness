@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { lastRebuild } from '@agnes/lexical-search'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { searchHistoryDirectory } from '../src/directory.js'
 import { HistoryIndexError } from '../src/errors.js'
@@ -372,9 +373,19 @@ describe('history index', () => {
         )
       put('readerless', 3, 'follow-up appointment confirmed')
       put('peer', 3, `schedule solar upgrade ${'细节。'.repeat(70)}我们使用Kubernetes部署应用`)
+      put('peer', 4, 'We deployed the new caching layer; cache entries expire hourly')
+      put('readerless', 4, '我们准备deploy应用')
       ledger.close()
     })
     const base = { access, title: '', workspace: '', sessionId: '', omitSelf: true }
+    const recalled = (query: string) =>
+      index.query({ ...base, kind: 'recall', query }).items.map((item) => [item.sessionId, item.seq])
+    // Word forms through the porter table.
+    for (const query of ['deploys', 'deploying', 'caches', 'entry'])
+      expect(recalled(query)).toContainEqual(['peer', 4])
+    // English glued to Han is one unicode61 token; the CJK channel's inflections still reach it.
+    for (const query of ['deploying', 'deploys', 'deployed'])
+      expect(recalled(query)).toContainEqual(['readerless', 4])
     expect(index.query({ ...base, kind: 'search', query: 'appointments' }).items).toEqual([])
     expect(
       index
@@ -399,12 +410,99 @@ describe('history index', () => {
 })
 
 describe('history index schema and queries', () => {
-  it('creates the v5 schema: indexed tails, parent index and external-content FTS', () => {
+  it('gives every recall hit the snippet of its own event', () => {
+    const { index, access } = openSeed((dir) => {
+      const ledger = new DatabaseSync(join(dir, 'sessions.db'))
+      const ins = ledger.prepare(
+        `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
+         VALUES (?, ?, ?, ?, 'user/message', 'user', 'untrusted', NULL, ?)`,
+      )
+      const put = (sid: string, seq: number, text: string) =>
+        ins.run(
+          sid,
+          seq,
+          `2026-01-01T00:00:1${seq}Z`,
+          `${sid}:${seq}`,
+          JSON.stringify({ content: [{ type: 'text', text }] }),
+        )
+      put('peer', 3, 'The cache layer expired overnight')
+      put('readerless', 3, 'Caching rules for the gateway')
+      put('peer', 4, '缓存策略需要调整')
+      ledger.close()
+    })
+    const page = index.query({
+      access,
+      kind: 'recall',
+      query: 'caches 缓存',
+      title: '',
+      workspace: '',
+      sessionId: '',
+      omitSelf: true,
+    })
+    const snippets = Object.fromEntries(
+      page.items.map((item) => [`${item.sessionId}:${item.seq}`, item.snippet]),
+    )
+    expect(snippets).toEqual({
+      'peer:3': 'The [cache] layer expired overnight',
+      'readerless:3': '[Caching] rules for the gateway',
+      'peer:4': '缓存策略需要调整',
+    })
+  })
+
+  it('recalls a single Han character only from events the caller may see', () => {
+    const say = (dir: string, events: Array<[string, number, string]>) => {
+      const ledger = new DatabaseSync(join(dir, 'sessions.db'))
+      const ins = ledger.prepare(
+        `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
+         VALUES (?, ?, '2026-01-02T00:00:00Z', ?, 'user/message', 'user', 'untrusted', NULL, ?)`,
+      )
+      for (const [sid, seq, text] of events)
+        ins.run(sid, seq, `${sid}:${seq}`, JSON.stringify({ content: [{ type: 'text', text }] }))
+      ledger.close()
+    }
+    const { dir, index, access } = openSeed((dir) =>
+      say(dir, [
+        ['peer', 3, '把他踢出群聊'],
+        ['peer', 4, '踢 一下'],
+        ['readerless', 3, '审批后再踢'],
+        ['away', 3, '踢 批 另一个工作区'],
+        ['self', 5, '踢 批 自己'],
+      ]),
+    )
+    // Indexed later, so these come first in the channel's newest-first order: they would fill its limit
+    // if it were applied before the visibility filter.
+    say(
+      dir,
+      Array.from(
+        { length: 500 },
+        (_, n) => ['other-owner', n + 3, `踢 批 别人 ${n}`] as [string, number, string],
+      ),
+    )
+    index.sync(dir)
+    const base = { access, kind: 'recall' as const, title: '', workspace: '', sessionId: '', omitSelf: true }
+    expect(index.query({ ...base, query: '踢' }).items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ sessionId: 'peer', seq: 3, snippet: expect.stringContaining('踢出') }),
+      ]),
+    )
+    const both = index.query({ ...base, query: '踢 批', limit: 50 }).items
+    expect(both.map((item) => [item.sessionId, item.seq]).sort()).toEqual([
+      ['peer', 3],
+      ['peer', 4],
+      ['readerless', 3],
+    ])
+    expect(
+      index.query({ ...base, access: { kind: 'local', principal: 'owner-b' }, query: '踢' }).items,
+    ).toHaveLength(20)
+  })
+
+  it('creates the v6 schema: indexed tails, parent index, external-content FTS and a porter English table', () => {
     const { dir, index } = openSeed()
     index.close()
     const db = new DatabaseSync(join(dir, 'history-index.db'), { readOnly: true })
     try {
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 6 })
+      expect(db.prepare('PRAGMA application_id').get()).toEqual({ application_id: 1095190597 })
       expect(
         db
           .prepare(`SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`)
@@ -419,6 +517,11 @@ describe('history index schema and queries', () => {
         { type: 'table', name: 'docs_cjk_data' },
         { type: 'table', name: 'docs_cjk_docsize' },
         { type: 'table', name: 'docs_cjk_idx' },
+        { type: 'table', name: 'docs_en' },
+        { type: 'table', name: 'docs_en_config' },
+        { type: 'table', name: 'docs_en_data' },
+        { type: 'table', name: 'docs_en_docsize' },
+        { type: 'table', name: 'docs_en_idx' },
         { type: 'table', name: 'docs_fts' },
         { type: 'table', name: 'docs_fts_config' },
         { type: 'table', name: 'docs_fts_data' },
@@ -452,6 +555,11 @@ describe('history index schema and queries', () => {
       const fts = db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'docs_fts'`).get() as { sql: string }
       expect(fts.sql).toMatch(/content\s*=\s*'docs'/)
       expect(fts.sql).toMatch(/content_rowid\s*=\s*'rowid'/)
+      const en = db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'docs_en'`).get() as { sql: string }
+      expect(en.sql).toMatch(/porter/)
+      expect(en.sql).toMatch(/content\s*=\s*'docs'/)
+      expect(en.sql).toMatch(/content_rowid\s*=\s*'rowid'/)
+      expect(lastRebuild(db)).toEqual({ reason: 'new', at: expect.any(String) })
       expect(
         db
           .prepare(
@@ -467,26 +575,124 @@ describe('history index schema and queries', () => {
     }
   })
 
-  it('drops a v2 index with a readers table and recreates it at v5', () => {
+  it.each([2, 3, 4])(
+    'drops a legacy v%i index and recreates it at v6 with a schema rebuild record',
+    (version) => {
+      const dir = tempDir()
+      const path = join(dir, 'history-index.db')
+      const old = new DatabaseSync(path)
+      old.exec('PRAGMA application_id = 1095190616') // 0x41474858
+      old.exec(`PRAGMA user_version = ${version}`)
+      old.exec(
+        'CREATE TABLE readers (session_id TEXT NOT NULL, principal TEXT NOT NULL, PRIMARY KEY (session_id, principal))',
+      )
+      old.close()
+      const index = openHistoryIndex(path)
+      indexes.push(index)
+      index.close()
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 6 })
+        expect(db.prepare('PRAGMA application_id').get()?.application_id).not.toBe(0x41474858)
+        expect(db.prepare(`SELECT name FROM sqlite_master WHERE name = 'readers'`).get()).toBeUndefined()
+        expect(lastRebuild(db)).toEqual({ reason: 'schema', from: String(version), at: expect.any(String) })
+      } finally {
+        db.close()
+      }
+    },
+  )
+
+  it.each([0x41474859, 0x41474845, 0x41474835])(
+    'drops a v5 index with application id %i and recreates it at v6 under the id of its path',
+    (applicationId) => {
+      const dir = tempDir()
+      const directory = applicationId === 0x41474835
+      const path = directory ? HistoryIndex.v2Path(dir) : join(dir, 'history-index.db')
+      mkdirSync(dirname(path), { recursive: true })
+      const old = new DatabaseSync(path)
+      old.exec(`PRAGMA application_id = ${applicationId}`)
+      old.exec('PRAGMA user_version = 5')
+      old.exec('CREATE TABLE docs (rowid INTEGER PRIMARY KEY, text TEXT NOT NULL)')
+      old.close()
+      const index = directory ? HistoryIndex.openV2(dir) : openHistoryIndex(path)
+      indexes.push(index)
+      index.close()
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 6 })
+        expect(db.prepare('PRAGMA application_id').get()).toEqual({
+          application_id: directory ? 0x41474835 : 0x41474845,
+        })
+        expect(
+          db.prepare(`SELECT name FROM pragma_table_info('docs') WHERE name = 'lane'`).get(),
+        ).toBeDefined()
+        expect(lastRebuild(db)).toEqual({ reason: 'schema', from: '5', at: expect.any(String) })
+      } finally {
+        db.close()
+      }
+    },
+  )
+
+  it('rolls back an interrupted upgrade and keeps the legacy index', () => {
     const dir = tempDir()
     const path = join(dir, 'history-index.db')
     const old = new DatabaseSync(path)
     old.exec('PRAGMA application_id = 1095190616') // 0x41474858
-    old.exec('PRAGMA user_version = 2')
-    old.exec(
-      'CREATE TABLE readers (session_id TEXT NOT NULL, principal TEXT NOT NULL, PRIMARY KEY (session_id, principal))',
-    )
+    old.exec('PRAGMA user_version = 4')
+    old.exec('CREATE TABLE sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL)')
+    old.exec('CREATE TABLE docs (rowid INTEGER PRIMARY KEY, session_id TEXT NOT NULL, text TEXT NOT NULL)')
+    old.exec(`INSERT INTO sessions VALUES ('kept', 'Kept title')`)
+    old.exec(`INSERT INTO docs (session_id, text) VALUES ('kept', 'kept text')`)
+    // The last table the upgrade drops is a view here, so DROP TABLE fails after the others are gone.
+    old.exec('CREATE VIEW meta AS SELECT session_id AS key, title AS value FROM sessions')
     old.close()
-    const index = openHistoryIndex(path)
-    indexes.push(index)
-    index.close()
+    expect(() => openHistoryIndex(path)).toThrowError(expect.objectContaining({ code: 'INDEX' }))
     const db = new DatabaseSync(path, { readOnly: true })
     try {
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
-      expect(db.prepare('PRAGMA application_id').get()?.application_id).not.toBe(0x41474858)
-      expect(db.prepare(`SELECT name FROM sqlite_master WHERE name = 'readers'`).get()).toBeUndefined()
+      expect(db.prepare('PRAGMA application_id').get()).toEqual({ application_id: 1095190616 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
+      expect(
+        db
+          .prepare(`SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`)
+          .all(),
+      ).toEqual([
+        { type: 'table', name: 'docs' },
+        { type: 'table', name: 'sessions' },
+        { type: 'view', name: 'meta' },
+      ])
+      expect(db.prepare('SELECT session_id, title FROM sessions').all()).toEqual([
+        { session_id: 'kept', title: 'Kept title' },
+      ])
+      expect(db.prepare('SELECT session_id, text FROM docs').all()).toEqual([
+        { session_id: 'kept', text: 'kept text' },
+      ])
     } finally {
       db.close()
+    }
+  })
+
+  it('refuses an index with the current application id but a newer version, and a foreign file with tables', () => {
+    for (const [applicationId, version] of [
+      [0x41474845, 7],
+      [0, 0],
+    ] as const) {
+      const dir = tempDir()
+      const path = join(dir, 'history-index.db')
+      const file = new DatabaseSync(path)
+      file.exec(`PRAGMA application_id = ${applicationId}`)
+      file.exec(`PRAGMA user_version = ${version}`)
+      file.exec(`CREATE TABLE notes (body TEXT)`)
+      file.exec(`INSERT INTO notes VALUES ('keep me')`)
+      file.close()
+      expect(() => openHistoryIndex(path)).toThrowError(expect.objectContaining({ code: 'INDEX' }))
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        expect(db.prepare('PRAGMA application_id').get()).toEqual({ application_id: applicationId })
+        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: version })
+        expect(db.prepare('SELECT body FROM notes').all()).toEqual([{ body: 'keep me' }])
+      } finally {
+        db.close()
+      }
     }
   })
 
@@ -762,7 +968,7 @@ describe('history index synchronization', () => {
     }
   })
 
-  it('opens no ledger while the source stamp is unchanged, then reads only the appended event', () => {
+  it('opens no ledger while the sources are unchanged, then reads only the appended event', () => {
     const dir = tempDir()
     const path = join(dir, 'sessions.db')
     const db = new DatabaseSync(path)
@@ -777,11 +983,23 @@ describe('history index synchronization', () => {
        VALUES ('one', 2, 't', 'one:1', 'user/message', 'user', 'untrusted', NULL, ?)`,
     ).run(JSON.stringify({ text: 'alpha bridge once' }))
     db.close()
-    searchHistoryDirectory(dir, { query: '', title: '', workspace: '' })
+    const index = openHistoryIndex(join(dir, 'history-index.db'))
+    indexes.push(index)
     const open = vi.spyOn(ledger, 'openLedger')
-    searchHistoryDirectory(dir, { query: '', title: '', workspace: '' })
-    expect(open).not.toHaveBeenCalled()
-    open.mockRestore()
+    try {
+      index.sync(dir)
+      expect(open).toHaveBeenCalledTimes(1)
+      open.mockClear()
+      expect(index.sync(dir).synced).toBe(false)
+      expect(open).not.toHaveBeenCalled()
+      // A new handle has nothing to compare with: its first sync reads the ledger.
+      const other = openHistoryIndex(join(dir, 'history-index.db'))
+      indexes.push(other)
+      expect(other.sync(dir)).toEqual({ generation: 1, synced: true })
+      expect(open).toHaveBeenCalledTimes(1)
+    } finally {
+      open.mockRestore()
+    }
 
     const again = new DatabaseSync(path)
     startLegacy(again, 'two')
@@ -807,7 +1025,16 @@ describe('history index synchronization', () => {
       }
     })
     try {
-      const page = searchHistoryDirectory(dir, { query: '', title: '', workspace: '' })
+      expect(index.sync(dir).synced).toBe(true)
+      const page = index.query({
+        access: { kind: 'local', principal: '' },
+        kind: 'list',
+        query: '',
+        title: '',
+        workspace: '',
+        sessionId: '',
+        omitSelf: false,
+      })
       expect(page.items.map((item) => item.sessionId).sort()).toEqual(['one', 'two'])
       expect(read).toEqual(['two:1', 'two:2'])
     } finally {

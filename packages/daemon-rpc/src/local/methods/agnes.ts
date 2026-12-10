@@ -1617,9 +1617,10 @@ export function registerAgnes(
       case 'followUp': {
         const entry = cx.registry.require(sessionId)
         // Input targets the existing pinned session; generation publication cannot block control.
+        // `unattended` is declared per input, as for a prompt: the input that opens a turn decides its attendance.
         const seq = await enqueueFollowUp(cx, entry, kind, c.conn, {
           content: await resolvePromptReferences(entry.session, payload.content as never, payload.references),
-          actor: await authenticatedInputActor(c.conn, entry.key, cx.resolveActor),
+          actor: await authenticatedInputActor(c.conn, entry.key, cx.resolveActor, payload.unattended),
           kind: kind === 'steer' ? 'steer' : 'follow_up',
           commandId,
           admissionId,

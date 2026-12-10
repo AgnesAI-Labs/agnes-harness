@@ -125,8 +125,8 @@ describe('supported API subset boundary cases', () => {
 })
 
 describe('5.x major API', () => {
-  it('admits ^5 ranges and refuses every ^4 range at the 5.29.0 API', () => {
-    expect(API_VERSION).toBe('5.29.0')
+  it('admits ^5 ranges and refuses every ^4 range at the 5.30.0 API', () => {
+    expect(API_VERSION).toBe('5.30.0')
     for (const range of [
       '^5.0.0',
       '^5.0',
@@ -136,6 +136,7 @@ describe('5.x major API', () => {
       '^5.27.0',
       '^5.28.0',
       '^5.29.0',
+      '^5.30.0',
     ])
       expect(satisfiesApiRange(range), range).toBe(true)
     for (const range of ['^4.0.0', '^4.0', '4.*']) expect(satisfiesApiRange(range), range).toBe(false)
@@ -194,6 +195,8 @@ describe('5.x major API', () => {
     expect(ranges.filter(([, range]) => range !== '^5.0.0')).toEqual([
       ['package-manager/bundled-plugins/judgment/ ext:agnes.judgment/main', '^5.28.0'],
       ['package-manager/bundled-plugins/judgment/ hostProvidedExternals', '^5.28.0'],
+      ['package-manager/bundled-plugins/knowledge/ ext:agnes.knowledge/main', '^5.29.0'],
+      ['package-manager/bundled-plugins/knowledge/ hostProvidedExternals', '^5.29.0'],
       ['package-manager/bundled-plugins/superagent/ ext:agnes.superagent/main', '^5.22.0'],
       ['package-manager/bundled-plugins/superagent/ hostProvidedExternals', '^5.22.0'],
     ])

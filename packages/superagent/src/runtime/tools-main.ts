@@ -413,17 +413,13 @@ function configurationTools(host: MainToolsHost, sessionId: string): Tool[] {
         "Refresh one Source's part of the Policy from where that Source keeps it, such as the Feishu users of its sync chat. Same operation as the panel button.",
       schema: z.object({ source: z.string() }).strict(),
       execute: async (args) => {
-        const before = host.store.settings().policy.sources[args.source]?.allowed ?? []
-        const after = (await host.settings.sync(args.source)).allowed
-        const names = (from: typeof after, without: typeof after) =>
-          from
-            .filter((item) => !without.some((other) => other.id === item.id))
-            .map((item) => item.name ?? item.id)
+        const { policy, added, removed } = await host.settings.sync(args.source)
+        const names = (list: typeof added) => list.map((item) => item.name ?? item.id)
         return {
           source: args.source,
-          allowed: after.length,
-          added: names(after, before),
-          removed: names(before, after),
+          allowed: policy.allowed.length,
+          added: names(added),
+          removed: names(removed),
         }
       },
     }),

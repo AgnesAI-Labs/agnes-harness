@@ -4,6 +4,7 @@
   "properties": {
     "query": {
       "minLength": 1,
+      "maxLength": 4096,
       "type": "string"
     },
     "limit": {

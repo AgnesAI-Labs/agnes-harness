@@ -1,6 +1,7 @@
 import { BUNDLED_APP_CLIENT_PREFIX } from '@agnes/daemon-foundation/local/bundled-app'
 import { type ConnectionState, connActor } from '@agnes/daemon-foundation/local/endpoint'
 import type { SessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
+import { rpcError } from '@agnes/protocol'
 import type { SessionEntry } from './sessions.js'
 
 type Message = Parameters<SessionEntry['session']['enqueue']>[1]
@@ -42,15 +43,38 @@ export function withDeliveredBy(
   return { ...message, deliveredBy: { kind: 'bundled-app', appId } }
 }
 
-/** Resolve the local listener's bootstrap identity; keep specific subjects already minted by the endpoint. */
+/**
+ * The actor of an input whose client says nobody attends it (`agh -p`, `agh run`, an application such as Superagent).
+ * The turn the input opens offers no tool that waits on a person, and a decision nobody answers there is refused back
+ * to the model unless the preset parks for approval. Declared per input, because the same session may be attended
+ * again later. `approval` is a prompt's own policy for approvals in that turn.
+ */
+export function unattendedActor(actor: Message['actor'], approval?: 'notify' | 'refuse'): Message['actor'] {
+  return {
+    ...actor,
+    attrs: {
+      ...actor.attrs,
+      interaction: 'unattended',
+      ...(approval ? { unattendedApproval: approval } : {}),
+    },
+  }
+}
+
+/**
+ * Resolve the local listener's bootstrap identity; keep specific subjects already minted by the endpoint. An input that
+ * says nobody attends it (`unattended: true`) gets `unattendedActor`; a flag that is present but not a boolean is refused.
+ */
 export async function authenticatedInputActor(
   conn: ConnectionState,
   sessionKey: string,
   resolve?: (credential: unknown, surface: 'session', key: string) => Promise<Message['actor']>,
+  unattended?: unknown,
 ) {
+  if (unattended !== undefined && typeof unattended !== 'boolean')
+    throw rpcError('INVALID_PARAMS', { reason: 'invalid unattended flag' })
   const actor =
     conn.principalId === 'local' && conn.authKind === 'local' && conn.credentialKind === 'local' && resolve
       ? await resolve(conn.credential, 'session', sessionKey)
       : connActor(conn)
-  return inputAuthor(conn, actor)
+  return unattended ? unattendedActor(inputAuthor(conn, actor)) : inputAuthor(conn, actor)
 }
