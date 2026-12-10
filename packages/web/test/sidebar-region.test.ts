@@ -840,10 +840,14 @@ describe('rendered sidebar region', () => {
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
           flushSync(() => button.focus())
           expect(document.activeElement).toBe(button)
-          await vi.waitFor(() => {
-            const tooltip = document.getElementById(button.getAttribute('aria-describedby') ?? '')
-            expect(tooltip?.textContent).toBe(name)
-          })
+          if (collapsed) {
+            await vi.waitFor(() => {
+              const tooltip = document.getElementById(button.getAttribute('aria-describedby') ?? '')
+              expect(tooltip?.textContent).toBe(name)
+            })
+          } else {
+            expect(button.getAttribute('aria-describedby')).toBeNull()
+          }
           flushSync(() => button.click())
           expect(homeNavigation.getSnapshot()).toEqual({ id })
           expect(sidebar?.querySelectorAll('.home-entry[aria-current="page"]')).toHaveLength(1)

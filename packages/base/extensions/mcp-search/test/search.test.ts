@@ -118,6 +118,34 @@ describe('tool_search / tool_describe', () => {
     ])
   })
 
+  it('applies the limit after session admission even when several forbidden tools rank first', async () => {
+    const candidates = ['a_widget', 'aa_widget', 'b_widget', 'z_widget']
+    const index = Object.assign(new MemFts(), { ownerOf: (name: string) => name.split('_')[0] })
+    index.upsert(candidates.map((name) => ({ name, description: 'widget', schema: '{}' })))
+    for (const limit of [1, 2]) {
+      const ctx = fakeToolContext()
+      const def = readTool(async () => ({ content: [] })) as ToolDef
+      const visible = [{ ...def, name: 'z_widget', description: 'widget' }]
+      const result = await toolSearchTool(index).execute(
+        { query: 'widget', limit },
+        {
+          ...ctx,
+          tools: {
+            ...ctx.tools,
+            list: () => visible,
+            authorizeMcpCatalog: (id) => id === 'b',
+            admitMcpCatalog: async () => {
+              visible.push({ ...def, name: 'b_widget', description: 'widget' })
+            },
+            availability: () => ({ status: 'offered', message: 'available' }),
+          },
+        },
+      )
+      const text = (result.content[0] as { text: string }).text
+      expect(text.match(/\w+_widget/g)).toEqual(['b_widget', 'z_widget'].slice(0, limit))
+    }
+  })
+
   it('joins one connecting catalog and admits its tools before listing', async () => {
     let state: 'connecting' | 'ready' | 'failed' = 'connecting'
     let waited = false
@@ -563,7 +591,7 @@ describe('tool_search / tool_describe', () => {
   })
 
   it('returns the ordinary result when authority is withdrawn during the wait', async () => {
-    let connected = false
+    const connected = false
     let child: AbortSignal | undefined
     let notify: (() => void) | undefined
     let subscribed!: () => void
@@ -975,7 +1003,7 @@ describe('tool_search / tool_describe', () => {
 
   it.each([
     ['read', {}, 'offered', undefined],
-    ['later', { deferLoading: true }, 'deferred', undefined],
+    ['cx_brief', { deferLoading: true }, 'deferred', undefined],
     ['run_code', {}, 'unavailable', 'mode'],
     ['compact', {}, 'unavailable', 'policy'],
     ['internal', { modelVisible: false }, 'unavailable', 'policy'],
@@ -1026,10 +1054,26 @@ describe('tool_search / tool_describe', () => {
         const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
         const message = (states[0] as { message: string }).message
         expect(results[0]?.data).toMatchObject({
-          content: [{ type: 'text', text: expect.stringContaining(message) }],
+          content: [
+            {
+              type: 'text',
+              text: expect.stringContaining(
+                ['internal', 'camera'].includes(name)
+                  ? 'no matching tools'
+                  : status === 'deferred'
+                    ? 'Loaded for the next model request'
+                    : message,
+              ),
+            },
+          ],
         })
         expect(provider.requests[0]?.tools.some((tool) => tool.name === name)).toBe(status === 'offered')
         if (status === 'deferred') {
+          expect(provider.requests[1]?.tools.map((tool) => tool.name)).toContain(name)
+          const calls = await session.scan({ type: 'tool/call', toSeq: session.lastSeq })
+          const ids = calls.map((call) => (call.data as { toolUseId: string }).toolUseId)
+          expect(new Set(ids).size).toBe(ids.length)
+          expect(results.map((row) => (row.data as { toolUseId: string }).toolUseId)).toEqual(ids)
           expect(states[1]).toMatchObject({ status: 'offered' })
           expect(provider.requests[3]?.tools.some((tool) => tool.name === name)).toBe(true)
           expect(results[3]?.data).toMatchObject({
@@ -1037,16 +1081,15 @@ describe('tool_search / tool_describe', () => {
           })
           expect(results[4]?.data).not.toMatchObject({ isError: true })
         }
-        if (status === 'offered') expect(results[1]?.data).not.toMatchObject({ isError: true })
+        if (status === 'offered' || status === 'deferred')
+          expect(results[1]?.data).not.toMatchObject({ isError: true })
         else
           expect(results[1]?.data).toMatchObject({
             code: 'TOOL_NOT_DISCLOSED',
             // A deferred tool the model calls directly is loaded by that refusal, as describe would.
             content: [
               {
-                text: expect.stringContaining(
-                  status === 'deferred' ? 'now loaded for the next request' : message,
-                ),
+                text: expect.stringContaining(message),
               },
             ],
           })
@@ -1104,6 +1147,24 @@ describe('tool_search / tool_describe', () => {
       ((await describe.execute({ name: 'close_issue' }, ctx)).content[0] as { text: string }).text,
     ).toMatch(/^mcp__jira__close_issue: Close an issue/)
     expect(disclosed).toEqual(['mcp__jira__close_issue'])
+    const raw = 'tool'.repeat(48)
+    const publicName = 'mcp__tracker__hashed'
+    const mapped = Object.assign(index, {
+      adjustments: () => [{ name: 'tracker', renamed: [{ name: raw, as: publicName }], skipped: [] }],
+      retiredBy: (name: string) => (name === 'mcp__tracker__gone' ? 'tracker' : undefined),
+    })
+    ctx.tools.list = () => [{ ...describe, name: publicName }]
+    expect(await toolDescribeTool(mapped).execute({ name: raw }, ctx)).toMatchObject({
+      content: [{ text: expect.stringContaining(publicName) }],
+    })
+    expect(await toolDescribeTool(mapped).execute({ name: 'mcp__tracker__gone' }, ctx)).toMatchObject({
+      content: [{ text: 'unknown tool: mcp__tracker__gone' }],
+    })
+    ctx.tools.authorizeMcpCatalog = (server, name) => server === 'tracker' && name === 'mcp__tracker__gone'
+    expect(await toolDescribeTool(mapped).execute({ name: 'mcp__tracker__gone' }, ctx)).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('Retired MCP tool') }],
+    })
     expect(await text('issue')).toBe('unknown tool: issue')
   })
 

@@ -8,6 +8,9 @@ import {
 import {
   applyFontScale,
   applyTheme,
+  applyThemePalette,
+  DEFAULT_PALETTE,
+  PALETTE_STORAGE_KEY,
   readFontScale,
   readThemePreference,
   resolveTheme,
@@ -29,6 +32,13 @@ import {
  */
 
 const storage = safeThemeStorage(window)
+// Retire preferences whose switches were removed before the workbench reads them.
+try {
+  storage.removeItem(PALETTE_STORAGE_KEY)
+  storage.removeItem('agnes.settings.advanced')
+} catch {
+  // Storage may be read-only. Do not block the rest of the appearance setup.
+}
 let currentLocale = readLocalePreference(storage)
 const recovery = new URLSearchParams(window.location.search).has('admin')
 
@@ -40,6 +50,7 @@ const paintLocale = (): void => {
 const paint = (): void => {
   const mode = resolveTheme(recovery ? 'system' : readThemePreference(storage), systemPrefersDark(window))
   applyTheme(document.documentElement, mode)
+  applyThemePalette(document.documentElement, DEFAULT_PALETTE)
   // Set font size before the first frame too, avoiding a layout at 100% followed by a jump.
   applyFontScale(document.documentElement, readFontScale(storage))
   paintLocale()
@@ -59,7 +70,11 @@ const paintAppearance = () => {
 paintAppearance()
 
 // The focus ring is for keyboard navigation: remember how the user last acted, on all three pages.
-trackInputModality(document)
+// These controls draw their ring on a wrapper. Mark it directly to keep style updates local.
+trackInputModality(
+  document,
+  '.topbar-title-editor, #status, .appearance-option, .agh-segmented-option, .agnes-question-option, .agnes-settings-modes > div',
+)
 
 // Subscribe unconditionally so switching from light to system takes effect without resubscribing.
 watchSystemTheme(window, paintAppearance)
@@ -71,7 +86,7 @@ window.addEventListener('storage', (event) => {
     paintLocale()
     return
   }
-  if (event.key === THEME_STORAGE_KEY) paintAppearance()
+  if (event.key === THEME_STORAGE_KEY || event.key === PALETTE_STORAGE_KEY) paintAppearance()
 })
 
 window.addEventListener('agnes:theme-changed', paintAppearance)

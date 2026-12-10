@@ -439,15 +439,17 @@ export function SettingsAdvanced({
 /** Diagnostics a user rarely needs: kept on the page, collapsed, under one fixed name. */
 export function SettingsTechnicalDetails({
   title,
+  icon = 'sliders-horizontal',
   children,
   ...props
-}: Omit<DisclosureProps, 'title' | 'summary' | 'variant'> & DataAttributes & { title?: ReactNode }) {
+}: Omit<DisclosureProps, 'title' | 'summary' | 'variant' | 'icon'> &
+  DataAttributes & { title?: ReactNode; icon?: IconName }) {
   const nested = useContext(NestedSurfaceContext)
   return (
     <Disclosure
       {...props}
       variant={nested ? 'plain' : 'card'}
-      icon={nested ? undefined : <Icon name="code" />}
+      icon={nested ? undefined : <Icon name={icon} />}
       summary={title ?? fallbackT('ui.technicalDetails')}
       className={['agnes-settings-technical', props.className].filter(Boolean).join(' ')}
     >
@@ -563,6 +565,15 @@ export function SchemeThumbnail({ scheme }: { scheme: 'system' | 'light' | 'dark
         half(SCHEME_LOOK[scheme], 0, 112)
       )}
     </svg>
+  )
+}
+
+/** A miniature surface and emphasis swatch previewing a built-in palette. */
+export function PaletteThumbnail({ palette }: { palette: 'graphite' | 'linen' | 'fjord' | 'agnes' }) {
+  return (
+    <span className="agh-palette-thumbnail" data-palette={palette} aria-hidden="true">
+      <span className="agh-palette-thumbnail-swatch" />
+    </span>
   )
 }
 

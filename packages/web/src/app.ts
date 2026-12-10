@@ -131,6 +131,7 @@ import {
   isDeferredCloudSettings,
   movedSettingsTarget,
   needsModelNotice,
+  needsSettingsSectionRoute,
   openMovedSettings,
   openMovedSettingsLink,
   resolveRestoredSettingsLink,
@@ -735,7 +736,7 @@ let moduleSessionId: string | undefined
 const clientRoster = createBrowserClientRoster(client, () => ({
   profile: profileName,
   sessionId: moduleSessionId,
-  generation: sessionBinding.generation,
+  generation: moduleSessionId ? sessionBinding.generation : 0,
 }))
 const references = composerReferences(prepareComposerSession, renderControls)
 // Reserve host entries before installed modules can register their reviewed declarations.
@@ -941,9 +942,10 @@ if (!settingsRegion) throw new Error('missing settings region')
 onPageHide(installCloudConnectionSettings(clientModules.locale, client))
 const openSettingsSection = async (section: string, fromWorkbench = false) => {
   if (!fromWorkbench && requestDiagnosticBackend(section)) return
-  settingsRegion.open('model')
+  const routeNeeded = needsSettingsSectionRoute(settingsRegion.form(), section)
+  if (!settings.isOpen() && section !== 'model') settingsRegion.open('model')
   const loading = settings.open(section)
-  if (settings.isOpen()) settingsRegion.route(applySettingsSectionRoute(section))
+  if (settings.isOpen() && routeNeeded) settingsRegion.route(applySettingsSectionRoute(section))
   await loading
 }
 // The sidebar's application switch asks for the settings page in place; its href stays the fallback.
@@ -1002,8 +1004,8 @@ setLocaleTranslator(t)
 clientModules.locale.register('@agnes/web-workbench', workbenchLocaleCatalog)
 
 // Notices are invalidation hints; only the daemon's fresh roster can start client code.
-function scheduleClientRosterRead(initial = false): void {
-  void (initial ? clientModules.reconciler.reconcileNow() : clientModules.reconciler.invalidate()).catch(
+function scheduleClientRosterRead(initial = false): Promise<void> {
+  return (initial ? clientModules.reconciler.reconcileNow() : clientModules.reconciler.invalidate()).catch(
     (error) => console.warn('[client-modules] 名册重读失败', error),
   )
 }
@@ -1293,8 +1295,9 @@ const restoreSettingsLocation = () => {
   if (!settings.isOpen()) {
     settingsRegion.open('model')
     run(async () => {
-      await settings.open(resolved.id)
+      const loading = settings.open(resolved.id)
       if (settings.isOpen()) settingsRegion.route(resolved.target)
+      await loading
     })
     return
   }
@@ -1308,7 +1311,7 @@ const firstRun = createFirstRunController({
   banner: hosts.doctorNotice,
   client,
   storage: safeThemeStorage(),
-  attachAccount: (host) => settings.attachInline(host),
+  attachAccount: (host, onState) => settings.attachInline(host, onState),
   connectAccount: () => settings.submitInline(),
   selectDemo: async () => {
     await modelRefresh.request()
@@ -1756,6 +1759,7 @@ async function beginNewDraft(
   draftPermission = undefined
   draftBundles = []
   pendingSessionKey = crypto.randomUUID()
+  broadcast('agnes:draft-started')
   knownSessionModel = defaultDraftModel()
   syncDraftPermission()
   permissionRefreshPending = false

@@ -55,6 +55,12 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--s12);
   }
+  @media (max-width: 767px) {
+    /* Reserve 8px trailing slack for the 44px mobile touch hit-area ::after on the 28px refresh IconButton. */
+    .plugins-market-toolbar-controls {
+      padding-inline-end: var(--s8);
+    }
+  }
   @media (max-width: 720px) {
     .plugins-market-grid {
       grid-template-columns: minmax(0, 1fr);

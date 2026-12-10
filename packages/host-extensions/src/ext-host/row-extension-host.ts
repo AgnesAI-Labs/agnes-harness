@@ -28,7 +28,12 @@ import { type Lease, leaseFor, ROW_BOUND_LEASE_TTL_MS } from './lease.js'
 import type { ExtensionStatus } from './managed-host.js'
 import { bindPluginManage } from './plugin-manage-binding.js'
 import type { KernelPorts } from './ports.js'
-import { buildRowExtensionAPI, OBSERVE_HOOK_EVENTS, type RowExtensionApi } from './row-extension-api.js'
+import {
+  buildRowExtensionAPI,
+  OBSERVE_HOOK_EVENTS,
+  type RowExtensionApi,
+  reservedToolError,
+} from './row-extension-api.js'
 
 export type RowExtensionHostOptions = Readonly<{
   /** Called only for a live, verified installed RowOrigin. */
@@ -90,8 +95,8 @@ export type RowExtensionActivation = Readonly<{
    * so the caller may release them right after the synchronous part returns.
    */
   shutdown(source: string, context: { reason: 'revoke' | 'reload'; lease: LeaseView }): Promise<void>
-  /** True when a tool name belongs to a builtin extension whose row is not `rowId`. */
-  reservedTool(name: string, rowId: string): boolean
+  /** The reserving builtin owner for a conflict with rowId, or a boolean from older hosts. */
+  reservedTool(name: string, rowId: string): boolean | string
   /** Hook events a replacement of the row must register, keyed by row id. */
   governance: ReadonlyMap<string, readonly string[] | 'unreadable'>
 }>
@@ -276,8 +281,8 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
       r.pending.delete(entry)
       if (entry.cancelled) continue
       try {
-        if (entry.kind === 'tool' && activation?.reservedTool(entry.name, r.rowId))
-          throw new ExtensionError('E_CAPABILITY_UNDECLARED', 'tool name is reserved for a builtin extension')
+        const owner = entry.kind === 'tool' && activation?.reservedTool(entry.name, r.rowId)
+        if (owner) throw reservedToolError(entry.name, r.source, owner)
         registrationOf(r, entry)
       } catch (error) {
         r.error = loadError(error, 'factory')

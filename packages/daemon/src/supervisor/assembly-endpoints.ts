@@ -348,8 +348,12 @@ function registerSessionEndpoints(
       pendingDetaches: state.pendingChannelDetaches,
       isArchived: (sessionId) => preferences.get(sessionId).archived,
     })
+  const isManagedSession = (id: string) =>
+    state.managedSessionRecords?.get(id) !== undefined ||
+    state.managedSessionRecords?.opening.has(id) === true
   sessionPrefs.registerSessionPreferences(ep, lister, preferences, {
     commandQueue: cx.commandQueue,
+    serializeArchiveWithInput: isManagedSession,
     onArchiving: async (sessionId) => {
       if (!/^channel:[a-f0-9]{32}$/.test(sessionId)) return false
       const workspace = workspaceCatalog.sessionPath(sessionId)
@@ -368,7 +372,12 @@ function registerSessionEndpoints(
     isArchived: (id) => preferences.get(id).archived,
   })
   registerWorkspaces(ep, workspaceCatalog, {
-    running: (id) => Boolean(registry.isBusy(id) || cx.commandQueue.busy(sessionChannelQueueKey(id))),
+    running: (id) =>
+      Boolean(
+        registry.isBusy(id) ||
+          cx.commandQueue.busy(sessionChannelQueueKey(id)) ||
+          (cx.commandQueue.busy(id) && isManagedSession(id)),
+      ),
     archive: (id) => {
       preferences.archive(id, true)
       void detachArchived(id)

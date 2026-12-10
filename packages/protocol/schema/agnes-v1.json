@@ -7575,6 +7575,10 @@
           "type": "boolean",
           "description": "True only for an explicit user input override."
         },
+        "limitsUserOverride": {
+          "const": true,
+          "description": "Retain a user-supplied capacity matching the historical fallback."
+        },
         "reasoning": { "type": "boolean" },
         "thinkingLevelMap": { "type": "object", "additionalProperties": { "type": "string" } },
         "contextWindow": { "type": "integer", "minimum": 1 },

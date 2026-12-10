@@ -7,12 +7,16 @@ export type CompletionCheckProps = {
   /** Optional quiet detail such as a duration; rendered with tabular numerals. */
   children?: ReactNode
   className?: string
+  animated?: boolean
 }
 
 /** The light mark a finished turn or step leaves behind: a check and, optionally, how long it took. */
-export function CompletionCheck({ label, children, className }: CompletionCheckProps) {
+export function CompletionCheck({ label, children, className, animated = false }: CompletionCheckProps) {
   return (
-    <span className={['agh-completion', className].filter(Boolean).join(' ')}>
+    <span
+      className={['agh-completion', className].filter(Boolean).join(' ')}
+      data-animated={animated || undefined}
+    >
       <Icon name="check" size={16} />
       <span className="agh-visually-hidden">{label}</span>
       {children === undefined || children === null ? null : (

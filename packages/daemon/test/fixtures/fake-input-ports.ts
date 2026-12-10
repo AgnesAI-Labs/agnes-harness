@@ -285,5 +285,5 @@ export function inputWorld(over: Partial<Pick<OwnerInputEngineDeps, 'faults'>> =
     startKey: `start-${sessionId}`,
     ...over,
   })
-  return { table, records, inputs, core, gates, traces, warnings, enabled, engine, open, ctx, target }
+  return { table, records, inputs, core, ports, gates, traces, warnings, enabled, engine, open, ctx, target }
 }

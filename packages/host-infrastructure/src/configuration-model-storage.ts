@@ -15,20 +15,35 @@ const sidePath = (path: string, revision: number) => path + '.models-' + (revisi
 export async function writeModelConfiguration(path: string, state: State) {
   if (Buffer.byteLength(JSON.stringify(state)) + 1 > MAX_CONFIG_BYTES)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  const extras: { account: string; model: string; fields: Partial<ConfigModel> }[] = []
+  const extras: {
+    account: string
+    model: string
+    fields: Partial<ConfigModel>
+    limitsUserOverride?: true
+  }[] = []
   const accounts = state.accounts.map((account) => ({
     ...account,
-    models: account.models.map(({ inputUserOverride, mediaCapabilities, mediaWire, ...row }) => {
-      const fields = {
-        ...(inputUserOverride === undefined ? {} : { inputUserOverride }),
-        ...(mediaCapabilities === undefined ? {} : { mediaCapabilities }),
-        ...(mediaWire === undefined ? {} : { mediaWire }),
-        ...(row.name.length > 256 ? { name: row.name } : {}),
-      }
-      if (Object.keys(fields).length) extras.push({ account: account.accountId, model: row.id, fields })
-      if (fields.name) row.name = [...row.name].slice(0, 128).join('')
-      return row
-    }),
+    models: account.models.map(
+      ({ inputUserOverride, limitsUserOverride, mediaCapabilities, mediaWire, ...row }) => {
+        const fields = {
+          ...(inputUserOverride === undefined ? {} : { inputUserOverride }),
+          ...(mediaCapabilities === undefined ? {} : { mediaCapabilities }),
+          ...(mediaWire === undefined ? {} : { mediaWire }),
+          ...(row.name.length > 256 ? { name: row.name } : {}),
+        }
+        // Old readers validate field names but ignore extra envelope metadata. The primary
+        // keeps its numeric limits so downgrading preserves this explicit capacity.
+        if (limitsUserOverride || Object.keys(fields).length)
+          extras.push({
+            account: account.accountId,
+            model: row.id,
+            fields,
+            ...(limitsUserOverride ? { limitsUserOverride } : {}),
+          })
+        if (fields.name) row.name = [...row.name].slice(0, 128).join('')
+        return row
+      },
+    ),
   }))
   const primary = { ...state, accounts }
   const side = JSON.stringify({ hash: hash(primary), extras })
@@ -111,6 +126,7 @@ function restoreModelFields(path: string, primary: Record<string, unknown>, side
     if (
       !object(extra) ||
       !object(extra.fields) ||
+      (extra.limitsUserOverride !== undefined && extra.limitsUserOverride !== true) ||
       !Object.keys(extra.fields).every((key) =>
         ['inputUserOverride', 'mediaCapabilities', 'mediaWire', 'name'].includes(key),
       )
@@ -120,6 +136,7 @@ function restoreModelFields(path: string, primary: Record<string, unknown>, side
     const model = models.get(key)
     if (!model) throw invalid()
     Object.assign(model, extra.fields)
+    if (extra.limitsUserOverride) model.limitsUserOverride = true
     models.delete(key)
   }
   return primary

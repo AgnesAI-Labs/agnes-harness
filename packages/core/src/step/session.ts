@@ -29,6 +29,7 @@ import {
   type HostToolDispatchPort,
 } from '@agnes/core-effects/effects/tool-dispatch'
 import { ToolPolicyRegistry, ToolRuntimeRegistry } from '@agnes/core-effects/effects/tool-providers'
+import { type CachedToolRuntime, sessionToolRuntime } from '@agnes/core-effects/effects/tool-runtime'
 import type { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
@@ -79,7 +80,6 @@ import type {
   ToolPolicyRegistryPort,
   ToolResult,
   ToolRuntime,
-  ToolRuntimeProvider,
   ToolRuntimeRegistryPort,
 } from '@agnes/extension-api'
 import { ProviderError } from '@agnes/extension-api'
@@ -220,6 +220,7 @@ import { sessionToolCatalog } from './tool-catalog.js'
 import { filteredTools, NO_TOOL_FILTER, type SessionToolFilter, setToolFilter } from './tool-filter.js'
 import { effectiveToolPolicy, sessionFloor } from './tool-policy.js'
 import { runToolsPhase } from './tools.js'
+import { executionSource, linkedTurnStart } from './trace-sources.js'
 import { inboxBudget, rehydratedBudget } from './turn-budget.js'
 import { notifyCommittedTurnHook, notifyLoopTurnEnd } from './turn-observers.js'
 import {
@@ -941,7 +942,10 @@ export class SessionImpl {
 
   /** A system row on this session's lane, which is the shape of nearly everything core writes. */
   ev(type: string, data: unknown, extra: Partial<EventInput> = {}): EventInput {
-    return sysEvent({ actor: this.d.actor, lane: this.lane }, type, data, extra)
+    return sysEvent({ actor: this.d.actor, lane: this.lane }, type, data, {
+      ...executionSource(this, type),
+      ...extra,
+    })
   }
 
   get key(): string {
@@ -989,28 +993,17 @@ export class SessionImpl {
   readonly loopEvents: LoopEventRegistryPort
   private readonly toolRuntimes: ToolRuntimeRegistryPort
   private readonly toolPolicies: ToolPolicyRegistryPort
-  private readonly runtimeInstances: Array<{
-    provider: ToolRuntimeProvider
-    maxParallel: number
-    runtime: ToolRuntime
-  }> = []
+  private readonly runtimeInstances: CachedToolRuntime[] = []
 
   async toolRuntime(): Promise<ToolRuntime> {
     const provider = this.toolRuntimes.resolve(this.preset.tools.runtime ?? 'default')
-    const maxParallel = this.preset.tools.maxParallel ?? 4
-    let instance = this.runtimeInstances.find(
-      (entry) => entry.provider === provider && entry.maxParallel === maxParallel,
+    return sessionToolRuntime(
+      this.runtimeInstances,
+      provider,
+      this.preset.tools.maxParallel,
+      this.preset.maxFanOut,
+      this.ac.signal,
     )
-    if (!instance) {
-      instance = { provider, maxParallel, runtime: await provider.create({ maxParallel }, this.ac.signal) }
-      this.runtimeInstances.push(instance)
-      if (this.ac.signal.aborted) {
-        await instance.runtime.cancel()
-        this.ac.signal.throwIfAborted()
-      }
-    }
-    // Keep previous instances until close: an in-flight batch may still own one after a preset switch.
-    return instance.runtime
   }
   private readonly commandFloor = sessionFloor(this)
   /** The selected policy inside this session's effective command and captured role floors. */
@@ -1285,7 +1278,10 @@ export class SessionImpl {
   transition(
     events: EventInput[] | ((nextSeq: Seq) => EventInput[]),
     next: OpStateObj | null | ((cur: OpStateObj | null, nextSeq: Seq) => OpStateObj | null),
-    opts: Pick<AppendOptions, 'refineCaller' | 'beforeCommit' | 'commitCheck' | 'reminderSignal'> = {},
+    opts: Pick<
+      AppendOptions,
+      'refineCaller' | 'beforeCommit' | 'commitCheck' | 'reminderSignal' | 'batchParents'
+    > = {},
   ): Promise<Seq[]> {
     const expected = this.opSeq()
     const step: ChainStep = {
@@ -1656,14 +1652,11 @@ export class SessionImpl {
         [
           inboxEvent(this.lane, this.d.actor, rest),
           ...(await claimedInputEvents(this, item, this.lane)),
-          {
-            type: 'turn/start',
-            origin: 'system',
-            trust: 'trusted',
-            actor: this.d.actor,
-            lane: this.lane,
-            data: { turn, trigger: TRIGGER[item.kind ?? 'prompt'], inputTainted: inputTainted(item) },
-          },
+          await linkedTurnStart(this, {
+            turn,
+            trigger: TRIGGER[item.kind ?? 'prompt'],
+            inputTainted: inputTainted(item),
+          }),
           ...(item.kind === 'steer'
             ? [this.controls.fact('steer', 'delivered', item.actor, { itemId: item.itemId })]
             : []),
@@ -1706,10 +1699,7 @@ export class SessionImpl {
           { content: [{ type: 'text', text: command }], kind: 'steer' },
           { origin: 'principal', trust: 'trusted', actor: input.actor },
         ),
-        this.ev('turn/start', {
-          turn,
-          trigger: 'steer',
-        }),
+        await linkedTurnStart(this, { turn, trigger: 'steer' }),
         this.ev(
           'x/core/manual-compaction',
           {

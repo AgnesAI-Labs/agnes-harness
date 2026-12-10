@@ -82,7 +82,7 @@ const TARGETS: Array<{
     out: 'gen/ts/session-v1.ts',
     module: 'SessionV1',
     imports: [
-      { from: 'schema/model.json', defs: ['ModelSettings', 'ThinkingLevel'] },
+      { from: 'schema/model.json', defs: ['ModelSettings', 'ThinkingLevel', 'ToolSchema'] },
       { from: 'schema/agnes-v1.json', defs: ['SystemPromptConfig'] },
     ],
   },

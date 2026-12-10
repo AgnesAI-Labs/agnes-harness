@@ -11,14 +11,13 @@ import {
   formatTokens,
   modelThinkingOptions,
   parseContextBudget,
-  providerHue,
   renderRegion,
   Segmented,
   SettingsTag,
   setDisclosureOpen,
   setSettingsSelectOptions,
 } from '@agnes/web-ui'
-import { COMPATIBLE_PROVIDER, syncAccountHeading } from './account-tiles.js'
+import { COMPATIBLE_PROVIDER, resolveDisplayProviderLabel, syncAccountHeading } from './account-tiles.js'
 import { configurationField, optionalElement, type SettingsElements } from './dialog.js'
 
 /** The account form's fields that can be wrong: each names its control and the line under it. */
@@ -72,6 +71,10 @@ export type AccountFormState = {
   tested: ConfigTestResult | undefined
   /** The endpoint listed models for this draft, so a locked model group is waiting for a choice. */
   catalogue: boolean
+  /** Whether a compatible endpoint is currently valid (always true for direct providers). */
+  endpointValid?: boolean
+  /** Whether the inline relay-gateway switch card is currently shown beneath the key field. */
+  relayGuideActive?: boolean
   /** The timeouts the advanced options hold, in milliseconds; an absent key is the default. */
   timeouts: Readonly<Record<string, number>>
 }
@@ -85,7 +88,6 @@ export function accountForm(ui: SettingsElements) {
   const advanced = byId('config-account-advanced')
   const name = optionalElement('config-account-name', 'input')
   let provider: ConfigProvider | undefined
-  byId('config-provider-change')?.addEventListener('click', () => byId('config-account-back')?.click())
   byId('config-model-lock-test')?.addEventListener('click', () => ui.test.click())
   byId('config-base-url-reset')?.addEventListener('click', () => {
     if (!provider) return
@@ -159,23 +161,37 @@ export function accountForm(ui: SettingsElements) {
       // A compatible endpoint has no default address to show, offer back or fall back to.
       const compatible = provider?.id === COMPATIBLE_PROVIDER
       const defaultUrl = compatible ? '' : (provider?.baseUrl ?? '')
+      const displayLabel = resolveDisplayProviderLabel(provider, ui.baseUrl.value || defaultUrl, tr)
       syncAccountHeading(
         optionalElement('config-detail-title', 'h3'),
         state.step,
         state.editing,
         state.inline,
-        provider?.label ?? '',
+        displayLabel,
         tr,
       )
-      const logo = byId('config-provider-logo')
-      if (logo) {
-        logo.textContent = (provider?.label.trim()[0] ?? '').toUpperCase()
-        logo.dataset.hue = String(providerHue(provider?.id ?? ''))
+      const body = ui.apiKey.closest<HTMLElement>('.account-dialog-body')
+      if (body) {
+        body.dataset.compatible = String(compatible)
+        body.dataset.oauth = String(state.oauth)
       }
+      const endpointHost = byId('config-endpoint-host')
+      const endpointSlot = byId(compatible ? 'config-endpoint-top-slot' : 'config-endpoint-advanced-slot')
+      if (endpointHost && endpointSlot && endpointHost.parentElement !== endpointSlot) {
+        endpointSlot.appendChild(endpointHost)
+      }
+      ui.baseUrl.required = compatible
+      if (compatible) ui.baseUrl.setAttribute('aria-required', 'true')
+      else ui.baseUrl.removeAttribute('aria-required')
+      const logo = byId('config-provider-logo')
+      if (logo) logo.textContent = (displayLabel.trim()[0] ?? '').toUpperCase()
       const title = byId('config-provider-name')
-      if (title) title.textContent = provider?.label ?? ''
+      if (title) title.textContent = displayLabel
       const host = byId('config-provider-host')
-      if (host) host.textContent = endpoint(ui.baseUrl.value || defaultUrl)
+      if (host) {
+        const endpointValid = state.endpointValid ?? true
+        host.textContent = compatible && !endpointValid ? '' : endpoint(ui.baseUrl.value || defaultUrl)
+      }
       const change = byId('config-provider-change')
       if (change) change.hidden = state.editing
       const auth = byId('config-auth-choice')
@@ -206,17 +222,25 @@ export function accountForm(ui: SettingsElements) {
       )
       const locked = !state.tested?.models.length || (!state.oauth && !state.tested.verified)
       const group = byId('config-model-fields')
-      if (group) group.dataset.locked = String(locked)
+      if (group) {
+        group.dataset.locked = String(locked)
+        // Hide the disabled placeholder model card on new accounts until connection verification succeeds.
+        group.hidden = locked && !state.editing
+      }
       const lock = byId('config-model-lock')
-      if (lock) lock.hidden = !locked
+      if (lock) lock.hidden = !locked || !!state.relayGuideActive
+      const baseUrlHasError = Boolean(byId('config-base-url-error')?.textContent)
+      const hasTypedBaseUrl = ui.baseUrl.value.trim().length > 0
       const lockText = byId('config-model-lock-text')
       if (lockText)
         lockText.textContent = tr(
           state.oauth
             ? 'accounts.modelLockedOAuth'
-            : state.catalogue
-              ? 'accounts.modelLockedChoose'
-              : 'accounts.modelLocked',
+            : compatible && state.endpointValid === false && !baseUrlHasError && !hasTypedBaseUrl
+              ? 'accounts.saveNeedsEndpoint'
+              : state.catalogue || compatible
+                ? 'accounts.modelLockedChoose'
+                : 'accounts.modelLocked',
         )
       const lockTest = byId('config-model-lock-test')
       if (lockTest) lockTest.hidden = !state.editing || state.oauth

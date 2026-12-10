@@ -1,4 +1,4 @@
-import { Type } from '@sinclair/typebox'
+import { type Static, Type } from '@sinclair/typebox'
 
 // Parameter schemas for the core tools. They are the model-visible face of this package and are
 // hashed into the prompt, so they must be byte-identical wherever agnes runs: no platform wording,
@@ -66,19 +66,45 @@ export const WriteParams = Type.Object(
   { additionalProperties: false },
 )
 
+const OldText = Type.Optional(Type.String({ minLength: 1 }))
+const NewText = Type.Optional(Type.String())
 export const EditParams = Type.Object(
   {
     path: Path,
-    edits: Type.Array(
-      Type.Object(
-        { oldText: Type.String({ minLength: 1 }), newText: Type.String() },
-        { additionalProperties: false },
+    old_string: OldText,
+    new_string: NewText,
+    edits: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { oldText: OldText, newText: NewText, old_string: OldText, new_string: NewText },
+          { additionalProperties: false },
+        ),
+        { minItems: 1 },
       ),
-      { minItems: 1 },
     ),
   },
   { additionalProperties: false },
 )
+
+// Keep the provider schema flat. Check the mutually exclusive call shapes before reading a file.
+export function parseEdits(args: Static<typeof EditParams>) {
+  const edits: { oldText: string; newText: string }[] = []
+  if (args.edits && (args.old_string !== undefined || args.new_string !== undefined)) return { index: null }
+  const items: NonNullable<typeof args.edits> = args.edits ?? [args]
+  for (const [index, item] of items.entries()) {
+    const oldText = item.oldText ?? item.old_string
+    const newText = item.newText ?? item.new_string
+    if (
+      !oldText ||
+      newText === undefined ||
+      (item.oldText !== undefined && item.old_string !== undefined) ||
+      (item.newText !== undefined && item.new_string !== undefined)
+    )
+      return { index: args.edits ? index : null }
+    edits.push({ oldText, newText })
+  }
+  return edits.length ? { edits } : { index: null }
+}
 
 /** The most context lines grep shows around a match; a larger request is clamped rather than refused. */
 export const GREP_MAX_CONTEXT = 10
@@ -90,6 +116,7 @@ export const GrepParams = Type.Object(
     glob: Type.Optional(Type.String()),
     ignoreCase: Type.Optional(Type.Boolean()),
     literal: Type.Optional(Type.Boolean()),
+    fixedStrings: Type.Optional(Type.Boolean({ description: 'Search for literal text (alias of literal).' })),
     context: Type.Optional(
       Type.Integer({
         minimum: 0,
@@ -121,19 +148,24 @@ export const LsParams = Type.Object(
 // blocked is a judgement about the world that the operator and the kernel make, not the model.
 export const TodoParams = Type.Object(
   {
-    items: Type.Array(
-      Type.Object(
-        {
-          content: Type.String({ minLength: 1 }),
-          status: Type.Union([
-            Type.Literal('pending'),
-            Type.Literal('in_progress'),
-            Type.Literal('completed'),
-          ]),
-        },
-        { additionalProperties: false },
+    action: Type.Optional(Type.Union([Type.Literal('get'), Type.Literal('replace'), Type.Literal('revoke')])),
+    goal: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+    reason: Type.Optional(Type.String({ maxLength: 1024 })),
+    items: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            content: Type.String({ minLength: 1 }),
+            status: Type.Union([
+              Type.Literal('pending'),
+              Type.Literal('in_progress'),
+              Type.Literal('completed'),
+            ]),
+          },
+          { additionalProperties: false },
+        ),
+        { minItems: 1 },
       ),
-      { minItems: 1 },
     ),
   },
   { additionalProperties: false },

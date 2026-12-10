@@ -1,4 +1,4 @@
-import { startProviderFixture } from '../acceptance/provider-fixture.js'
+import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { expect, test } from './fixtures.js'
 import { settled } from './quality.js'
 import { openWorkspace, turn } from './ui.js'
@@ -44,8 +44,7 @@ test('Answer tables keep first and last column text off the frame edge', async (
     '收尾段落。',
   ].join('\n')
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]?.id
-  if (!model) throw new Error('The local provider catalog must contain a model')
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture(reply, undefined, model)
   try {
     const config = await client.config.get()
@@ -108,8 +107,7 @@ test('Answer tables honor GFM column alignment', async ({ page, runtime }) => {
     '| 评审 | 12000 | 进行中 |',
   ].join('\n')
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]?.id
-  if (!model) throw new Error('The local provider catalog must contain a model')
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture(reply, undefined, model)
   try {
     const config = await client.config.get()

@@ -1,4 +1,5 @@
 import { CoreError } from '@agnes/core-common/types'
+import { processReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import {
   SLOT_NAMES,
   validateAgainst,
@@ -6,6 +7,7 @@ import {
   type RequestMessage as WireMessage,
 } from '@agnes/protocol'
 import { RequestBody as WireSchema } from '@agnes/protocol/gen/model'
+import { inheritDelegatedModelMessages } from '@agnes/protocol/input-author'
 import {
   auxiliaryVisionSettledForProvider,
   requestMediaForProvider,
@@ -111,6 +113,7 @@ export function toProviderRequest(
     throw new CoreError('E_ENVELOPE', 'request media has no matching tool-result message')
   const checked = validateAgainst<WireBody>(WireSchema, body)
   if (!checked.ok) throw new CoreError('E_ENVELOPE', 'derived request does not match provider wire schema')
+  inheritDelegatedModelMessages(req.messages, checked.value.messages)
   return checked.value
 }
 
@@ -139,6 +142,7 @@ function toWireMessage(
       toolUseId: first.toolUseId,
       content: [{ type: 'text', text: first.text }, ...legacy, ...media],
       isError: first.isError,
+      ...processReceipt(first),
     }
   }
   if (m.role === 'assistant') {

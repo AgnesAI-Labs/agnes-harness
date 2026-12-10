@@ -11,6 +11,7 @@ import { mountPluginAdmin, type PluginAdminViewContext } from '@agnes/web-admin/
 import type { AdminContext } from '@agnes/web-admin/admin/plugins/types'
 import {
   ComputerUseCapability,
+  PushStack,
   type SettingsComputerUseView,
   SkillDetailContent,
   setAdvancedSettingsShown,
@@ -926,6 +927,19 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
   const renderMarket = () => root.render(createElement(MarketTab, { view, t: (key) => key }))
   const communityCards = () => host.querySelectorAll('[data-testid="community-card"]')
   let notifyTail: ((isIntersecting: boolean) => void) | undefined
+  const tailReady = () => vi.waitFor(() => expect(notifyTail).toBeDefined())
+  const notify = async (visible: boolean) => {
+    await tailReady()
+    await act(async () => notifyTail?.(visible))
+  }
+  const fill = async (count: number) => {
+    while (communityCards().length < count) {
+      const before = communityCards().length
+      await notify(true)
+      expect(communityCards().length).toBeGreaterThan(before)
+    }
+    expect(communityCards()).toHaveLength(count)
+  }
   try {
     vi.stubGlobal(
       'IntersectionObserver',
@@ -947,13 +961,17 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     flushSync(renderMarket)
     expect(host.querySelectorAll('[data-testid="market-list"]')).toHaveLength(1)
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(1)
-    expect(communityCards()).toHaveLength(11)
+    const firstBatch = 6
+    expect(communityCards()).toHaveLength(firstBatch - 1)
     expect(host.querySelector('.plugin-more')).toBeNull()
-    await act(async () => notifyTail!(false))
-    expect(communityCards()).toHaveLength(11)
+    await notify(false)
+    expect(communityCards()).toHaveLength(firstBatch - 1)
     expect(loadCatalog).not.toHaveBeenCalled()
-    await act(async () => notifyTail!(true))
-    expect(communityCards()).toHaveLength(23)
+    await notify(true)
+    expect(communityCards().length).toBeGreaterThan(firstBatch - 1)
+    expect(communityCards().length).toBeLessThan(23)
+    await fill(23)
+    expect(loadCatalog).not.toHaveBeenCalled()
     expect(host.querySelectorAll('.community-market-topics a')).toHaveLength(0)
     expect(host.textContent).not.toContain('community.coverage')
     expect(host.textContent).not.toContain('community.updated')
@@ -962,7 +980,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
       source.value = 'community'
       source.dispatchEvent(new Event('change', { bubbles: true }))
     })
-    expect(communityCards()).toHaveLength(12)
+    expect(communityCards()).toHaveLength(firstBatch)
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(0)
     expect(host.querySelector('.community-market-card p')?.textContent).toBe('<script>not markup</script>')
     expect(host.querySelector('script')).toBeNull()
@@ -1046,19 +1064,21 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     view.state.community = community
     view.state.communityVersion = 3
     flushSync(renderMarket)
-    await act(async () => notifyTail!(true))
-    expect(communityCards()).toHaveLength(24)
-    await act(async () => notifyTail!(false))
-    expect(communityCards()).toHaveLength(24)
-    await act(async () => notifyTail!(true))
-    expect(communityCards()).toHaveLength(25)
+    await notify(true)
+    const rendered = communityCards().length
+    expect(rendered).toBeGreaterThan(firstBatch)
+    expect(rendered).toBeLessThan(25)
+    await notify(false)
+    expect(communityCards()).toHaveLength(rendered)
+    await fill(25)
     expect(notifyTail).toBeUndefined()
     expect(loadCatalog).not.toHaveBeenCalled()
 
     view.state.nextCursor = 'page-2'
     flushSync(renderMarket)
-    await act(async () => notifyTail!(false))
+    await notify(false)
     expect(loadCatalog).not.toHaveBeenCalled()
+    await tailReady()
     const notifyPage = notifyTail!
     await act(async () => {
       notifyPage(true)
@@ -1070,7 +1090,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     view.state.loading = false
     view.state.nextCursor = 'page-3'
     flushSync(renderMarket)
-    await act(async () => notifyTail!(true))
+    await notify(true)
     expect(loadCatalog).toHaveBeenCalledTimes(2)
     expect(loadCatalog).toHaveBeenLastCalledWith('page-3')
     view.state.loading = false
@@ -1101,7 +1121,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
       await act(async () => option?.click())
     }
     await selectCapability('community.typeUnknown')
-    expect(communityCards()).toHaveLength(12)
+    expect(communityCards()).toHaveLength(firstBatch)
     expect(communityCards()[0]?.textContent).toContain('author/repo-1')
     view.query = 'repo-0'
     flushSync(renderMarket)
@@ -1109,11 +1129,11 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     view.query = ''
     await selectCapability('kind.all')
     flushSync(renderMarket)
-    expect(communityCards()).toHaveLength(12)
-    await act(async () => notifyTail!(true))
+    expect(communityCards()).toHaveLength(firstBatch)
+    await notify(true)
     view.query = 'author/repo-'
     flushSync(renderMarket)
-    expect(communityCards()).toHaveLength(12)
+    expect(communityCards()).toHaveLength(firstBatch)
     view.query = 'repo-5'
     flushSync(renderMarket)
     expect(communityCards()).toHaveLength(1)
@@ -1332,6 +1352,13 @@ it('keeps all plugins in a single list with the bundled helper enable toggle', (
         ?.getAttribute('aria-checked'),
     ).toBe('false')
     expect(builtin.querySelector('[data-testid="external-plugin-row"] .plugin-row-actions')).not.toBeNull()
+    expect(host.querySelector('[data-testid="plugin-capability-settings"]')).toBeNull()
+    expect(host.querySelector('.plugins-capability-card')).toBeNull()
+    expect(
+      [...builtin.querySelectorAll('.agnes-settings-list > [data-testid="plugin-capability-row"]')].map(
+        (entry) => entry.getAttribute('data-capability'),
+      ),
+    ).toEqual(['search', 'computer-use', 'subagents'])
     const sourceFilter = host.querySelector<HTMLSelectElement>('select[aria-label="source.label"]')
     if (!sourceFilter) throw new Error('source filter missing')
     flushSync(() => {
@@ -1341,15 +1368,23 @@ it('keeps all plugins in a single list with the bundled helper enable toggle', (
     expect(
       [...host.querySelectorAll('[data-plugin-id]')].map((row) => row.getAttribute('data-plugin-id')),
     ).toEqual(['@agnes/plugin-helper'])
+    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(3)
     flushSync(() => {
       sourceFilter.value = 'local'
       sourceFilter.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(host.querySelectorAll('[data-plugin-id]')).toHaveLength(2)
+    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(0)
+    flushSync(() => {
+      sourceFilter.value = 'community'
+      sourceFilter.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(0)
     flushSync(() => {
       sourceFilter.value = ''
       sourceFilter.dispatchEvent(new Event('change', { bubbles: true }))
     })
+    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(3)
 
     const enable = builtin.querySelector<HTMLButtonElement>(
       '[data-plugin-id="@agnes/plugin-helper"] button[role="switch"]',
@@ -1364,10 +1399,204 @@ it('keeps all plugins in a single list with the bundled helper enable toggle', (
     view.query = 'no-such-plugin'
     flushSync(() => root.render(createElement(PluginsTab, { view, t: (key) => key, summaries: {} })))
     expect(host.querySelector('[data-testid="external-plugin-row"]')).toBeNull()
+    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(0)
   } finally {
     flushSync(() => root.unmount())
   }
 })
+
+it.each(['zh-CN', 'en'] as const)(
+  'filters unified built-in capabilities without false empty states, preserves focus across refresh, links status via aria-describedby, and summarizes ready-with-history rows once (%s)',
+  (locale) => {
+    const heldRow = (id: string, reasonCode: 'ready-with-history' | 'ready') => ({
+      id,
+      version: '1.0.0',
+      source: { type: 'file', ref: `file:./bundled-plugins/${id.split('/')[1]}` },
+      presentation: { origin: 'official', rows: [] },
+      trusted: true,
+      desired: 'enabled',
+      actual: 'running',
+      blockers: [],
+      contributions: [],
+      primaryStatus: {
+        state: 'ready',
+        reasonCode,
+        nextAction: 'none',
+        reason: { en: 'Backend reason', 'zh-CN': '后端原因' },
+      },
+      metadata: { displayName: id, summary: `${id} summary`, description: id },
+    })
+    const installed = [
+      heldRow('@agnes/alpha', 'ready-with-history'),
+      heldRow('@agnes/beta', 'ready-with-history'),
+    ]
+    const view = {
+      state: {
+        installed,
+        loading: false,
+        inventoryAuthoritative: true,
+        operations: new Map(),
+        externalPackages: [],
+      },
+      filteredInstalled: () => {
+        const needle = view.query.trim().toLowerCase()
+        return needle ? installed.filter((item) => item.id.toLowerCase().includes(needle)) : installed
+      },
+      locale: { getSnapshot: () => locale },
+      query: '',
+      queryRaw: '',
+      kind: '',
+      category: '',
+      t: (key: string) => key,
+      purposeText: (key: string) => key,
+      settingsText: (key: string) => key,
+      can: () => true,
+      canEffect: () => true,
+      detailActions: () => [],
+      surfaceLinks: () => [],
+      packageBusy: () => false,
+      runtimeState: () => undefined,
+      presentationOf: () => undefined,
+      primaryAction: () => ({ label: 'Review', disabled: false, run: async () => {} }),
+      confirmDisable: vi.fn(),
+      confirmEnable: vi.fn(),
+      render: () => {},
+    } as unknown as PluginView
+    const t = (key: string) => pluginsPageCatalog[locale]?.[key] ?? key
+    const expectedName = locale === 'zh-CN' ? '电脑操控' : 'Computer use'
+    const attentionText = locale === 'zh-CN' ? '待开启权限' : 'Setup needed'
+    const okText = locale === 'zh-CN' ? '可用' : 'Available'
+    let summaries: Partial<
+      Record<'search' | 'computer-use' | 'subagents', { text: string; attention?: boolean }>
+    > = {
+      search: { text: t('summary.search.setup') },
+      'computer-use': { text: attentionText, attention: true },
+      subagents: { text: t('summary.subagents.builtin') },
+    }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const render = () =>
+      flushSync(() =>
+        root.render(
+          createElement(
+            PushStack,
+            { rootTitle: t('back') },
+            createElement(PluginsTab, { view, t, summaries }),
+          ),
+        ),
+      )
+    try {
+      render()
+      const rows = host.querySelectorAll('.agnes-settings-list > [data-testid="plugin-capability-row"]')
+      expect(rows).toHaveLength(3)
+      const computerUseButton = host.querySelector<HTMLButtonElement>(
+        '[data-capability="computer-use"] .plugin-details-button',
+      )
+      const computerUseStatus = host.querySelector<HTMLElement>(
+        '[data-capability="computer-use"] [data-testid="plugin-capability-status"]',
+      )
+      expect(computerUseButton?.tagName).toBe('BUTTON')
+      expect(computerUseButton?.textContent).toBe(expectedName)
+      expect(computerUseStatus?.textContent).toBe(attentionText)
+      expect(computerUseStatus?.getAttribute('data-attention')).toBe('true')
+      const describedBy = computerUseButton?.getAttribute('aria-describedby')
+      expect(describedBy).toBeTruthy()
+      expect(computerUseStatus?.id).toBe(describedBy)
+      expect(host.querySelector(`#${CSS.escape(describedBy ?? '')}`)?.textContent).toBe(attentionText)
+
+      // Accessible description tracks live status updates and clears cleanly when summary is absent.
+      summaries = { ...summaries, 'computer-use': { text: okText } }
+      render()
+      const updatedDescribedBy = computerUseButton?.getAttribute('aria-describedby')
+      expect(updatedDescribedBy).toBe(describedBy)
+      expect(host.querySelector(`#${CSS.escape(updatedDescribedBy ?? '')}`)?.textContent).toBe(okText)
+
+      summaries = {
+        search: { text: t('summary.search.setup') },
+        subagents: { text: t('summary.subagents.builtin') },
+      }
+      render()
+      expect(computerUseButton?.getAttribute('aria-describedby')).toBeNull()
+
+      summaries = { ...summaries, 'computer-use': { text: attentionText, attention: true } }
+      render()
+      const primaryStatuses = host.querySelectorAll('[data-testid="plugin-primary-status"]')
+      expect(primaryStatuses).toHaveLength(2)
+      for (const status of primaryStatuses) {
+        expect(status.getAttribute('data-reason')).toBe('ready-with-history')
+        expect(status.getAttribute('data-quiet')).toBe('true')
+      }
+      expect(host.querySelectorAll('[data-testid="plugins-held-history-summary"]')).toHaveLength(1)
+
+      // Matching only Computer use never shows empty state and keeps the focused button mounted across loading refresh.
+      view.query = 'Computer use'
+      render()
+      expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(1)
+      expect(host.querySelector('[data-capability="computer-use"]')).not.toBeNull()
+      expect(host.querySelector('.plugin-empty')).toBeNull()
+      expect(host.querySelector('[data-testid="plugins-held-history-summary"]')).toBeNull()
+
+      const focusedButton = host.querySelector<HTMLButtonElement>(
+        '[data-capability="computer-use"] .plugin-details-button',
+      )
+      expect(focusedButton).not.toBeNull()
+      focusedButton?.focus()
+      expect(document.activeElement).toBe(focusedButton)
+
+      view.state.loading = true
+      render()
+      expect(host.querySelector('[data-capability="computer-use"] .plugin-details-button')).toBe(
+        focusedButton,
+      )
+      expect(document.activeElement).toBe(focusedButton)
+      expect(
+        host.querySelector('.agnes-settings-state[data-tone="loading"][aria-busy="true"]'),
+      ).not.toBeNull()
+
+      view.state.loading = false
+      render()
+      expect(host.querySelector('[data-capability="computer-use"] .plugin-details-button')).toBe(
+        focusedButton,
+      )
+      expect(document.activeElement).toBe(focusedButton)
+      expect(host.querySelector('.agnes-settings-state[data-tone="loading"]')).toBeNull()
+
+      // Search by live summary text also matches the capability row without empty state.
+      view.query = attentionText
+      render()
+      expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(1)
+      expect(host.querySelector('[data-capability="computer-use"]')).not.toBeNull()
+      expect(host.querySelector('.plugin-empty')).toBeNull()
+
+      // Unrelated kind filter hides capabilities; tool kind keeps them.
+      view.query = ''
+      view.kind = 'mcp'
+      render()
+      expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(0)
+      expect(host.querySelector('.plugin-empty')).not.toBeNull()
+
+      view.kind = 'tool'
+      render()
+      expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(3)
+      expect(host.querySelector('.plugin-empty')).toBeNull()
+
+      // Activating the native capability title button opens its pushed detail page.
+      view.kind = ''
+      view.query = 'Computer use'
+      render()
+      const activeButton = host.querySelector<HTMLButtonElement>(
+        '[data-capability="computer-use"] .plugin-details-button',
+      )
+      expect(activeButton?.type).toBe('button')
+      expect(activeButton?.disabled).toBe(false)
+      expect(activeButton?.textContent).toBe(expectedName)
+      flushSync(() => activeButton?.click())
+      expect(host.querySelector('.agh-push-stack')?.getAttribute('data-push-page')).toBe('computer-use')
+    } finally {
+      flushSync(() => root.unmount())
+    }
+  },
+)
 
 it('filters a single inventory by provenance source and declared capabilities independently of registered evidence', async () => {
   const { matchesPluginFilters, pluginSource } = await import('../src/pages/plugins/plugins-tab.js')
@@ -1761,6 +1990,62 @@ it('coalesces pending-review reads and rejects a response invalidated in flight'
   }
 })
 
+it('re-reads the retained review inbox each time its tab is shown again', async () => {
+  const { PluginAdminApi } = await import('@agnes/web-admin/admin/plugins/api')
+  const { PluginsPage } = await import('../src/pages/plugins-page.js')
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+  const adminContext = {
+    profile: 'synthetic',
+    clientId: 'web',
+    permissions: ['packages.read' as const],
+    readOnly: false,
+  }
+  vi.spyOn(PluginAdminApi, 'context').mockResolvedValue(adminContext)
+  vi.spyOn(PluginAdminApi, 'overview').mockResolvedValue({
+    context: adminContext,
+    inventory: { packages: [] },
+  })
+  vi.spyOn(PluginAdminApi.prototype, 'list').mockResolvedValue({ packages: [] } as never)
+  vi.spyOn(PluginAdminApi.prototype, 'treeList').mockResolvedValue({ nodes: [] } as never)
+  vi.spyOn(PluginAdminApi.prototype, 'surfaceLinks').mockResolvedValue({ surfaces: [] })
+  vi.spyOn(PluginAdminApi.prototype, 'runtime').mockRejectedValue(new Error('optional'))
+  vi.spyOn(PluginAdminApi.prototype, 'composition').mockRejectedValue(new Error('optional'))
+  vi.spyOn(PluginAdminApi.prototype, 'catalog').mockResolvedValue({ items: [], nextCursor: null })
+  vi.spyOn(PluginAdminApi.prototype, 'pinsInspect').mockRejectedValue(new Error('forbidden'))
+  vi.spyOn(PluginAdminApi.prototype, 'candidatesList').mockResolvedValue({ candidates: [] } as never)
+  for (const id of ['plugin-detail', 'source-dialog', 'plugin-confirm']) {
+    const dialog = document.createElement('dialog')
+    dialog.id = id
+    document.body.append(dialog)
+  }
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const data = { call: async () => ({}), sessionId: () => undefined, openSettings() {}, startDraft() {} }
+  const show = (tab: string) =>
+    act(async () =>
+      root.render(
+        createElement(PluginsPage, { context: { t: (key: string) => key, data, selection: { tab } } }),
+      ),
+    )
+  const changed = vi.fn()
+  window.addEventListener('agnes:candidates-changed', changed)
+  try {
+    // The first visit mounts the inbox, which reads on its own.
+    await show('review')
+    expect(changed).not.toHaveBeenCalled()
+    await show('plugins')
+    expect(changed).not.toHaveBeenCalled()
+    // Shown again, the retained inbox is told to re-read instead of keeping its first list.
+    await show('review')
+    expect(changed).toHaveBeenCalledTimes(1)
+  } finally {
+    window.removeEventListener('agnes:candidates-changed', changed)
+    await act(async () => root.unmount())
+    fetcher.mockRestore()
+    vi.restoreAllMocks()
+  }
+})
+
 describe('dynamic channels tab visibility and recovery', () => {
   const makeChannelPackage = (
     overrides: Partial<PackageInstalledDescriptor> = {},
@@ -1881,6 +2166,13 @@ describe('dynamic channels tab visibility and recovery', () => {
         expect(mounted.host.querySelector('[data-testid="channels-install-guidance"]')).not.toBeNull(),
       )
       expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).toBeNull()
+      const tabs = mounted.host.querySelectorAll<HTMLButtonElement>('.plugins-page-tabs [role="tab"]')
+      const stops = () => [...tabs].filter((tab) => tab.tabIndex === 0)
+      expect(stops()).toEqual([tabs[0]])
+      tabs[1]?.focus()
+      expect(stops()).toEqual([tabs[1]])
+      tabs[1]?.blur()
+      expect(stops()).toEqual([tabs[0]])
       const cta = mounted.host.querySelector<HTMLButtonElement>('[data-testid="channels-browse-market"]')
       expect(cta).not.toBeNull()
       await act(async () => cta!.click())
@@ -1888,6 +2180,15 @@ describe('dynamic channels tab visibility and recovery', () => {
         id: 'plugins',
         selection: { tab: 'market', kind: 'channel' },
       })
+      const filter = (tab: string) =>
+        mounted.host.querySelector(`[data-plugin-tab="${tab}"] [data-testid="plugin-filter"]`)
+      await mounted.render({ tab: 'market', kind: 'channel' })
+      await vi.waitFor(() =>
+        expect(filter('market')?.querySelector('[role="status"]')?.textContent).toBe('1'),
+      )
+      await mounted.render({ tab: 'plugins' })
+      await vi.waitFor(() => expect(filter('plugins')).toBeTruthy())
+      await vi.waitFor(() => expect(filter('plugins')?.querySelector('[role="status"]')).toBeNull())
     } finally {
       await mounted.cleanup()
     }
@@ -1983,6 +2284,33 @@ describe('dynamic channels tab visibility and recovery', () => {
     }
   })
 
+  it('suspends the retained Channels panel when switching tabs and resumes on return', async () => {
+    vi.useFakeTimers()
+    const overview = vi.fn(() => ({ channels: [], sessions: [] }))
+    const mounted = await mountPluginsPage({
+      selection: { tab: 'channels' },
+      availability: () => ({ providers: [], installedChannels: [{ packageId: 'chat', state: 'active' }] }),
+      overview,
+    })
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5100)
+      })
+      expect(overview.mock.calls.length).toBeGreaterThan(1)
+      await mounted.render({ tab: 'review' })
+      overview.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000)
+      })
+      expect(overview).not.toHaveBeenCalled()
+      await mounted.render({ tab: 'channels' })
+      expect(overview).toHaveBeenCalled()
+    } finally {
+      await mounted.cleanup()
+      vi.useRealTimers()
+    }
+  })
+
   it('does not poll channels.overview while inactive', async () => {
     vi.useFakeTimers()
     const { useChannelOverview } = await import('../src/pages/channel-model.js')
@@ -2010,4 +2338,65 @@ describe('dynamic channels tab visibility and recovery', () => {
       vi.useRealTimers()
     }
   })
+})
+
+it('binds market wheel scroll motion even when the catalog transitions from loading/empty to populated rows', async () => {
+  const scrollport = document.createElement('div')
+  scrollport.id = 'home-page'
+  const panel = document.createElement('section')
+  panel.setAttribute('data-plugin-tab', 'market')
+  scrollport.append(panel)
+  document.body.append(scrollport)
+  const root = createRoot(panel)
+  let catalog: PackageCatalogDescriptor[] = []
+  let loading = true
+  const view = {
+    tab: 'discover',
+    state: {
+      get loading() {
+        return loading
+      },
+      error: '',
+      get catalog() {
+        return catalog
+      },
+      installed: [],
+      nextCursor: undefined,
+    },
+    query: '',
+    queryRaw: '',
+    kind: '',
+    t: (key: string) => key,
+    purposeText: (key: string) => key,
+    render: () => {},
+    can: () => true,
+    canEffect: () => true,
+    inspecting: () => false,
+    inspectFailure: () => undefined,
+    primaryAction: () => ({ disabled: false, run: () => undefined }),
+    loadCatalog: vi.fn(async () => {}),
+    inspect: vi.fn(async () => ({})),
+  } as unknown as PluginView
+  try {
+    await act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
+    expect(panel.querySelector('[data-testid="market-list"]')).toBeNull()
+    loading = false
+    catalog = [
+      {
+        id: '@acme/cold-loaded',
+        version: '1.0.0',
+        source: { type: 'file', ref: 'file:./cold' },
+        integrity: `sha256-${'c'.repeat(64)}`,
+        compatible: true,
+        provides: ['tool'],
+      } as unknown as PackageCatalogDescriptor,
+    ]
+    await act(async () => root.render(createElement(MarketTab, { view, t: (key) => key })))
+    expect(panel.querySelector('[data-testid="market-list"]')).not.toBeNull()
+    scrollport.dispatchEvent(new Event('wheel', { bubbles: true }))
+    expect(panel.hasAttribute('data-wheel-scrolling')).toBe(true)
+  } finally {
+    await act(async () => root.unmount())
+    scrollport.remove()
+  }
 })

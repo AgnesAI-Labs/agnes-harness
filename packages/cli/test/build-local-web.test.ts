@@ -74,7 +74,7 @@ it('builds local web assets with the shared platform vendor modules', async () =
     for (const file of cold)
       for (const input of Object.keys(emitted.get(file)?.inputs ?? {}))
         expect(input).not.toMatch(
-          /pages\/(agents|plugins|automation)-page|pages\/channel-(dialog|wizard|auth-flow)\.tsx|chart-plot|diagnostics-(bundle|viewer)|react-dom-server|node_modules\/recharts\//,
+          /pages\/(agents|plugins|automation)-page|pages\/channel-(dialog|wizard|auth-flow)\.tsx|html-preview-resources|chart-plot|diagnostics-(bundle|viewer)|react-dom-server|node_modules\/recharts\//,
         )
 
     // Retrying this optional asset must not retain a failed child-module fetch.

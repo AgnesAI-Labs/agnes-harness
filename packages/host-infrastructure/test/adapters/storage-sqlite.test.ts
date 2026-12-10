@@ -212,6 +212,8 @@ describe('storage-sqlite', () => {
       'ledger_verified_head_v1',
       'registers',
       'sessions',
+      'writer_claim_owners',
+      'writer_claim_tokens',
       'writer_claims',
     ])
     expect(s.journalMode()).toBe('wal')
@@ -590,6 +592,88 @@ describe('storage-sqlite', () => {
     ).rejects.toThrow()
     expect(await s.registers('k')).toEqual([{ register: 'op.state', key: 'main', seq: 1, data: { step: 1 } }])
   })
+  it('preserves the live writer incarnation on a same-process reopen', async () => {
+    const peer = createSqliteStorage({ file: s.file, clock: () => now })
+    try {
+      const claim = { writerRunId: 'same', ttlMs: 1000 }
+      await s.open('k', claim)
+      await peer.open('k', claim)
+      await s.renew('k', 'same')
+      await peer.renew('k', 'same')
+    } finally {
+      await peer.close()
+    }
+  })
+
+  it('waits for a pending writer release without blocking the storage queue', async () => {
+    await s.open('k', { writerRunId: 'first', ttlMs: 1000 })
+    const opened = expect(s.open('k', { writerRunId: 'next', ttlMs: 1000 })).resolves.toBeDefined()
+    await s.release('k', 'first')
+    await opened
+    await expect(s.renew('k', 'first')).rejects.toMatchObject({ code: 'E_WRITER_LEASE' })
+    await s.renew('k', 'next')
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'recovers only a provably dead writer in this PID scope',
+    async () => {
+      const raw = new DatabaseSync(s.file)
+      const successor = { writerRunId: 'new', ttlMs: 1000 }
+      const refused = () => expect(s.open('k', successor)).rejects.toMatchObject({ code: 'E_WRITER_LEASE' })
+      try {
+        await s.open('k', { writerRunId: 'old', ttlMs: 1000 })
+        const owner = raw
+          .prepare('SELECT scope, pid FROM writer_claim_owners WHERE session_key = ?')
+          .get('k') as { scope: string; pid: number }
+        expect(owner?.pid).toBe(process.pid)
+        const change = raw.prepare('UPDATE writer_claim_owners SET scope = ?, pid = ? WHERE session_key = ?')
+        change.run('foreign', 2147483647, 'k')
+        await refused()
+        change.run(owner.scope, 2147483647, 'k')
+        const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+          throw Object.assign(new Error('denied'), { code: 'EPERM' })
+        })
+        try {
+          await refused()
+        } finally {
+          probe.mockRestore()
+        }
+        await s.open('k', successor)
+        await expect(s.renew('k', 'old')).rejects.toMatchObject({ code: 'E_WRITER_LEASE' })
+        await s.release('k', 'new')
+        expect(raw.prepare('SELECT * FROM writer_claim_owners').all()).toEqual([])
+      } finally {
+        raw.close()
+      }
+    },
+  )
+
+  it('honors legacy writers that reacquire without recording their process identity', async () => {
+    const raw = new DatabaseSync(s.file)
+    try {
+      await s.open('k', { writerRunId: 'first', ttlMs: 1000 })
+      // An older binary can upsert even the same run ID after expiry.
+      raw.prepare('UPDATE writer_claims SET run_id = run_id, until = ? WHERE session_key = ?').run(3000, 'k')
+      expect(raw.prepare('SELECT * FROM writer_claim_owners').all()).toEqual([])
+      await expect(s.open('k', { writerRunId: 'new', ttlMs: 1000 })).rejects.toMatchObject({
+        code: 'E_WRITER_LEASE',
+      })
+      // Reopen a stamped pre-upgrade database: installation preserves its live claim.
+      await s.close()
+      raw.exec('DROP TRIGGER invalidate_writer_owner; DROP TABLE writer_claim_owners')
+      s = createSqliteStorage({ file: join(dir, 'sessions.db'), clock: () => now })
+      await s.open('k', { writerRunId: 'first', ttlMs: 2000 })
+      expect(raw.prepare('SELECT * FROM writer_claim_owners').all()).toEqual([])
+      await expect(s.open('k', { writerRunId: 'new', ttlMs: 1000 })).rejects.toMatchObject({
+        code: 'E_WRITER_LEASE',
+      })
+      now = 3001
+      await s.open('k', { writerRunId: 'new', ttlMs: 1000 })
+    } finally {
+      raw.close()
+    }
+  })
+
   it('renew extends the lease by the ttl recorded at open', async () => {
     await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })
     now += 900
@@ -662,6 +746,46 @@ describe('storage-sqlite', () => {
     ).toEqual([3])
     expect((await s.scan('c', { fromSeq: 1, limit: 10 })).map((e) => e.seq)).toEqual([1, 2, 3])
   })
+  it('compares inherited plan revisions at the fork boundary and honors local tombstones after reopening', async () => {
+    const claim = { writerRunId: 'writer', ttlMs: 1000 }
+    const set = (key: string, seq: number | null, goal: string | null) =>
+      s.commit(key, {
+        expectedWriterRunId: 'writer',
+        expectedRegisterSeq: { register: 'plan.items', key: 'main', seq },
+        events: [ev('plan.items', goal === null ? null : { goal, items: [] }, { register: 'plan.items' })],
+      })
+    await s.open('p', claim)
+    await set('p', null, 'Original')
+    await s.createChild('p', 1, 'c')
+    await set('p', 1, 'Parent only')
+    await s.open('c', claim)
+    const writes = await Promise.allSettled([set('c', 1, 'Child'), set('c', 1, 'Competing')])
+    expect(writes.map((w) => w.status).sort()).toEqual(['fulfilled', 'rejected'])
+    expect(writes.find((w) => w.status === 'rejected')?.reason).toMatchObject({ code: 'E_CAS' })
+    await s.commit('c', {
+      expectedWriterRunId: 'writer',
+      expectedRegisterSeq: { register: 'plan.items', key: 'main', seq: 2 },
+      events: [ev('plan.items', { items: [], goal: 'Child', revoked: true }, { register: 'plan.items' })],
+    })
+    expect((await s.scan('c', { type: 'plan.items', order: 'desc', limit: 1 }))[0]?.data).toMatchObject({
+      revoked: true,
+    })
+    await set('c', 3, null)
+    await s.release('c', 'writer')
+    await s.close()
+    s = createSqliteStorage({
+      file: join(dir, 'sessions.db'),
+      clock: () => now,
+      tablesDir: join(dir, 'tables'),
+    })
+    await s.open('c', claim)
+    await expect(set('c', 1, 'stale')).rejects.toMatchObject({ code: 'E_CAS' })
+    await set('c', null, 'New plan')
+    expect((await s.scan('p', { type: 'plan.items', order: 'desc', limit: 1 }))[0]?.data).toMatchObject({
+      goal: 'Parent only',
+    })
+  })
+
   it('a child never sees what the parent appended after the fork boundary', async () => {
     await s.open('p', { writerRunId: 'r1', ttlMs: 1000 })
     await s.commit('p', {

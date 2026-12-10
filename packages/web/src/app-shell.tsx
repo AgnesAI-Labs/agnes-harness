@@ -171,7 +171,7 @@ export function AppShell({ children, hosts }: { children?: ReactNode; hosts?: Pa
           ref={hold('settings')}
           data-agnes-region="dialog"
           id="config"
-          aria-labelledby="config-title"
+          aria-labelledby="settings-dialog-title"
         ></dialog>
 
         <dialog

@@ -1,7 +1,7 @@
 import type { AiErrorCode } from '@agnes/protocol'
 import { type AssistantMessage, isContextOverflow } from '@earendil-works/pi-ai'
 
-import { diagnosticStatus, permanentClientError } from '../../retry.js'
+import { diagnosticStatus, permanentClientError, streamDisconnect } from '../../retry.js'
 
 export type Classified = { code: AiErrorCode; message: string; retryable: boolean; retryAfterMs?: number }
 
@@ -105,6 +105,7 @@ const TABLE: Array<[Pick<RegExp, 'test'>, AiErrorCode, boolean]> = [
   [/\b429\b|rate limit/i, 'RATE_LIMIT', true],
   [/\b402\b/, 'QUOTA', false],
   [/\b408\b|timed? ?out|ETIMEDOUT|deadline/i, 'TIMEOUT', true],
+  [streamDisconnect, 'TRANSPORT', true],
   [/stream ended without finish_reason/i, 'TRANSPORT', true],
   [/overloaded|at capacity/i, 'TRANSPORT', true],
   [/\b404\b.*model|model .*not (found|exist)|unknown model/i, 'NO_MODEL', false],
@@ -186,7 +187,8 @@ function classifyWireText(
       if (re === malformedPacket && !permanent && (status === undefined || status === 200))
         return { code: 'TRANSPORT', message, retryable: true }
       const c: Classified = { code, message, retryable: retryable && !permanent }
-      if (code === 'RATE_LIMIT') c.retryAfterMs = statedRetryAfterMs(text) ?? 1000
+      const retryAfter = code === 'RATE_LIMIT' ? statedRetryAfterMs(text) : undefined
+      if (retryAfter !== undefined) c.retryAfterMs = retryAfter
       return c
     }
   }

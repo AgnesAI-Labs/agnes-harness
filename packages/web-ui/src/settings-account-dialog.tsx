@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fallbackT, type Translate } from './locales/index.js'
 import { createRegionHost } from './region-host.js'
@@ -18,6 +18,14 @@ import { IconButton } from './ui/icon-button.js'
 function AccountKeyField({ t }: { t: Translate }) {
   const [help, setHelp] = useState(false)
   const [shown, setShown] = useState(false)
+  useEffect(() => {
+    const reset = () => {
+      setShown(false)
+      setHelp(false)
+    }
+    window.addEventListener('agnes:account-draft-reset', reset)
+    return () => window.removeEventListener('agnes:account-draft-reset', reset)
+  }, [])
   return (
     <div className="account-field account-key-field">
       <div className="account-field-head">
@@ -75,17 +83,35 @@ export const accountSaveDisabledReason = () =>
 
 export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
   const bodyRef = useRef<HTMLElement>()
+  const endpointHostRef = useRef<HTMLElement>()
   const [body, setBody] = useState<HTMLElement>()
+  const [endpointHost, setEndpointHost] = useState<HTMLElement>()
   // The inline first-run controller moves this host. Delegated events move with the portal host,
   // while its fields stay in the application's one React tree.
   const attach = useCallback((dialog: HTMLDialogElement | null) => {
     if (!dialog || bodyRef.current) return
     const node = createRegionHost(dialog, 'section', 'account-dialog-body')
     node.setAttribute('aria-labelledby', 'config-detail-title')
+    const endpointNode = createRegionHost(node, 'div', 'account-endpoint-host')
+    endpointNode.id = 'config-endpoint-host'
     bodyRef.current = node
+    endpointHostRef.current = endpointNode
     setBody(node)
+    setEndpointHost(endpointNode)
   }, [])
-  useLayoutEffect(() => () => bodyRef.current?.remove(), [])
+  const attachAdvancedEndpointSlot = useCallback((slot: HTMLDivElement | null) => {
+    const host = endpointHostRef.current
+    if (!slot || !host) return
+    if (host.parentElement?.id === 'config-endpoint-top-slot') return
+    if (host.parentElement !== slot) slot.appendChild(host)
+  }, [])
+  useLayoutEffect(
+    () => () => {
+      endpointHostRef.current?.remove()
+      bodyRef.current?.remove()
+    },
+    [],
+  )
   return (
     <dialog ref={attach} data-agnes-region="dialog" id="account-dialog" aria-labelledby="config-detail-title">
       <Button
@@ -121,8 +147,7 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
               </fieldset>
               <div id="config-provider-choices" />
               <div className="account-connection-step">
-                <p className="field-hint">{t('accounts.connectNext')}</p>
-                {/* The provider being connected; Choose another provider goes back to the tiles. */}
+                {/* Single compact provider identity row; Choose another provider goes back to the searchable list. */}
                 <div className="account-provider-card" id="config-provider-card">
                   <span className="agnes-settings-logo" id="config-provider-logo" aria-hidden="true" />
                   <span className="account-provider-card-copy">
@@ -133,36 +158,12 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
                     {t('accounts.changeProvider')}
                   </Button>
                 </div>
+                <p className="field-hint account-connect-hint">{t('accounts.connectNext')}</p>
+                {/* Required endpoint sits at the top only for OpenAI-compatible; optional Base URL lives inside Advanced options. */}
+                <div id="config-endpoint-top-slot" className="account-endpoint-slot" />
                 <fieldset className="config-section account-connection">
                   <legend>{t('accounts.connectionLegend')}</legend>
-                  {/* The address comes first: a compatible account has to say where it talks to. */}
-                  <div className="account-field form-field-wide account-endpoint">
-                    <div className="account-field-head">
-                      <Field
-                        className="form-field"
-                        label={t('accounts.baseUrlLabel')}
-                        htmlFor="config-base-url"
-                      />
-                      <Button
-                        id="config-base-url-reset"
-                        appearance="link"
-                        size="small"
-                        htmlType="button"
-                        hidden
-                      >
-                        {t('accounts.resetBaseUrl')}
-                      </Button>
-                    </div>
-                    <SettingsInput
-                      id="config-base-url"
-                      className="account-mono"
-                      autoComplete="url"
-                      aria-describedby="config-base-url-hint"
-                    />
-                    <p id="config-base-url-hint" className="field-hint" />
-                    <p id="config-base-url-error" className="account-field-error" />
-                  </div>
-                  {/* The select holds the choice; the controller shows it as two segments. */}
+                  {/* Auth method / API Key come FIRST. */}
                   <div id="config-auth-method-field" className="account-auth-method">
                     <span hidden>
                       <SettingsOptionSelect id="config-auth-method" />
@@ -170,6 +171,7 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
                     <div id="config-auth-choice" />
                   </div>
                   <AccountKeyField t={t} />
+                  <div id="config-relay-guide" className="form-field-wide" hidden />
                   <p id="config-key-hint" className="field-hint form-field-wide" />
                   <div id="config-oauth-controls" className="form-field-wide" />
                   {/* An OpenAI-compatible account's models: listed ones to pick, others typed by hand. */}
@@ -267,6 +269,11 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
                       </p>
                       <p id="config-account-name-error" className="account-field-error" />
                     </div>
+                    <div
+                      id="config-endpoint-advanced-slot"
+                      ref={attachAdvancedEndpointSlot}
+                      className="account-endpoint-slot"
+                    />
                     <div className="account-field">
                       <div id="config-account-network" />
                       <p id="config-account-network-error" className="account-field-error" />
@@ -308,6 +315,26 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
             </div>
           </>,
           body,
+        )}
+      {endpointHost &&
+        createPortal(
+          <div className="account-field form-field-wide account-endpoint">
+            <div className="account-field-head">
+              <Field className="form-field" label={t('accounts.baseUrlLabel')} htmlFor="config-base-url" />
+              <Button id="config-base-url-reset" appearance="link" size="small" htmlType="button" hidden>
+                {t('accounts.resetBaseUrl')}
+              </Button>
+            </div>
+            <SettingsInput
+              id="config-base-url"
+              className="account-mono"
+              autoComplete="url"
+              aria-describedby="config-base-url-hint"
+            />
+            <p id="config-base-url-hint" className="field-hint" />
+            <p id="config-base-url-error" className="account-field-error" />
+          </div>,
+          endpointHost,
         )}
     </dialog>
   )

@@ -1467,6 +1467,77 @@ describe('cold historical MCP catalogs', () => {
     })
   }
 
+  it('projects retired names and diagnostic properties into only their authorized session requests', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'mcp-visible-notes-'))
+    cleanup.push(() => rm(dataDir, { recursive: true, force: true }))
+    let invalid = false
+    const changed = new Map<string, () => void>()
+    const opener: McpServerOpener = {
+      async connect({ serverId }) {
+        return {
+          id: serverId,
+          listTools: async () =>
+            ['one', 'two'].map((suffix) => ({
+              name: serverId + suffix,
+              description: 'fixture',
+              inputSchema: invalid
+                ? { type: 'string', properties: { [serverId + suffix + 'Field']: { type: 'string' } } }
+                : { type: 'object' },
+            })),
+          callTool: async () => ({ content: [] }),
+          close: async () => {},
+          onClose: () => () => {},
+          onToolsChanged: (listener) => {
+            changed.set(serverId, listener)
+            return () => changed.delete(serverId)
+          },
+        }
+      },
+    }
+    const rendered: string[] = []
+    const capture = (request: unknown) => {
+      rendered.push(JSON.stringify(request))
+      return textDone()
+    }
+    const catalogs = createMcpInitialCatalogs()
+    const { host } = await coldHost({ dataDir, opener, catalogs, script: [capture, capture] })
+    cleanup.push(() => host.close())
+    const runtime = createMcpRowRuntime({ host, opener, initialCatalogs: catalogs })
+    await runtime.apply([entry('alpha'), entry('beta')])
+    const sessions = []
+    for (const [id, prefix] of [
+      ['alpha', ALPHA_PREFIX],
+      ['beta', BETA_PREFIX],
+    ] as const) {
+      const name = prefix + id + 'one'
+      await vi.waitFor(() => expect(tool(host, name)).toBeDefined())
+      const session = await host.createSession({ key: id, cwd: dataDir })
+      await session.setToolFilter({ allow: ['tool_search', name] })
+      sessions.push(session)
+    }
+    invalid = true
+    for (const notify of changed.values()) notify()
+    await vi.waitFor(() => {
+      for (const id of ['alpha', 'beta']) expect(runtime.status(id)?.skippedToolCount).toBe(2)
+    })
+    for (const session of sessions) {
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text: 'inspect' }],
+      })
+      await expect(runTurn(session, host, runtime, session.key)).resolves.toMatchObject({
+        reason: 'completed',
+      })
+    }
+    for (const [i, id] of ['alpha', 'beta'].entries()) {
+      const request = rendered[i]
+      expect(request).toContain(id + 'oneField')
+      expect(request).toContain((i ? BETA_PREFIX : ALPHA_PREFIX) + id + 'one')
+      expect(request).not.toContain(id + 'two')
+      expect(request).not.toContain((i ? 'alpha' : 'beta') + 'one')
+    }
+  })
+
   it('finishes an ordinary message while an unrelated server loads, then uses the named server in that turn', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'mcp-cold-join-'))
     const archiveOpener = countingOpener()

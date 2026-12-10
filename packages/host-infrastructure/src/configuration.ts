@@ -547,6 +547,10 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
           ? 'oauth'
           : 'api-key'
     const entry = providerFor(decoded.provider.id, authType)
+    if (compatible.isCompatibleEntry(entry) || dynamicChat(entry, authType))
+      decoded.provider.models = decoded.provider.models.map((model) =>
+        compatible.upgradeLegacyLimits(model, knownModel),
+      )
     const route = row.route
     if (typeof route !== 'string') return undefined
     if (
@@ -658,7 +662,7 @@ export function createConfigurationService(
   const request = options.request ?? deploymentFetch
   const credentialStore = createCredentialStore({ root: home })
   let loading: Promise<StoredConfiguration | undefined> | undefined
-  const dynamic = dynamicCatalogues(isChatModelId)
+  const dynamic = dynamicCatalogues(isChatModelId, knownModel)
   const savedApplications = new WeakMap<ConfigSnapshot, () => void>()
   const staticCatalogue = providerCatalogues()
   let saveTail: Promise<unknown> = Promise.resolve({
@@ -802,6 +806,7 @@ export function createConfigurationService(
           row.authType,
           saved,
           (await staticCatalogue(entry)).records,
+          knownModel,
         ).map(({ record }) => [record.id, record]),
       )
       const api = (record: ModelRecord) =>
@@ -1508,6 +1513,7 @@ export function createConfigurationService(
             row.authType,
             saved,
             catalogue.records,
+            knownModel,
           )
           return configuredRoutes(row, entry.api, records)
         }),

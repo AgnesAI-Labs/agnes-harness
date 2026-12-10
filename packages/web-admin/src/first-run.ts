@@ -41,7 +41,7 @@ export function createFirstRunController(options: {
   banner: HTMLElement
   client: Client
   storage?: Pick<Storage, 'getItem' | 'setItem'> | undefined
-  attachAccount(host: HTMLElement): () => void
+  attachAccount(host: HTMLElement, onState?: (state: { endpointValid: boolean }) => void): () => void
   connectAccount(): Promise<boolean>
   selectDemo(): Promise<void>
   chooseWorkspace(path?: string, signal?: AbortSignal): Promise<string | undefined>
@@ -53,6 +53,7 @@ export function createFirstRunController(options: {
 }) {
   let snapshot: ConfigSnapshot | undefined
   let accountReady = false
+  let accountEndpointValid = true
   let step = 0
   let connecting = false,
     demo = false,
@@ -90,10 +91,16 @@ export function createFirstRunController(options: {
   // Settings here when the guide closes; otherwise Settings' own account tiles would open nothing.
   let release: (() => void) | undefined
   const attachAccount = (host: HTMLElement) => {
-    release = options.attachAccount(host)
+    accountEndpointValid = true
+    release = options.attachAccount(host, (state) => {
+      if (accountEndpointValid === state.endpointValid) return
+      accountEndpointValid = state.endpointValid
+      render()
+    })
     return () => {
       release?.()
       release = undefined
+      accountEndpointValid = true
     }
   }
   /** Dropping the request makes the daemon close the system window; nothing stays pending. */
@@ -116,6 +123,7 @@ export function createFirstRunController(options: {
         step,
         connecting,
         accountReady,
+        accountEndpointValid,
         demo,
         workspace,
         attachAccount,
@@ -133,12 +141,14 @@ export function createFirstRunController(options: {
         },
         onAdd() {
           connecting = true
+          accountEndpointValid = true
           demo = false
           error = undefined
           render()
         },
         onDemo() {
           connecting = false
+          accountEndpointValid = true
           demo = true
           error = undefined
           render()
@@ -246,6 +256,7 @@ export function createFirstRunController(options: {
       return
     }
     if (!connecting && !demo) return
+    if (connecting && !accountEndpointValid) return
     const epoch = ++generation
     busy = true
     error = undefined

@@ -58,10 +58,10 @@ describe('permission overlays preserve real recipe documents', () => {
       expect(timeouts.generate_video).toBe(900_000)
       delete timeouts.generate_image
       delete timeouts.generate_video
-      // Parallel subagent orchestration raised the standard/base fan-out cap from 4 to 8.
+      // Parallel subagent orchestration raised the standard/base fan-out cap from 4 to 16.
       const subagent = got.subagent as { max_fan_out?: number } | undefined
       const wantSubagent = want.subagent as { max_fan_out?: number } | undefined
-      if (wantSubagent?.max_fan_out === 4 && subagent?.max_fan_out === 8) subagent.max_fan_out = 4
+      if (wantSubagent?.max_fan_out === 4 && subagent?.max_fan_out === 16) subagent.max_fan_out = 4
     }
     if (name !== 'minimal-rl') {
       // Compaction now follows primary; tool discovery is a prompt section and UI has a guide.
@@ -73,6 +73,8 @@ describe('permission overlays preserve real recipe documents', () => {
       expect(environment).toBeGreaterThanOrEqual(0)
       model.prompt_sections.splice(environment + 1, 0, 'tools-available')
       const core = (want.tools as { core: string[] }).core
+      const todo = core.indexOf('todo')
+      if (todo >= 0) core.splice(todo + 1, 0, 'update_plan')
       const ask = core.indexOf('ask_user_question')
       if (ask >= 0) core.splice(ask + 1, 0, 'ui_guide')
       // Recipes that offer `present` now offer the media generation tools right after it.

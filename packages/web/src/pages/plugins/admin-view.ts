@@ -53,6 +53,8 @@ export function usePluginAdmin(sources: PluginAdminSources): {
     // The controller commits synchronously; start it after this commit has finished.
     queueMicrotask(() => {
       if (!alive) return
+      let queued = false
+      let nextView: PluginView
       mounted = mountPluginAdmin({
         ...latest.current,
         surface: {
@@ -61,7 +63,16 @@ export function usePluginAdmin(sources: PluginAdminSources): {
             if (alive) setSourceImport(source)
           },
           render(next) {
-            if (alive) setView(next)
+            // A controller draw commits its own shared dialogs. Coalesce those synchronous
+            // updates before asking the surrounding page to reconcile its lists.
+            nextView = next
+            if (!queued) {
+              queued = true
+              queueMicrotask(() => {
+                queued = false
+                if (alive) setView(nextView)
+              })
+            }
             return null
           },
         },

@@ -438,19 +438,21 @@ export function CandidateInbox({
         ) : (
           !merged && <h3>{t('candidates.title')}</h3>
         )}
-        <Button
-          data-testid="candidate-refresh"
-          disabled={!api || busy}
-          onClick={() =>
-            void navigate(async () => {
-              const ok = refreshFacts.current ? await refreshFacts.current() : (await refresh(), true)
-              if (ok) setSelected(undefined)
-              return ok
-            })
-          }
-        >
-          {t('candidates.refresh')}
-        </Button>
+        {(!merged || !!error) && (
+          <Button
+            data-testid="candidate-refresh"
+            disabled={!api || busy}
+            onClick={() =>
+              void navigate(async () => {
+                const ok = refreshFacts.current ? await refreshFacts.current() : (await refresh(), true)
+                if (ok) setSelected(undefined)
+                return ok
+              })
+            }
+          >
+            {t(merged ? 'retry' : 'candidates.refresh')}
+          </Button>
+        )}
       </SettingsToolbar>
       {published && (
         <SettingsState role="status" data-testid="candidate-published">

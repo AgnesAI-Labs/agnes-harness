@@ -119,7 +119,7 @@ const TEXT = {
   executorWaitingSetup: ['执行器等待部署检查', 'Executor waiting for the deployment check'],
   // Header, search, and tabs
   panel: ['Superagent', 'Superagent'],
-  openMaster: ['打开主 Session', 'Open main Session'],
+  openMaster: ['打开主会话', 'Open main session'],
   pagesLabel: ['Superagent 页面', 'Superagent pages'],
   searchPlaceholder: ['搜索工单、线程、触发或链接', 'Search Tickets, Threads, Triggers or links'],
   searchLabel: ['搜索', 'Search'],
@@ -191,8 +191,8 @@ const TEXT = {
   ],
   actionAddAllowed: ['去添加', 'Add senders'],
   'problemSetupFix.github': [
-    '在设置 › 来源的 GitHub 卡片修正后保存，会重新检查；在 Superagent 之外修复的（例如登录 CLI），点“重新检查”。',
-    'Fix it on the GitHub card of the Source settings and save to check again; after a fix outside Superagent, such as signing a CLI in, choose Check again.',
+    '在设置 › 来源的 GitHub 卡片修正后保存，会重新检查；在 Superagent 之外修复的（例如在终端完成登录），点“重新检查”。',
+    'Fix it on the GitHub card of the Source settings and save to check again; after a fix outside Superagent, such as signing in from your terminal, choose Check again.',
   ],
   'problemSetupFix.feishu': [
     '在设置 › 来源的飞书卡片修正后保存，会重新检查；在 Superagent 之外修复的（例如配置机器人），点“重新检查”。',

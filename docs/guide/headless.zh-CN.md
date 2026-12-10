@@ -22,7 +22,11 @@ CLI 将临时 profile inputs 交给 Host composition 和常规验证，不保存
 
 可选参数为 `--profile`、`--preset`、`--permission LEVEL`（`read-only`、`workspace-write`、`full-access` 或 `default`，见[权限与预设](security.zh-CN.md#permissions-and-presets)）、`--loop ID@VERSION`、`--model primary=ROUTE/MODEL`、`--cwd`，均放在 `run` 后。输入为 UTF-8 文本，最大 4 MiB；bundle JSON 最大 1 MiB。`--batch` 按文件名顺序处理目录第一层普通文件，每个文件一个会话，不递归、不跟随符号链接。每条记录带输入路径，可按 input 和 runId 分组。符合完全访问条件的权限请求会自动获准并记录。无界面客户端会拒绝送达它的权限请求。
 
-退出码：completed 为 0，错误或事件未完整排空为 1，用法/启动失败为 2，parked 为 3，blocked/budget 为 4，max steps 为 5，SIGINT/SIGTERM/SIGHUP 分别为 130/143/129。batch 在单项失败后继续，返回首个非零状态。信号取消当前 prompt 并停止后续输入，关闭宽限期为五秒。每次 `agh -p` 运行都会保存一个新会话；基准测试或批量循环之后用不到这些会话时，加上 `--ephemeral`，运行就不会留下会话。在 `--mode json` 和 `stream-json` 下，会话打开后的强制退出仍写出一行 `aborted` 结果行；会话打开前若强制退出，则不写结果行。
+退出码：completed 为 0，错误或事件未完整排空为 1，用法/启动失败为 2，parked 为 3，blocked/budget 为 4，max steps 为 5，SIGINT/SIGTERM/SIGHUP 分别为 130/143/129。batch 在单项失败后继续，返回首个非零状态。信号取消当前 prompt 并停止后续输入，关闭宽限期为五秒。每次 `agh -p` 运行都会保存一个新会话；基准测试或批量循环之后用不到这些会话时，加上 `--ephemeral`，运行就不会留下会话。
+
+在 `json` 和 `stream-json` 模式下，CLI 只确定一条 `agnes-cli-result/v1` 终态。CLI 在确定终态前处理信号时，会将原因设为 `aborted`，退出码取该信号对应的值。此后到达的信号保留已确定的结果和退出码。启动期间会话 ID 可能为空。
+
+在 `stream-json` 模式下，观察中断时，每个已观察到且仍在等待结果的工具调用都会收到一条 `agnes-cli-interruption/v1` 回执。其 `event.type` 为 `tool/result`，`sourceEventSeqs` 指向原调用。这条回执描述 CLI 的观察状态，远端操作可能已经生效。终态结果跟在回执之后。即使尚未收到新事件，`lastSeq` 也会包含 attach 时服务端确认的游标。因信号退出时，CLI 会在输出送达后同步已重定向的常规文件。收到第二个信号或关闭宽限期结束后，所有待写帧共用 250 毫秒。到期时输出可能不完整，CLI 会尽可能在 stderr 报告。
 
 定时任务与 Webhook 会话沿用有效权限级别。完全访问的权限请求自动允许并记录证据，不转交人工审批；其他权限级别继续遵循无人值守的交接或拒绝设置。明确选择的计划／只读模式保持原有行为。
 
@@ -34,7 +38,9 @@ CLI 将临时 profile inputs 交给 Host composition 和常规验证，不保存
 
 SDK 调用方可在 `runHeadless` 中显式请求相同策略。请求无人值守拒绝或服务端硬超时时，SDK 会在每次提交前核对当前连接声明的能力。转发客户端可以按值复制提示选项和引用数组。守护进程缺少相应能力时，SDK 会在轮次开始前报告兼容性错误。
 
-`agh run`、`runHeadless` 和 `agh -p`（任何 `--mode`）把提示作为无人值守提示发送（SDK 中为 `session.prompt(input, { unattended: true })`）：运行结束前没有人能回答问题。由该提示开启的轮次不向模型提供需要有人在场、会等待或面向在场用户的工具（`ToolMeta.requiresUser`）：`ask_user_question` 以及界面工具 `ui_render`、`ui_update`、`ui_close`、`ui_guide` 不出现在该轮的工具 schema 和发现结果中，对它们的调用按未知工具拒绝。
+`agh run`、默认配置下的 `runHeadless` 和 `agh -p`（任何 `--mode`）把提示作为无人值守提示发送（SDK 中为 `session.prompt(input, { unattended: true })`）：运行结束前没有人能回答问题。由该提示开启的轮次不向模型提供需要有人在场、会等待或面向在场用户的工具（`ToolMeta.requiresUser`）：`ask_user_question` 以及界面工具 `ui_render`、`ui_update`、`ui_close`、`ui_guide` 不出现在该轮的工具 schema 和发现结果中，对它们的调用按未知工具拒绝。
+
+SDK 调用方可向 `runHeadless` 传入 `onClarification({ questions, context }, signal)` 回调。回调返回以问题 ID 为键的对象，值为字符串，多选题为字符串数组。该轮向模型提供内置 `ask_user_question`。会话记录提问和通过校验的回答，然后工具将回答交回模型。权限请求继续按无人值守策略处理。
 
 默认情况下，`runHeadless` 发送 `unattended: true`，并注册处理器拒绝送达它的权限请求。对于仍然无人回答的审批，Core 默认拒绝。启用 `limits."approval.park"` 会关闭这项兜底策略，未获答复的审批可以挂起，等待稍后处理（退出码 3）。插件自行发起的 `business.confirm` 在完全访问无法提供符合响应 schema 的签名时，也遵循这项兜底策略。启用挂起后，这类确认会保持待处理状态。
 
@@ -49,6 +55,8 @@ SDK 调用方可在 `runHeadless` 中显式请求相同策略。请求无人值�
 这类轮次启动的后台任务会在回答之后继续运行，也没有人去停止它们。因此，轮次即将结束而它启动的任务（`shell` 任务和终端）仍在运行时，模型会看到每个任务的 ID 和命令，每个只列一次，然后才能结束：用 `job_kill` 停掉任务不需要的，保留任务要求继续运行的（例如服务器）。不会自动停止任何任务，因为从任务本身看不出它是否属于这类服务。插件 hook 通过 `HookContext.unattended` 获得同一事实；例如内置浏览器在无人值守轮次中不再重复“失败”或“已关闭”的提示，因为那里没有人能重新启用它。
 
 无人值守策略为 **直接拒绝**（`--unattended refuse`）的计划任务或 Webhook 触发器表示不会有人回答，因此它们的轮次同样按无人值守处理。默认的 **转人工并通知** 下，owner 可以稍后在 Web 或已绑定频道中回答，这些轮次保持有人值守，保留 `ask_user_question` 和界面工具。
+
+使用 daemon 会话时，`agh -p --keep-background-jobs` 在输出终态前请求 detach。若 daemon 拒绝或在一秒内没有确认，CLI 将诊断写入 stderr。终态记录和进程退出码都取自本轮执行结果。
 
 ## 回合上限
 

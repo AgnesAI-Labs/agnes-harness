@@ -5,6 +5,7 @@ import type { VerifierVerdict } from '@agnes/core-effects/effects/seams'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { BudgetState, Inbox, PlanItems, RepairDecision } from '@agnes/core-ledger/reduce/shapes'
 import { minimumContextBudget } from '@agnes/protocol'
+import { waitForChildHandoff } from '../../child/passive-handoff.js'
 import { quoteBudget } from '../../step/calibrate.js'
 import { finishAborted } from '../../step/control.js'
 import { claimFrom } from '../../step/inbox.js'
@@ -483,6 +484,15 @@ async function builtinStopGate(s: SessionImpl, _resume: GateResume): Promise<Ste
 
 export async function stopGate(s: SessionImpl, resume: GateResume = 'continue'): Promise<StepOutcome> {
   await s.requireVerifiedHistory()
+  const handoff = await waitForChildHandoff(s)
+  if (handoff === 'claimed') return { phase: 'checkpoint' }
+  if (handoff === 'aborted') return finishAborted(s)
+  if (handoff === 'timeout') {
+    await s.endTurn('blocked', {
+      error: { code: 'CHILD_WAIT_TIMEOUT', message: 'Timed out waiting for background child results.' },
+    })
+    return { phase: 'terminal', reason: 'blocked' }
+  }
   if (!s.d.segments?.StopGate) return builtinStopGate(s, resume)
   const op = s.op() as OpStateObj
   let delegated = false

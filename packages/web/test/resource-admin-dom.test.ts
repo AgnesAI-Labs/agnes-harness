@@ -287,6 +287,35 @@ it('refreshes Resource Admin when reopened with the same workspace and tab', asy
   expect(submitted('mcp/list')).toHaveLength(2)
 })
 
+it('settles a same-scope sync only after the first read has connected the controller', async () => {
+  const { mountResourceAdmin } = await import('@agnes/resource-control-web/admin')
+  let releaseContext!: () => void
+  const contextHeld = new Promise<void>((resolve) => {
+    releaseContext = resolve
+  })
+  const originalFetch = fetch
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: string, init?: RequestInit) => {
+      if (input.endsWith('/context')) await contextHeld
+      return originalFetch(input, init)
+    }),
+  )
+  resourceMount.dispose()
+  resourceMount = mountResourceAdmin({ tab: 'mcp' })
+  let synced = false
+  const syncing = resourceMount.sync({ tab: 'mcp' }).then(() => {
+    synced = true
+  })
+  await settle()
+  // A host that reads this as "loaded" would enable creation before the API client exists.
+  expect(synced).toBe(false)
+  releaseContext()
+  await syncing
+  await resourceMount.ready
+  expect(submitted('mcp/list')).toHaveLength(2)
+})
+
 it('hands the shared form to the new controller before the old mount is disposed', async () => {
   const { mountResourceAdmin } = await import('@agnes/resource-control-web/admin')
   const old = resourceMount
@@ -747,7 +776,7 @@ it('uses the shared empty-state structure for Skill and MCP pages', async () => 
   // The settings rail hands the tab to the pane coordinator, so the list changes a moment later.
   await vi.waitFor(() =>
     expect(byId('resource-list').querySelector('.admin-empty-state h3')?.textContent).toBe(
-      'No MCP services found',
+      'No external tools yet',
     ),
   )
 

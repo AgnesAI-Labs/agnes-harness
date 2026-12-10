@@ -1,5 +1,7 @@
+import type { RequestBody } from '@agnes/protocol'
 import type {
   Api,
+  AssistantMessage,
   AssistantMessageEventStream,
   Context,
   Model,
@@ -78,3 +80,129 @@ export const AMBIENT_CREDENTIAL_APIS: ReadonlySet<string> = new Set([
   'bedrock-converse-stream',
   'google-vertex',
 ])
+
+type JsonObject = Record<string, unknown>
+const object = (value: unknown): value is JsonObject =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const gemini = /^(?:google\/)?gemini-/i
+const claude = /^(?:anthropic\/)?claude-/i
+const signaturePrefix = 'gemini-tool-calls-v1:'
+type CallSignature = { direct?: string; google?: string }
+type Replay = { thinking: string | undefined; calls: Array<CallSignature & { name: string }> }
+
+/** Only a matching route/model's trusted signature reaches the adapter through Core's replay boundary. */
+export function decodeToolReplay(signature: string | undefined): Replay | undefined {
+  if (!signature?.startsWith(signaturePrefix)) return
+  try {
+    const value: unknown = JSON.parse(
+      Buffer.from(signature.slice(signaturePrefix.length), 'base64url').toString('utf8'),
+    )
+    if (
+      object(value) &&
+      (value.thinking === undefined || typeof value.thinking === 'string') &&
+      Array.isArray(value.calls) &&
+      value.calls.every(
+        (c) =>
+          object(c) &&
+          typeof c.name === 'string' &&
+          (c.direct === undefined || typeof c.direct === 'string') &&
+          (c.google === undefined || typeof c.google === 'string'),
+      )
+    )
+      return { thinking: value.thinking, calls: value.calls }
+  } catch {
+    /* Old or invalid replay metadata carries no tool signatures. */
+  }
+  return undefined
+}
+
+/** pi assembles interleaved argument deltas by call index/id but drops Google extension fields.
+ * Capture those fields on the same attempt, then order them by the completed tool blocks.
+ * Core remints call ids, so its durable message signature uses positions within that assistant batch. */
+export function geminiToolSignatures(api: string, model: string) {
+  if (api !== 'openai-completions' || !gemini.test(model)) return
+  const byId = new Map<string, CallSignature>()
+  const byIndex = new Map<number, CallSignature>()
+  const ordered = new Set<CallSignature>()
+  return {
+    observe(chunk: unknown) {
+      if (!object(chunk) || !Array.isArray(chunk.choices)) return
+      const calls: unknown = chunk.choices[0]?.delta?.tool_calls
+      if (!Array.isArray(calls)) return
+      for (const call of calls) {
+        if (!object(call)) continue
+        const { id, index, extra_content: extra } = call
+        const signature =
+          (typeof index === 'number' && byIndex.get(index)) ||
+          (typeof id === 'string' && id && byId.get(id)) ||
+          {}
+        ordered.add(signature)
+        if (typeof id === 'string' && id) byId.set(id, signature)
+        if (typeof index === 'number') byIndex.set(index, signature)
+        if (typeof call.thought_signature === 'string' && call.thought_signature)
+          signature.direct = call.thought_signature
+        if (
+          object(extra) &&
+          object(extra.google) &&
+          typeof extra.google.thought_signature === 'string' &&
+          extra.google.thought_signature
+        )
+          signature.google = extra.google.thought_signature
+      }
+    },
+    encode(message: AssistantMessage, thinking?: string) {
+      const inStreamOrder = [...ordered]
+      const calls = message.content
+        .filter((b) => b.type === 'toolCall')
+        .map((call, i) => ({ name: call.name, ...(call.id ? byId.get(call.id) : inStreamOrder[i]) }))
+      if (!calls.some((c) => c.direct || c.google)) return thinking
+      return signaturePrefix + Buffer.from(JSON.stringify({ thinking, calls }), 'utf8').toString('base64url')
+    },
+  }
+}
+
+/** Apply the gateway extensions before the payload size and byte-hash checks. */
+export function compatiblePayload(api: string, payload: unknown, req: RequestBody, dropThinking: boolean) {
+  if (api !== 'openai-completions' || !object(payload)) return
+  if (claude.test(req.model)) {
+    delete payload.store
+    const thinking = req.sampling?.thinking
+    const extended =
+      (thinking && thinking !== 'off') ||
+      (object(payload.thinking) && ['enabled', 'adaptive'].includes(String(payload.thinking.type)))
+    if (extended && payload.temperature !== 1) delete payload.temperature
+    return
+  }
+  if (dropThinking || !gemini.test(req.model) || !Array.isArray(payload.messages)) return
+  const batches = payload.messages.filter((m) => m?.role === 'assistant' && m.tool_calls?.length)
+  let batch = 0
+  for (const message of req.messages) {
+    if (message.role !== 'assistant' || !message.toolCalls?.length) continue
+    const sent: unknown = batches[batch++]?.tool_calls
+    const signed = message.content.find(
+      (c) => c.type === 'thinking' && c.signature?.startsWith(signaturePrefix),
+    )
+    const replay = signed?.type === 'thinking' ? decodeToolReplay(signed.signature) : undefined
+    if (
+      !replay ||
+      !Array.isArray(sent) ||
+      sent.length !== replay.calls.length ||
+      sent.length !== message.toolCalls.length
+    )
+      continue
+    if (
+      !message.toolCalls.every(
+        (call, i) => sent[i]?.id === call.toolUseId && call.name === replay.calls[i]?.name,
+      )
+    )
+      continue
+    for (const [i, signature] of replay.calls.entries()) {
+      if (signature.direct) sent[i].thought_signature = signature.direct
+      if (signature.google)
+        sent[i].extra_content = {
+          ...sent[i].extra_content,
+          google: { ...sent[i].extra_content?.google, thought_signature: signature.google },
+        }
+    }
+  }
+}

@@ -382,11 +382,11 @@ const PUBLIC_ERROR_COPY = {
   },
   "sessionOlder": {
     "en": {
-      "reason": "This session needs an older plugin version.",
+      "reason": "The runtime required by this session is unavailable.",
       "action": "Read its history or start a new session; an administrator can migrate it."
     },
     "zh-CN": {
-      "reason": "此会话需要旧版插件。",
+      "reason": "此会话所需的运行环境不可用。",
       "action": "可查看历史或新开会话；管理员可以迁移会话。"
     }
   },
@@ -568,6 +568,36 @@ const PUBLIC_ERROR_COPY = {
     "zh-CN": {
       "reason": "必需的执行隔离不可用。",
       "action": "请选择可用的沙箱，或复核必需隔离设置。"
+    }
+  },
+  "windowsConPtyUnavailable": {
+    "en": {
+      "reason": "This Windows backend does not provide an interactive terminal.",
+      "action": "Use the session's shell tool for commands, or choose a sandbox provider that supports ConPTY."
+    },
+    "zh-CN": {
+      "reason": "当前 Windows 执行后端不支持交互式终端。",
+      "action": "可使用会话的 shell 工具运行命令，或选择支持 ConPTY 的沙箱提供方。"
+    }
+  },
+  "windowsAclAccessDenied": {
+    "en": {
+      "reason": "Windows denied setup of the write restriction.",
+      "action": "Check permissions with agh doctor windows-acl --cwd <workspace> before retrying."
+    },
+    "zh-CN": {
+      "reason": "Windows 拒绝建立写限制。",
+      "action": "请先运行 agh doctor windows-acl --cwd <工作区> 检查权限，再重试。"
+    }
+  },
+  "windowsAclStaleInheritance": {
+    "en": {
+      "reason": "Windows found inherited permissions that do not match the parent.",
+      "action": "Use agh doctor windows-acl --cwd <workspace> and review the parent permissions before retrying."
+    },
+    "zh-CN": {
+      "reason": "Windows 发现继承的权限与父目录不匹配。",
+      "action": "请运行 agh doctor windows-acl --cwd <工作区> 并核对父目录权限，再重试。"
     }
   },
   "cleanHome": {
@@ -810,7 +840,7 @@ export const PUBLIC_ERROR_CONTRACT = {
   "PROVIDER_UNCONFIGURED": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["providerUnconfigured"], reasons: {  } },
   "LOOP_MISSING": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["loopMissing"], reasons: {  } },
   "MCP_UNAVAILABLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["mcpUnavailable"], reasons: {  } },
-  "SANDBOX_UNAVAILABLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["sandboxUnavailable"], reasons: {  } },
+  "SANDBOX_UNAVAILABLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["sandboxUnavailable"], reasons: { "windows-conpty-unavailable": PUBLIC_ERROR_COPY["windowsConPtyUnavailable"], "windows-acl-access-denied": PUBLIC_ERROR_COPY["windowsAclAccessDenied"], "windows-acl-stale-inheritance": PUBLIC_ERROR_COPY["windowsAclStaleInheritance"] } },
   "E_RESOURCE_UNSUPPORTED": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["unavailable"], reasons: {  } },
   "REVISION_CONFLICT": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.conflict", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["conflict"], reasons: {  } },
   "WORKSPACE_PATH_DENIED": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.forbidden", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["forbidden"], reasons: {  } },

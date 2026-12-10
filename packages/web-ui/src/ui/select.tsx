@@ -6,6 +6,7 @@ export type SelectProps<ValueType = unknown> = AntSelectProps<ValueType> & { rea
 
 export function Select<ValueType = unknown>({ className, readOnly, ...props }: SelectProps<ValueType>) {
   const [popupOpen, setPopupOpen] = useState(false)
+  const [pointerMotion, setPointerMotion] = useState(false)
   const options = props.options
   const value = props.value
   const current = options
@@ -47,7 +48,11 @@ export function Select<ValueType = unknown>({ className, readOnly, ...props }: S
         if (!readOnly) props.onChange?.(...args)
       }}
       className={classes}
+      rootClassName={[props.rootClassName, pointerMotion && 'agnes-ui-select--pointer']
+        .filter(Boolean)
+        .join(' ')}
       onOpenChange={(open) => {
+        if (open) setPointerMotion(document.documentElement.getAttribute('data-agnes-input') === 'pointer')
         setPopupOpen(open)
         props.onOpenChange?.(open)
       }}

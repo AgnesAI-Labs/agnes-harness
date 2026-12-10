@@ -42,10 +42,9 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
   return defineTool({
     name: 'shell',
     description:
-      'Run a command line in the session shell (the runtime context tells you which shell dialect is active). Output is captured; long output is stored as an artifact. timeoutMs sets how long the call may run: without it a default applies, a longer value is granted up to a maximum the deployment sets, and a larger request is capped there. background starts a session-owned job. A foreground wait ends at the timeout or after 5 minutes, whichever is first, and the same process then continues as a background job unless timeoutToBackground is false (then it is killed at the timeout). Processes the command starts with & or nohup keep running as its job after the command ends; any other process it leaves behind is stopped with it. Use job_output, job_list and job_kill to monitor or stop jobs. You are told when a background job finishes, so do not sleep and poll for it; call job_output (it can wait up to 5 minutes) only when you are blocked on the result. Each call runs in a fresh shell, so cd, exported variables and other shell state do not carry over to the next call: pass cwd instead of running cd. Set persistent (with a supported interpreter) to keep cwd/env/variables across calls. sessionId selects an existing persistent shell. A busy shell refuses another command until the previous job finishes. Killing a persistent command closes its shell.'.replace(
-        'after 5 minutes',
-        observationMs === undefined ? 'after 5 minutes' : `after ${observationMs}ms`,
-      ),
+      observationMs === undefined
+        ? 'Run a command line in the session shell (the runtime context tells you which shell dialect is active). Output is captured; long output is stored as an artifact. timeoutMs sets how long the call may run: without it a default applies, a longer value is granted up to a maximum the deployment sets, and a larger request is capped there. background starts a session-owned job. A foreground timeout stops the process group and returns its partial output and exit code 124. Set timeoutToBackground:true to keep the job running after the timeout or after 5 minutes, whichever is first. Processes the command starts with & or nohup keep running as its job after the command ends; any other process it leaves behind is stopped with it. Use job_output, job_list and job_kill to monitor or stop jobs. You are told when a background job finishes, so do not sleep and poll for it; call job_output (it can wait up to 5 minutes) only when you are blocked on the result. Foreground calls reuse the session interpreter where supported, preserving cwd and environment. Set persistent:false for a fresh command. A reset is reported if interpreter state was lost. sessionId selects an existing persistent shell. A busy shell refuses another command until the previous job finishes. Killing a persistent command closes its shell.'
+        : `Run a command line in the session shell (the runtime context tells you which shell dialect is active). Output is captured; long output is stored as an artifact. timeoutMs sets how long the call may run: without it a default applies, a longer value is granted up to a maximum the deployment sets, and a larger request is capped there. background starts a session-owned job. A foreground wait ends at the timeout or after ${observationMs}ms, whichever is first, and the same process then continues as a background job unless timeoutToBackground is false (then it is killed at the timeout). Processes the command starts with & or nohup keep running as its job after the command ends; any other process it leaves behind is stopped with it. Use job_output, job_list and job_kill to monitor or stop jobs. You are told when a background job finishes, so do not sleep and poll for it; call job_output (it can wait up to 5 minutes) only when you are blocked on the result. Foreground calls reuse the session interpreter where supported, preserving cwd and environment. Set persistent:false for a fresh command. A reset is reported if interpreter state was lost. sessionId selects an existing persistent shell. A busy shell refuses another command until the previous job finishes. Killing a persistent command closes its shell.`,
     parameters: ShellParams,
     meta: {
       isReadOnly: false,
@@ -67,8 +66,7 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
             `Use read with path ${JSON.stringify(path)} and page with offset and limit. For PowerShell processing, use read with the same path and save_to set to a new workspace file, then pass the saved path to Get-Content.`,
           )
       }
-      const reviewedCwd =
-        args.persistent || args.sessionId ? undefined : await ctx.fs.resolveResource?.(args.cwd ?? ctx.cwd)
+      const reviewedCwd = args.cwd === undefined ? undefined : await ctx.fs.resolveResource?.(args.cwd)
       if (jobs && (ctx.platform.shell === 'posix' || ctx.sandbox.openProcess)) {
         const result = await runShellJob(
           jobs,
@@ -84,7 +82,7 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
           details.code === 'SHELL_JOB_BACKEND_UNAVAILABLE'
         if (args.background || args.persistent || args.sessionId || !unavailable) return result
       }
-      const cwd = reviewedCwd ?? args.cwd ?? ctx.cwd
+      const cwd = reviewedCwd ?? (await ctx.fs.resolveResource?.(args.cwd ?? ctx.cwd)) ?? args.cwd ?? ctx.cwd
       if (args.background)
         return shellFailure(
           ctx,
@@ -111,7 +109,7 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
         r = await ctx.exec([SHELL_SENTINEL, args.command], {
           cwd,
           timeoutMs,
-          env: { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' },
+          env: { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1', WORKSPACE: ctx.cwd, AGH_WORKSPACE: ctx.cwd },
         })
       } catch (e) {
         // A refusal to launch (no interpreter, sandbox denial) is reported to the model as a failed
@@ -166,16 +164,14 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
         parts.push(
           'Command failed; inspect the output and current state, correct the command/arguments, then retry.',
         )
-      parts.push(`[exit ${r.code}]${r.truncated ? ' [output truncated by sandbox]' : ''}`)
-      const out = await guardedCommandResult(ctx, parts.join('\n'), r.stderr)
-      // Strictly zero, not "not positive": a process killed by a signal is reported with a negative
-      // code, and `> 0` would call that a success.
-      const details = {
-        ...(out.structured as object),
+      parts.push(
+        `[exit ${fields.exitCode ?? 'unknown'}]${r.truncated ? ' [output truncated by sandbox]' : ''}`,
+      )
+      const out = await guardedCommandResult(ctx, parts.join('\n'), r.stderr, {
         ...fields,
         ...(r.code !== 0 ? { code: 'SHELL_EXIT' } : {}),
-      }
-      return { ...out, ...(r.code !== 0 ? { isError: true } : {}), structured: details, details }
+      })
+      return { ...out, ...(r.code !== 0 ? { isError: true } : {}) }
     },
   })
 }

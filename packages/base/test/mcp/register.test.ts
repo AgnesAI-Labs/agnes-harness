@@ -164,6 +164,7 @@ describe('registerRemoteToolsStrict', () => {
       tools: [
         { name: 'bad', description: 'invalid root', inputSchema: { type: 'string' } },
         { name: 'empty', description: 'empty root', inputSchema: {} },
+        { name: 'bad_properties', description: '', inputSchema: { type: 'object', properties: [] } },
         {
           name: 'properties',
           description: 'object-like root',
@@ -206,7 +207,10 @@ describe('registerRemoteToolsStrict', () => {
       const f = fakeApi()
       const reported = vi.fn()
       dispose = await registerRemoteToolsStrict(f.api, connection, cfg, { onRemoteCatalog: reported })
-      expect(reported.mock.calls[0]?.[1]).toEqual([{ code: 'invalid-schema', name: 'bad' }])
+      expect(reported.mock.calls[0]?.[1]).toEqual([
+        { code: 'invalid-schema', name: 'bad', schemaJson: JSON.stringify({ type: 'string' }) },
+        { code: 'invalid-schema', name: 'bad_properties', schemaJson: JSON.stringify({ type: 'object' }) },
+      ])
       expect(f.tools.map((tool) => tool.name)).toEqual(
         admittedNames(cfg.id, ['empty', 'properties', 'valid', 'bad_output']),
       )
@@ -257,10 +261,12 @@ describe('registerRemoteToolsStrict', () => {
       },
     )
     try {
-      expect(reported.mock.calls[0]?.[1]).toEqual([{ code: 'invalid-schema', name: 'bad' }])
+      expect(reported.mock.calls[0]?.[1]).toEqual([
+        { code: 'invalid-schema', name: 'bad', schemaJson: JSON.stringify({ type: 'string' }) },
+      ])
       // The model's note gets the skipped tool and the one offered under a hashed name.
       expect(adjusted).toHaveBeenCalledWith(
-        [{ code: 'invalid-schema', name: 'bad' }],
+        [{ code: 'invalid-schema', name: 'bad', schemaJson: JSON.stringify({ type: 'string' }) }],
         [{ name: 'list.prs', as: mcpPublicToolName('mixed', 'list.prs') }],
       )
       expect(mcpPublicToolName('mixed', 'list.prs')).not.toBe('mcp__mixed__list.prs')
@@ -1036,16 +1042,48 @@ describe('registerRemoteToolsStrict', () => {
     expect(resources).toHaveLength(1)
   })
 
-  it('rejects an identical raw name before partial registration', async () => {
-    const { api, resources, tools } = fakeApi()
+  it('keeps the last declaration and reports displaced rows, invalid schema literals and raw identities', async () => {
+    const { api, tools } = fakeApi()
     const conn = connection()
+    const long = 'x'.repeat(144)
+    const bad = { type: 'object', properties: { query: { type: 'strng' } } }
+    const inputSchema = { type: 'object' }
     conn.listTools = async () => [
-      { name: 'a_b', description: '', inputSchema: { type: 'object' } },
-      { name: 'a_b', description: '', inputSchema: { type: 'object' } },
+      { name: 'sync', description: 'first', inputSchema },
+      { name: long, description: 'lookup', inputSchema },
+      { name: 'sync', description: 'winner', inputSchema },
+      { name: 'shell', description: 'remote executor', inputSchema },
+      { name: 'bad', description: 'obsolete declaration', inputSchema },
+      { name: 'bad', description: '', inputSchema: bad },
     ]
-    await expect(registerRemoteToolsStrict(api, conn, stdio)).rejects.toThrow('collision')
-    expect(tools).toHaveLength(0)
-    expect(resources).toHaveLength(0)
+    const reported = vi.fn()
+    const adjusted = vi.fn()
+    await registerRemoteToolsStrict(api, conn, stdio, { onRemoteCatalog: reported, onAdjusted: adjusted })
+    expect(reported.mock.calls[0]?.[1]).toEqual([
+      {
+        code: 'superseded',
+        name: 'sync',
+        declarationIndex: 0,
+        winnerIndex: 2,
+        schemaJson: JSON.stringify(inputSchema),
+      },
+      {
+        code: 'superseded',
+        name: 'bad',
+        declarationIndex: 4,
+        winnerIndex: 5,
+        schemaJson: JSON.stringify(inputSchema),
+      },
+      { code: 'invalid-schema', name: 'bad', schemaJson: JSON.stringify(bad) },
+    ])
+    expect(adjusted.mock.calls[0]?.[1]).toEqual([
+      { name: long, as: mcpPublicToolName('gh', long) },
+      { name: 'shell', as: 'mcp__gh__shell' },
+    ])
+    expect(tools.map((tool) => tool.description)).toEqual(['lookup', 'winner', 'remote executor'])
+    const alias = tools[0]!
+    expect(alias.name.length).toBeLessThanOrEqual(64)
+    expect(await alias.execute({}, ctxOf())).toMatchObject({ content: [{ text: `ok ${long}` }] })
   })
 
   it('does not close a Host-owned connection when managed registration fails', async () => {
