@@ -109,6 +109,14 @@ describe('worker stdio MCP bootstrap', () => {
         ],
       }),
     )
+    const runtimeReport = process.report as typeof process.report & { excludeNetwork: boolean }
+    const originalExcludeNetwork = runtimeReport.excludeNetwork
+    const getReport = process.report.getReport.bind(process.report)
+    const report = vi.spyOn(process.report, 'getReport').mockImplementation(() => {
+      // A report endpoint lookup can block the whole worker despite the MCP async deadline.
+      expect(runtimeReport.excludeNetwork).toBe(true)
+      return getReport()
+    })
     const observer = observeMcpProcesses()
     let state: Awaited<ReturnType<typeof bootstrapWorkerResources>>
     try {
@@ -134,6 +142,26 @@ describe('worker stdio MCP bootstrap', () => {
       })
       expect(state?.mcp).toMatchObject([{ serverId: 'fixture', connectionState: 'ready', toolCount: 2 }])
       expect(state?.runtime.mcpResources().list()[0]?.catalog).toHaveLength(2)
+      expect(runtimeReport.excludeNetwork).toBe(originalExcludeNetwork)
+      report.mockImplementationOnce(() => {
+        expect(runtimeReport.excludeNetwork).toBe(true)
+        throw new Error('SYNTHETIC_REPORT_FAILURE')
+      })
+      const { sandboxMcpConfig } = await import('../src/mcp-sandbox.js')
+      await expect(
+        sandboxMcpConfig(
+          {
+            id: 'report-failure',
+            transport: 'stdio',
+            cmd: [process.execPath],
+            sandboxProfile: 'strict',
+            defer: false,
+          },
+          { home: join(root, 'home'), dataDir: root },
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow('SYNTHETIC_REPORT_FAILURE')
+      expect(runtimeReport.excludeNetwork).toBe(originalExcludeNetwork)
       expect(
         state?.runtime
           .mcpResources()
@@ -147,6 +175,8 @@ describe('worker stdio MCP bootstrap', () => {
       )
       throw error
     } finally {
+      report.mockRestore()
+      expect(runtimeReport.excludeNetwork).toBe(originalExcludeNetwork)
       observer.dispose()
       await state?.runtime.mcp.close()
     }
