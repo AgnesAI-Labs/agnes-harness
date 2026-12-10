@@ -479,6 +479,7 @@ it('admits a native action only against its delivered account, chat, message and
 
 it('correlates repeated native decisions and sends feedback only for a verified old card', async () => {
   const { handleInteraction } = await import('../src/runner/interactions.js')
+  const { resolveInteractionRoutes } = await import('../src/runner/runner-utils.js')
   const { RefStore } = await import('../src/runner/ref-store.js')
   const adapter = new FakeChannel()
   const refs = new RefStore(':memory:')
@@ -489,14 +490,25 @@ it('correlates repeated native decisions and sends feedback only for a verified 
   const sendMessage = vi.fn().mockResolvedValue(ref)
   const flush = vi.fn().mockResolvedValue(undefined)
   const route = { key: 'route', sessionId: 'session' }
-  let routes = [route]
+  const cachedSession = await createFakeClient().session.attach(route.sessionId)
+  let attached = true
+  let boundSessionId = route.sessionId
+  const routes = () =>
+    resolveInteractionRoutes(
+      [route.key],
+      new Map(),
+      { current: () => (attached ? cachedSession : undefined) },
+      () => ({ sessionId: boundSessionId, mode: 'notify-approve' }),
+      () => true,
+      (sessionId) => sessionId === boundSessionId,
+    )
   const call = (event: CardActionEvent) =>
     handleInteraction({
       event,
       adapter,
       refs,
       admission: { surface: vi.fn(), approval },
-      routes: () => routes,
+      routes,
       feedback: { claim, sendMessage },
       allowFrom: ['approver'],
       flush,
@@ -537,6 +549,10 @@ it('correlates repeated native decisions and sends feedback only for a verified 
       expect.any(Function),
     )
     sendMessage.mockClear()
+    attached = false
+    await call({ ...valid, eventId: 'open-card-cold' })
+    expect(approval).toHaveBeenCalledTimes(3)
+    expect(sendMessage).not.toHaveBeenCalled()
     store(true)
     await call({ ...valid, chat: { type: 'group', id: 'other-chat' } })
     await call({ ...valid, value: 'appr:session/other/1:allow_once' })
@@ -552,7 +568,9 @@ it('correlates repeated native decisions and sends feedback only for a verified 
     claim.mockResolvedValueOnce(false)
     await call({ ...valid, eventId: 'closed-click' })
     expect(sendMessage).toHaveBeenCalledTimes(1)
-    routes = []
+    boundSessionId = 'another-session'
+    await call({ ...valid, eventId: 'old-card-after-rebind' })
+    expect(sendMessage).toHaveBeenCalledTimes(1)
     expect(() => sendMessage.mock.calls[0]?.[3]()).toThrow('The channel binding changed')
     expect(approval).toHaveBeenCalledTimes(3)
   } finally {

@@ -18,6 +18,7 @@ import {
 import { decisionRef } from '../decision.js'
 import type { RefStore } from './ref-store.js'
 import type { Runner } from './runner.js'
+import type { InteractionRoute } from './runner-utils.js'
 
 /** Supplied by the registered channel's Host, never by channel plugin configuration. */
 export interface InteractionAdmission {
@@ -30,7 +31,6 @@ export interface InteractionAdmission {
   ): Promise<SessionBtwResult>
 }
 
-type Route = { key: string; sessionId: string }
 type Feedback = Pick<Runner, 'claim' | 'sendMessage'>
 
 async function approvalFeedback(
@@ -63,7 +63,7 @@ export async function handleInteraction(input: {
   adapter: ChannelAdapter
   refs: RefStore
   admission: InteractionAdmission
-  routes(): readonly Route[]
+  routes(): readonly InteractionRoute[]
   feedback: Feedback
   allowFrom: readonly string[]
   flush(key: string): Promise<void>
@@ -95,6 +95,7 @@ export async function handleInteraction(input: {
   )
     return true
   for (const route of input.routes()) {
+    if (route.closedOnly && surface) continue
     if (surface && surface.sessionId !== route.sessionId) continue
     if (decision && decision.sessionId !== route.sessionId) continue
     const part = [...input.refs.forSession(route.key, route.sessionId).values()]
@@ -111,8 +112,10 @@ export async function handleInteraction(input: {
               part.subject.actionId === surface.actionId
             : approval &&
               'decisionKey' in approval &&
-              ((part.subject?.kind === 'approval' && part.subject.decisionKey === approval.decisionKey) ||
-                part.closedApproval === approval.decisionKey)),
+              (part.closedApproval === approval.decisionKey ||
+                (!route.closedOnly &&
+                  part.subject?.kind === 'approval' &&
+                  part.subject.decisionKey === approval.decisionKey))),
       )
     if (!part) continue
     const current = () =>

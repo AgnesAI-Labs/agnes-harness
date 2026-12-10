@@ -332,6 +332,8 @@ export function bindingAllowsEvent(
   )
 }
 
+export type InteractionRoute = { key: string; sessionId: string; closedOnly?: true }
+
 export function resolveInteractionRoutes(
   keys: readonly string[],
   managed: ReadonlyMap<string, { id: string }>,
@@ -339,15 +341,17 @@ export function resolveInteractionRoutes(
   resolve: ((key: string) => ResolvedBindingLike | undefined) | undefined,
   isLive: () => boolean,
   routeAllowed?: (sessionId: string) => boolean,
-): Array<{ key: string; sessionId: string }> {
+): InteractionRoute[] {
   if (!isLive()) return []
   return keys
-    .flatMap((key) => {
+    .flatMap<InteractionRoute>((key) => {
       const managedSession = managed.get(key)
       if (managedSession) return [{ key, sessionId: managedSession.id }]
       const session = cache.current(key)
-      if (!session || !bindingAllowsSession(resolve, key, session.id)) return []
-      return [{ key, sessionId: session.id }]
+      if (session && bindingAllowsSession(resolve, key, session.id)) return [{ key, sessionId: session.id }]
+      // An account-checked binding can answer a settled card before its lane is loaded.
+      const sessionId = routeAllowed && resolveActiveSessionId(resolve, key)
+      return sessionId ? [{ key, sessionId, closedOnly: true }] : []
     })
     .filter(({ sessionId }) => !routeAllowed || routeAllowed(sessionId))
 }

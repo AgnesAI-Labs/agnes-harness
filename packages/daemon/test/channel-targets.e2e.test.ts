@@ -658,7 +658,7 @@ it.skipIf(process.platform === 'win32')(
               (line) =>
                 JSON.parse(line) as {
                   target: { chatId: string }
-                  message: { blocks: SentBlock[] }
+                  message: { blocks: SentBlock[]; replyTo?: { messageId: string } }
                   messageId: string
                 },
             )
@@ -885,25 +885,29 @@ it.skipIf(process.platform === 'win32')(
         )
         const approval = card.message.blocks.find((item) => item.kind === 'approval')
         if (!approval?.decisionKey) throw new Error('approval card has no decision key')
-        inject('', {
+        const callback = {
+          eventId: `approval-${marker}`,
           kind: 'cardAction',
           cardBizId: card.messageId,
           value: 'approval',
           approval: { decisionKey: approval.decisionKey, verdict },
-        })
-        await until(async () => {
+        }
+        inject('', callback)
+        const outcome = verdict === 'rejected' ? 'rejected' : 'allowed'
+        const approvalOutcomes = async () => {
           const result = (await asDesk('sessions.events', approvalSessionId)) as unknown as {
             ok: boolean
             value?: { events: { kind: string; outcome?: string }[] }
           }
-          const outcome = verdict === 'rejected' ? 'rejected' : 'allowed'
-          return result.ok &&
-            result.value?.events.some(
-              (event) => event.kind === 'approvalOutcome' && event.outcome === outcome,
-            )
-            ? true
-            : undefined
-        }, `managed ${verdict} outcome`)
+          if (!result.ok) return
+          return result.value?.events
+            .filter((event) => event.kind === 'approvalOutcome')
+            .map((event) => event.outcome)
+        }
+        await until(
+          async () => (await approvalOutcomes())?.includes(outcome) || undefined,
+          `managed ${verdict} outcome`,
+        )
         await until(async () => {
           const result = (await asDesk('sessions.result', approvalSessionId)) as unknown as {
             ok: boolean
@@ -916,7 +920,24 @@ it.skipIf(process.platform === 'win32')(
             () => (existsSync(join(workspace, 'approval-allow.txt')) ? true : undefined),
             'approved shell runs',
           )
-        else expect(existsSync(join(workspace, 'approval-deny.txt'))).toBe(false)
+        const beforeReplay = sent().length
+        inject('', callback)
+        inject('', {
+          ...callback,
+          eventId: `approval-${marker}-again`,
+          approval: { ...callback.approval, verdict: verdict === 'rejected' ? 'allowed-once' : 'rejected' },
+        })
+        const feedback = await until(() => {
+          const replies = sent()
+            .slice(beforeReplay)
+            .filter((row) => row.message.replyTo?.messageId === card.messageId)
+          return replies.length ? replies : undefined
+        }, `settled ${verdict} card feedback`)
+        expect(feedback.map((row) => row.message.blocks)).toEqual([
+          [{ kind: 'text', markdown: '这张审批卡已失效或已处理，请在 AGH 查看。' }],
+        ])
+        expect(await approvalOutcomes()).toEqual([outcome])
+        expect(existsSync(join(workspace, 'approval-deny.txt'))).toBe(false)
       }
 
       await sdk?.close()

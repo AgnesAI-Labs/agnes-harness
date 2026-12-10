@@ -127,7 +127,7 @@ export type Runner = {
   handleInteraction(
     event: ChannelEvent,
     keys: readonly string[],
-    routeAllowed?: (sessionId: string) => boolean,
+    options?: { routeAllowed?: (sessionId: string) => boolean; alreadyClaimed?: true },
   ): Promise<boolean>
   updateDirect(ref: MessageRef, block: Block): Promise<void>
   sendDirect(chat: ChatTarget, block: Block, deliveryKey: string): Promise<MessageRef>
@@ -478,7 +478,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         void session.detach().catch(() => {})
       }
     },
-    async handleInteraction(event, keys, routeAllowed) {
+    async handleInteraction(event, keys, { routeAllowed, alreadyClaimed } = {}) {
       if (!dependencies.interactions || event.kind !== 'cardAction' || !isLive()) return false
       await Promise.all(keys.map((key) => outbound.flush(key)))
       if (!isLive()) return false
@@ -488,7 +488,10 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         refs,
         admission: dependencies.interactions,
         routes: () => resolveInteractionRoutes(keys, managed, cache, resolveBinding, isLive, routeAllowed),
-        feedback: runner,
+        feedback: {
+          claim: alreadyClaimed ? async () => true : runner.claim,
+          sendMessage: runner.sendMessage,
+        },
         allowFrom: dependencies.cfg.allowFrom,
         flush: (key) => outbound.flush(key),
       })
@@ -590,11 +593,12 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         const nativeCardAllowed = (sessionId = expectedSessionId) =>
           isLive() &&
           (!resolveCardBinding || sessionId === expectedSessionId) &&
-          bindingAllowsEvent(resolveCardBinding, routeKey, sessionId, event.kind)
+          bindingAllowsEvent(resolveCardBinding, routeKey, sessionId, event.kind) &&
+          resolveCardBinding?.(routeKey)?.deliveryEpoch === binding?.deliveryEpoch
         if (
           event.kind === 'cardAction' &&
           nativeCardAllowed() &&
-          (await runner.handleInteraction(event, [routeKey], nativeCardAllowed))
+          (await runner.handleInteraction(event, [routeKey], { routeAllowed: nativeCardAllowed }))
         )
           return
         if (!eventAllowed()) return

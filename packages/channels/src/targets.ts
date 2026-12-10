@@ -250,7 +250,7 @@ export function createTargetRouter(input: {
       return targets.attach(instanceId, {
         watchSession: (route, sessionId, chat, assertCurrent) =>
           runner.watchManaged(route, sessionId, chat, assertCurrent),
-        interaction: (event, routes) => runner.handleInteraction(event, routes),
+        interaction: (event, routes) => runner.handleInteraction(event, routes, { alreadyClaimed: true }),
         update: (ref, block) => runner.updateDirect(ref, block),
         provider: manifest.id,
         textChars: manifest.limits.textChars,
