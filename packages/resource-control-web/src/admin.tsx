@@ -222,6 +222,9 @@ class ResourceAdminPage {
     if (tabChanged || workspaceChanged) this.#selected = undefined
     if (tabChanged || workspaceChanged) await this.#ensureLoaded()
     else if (options.refresh) await this.reload()
+    // Hosts treat a settled sync as "loaded"; an unchanged scope still waits for the read in flight
+    // (the first one connects the API client), or creation is offered before it can submit.
+    else await this.#reloadPromise
   }
   async revalidateVisible(): Promise<void> {
     if (
