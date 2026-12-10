@@ -6,6 +6,17 @@ import { bounded, generateTitleWithModelSnapshot } from './title-generator.js'
 
 export { normalizeSessionTitle } from './title-generator.js'
 
+export function titleEvent(session: HostSession, record: SessionTitleRecord) {
+  return session.ev(
+    SESSION_TITLE_EVENT,
+    { ...record, purpose: 'controller_internal' },
+    {
+      ignorable: true,
+      sourceEventSeqs: [record.startSeq],
+    },
+  )
+}
+
 const clip = (text: string, max: number) => Array.from(text).slice(0, max).join('')
 const plainText = (data: unknown): string => {
   const content = (data as { content?: Array<{ type?: string; text?: string }> } | null)?.content
@@ -73,7 +84,7 @@ export async function startSessionTitle(
     if (stopped.signal.aborted || session.closingOrClosed) return
     await session.locked(async () => {
       if (stopped.signal.aborted || session.closingOrClosed || record?.status === 'generated') return
-      await session.append([session.ev(SESSION_TITLE_EVENT, next, { ignorable: true })])
+      await session.append([titleEvent(session, next)])
       record = next
     })
   }
@@ -96,7 +107,7 @@ export async function startSessionTitle(
           const appended = await session.append([
             session.ev('cost/ledger', spend),
             session.ev(TITLE_COST_EVENT, proof, { ignorable: true }),
-            ...(replace ? [session.ev(SESSION_TITLE_EVENT, outcome, { ignorable: true })] : []),
+            ...(replace ? [titleEvent(session, outcome)] : []),
           ])
           if (replace) record = outcome
           return appended

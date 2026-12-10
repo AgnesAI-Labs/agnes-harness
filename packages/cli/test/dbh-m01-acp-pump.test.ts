@@ -35,7 +35,7 @@ function stubEndpoint(o: { awaitS2c?: string } = {}) {
       handled.push(m.method === 'session/prompt' ? `session/prompt#${String(m.id)}` : label)
       if (m.method === 'session/cancel') open?.('cancel')
       if (o.awaitS2c !== undefined && m.method === undefined && m.id === o.awaitS2c) open?.('s2c-response')
-      if (m.method === 'session/prompt') {
+      if (m.method === 'session/prompt' || m.method === '_agnes/v1/session.promptWithPermission') {
         // daemon acp.ts:304-307: a second prompt while one is in flight is refused as busy.
         if (open)
           return {
@@ -201,4 +201,63 @@ describe('DBH M-01: frames written during an in-flight prompt', () => {
       `elapsed=${elapsed.toFixed(0)}ms handled=${handled.join(' -> ')} openedBy=${s.openedBy.join(',')}`,
     ).toEqual({ elapsedUnder1s: true, turnEndedByShutdown: true })
   }, 10_000)
+})
+
+it('handles an active scoped prompt concurrently with its receipt-tagged cancel', async () => {
+  const s = stubEndpoint(),
+    input = new PassThrough(),
+    output = new PassThrough()
+  const read = collect(output),
+    receipt = 'scope-stdio-fixture'
+  const running = pump({ endpoint: s.endpoint, stdin: input, stdout: output, stderr: new PassThrough() })
+  input.end(
+    line({
+      id: 1,
+      method: '_agnes/v1/session.promptWithPermission',
+      params: { sessionId: 's1', prompt: [], _meta: { 'ai.agnes.harness': { permissionReceipt: receipt } } },
+    }) +
+      line({
+        method: 'session/cancel',
+        params: { sessionId: 's1', _meta: { 'ai.agnes.harness': { permissionReceipt: receipt } } },
+      }),
+  )
+  await running
+  expect(read()).toContainEqual(
+    expect.objectContaining({ id: 1, result: { stopReason: 'cancelled', openedBy: 'cancel' } }),
+  )
+})
+it('rechecks delivery authority for a share response blocked behind another stdio write', async () => {
+  const s = stubEndpoint(),
+    input = new PassThrough(),
+    output = new PassThrough({ highWaterMark: 1 })
+  const answer = { jsonrpc: '2.0', id: 2, result: { content: 'synthetic-private-snapshot' } } as const
+  let revoked = false,
+    produced = false
+  s.endpoint.handle = async (message) => {
+    if ('method' in message && message.method === '_agnes/v1/session.promptWithPermission')
+      return { jsonrpc: '2.0', id: 1, result: { text: 'fill the pipe' } }
+    produced = true
+    return answer
+  }
+  s.endpoint.beforeSend = (message) =>
+    message === answer && revoked
+      ? {
+          jsonrpc: '2.0',
+          id: 2,
+          error: { code: -32006, message: 'CAPABILITY_DENIED', data: { code: 'CAPABILITY_DENIED' } },
+        }
+      : message
+  const running = pump({ endpoint: s.endpoint, stdin: input, stdout: output, stderr: new PassThrough() })
+  input.end(
+    line({ id: 1, method: '_agnes/v1/session.promptWithPermission', params: { sessionId: 's' } }) +
+      line({ id: 2, method: '_agnes/v1/session.share.open', params: {} }),
+  )
+  await vi.waitFor(() => expect(produced).toBe(true))
+  revoked = true
+  const read = collect(output)
+  await running
+  expect(read()).toContainEqual(
+    expect.objectContaining({ id: 2, error: expect.objectContaining({ code: -32006 }) }),
+  )
+  expect(JSON.stringify(read())).not.toContain('synthetic-private-snapshot')
 })

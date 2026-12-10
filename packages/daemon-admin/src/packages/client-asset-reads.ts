@@ -130,13 +130,16 @@ export async function readAssetBatch(
     settle(read: PendingRead, result?: ClientModuleReadResult): void
     now(): number
   },
-): Promise<void> {
+): Promise<'runtime-changed' | undefined> {
   const ready: { read: PendingRead; bytes: Buffer; approved: boolean }[] = []
   let buffered = 0
+  // Reported so the caller can reconcile against the fresh runtime and read the withheld paths again.
+  let moved: 'runtime-changed' | undefined
   const complete = async (): Promise<boolean> => {
     if (delivery.closed()) return false
     if (!ready.length) return true
     const freshness = await checkCurrent(ready.some(({ approved }) => approved))
+    if (freshness === 'runtime-changed') moved = 'runtime-changed'
     if (delivery.closed() || freshness === 'runtime-changed') return false
     for (const { read, bytes, approved } of ready) {
       if (!approved || freshness === 'current')
@@ -148,7 +151,7 @@ export async function readAssetBatch(
     return true
   }
   for (const read of reads) {
-    if (delivery.closed()) return
+    if (delivery.closed()) return moved
     const { input } = read
     let selected: ReadSelection | undefined
     try {
@@ -158,7 +161,8 @@ export async function readAssetBatch(
     }
     if (!selected || delivery.closed()) continue
     const { root, asset, kind } = selected
-    if ((kind === 'retained' || buffered + asset.file.bytes > MAX_BATCH_BYTES) && !(await complete())) return
+    if ((kind === 'retained' || buffered + asset.file.bytes > MAX_BATCH_BYTES) && !(await complete()))
+      return moved
     const bytes = await readBytes(root, input.path, asset).catch(() => undefined)
     if (!bytes || delivery.closed()) continue
     if (kind === 'retained') {
@@ -174,6 +178,7 @@ export async function readAssetBatch(
     }
   }
   await complete()
+  return moved
 }
 
 function inventoryIdentity(inventory: InstalledInventory): string {

@@ -16,6 +16,7 @@ import type {
 } from '@agnes/protocol'
 import {
   attachmentLink,
+  DEFAULT_VOICE_SETTINGS,
   FILE_UPLOAD_PATH,
   MAX_FRAME_BYTES,
   REMOTE_FRONTEND_INFO,
@@ -1761,13 +1762,22 @@ describe('web session selection', () => {
     }))
 
     await bootApp()
-    const createInBeta = await vi.waitFor(() => {
+    const betaMenuButton = await vi.waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>(
-        '[data-workspace-new-session="/workspace/beta"]',
+        'button[aria-label="项目操作「Beta」"], button[aria-label="Project actions for “Beta”"]',
       )
       expect(button).toBeTruthy()
       expect(button?.disabled).toBe(false)
       return button as HTMLButtonElement
+    })
+    betaMenuButton.click()
+    const createInBeta = await vi.waitFor(() => {
+      expect(betaMenuButton.getAttribute('aria-expanded')).toBe('true')
+      const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) =>
+        /新建会话|New session/.test(node.textContent ?? ''),
+      )
+      expect(item).toBeTruthy()
+      return item as HTMLElement
     })
     createInBeta.click()
 
@@ -3914,12 +3924,9 @@ describe('image composer submissions', () => {
     const active = session('old', async () => idleTimeline('old', { route: 'local', id: 'model-a' }))
     await start(active, false, ['text'])
     const sha256 = createHash('sha256').update(imagePngBytes).digest('hex')
-    const attachment = {
-      type: 'resource_link',
-      name: 'one.png',
-      mimeType: 'image/png',
-      uri: `agnes-upload://${'a'.repeat(64)}/${sha256}/${imagePngBytes.length}/00000000-0000-0000-0000-000000000001`,
-    }
+    const attachment = attachmentLink({ sha256, size: imagePngBytes.length, mime: 'image/png' }, 'one.png', {
+      receiptId,
+    })
     vi.stubGlobal(
       'fetch',
       vi.fn<typeof fetch>(async (input, init) => {
@@ -3933,7 +3940,12 @@ describe('image composer submissions', () => {
           expect(query.get('sha256')).toBe(sha256)
           value = { offset: imagePngBytes.length }
         } else {
-          const control = JSON.parse(String(init.body)) as { operation: string; sha256?: string }
+          const control = JSON.parse(String(init.body)) as {
+            operation: string
+            purpose?: string
+            sha256?: string
+          }
+          if (control.operation === 'start') expect(control.purpose).toBe('file')
           if (control.operation === 'finish') {
             expect(control.sha256).toBe(sha256)
             value = { attachment }
@@ -3947,12 +3959,10 @@ describe('image composer submissions', () => {
     await vi.waitFor(() =>
       expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(false),
     )
-    // Local preview remains available; the text-only model still receives the file reference below.
     await vi.waitFor(() =>
-      expect(document.querySelector('.composer-image-preview img')?.getAttribute('src')).toBe(
-        'blob:old-image',
-      ),
+      expect(document.querySelector('.composer-file-preview')?.textContent).toContain('one.png'),
     )
+    expect(document.querySelector('.composer-image-preview img')).toBeNull()
     expect(document.getElementById('composer-attach')?.getAttribute('aria-disabled')).toBe('false')
     submit('')
     await vi.waitFor(() =>
@@ -3985,6 +3995,7 @@ describe('image composer submissions', () => {
     const active = session('old', async () => busyTimeline('old', { route: 'local', id: 'model-a' }))
     await start(active, true)
     await attachPng()
+    await vi.waitFor(() => expect(document.querySelector('.composer-image-preview img')).not.toBeNull())
     const longText = 'x'.repeat(MAX_FRAME_BYTES)
     submit(longText)
 
@@ -4908,6 +4919,8 @@ it('renders Computer Use in the application and retires its late operation reply
   })
   const listSkins = vi.fn(async () => ({ revision: 'fixture', skins: [] }))
   const call = vi.fn(async (method: string) => {
+    if (method === '_agnes/v1/voice.settings.get')
+      return { revision: '0'.repeat(64), settings: structuredClone(DEFAULT_VOICE_SETTINGS) }
     if (method.endsWith('operation.start')) return pending
     if (method.endsWith('operation.status')) return { status: 'not-found' }
     if (method.endsWith('permissions.status')) return { status: 'granted' }
@@ -5250,6 +5263,7 @@ describe('session that cannot continue on this build', () => {
       expect((document.getElementById('prompt') as HTMLTextAreaElement).disabled).toBe(false)
       expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(true)
       expect(document.body.textContent).not.toContain('这个会话在这里只读')
+      history.replaceState(null, '', '/?session=source')
       opening.reject(error)
       const banner = await vi.waitFor(() => {
         const found = document.querySelector<HTMLElement>('[data-testid="session-read-only"]')
@@ -5267,6 +5281,7 @@ describe('session that cannot continue on this build', () => {
         '会话详情',
         ...buttons,
       ])
+      expect(new URL(location.href).searchParams.get('session')).toBe('old')
       // The conversation is rendered from the record, and nothing can be sent into it.
       expect(document.getElementById('transcript')?.textContent).toContain('历史问题')
       expect((document.getElementById('prompt') as HTMLTextAreaElement).disabled).toBe(true)

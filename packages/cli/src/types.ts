@@ -93,6 +93,7 @@ export type ParsedArgs = {
   park: boolean
   ephemeral: boolean
   /** Keep the historical embedded Host/daemon form for an intentional one-shot run. */
+  keepBackgroundJobs?: boolean
   standalone?: boolean
   json: boolean
   repair: boolean
@@ -168,6 +169,7 @@ export type ParsedArgs = {
 export type CliRpcEndpoint = {
   // biome-ignore lint/suspicious/noConfusingVoidType: mirrors daemon/sdk's structural endpoint seam
   handle(message: JsonRpcMessage): Promise<JsonRpcMessage | void>
+  beforeSend?(message: JsonRpcMessage): JsonRpcMessage
   notifications: AsyncIterable<JsonRpcMessage>
   close(): Promise<void>
 }

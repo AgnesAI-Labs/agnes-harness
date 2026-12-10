@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { basename, join, resolve } from 'node:path'
 import type {
   MemoryApprovalResult,
@@ -187,6 +188,11 @@ export function createFilePort<TTurn extends TurnReadState>(deps: FilePortDeps<T
     )
 
   return Object.freeze<MemoryFilePort>({
+    async resolveResource(path, access) {
+      const actual = access === 'remove' && isMemoryName(path) ? join(paths.root, path) : path
+      const leaf = target(actual)
+      return leaf === undefined ? fallback.resolveResource?.(path) : join(paths.root, leaf)
+    },
     async read(path, options) {
       const leaf = target(path)
       if (leaf === undefined) return fallback.read(path, options)
@@ -194,6 +200,40 @@ export function createFilePort<TTurn extends TurnReadState>(deps: FilePortDeps<T
       const bytes = Buffer.from(shown.content)
       const offset = options?.offset ?? 0
       return bytes.subarray(offset, options?.limit === undefined ? undefined : offset + options.limit)
+    },
+    async readVersioned(path, limit) {
+      const leaf = target(path)
+      if (leaf === undefined) {
+        if (fallback.readVersioned) return fallback.readVersioned(path, limit)
+        const bytes = await fallback.read(path, limit === undefined ? undefined : { offset: 0, limit })
+        return { bytes, version: createHash('sha256').update(bytes).digest('hex') }
+      }
+      const { shown } = get(leaf)
+      return { bytes: Buffer.from(shown.content).subarray(0, limit), version: shown.hash }
+    },
+    async writeVersioned(path, data, expected, lexicalPath) {
+      const leaf = target(path)
+      if (leaf === undefined) {
+        if (!fallback.writeVersioned)
+          throw Object.assign(new Error('Verified workspace write unavailable'), { code: 'FS_STALE_VERSION' })
+        return fallback.writeVersioned(path, data, expected, lexicalPath)
+      }
+      if (expected === null && lexicalPath !== undefined) {
+        try {
+          if (target(lexicalPath) !== leaf) throw fault('MEMORY_SCOPE_DENIED')
+          safe(paths.root, resolve(workspaceRoot, lexicalPath))
+        } catch (error) {
+          markPreEffectRefusal(error, source)
+        }
+      }
+      const observed = resolvedFor(capture(source.turn)).files.find((entry) => entry.path === leaf)
+      if (
+        (observed ? get(leaf).shown.hash : null) !== expected ||
+        (expected === null && store.fileSize(leaf) !== undefined)
+      )
+        throw fault('MEMORY_CONFLICT')
+      await changeFile(leaf, data, 'write')
+      return get(leaf).shown.hash
     },
     async revision(path) {
       const leaf = target(path)

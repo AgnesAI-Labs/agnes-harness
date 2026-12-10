@@ -15,6 +15,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createCredentialAdmin } from '../../daemon-admin/src/credentials.js'
 import type { LocalBackend } from './backend.js'
+import { channelRelay } from './channel-relay.js'
 
 const mocks = vi.hoisted(() => {
   const listeners = new Map<string, Set<(payload: unknown) => void>>()
@@ -622,164 +623,66 @@ it('relays only a same-origin typed browser service request and strips page-supp
       input: { text: 'hello', nested: { keep: 1 } },
     })
     const profileCall = { rowId: 'web:acme/panel', service: 'panel.report', input: {} }
-    const channelCall = {
-      method: '_agnes/v1/extension.call',
-      params: {
-        sessionId: 'session-a',
-        extension: 'plugin/0123456789abcdef',
-        service: 'channel.bind',
-        commandId: 'channel-bind-1',
-        input: { instanceId: 'one', targetId: 'a'.repeat(32), expectedVersion: 0 },
-      },
-    }
     const sendChannel = (body: unknown, from = origin) =>
       fetch(`${origin}/api/channels`, {
         method: 'POST',
         headers: { Origin: from, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       })
-    mocks.request.mockResolvedValueOnce({
-      providers: [{ extension: 'plugin/0123456789abcdef', bindingAvailable: true }],
-    } as never)
-    mocks.request.mockResolvedValueOnce({ output: { bound: true } } as never)
-    const bound = await sendChannel(channelCall)
-    expect(bound.status).toBe(200)
-    expect(await bound.json()).toEqual({ output: { bound: true } })
-    expect(mocks.request).toHaveBeenCalledWith(channelCall.method, channelCall.params)
-    expect((await sendChannel(channelCall, 'http://attacker.invalid')).status).toBe(403)
-    expect((await sendChannel({ ...channelCall, method: '_agnes/v1/packages.remove' })).status).toBe(400)
-    expect(
-      (await sendChannel({ ...channelCall, params: { ...channelCall.params, actor: 'owner' } })).status,
-    ).toBe(400)
-    mocks.request.mockResolvedValueOnce({ providers: [] } as never)
-    expect((await sendChannel(channelCall)).status).toBe(403)
-    for (const forged of [
-      { actor: 'owner' },
-      { profile: 'foreign' },
-      { workspace: 'D:/foreign' },
-      { agent: 'default' },
-    ]) {
-      expect(
-        (
-          await sendChannel({
-            method: 'channels.context',
-            params: { extension: channelCall.params.extension, sessionId: 'session-a', ...forged },
-          })
-        ).status,
-      ).toBe(400)
-      expect(
-        (
-          await sendChannel({
-            method: 'channels.remove',
-            params: {
-              extension: channelCall.params.extension,
-              instanceId: 'one',
-              operationId: 'remove',
-              configurationRevision: 'revision',
-              expectedVersion: 0,
-              ...forged,
-            },
-          })
-        ).status,
-      ).toBe(400)
-    }
-    const dedicated = {
-      extension: channelCall.params.extension,
-      workspaceId: 'w-team',
-      instanceId: 'd-0123456789ab',
-      credentialRefs: { appId: 'secret://generic/app-id' },
-      operationId: 'dedicated',
-      configurationRevision: 'revision',
-    }
-    // The dedicated connection never names a session, another instance, a path or an agent.
-    for (const params of [
-      ...[
-        { sessionId: 'session-a' },
-        { replaceId: 'one' },
-        { workspace: '/work/team' },
-        { agent: 'default' },
-        { profile: 'foreign' },
-        { expectedConfigurationRevision: 'a'.repeat(64) },
-      ].map((forged) => ({ ...dedicated, ...forged })),
-      ...['operationId', 'configurationRevision', 'workspaceId', 'instanceId', 'credentialRefs'].map((key) =>
-        Object.fromEntries(Object.entries(dedicated).filter(([name]) => name !== key)),
-      ),
-      { ...dedicated, credentialRefs: { appId: 'plain-secret-value' } },
-    ])
-      expect((await sendChannel({ method: 'channels.configureDedicated', params })).status).toBe(400)
-    for (const params of [{}, { extension: dedicated.extension, sessionId: 'session-a' }])
-      expect((await sendChannel({ method: 'channels.dedicatedContext', params })).status).toBe(400)
-    // Well-formed requests reach the workbench; this mocked client has no workspace registry.
-    for (const [method, params] of [
-      ['channels.dedicatedContext', { extension: dedicated.extension }],
-      ['channels.configureDedicated', dedicated],
-    ] as const) {
-      mocks.request.mockClear()
-      const routed = await sendChannel({ method, params })
-      expect(routed.status).toBe(503)
-      expect(mocks.request).toHaveBeenCalledWith('_agnes/v1/channels.catalog', {})
-    }
-    // A deterministic refusal (here: the channel is gone) is a 409 the page can act on, not "unconfirmed".
-    mocks.request.mockResolvedValueOnce({ providers: [] } as never)
-    const refusedDedicated = await sendChannel({ method: 'channels.configureDedicated', params: dedicated })
-    expect(refusedDedicated.status).toBe(409)
-    expect(await refusedDedicated.json()).toMatchObject({ error: { data: { code: 'CHANNEL_REFUSED' } } })
-    // An id that is already configured says so, so the page can point at the existing connection.
-    mocks.request.mockResolvedValueOnce({
-      providers: [
-        {
-          extension: dedicated.extension,
-          manifest: { credentials: { required: [], optional: ['appId'] } },
-        },
-      ],
-    } as never)
-    mocks.request.mockResolvedValueOnce({ output: { instances: [{ id: dedicated.instanceId }] } } as never)
-    const exists = await sendChannel({ method: 'channels.configureDedicated', params: dedicated })
-    expect(exists.status).toBe(409)
-    expect(await exists.json()).toMatchObject({
-      error: { data: { code: 'CHANNEL_REFUSED', reason: 'exists' } },
-    })
-    for (const expectedVersion of [undefined, -1, 0.5, '0']) {
-      expect(
-        (
-          await sendChannel({
-            method: 'channels.remove',
-            params: {
-              extension: channelCall.params.extension,
-              instanceId: 'one',
-              operationId: 'remove',
-              configurationRevision: 'revision',
-              expectedVersion,
-            },
-          })
-        ).status,
-      ).toBe(400)
-    }
-    const revoke = { action: 'revoke', pairingId: 'a'.repeat(32) }
-    mocks.request.mockResolvedValueOnce({} as never)
-    expect((await sendChannel({ method: 'channels.pairing', params: revoke })).status).toBe(200)
-    expect(mocks.request).toHaveBeenCalledWith('_agnes/v1/channels.pairing', revoke)
-    for (const params of [
-      { ...revoke, actor: 'owner' },
-      { action: 'revoke', pairingId: 'not-a-pairing' },
-      { action: 'mint', extension: channelCall.params.extension, instanceId: 'one', operationId: 'mint' },
-    ])
-      expect((await sendChannel({ method: 'channels.pairing', params })).status).toBe(400)
-    mocks.request.mockRejectedValueOnce(
-      Object.assign(new Error('internal detail'), { data: { code: 'TARGET_PAIRED' } }) as never,
-    )
-    const refused = await sendChannel({
-      method: 'channels.pairing',
-      params: {
-        action: 'mint',
-        extension: channelCall.params.extension,
-        instanceId: 'one',
-        target: { owner: '@acme/desk#ext:acme/desk/main', service: 'desk' },
-        operationId: 'mint',
+    const extension = 'plugin/0123456789abcdef'
+    const availability = { method: 'channels.availability', params: {} }
+    expect((await sendChannel(availability, 'http://attacker.invalid')).status).toBe(403)
+    mocks.request.mockResolvedValueOnce({ providers: [{ extension }] } as never)
+    const available = await sendChannel(availability)
+    expect(available.status).toBe(200)
+    expect(await available.json()).toEqual({ providers: [{ extension }], installedChannels: [] })
+    expect(mocks.request).toHaveBeenCalledWith('_agnes/v1/channels.catalog', {})
+
+    mocks.request.mockClear()
+    const instanceId = 'bot-chat-123456'
+    const sessionId = 'session-a'
+    const operation = { extension, instanceId, operationId: 'operation', configurationRevision: 'revision' }
+    const session = { extension, instanceId, sessionId, commandId: 'command', expectedVersion: 0 }
+    for (const payload of [
+      { ...availability, params: { extra: true } },
+      { ...availability, method: ['channels.availability'] },
+      { method: 'channels.context', params: { extension, sessionId } },
+      { method: 'channels.configure', params: { ...operation, sessionId, credentialRefs: {} } },
+      { method: 'channels.dedicatedContext', params: { extension } },
+      {
+        method: 'channels.configureDedicated',
+        params: { ...operation, workspaceId: 'workspace', credentialRefs: {} },
       },
-    })
-    expect(refused.status).toBe(409)
-    expect(JSON.stringify(await refused.json())).not.toContain('internal detail')
+      {
+        method: 'channels.configureConnection',
+        params: { ...operation, mode: 'shared', credentialRefs: {} },
+      },
+      { method: 'channels.sessionList', params: { sessionId } },
+      { method: 'channels.sessionBind', params: { ...session, targetId: 'a'.repeat(32), mode: 'sync' } },
+      { method: 'channels.sessionUpdate', params: { ...session, mode: 'notify-approve' } },
+      { method: 'channels.sessionUnbind', params: session },
+      { method: 'channels.pairing', params: { action: 'revoke', pairingId: 'a'.repeat(32) } },
+      {
+        method: '_agnes/v1/extension.call',
+        params: { extension, sessionId, service: 'channel.bind', commandId: 'command', input: {} },
+      },
+      {
+        method: '_agnes/v1/extension.callScoped',
+        params: {
+          extension,
+          service: 'channel.configure',
+          operationId: 'operation',
+          input: { instances: [] },
+        },
+      },
+      ...[undefined, -1, 0.5, '0'].map((expectedVersion) => ({
+        method: 'channels.remove',
+        params: { ...operation, expectedVersion },
+      })),
+    ]) {
+      expect((await sendChannel(payload)).status).toBe(400)
+    }
+    expect(mocks.request).not.toHaveBeenCalled()
     const profile = await fetch(`${origin}/api/client-modules/profile`, {
       method: 'POST',
       headers: { Origin: origin, 'Content-Type': 'application/json' },
@@ -929,4 +832,103 @@ it('fits production catalog/defaults relays without an injected provider', async
   } finally {
     await admin.close()
   }
+})
+
+it('relays new QR authorization and exact reauthorization and refuses unscoped requests', async () => {
+  const origin = 'http://127.0.0.1:4180'
+  const call = vi.fn(async (): Promise<unknown> => ({ version: 2, bindings: [] }))
+  const replies: { status: number; value: unknown }[] = []
+  const invoke = async (payload: Record<string, unknown>) => {
+    replies.length = 0
+    const handler = channelRelay({
+      client: { call } as unknown as import('@agnes/sdk').Client,
+      origin,
+      initialize: async () => undefined,
+      body: async () => payload,
+      reply: (_res, status, value) => {
+        replies.push({ status, value })
+      },
+    })
+    await handler(
+      {
+        url: '/api/channels',
+        method: 'POST',
+        headers: { host: '127.0.0.1:4180', origin },
+        resume: () => undefined,
+      } as unknown as import('node:http').IncomingMessage,
+      {} as import('node:http').ServerResponse,
+    )
+    return replies[0]!
+  }
+  const existing = { sessionId: 'session-cap', instanceId: 'wechat-bot' }
+  const start = { extension: 'plugin/wechat', mode: 'qr' }
+  const poll = { attemptId: 'a'.repeat(32) }
+  const newSession = { kind: 'new-session', operationId: 'a'.repeat(128) }
+  const bound = {
+    attemptId: poll.attemptId,
+    state: 'bound',
+    instanceId: 'wechat-bot',
+    sessionId: 'dedicated-session',
+    created: true,
+  }
+  const authRequests = {
+    start: {
+      params: { ...start, bind: newSession },
+      result: {
+        attemptId: poll.attemptId,
+        state: 'qr',
+        qrPayload: 'https://auth.example.test/qr',
+        expiresAt: '2026-12-04T15:00:00Z',
+      },
+    },
+    poll: { params: { ...poll, bind: newSession }, result: bound },
+    submitCode: { params: { ...poll, code: '123456', bind: newSession }, result: bound },
+    cancel: { params: { ...poll, bind: newSession }, result: { cancelled: true } },
+  }
+  for (const [action, { params, result }] of Object.entries(authRequests)) {
+    const method = `channels.auth.${action}`
+    call.mockResolvedValueOnce(result)
+    expect(await invoke({ method, params })).toEqual({ status: 200, value: result })
+    expect(call).toHaveBeenLastCalledWith(`_agnes/v1/${method}`, params)
+
+    const reauthorization = { ...params, bind: existing }
+    call.mockResolvedValueOnce(result)
+    expect(await invoke({ method, params: reauthorization })).toEqual({ status: 200, value: result })
+    expect(call).toHaveBeenLastCalledWith(`_agnes/v1/${method}`, reauthorization)
+
+    call.mockClear()
+    for (const binding of [
+      undefined,
+      { sessionId: existing.sessionId },
+      { sessionId: '', instanceId: existing.instanceId },
+      { sessionId: existing.sessionId, instanceId: '' },
+      { kind: 'new-session' },
+      { ...newSession, operationId: '' },
+      { ...newSession, operationId: 'a'.repeat(129) },
+      { ...newSession, sessionId: 'old-session' },
+      { ...newSession, workspace: '/arbitrary' },
+      { ...newSession, kind: 'other' },
+    ]) {
+      const { status } = await invoke({ method, params: { ...params, bind: binding } })
+      expect(status).toBe(400)
+    }
+    expect(call).not.toHaveBeenCalled()
+  }
+
+  expect(
+    (
+      await invoke({
+        method: 'channels.auth.start',
+        params: { ...start, bind: newSession, mode: 'device-code' },
+      })
+    ).status,
+  ).toBe(400)
+  expect(call).not.toHaveBeenCalled()
+
+  call.mockRejectedValueOnce(
+    Object.assign(new Error('private operation detail'), { data: { code: 'OUTCOME_UNKNOWN' } }),
+  )
+  const uncertain = await invoke({ method: 'channels.auth.poll', params: authRequests.poll.params })
+  expect(uncertain).toMatchObject({ status: 503, value: { error: { data: { code: 'OUTCOME_UNKNOWN' } } } })
+  expect(JSON.stringify(uncertain)).not.toContain('private operation detail')
 })

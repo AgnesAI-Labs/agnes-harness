@@ -1,6 +1,8 @@
+import { isUtf8 } from 'node:buffer'
 import { looksLikeSecret, redactText } from '@agnes/error-sanitization'
-import type { ToolContext, ToolResult } from '@agnes/extension-api'
+import type { ToolContext, ToolDef, ToolResult } from '@agnes/extension-api'
 import { normalizeWorkspacePath } from '../paths.js'
+import { hasRecentShell } from './observed.js'
 import { guardedResult } from './output.js'
 
 /** Never reflect backend exception messages: they can contain secrets and resolved private paths. */
@@ -35,6 +37,13 @@ export async function toolFailure(ctx: ToolContext, code: string, message: strin
   return { ...(await guardedResult(ctx, safe)), isError: true, details: { code } }
 }
 
+/** A launch refusal has no process exit status; its stable code still reaches the ledger. */
+export async function shellFailure(ctx: ToolContext, code: string, message: string): Promise<ToolResult> {
+  const result = await toolFailure(ctx, code, message)
+  const details = { ...(result.structured as object), code }
+  return { ...result, structured: details, details }
+}
+
 export async function fsFailure(
   ctx: ToolContext,
   operation: string,
@@ -63,3 +72,57 @@ export async function fsFailure(
 }
 
 const DIGEST_SEGMENT = /(?<=["/])[A-Fa-f0-9]{32,128}(?=["/])/g
+
+/** A preview is diagnostic. Only a read may refresh the stale observation. */
+export function shellWritePreview(
+  ctx: ToolContext,
+  bytes: Uint8Array,
+  text: string,
+  version: string | undefined,
+): string | undefined {
+  if (
+    !version ||
+    !hasRecentShell(ctx.session.key) ||
+    bytes.length > Math.min(32 * 1024, ctx.outputMaxBytes) ||
+    bytes.includes(0) ||
+    !isUtf8(bytes) ||
+    scrubFeedback(text) !== text
+  )
+    return
+  const preview = JSON.stringify(text)
+  if (Buffer.byteLength(preview) + 1024 > ctx.outputMaxBytes) return
+  return preview
+}
+
+/** A recent shell is a possible cause. The stale version and the original refusal remain authoritative. */
+export function withStaleWriteHint(tool: ToolDef): ToolDef {
+  return {
+    ...tool,
+    async execute(args, ctx) {
+      const result = await tool.execute(args, ctx)
+      const first = result.content[0]
+      const details = result.details as { code?: string; path?: string } | undefined
+      if (
+        first?.type !== 'text' ||
+        result.content.length > 1 ||
+        details?.code !== 'FS_STALE_VERSION' ||
+        !hasRecentShell(ctx.session.key)
+      )
+        return result
+      const current = details.path ? await ctx.fs.stat(details.path).catch(() => undefined) : undefined
+      const size = current?.kind === 'file' ? ` The current file is ${current.size} bytes.` : ''
+      return {
+        ...result,
+        content: [
+          {
+            ...first,
+            text:
+              first.text +
+              `\nA shell ran recently in this session.${size} Read the current file and compare its changes before retrying write.`,
+          },
+          ...result.content.slice(1),
+        ],
+      }
+    },
+  }
+}

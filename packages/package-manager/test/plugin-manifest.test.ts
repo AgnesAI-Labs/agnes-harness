@@ -253,16 +253,22 @@ describe('package.json agnes.plugins', () => {
 
 it('accepts multiple declared package kinds, preserves absence and rejects unsupported or duplicate kinds', () => {
   expect(parseAgnesPluginProvides(undefined)).toBeUndefined()
-  expect(parseAgnesPluginProvides(['tool', 'loop', 'model-adapter', 'mcp', 'skills', 'ui'])).toEqual([
-    'tool',
-    'loop',
-    'model-adapter',
-    'mcp',
-    'skills',
-    'ui',
-  ])
+  expect(
+    parseAgnesPluginProvides([
+      'tool',
+      'loop',
+      'model-adapter',
+      'mcp',
+      'skills',
+      'ui',
+      'bundle',
+      'service',
+      'channel',
+    ]),
+  ).toEqual(['tool', 'loop', 'model-adapter', 'mcp', 'skills', 'ui', 'bundle', 'service', 'channel'])
+  expect(parseAgnesPluginProvides(['channel'])).toEqual(['channel'])
   expect(Object.isFrozen(parseAgnesPluginProvides(['tool', 'ui']))).toBe(true)
-  for (const input of [null, 'tool', ['tool', 'tool'], ['unknown'], [1]])
+  for (const input of [null, 'tool', ['tool', 'tool'], ['channel', 'channel'], ['unknown'], [1]])
     expect(() => parseAgnesPluginProvides(input)).toThrow('agnes.provides')
 })
 

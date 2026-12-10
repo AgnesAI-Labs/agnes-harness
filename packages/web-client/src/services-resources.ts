@@ -1,7 +1,6 @@
 import { type Context, Service } from '@agnes/cordis'
 import type { ArtifactReadResult } from '@agnes/protocol'
 import { downloadArtifact } from './artifact-download.js'
-import { prepareHtmlPreview } from './html-preview-resources.js'
 import type {
   ClientDocumentArtifact,
   ClientDocumentKind,
@@ -80,13 +79,6 @@ function isBoundedText(value: unknown): value is string {
 
 function sameImageArtifact(left: ClientImageArtifact, right: ClientImageArtifact): boolean {
   return left.sha256 === right.sha256 && left.size === right.size && left.mime === right.mime
-}
-
-function decodeBase64(value: string): ArrayBuffer {
-  const binary = globalThis.atob(value)
-  const bytes = new Uint8Array(new ArrayBuffer(binary.length))
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-  return bytes.buffer
 }
 
 /** Session-authorized image access for DSH components; raw URLs are intentionally not accepted. */
@@ -211,16 +203,39 @@ export class ClientResourceService extends Service {
       })
     }
 
-    const { bytes, base64 } = await this.readArtifact(sessionId, input.laneId, input.artifact, maxBytes)
+    // PDF keeps the transport base64. Decoding it and publishing a Blob would copy the file twice
+    // for a viewer that posts that same base64 into the sandboxed frame.
+    const loaded = await this.readArtifact(
+      sessionId,
+      input.laneId,
+      input.artifact,
+      maxBytes,
+      input.kind !== 'pdf',
+    )
+    if (input.kind === 'pdf') {
+      if (!this.active || this.session.sessionId !== sessionId)
+        throw new Error('document resource session changed')
+      if (!loaded.base64) throw new Error('document resource length mismatch')
+      return Object.freeze({
+        artifact: input.artifact,
+        kind: input.kind,
+        content: loaded.base64,
+        release: () => undefined,
+      })
+    }
+    const bytes = loaded.bytes
+    if (!bytes) throw new Error('document resource length mismatch')
     const svg = input.kind === 'image' && !IMAGE_MIMES.has(input.artifact.mime)
     if (svg) {
       const parsed = new DOMParser().parseFromString(new TextDecoder().decode(bytes), 'image/svg+xml')
       if (parsed.documentElement.localName !== 'svg' || parsed.querySelector('parsererror'))
         throw new Error('SVG preview is invalid')
     }
-    const needsUrl = input.kind === 'image' || input.kind === 'pdf'
-    let content = input.kind === 'pdf' ? base64 : needsUrl ? undefined : new TextDecoder().decode(bytes)
+    const needsUrl = input.kind === 'image'
+    let content = needsUrl ? undefined : new TextDecoder().decode(bytes)
     if (input.kind === 'html') {
+      // Keep the HTML parser off the workbench's cold path until an HTML preview is requested.
+      const { prepareHtmlPreview } = await import('./html-preview-resources.js')
       content = await prepareHtmlPreview(
         content ?? '',
         input.artifact,
@@ -266,7 +281,12 @@ export class ClientResourceService extends Service {
             throw new Error('HTML preview source is unavailable')
           return handle.readToolDetail(callSeq, resultSeq)
         },
-        (ref) => this.readArtifact(sessionId, input.laneId, ref),
+        async (ref) => {
+          const asset = await this.readArtifact(sessionId, input.laneId, ref, undefined, false)
+          if (typeof asset.base64 !== 'string') throw new Error('document resource length mismatch')
+          // An empty authorized stylesheet is a real file. The preview reuses this transport string.
+          return { base64: asset.base64 }
+        },
       )
     }
     if (!this.active || this.session.sessionId !== sessionId)
@@ -296,7 +316,8 @@ export class ClientResourceService extends Service {
     laneId: string,
     artifact: ClientImageArtifact,
     maxBytes = MAX_DEFAULT_PREVIEW_BYTES,
-  ) {
+    retainBytes = true,
+  ): Promise<{ base64?: string; bytes?: ArrayBuffer }> {
     if (!this.active || this.session.sessionId !== sessionId)
       throw new Error('document resource session changed')
     if (!isArtifact(artifact, maxBytes)) throw new TypeError('document resource reference is invalid')
@@ -315,9 +336,12 @@ export class ClientResourceService extends Service {
     if (!sameImageArtifact(result.artifact, artifact) || result.contentLength !== artifact.size)
       throw new Error('document resource identity mismatch')
 
-    const bytes = decodeBase64(result.base64)
-    if (bytes.byteLength !== result.contentLength) throw new Error('document resource length mismatch')
-    return { bytes, base64: result.base64 }
+    const binary = globalThis.atob(result.base64)
+    if (binary.length !== result.contentLength) throw new Error('document resource length mismatch')
+    if (!retainBytes) return { base64: result.base64 }
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+    return { bytes: bytes.buffer }
   }
 
   private createObjectUrl(bytes: ArrayBuffer, mime: string): string {

@@ -3,16 +3,18 @@ import { presetDefaults } from '@agnes/core-common/step/preset'
 import { CoreError } from '@agnes/core-common/types'
 import { buildToolContext } from '@agnes/core-effects/effects/tool-context'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
-import type { ModelRecord, Provider, SystemInput } from '@agnes/protocol'
+import { type ModelRecord, type Provider, type SystemInput, validateHook } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { childResultSequence } from '../src/child/collected-result.js'
 import {
   childCompletionId,
   deliverChildCompletion,
   recoverChildCompletions,
+  scopedChild,
 } from '../src/child/completion-notice.js'
 import { retireIdleChildren } from '../src/child/idle-retirement.js'
 import { deliverCoalescedChildCompletion } from '../src/child/notice-coalescer.js'
+import { waitForChildHandoff } from '../src/child/passive-handoff.js'
 import { childReceiptNarrative } from '../src/child/receipts.js'
 import { snapshotFromLedger, withChildLog } from '../src/child/status.js'
 import { Kernel } from '../src/kernel.js'
@@ -118,6 +120,216 @@ function collectContext(parent: Parent) {
 }
 
 describe('child completion notice', () => {
+  it.each([false, true])(
+    'joins the child handoff before the unattended turn ends (already complete=%s)',
+    async (early) => {
+      const capsule = JSON.stringify({
+        build: 'passed',
+        revision: 'release',
+        test: 'green',
+        artifact: 'ready',
+      })
+      const steps = early ? [capsule, 'waiting', 'final answer'] : ['waiting', capsule, 'final answer']
+      const provider = Object.assign(fakeProvider(steps.map(textTurn)), { models: () => [catalogue()] })
+      const k = kernel(new MemoryStorage(), provider)
+      try {
+        const parent = await k.session('parent', sessionOpts)
+        await parent.enqueue('next-turn', {
+          actor: {
+            ...actor,
+            attrs: { ...actor.attrs, interaction: 'unattended', unattendedApproval: 'refuse' },
+          },
+          content: [{ type: 'text', text: 'gather evidence' }],
+        })
+        await parent.acceptInput()
+        const dispatchSeq = parent.lastSeq
+        const child = await parent.d.children.create({
+          parent: parent.key,
+          cwd: '/w',
+          input: 'find evidence',
+          resident: true,
+          parentEffectId: 'spawn-evidence',
+          dispatchSeq,
+        })
+        if (early) await child.run('find evidence')
+        const turn = parent.run({ until: 'turn-end', signal: new AbortController().signal })
+        if (!early) {
+          await vi.waitFor(async () =>
+            expect(await parent.scan({ type: 'assistant/message', limit: 1 })).toHaveLength(1),
+          )
+          expect(await parent.scan({ type: 'turn/end', limit: 1 })).toHaveLength(0)
+          await child.run('find evidence')
+        }
+        expect((await turn).reason).toBe('completed')
+        expect(await parent.scan({ type: 'turn/end', limit: 10 })).toHaveLength(1)
+        const messages = await parent.scan({ type: 'user/message', limit: 10 })
+        const handoffs = messages
+          .filter((row) => row.origin === 'system')
+          .map((row) => (row.data as { system?: SystemInput }).system)
+          .filter((system) => system?.source === 'agnes/child')
+        expect(handoffs).toHaveLength(1)
+        expect(handoffs[0]?.data).toEqual({
+          childKey: child.key,
+          dispatchSeq,
+          laneId: parent.lane,
+          toolUseId: 'spawn-evidence',
+          status: 'completed',
+          result: capsule,
+        })
+        expect(handoffs[0]?.summary).toBe(`Child ${child.key} (completed):\n${capsule}`)
+        expect(
+          (await parent.scan({ type: 'assistant/message', order: 'desc', limit: 1 }))[0]?.data,
+        ).toMatchObject({ content: [{ type: 'text', text: 'final answer' }] })
+        expect(notices(parent)).toEqual([])
+        expect(await parent.acceptInput()).toBe(false)
+      } finally {
+        await k.close()
+      }
+    },
+  )
+
+  it.each(['before', 'after', 'collected', 'paused', 'disconnected'] as const)(
+    'joins a parked child revision once (%s)',
+    async (timing) => {
+      const storage = new MemoryStorage()
+      const k = kernel(storage)
+      try {
+        const parent = await k.session('parent', sessionOpts)
+        await parent.enqueue('next-turn', {
+          actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
+          content: [{ type: 'text', text: 'join child' }],
+        })
+        await parent.acceptInput()
+        const child = await parent.d.children.create({
+          parent: parent.key,
+          cwd: '/w',
+          input: 'pending',
+          parentEffectId: 'bg',
+        })
+        const store = requireChildControl(storage)
+        const move = async (state: 'running' | 'waiting_approval' | 'paused' | 'disconnected') => {
+          const row = (await store.lookupByKey(child.key))!
+          expect(await store.casState(child.key, row.stateRevision, state)).toBe(true)
+        }
+        await move('running')
+        const state = timing === 'paused' || timing === 'disconnected' ? timing : 'waiting_approval'
+        let snapshot!: () => void
+        const captured = new Promise<void>((resolve) => {
+          snapshot = resolve
+        })
+        const list = store.listByParent.bind(store)
+        if (timing === 'after') {
+          let reads = 0
+          vi.spyOn(store, 'listByParent').mockImplementation(async (key) => {
+            const rows = await list(key)
+            if (++reads === 2) snapshot()
+            return rows
+          })
+        } else await move(state)
+        if (timing === 'collected') await collectContext(parent).collect(child.key, { wait: false })
+        const gate = waitForChildHandoff(parent)
+        if (timing === 'after') {
+          await captured
+          await move(state)
+        }
+        expect(await gate).toBe(timing === 'collected' ? 'none' : 'claimed')
+        expect(await waitForChildHandoff(parent)).toBe('none')
+        const rows = await parent.scan({ type: 'user/message', limit: 10 })
+        const notices = rows.filter(
+          (row) => (row.data as { system?: SystemInput }).system?.type === 'child-state',
+        )
+        expect(notices).toHaveLength(timing === 'collected' ? 0 : 1)
+        if (notices.length)
+          expect(notices[0]?.data).toMatchObject({
+            system: {
+              data: {
+                childKey: child.key,
+                state,
+                isShortfall: true,
+                stateRevision: (await store.lookupByKey(child.key))!.stateRevision,
+              },
+            },
+          })
+      } finally {
+        await k.close()
+      }
+    },
+  )
+
+  it.each(['timeout', 'abort'])('ends a headless wait when its %s fires', async (mode) => {
+    const k = kernel()
+    try {
+      const parent = await k.session('parent', sessionOpts)
+      parent.preset = {
+        ...parent.preset,
+        tools: { ...parent.preset.tools, timeoutMs: mode === 'timeout' ? 30 : 10000 },
+      }
+      await parent.enqueue('next-turn', {
+        actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
+        content: [{ type: 'text', text: 'join child' }],
+      })
+      await parent.acceptInput()
+      await parent.d.children.create({
+        parent: parent.key,
+        cwd: '/w',
+        input: 'pending',
+        parentEffectId: 'background',
+      })
+      const cancel = new AbortController()
+      const run = parent.run({ until: 'turn-end', signal: cancel.signal })
+      if (mode === 'abort') {
+        await vi.waitFor(async () =>
+          expect(await parent.scan({ type: 'assistant/message', limit: 1 })).toHaveLength(1),
+        )
+        cancel.abort()
+      }
+      expect((await run).reason).toBe(mode === 'abort' ? 'aborted' : 'blocked')
+      if (mode === 'timeout')
+        expect((await parent.scan({ type: 'turn/end', limit: 1 }))[0]?.data).toMatchObject({
+          error: { code: 'CHILD_WAIT_TIMEOUT' },
+        })
+    } finally {
+      await k.close()
+    }
+  })
+
+  it('retains the result of a scoped background child without admitting an autonomous follow-up', async () => {
+    const k = kernel()
+    try {
+      const parent = await k.session('parent', sessionOpts)
+      const historicalFork = parent.lastSeq
+      await parent.append([
+        parent.ev(
+          'x/core/permission-resume',
+          { from: 'workspace-write', to: 'read-only', receipt: 'scope' },
+          { ignorable: true },
+        ),
+      ])
+      const child = await parent.d.children.create({
+        parent: parent.key,
+        cwd: '/w',
+        input: 'work',
+        resident: true,
+        parentEffectId: 'background',
+        forkAt: historicalFork,
+      })
+      await child.run('work')
+      expect(notices(parent)).toEqual([])
+      await parent.append([
+        parent.ev('x/core/permission-resume-ended', { receipt: 'scope' }, { ignorable: true }),
+      ])
+      await recoverChildCompletions(parent)
+      expect(notices(parent)).toEqual([])
+      const stored = await (parent.d.log.storage as MemoryStorage).lookupByKey(child.key)
+      if (!stored) throw new Error('child record missing')
+      const { admissionSeq, ...legacy } = stored
+      expect(admissionSeq).toBeGreaterThan(historicalFork)
+      expect(await scopedChild(parent, legacy)).toBe(true)
+      expect(await collectContext(parent).collect(child.key)).toBeDefined()
+    } finally {
+      await k.close()
+    }
+  })
   it.each([false, true])(
     'idle retirement preserves one result identity across collection and reopen (collected=%s)',
     async (collected) => {
@@ -295,6 +507,7 @@ describe('child completion notice', () => {
         cwd: '/w',
         input: 'summarise the repo\nsecond line',
         parentEffectId: 'call-1',
+        dispatchSeq: 23,
       })
       if (role && child) {
         const session = k.get(child.key)!
@@ -312,7 +525,14 @@ describe('child completion notice', () => {
       expect(notice).toMatchObject({
         source: 'agnes/child',
         type: 'child-completed',
-        data: { childKey: child?.key, status: 'completed', result: 'child says hi' },
+        data: {
+          childKey: child?.key,
+          status: 'completed',
+          result: 'child says hi',
+          dispatchSeq: 23,
+          laneId: parent.lane,
+          toolUseId: 'call-1',
+        },
         presentation: {
           kind: 'child-completed',
           status: 'completed',
@@ -1263,4 +1483,38 @@ describe('child completion notice', () => {
       await second.close()
     }
   })
+})
+
+it('retains the 5.25.0 numeric hook credits and omits unpriced completion notice credits', async () => {
+  const script = textTurn('finished').map((row) =>
+    row.type === 'usage' ? { type: row.type, tokens: row.tokens, creditSource: row.creditSource } : row,
+  )
+  const k = kernel(
+    new MemoryStorage(),
+    Object.assign(fakeProvider([script]), { models: () => [catalogue()] }),
+  )
+  try {
+    const parent = await k.session('parent', sessionOpts)
+    const ends: unknown[] = []
+    parent.hooks.subagentEnd = async (input) => {
+      ends.push([
+        validateHook('subagent_end', 'payload', input).ok,
+        input.credits.toFixed(2),
+        Object.keys(input).sort(),
+      ])
+    }
+    const child = await parent.d.children.create({
+      parent: parent.key,
+      cwd: '/w',
+      input: 'work',
+      parentEffectId: 'background',
+    })
+    await child.run('work')
+    expect(ends).toHaveLength(1)
+    expect(ends[0]).toEqual([true, '0.00', ['childKey', 'credits', 'outcome']])
+    expect(notices(parent)).toHaveLength(1)
+    expect(notices(parent)[0]?.data).not.toHaveProperty('credits')
+  } finally {
+    await k.close()
+  }
 })

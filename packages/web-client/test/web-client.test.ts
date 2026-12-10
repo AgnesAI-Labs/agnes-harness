@@ -353,7 +353,7 @@ describe('ClientResourceService', () => {
   it('resolves an old inline HTML card to one durable present result and refuses ambiguous history', async () => {
     const ctx = new Context(),
       session = new SessionService(ctx, 'session-a')
-    const html = '<object data="image.svg"></object>',
+    const html = '<object data="image.svg"></object><img src="image.svg">',
       svg = '<svg xmlns="http://www.w3.org/2000/svg"/>'
     const artifact = { sha256: 'a'.repeat(64), size: html.length, mime: 'text/html' },
       image = { sha256: 'b'.repeat(64), size: svg.length, mime: 'application/octet-stream' }
@@ -385,6 +385,7 @@ describe('ClientResourceService', () => {
     )
     const result = await service.documents.load({ laneId: 'main', kind: 'html', artifact })
     expect(result.content).toContain('data:image/svg+xml;base64,')
+    expect(call).toHaveBeenCalledTimes(2)
     expect(readToolDetail).toHaveBeenCalledWith(4, 6)
     deliverables.mockResolvedValue({
       items: [item, { ...item, callSeq: 8, resultSeq: 9 }],
@@ -393,6 +394,53 @@ describe('ClientResourceService', () => {
     await expect(service.documents.load({ laneId: 'main', kind: 'html', artifact })).rejects.toMatchObject({
       code: 'HTML_PREVIEW_RESOURCE_UNAVAILABLE',
     })
+    const page =
+      '<img src="image.svg#small"><img src="image.svg#large"><link rel="stylesheet" href="empty.css">'
+    const sheet = { sha256: 'c'.repeat(64), size: 0, mime: 'text/css' }
+    const pageArtifact = { sha256: 'd'.repeat(64), size: page.length, mime: 'text/html' }
+    const reads: string[] = []
+    call.mockImplementation(async (_method: string, input: { artifact: typeof artifact }) => {
+      reads.push(input.artifact.sha256)
+      const body =
+        input.artifact.sha256 === pageArtifact.sha256
+          ? page
+          : input.artifact.sha256 === image.sha256
+            ? svg
+            : ''
+      return {
+        ok: true,
+        status: 200,
+        artifact: input.artifact,
+        contentLength: input.artifact.size,
+        base64: btoa(body),
+      }
+    })
+    deliverables.mockResolvedValue({
+      items: [
+        {
+          callSeq: 4,
+          resultSeq: 6,
+          structured: { deliverables: [{ ref: pageArtifact }, { ref: image }, { ref: sheet }] },
+        },
+      ],
+      nextAfterSeq: undefined,
+    })
+    readToolDetail.mockResolvedValue({
+      call: {
+        name: 'present',
+        toolUseId: 'p',
+        args: { files: [{ path: 'page.html' }, { path: 'image.svg' }, { path: 'empty.css' }] },
+      },
+      result: {
+        toolUseId: 'p',
+        structured: { deliverables: [{ ref: pageArtifact }, { ref: image }, { ref: sheet }] },
+      },
+    })
+    const preview = await service.documents.load({ laneId: 'main', kind: 'html', artifact: pageArtifact })
+    expect(preview.content).toContain(`data:image/svg+xml;base64,${btoa(svg)}#small`)
+    expect(preview.content).toContain(`data:image/svg+xml;base64,${btoa(svg)}#large`)
+    expect(preview.content).toContain('<style></style>')
+    expect(reads.filter((sha) => sha === image.sha256)).toHaveLength(1)
     await ctx.fiber.dispose()
   })
   it.each(['image/svg+xml', 'application/octet-stream'])(
@@ -546,10 +594,15 @@ describe('ClientResourceService', () => {
 
     const document = await service.documents.load({ laneId: 'lane-a', kind: 'pdf', artifact })
 
-    expect(document.url).toBe('blob:test-pdf')
+    // Before: transport base64 plus a decoded buffer plus a Blob URL the frame did not fetch.
+    // After: content is the transport base64 only. createObjectURL is not called for this preview.
+    // Recipe: heap-snapshot documents.load({kind:'pdf'}) for an N-byte file. Retained base64 is
+    // about 4N/3 characters and no object URL. A download of the same file still uses ranged reads.
     expect(document.content).toBe('JVBERg==')
+    expect(document.url).toBeUndefined()
+    expect(createObjectUrl).not.toHaveBeenCalled()
     document.release()
-    expect(revokeObjectUrl).toHaveBeenCalledWith('blob:test-pdf')
+    expect(revokeObjectUrl).not.toHaveBeenCalled()
     await expect(
       service.documents.load({
         laneId: 'lane-a',

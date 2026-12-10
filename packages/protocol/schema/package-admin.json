@@ -1167,7 +1167,7 @@
             "$ref": "extension-manifest.json#/$defs/PluginProvide"
           },
           "uniqueItems": true,
-          "maxItems": 8
+          "maxItems": 16
         },
         "application": {
           "$ref": "extension-manifest.json#/$defs/ApplicationTemplate"
@@ -1570,7 +1570,7 @@
             "$ref": "extension-manifest.json#/$defs/PluginProvide"
           },
           "uniqueItems": true,
-          "maxItems": 8
+          "maxItems": 16
         },
         "application": {
           "$ref": "extension-manifest.json#/$defs/ApplicationTemplate"
@@ -1657,7 +1657,7 @@
             "$ref": "extension-manifest.json#/$defs/PluginProvide"
           },
           "uniqueItems": true,
-          "maxItems": 8
+          "maxItems": 16
         },
         "application": {
           "$ref": "extension-manifest.json#/$defs/ApplicationTemplate"
@@ -2009,6 +2009,13 @@
             }
           ]
         },
+        "collections": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/PackageCollectionSummary"
+          }
+        },
         "communityIndex": {
           "type": "object",
           "additionalProperties": false,
@@ -2153,12 +2160,58 @@
                 },
                 "required": ["id", "fullName", "description"]
               }
+            },
+            "collections": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/PackageCollectionSummary"
+              }
             }
           },
           "required": ["state", "lastSuccessAt", "nextAttemptAt", "error", "totalReported", "items"]
         }
       },
       "required": ["items", "nextCursor"]
+    },
+    "PackageCollectionSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "provides": {
+          "$ref": "#/$defs/PackageCommunityProvides"
+        },
+        "memberIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "curated": {
+          "type": "boolean"
+        }
+      },
+      "required": ["id", "name", "provides", "memberIds"]
     },
     "PackageCommunityVersionV2": {
       "type": "object",
@@ -2202,7 +2255,7 @@
     "PackageCommunityProvides": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 8,
+      "maxItems": 16,
       "uniqueItems": true,
       "items": {
         "$ref": "extension-manifest.json#/$defs/PluginProvide"
@@ -3285,7 +3338,7 @@
         },
         "proposalId": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "maxLength": 128 },
-        "description": { "type": "string", "maxLength": 1024 },
+        "description": { "type": "string", "maxLength": 2048 },
         "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "sourceDigest": { "type": "string", "maxLength": 256 },
         "resolvedSource": { "$ref": "#/$defs/PackageSource" },
@@ -3297,6 +3350,17 @@
         "revision": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "phase": { "type": "string", "maxLength": 128 },
         "message": { "type": "string", "maxLength": 1024 },
+        "diagnostic": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "file": { "type": "string", "minLength": 1, "maxLength": 2048 },
+            "field": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "actual": { "type": "integer", "minimum": 0 },
+            "limit": { "type": "integer", "minimum": 1 },
+            "unit": { "enum": ["bytes", "depth", "entries", "files", "path"] }
+          }
+        },
         "environment": {
           "type": "array",
           "maxItems": 32,
@@ -5122,7 +5186,7 @@
                 "$ref": "extension-manifest.json#/$defs/PluginProvide"
               },
               "uniqueItems": true,
-              "maxItems": 8
+              "maxItems": 16
             }
           }
         },

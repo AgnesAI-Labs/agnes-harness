@@ -62,8 +62,10 @@ export interface Provider {
   /** retry=false disables adapter retries for this call without changing shared defaults. */
   infer(
     req: RequestBody,
-    opts: { signal: AbortSignal; toolNames: string[]; retry?: false },
+    opts: { signal: AbortSignal; toolNames: string[]; retry?: false; inputTokens?: number },
   ): AsyncIterable<InferenceEvent>
+  /** Pin the deployment conversion and model tariff for this finalized transport request. */
+  bindPricing?: ((req: RequestBody, model: ModelRecord) => number | undefined) | undefined
   models(): ModelRecord[]
   count?(req: RequestBody, opts: { signal: AbortSignal }): Promise<CountResult>
   describeRoute?(

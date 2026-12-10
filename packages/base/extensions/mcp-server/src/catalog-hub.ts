@@ -4,6 +4,7 @@ import {
   type ToolIndexHit,
   type ToolIndexRow,
 } from '../../../src/mcp/index-table.js'
+import { mcpPublicToolName, mcpStablePrefix } from '../../../src/mcp/naming.js'
 import type { McpRenamedTool, McpSkippedTool } from '../../../src/mcp/register.js'
 import type { SeamAdaptersView } from '../../../src/seam-init.js'
 
@@ -24,6 +25,15 @@ import type { SeamAdaptersView } from '../../../src/seam-init.js'
  * matching the design's "one handle, handed to mcp-search and every MCP row alike". Read access
  * needs no per-server authority; only the write side does.
  */
+/** A mounted MCP row that tool discovery can join without opening a second connection. */
+export type McpDiscoverySource = Readonly<{
+  id: string
+  label: string
+  state(): 'connecting' | 'ready' | 'failed'
+  /** Joins this row's existing first attempt within its original deadline. */
+  waitForCatalog?(signal: AbortSignal): Promise<void>
+}>
+
 export type McpCatalogHub = Readonly<{
   /**
    * Registers `serverId`'s current tool catalog. Rejects (and writes nothing) if any row's name is
@@ -53,18 +63,25 @@ export type McpCatalogHub = Readonly<{
    */
   readiness(serverId: string, claimant: object, value?: McpServerReadiness): void
   /** Mounted servers that are not ready, ordered by name. */
-  unready(): readonly McpServerReadiness[]
+  unready(visible?: (server: string) => boolean): readonly McpServerReadiness[]
   /**
    * Records which of a server's tools its last catalog skipped or renamed, for the model's note.
    * `undefined`, or nothing skipped or renamed, drops the server; the same claimant rule applies.
    */
   adjusted(serverId: string, claimant: object, value?: McpCatalogAdjustment): void
   /** Servers whose catalog skipped or renamed tools, ordered by name. */
-  adjustments(): readonly McpCatalogAdjustment[]
+  adjustments(visible?: (server: string, name?: string) => boolean): readonly McpCatalogAdjustment[]
+  /** Recently withdrawn public names. A live registration always clears its tombstone. */
+  retiredBy?(name: string): string | undefined
+  retirements?(): readonly { name: string; server: string }[]
+  ownerOf?(name: string): string | undefined
   /** Read-through to the wrapped index; see `ToolIndex.search`. */
   search(query: string, limit: number): ToolIndexHit[]
   /** Read-through to the wrapped index; see `ToolIndex.get`. */
   get(name: string): ToolIndexRow | undefined
+  /** Optional so existing hub fakes stay valid. The real hub always provides both. */
+  discoverySources?(): readonly McpDiscoverySource[]
+  trackDiscoverySource?(source: McpDiscoverySource): () => void
 }>
 
 export class McpCatalogNameConflictError extends Error {
@@ -94,16 +111,26 @@ function claim<T>(map: Claimed<T>, serverId: string, claimant: object, value: T 
   else if (map.get(serverId)?.claimant === claimant) map.delete(serverId)
 }
 
-const byName = <T extends { name: string }>(map: Claimed<T>): T[] =>
-  [...map.values()].map((entry) => entry.value).sort((a, b) => a.name.localeCompare(b.name))
+const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name)
 
 export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
   const readiness: Claimed<McpServerReadiness> = new Map()
   const adjustments: Claimed<McpCatalogAdjustment> = new Map()
   /** Tool name -> the one serverId that currently owns it. */
   const owners = new Map<string, string>()
+  const retired = new Map<string, string>()
+  function withdraw(names: readonly string[], server: string) {
+    if (!names.length) return
+    index.delete(names)
+    for (const name of names) {
+      owners.delete(name)
+      retired.set(name, server)
+    }
+    while (retired.size > 1000) retired.delete(retired.keys().next().value!)
+  }
   /** serverId -> whoever made its latest upsert (only when the caller passed a claimant). */
   const claimants = new Map<string, object>()
+  const sources = new Set<McpDiscoverySource>()
 
   return Object.freeze({
     upsert(serverId, rows, claimant) {
@@ -118,12 +145,12 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
       const stale = [...owners].filter(([, owner]) => owner === serverId).map(([name]) => name)
       const keep = new Set(rows.map((row) => row.name))
       const toRemove = stale.filter((name) => !keep.has(name))
-      if (toRemove.length) {
-        index.delete(toRemove)
-        for (const name of toRemove) owners.delete(name)
-      }
+      withdraw(toRemove, serverId)
       index.upsert([...rows])
-      for (const row of rows) owners.set(row.name, serverId)
+      for (const row of rows) {
+        owners.set(row.name, serverId)
+        retired.delete(row.name)
+      }
       if (claimant) claimants.set(serverId, claimant)
       else claimants.delete(serverId)
     },
@@ -131,36 +158,76 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
       if (claimant && claimants.has(serverId) && claimants.get(serverId) !== claimant) return
       claimants.delete(serverId)
       const owned = [...owners].filter(([, owner]) => owner === serverId).map(([name]) => name)
-      if (owned.length === 0) return
-      index.delete(owned)
-      for (const name of owned) owners.delete(name)
+      withdraw(owned, serverId)
     },
     clear() {
       index.clear()
       owners.clear()
+      retired.clear()
       claimants.clear()
       readiness.clear()
       adjustments.clear()
+      sources.clear()
     },
     readiness(serverId, claimant, value) {
       claim(readiness, serverId, claimant, value)
     },
-    unready() {
-      return byName(readiness).filter((value) => value.state !== 'ready')
+    unready(visible) {
+      return [...readiness]
+        .filter(([id, { value }]) => value.state !== 'ready' && (!visible || visible(id)))
+        .map(([, { value }]) => value)
+        .sort(byName)
     },
     adjusted(serverId, claimant, value) {
       const some = value && (value.skipped.length > 0 || value.renamed.length > 0)
       if (some) claim(adjustments, serverId, claimant, value)
       else if (adjustments.get(serverId)?.claimant === claimant) adjustments.delete(serverId)
     },
-    adjustments() {
-      return byName(adjustments)
+    adjustments(visible) {
+      const prefixes = visible
+        ? [
+            ...new Set([...readiness.keys(), ...adjustments.keys(), ...owners.values(), ...retired.values()]),
+          ].map((id) => ({ id, prefix: mcpStablePrefix(id) }))
+        : []
+      return [...adjustments]
+        .flatMap(([id, { value }]) => {
+          if (!visible) return [value]
+          if (!visible(id)) return []
+          const allowed = (name: string) => {
+            const owner = owners.get(name) ?? retired.get(name)
+            if (
+              owner !== undefined
+                ? owner !== id
+                : prefixes.some((other) => other.id !== id && name.startsWith(other.prefix))
+            )
+              return false
+            return visible(id, name)
+          }
+          const aliases = new Map(value.renamed.map((row) => [row.name, row.as]))
+          const renamed = value.renamed.filter((row) => allowed(row.as))
+          const skipped = value.skipped.filter(
+            (row) =>
+              row.name !== undefined && allowed(aliases.get(row.name) ?? mcpPublicToolName(id, row.name)),
+          )
+          return skipped.length || renamed.length ? [{ ...value, renamed, skipped }] : []
+        })
+        .sort(byName)
     },
+    retiredBy: (name) => retired.get(name),
+    retirements: () => [...retired].map(([name, server]) => ({ name, server })),
+    ownerOf: (name) => owners.get(name),
     search(query, limit) {
       return index.search(query, limit)
     },
     get(name) {
       return index.get(name)
+    },
+    discoverySources: () => [...new Map([...sources].map((source) => [source.id, source])).values()],
+    trackDiscoverySource(source) {
+      sources.add(source)
+      return () => {
+        sources.delete(source)
+      }
     },
   })
 }

@@ -1,4 +1,5 @@
 import type { ChildAgentListing, ChildAgentStatus, SessionChildJobs, ToolContext } from '@agnes/extension-api'
+import type { CaptureBounds } from '../../tools-core/src/guards/output.js'
 import type { OutputPosition } from './output-cursor.js'
 import type { PersistentShellName } from './persistent-shell.js'
 
@@ -10,16 +11,21 @@ export interface ShellJobView {
   command: string
   cwd: string
   status: 'running' | 'completed' | 'failed' | 'killed'
+  pid?: number
+  progressSamples?: Array<{ elapsedMs: number; stream: string; bytes: number }>
   code: number | null
   stdout: string
   stderr: string
   truncated: boolean
+  capture?: CaptureBounds
+  sandboxDenial?: string
   stoppedProcesses?: number
   /** A process the command detached (such as a daemon) still held its output and was left running. */
   detachedOutput?: true
   /** The signal that ended the job's own shell when it did not exit by itself. */
   signal?: string
   /** A shell command's own exit code, known before the processes it backgrounded have ended. */
+  shellStateResetReason?: string
   foregroundCode?: number
   shell?: PersistentShellName
   sessionId?: string
@@ -37,12 +43,13 @@ export function collectBoundedJobs<J extends { view: ShellJobView }>(
   stores: readonly (Map<string, J> | undefined)[],
   selectedJobId: string | undefined,
   limit: number,
+  snapshot: (job: J) => ShellJobView,
 ): ShellJobView[] {
   const rows: ShellJobView[] = []
   for (const store of stores) {
     for (const job of store?.values() ?? []) {
       if (rows.length >= limit) break
-      rows.push({ ...job.view })
+      rows.push(snapshot(job))
     }
     if (rows.length >= limit) break
   }
@@ -54,7 +61,7 @@ export function collectBoundedJobs<J extends { view: ShellJobView }>(
     }
     if (selected && limit > 0) {
       if (rows.length >= limit) rows[limit - 1] = { ...selected.view }
-      else rows.push({ ...selected.view })
+      else rows.push(snapshot(selected))
     }
   }
   return rows

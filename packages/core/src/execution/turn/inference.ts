@@ -1,15 +1,26 @@
+import { estimateRequestTokens } from '@agnes/extension-api/host'
+import { resolveImageDeliveryLimits } from '@agnes/protocol-validation'
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
-import { attachmentOmittedThrough, attachmentSurface } from '../../request/attachment-surface.js'
-import { estimateTokens } from '../model-tokens.js'
+import { attachmentSurface } from '../../request/attachment-surface.js'
+import { renderImage } from '../../request/image-rendition.js'
+import { finishAborted } from '../../step/control.js'
+import { resolvedModelRecord } from '../../step/model-tools.js'
+import { checkTurnAdmission, closeStoppedAdmission, TurnAdmissionStopped } from '../../step/time-limit.js'
+import {
+  estimateTokens,
+  fallbackImageInputTokens,
+  wireImageCount,
+  wireInputUpperBound,
+} from '../model-tokens.js'
 import { recordRequestComposition } from '../request-composition.js'
+import { currentPlanNote } from './plan.js'
+import { requestEvidenceRevision } from './tool-gate-contract.js'
 
-export { estimateTokens } from '../model-tokens.js'
+export { estimateTokens, wireInputUpperBound } from '../model-tokens.js'
 
-import { conservativeSerializedTokens } from '@agnes/core-child-control/child/credits'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type Event, type EventInput, type Seq } from '@agnes/core-common/types'
-import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
@@ -40,6 +51,7 @@ import {
   type RequestMediaScanTruncation,
   restoreRequestMediaFromLedger,
 } from '../../orchestrator/request-media-surface.js'
+import { toolMediaLimits } from '../../request/attachment-image-policy.js'
 import { prepareAuxiliaryVisionDerivedText } from '../../request/auxiliary-vision-derived-text.js'
 import type { Contribution, Merged } from '../../request/contribute.js'
 import { mergeContributions } from '../../request/contribute.js'
@@ -53,9 +65,11 @@ import {
   type RequestHeaderData,
   remintRequestWithMaxTokens,
   requestMemoryRevision,
+  requestPendingMcpCatalog,
   SKILL_LOADED_PREFIX,
   TURN_TIME_PREFIX,
 } from '../../request/derive.js'
+import { durableContextSections } from '../../request/durable-context.js'
 import {
   type ExperienceStamp,
   experienceStamp,
@@ -65,8 +79,9 @@ import {
 } from '../../request/experience.js'
 import { experienceCommitCheck } from '../../request/experience-dispatch.js'
 import { experienceForRequest } from '../../request/experience-room.js'
-import { inlineImageMediaSurface } from '../../request/inline-images.js'
-import { promptLanguage, withNoteLanguage } from '../../request/note-language.js'
+import { inlineImageMediaSurface, toolImageBudget } from '../../request/inline-images.js'
+import { originalToolNode } from '../../request/legacy-image-surface.js'
+import { promptLanguage } from '../../request/note-language.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import {
   attemptProviderCount,
@@ -84,27 +99,23 @@ import {
 import { runSlot } from '../../step/reentry.js'
 import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step/session.js'
 import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
-import { isUnattended } from '../../step/turn-restore.js'
+import { hasClarificationCallback, isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
 import { beforeStepGate, builtinBudgetPreflight, contextBudgetError } from './gate.js'
 import { appendHookData } from './hook-data-note.js'
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
+import { currentCatalogSnapshot, turnMcpBaselineEvent } from './mcp-catalog.js'
 import { surfaceProducers } from './message-producers.js'
+import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
 import { loadedToolNames, restoreToolDisclosure } from './tool-disclosure.js'
 import { turnLimitSection, turnTimeNote } from './turn-limits.js'
+import { unattendedNote } from './unattended-policy.js'
+import { closingRequest, prepareClosingRequest, settleClosing } from './wrap-up.js'
 
-/**
- * What the model is told in a turn whose input declared that nobody attends it. The first line is
- * the title an attended turn's tombstone keeps, so clearing the note does not repeat its body.
- */
-export const unattendedNote = (language?: string): string =>
-  withNoteLanguage(
-    'Unattended run\nThis run is unattended: nobody can answer questions, review a plan or look at a UI surface before it ends, and your final reply is all that is returned. Do not ask the user or wait for input. Finish the task end to end on your own best judgment: where it is ambiguous, choose the least destructive reasonable interpretation, make reversible changes, and state assumptions and any further steps in the final reply. Do not take irreversible actions the user did not explicitly request (rewriting or pruning version-control history, gc or reflog expiry, force-pushing, or deleting unnamed data).',
-    language,
-  )
+export { unattendedNote } from './unattended-policy.js'
 
 /** Truncation reasons already reported per session in this process: one diagnostic row each. */
 const reportedMediaWindows = new WeakMap<object, Set<RequestMediaScanTruncation['reason']>>()
@@ -172,69 +183,6 @@ function auxiliaryAxSomText(events: readonly Event[], media: LedgerPreparedReque
   return text
 }
 
-/**
- * Conservative upper bound on the input tokens of the wire body that will be sent: one per serialized
- * UTF-16 unit, so a reservation made from it is never short. Not an estimate (that is
- * `estimateTokens`). Null when a field has no supported bound.
- */
-export function wireInputUpperBound(wire: WireBody): number | null {
-  for (const message of wire.messages) {
-    for (const block of message.content) {
-      if (block.type !== 'text' && block.type !== 'thinking') return null
-    }
-  }
-  try {
-    const tokens = conservativeSerializedTokens({
-      system: wire.system,
-      messages: wire.messages,
-      tools: wire.tools,
-    })
-    return Number.isSafeInteger(tokens) ? tokens : null
-  } catch {
-    return null
-  }
-}
-
-function wireImageCount(wire: WireBody): number {
-  let count = 0
-  for (const message of wire.messages)
-    for (const block of message.content) if (block.type === 'image') count++
-  return count
-}
-
-async function fallbackImageInputTokens(
-  s: SessionImpl,
-  wire: WireBody,
-  media: RequestHeaderData['media'],
-  imageCount: number,
-  estimate: number,
-): Promise<number | null> {
-  const fallback = s.d.imageInputTokenFallback
-  if (!fallback) return null
-  try {
-    const bound = await withTimeout(
-      Promise.resolve(fallback({ wire, ...(media ? { media } : {}), imageCount, signal: s.ac.signal })),
-      5000,
-      'imageInputTokenFallback',
-      s.ac.signal,
-    )
-    return bound &&
-      bound.imageCount === imageCount &&
-      Number.isSafeInteger(bound.imageCount) &&
-      Number.isSafeInteger(bound.tokens) &&
-      bound.tokens > 0
-      ? bound.tokens
-      : null
-  } catch (error) {
-    await s.diag('budget-recount', {
-      failed: true,
-      estimate,
-      message: `image token fallback failed: ${error instanceof Error ? error.message : String(error)}`,
-    })
-    return null
-  }
-}
-
 async function releaseTreeReservationOnError<T>(s: SessionImpl, operation: () => T | Promise<T>): Promise<T> {
   try {
     return await operation()
@@ -277,7 +225,11 @@ const turnLanguages = new WeakMap<TurnMemory, string | null>()
  * "The user writes in English" rather than leaving the model to work out who "the user" is. Read
  * from the ledger row like the preload, so a recovered turn names the same language.
  */
-async function turnLanguage(s: SessionImpl, t: TurnMemory, triggerSeq: number): Promise<string | undefined> {
+export async function turnLanguage(
+  s: SessionImpl,
+  t: TurnMemory,
+  triggerSeq: number,
+): Promise<string | undefined> {
   let language = turnLanguages.get(t)
   if (language === undefined) {
     language = promptLanguage(await currentPromptText(s, triggerSeq)) ?? null
@@ -309,6 +261,7 @@ export async function assembleRequestPrefix(
   s: SessionImpl,
   ctx: OpContext,
   triggerSeq: number,
+  durableSections?: Merged['sections'],
 ): Promise<{
   merged: Merged
   disclosed: DeriveInput['disclosed']
@@ -342,6 +295,10 @@ export async function assembleRequestPrefix(
     })
   }
   const language = await turnLanguage(s, t, triggerSeq)
+  contribs.push({
+    op: 'core:durable-context',
+    promptSections: durableSections ?? (await durableContextSections(s, language, ctx.disclosed)),
+  })
   const receipts = await childReceiptNarrative(s, language)
   if (receipts)
     contribs.push({
@@ -360,7 +317,7 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language),
+          text: unattendedNote(language, hasClarificationCallback(t)),
           delivery: 'live-note',
         },
       ],
@@ -540,6 +497,35 @@ const PRIMARY: import('@agnes/extension-api').LoopRequestOptions = Object.freeze
 
 export type PreparedInferenceRequest = DeriveOutput & { stamp: ExperienceStamp | undefined }
 
+function inferenceContext(
+  s: SessionImpl,
+  op: OpStateObj,
+  snapshot: TurnMemory['snapshot'],
+  requestedTools: import('@agnes/extension-api').LoopRequestOptions['tools'],
+  computerUseAllowed: boolean,
+  model: OpContext['model'],
+): OpContext {
+  const active = currentCatalogSnapshot(s, snapshot)
+  const coreTools = toolNamesForModel(
+    (requestedTools ? [...requestedTools] : discloseTools(s)).filter(
+      (name) => !toolArgumentsDisabled(s, name) && (!snapshot.byName.has(name) || active.byName.has(name)),
+    ),
+    active,
+    computerUseAllowed,
+  )
+  if (coreTools.some((name) => !active.byName.has(name)))
+    throw new CoreError('E_ENVELOPE', 'Request names a tool outside the frozen turn catalog')
+  return {
+    session: s,
+    preset: s.preset,
+    state: op,
+    snapshot: toolsForModel(active, computerUseAllowed),
+    signal: s.ac.signal,
+    disclosed: coreTools,
+    model: { ...model },
+  }
+}
+
 export async function prepareInferenceRequest(
   s: SessionImpl,
   options: import('@agnes/extension-api').LoopRequestOptions = PRIMARY,
@@ -553,34 +539,23 @@ export async function prepareInferenceRequest(
   const attempt = op.phase.kind === 'inference' ? op.phase.gen.attempt : 0
   const step = op.step + 1
   const slot = options.slot ?? 'primary'
+  const thinking = await continuationThinking(s, op, slot)
   const target = resolveModel(s, slot)
+  const model = { slot, ...target, ...(thinking === undefined ? {} : { thinking }) }
   // Computer Use depends on the primary model seeing each returned screenshot itself. An
   // auxiliary image model cannot safely steer the primary model's next pointer/keyboard action,
   // so withhold the tool unless this exact primary model advertises native image input. Unknown,
   // duplicate, or malformed catalogue entries resolve to text-only and therefore fail closed.
   const { inlineImageModel, modelInput, computerUseAllowed } = requestModelInput(s.d.provider, target)
+  if (t.hardBudgetCap !== undefined && inlineImageModel?.pricingUnknown) {
+    await s.endTurn('budget', {
+      error: { code: 'E_BUDGET', message: 'A hard budget requires known pricing for the selected model.' },
+    })
+    return { phase: 'terminal', reason: 'budget' }
+  }
   // Freeze the selected model's contract before asynchronous contribution hooks can run.
   const contract = Object.freeze({ ...(s.d.contractForModel?.(target) ?? s.d.contract) })
-  const coreTools = toolNamesForModel(
-    (options.tools ? [...options.tools] : discloseTools(s)).filter((name) => !toolArgumentsDisabled(s, name)),
-    t.snapshot,
-    computerUseAllowed,
-  )
-  if (coreTools.some((name) => !t.snapshot.byName.has(name)))
-    throw new CoreError('E_ENVELOPE', 'Request names a tool outside the frozen turn catalog')
-  const ctx: OpContext = {
-    session: s,
-    preset: s.preset,
-    state: op,
-    snapshot: toolsForModel(t.snapshot, computerUseAllowed),
-    signal: s.ac.signal,
-    disclosed: coreTools,
-    model: {
-      slot,
-      ...target,
-      ...(s.preset.model.thinking[slot] === undefined ? {} : { thinking: s.preset.model.thinking[slot] }),
-    },
-  }
+  const ctx = inferenceContext(s, op, t.snapshot, options.tools, computerUseAllowed, model)
   // Before the request this turn is about to send is assembled — the model and the disclosed tool
   // list it reads off `ctx` are already resolved, so an Operation here sees exactly what is about to
   // go out rather than having to recompute either one itself.
@@ -589,11 +564,18 @@ export async function prepareInferenceRequest(
     await assembleRequestPrefix(s, ctx, op.meta.triggerSeq)
   // A loop's own message list is not the ledger surface, so a row written for it would never be read.
   if (!options.messages) await appendHookData(s, untrustedContext)
-  const { surface, imageIndices } = await attachmentSurface(s, loopRequestHistory(s, merged, options))
+  const { surface, imageIndices, requiredImageSeqs, omittedThrough } = await attachmentSurface(
+    s,
+    loopRequestHistory(s, merged, options),
+    { model: inlineImageModel, history: options.messages === undefined ? 'ledger' : 'explicit' },
+  )
   let requestMedia: LedgerPreparedRequestMedia | undefined
   let auxiliaryVision: ReturnType<typeof prepareAuxiliaryVisionDerivedText> | undefined
   const mediaRuntime = s.d.requestMedia
   if (mediaRuntime) {
+    const mediaLimits = toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits)
+    const render = (bytes: Uint8Array, mimeType: string, signal: AbortSignal) =>
+      renderImage(s, { bytes, mimeType }, resolveImageDeliveryLimits(inlineImageModel, 'tool'), signal)
     const preflightBinding = {
       sessionKey: s.key,
       lane: s.lane,
@@ -609,39 +591,32 @@ export async function prepareInferenceRequest(
     let mediaLedger: Event[]
     try {
       durablePreflight = await loadAuxiliaryVisionPreflight(s, preflightBinding)
-      const persistedMedia = attempt > 0 ? t.lastHeader?.media : undefined
-      if (durablePreflight) {
-        mediaLedger = await mediaLedgerForHeader(s, durablePreflight.header)
-        requestMedia = await restoreRequestMediaFromLedger({
-          header: durablePreflight.header,
-          ledgerEvents: mediaLedger,
-          readArtifact: mediaRuntime.readArtifact,
-          surfaceLimits: mediaRuntime.surfaceLimits,
-          mediaLimits: mediaRuntime.mediaLimits,
-          sessionKey: s.key,
-          lane: s.lane,
-          signal: s.ac.signal,
-        })
-        verifyAuxiliaryVisionPreflightMedia(durablePreflight, requestMedia, preflightBinding)
-      } else if (persistedMedia) {
+      const persistedMedia = durablePreflight?.header ?? (attempt > 0 ? t.lastHeader?.media : undefined)
+      if (persistedMedia) {
         mediaLedger = await mediaLedgerForHeader(s, persistedMedia)
         requestMedia = await restoreRequestMediaFromLedger({
           header: persistedMedia,
           ledgerEvents: mediaLedger,
           readArtifact: mediaRuntime.readArtifact,
+          render,
           surfaceLimits: mediaRuntime.surfaceLimits,
-          mediaLimits: mediaRuntime.mediaLimits,
+          mediaLimits,
           sessionKey: s.key,
           lane: s.lane,
           signal: s.ac.signal,
         })
+        if (durablePreflight)
+          verifyAuxiliaryVisionPreflightMedia(durablePreflight, requestMedia, preflightBinding)
       } else {
-        mediaLedger = surface.filter((node) => node.kind === 'tool_result').map((node) => node.event)
+        mediaLedger = surface
+          .filter((node) => node.kind === 'tool_result')
+          .map((node) => originalToolNode(node).event)
         let truncation: RequestMediaScanTruncation | undefined
         try {
           requestMedia = await prepareRequestMediaFromSurface({
             sessionKey: s.key,
-            surface: inlineImageMediaSurface(surface),
+            surface: inlineImageMediaSurface(surface, requiredImageSeqs),
+            ...toolImageBudget(surface, requiredImageSeqs, inlineImageModel),
             lookupToolCalls: async (seqs) => {
               const rows = await Promise.all(
                 seqs.map((seq) =>
@@ -654,8 +629,9 @@ export async function prepareInferenceRequest(
               truncation = info
             },
             readArtifact: mediaRuntime.readArtifact,
+            render,
             surfaceLimits: mediaRuntime.surfaceLimits,
-            mediaLimits: mediaRuntime.mediaLimits,
+            mediaLimits,
             lane: s.lane,
             signal: s.ac.signal,
             mainModelInput: modelInput,
@@ -671,8 +647,7 @@ export async function prepareInferenceRequest(
       }
     } catch (error) {
       if (!s.ac.signal.aborted) throw error
-      await s.endTurn('aborted')
-      return { phase: 'terminal', reason: 'aborted' }
+      return finishAborted(s)
     }
     if (requestMedia.header.route === 'auxiliary-vision') {
       const auxiliary = mediaRuntime.auxiliaryVision
@@ -709,24 +684,24 @@ export async function prepareInferenceRequest(
   const stamp = options.messages || isChildSession(s) ? undefined : experienceStamp(s)
   const experience = stamp ? await experienceForRequest(s, surface, options === PRIMARY, stamp) : []
   if (!Array.isArray(experience)) return experience
+  const planNote = currentPlanNote(s)
   let out = deriveRequest({
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
     inlineImages: {
       model: inlineImageModel,
+      persistOmissions: options.messages === undefined,
+      fitOptionalToolImages: attempt === 0,
       selectedImageIndices: imageIndices,
+      ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
       canRead: Boolean(s.d.requestMedia && disclosed.some((tool) => tool.name === 'read')),
     },
     merged,
     surface,
     disclosed,
     ...(await historyFacts(s, surface)),
-    model: {
-      slot,
-      ...target,
-      ...(s.preset.model.thinking[slot] === undefined ? {} : { thinking: s.preset.model.thinking[slot] }),
-    },
+    model,
     contract,
     nonce: t.nonce,
     envelopeNonceFor: (nodeSeq) => s.envelopeNonceFor(nodeSeq),
@@ -747,11 +722,18 @@ export async function prepareInferenceRequest(
     ],
     ...(requestMedia ? { media: requestMedia, mediaSessionKey: s.key } : {}),
     ...(auxiliaryVision ? { auxiliaryVision } : {}),
-    ...(turnTime ? { requestNotes: [{ prefix: TURN_TIME_PREFIX, text: turnTime }] } : {}),
+    requestNotes: [
+      ...(turnTime ? [{ prefix: TURN_TIME_PREFIX, text: turnTime }] : []),
+      ...(planNote ? [planNote] : []),
+    ],
     ...(tailNote ? { tailNote } : {}),
   })
   out = withExperienceRows(s, out)
-  if (attachmentOmittedThrough(s)) out.header.attachmentImagesOmittedThrough = attachmentOmittedThrough(s)
+  if (omittedThrough)
+    out.header.attachmentImagesOmittedThrough = Math.max(
+      out.header.attachmentImagesOmittedThrough ?? 0,
+      omittedThrough,
+    )
   if (slot === 'primary' && s.preset.model.maxTokens !== undefined) {
     const { request, derivedHash } = remintRequestWithMaxTokens(
       out.request,
@@ -773,12 +755,31 @@ export async function admitInferenceRequest(
   initial: DeriveOutput,
   projectPreparedWire = false,
 ): Promise<
-  | { output: DeriveOutput; wire: WireBody; calibration: Awaited<ReturnType<typeof countCalibration>> }
+  | {
+      output: DeriveOutput
+      wire: WireBody
+      inputTokens?: number
+      calibration: Awaited<ReturnType<typeof countCalibration>>
+    }
   | StepOutcome
 > {
   let out: DeriveOutput = initial
   const slot = out.request.model.slot
   const target = { route: out.request.model.route, model: out.request.model.model }
+  const hard = s.turn?.hardBudgetCap !== undefined
+  const treeApplies = await treeBudgetApplies(s)
+  const quote = treeApplies ? resolvedModelRecord(s.d.provider, target) : undefined
+  if (hard && (!quote || quote.pricingUnknown)) {
+    await s.endTurn('budget')
+    return { phase: 'terminal', reason: 'budget' }
+  }
+  if (quote) {
+    const limit = Math.min(out.request.maxTokens ?? Infinity, quote.maxTokens)
+    if (out.request.maxTokens !== limit) {
+      const { request, derivedHash } = remintRequestWithMaxTokens(out.request, out.media, limit)
+      out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
+    }
+  }
   let wire = toProviderRequest(out.request, {
     sessionKey: s.key,
     derivedHash: out.header.derived_hash,
@@ -815,11 +816,12 @@ export async function admitInferenceRequest(
   let earlyCount: ProviderCountAttempt | undefined
   const imageCount = wireImageCount(wire)
   let imageInputTokens: number | undefined
-  if (imageCount > 0) {
+  const paidInput =
+    hard && quote && (quote.cost.input > 0 || quote.cost.cacheRead > 0 || quote.cost.cacheWrite > 0)
+  if (imageCount > 0 || paidInput) {
     earlyCount = await attemptProviderCount(s, wire, estimate)
     if (s.ac.signal.aborted) {
-      await s.endTurn('aborted')
-      return { phase: 'terminal', reason: 'aborted' }
+      return finishAborted(s)
     }
     if (earlyCount.kind === 'counted' && earlyCount.count.tokens > 0) {
       imageInputTokens = earlyCount.count.tokens
@@ -830,8 +832,7 @@ export async function admitInferenceRequest(
       imageInputTokens =
         (await fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate)) ?? undefined
       if (s.ac.signal.aborted) {
-        await s.endTurn('aborted')
-        return { phase: 'terminal', reason: 'aborted' }
+        return finishAborted(s)
       }
     }
     if (imageInputTokens === undefined) {
@@ -839,8 +840,14 @@ export async function admitInferenceRequest(
       return { phase: 'terminal', reason: 'budget' }
     }
   }
-  if (await treeBudgetApplies(s)) {
-    const inputTokens = imageInputTokens ?? wireInputUpperBound(wire)
+  if (treeApplies) {
+    const inputTokens = paidInput
+      ? earlyCount?.kind === 'counted' && earlyCount.count.tokens > 0
+        ? earlyCount.count.tokens
+        : null
+      : hard && quote && !quote.pricingUnknown
+        ? 0
+        : (imageInputTokens ?? wireInputUpperBound(wire))
     if (inputTokens === null) {
       await s.endTurn('budget')
       return { phase: 'terminal', reason: 'budget' }
@@ -849,10 +856,15 @@ export async function admitInferenceRequest(
       tokensEstimate: inputTokens,
       model: target.model,
     })
-    const tree = await reserveTreeBudget(s, projected.credits, target, inputTokens)
+    const factor = hard && quote ? s.d.provider.bindPricing?.(wire, quote) : undefined
+    const tree = await reserveTreeBudget(s, projected.credits, target, inputTokens, {
+      ...(quote ? { quotedCost: quote.cost } : {}),
+      ...(factor === undefined ? {} : { creditsPerUsd: factor }),
+      ...(out.request.maxTokens === undefined ? {} : { maxOutputTokens: out.request.maxTokens }),
+    })
     if (tree !== 'ok') return { phase: 'terminal', reason: tree.reason }
     const bound = treePermitOf(s)
-    if (bound?.maxTokens !== undefined) {
+    if (bound?.maxTokens !== undefined && bound.maxTokens !== out.request.maxTokens) {
       const previousDerivedHash = wire.derivedHash
       const { request, derivedHash } = await releaseTreeReservationOnError(s, () =>
         remintRequestWithMaxTokens(out.request, out.media, bound.maxTokens as number),
@@ -870,16 +882,19 @@ export async function admitInferenceRequest(
         }),
       )
       if (imageCount > 0 && previousDerivedHash !== derivedHash) {
-        earlyCount = { kind: 'unavailable', reason: 'failed' }
-        imageInputTokens = await releaseTreeReservationOnError(
-          s,
-          async () =>
-            (await fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate)) ?? undefined,
-        )
+        earlyCount = await releaseTreeReservationOnError(s, () => attemptProviderCount(s, wire, estimate))
+        imageInputTokens =
+          earlyCount.kind === 'counted' && earlyCount.count.tokens > 0
+            ? earlyCount.count.tokens
+            : await releaseTreeReservationOnError(
+                s,
+                async () =>
+                  (await fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate)) ??
+                  undefined,
+              )
         if (s.ac.signal.aborted) {
           await releaseTreeReservation(s)
-          await s.endTurn('aborted')
-          return { phase: 'terminal', reason: 'aborted' }
+          return finishAborted(s)
         }
         if (imageInputTokens === undefined) {
           await releaseTreeReservation(s)
@@ -924,11 +939,22 @@ export async function admitInferenceRequest(
   }
   if (s.ac.signal.aborted) {
     await releaseTreeReservation(s)
-    await s.endTurn('aborted')
-    return { phase: 'terminal', reason: 'aborted' }
+    return finishAborted(s)
   }
   bindToolAvailability(initial, wire)
-  return { output: out, wire, calibration: cal }
+  return {
+    output: out,
+    wire,
+    ...(imageCount
+      ? {
+          inputTokens:
+            earlyCount?.kind === 'counted' && earlyCount.count.tokens > 0
+              ? earlyCount.count.tokens
+              : estimateRequestTokens(wire),
+        }
+      : {}),
+    calibration: cal,
+  }
 }
 
 export async function runInference(s: SessionImpl): Promise<StepOutcome> {
@@ -969,7 +995,9 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   // names a model the turn did not go to or a tool the model was never offered.
   const slot = 'primary'
   const target = resolveModel(s, slot)
-  const preparedOutput = await prepareInferenceRequest(s)
+  const revision = requestEvidenceRevision(s)
+  const closing = closingRequest(s)
+  const preparedOutput = await prepareClosingRequest(s, closing, prepareInferenceRequest)
   if ('phase' in preparedOutput) return preparedOutput
   let out: DeriveOutput = preparedOutput
   const ctx: OpContext = {
@@ -1000,13 +1028,26 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   const cal = admitted.calibration
   await releaseTreeReservationOnError(s, () => recordRequestComposition(s, out, wire, step))
   const offered = new Set(wire.tools.map((tool) => tool.name))
-  const { effect, header, effectIntentSeq, headerSeq } = await releaseTreeReservationOnError(s, async () => {
+  const started = await releaseTreeReservationOnError(s, async () => {
     const effect = s.effects.start({ kind: 'inference', replay: 'never', slot })
     const header: RequestHeaderData = out.header
     const writesHeader = !t.lastHeader || !headerEquals(t.lastHeader, header)
     const headerEvent = writesHeader ? s.ev('request/header', header) : undefined
+    const permit = treePermitOf(s)
     const pre: EventInput[] = [
+      ...(await turnMcpBaselineEvent(s, requestPendingMcpCatalog(out.request)).then((event) =>
+        event ? [event] : [],
+      )),
       s.ev('step/start', { turn: op.meta.turn, step }),
+      ...(permit
+        ? [
+            s.ev(
+              'x/core/inference-reservation',
+              { effectId: effect.effectId, permitId: permit.permitId },
+              { ignorable: true },
+            ),
+          ]
+        : []),
       // Only when the deny path did not already write it: that path carries the count in its own
       // transaction, and a second copy here would record one recount as two.
       ...(cal.event && !cal.deny ? [cal.event] : []),
@@ -1014,19 +1055,37 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
       ...(headerEvent ? [headerEvent] : []),
       effect.intent,
     ]
+    const stepIndex = pre.findIndex((row) => row.type === 'step/start')
     const headerIndex = headerEvent ? pre.indexOf(headerEvent) : -1
     const intentIndex = pre.indexOf(effect.intent)
+    const freshness = experienceCommitCheck(s, preparedOutput.stamp)
     const transitionSeqs = await s.transition(
       pre,
-      withPhase(
-        op,
-        {
-          kind: 'inference',
-          gen: { status: 'effect_pending', attempt, effectId: effect.effectId, slot },
+      (cur) => {
+        return withPhase(
+          checkTurnAdmission(s, op.meta.turn, cur),
+          {
+            kind: 'inference',
+            gen: { status: 'effect_pending', attempt, effectId: effect.effectId, slot },
+          },
+          { step },
+        )
+      },
+      {
+        ...freshness,
+        batchParents: headerEvent
+          ? [
+              [headerIndex, stepIndex],
+              [intentIndex, stepIndex],
+            ]
+          : [[intentIndex, stepIndex]],
+        commitCheck() {
+          if (requestEvidenceRevision(s) !== revision)
+            throw new CoreError('E_REQUEST_FROZEN', 'Model context changed')
+          freshness.commitCheck()
+          checkTurnAdmission(s, op.meta.turn)
         },
-        { step },
-      ),
-      experienceCommitCheck(s, preparedOutput.stamp),
+      },
     )
     markExperienceCommitted(s, preparedOutput.stamp)
     // Update the in-memory dedup key only after the atomic transition committed the header. A retry
@@ -1041,10 +1100,17 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     if (t.lastHeaderSeq === null || effectIntentSeq === undefined)
       throw new CoreError('E_RELATION', 'inference dispatch lacks durable header/effect sources')
     return { effect, header, effectIntentSeq, headerSeq: t.lastHeaderSeq }
+  }).catch(async (error) => {
+    if (!(error instanceof TurnAdmissionStopped)) throw error
+    await closeStoppedAdmission(s, op.meta.turn)
+    return undefined
   })
-
+  if (!started) return finishAborted(s)
+  const { effect, header, effectIntentSeq, headerSeq } = started
   const sessionSignal = s.ac.signal
   const execution = new ModelExecution(s, {
+    ...(admitted.inputTokens === undefined ? {} : { inputTokens: admitted.inputTokens }),
+    softClosing: closing === 'deadline',
     wire,
     header,
     effect,
@@ -1115,6 +1181,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   const deviations: EventInput[] = []
   let done: Extract<InferenceEvent, { type: 'done' }> | undefined
   let error: Extract<InferenceEvent, { type: 'error' }> | undefined
+  let partialTool = false
   let unparsed = false
   const deviation = (rule: string, sampleHash: string): EventInput => {
     // Observe category: fire-and-forget, and `.catch` keeps a failing hook from ever blocking the
@@ -1217,7 +1284,8 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
       } else if (ev.type === 'thinking_delta') {
         thinking += ev.delta
         await emit('thinking', ev.delta)
-      } else if (ev.type === 'toolcall_end') {
+      } else if (ev.type === 'toolcall_delta') partialTool = true
+      else if (ev.type === 'toolcall_end') {
         calls.push({ name: ev.call.name, args: ev.call.args, via: ev.via })
         if (ev.via !== 'native')
           deviations.push(
@@ -1265,6 +1333,17 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     // turn/end, so a retry, a drain and a compaction would all be unreachable without this.
     const stepEnd = (): EventInput => s.ev('step/end', { turn: op.meta.turn, step })
     const cur = s.op() as OpStateObj
+    const terminal = await settleClosing(
+      s,
+      closing,
+      execution,
+      cur,
+      stepEnd(),
+      text,
+      calls.length,
+      !!error || done?.reason !== 'stop' || partialTool || unparsed,
+    )
+    if (terminal) return terminal
     if (error) {
       // Admitted now rather than with the settlement: the hooks and the lock ahead of the settlement
       // can outlast a close, and close only drains what was admitted before it sealed the log.
@@ -1290,7 +1369,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     // text blocks refuses the whole request over a block core invented.
     const stopReason = truncated ? 'max_tokens' : calls.length ? 'tool_use' : 'end_turn'
     const rawContent = [
-      ...(thinking
+      ...(thinking || done?.thinkingSignature
         ? [
             {
               type: 'thinking' as const,
@@ -1331,7 +1410,13 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
           }),
         )
     }
-    if (truncated || unparsed)
+    const continuing =
+      truncated &&
+      !unparsed &&
+      !partialTool &&
+      !calls.length &&
+      (await appendContinuation(s, cur, events, text, thinking))
+    if ((truncated && !continuing) || unparsed)
       events.push(
         s.ev('user/message', {
           content: [
@@ -1378,7 +1463,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
                   },
                   provenance: { kind: 'inference' },
                 }
-              : empty
+              : empty || continuing
                 ? { kind: 'inference', gen: { status: 'ready', attempt: attempt + 1 } }
                 : truncated
                   ? {
@@ -1401,9 +1486,9 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     return {
       phase: planned.length
         ? 'tools'
-        : truncated || exhausted
+        : (truncated && !continuing) || exhausted
           ? 'failure_drain'
-          : empty
+          : empty || continuing
             ? 'inference'
             : 'checkpoint',
     }

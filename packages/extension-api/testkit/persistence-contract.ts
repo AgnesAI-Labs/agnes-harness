@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import type { ChildControlStore } from '../src/child-control.js'
 import type { PersistenceEventRecord, PersistenceSessionStore } from '../src/persistence.js'
 import { PERSISTENCE_SCAN_PAGE_MAX } from '../src/persistence.js'
 
@@ -7,6 +8,56 @@ const NUL = '\u0000'
 /** A fresh directory-bound factory. Each case calls `create` once and may `open` that store again. */
 export type PersistenceContractFactory = {
   open(): PersistenceSessionStore | Promise<PersistenceSessionStore>
+}
+
+/** Shared by providers implementing the optional literal held-reservation lookup. */
+export async function verifyHeldReservationPrefixes(store: ChildControlStore) {
+  if (!store.listHeldReservations) return
+  const rootTaskId = 'prefix'
+  const scope = await store.ensureRootScope(rootTaskId, 100n)
+  const rows = []
+  const reserve = (effectId: string, qMicro: bigint) =>
+    store.reserve({
+      rootTaskId,
+      scopeIds: [scope.scopeId],
+      qMicro,
+      effectId,
+      requestHash: 'same',
+      writerGeneration: 1,
+    })
+  for (const effectId of [
+    'a\uFFFD:7',
+    'a😀:12',
+    'a\uFFFD:15',
+    'a\u{10FFFF}:19',
+    'preflight:ascii:7',
+    'a\0b:4',
+  ]) {
+    const qMicro = rows.length ? 0n : 7n
+    const permit = await reserve(effectId, qMicro)
+    expect(permit).toMatchObject({ ok: true, existing: false })
+    if (!permit.ok) throw new Error(permit.message)
+    rows.push({ effectId, permitId: permit.permitId })
+    expect(await reserve(effectId, qMicro)).toMatchObject({ existing: true, permitId: permit.permitId })
+  }
+  expect(new Set(rows.map((row) => row.permitId)).size).toBe(rows.length)
+  expect(await store.projectTree(rootTaskId)).toMatchObject({ heldMicro: 7n })
+  for (const row of rows) {
+    expect(await store.listHeldReservations(row.effectId)).toEqual([row])
+    if (store.peekReservation) expect(await store.peekReservation(row.permitId)).toMatchObject(row)
+    if (store.lookupReservationByIdentity)
+      expect(await store.lookupReservationByIdentity(rootTaskId, row.effectId, 'same')).toMatchObject(row)
+  }
+  expect(await store.listHeldReservations('a\0')).toEqual([rows.at(-1)])
+  for (const id of ['a\uD83D', 'a\uDE00', 'a\uFFFE', 'a\uFFFF']) {
+    expect(await reserve(id + ':7', 7n)).toMatchObject({ ok: false, reason: 'invalid' })
+    await expect(store.listHeldReservations(id)).rejects.toThrow(RangeError)
+    await expect(store.nextOrdinal(rootTaskId, id)).rejects.toThrow(RangeError)
+    if (store.lookupReservationByIdentity)
+      await expect(store.lookupReservationByIdentity(rootTaskId, id, 'same')).rejects.toThrow(RangeError)
+  }
+  expect(await store.projectTree(rootTaskId)).toMatchObject({ heldMicro: 7n })
+  for (const row of rows) await store.releaseReservation(row.permitId)
 }
 
 let nextId = 0
@@ -344,6 +395,13 @@ export function persistenceHostContract(name: string, create: () => PersistenceC
     const permit = await children.reserve(request)
     expect(permit).toMatchObject({ ok: true, existing: false })
     if (!permit.ok) throw new Error('reservation refused')
+    if (children.listHeldReservations) {
+      await verifyHeldReservationPrefixes(children)
+      expect(await children.listHeldReservations('eff')).toEqual([
+        { permitId: permit.permitId, effectId: 'effect' },
+      ])
+      expect(await children.listHeldReservations('other')).toEqual([])
+    }
     expect(await children.reserve(request)).toMatchObject({
       ok: true,
       permitId: permit.permitId,
@@ -370,6 +428,7 @@ export function persistenceHostContract(name: string, create: () => PersistenceC
       creditSource: 'gateway' as const,
     }
     await children.settleOrigin(cost)
+    if (children.listHeldReservations) expect(await children.listHeldReservations('eff')).toEqual([])
     await children.settleOrigin(cost)
     await expect(children.settleOrigin({ ...cost, actualMicro: 31n })).rejects.toMatchObject({
       code: 'E_BUDGET',

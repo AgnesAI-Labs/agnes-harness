@@ -1,26 +1,43 @@
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
+import { CoreError } from '@agnes/core-common/types'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Actor } from '@agnes/protocol'
+import { restoreTurnMcpCatalog } from '../execution/turn/mcp-catalog.js'
 import type { RequestHeaderData } from '../request/derive.js'
-import { UNATTENDED_ACTOR_ATTR, unattendedInput } from './inbox.js'
+import { isUnattendedRefuse, UNATTENDED_ACTOR_ATTR, unattendedInput } from './inbox.js'
 import { toolsForAttendance } from './model-tools.js'
 import type { SessionImpl, TurnMemory } from './session.js'
 import { turnTimeLimit } from './time-limit.js'
 
-/** Turns whose trigger declared that nobody attends them. Turn memory is per process and rebuilt on recovery. */
-const unattendedTurns = new WeakSet<TurnMemory>()
+const callbackTurns = new WeakSet<TurnMemory>()
+export const hasClarificationCallback = (turn: TurnMemory) => callbackTurns.has(turn)
+
+/** Turn attendance is rebuilt from its persisted trigger on recovery. */
+const unattendedTurns = new WeakMap<TurnMemory, 'refuse' | 'notify' | undefined>()
+
+type TurnTrigger = { actor?: Pick<Actor, 'attrs'> | undefined; origin?: string | undefined }
 
 /**
  * A turn whose trigger input declared that nobody attends it (`agh -p`, `agh run`, `runHeadless`):
  * its frozen catalog holds no `requiresUser` tool, and request assembly adds the unattended-run
  * note (see `isUnattended`). An attended turn is returned unchanged.
  */
-export function attend(turn: TurnMemory, trigger: Pick<Actor, 'attrs'> | undefined): TurnMemory {
-  if (!unattendedInput(trigger)) return turn
-  const narrowed = { ...turn, snapshot: toolsForAttendance(turn.snapshot, true) }
-  unattendedTurns.add(narrowed)
+export function attend(turn: TurnMemory, source: TurnTrigger | Pick<Actor, 'attrs'> | undefined): TurnMemory {
+  const input = source && 'attrs' in source ? { actor: source } : source
+  const refuse = isUnattendedRefuse(input)
+  if (!refuse && !unattendedInput(input?.actor)) return turn
+  const callback = input?.actor?.attrs?.clarificationCallback === 'available'
+  const narrowed = { ...turn, snapshot: toolsForAttendance(turn.snapshot, true, callback) }
+  if (callback) callbackTurns.add(narrowed)
+  unattendedTurns.set(
+    narrowed,
+    refuse ? 'refuse' : input?.actor?.attrs?.unattendedApproval === 'notify' ? 'notify' : undefined,
+  )
   return narrowed
 }
+
+export const turnRefusesApproval = (turn: TurnMemory | null) =>
+  turn !== null && unattendedTurns.get(turn) === 'refuse'
 
 export function isUnattended(turn: TurnMemory): boolean {
   return unattendedTurns.has(turn)
@@ -65,14 +82,38 @@ export function progressChecked(s: Pick<SessionImpl, 'preset'>, turn: TurnMemory
  */
 export function childInputActor(parent: Pick<SessionImpl, 'turn'>, actor: Actor): Actor {
   if (!parent.turn || !isUnattended(parent.turn)) return actor
-  return { ...actor, attrs: { ...actor.attrs, [UNATTENDED_ACTOR_ATTR.key]: UNATTENDED_ACTOR_ATTR.value } }
+  const policy = unattendedTurns.get(parent.turn)
+  return {
+    ...actor,
+    attrs: {
+      ...actor.attrs,
+      [UNATTENDED_ACTOR_ATTR.key]: UNATTENDED_ACTOR_ATTR.value,
+      ...(policy === undefined ? {} : { unattendedApproval: policy }),
+    },
+  }
 }
 
 /** Recovery reads the declaration back from the trigger row itself, never from process memory. */
 export async function attendRecovered(s: SessionImpl, op: OpStateObj, turn: TurnMemory): Promise<TurnMemory> {
-  const range = { fromSeq: op.meta.triggerSeq, toSeq: op.meta.triggerSeq, limit: 1 }
-  const [trigger] = await s.d.log.scan(range)
-  return attend(turn, trigger?.actor)
+  const attended = attend(turn, await inputTrigger(s, op))
+  await restoreTurnMcpCatalog(s, op, attended)
+  return attended
+}
+
+export async function inputTrigger(s: SessionImpl, op: OpStateObj) {
+  const [row] = await s.d.log.scan({
+    fromSeq: op.meta.triggerSeq,
+    toSeq: op.meta.triggerSeq,
+    lane: s.lane,
+    limit: 1,
+  })
+  // An approval continuation opens from a trusted turn/start; it has no new input actor.
+  if (row?.type === 'turn/start' && row.origin === 'system' && row.trust === 'trusted') {
+    const start = row.data as { turn?: number; trigger?: string }
+    if (start.turn === op.meta.turn && start.trigger === 'approval-resume') return undefined
+  }
+  if (row?.type !== 'user/message') throw new CoreError('E_RELATION', 'turn has no matching input trigger')
+  return row
 }
 
 /** Restore request identity and tool ordinals from the persisted turn rather than a fresh counter. */

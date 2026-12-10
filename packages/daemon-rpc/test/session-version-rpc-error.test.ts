@@ -44,4 +44,31 @@ describe('session open refusals for a version difference', () => {
       expect(relayed.data.reason).toBeUndefined()
     },
   )
+
+  it.each(['E_GENERATION_SNAPSHOT_MISSING', 'E_SEAM_PIN_MISMATCH', undefined])(
+    'describes unavailable runtime cause %s without assuming the session is old',
+    (cause) => {
+      const failure = refusal({ code: 'E_SESSION_VERSION_OLDER', detail: { cause } }, 'imported-copy')
+      expect(failure.data).toMatchObject({
+        code: 'E_SESSION_VERSION_OLDER',
+        actions: ['new-session', 'repin'],
+        localized: {
+          en: expect.stringContaining('runtime required by this session'),
+          'zh-CN': expect.stringContaining('此会话所需的运行环境'),
+        },
+      })
+      expect(JSON.stringify(failure.data.localized)).not.toMatch(/older version|较旧版本/)
+    },
+  )
+
+  it('reports an old ledger format when the server has that evidence', () => {
+    const failure = refusal(
+      { code: 'E_SESSION_VERSION_OLDER', detail: { cause: 'E_FORMAT_OLDER' } },
+      'legacy-session',
+    )
+    expect(failure.data.localized).toMatchObject({
+      en: expect.stringContaining('older format'),
+      'zh-CN': expect.stringContaining('较旧格式'),
+    })
+  })
 })

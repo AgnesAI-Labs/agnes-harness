@@ -28,9 +28,11 @@ import {
 } from '@agnes/protocol/gen/session-v1'
 import { ROLE_APPROVAL_REFUSAL } from '../child/roles.js'
 import { automaticAnswer, humanDecisionActorAllowed, requestRefusal } from './decision-authority.js'
+import { decisionCheckpoints } from './decision-checkpoints.js'
 
 /** Minimal authority needed by the decision commands; the session supplies the writer gate. */
 export interface DecisionAuthority {
+  unattendedRefuse?(): boolean
   readonly refuseApprovals?: boolean
   /** Nobody attends the open turn and it does not park for approval (see `refusesUnanswered`). */
   readonly refuseUnanswered?: boolean
@@ -75,6 +77,29 @@ export interface DecisionAnswerContext {
   readonly category: 'human'
   authorize(snapshot: DecisionSnapshot): void | Promise<void>
 }
+function clarificationWindow(
+  spec: DecisionSpec,
+  source: Pick<DecisionSource, 'owner' | 'sourcePackage'>,
+): number | undefined {
+  if (
+    source.owner !== 'agnes/interaction' ||
+    source.sourcePackage !== '@agnes/base' ||
+    spec.purpose !== 'interaction.clarify'
+  )
+    return undefined
+  const subject = spec.subject
+  const ms = subject && typeof subject === 'object' && !Array.isArray(subject) ? subject.timeoutMs : undefined
+  return typeof ms === 'number' && Number.isInteger(ms) && ms > 0 && ms <= 60000 ? ms : 60000
+}
+
+function decisionDeadline(value: DecisionSnapshot): number {
+  const request = value.request
+  const ttl = request.expiresAt === null ? Infinity : Date.parse(request.expiresAt)
+  const window = clarificationWindow(request.spec, request)
+  // Old clarification rows stored the generic approval TTL. Preserve their original question deadline.
+  return window === undefined ? ttl : Math.min(ttl, Date.parse(request.createdAt) + window)
+}
+
 function fail(message: string): never {
   throw new CoreError('E_RELATION', `DECISION_${message}`, {
     reason: message.toLowerCase().replaceAll('_', '-'),
@@ -165,22 +190,8 @@ export class DecisionCommands {
   ): Promise<void> {
     const cell = this.s.readDecisions().get(value.handle.id)
     const event = this.event(value)
-    const { register: _register, ...checkpoint } = event
     await this.s.log.append(
-      [
-        ...(initial ? [this.event(initial)] : []),
-        event,
-        ...(value.consumption && !cell?.value.consumption
-          ? [
-              {
-                ...checkpoint,
-                type: 'x/core/decision-checkpoint',
-                data: { handle: value.handle, operationId: value.request.operationId },
-                ignorable: true as const,
-              },
-            ]
-          : []),
-      ],
+      [...(initial ? [this.event(initial)] : []), event, ...decisionCheckpoints(event, value, cell?.value)],
       {
         beforeFullVerify: 'refuse',
         expectedRegisterSeq: { register: 'decision/state', key: value.handle.id, seq: cell?.seq ?? null },
@@ -318,7 +329,7 @@ export class DecisionCommands {
     })
   }
   private due(value: DecisionSnapshot): boolean {
-    return value.request.expiresAt !== null && this.s.clock() >= Date.parse(value.request.expiresAt)
+    return this.s.clock() >= decisionDeadline(value)
   }
   private async expire(value: DecisionSnapshot, source?: DecisionSource): Promise<DecisionSnapshot> {
     if (
@@ -343,7 +354,9 @@ export class DecisionCommands {
       !this.due(value) ||
       value.consumption ||
       value.invalidation ||
-      (value.result && value.result.reason !== 'answered')
+      (value.result &&
+        (value.result.reason !== 'answered' ||
+          clarificationWindow(value.request.spec, value.request) !== undefined))
     )
       return value
     const at = new Date(this.s.clock()).toISOString()
@@ -377,10 +390,8 @@ export class DecisionCommands {
     if (!validateAgainst<DecisionSpec>(SpecSchema, json.value).ok)
       return Promise.reject(new CoreError('E_ENVELOPE', 'Invalid decision spec'))
     const spec = json.value as DecisionSpec
-    if (spec.responseSchema) {
-      if (!inspectJsonData(spec.responseSchema, 32768).ok) fail('SCHEMA_SIZE')
-      compilePluginConfig(spec.responseSchema)
-    }
+    if (spec.responseSchema && !inspectJsonData(spec.responseSchema, 32768).ok) fail('SCHEMA_SIZE')
+    const validateResponse = spec.responseSchema ? compilePluginConfig(spec.responseSchema) : undefined
     if (automaticAnswer(this.s, spec, source.permission === true, source)) await this.s.beforeAttestation?.()
     return this.s.transact(async () => {
       this.live(source)
@@ -423,7 +434,9 @@ export class DecisionCommands {
           requestedBy: detached(this.s.actor),
           lane: this.s.lane,
           createdAt: new Date(now).toISOString(),
-          expiresAt: new Date(now + this.s.ttlMs).toISOString(),
+          expiresAt: new Date(
+            now + Math.min(this.s.ttlMs, clarificationWindow(spec, source) ?? Infinity),
+          ).toISOString(),
         },
         result: null,
         answerCommand: null,
@@ -432,7 +445,11 @@ export class DecisionCommands {
       }
       // A gate the declaring role may answer under full access is never refused, even when unattended,
       // exactly as the main session answers it.
-      const automatic = automaticAnswer(this.s, spec, source.permission === true, source)
+      const candidate = automaticAnswer(this.s, spec, source.permission === true, source)
+      const schemaMismatch =
+        candidate && validateResponse && validateResponse(candidate.responseValue ?? null).length > 0
+      if (schemaMismatch && spec.purpose !== 'business.confirm') fail('RESPONSE_SCHEMA')
+      const automatic = schemaMismatch ? undefined : candidate
       const refused = automatic ? undefined : requestRefusal(this.s, source, spec)
       // Persist request and refusal in one commit, following the existing decision transition contract.
       const initial = refused ? detached(value) : undefined
@@ -440,20 +457,7 @@ export class DecisionCommands {
         value.revision = 2
         value.result = { reason: 'unavailable', code: refused, at: new Date(now).toISOString() }
       }
-      if (
-        automatic &&
-        spec.purpose !== 'business.confirm' &&
-        spec.responseSchema &&
-        compilePluginConfig(spec.responseSchema)(null).length
-      )
-        fail('RESPONSE_SCHEMA')
-      if (
-        automatic &&
-        !(
-          spec.responseSchema &&
-          compilePluginConfig(spec.responseSchema)(automatic.responseValue ?? null).length
-        )
-      ) {
+      if (automatic) {
         value.result = {
           reason: 'answered',
           code: automatic.reason,
@@ -475,7 +479,7 @@ export class DecisionCommands {
       if (!value.result)
         await this.recordAutomaticSkip(
           value,
-          automatic ? 'response-schema' : 'ambiguous-business-confirmation',
+          schemaMismatch ? 'response-schema' : 'ambiguous-business-confirmation',
           source,
         )
       this.requestEpochs.set(handle.id, this.epoch)
@@ -547,6 +551,8 @@ export class DecisionCommands {
     return this.s.transact(async () => {
       this.live()
       const value = await this.expire(this.read(handle, source))
+      // An answer admitted while the trigger was read keeps its original authority.
+      if (code === 'unattended-refused' && value.result) return detached(value)
       if (value.consumption || value.invalidation || (value.result && value.result.reason !== 'answered'))
         return detached(value)
       const at = new Date(this.s.clock()).toISOString()
@@ -804,11 +810,9 @@ export class DecisionCommands {
           throw new CoreError('E_UNSUPPORTED', ROLE_APPROVAL_REFUSAL)
         if (value.result || value.invalidation) return { status: 'resolved', snapshot: value }
         if (ended) return { status: 'pending', handle: detached(handle), waitEndedBy: 'detached' }
-        if (value.request.expiresAt !== null)
-          timer = this.timers.setTimeout(
-            notify,
-            Math.min(2147483647, Math.max(0, Date.parse(value.request.expiresAt) - this.s.clock())),
-          )
+        const deadline = decisionDeadline(value)
+        if (Number.isFinite(deadline))
+          timer = this.timers.setTimeout(notify, Math.min(2147483647, Math.max(0, deadline - this.s.clock())))
         await changed
         if (timer !== undefined) {
           this.timers.clearTimeout(timer)

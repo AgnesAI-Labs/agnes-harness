@@ -124,6 +124,11 @@ it('can clear the currently selected saved draft', () => {
   expect(drafts.select('profile', undefined, '@', { preserve: true })).toBe('@')
   drafts.clear()
   expect(new ComposerDrafts(persistent, 'http://synthetic').select('profile', undefined, '')).toBe('')
+  drafts.select('profile', undefined, 'separate unsent draft', { carry: true })
+  drafts.select('profile', 'bound-session', 'separate unsent draft')
+  expect(new ComposerDrafts(persistent, 'http://synthetic').select('profile', undefined, '')).toBe(
+    'separate unsent draft',
+  )
 })
 
 it('restores saved file and skill references with their draft', () => {
@@ -241,12 +246,14 @@ it('keeps typed text when an upload opens the session and persists it under the 
   )
 })
 
-it('asks the attachment session to carry the draft into the new session key', async () => {
+it('shares attachment and composer session creation and carries the draft', async () => {
   const binding = new SessionBindingOwner()
   const created = { id: 'created' } as Session
   const opened: { carryDraft?: boolean; preserveSending?: boolean }[] = []
   const context = {
-    current: undefined,
+    get current() {
+      return binding.session
+    },
     draftingNew: true,
     selectedWorkspace: { path: '/synthetic/work', available: true },
     sessionPending: false,
@@ -256,7 +263,7 @@ it('asks the attachment session to carry the draft into the new session key', as
     loopCatalogPending: false,
     draftBundles: [],
     draftSessionRequest: () => ({}),
-    client: { session: { new: async () => created } },
+    client: { session: { new: vi.fn(async () => created) } },
     open: async (_id: string, options: { carryDraft?: boolean; preserveSending?: boolean }) => {
       opened.push(options)
       binding.attach(binding.capture(), { session: created })
@@ -264,7 +271,59 @@ it('asks the attachment session to carry the draft into the new session key', as
     t: (key: string) => key,
     settingsText: (key: string) => key,
   } as unknown as Parameters<typeof createSubmissionController>[0]
-  await expect(createSubmissionController(context).prepareAttachmentSession()).resolves.toBe('created')
+  const controller = createSubmissionController(context)
+  const attachment = controller.prepareAttachmentSession()
+  const composer = controller.prepareComposerSession()
+  await expect(attachment).resolves.toBe('created')
+  await expect(composer).resolves.toBe(created)
+  expect(context.client.session.new).toHaveBeenCalledTimes(1)
   // carry 把文字写进新会话 key；preserveSending 同时保留提交快照，两者叠加时 carry 生效。
   expect(opened).toEqual([expect.objectContaining({ carryDraft: true, preserveSending: true })])
+})
+
+it('ignores a stale session opening after a different draft creates its session', async () => {
+  const binding = new SessionBindingOwner()
+  const resolvers: Array<(session: Session) => void> = []
+  const context = {
+    get current() {
+      return binding.session
+    },
+    draftingNew: true,
+    selectedWorkspace: { path: '/synthetic/work', available: true },
+    sessionPending: false,
+    sessionBinding: binding,
+    renderControls() {},
+    draftLoopAvailable: () => true,
+    loopCatalogPending: false,
+    draftBundles: [],
+    draftSessionRequest: () => ({}),
+    client: {
+      session: {
+        new: () => new Promise<Session>((resolve) => resolvers.push(resolve)),
+      },
+    },
+    open: async (id: string, options: { created: Session }) => {
+      context.draftingNew = false
+      const { binding: next } = binding.begin(id)
+      binding.attach(next, { session: options.created })
+      context.sessionPending = false
+    },
+    t: (key: string) => key,
+    settingsText: (key: string) => key,
+  }
+  const controller = createSubmissionController(
+    context as unknown as Parameters<typeof createSubmissionController>[0],
+  )
+  const previous = controller.prepareComposerSession()
+  binding.begin()
+  context.sessionPending = false
+  const selected = controller.prepareComposerSession()
+  const session = { id: 'selected-draft' } as Session
+  const [finishPrevious, finishSelected] = resolvers
+  if (!finishPrevious || !finishSelected) throw new Error('both drafts should start a session')
+  finishSelected(session)
+  await expect(selected).resolves.toBe(session)
+  finishPrevious({ id: 'previous-draft' } as Session)
+  await expect(previous).rejects.toThrow('app.session.selectionChanged')
+  expect(binding.session).toBe(session)
 })

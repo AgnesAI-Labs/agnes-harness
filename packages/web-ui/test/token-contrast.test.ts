@@ -80,7 +80,7 @@ const pairs: [string, string, number][] = [
   ['--agnes-text-primary', '--agnes-bg-control', 4.5],
   ['--agnes-text-secondary', '--agnes-bg-control', 4.5],
   ['--agnes-menu-active-bg', '--agnes-bg-popover', 3],
-  ['--agnes-button-primary-content', '--agnes-brand-primary', 3],
+  ['--agnes-text-inverse', '--agnes-brand-primary', 3],
 ]
 const ratio = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
 describe('menu material keeps text contrast over any backdrop', () => {

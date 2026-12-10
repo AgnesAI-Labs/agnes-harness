@@ -3,6 +3,9 @@ import type { ServiceContext } from '@agnes/extension-api'
 import { validateMethod } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
+import { createJobTools, jobHooks } from '../src/index.js'
+import { OutputCapture } from '../src/output-capture.js'
+import { createPtyTools } from '../src/pty-tools.js'
 import { ShellJobs } from '../src/registry.js'
 import { createJobsServices } from '../src/services.js'
 
@@ -698,3 +701,80 @@ it.each([false, true])(
     }
   },
 )
+
+it('projects list truncation across UTF-8/UTF-16 boundaries without decoding captured output until requested', async () => {
+  const jobs = new ShellJobs()
+  const tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'summary-session' })
+  const emit: Array<(chunk: { stream: 'stdout' | 'stderr'; text: string }) => void> = []
+  tool.sandbox.openProcess = async () => {
+    let end!: () => void
+    const exited = new Promise<{ code: number }>((resolve) => {
+      end = () => resolve({ code: 0 })
+    })
+    return {
+      enforcement: { level: 'none', scope: [] },
+      exited,
+      onOutput: (listener) => {
+        emit.push(listener)
+        return () => {}
+      },
+      write: async () => {},
+      resize: async () => {},
+      signal: async () => {},
+      close: async () => end(),
+    }
+  }
+  const ctx = { ...tool, source: 'test', requestId: 'r', timeoutMs: 1000 } as ServiceContext
+  const read = createJobsServices(jobs)[0]!
+  const previewSpy = vi.spyOn(OutputCapture.prototype, 'preview')
+  try {
+    const exact = await jobs.openTerminal(tool, 'bash')
+    const over = await jobs.openTerminal(tool, 'bash')
+    const surrogateOver = await jobs.openTerminal(tool, 'bash')
+    // 65,536 3-byte BMP chars (196,608 UTF-8 bytes) = exactly 65,536 UTF-16 code units -> not truncated.
+    emit[0]!({ stream: 'stdout', text: '中'.repeat(65536) })
+    // 65,537 ASCII chars -> truncated.
+    emit[1]!({ stream: 'stdout', text: 'a'.repeat(65537) })
+    // 32,769 4-byte emoji chars = 65,538 UTF-16 code units -> truncated.
+    emit[2]!({ stream: 'stderr', text: '😀'.repeat(32769) })
+    previewSpy.mockClear()
+
+    const listing = (await read.handler({}, ctx)) as {
+      jobs: Array<{ id: string; truncated: boolean; stdout?: string; stderr?: string }>
+    }
+    expect(previewSpy).not.toHaveBeenCalled()
+    const byId = new Map(listing.jobs.map((row) => [row.id, row]))
+    expect(byId.get(exact.id)).toMatchObject({ truncated: false })
+    expect(byId.get(over.id)).toMatchObject({ truncated: true })
+    expect(byId.get(surrogateOver.id)).toMatchObject({ truncated: true })
+    for (const row of listing.jobs) {
+      expect(row.stdout).toBeUndefined()
+      expect(row.stderr).toBeUndefined()
+    }
+
+    // job_list, pty_list and unattended turn_stopping also read metadata without decoding captures.
+    const jobListTool = createJobTools(jobs).find((t) => t.name === 'job_list')!
+    const ptyListTool = createPtyTools(jobs).find((t) => t.name === 'pty_list')!
+    const hooks = jobHooks(jobs)
+    const jobListRes = await jobListTool.execute({}, tool)
+    const ptyListRes = await ptyListTool.execute({}, tool)
+    const stopHook = await hooks.turn_stopping(
+      {} as never,
+      { session: tool.session, unattended: true } as never,
+    )
+    expect(previewSpy).not.toHaveBeenCalled()
+    expect(JSON.parse((jobListRes.content[0] as { text: string }).text)).toHaveLength(3)
+    expect(JSON.parse((ptyListRes.content[0] as { text: string }).text)).toHaveLength(3)
+    expect(stopHook.action).toBe('continue')
+    expect(jobs.list(tool).map((row) => row.truncated)).toEqual([false, false, false])
+
+    const detail = (await read.handler({ jobId: over.id }, ctx)) as {
+      job: { id: string; truncated: boolean; stdout: string }
+    }
+    expect(detail.job.truncated).toBe(true)
+    expect(detail.job.stdout).toHaveLength(65536)
+  } finally {
+    previewSpy.mockRestore()
+    await jobs.dispose()
+  }
+})

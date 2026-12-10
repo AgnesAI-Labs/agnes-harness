@@ -13,6 +13,7 @@ import type {
 } from './common.js'
 import type { DecisionPort } from './decisions.js'
 import type { ProjectionReader } from './projections.js'
+import { authenticationProblem, parameterObject } from './tool-authentication.js'
 
 export type ReplayPolicy = 'safe' | 'never' | 'idempotent'
 export type RiskClass = 'never' | 'destructive' | 'always'
@@ -62,6 +63,8 @@ export interface WorkspacePathArgument {
   arg: string
   access: 'read' | 'write'
   default?: string
+  /** Resolve this path and its literal default relative to the tool's working directory. */
+  relativeTo?: 'cwd'
   nonWorkspaceSchemes?: readonly string[]
 }
 export interface ToolMeta {
@@ -139,7 +142,11 @@ export const TOOL_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 
 // The author-facing content shape is deliberately not the ledger's tool-result shape; the
 // kernel converts between them when it records the call.
-export interface ToolResult {
+/** The four command-provider fields form a single optional receipt. */
+export type CommandReceipt =
+  | { exitCode: number | null; signal: string | null; timedOut: boolean; providerExecuted: true }
+  | { exitCode?: never; signal?: never; timedOut?: never; providerExecuted?: never }
+export type ToolResult = CommandReceipt & {
   content: Array<
     | { type: 'text'; text: string }
     | { type: 'image'; ref: ArtifactRef; mime: string }
@@ -162,6 +169,7 @@ export type ExecResult = {
    */
   timedOut?: boolean
   /** Descendants stopped when the foreground process exited; absent when not measured. */
+  sandboxDenial?: string
   stoppedProcesses?: number
 }
 export type FsEntry = { name: string; kind: 'file' | 'dir' | 'symlink' | 'other' }
@@ -185,7 +193,7 @@ export interface PublicFetchResult {
 }
 export type PublicFetch = (
   url: string,
-  options: { signal: AbortSignal; timeoutMs: number; responseType?: 'zip' },
+  options: { signal: AbortSignal; timeoutMs: number; responseType?: 'zip'; publicHttpsRedirects?: boolean },
 ) => Promise<PublicFetchResult>
 // Four states, matching the plan register the kernel keeps. A tool whose own surface exposes
 // fewer states maps onto these in its implementation.
@@ -195,8 +203,20 @@ export type PlanItem = {
   status: 'todo' | 'doing' | 'done' | 'blocked'
   check?: string
 }
+export type PlanRevision = {
+  items?: PlanItem[]
+  version: Seq
+  goal: string
+  status: 'active' | 'replaced' | 'revoked'
+  reason?: string
+}
+export type PlanChange = { goal?: string; reason?: string; revoked?: boolean }
+/** The parent ledger address and model call that dispatched this child. */
 export type ChildStatus = {
   childKey: string
+  dispatchSeq?: number
+  laneId?: string
+  toolUseId?: string
   status:
     | 'starting'
     | 'running'
@@ -218,6 +238,9 @@ export type ChildStatus = {
   /** The cap a `failed` child's last turn stopped at, when it did not end in error. */
   stopReason?: 'budget' | 'max_steps'
   credits?: number
+  /** Ledger step number in the latest child turn, when available. */
+  stepsUsed?: number
+  terminalReason?: string
   waitTimedOut?: boolean
   completionId?: string
   completionSeq?: number
@@ -300,11 +323,17 @@ export interface ToolContext {
   readonly skillInstall?: import('./skill-install.js').SkillInstallPort
   readonly projections: ProjectionReader
   readonly session: SessionRef & {
+    readonly clarificationCallback?: true
     readonly toolUseId: string
     readonly depth: number
     readonly generationDepth: number
     /** Current session image originals and a paged index; unavailable in older runtimes. */
-    readImages?(input: { path: string; offset?: number; limit?: number }): Promise<ToolResult>
+    readImages?(input: {
+      path: string
+      offset?: number
+      limit?: number
+      max_edge?: number
+    }): Promise<ToolResult>
     /** Limits for tool-supplied images on the active model and runtime. */
     imageInputPolicy?(): Promise<{
       supported: boolean
@@ -363,11 +392,22 @@ export interface ToolContext {
     /** Zero-based byte offset; limit bounds bytes read from storage. */
     read(path: string, opts?: { offset?: number; limit?: number }): Promise<Bytes>
     write(path: string, data: Bytes | string): Promise<void>
+    readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+    /** True when conditional creates accept the canonical destination and its lexical spelling. */
+    readonly bindsCreatePath?: boolean
+    /** Conditional create binds the resolved path to the original spelling for the final no-follow check. */
+    writeVersioned?(
+      path: string,
+      data: Uint8Array,
+      expected: string | null,
+      lexicalPath?: string,
+    ): Promise<string>
     /** Exclusive, no-follow creation. Refuse an existing entry or changed parent. No overwrite fallback. */
     create?(path: string, data: Bytes): Promise<{ size: number; sha256: string }>
     list(path: string): Promise<FsEntry[]>
     stat(path: string): Promise<FsStat>
     /** Revision of a snapshot-backed read, when the filesystem supplies one. */
+    resolveResource?(path: string): Promise<string | undefined>
     revision?(path: string): Promise<string | undefined>
     /** Id of the checkpoint taken before this call's latest write to `path`, when the host keeps one. */
     checkpointOf?(path: string): string | undefined
@@ -394,6 +434,8 @@ export interface ToolContext {
     openProcess?: (
       request: Readonly<{
         argv: readonly string[]
+        /** Complete POSIX one-shot program. A Host supporting sealed input returns stdinSealed. */
+        oneShotScript?: string
         /** Cancellation while opening; returning a handle detaches its lifetime from this call. */
         signal?: AbortSignal
         /** Execution directory snapshot at the start of this call (or the explicitly requested operation).
@@ -416,6 +458,15 @@ export interface ToolContext {
     availability?(name: string): ToolRequestAvailability
     /** Include an available tool's schema in later model requests. Grants no execution permission. */
     disclose?(name: string): Promise<void>
+    /** Admit one already-authorized MCP server into the current turn. Builtin discovery only. */
+    admitMcpCatalog?(serverId: string): Promise<void>
+    /** Whether this turn may wait for one MCP server. Builtin discovery only. */
+    authorizeMcpCatalog?(serverId: string, name?: string): boolean
+    /**
+     * Notifies when one server loses scoped discovery authority, including once if it already has.
+     * The returned function removes the subscription. Builtin discovery only.
+     */
+    watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
   }
   readonly codeRuntime?: {
     state: 'persistent' | 'stateless'
@@ -458,7 +509,12 @@ export interface ToolContext {
         resident?: boolean
         toolFilter?: ChildAgentToolFilter
       },
-    ): Promise<{ childKey: string; worktree?: string; role?: import('./child-agent.js').ChildRole }>
+    ): Promise<
+      Pick<ChildStatus, 'childKey' | 'dispatchSeq' | 'laneId' | 'toolUseId'> & {
+        worktree?: string
+        role?: import('./child-agent.js').ChildRole
+      }
+    >
     collect(childKey: string, opts?: { wait?: boolean }): Promise<ChildStatus>
     cancel(childKey: string): Promise<ChildStatus>
     resume(childKey: string): Promise<{
@@ -494,7 +550,10 @@ export interface ToolContext {
     sendMessage?(childKey: string, text: string, signal?: AbortSignal): Promise<{ messageId: string }>
     interrupt?(childKey: string): Promise<{ accepted: boolean }>
   }
-  readonly plan: { set(items: PlanItem[]): Promise<Seq> }
+  readonly plan: {
+    set(items: PlanItem[], change?: PlanChange): Promise<Seq>
+    history?(includeActiveItems?: boolean): Promise<PlanRevision[]>
+  }
   requestCompaction(instructions?: string): void
   progress(note: string): void
   readonly signal: AbortSignal
@@ -670,7 +729,13 @@ export function checkToolMeta(meta: unknown): CheckResult {
             ))
         )
           problems.push('paths.nonWorkspaceSchemes: expected URI scheme names')
-        if (Object.keys(p).some((key) => !['arg', 'access', 'default', 'nonWorkspaceSchemes'].includes(key)))
+        if (p.relativeTo !== undefined && p.relativeTo !== 'cwd')
+          problems.push('paths.relativeTo: expected cwd')
+        if (
+          Object.keys(p).some(
+            (key) => !['arg', 'access', 'default', 'relativeTo', 'nonWorkspaceSchemes'].includes(key),
+          )
+        )
           problems.push('paths: unknown key')
       }
     }
@@ -816,28 +881,10 @@ function parametersProblem(root: object): string | undefined {
       return `parameters: serialized size must be at most ${TOOL_PARAMETERS_MAX_BYTES} bytes`
     // Tool arguments are named fields. Module imports are valid when their local root
     // resolves to an object; the model adapter inlines that root for provider compatibility.
-    const definitions = (root as Record<string, unknown>).$defs
-    let schema: unknown = root
-    const visited = new Set<unknown>()
-    while (schema && typeof schema === 'object' && !Array.isArray(schema)) {
-      const row = schema as Record<string, unknown>
-      if (row.$ref === undefined && row.type === 'object') return
-      if (visited.has(schema)) break
-      visited.add(schema)
-      if (typeof row.$ref !== 'string') break
-      const key = row.$ref.startsWith('#/$defs/')
-        ? row.$ref.slice('#/$defs/'.length).replace(/~1/g, '/').replace(/~0/g, '~')
-        : row.$ref
-      if (
-        !definitions ||
-        typeof definitions !== 'object' ||
-        Array.isArray(definitions) ||
-        !Object.hasOwn(definitions, key)
-      )
-        break
-      schema = (definitions as Record<string, unknown>)[key]
-    }
-    return 'parameters: root must be type "object" or a local $defs reference resolving to an object'
+    const schema = parameterObject(root)
+    return schema
+      ? authenticationProblem(schema)
+      : 'parameters: root must be type "object" or a local $defs reference resolving to an object'
   } catch {
     // A Proxy or exotic object can throw from any reflective read; the check itself stays total.
     return notJson
@@ -895,4 +942,9 @@ export function checkToolDef(
       ),
     )
   return problems.length ? { ok: false, problems } : { ok: true }
+}
+
+/** Detect the 5.27 four-parameter port on hosts predating the explicit capability. */
+export function supportsBoundCreate(fs: Pick<ToolContext['fs'], 'writeVersioned' | 'bindsCreatePath'>) {
+  return fs.bindsCreatePath ?? (fs.writeVersioned?.length ?? 0) >= 4
 }

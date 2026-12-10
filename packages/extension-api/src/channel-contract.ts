@@ -4,6 +4,7 @@ import type {
   ChannelManifest,
   ContentBlock,
   DirectoryEntry,
+  JsonValue,
   ChannelCapabilities as ProtocolChannelCapabilities,
   ChannelCredential as ProtocolChannelCredential,
   UINode,
@@ -12,6 +13,7 @@ import type {
 } from '@agnes/protocol'
 
 export type { ApprovalAction, ChannelManifest, DirectoryEntry } from '@agnes/protocol'
+export * from './channel-helpers.js'
 
 /**
  * What a connected adapter supports. `read` is declared by `capabilities()` at run time only: the
@@ -60,6 +62,8 @@ export type MessageEvent = EventBase & {
   mentions: { bot: boolean; replyToBot: boolean; quoteBot: boolean }
   /** The platform id of the message this one replies to or quotes, when the channel reports it. */
   quotedMessageId?: string
+  /** A mention from the group assistant lane of a matched bot, not an ordinary channel route. */
+  groupQuestion?: true
 }
 
 export type CardActionEvent = EventBase & {
@@ -234,15 +238,93 @@ export type SlotActionIntent = {
 
 export type Attention = 'respond' | 'observe' | 'ignore'
 
+export type ChannelAdapterLog = {
+  info(message: string, meta?: Record<string, unknown>): void
+  warn(message: string, meta?: Record<string, unknown>): void
+  error(message: string, meta?: Record<string, unknown>): void
+}
+
+export type ChannelAuthMode = 'credentials' | 'qr' | 'device-code'
+export type ChannelInteractiveAuthMode = 'qr' | 'device-code'
+
+export type ChannelAuthAccountMeta = {
+  accountId?: string
+  displayName?: string
+}
+
+/** A normal private message from the verified sender that completed a new bot binding. */
+export type ChannelAuthFirstMessage = {
+  messageId: string
+  chatId: string
+  userId: string
+  content: ContentBlock[]
+}
+
+/** Step yielded by a channel provider's `startAuth` flow to the Host. Plaintext credentials stay inside Host. */
+export type ChannelAuthStep =
+  | { state: 'qr'; qrPayload: string; expiresAt: string; hint?: string }
+  | { state: 'device-code'; userCode: string; verificationUrl: string; expiresAt: string; hint?: string }
+  | { state: 'scanned'; hint?: string }
+  | { state: 'verify-code'; prompt?: string; minLength?: number; maxLength?: number; expiresAt?: string }
+  | {
+      state: 'completed'
+      credentials: Record<string, string>
+      accountMeta?: ChannelAuthAccountMeta
+      /** Host-only input, used after admitting a new verified session. Never sent to auth clients. */
+      firstMessage?: ChannelAuthFirstMessage
+    }
+  | { state: 'expired'; message?: string }
+  | { state: 'failed'; code?: string; message?: string }
+
+/** Sanitized RPC-safe auth step returned to clients; plaintext credentials are replaced by `secret://` refs. */
+export type ChannelAuthPublicStep =
+  | Exclude<ChannelAuthStep, { state: 'completed' }>
+  | { state: 'completed'; credentialRefs: Record<string, string>; accountMeta?: ChannelAuthAccountMeta }
+
+export type ChannelAuthStartInput = {
+  mode: ChannelInteractiveAuthMode
+  config: JsonValue
+  signal: AbortSignal
+  log: ChannelAdapterLog
+  /** After verifying the published bot and its owner, start the private-message phase and get its deadline in epoch milliseconds. */
+  beginPrivateMessageWait?: () => number
+}
+
+export interface ChannelAuthFlow {
+  next(signal: AbortSignal): Promise<ChannelAuthStep>
+  submitCode?(code: string, signal: AbortSignal): Promise<ChannelAuthStep>
+  cancel?(): Promise<void>
+}
+
+export type ChannelCheckpointPort = {
+  get(): Promise<JsonValue | undefined>
+  set(value: JsonValue): Promise<void>
+  clear(): Promise<void>
+}
+
+export type ChannelTransportState =
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'degraded'
+  | 'auth-expired'
+  | 'disconnected'
+
+export type ChannelTransportStateUpdate = {
+  status: ChannelTransportState
+  code?: string
+  accountId?: string
+  displayName?: string
+}
+
 export type ConnectOptions = {
   credentials: Record<string, string>
   signal: AbortSignal
   onEvent: (event: ChannelEvent) => void
-  log: {
-    info(message: string, meta?: Record<string, unknown>): void
-    warn(message: string, meta?: Record<string, unknown>): void
-    error(message: string, meta?: Record<string, unknown>): void
-  }
+  log: ChannelAdapterLog
+  checkpoint?: ChannelCheckpointPort
+  receiveGroupQuestions?: boolean
+  onStateChange?: (update: ChannelTransportStateUpdate) => void
 }
 
 export interface ChannelAdapter {
@@ -253,6 +335,13 @@ export interface ChannelAdapter {
   attention?(event: ChannelEvent): Attention
   resolveScope(event: ChannelEvent): { scope: string; isDirectMessage: boolean }
   render(node: UINode, context: RenderContext): ChannelMessage | null
+  /** Opts into final replies to a single verified inbound message in a bound direct chat. */
+  renderPassiveReply?(
+    node: Extract<UINode, { kind: 'assistant' }>,
+    source: { sessionKey: string; chat: ChatTarget; commandId: string; content: ContentBlock[] },
+  ): ChannelMessage | null
+  /** Refuses an expired or terminal reply before sending or replaying it. */
+  canSendPassiveReply?(target: ChatTarget, message: ChannelMessage): boolean
   send(target: ChatTarget, message: ChannelMessage): Promise<MessageRef>
   update(reference: MessageRef, message: ChannelMessage): Promise<void>
   react?(reference: MessageRef, emoji: string): Promise<void>
@@ -261,6 +350,10 @@ export interface ChannelAdapter {
   onSurfaceAction?(payload: ChannelEvent): ChannelSurfaceAction | null
   onSlotAction?(payload: ChannelEvent): SlotActionIntent | null
   credentialOf(event: ChannelEvent): ChannelCredential
+  /** Rechecks whether the original group permits an assistant reply. */
+  verifyGroupQuestion?(event: MessageEvent, signal: AbortSignal): Promise<boolean>
+  /** Recent messages visible to the same group or topic, after platform authorization. */
+  readGroupQuestionContext?(event: MessageEvent, signal: AbortSignal): Promise<string[]>
   syncDirectory?(options: { since?: string; signal: AbortSignal }): AsyncIterable<DirectoryEntry>
   capabilities(): ChannelCapabilities
   // Optional reads, each declared in `capabilities().read`. Messages have the shape of live events.
@@ -276,7 +369,11 @@ export interface ChannelAdapter {
     chatId: string,
     opts: { start: string; end: string; cursor?: string },
   ): Promise<{ events: MessageEvent[]; cursor?: string }>
-  listChats?(opts: { cursor?: string }): Promise<{ chats: { id: string; name?: string }[]; cursor?: string }>
+  /** A typed chat may supply the ID used to derive its inbound route when it differs from the platform chat ID. */
+  listChats?(opts: { cursor?: string }): Promise<{
+    chats: { id: string; name?: string; chatType?: 'dm' | 'group'; routeId?: string }[]
+    cursor?: string
+  }>
   listMembers?(
     chatId: string,
     opts: { cursor?: string },

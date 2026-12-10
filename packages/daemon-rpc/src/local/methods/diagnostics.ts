@@ -16,6 +16,7 @@ import {
   DIAGNOSTIC_JOURNAL_LIMIT,
   observabilityHome,
   readDiagnosticJournal,
+  redactSessionEvents,
 } from '@agnes/observability'
 import {
   type DiagnosticsCollectParams,
@@ -142,6 +143,7 @@ export function registerDiagnostics(
     sessionSnapshot?: (
       key: string,
     ) => { lastSeq: number; loop?: { id: string; version: string }; pluginGenerationId?: string } | undefined
+    workspacePaths?: (key: string) => { workspaceRoot?: string; extraRoots?: readonly string[] }
     dataDir?: string
     home?: string
     profileHash?: string
@@ -358,13 +360,23 @@ export function registerDiagnostics(
       const { _meta: _dropped, ...event } = sanitize(
         memoryPrivate ? memoryPrivateEvent(row) : row,
       ) as EventEnvelope & { _meta?: unknown }
-      const size = Buffer.byteLength(JSON.stringify(event))
+      const safe = redactSessionEvents(
+        [event],
+        {
+          secrets: true,
+          pii: true,
+          custom: [],
+          paths: { ...(deps.home ? { home: deps.home } : {}), ...deps.workspacePaths?.(sessionId) },
+        },
+        { memoryPrivate },
+      )[0]!
+      const size = Buffer.byteLength(JSON.stringify(safe))
       if (events.length > 0 && bytes + size > maxBytes) {
         more = true
         break
       }
       bytes += size
-      events.push(event)
+      events.push(safe)
       cursor = row.seq
     }
     return { events, lastSeq, nextAfterSeq: more && cursor < lastSeq ? cursor : null }

@@ -4,6 +4,7 @@ import { ADMIN_LOCALE_NAMESPACE, operationLabel } from './admin-text.js'
 import { adminLocaleCatalog } from './locales/admin.js'
 import { ADMIN_DETAIL_LOCALE_NAMESPACE, adminDetailLocaleCatalog } from './locales/admin-detail.js'
 import { Button } from './ui/button.js'
+import { FactList } from './ui/fact-list.js'
 import { IconButton } from './ui/icon-button.js'
 import { Menu } from './ui/menu.js'
 import { useUiText } from './ui-locale.js'
@@ -38,7 +39,8 @@ function BlockersSection({
   return (
     <section className="plugin-blockers">
       <h3>{title}</h3>
-      <ul>
+      {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+      <ul role="list" className="agh-structured-list agh-structured-list--compact">
         {items.map((item) => (
           <li key={item}>{item}</li>
         ))}
@@ -142,11 +144,14 @@ export function DetailContent({
         )}
         {content}
         {facts.length > 0 && (
-          <dl className="plugin-facts">
-            {facts.map(([label, value]) => (
-              <FragmentedFact key={`${label}:${value}`} label={label} value={value} />
-            ))}
-          </dl>
+          <FactList
+            className="plugin-facts"
+            rows={facts.map(([label, value], index) => ({
+              key: `${index}:${label}`,
+              label,
+              value,
+            }))}
+          />
         )}
       </div>
       <div className="admin-detail-actions" hidden={actions.length === 0}>
@@ -223,13 +228,4 @@ function actionClasses(value: string): string {
     .split(/\s+/)
     .filter((name) => !legacy.has(name) && !name.startsWith('agh-btn'))
     .join(' ')
-}
-
-function FragmentedFact({ label, value }: { label: string; value: string }): JSX.Element {
-  return (
-    <>
-      <dt>{label}</dt>
-      <dd>{value}</dd>
-    </>
-  )
 }

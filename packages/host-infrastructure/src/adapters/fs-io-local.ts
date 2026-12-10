@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { close, fstat, ftruncate, read, readFile, writeFile } from 'node:fs'
+import { close, fstat, fstatSync, ftruncate, read, readFile, writeFile } from 'node:fs'
 import { promisify } from 'node:util'
+import { WorkspaceOpenRefusal } from '@agnes/core'
 import { canonicalFs, openCanonicalFileSync, openCanonicalWritableFileSync } from '@agnes/system-node'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
 import type { FsIo } from './fs-io.js'
@@ -14,13 +15,115 @@ const readFd = promisify(read)
 const readAllFd = promisify(readFile)
 const writeFd = promisify(writeFile)
 
+const stale = () => Object.assign(new Error('File changed since read'), { code: 'FS_STALE_VERSION' })
+function identity(fd: number) {
+  const st = fstatSync(fd, { bigint: true })
+  return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':')
+}
+
+// Partial and full reads must return the same opaque stamp. Retain a bounded set of
+// full-content witnesses for the rare case where a writable open changes that stamp.
+const digests = new Map<string, string>()
+function rememberBytes(version: string, bytes: Uint8Array) {
+  digests.delete(version)
+  digests.set(version, createHash('sha256').update(bytes).digest('hex'))
+  if (digests.size > 4096) digests.delete(digests.keys().next().value!)
+}
+
+async function verifyDrift(abs: string, fd: number, actual: string, expected: string) {
+  const digest = digests.get(expected)
+  if (!digest || actual.split(':')[2] !== expected.split(':')[2]) throw stale()
+  // Existing writable descriptors are write-only. Bind the canonical reader to the locked
+  // descriptor on both sides of the scan, and keep truncation on the original writable fd.
+  const reader = openCanonicalFileSync(abs)
+  try {
+    if (identity(reader) !== actual) throw stale()
+    const hash = createHash('sha256')
+    const buffer = Buffer.alloc(64 * 1024)
+    const size = fstatSync(fd).size
+    for (let offset = 0; offset < size; ) {
+      const { bytesRead } = await readFd(reader, buffer, 0, Math.min(buffer.length, size - offset), offset)
+      if (!bytesRead) throw stale()
+      hash.update(buffer.subarray(0, bytesRead))
+      offset += bytesRead
+    }
+    if (hash.digest('hex') !== digest || identity(reader) !== actual) throw stale()
+  } finally {
+    await closeFd(reader)
+  }
+}
+
 const primitives: FsIo = {
+  async readVersioned(abs, limit) {
+    const fd = openCanonicalFileSync(abs)
+    try {
+      const version = identity(fd)
+      const bytes =
+        limit === undefined
+          ? await readAllFd(fd)
+          : await (async () => {
+              const bytes = Buffer.alloc(Math.min(limit, fstatSync(fd).size))
+              let at = 0
+              while (at < bytes.length) {
+                const { bytesRead } = await readFd(fd, bytes, at, bytes.length - at, at)
+                if (!bytesRead) break
+                at += bytesRead
+              }
+              return bytes.subarray(0, at)
+            })()
+      if (identity(fd) !== version) throw stale()
+      if (String(bytes.length) === version.split(':')[2]) rememberBytes(version, bytes)
+      return { bytes, version }
+    } finally {
+      await closeFd(fd)
+    }
+  },
+  async writeVersioned(abs, data, expected) {
+    let fd: number
+    try {
+      fd = openCanonicalWritableFileSync(abs, expected === null ? true : 'existing')
+    } catch (error) {
+      if (['ESTALE', 'EEXIST', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) throw stale()
+      throw WorkspaceOpenRefusal.from(error) ?? error
+    }
+    let mutationStarted = expected === null
+    try {
+      try {
+        const actual = identity(fd)
+        if (expected !== null && actual !== expected) {
+          await verifyDrift(abs, fd, actual, expected)
+          if (identity(fd) !== actual) throw stale()
+        }
+        mutationStarted = true
+        if (expected !== null) await truncateFd(fd, 0)
+        await writeFd(fd, data)
+        const version = identity(fd)
+        const named = openCanonicalFileSync(abs)
+        try {
+          if (identity(named) !== version) throw new Error('Directory entry changed during write')
+        } finally {
+          await closeFd(named)
+        }
+        return version
+      } finally {
+        await closeFd(fd)
+      }
+    } catch (error) {
+      if (!mutationStarted) throw error
+      throw Object.assign(
+        new Error('Write outcome unknown. Verify file state before retrying.', { cause: error }),
+        {
+          code: 'FS_WRITE_OUTCOME_UNKNOWN',
+        },
+      )
+    }
+  },
   async lstat(abs) {
     try {
       return await canonicalFs('stat', abs)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined
+      if (code === 'ENOENT') return undefined
       throw error
     }
   },
@@ -70,7 +173,12 @@ const primitives: FsIo = {
     }
   },
   async writeFile(abs, data) {
-    const fd = openCanonicalWritableFileSync(abs)
+    let fd: number
+    try {
+      fd = openCanonicalWritableFileSync(abs)
+    } catch (error) {
+      throw WorkspaceOpenRefusal.from(error) ?? error
+    }
     try {
       await truncateFd(fd, 0)
       await writeFd(fd, data)

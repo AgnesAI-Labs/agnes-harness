@@ -116,6 +116,7 @@
                 "minLength": 1,
                 "maxLength": 4096
               },
+              "relativeTo": { "const": "cwd" },
               "nonWorkspaceSchemes": {
                 "type": "array",
                 "maxItems": 16,

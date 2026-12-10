@@ -191,19 +191,27 @@ export function useComposerAttachments({
           (block) => block.type === 'image' || (storedAttachment(block) && block.attachment.image),
         ).length +
           pendingImageCountRef.current +
+          uploads.countVisual(nativeImageFile) +
           acceptedImages >=
           policy.maxCount
       ) {
         onError(new Error(t('composer.image.tooMany', { count: policy.maxCount })))
         continue
       }
-      accepted.push(file)
+      accepted.push(
+        visual && !file.type
+          ? new File([file], file.name, {
+              type: /\.png$/iu.test(file.name) ? 'image/png' : 'image/jpeg',
+              lastModified: file.lastModified,
+            })
+          : file,
+      )
       if (visual) acceptedImages++
     }
     if (accepted.length === 0) return
 
     const streamed = uploads.available ? [...accepted] : []
-    uploads.add(streamed)
+    uploads.add(streamed, (file) => policy.supported && nativeImageFile(file))
     for (const file of streamed) accepted.splice(accepted.indexOf(file), 1)
     if (accepted.length === 0) return
 
@@ -218,14 +226,8 @@ export function useComposerAttachments({
       const visual = policy.supported && nativeImageFile(file)
       await (async () => {
         try {
-          const candidate =
-            !file.type && /\.(png|jpe?g)$/iu.test(file.name)
-              ? new File([file], file.name, { type: /\.png$/iu.test(file.name) ? 'image/png' : 'image/jpeg' })
-              : file
           const scaled =
-            visual && dependencies.downscaleImage
-              ? await dependencies.downscaleImage(candidate, policy)
-              : candidate
+            visual && dependencies.downscaleImage ? await dependencies.downscaleImage(file, policy) : file
           if (readGeneration !== generation.current) return
           // Refuse an oversized result before allocating its bytes and base64 copy. Sources may
           // still be large: the gate applies only after the downscaler has had a chance to run.

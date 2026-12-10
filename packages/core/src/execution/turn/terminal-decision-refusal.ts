@@ -1,6 +1,7 @@
 import { approvalRefusal, isApprovalReason } from '@agnes/core-effects/effects/approval-answer'
 import type { DecisionSnapshot } from '@agnes/extension-api'
 import { ROLE_APPROVAL_REFUSAL } from '../../child/roles.js'
+import { refusalReminder } from './repeat-reminder.js'
 
 /** A backend refusal remains distinct from a human answer and from an expired request. */
 export function terminalDecisionRefusal(snapshot: DecisionSnapshot, timeoutMs: number) {
@@ -9,7 +10,7 @@ export function terminalDecisionRefusal(snapshot: DecisionSnapshot, timeoutMs: n
   if (snapshot.result?.reason === 'unavailable' && snapshot.result.code === 'unattended-refused')
     return {
       code: 'UNATTENDED_APPROVAL_REFUSED',
-      text: 'unattended-refused: nobody answered; this task is configured to refuse approval-dependent steps',
+      text: refusalReminder(snapshot),
     }
   if (snapshot.result?.reason === 'unavailable' && isApprovalReason(snapshot.result.code))
     return approvalRefusal('unavailable', snapshot.result.code, timeoutMs)

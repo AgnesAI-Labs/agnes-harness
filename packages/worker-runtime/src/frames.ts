@@ -39,6 +39,7 @@ export type SessionMethod =
   | 'readDeliverables'
   | 'feedback.draft'
   | 'btw'
+  | 'channels.group.answer'
   | 'refine'
   | 'refineRollback'
   | 'refineSave'
@@ -73,7 +74,18 @@ export type WorkerMethod =
   | 'channels.catalog'
   | 'channels.clear'
   | 'channels.pairing'
+  | 'channels.auth.start'
+  | 'channels.auth.poll'
+  | 'channels.auth.submitCode'
+  | 'channels.auth.cancel'
+  | 'channels.auth.commitNew'
+  | 'channels.auth.checkNew'
   | 'channels.receipts'
+  | 'channels.session.list'
+  | 'channels.session.bind'
+  | 'channels.session.update'
+  | 'channels.session.unbind'
+  | 'channels.detachSession'
   | 'ping'
   | 'pluginGenerations.status'
   | 'pluginGenerations.publicationStatus'
@@ -274,6 +286,7 @@ export type SessionOpenFrame = {
     binding: WorkspaceBindingFrame
     preset?: string
     permission?: string
+    resumePermission?: string
     agent?: string
     agentDigest?: string
     bundles?: readonly string[]

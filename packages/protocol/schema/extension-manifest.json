@@ -720,7 +720,7 @@
       }
     },
     "PluginProvide": {
-      "enum": ["tool", "loop", "model-adapter", "mcp", "skills", "ui", "bundle", "service"]
+      "enum": ["tool", "loop", "model-adapter", "mcp", "skills", "ui", "bundle", "service", "channel"]
     },
     "AgentRef": {
       "type": "string",

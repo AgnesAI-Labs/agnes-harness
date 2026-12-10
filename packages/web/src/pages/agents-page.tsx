@@ -178,12 +178,14 @@ function AgentList({
       ? item.id === initialLoop?.id && item.version === initialLoop.version
       : `${item.id}@${item.version}` === loop,
   )
+  const singleCard = (showGeneral ? 1 : 0) + shownApplications.length + shown.length === 1
   return (
     <>
       {data.catalogError !== undefined && <Banner tone="warning">{t('catalogUnavailable')}</Banner>}
       <SearchBar label={t('search')} placeholder={t('searchPlaceholder')} value={query} onChange={setQuery} />
-      {/* One feed: cards keep their own height and pack into columns instead of sharing row heights. */}
-      <div className="agent-feed" data-testid="agents-gallery">
+      {/* One feed: cards keep their own height and pack into columns instead of sharing row heights;
+          when only one card is present, span the full reading column as a calm featured row. */}
+      <div className="agent-feed" data-testid="agents-gallery" data-single={singleCard ? 'true' : undefined}>
         {showGeneral && (
           <article className="agent-card" data-testid="general-agent">
             <header>
@@ -262,8 +264,9 @@ function AgentList({
               </header>
               <p className="agent-card-summary">{card.summary}</p>
               <p className="agent-card-meta">
-                {t('sourcePlugin')}:{' '}
-                {resolvePluginMetadata(card.entry.metadata, locale)?.displayName ?? card.entry.id}
+                {t('sourcePlugin', {
+                  name: resolvePluginMetadata(card.entry.metadata, locale)?.displayName ?? card.entry.id,
+                })}
               </p>
               {installed ? (
                 <PluginPrimaryStatus status={installed.primaryStatus} />
@@ -312,7 +315,6 @@ export function AgentsPage({ context }: { context: UiExtensionContext }) {
       id="agents"
       title={context.t('home.entry.agents')}
       pushTitle={context.t('home.entry.agents')}
-      description={t('description')}
       actions={
         <IconButton name="refresh-cw" label={t('refresh')} disabled={data.busy} onClick={data.reload} />
       }

@@ -50,7 +50,13 @@ describe('toPresetView', () => {
         timeoutMs: 120000,
         maxTokens: 32768,
       },
-      budget: { preflight: 'count', perRequestCap: 4000, onExceed: 'quote', maxSteps },
+      budget: {
+        preflight: 'count',
+        perRequestCap: 4000,
+        onExceed: 'quote',
+        maxSteps,
+        wrapUpOnMaxSteps: false,
+      },
       approval: { onTimeout: 'rejected', timeoutMs: 1000, onUnavailable: 'park', pendingTtlMs: 5000 },
       sandbox: { onUnavailable: 'deny' },
       tools: {
@@ -71,7 +77,7 @@ describe('toPresetView', () => {
       // The document counts the depth a subagent may add; the view counts the total.
       depthLimit: 3,
       generationLimit: 2,
-      maxFanOut: 8,
+      maxFanOut: 16,
       budgetInherit: 'aggregate',
       treeBudgetCredits: null,
       isolation: 'shared',

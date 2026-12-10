@@ -32,8 +32,14 @@ export function mcpSearchExtension(deps: McpSearchExtensionDeps) {
       const disposers: Disposer[] = [
         ctx.tools.register(toolSearchTool(deps.catalogHub, deps.skillDiscovery)),
         ctx.tools.register(toolDescribeTool(deps.catalogHub)),
-        ctx.hooks.register('context', async () =>
-          mcpReadinessContext(deps.catalogHub.unready(), deps.catalogHub.adjustments()),
+        ctx.hooks.register('context', async (_, { canDescribeMcp }) =>
+          canDescribeMcp
+            ? mcpReadinessContext(
+                deps.catalogHub.unready(canDescribeMcp),
+                deps.catalogHub.adjustments(canDescribeMcp),
+                deps.catalogHub.retirements?.().filter(({ server, name }) => canDescribeMcp(server, name)),
+              )
+            : mcpReadinessContext([]),
         ),
       ]
       let disposed = false
@@ -47,7 +53,7 @@ export function mcpSearchExtension(deps: McpSearchExtensionDeps) {
 }
 
 /** Remote names come from the server: only a plain identifier is repeated to the model. */
-const PLAIN_NAME = /^[A-Za-z0-9_.:-]{1,64}$/
+const PLAIN_NAME = /^[A-Za-z0-9_.:-]{1,256}$/
 const MAX_LISTED = 8
 const MAX_SERVERS = 4
 
@@ -77,6 +83,11 @@ function listed(items: readonly string[], unnamed = 0): string {
   return `${shown.join(', ')}${more > 0 ? `${shown.length ? ', and ' : ''}${more} more` : ''}`
 }
 
+function schemaEvidence(json: string | undefined): string {
+  // Status data is external. Only a compact structural JSON excerpt belongs in a live note.
+  return json && /^[a-zA-Z0-9_",:{}[\]_-]{1,256}$/.test(json) ? ` ${json}` : ''
+}
+
 /** One line per server whose catalog skipped or renamed tools, bounded in servers and names. */
 function adjustmentLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
   const lines = adjusted.slice(0, MAX_SERVERS).map((server) => {
@@ -85,7 +96,11 @@ function adjustmentLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
       ...(server.skipped.length
         ? [
             `not offered: ${listed(
-              plain.map((tool) => `${tool.name} (${tool.code})`),
+              plain.map((tool) =>
+                tool.code === 'superseded'
+                  ? `${tool.name} (declaration ${tool.declarationIndex} superseded by ${tool.winnerIndex})`
+                  : `${tool.name} (${tool.code})${schemaEvidence(tool.schemaJson)}`,
+              ),
               server.skipped.length - plain.length,
             )}`,
           ]
@@ -116,13 +131,14 @@ function adjustmentLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
 export function mcpReadinessContext(
   unready: readonly McpServerReadiness[],
   adjusted: readonly McpCatalogAdjustment[] = [],
+  retired: readonly { name: string; server: string }[] = [],
 ): HookReturnMap['context'] {
   const connecting = unready.filter((server) => server.state === 'connecting').map((server) => server.name)
   const failed = unready.filter((server) => server.state === 'failed').map((server) => server.name)
   const lines = [
     ...(connecting.length
       ? [
-          `MCP servers still connecting: ${servers(connecting)}. Their tools are not available yet; they are offered from a later turn once the server connects.`,
+          `MCP servers still connecting: ${servers(connecting)}. Their tools are not in this request yet. Call tool_search with the server name to wait for that catalog and use its tools in this turn.`,
         ]
       : []),
     ...(failed.length
@@ -131,6 +147,11 @@ export function mcpReadinessContext(
         ]
       : []),
     ...adjustmentLines(adjusted),
+    ...(retired.length
+      ? [
+          `Retired MCP tools: ${listed(retired.map(({ name }) => name).filter((name) => PLAIN_NAME.test(name)))}. Search the current catalog before calling a replacement.`,
+        ]
+      : []),
   ]
   return {
     refreshOnRequest: true,

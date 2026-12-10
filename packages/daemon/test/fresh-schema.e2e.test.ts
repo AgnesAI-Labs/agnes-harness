@@ -141,6 +141,8 @@ describe('fresh data directory schema', () => {
       expect(sessions.tables).toEqual([
         'budget_reservations',
         'budget_scopes',
+        'child_admissions',
+        'child_attendance',
         'child_ordinals',
         'child_tasks',
         'child_workspaces',
@@ -151,6 +153,8 @@ describe('fresh data directory schema', () => {
         'ledger_verified_head_v1',
         'registers',
         'sessions',
+        'writer_claim_owners',
+        'writer_claim_tokens',
         'writer_claims',
       ])
       expect(sessions.version).toBe(DATA_DIR_VERSION)

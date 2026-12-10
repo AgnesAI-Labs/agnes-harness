@@ -29,6 +29,7 @@ import {
   type HostToolDispatchPort,
 } from '@agnes/core-effects/effects/tool-dispatch'
 import { ToolPolicyRegistry, ToolRuntimeRegistry } from '@agnes/core-effects/effects/tool-providers'
+import { type CachedToolRuntime, sessionToolRuntime } from '@agnes/core-effects/effects/tool-runtime'
 import type { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
@@ -76,11 +77,9 @@ import type {
   LoopSelection,
   LoopStepOutcome,
   ToolContext,
-  ToolMeta,
   ToolPolicyRegistryPort,
   ToolResult,
   ToolRuntime,
-  ToolRuntimeProvider,
   ToolRuntimeRegistryPort,
 } from '@agnes/extension-api'
 import { ProviderError } from '@agnes/extension-api'
@@ -94,7 +93,6 @@ import type {
   Provider,
   RequestBody,
   RequestMediaHeader,
-  ResolvedToolCallPolicy,
   SessionStart,
   ThinkingLevel,
   UISpan,
@@ -102,7 +100,6 @@ import type {
 } from '@agnes/protocol'
 import {
   MAX_FRAME_BYTES,
-  modelImageInputError,
   UI_HISTORY_DEFAULT_LIMIT,
   UI_OPENING_DEFAULT_MAX_NODES,
   UI_PROJECTION_DEFAULT_MAX_BYTES,
@@ -124,6 +121,7 @@ import { unbindChildFactory } from '../child/sessions.js'
 import { runDeferred } from '../execution/turn/deferred.js'
 import type { SessionMemoryDeps } from '../execution/turn/memory-approval.js'
 import { restoreToolDisclosure } from '../execution/turn/tool-disclosure.js'
+import type { CollectedToolResult, ToolGateInput } from '../execution/turn/tool-gate-contract.js'
 import { turnWaitEvent } from '../execution/turn-wait.js'
 // A type-only import, erased at compile time, so it is not a runtime cycle back to the kernel.
 import type { CoreDiagName, SessionOptions } from '../kernel.js'
@@ -158,7 +156,7 @@ import { createEnvelopeCache, type EnvelopeCache } from '../request/envelope-cac
 import { type EnvelopeEpochs, nonceFor, recordHeader } from '../request/envelope-epochs.js'
 import type { RequestBody as MintedRequestBody } from '../request/mint.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from '../request/system-prompt.js'
-import { validateUserMessageImages } from '../request/user-message-images.js'
+import { validateQueuedImages } from '../request/user-message-images.js'
 import type {
   CurrentRuntimeLookup,
   RuntimePromptPreload,
@@ -174,10 +172,11 @@ import {
   collectCloseFailures,
   drainClosingWork,
   finishAborted,
+  finishStoppedAdmission,
 } from './control.js'
 import { askApprovalAnswer } from './decision-delivery.js'
 import { DecisionCommands, type DecisionSource } from './decisions.js'
-import { claimedInputEvents } from './delivery-marker.js'
+import { claimedInputEvents, claimedTurnState } from './delivery-marker.js'
 import { assertCurrentDomainDecisions } from './domain-decision.js'
 import { sysEvent } from './events.js'
 import { appendExtensionEvent, prepareExtensionEvent } from './ext-events.js'
@@ -216,13 +215,21 @@ import {
   turnOverrideEvents,
   validateTurnOverrides,
 } from './step-cap.js'
+import * as turnClock from './time-limit.js'
 import { sessionToolCatalog } from './tool-catalog.js'
 import { filteredTools, NO_TOOL_FILTER, type SessionToolFilter, setToolFilter } from './tool-filter.js'
 import { effectiveToolPolicy, sessionFloor } from './tool-policy.js'
 import { runToolsPhase } from './tools.js'
+import { executionSource, linkedTurnStart } from './trace-sources.js'
 import { inboxBudget, rehydratedBudget } from './turn-budget.js'
 import { notifyCommittedTurnHook, notifyLoopTurnEnd } from './turn-observers.js'
-import { attend, attendRecovered, refusesUnanswered, rehydratedCallState } from './turn-restore.js'
+import {
+  attend,
+  attendRecovered,
+  refusesUnanswered,
+  rehydratedCallState,
+  turnRefusesApproval,
+} from './turn-restore.js'
 
 /**
  * One phase edge of a chain committed as a single append. `nextSeq` is the seq this step's first row
@@ -334,6 +341,7 @@ export type OpContext = {
  * it is assembled above core, and a session with no extensions runs against `noopHooks`.
  */
 export type HookPort = {
+  hasToolCall?(): boolean
   /** Resources already authorized by this session's discovery lifecycle. */
   resources?(): ReadonlyArray<import('@agnes/extension-api').ResourceEntry>
   sessionStart?(p: { reason: 'new' | 'resume'; preset: string; cwd: string }): Promise<void>
@@ -341,18 +349,11 @@ export type HookPort = {
   /** Passive notification after the terminal transaction; observers cannot change its outcome. */
   turnEnd?(payload: HookPayloadMap['turn_end']): Promise<void>
   resetTurn?(): void
-  toolCall(p: {
-    toolUseId: string
-    name: string
-    args: unknown
-    meta: ToolMeta
-    actor: Actor
-    taint: boolean
-    resolvedPolicy: ResolvedToolCallPolicy
-    executionDomain: ExecutionDomain
-    definitionFingerprint: string
-    policyHash: string
-  }): Promise<{ allow: true } | { allow: false; reason: string }>
+  toolCall(
+    p: ToolGateInput,
+    onDenied?: (source: string) => void,
+    signal?: AbortSignal,
+  ): Promise<{ allow: true } | { allow: false; reason: string }>
   turnStopping(p: {
     turn: number
     step: number
@@ -372,7 +373,7 @@ export type HookPort = {
     step: number
     depth: number
   }): Promise<{ block?: boolean; park?: boolean; reason?: string }>
-  toolResult?(p: HookPayloadMap['tool_result']): Promise<HookReturnMap['tool_result']>
+  toolResult?(p: HookPayloadMap['tool_result'], signal?: AbortSignal): Promise<CollectedToolResult>
   /** `rewrittenBy` names the hook sources whose summary or context the answer carries. */
   approvalRequest?(
     p: HookPayloadMap['approval_request'],
@@ -432,7 +433,9 @@ export type TurnEndReason =
   | 'interrupted'
 export type TurnOutcome = { reason: TurnEndReason; lastSeq: Seq; error?: RunError }
 
-export interface SessionDeps extends Pick<SessionOptions, 'outwardCommandRules'>, SessionMemoryDeps {
+export interface SessionDeps
+  extends Pick<SessionOptions, 'outwardCommandRules' | 'scopedPermission'>,
+    SessionMemoryDeps {
   roleDelegation?: RoleDelegation
   childRoles?: ChildRolePort
   commandPathScope?: import('../command-table/floor.js').CommandPathScope
@@ -668,6 +671,7 @@ export class SessionImpl {
   private running: Promise<TurnOutcome> | undefined
   // The error the last turn/end row carried, for run() to hand back with its outcome. Phases report
   // only a reason; the row is the one place the failure is written, so this repeats it verbatim.
+  committedTurnReason: TurnEndReason | undefined
   private turnEndError: { code: string; message: string } | undefined
   readonly effects: EffectRuntime
   private readonly executePermits = new ExecutePermitRegistry()
@@ -786,7 +790,8 @@ export class SessionImpl {
   }
 
   constructor(deps: SessionDeps) {
-    const authorization = new SessionPermissionAuthority(deps.actor)
+    const ceiling = deps.scopedPermission ? deps.preset.permission : undefined
+    const authorization = new SessionPermissionAuthority(deps.actor, ceiling)
     this.authorization = authorization
     deps = {
       ...deps,
@@ -797,9 +802,9 @@ export class SessionImpl {
     this.d = deps
     const session = this
     this.decisions = new DecisionCommands({
-      get key() {
-        return session.key
-      },
+      key: deps.log.key,
+      // Re-evaluate the active trigger after input claims and crash recovery.
+      unattendedRefuse: () => turnRefusesApproval(session.turn),
       get lane() {
         return session.lane
       },
@@ -937,7 +942,10 @@ export class SessionImpl {
 
   /** A system row on this session's lane, which is the shape of nearly everything core writes. */
   ev(type: string, data: unknown, extra: Partial<EventInput> = {}): EventInput {
-    return sysEvent({ actor: this.d.actor, lane: this.lane }, type, data, extra)
+    return sysEvent({ actor: this.d.actor, lane: this.lane }, type, data, {
+      ...executionSource(this, type),
+      ...extra,
+    })
   }
 
   get key(): string {
@@ -985,28 +993,17 @@ export class SessionImpl {
   readonly loopEvents: LoopEventRegistryPort
   private readonly toolRuntimes: ToolRuntimeRegistryPort
   private readonly toolPolicies: ToolPolicyRegistryPort
-  private readonly runtimeInstances: Array<{
-    provider: ToolRuntimeProvider
-    maxParallel: number
-    runtime: ToolRuntime
-  }> = []
+  private readonly runtimeInstances: CachedToolRuntime[] = []
 
   async toolRuntime(): Promise<ToolRuntime> {
     const provider = this.toolRuntimes.resolve(this.preset.tools.runtime ?? 'default')
-    const maxParallel = this.preset.tools.maxParallel ?? 4
-    let instance = this.runtimeInstances.find(
-      (entry) => entry.provider === provider && entry.maxParallel === maxParallel,
+    return sessionToolRuntime(
+      this.runtimeInstances,
+      provider,
+      this.preset.tools.maxParallel,
+      this.preset.maxFanOut,
+      this.ac.signal,
     )
-    if (!instance) {
-      instance = { provider, maxParallel, runtime: await provider.create({ maxParallel }, this.ac.signal) }
-      this.runtimeInstances.push(instance)
-      if (this.ac.signal.aborted) {
-        await instance.runtime.cancel()
-        this.ac.signal.throwIfAborted()
-      }
-    }
-    // Keep previous instances until close: an in-flight batch may still own one after a preset switch.
-    return instance.runtime
   }
   private readonly commandFloor = sessionFloor(this)
   /** The selected policy inside this session's effective command and captured role floors. */
@@ -1281,7 +1278,10 @@ export class SessionImpl {
   transition(
     events: EventInput[] | ((nextSeq: Seq) => EventInput[]),
     next: OpStateObj | null | ((cur: OpStateObj | null, nextSeq: Seq) => OpStateObj | null),
-    opts: Pick<AppendOptions, 'refineCaller' | 'beforeCommit' | 'commitCheck'> = {},
+    opts: Pick<
+      AppendOptions,
+      'refineCaller' | 'beforeCommit' | 'commitCheck' | 'reminderSignal' | 'batchParents'
+    > = {},
   ): Promise<Seq[]> {
     const expected = this.opSeq()
     const step: ChainStep = {
@@ -1306,6 +1306,7 @@ export class SessionImpl {
   transitionChain(
     steps: ChainStep[],
     opts: {
+      reminderSignal?: AbortSignal
       refineCaller?: boolean
       beforeCommit?: () => void | Promise<void>
       commitCheck?: () => void
@@ -1411,10 +1412,14 @@ export class SessionImpl {
       const result = await this.d.log.append(rows, {
         expectedRegisterSeq: { register: 'op.state', key: this.lane, seq: expected },
         opState: { lane: this.lane, data: null },
+        ...turnClock.endTurnCommitCheck(this, reason, turnNumber),
       })
+      this.committedTurnReason = reason
+      turnClock.releaseTurnClock(this)
       this.turn = null
       return result.seqs
-    })
+    }).catch((error: unknown) => finishStoppedAdmission(this, turnNumber, error))
+    if (!seqs) return this.lastSeq
     await notifyCommittedTurnHook(this, { turn: turnNumber, reason, endSeq: seqs[seqs.length - 1] as number })
     this.turnEndError = extra.error
     // Between turns: a proposed refinement is applied now, before any queued input opens a turn.
@@ -1481,13 +1486,7 @@ export class SessionImpl {
       // inbox before decoding large media or allocating its entire serialized frame.
       if (queuedInputSizeFloor([...cur.items, { content }], MAX_FRAME_BYTES - 4096) > MAX_FRAME_BYTES - 4096)
         throw oversized()
-      validateUserMessageImages(content)
-      if (content.some((block) => block.type === 'image')) {
-        const target = resolveModel(this, 'primary')
-        const model = this.d.provider.models().find((m) => m.route === target.route && m.id === target.model)
-        const error = modelImageInputError(model, [{ content }])
-        if (error) throw new CoreError('E_ENVELOPE', error)
-      }
+      validateQueuedImages(this, content)
       if (msg.ifEmpty && cur.items.length)
         throw new CoreError('E_RELATION', 'continuation input competed with pending input')
       // Completion and admission share this lock. A late steer has the same next-turn
@@ -1649,19 +1648,15 @@ export class SessionImpl {
       const turn = this.lastTurnNumber() + 1
       const budget = await inboxBudget(this, item.itemId)
       const { stepCap, timeLimit } = await inboxTurnCaps(this, item.itemId)
-      const triggerSeq = (this.lastSeq + 2) as Seq
       await this.d.log.append(
         [
           inboxEvent(this.lane, this.d.actor, rest),
           ...(await claimedInputEvents(this, item, this.lane)),
-          {
-            type: 'turn/start',
-            origin: 'system',
-            trust: 'trusted',
-            actor: this.d.actor,
-            lane: this.lane,
-            data: { turn, trigger: TRIGGER[item.kind ?? 'prompt'], inputTainted: inputTainted(item) },
-          },
+          await linkedTurnStart(this, {
+            turn,
+            trigger: TRIGGER[item.kind ?? 'prompt'],
+            inputTainted: inputTainted(item),
+          }),
           ...(item.kind === 'steer'
             ? [this.controls.fact('steer', 'delivered', item.actor, { itemId: item.itemId })]
             : []),
@@ -1669,30 +1664,17 @@ export class SessionImpl {
         ],
         {
           expectedRegisterSeq: { register: 'op.state', key: this.lane, seq: this.opSeq() },
-          opState: {
-            lane: this.lane,
-            data: newOpState(
-              {
-                turn,
-                lane: this.lane,
-                acceptedAt: new Date(this.d.clock()).toISOString(),
-                triggerSeq,
-                presetName: this.preset.name,
-                profileHash: this.d.resolvedProfileHash,
-                depthLimit: this.preset.depthLimit,
-              },
-              triggerSeq,
-            ),
-          },
+          opStateAt: (firstSeq) => claimedTurnState(this, turn, firstSeq),
         },
       )
       this.hooks.resetTurn?.()
-      this.turn = attend(this.freshTurn(), item.actor)
+      this.turn = attend(this.freshTurn(), item)
       if (budget !== undefined) {
         this.turn.budgetCap = budget.creditsCap
         if (budget.hard) this.turn.hardBudgetCap = budget.creditsCap
       }
       applyTurnCaps(this.turn, stepCap, timeLimit)
+      turnClock.armClaimedDeadline(this)
       return true
     })
   }
@@ -1717,10 +1699,7 @@ export class SessionImpl {
           { content: [{ type: 'text', text: command }], kind: 'steer' },
           { origin: 'principal', trust: 'trusted', actor: input.actor },
         ),
-        this.ev('turn/start', {
-          turn,
-          trigger: 'steer',
-        }),
+        await linkedTurnStart(this, { turn, trigger: 'steer' }),
         this.ev(
           'x/core/manual-compaction',
           {
@@ -1771,7 +1750,7 @@ export class SessionImpl {
    */
   freshTurn(ordinal = 0, asOf: Seq = this.lastSeq): TurnMemory {
     return {
-      snapshot: roleToolSnapshot(this.currentTools().snapshot(asOf), this.availableRoles),
+      snapshot: roleToolSnapshot(this.currentTools().snapshot(asOf), this.availableRoles, this),
       nonce: this.d.ids.nonce(),
       lastHeader: null,
       lastHeaderSeq: null,
@@ -1812,6 +1791,9 @@ export class SessionImpl {
     }
   }
 
+  userImageAllowed(): boolean {
+    return resolvedModelInput(this.d.provider, resolveModel(this, 'primary')).includes('image')
+  }
   computerUseAllowed(target = resolveModel(this, 'primary')): boolean {
     return supportsComputerUse(resolvedModelInput(this.d.provider, target))
   }
@@ -2047,10 +2029,12 @@ export class SessionImpl {
    * Asks for the work in flight to stop, and says who asked. The record lands before the signal so
    * that a cancellation outlives the controller that delivered it.
    */
-  abort(by: Actor = this.d.actor): Promise<AbortResult> {
+  abort(by: Actor = this.d.actor, expectedTurn?: number): Promise<AbortResult> {
     this.listeners.cancelled.emit()
     this.abortRevision++
-    return abortSession(this, by).finally(() => {
+    const controller = this.ac
+    return abortSession(this, by, expectedTurn).finally(() => {
+      if (this.ac !== controller) return
       cancelSessionRuntimes(this, [
         () => this.loopDriver?.cancel(),
         ...this.runtimeInstances.map((instance) => () => instance.runtime.cancel()),
@@ -2090,7 +2074,11 @@ export class SessionImpl {
   }
 
   private turnOutcome(reason: TurnEndReason): TurnOutcome {
-    return { reason, lastSeq: this.lastSeq, ...(this.turnEndError ? { error: this.turnEndError } : {}) }
+    return {
+      reason: this.turnEndError?.code === 'TIMEOUT' && this.ac.signal.aborted ? 'aborted' : reason,
+      lastSeq: this.lastSeq,
+      ...(this.turnEndError ? { error: this.turnEndError } : {}),
+    }
   }
 
   private availableRoles: readonly import('@agnes/extension-api').ChildRole[] = []
@@ -2106,6 +2094,7 @@ export class SessionImpl {
         await this.restartLoopDriver()
       this.ac = new AbortController()
     }
+    this.committedTurnReason = undefined
     this.turnEndError = undefined
     const cancelled = () => opts.signal.aborted || this.abortRevision !== abortRevision
     const onAbort = () => {
@@ -2151,8 +2140,9 @@ export class SessionImpl {
         if (open && this.ac.signal.aborted && !this.closing && open.control.status !== 'cancel_requested')
           await this.abort()
         let out: LoopStepOutcome
-        const quietEntry = this.d.quiet?.enter(this.d.quietGroup ?? this.key)
-        if (quietEntry) await quietEntry
+        const entered = await turnClock.quietAdmission(this, 'enter')
+        if (!entered)
+          return this.turnOutcome(this.op() ? ((await finishAborted(this)).reason ?? 'aborted') : 'aborted')
         try {
           out = await this.step()
         } catch (err) {
@@ -2197,22 +2187,22 @@ export class SessionImpl {
         const op = this.op()
         // Reconciliation gets the boundary before a deferred poll or retry backoff can put this run
         // to sleep. The Host decides whether this point means immediate, step, or turn policy.
-        await this.d.quiet?.yieldPoint('step', this.d.quietGroup ?? this.key)
+        await turnClock.quietAdmission(this, 'step')
         if (out.outcome === 'running' && op?.phase.kind === 'deferred') {
           // A queued/running external job is expected waiting, not an in-process phase livelock.
           // Do not spend the edge guard while the configured delay is pacing real polls; the run's
           // AbortSignal remains the bound for a job that never completes.
           edges--
-          await this.sleep(this.preset.deferred.pollMs)
+          await turnClock.waitWithinTurnClock(this, this.preset.deferred.pollMs)
         }
         if (op?.phase.kind === 'inference' && op.phase.gen.status === 'retry_wait') {
           const wait = Date.parse(op.phase.gen.notBefore) - this.d.clock()
-          if (wait > 0) await this.sleep(wait)
+          if (wait > 0) await turnClock.waitWithinTurnClock(this, wait)
         }
       }
     } finally {
       opts.signal.removeEventListener('abort', onAbort)
-      await this.d.quiet?.yieldPoint('turn', this.d.quietGroup ?? this.key)
+      await turnClock.quietAdmission(this, 'turn')
     }
   }
 

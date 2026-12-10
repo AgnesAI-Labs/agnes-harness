@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { SessionLister, SessionMetaRow } from '@agnes/daemon-foundation/local/ports'
 import { type Disposer, tailSession } from '@agnes/daemon-foundation/local/tail'
 import type { PreviewSnapshotEntry, PreviewUpdate, Registry } from '@agnes/daemon-foundation/registry'
+import {
+  canAccessPermissionTurn,
+  checkPermissionTurn,
+  hasPermissionTurn,
+} from '@agnes/daemon-foundation/registry'
 import type { JsonRpcId } from '@agnes/daemon-foundation/rpc'
 import {
   assertWorkspaceBindingEnvelope,
@@ -18,6 +23,7 @@ import type { LoopSelection } from '@agnes/protocol'
 import { type EventEnvelope, rpcError } from '@agnes/protocol'
 
 export type SessionEntry = {
+  fenced?: boolean
   key: string
   session: HostSession
   /** Worker-backed UI admission forwards only the authenticated connection credential. */
@@ -57,7 +63,11 @@ function sameBinding(a: WorkspaceBinding | undefined, b: WorkspaceBinding | unde
 }
 
 export class SessionRegistry implements Registry<SessionEntry> {
+  get permissionScope() {
+    return this.host
+  }
   private readonly entries = new Map<string, SessionEntry>()
+  private readonly closing = new Map<string, Promise<void>>()
   private readonly bindings = new Map<string, WorkspaceBinding>()
   private readonly previewSets = new Map<string, Set<(p: PreviewUpdate) => void>>()
   private readonly opening = new Map<
@@ -94,6 +104,7 @@ export class SessionRegistry implements Registry<SessionEntry> {
     binding?: WorkspaceBindingEnvelope
     preset?: string
     permission?: string
+    resumePermission?: string
     agent?: string
     agentDigest?: string
     bundles?: readonly string[]
@@ -103,12 +114,14 @@ export class SessionRegistry implements Registry<SessionEntry> {
     historySignal?: AbortSignal
     onHistoryProgress?: (progress: { verifiedSeq: number; lastSeq: number }) => void
   }): Promise<SessionEntry> {
+    if (o.key) checkPermissionTurn(o.key, this.host)
     const accepted = this.acceptBinding(o.binding, o.key)
     const request = {
       ...(o.key ? { key: o.key } : {}),
       cwd: o.cwd,
       ...(o.historySignal ? { historySignal: o.historySignal } : {}),
       ...(o.onHistoryProgress ? { onHistoryProgress: o.onHistoryProgress } : {}),
+      ...(o.resumePermission ? { resumePermission: o.resumePermission, skipBackgroundWriters: true } : {}),
       ...(o.preset ? { preset: o.preset } : {}),
       ...(o.permission !== undefined || o.agent === undefined
         ? { permission: o.permission ?? 'default' }
@@ -122,7 +135,11 @@ export class SessionRegistry implements Registry<SessionEntry> {
       ...(accepted ? { key: accepted.sessionKey, binding: accepted } : {}),
     }
     if (request.key) {
+      const closing = this.closing.get(request.key)
+      if (closing) await closing
       const existing = this.entries.get(request.key)
+      if (o.resumePermission && (existing || this.opening.has(request.key)))
+        throw rpcError('CAPABILITY_DENIED')
       if (existing) {
         if (o.agent !== undefined) await this.host.createSession(request)
         if (
@@ -186,6 +203,7 @@ export class SessionRegistry implements Registry<SessionEntry> {
     binding?: WorkspaceBinding
     preset?: string
     permission?: string
+    resumePermission?: string
     agent?: string
     agentDigest?: string
     bundles?: readonly string[]
@@ -196,7 +214,7 @@ export class SessionRegistry implements Registry<SessionEntry> {
     onHistoryProgress?: (progress: { verifiedSeq: number; lastSeq: number }) => void
   }): Promise<SessionEntry> {
     const session = await this.host.createSession(o)
-    return this.track(session, o.cwd, o.binding)
+    return this.track(session, o.cwd, o.binding, !!o.resumePermission)
   }
 
   async fork(o: {
@@ -246,7 +264,12 @@ export class SessionRegistry implements Registry<SessionEntry> {
     return this.host.acceptWorkspaceBinding(envelope, requestedKey ?? envelope.sessionKey)
   }
 
-  private track(session: HostSession, cwd: string, binding?: WorkspaceBinding): SessionEntry {
+  private track(
+    session: HostSession,
+    cwd: string,
+    binding?: WorkspaceBinding,
+    permissionScoped = false,
+  ): SessionEntry {
     const ac = new AbortController()
     const entry: SessionEntry = {
       key: session.key,
@@ -261,6 +284,10 @@ export class SessionRegistry implements Registry<SessionEntry> {
       listenerErrors: [],
       ac,
     }
+    if (permissionScoped)
+      session.onClosed(() => {
+        entry.fenced = session.d.log.isClosed
+      })
     if (binding) this.bindings.set(session.key, binding)
     // Live streamed text. Unlike events there is no backlog: a preview nobody hears is simply gone.
     const previewListeners = new Set<(p: PreviewUpdate) => void>()
@@ -317,14 +344,41 @@ export class SessionRegistry implements Registry<SessionEntry> {
       },
     })
     this.entries.set(session.key, entry)
+    const offFault = session.onFault((error) =>
+      queueMicrotask(() => {
+        if (
+          this.entries.get(session.key) !== entry ||
+          !['E_STORAGE_FAULT', 'E_WRITER_LEASE'].includes(error.code)
+        )
+          return
+        entry.tailError = error
+        void this.close(session.key).catch((closeError) => {
+          entry.tailError = closeError
+        })
+      }),
+    )
+    ac.signal.addEventListener('abort', offFault, { once: true })
     return entry
   }
 
+  /** Private occupancy check bypassing caller-scoped permission-turn visibility. */
+  isBusy(key: string): boolean {
+    const entry = this.entries.get(key)
+    return Boolean(
+      entry?.inflight ||
+        entry?.session.isRunning ||
+        this.closing.has(key) ||
+        hasPermissionTurn(key, this.host),
+    )
+  }
+
   get(key: string): SessionEntry | undefined {
+    if (!canAccessPermissionTurn(key, this.host)) return undefined
     return this.entries.get(key)
   }
 
   require(key: string): SessionEntry {
+    checkPermissionTurn(key, this.host)
     const e = this.entries.get(key)
     if (!e) throw rpcError('SESSION_NOT_FOUND', { sessionId: key })
     return e
@@ -360,7 +414,7 @@ export class SessionRegistry implements Registry<SessionEntry> {
 
   async close(key: string): Promise<void> {
     const e = this.entries.get(key)
-    if (!e) return
+    if (!e) return this.closing.get(key)
     // Forgotten first: an await between "stop the tail" and "forget the key" is a window in which a
     // handler can still resolve this key and subscribe to a session that is closing.
     this.entries.delete(key)
@@ -371,12 +425,23 @@ export class SessionRegistry implements Registry<SessionEntry> {
     // forever even though its client has already disconnected.
     e.inflight?.abort.abort()
     e.ac.abort()
-    e.tail()
-    await e.session.close()
+    try {
+      e.tail()
+    } finally {
+      const closing = e.session.close()
+      this.closing.set(key, closing)
+      try {
+        await closing
+        e.fenced = true
+      } finally {
+        this.closing.delete(key)
+      }
+    }
   }
 
   async closeAll(): Promise<void> {
     for (const k of this.keys()) await this.close(k)
+    await Promise.all(this.closing.values())
   }
 }
 

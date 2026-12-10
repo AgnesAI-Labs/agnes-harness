@@ -86,6 +86,27 @@ describe('channel manifest', () => {
     )
   })
 
+  it('enforces manifest.auth mode and credentialKey invariants', () => {
+    expect(
+      checkManifest({
+        ...base,
+        auth: { modes: ['credentials', 'qr'], default: 'qr', credentialKeys: ['clientId'] },
+      }).auth?.default,
+    ).toBe('qr')
+    expect(() =>
+      checkManifest({
+        ...base,
+        auth: { modes: ['credentials'], default: 'qr', credentialKeys: ['clientId'] },
+      }),
+    ).toThrow(/auth\.default.*modes/)
+    expect(() =>
+      checkManifest({
+        ...base,
+        auth: { modes: ['credentials', 'qr'], default: 'qr', credentialKeys: ['undeclaredKey'] },
+      }),
+    ).toThrow(/credentialKeys/)
+  })
+
   it('normalizes unreadable files and malformed JSON into E_MANIFEST_INVALID', async () => {
     await expect(
       loadManifest(fileURLToPath(new URL('./missing.channel.json', import.meta.url))),

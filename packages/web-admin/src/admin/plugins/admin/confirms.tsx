@@ -11,7 +11,7 @@ import {
   UpdateDiff,
 } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
-import { CapabilityReview, ProvenanceReview } from '../capability-review.js'
+import { CapabilityReview, ProvenanceReview, resolveTrustOrigin } from '../capability-review.js'
 import { ADMIN_FEATURES, hasFeature } from '../types.js'
 import { manageExample } from './example-parent.js'
 import type { PluginAdminPage } from './page.js'
@@ -44,6 +44,17 @@ export function PreviewFacts({
   combined: boolean
   t: Text
 }) {
+  const bundled = preview.bundledOrigin !== undefined
+  const origin = resolveTrustOrigin({
+    bundled,
+    provenance: preview.provenance,
+    source: preview.source,
+  })
+  const omitWarningCodes =
+    preview.provenance.signatureVerified !== true ? (['unverified-provenance'] as const) : undefined
+  const hasVisibleAlerts =
+    preview.blockers.length > 0 ||
+    preview.warnings.some((warning) => !omitWarningCodes?.includes(warning.code as 'unverified-provenance'))
   return (
     <>
       {current ? (
@@ -53,24 +64,38 @@ export function PreviewFacts({
           value={preview.declaredCapabilities}
           preflight={preview.preflight}
           ownerApplication={preview.bundledOrigin?.ownerApplication === true}
+          origin={origin}
           t={t}
         />
       )}
-      <ProvenanceReview value={preview.provenance} bundled={preview.bundledOrigin !== undefined} t={t} />
+      <ProvenanceReview
+        value={preview.provenance}
+        source={preview.source}
+        integrity={preview.integrity}
+        bundled={bundled}
+        showFacts={false}
+        t={t}
+      />
       {/* A blocker or warning is why the user is reading this: show it without a click. */}
-      <Technical open={preview.blockers.length > 0 || preview.warnings.length > 0}>
+      <Technical open={hasVisibleAlerts}>
         {current && (
           <CapabilityReview
             value={preview.declaredCapabilities}
             preflight={preview.preflight}
             ownerApplication={preview.bundledOrigin?.ownerApplication === true}
+            origin={origin}
             t={t}
           />
         )}
         {current && combined ? (
-          <UpdateActivationFacts installed={current} preview={preview} />
+          <UpdateActivationFacts
+            installed={current}
+            preview={preview}
+            embedded
+            omitWarningCodes={omitWarningCodes}
+          />
         ) : (
-          <PreviewConfirmationFacts preview={preview} />
+          <PreviewConfirmationFacts preview={preview} embedded omitWarningCodes={omitWarningCodes} />
         )}
       </Technical>
     </>
@@ -78,52 +103,93 @@ export function PreviewFacts({
 }
 
 /**
- * What a review page keeps under Technical details: the full record of the preview and where it came from.
- * The confirmation this replaced showed the same facts.
+ * What a review page keeps under Technical details: one unified technical record of the preview
+ * without repeating the source banner or provenance card already shown above.
  */
 export function PreviewTechnicalFacts({
   preview,
   current,
   combined,
+  omitWarningCodes,
   t,
 }: {
   preview: PackagePreview
   current: PackageInstalledDescriptor | undefined
   combined: boolean
+  omitWarningCodes?: readonly string[] | undefined
   t: Text
 }) {
+  const bundled = preview.bundledOrigin !== undefined
+  const origin = resolveTrustOrigin({
+    bundled,
+    provenance: preview.provenance,
+    source: preview.source,
+  })
   return (
-    <>
-      <ProvenanceReview value={preview.provenance} bundled={preview.bundledOrigin !== undefined} t={t} />
+    <div className="install-review-technical-body">
+      {bundled && (
+        <p className="plugin-review-note" data-testid="provenance-bundled">
+          {t('provenance.bundled')}
+        </p>
+      )}
+      {preview.provenance.authoring && (
+        <a
+          className="plugin-review-link"
+          data-testid="plugin-fact-chain"
+          href={`/?session=${encodeURIComponent(preview.provenance.authoring.origin.sessionKey)}&factCandidate=${encodeURIComponent(preview.provenance.authoring.candidateId)}`}
+        >
+          {t('candidates.viewDrafting')}
+        </a>
+      )}
       {current && (
         <CapabilityReview
           value={preview.declaredCapabilities}
           preflight={preview.preflight}
           ownerApplication={preview.bundledOrigin?.ownerApplication === true}
+          origin={origin}
           t={t}
         />
       )}
       {current && combined ? (
-        <UpdateActivationFacts installed={current} preview={preview} />
+        <UpdateActivationFacts
+          installed={current}
+          preview={preview}
+          embedded
+          omitWarningCodes={omitWarningCodes}
+        />
       ) : (
-        <PreviewConfirmationFacts preview={preview} />
+        <PreviewConfirmationFacts preview={preview} embedded omitWarningCodes={omitWarningCodes} />
       )}
-    </>
+    </div>
   )
 }
 
 export function EnableFacts({ item, t }: { item: PackageInstalledDescriptor; t: Text }) {
+  const bundled = item.bundledOrigin !== undefined
+  const origin = resolveTrustOrigin({
+    bundled,
+    provenance: item.provenance,
+    source: item.source,
+  })
   return (
     <>
       <CapabilityReview
         value={item.declaredCapabilities}
         ownerApplication={item.bundledOrigin?.ownerApplication === true}
+        origin={origin}
         t={t}
       />
-      <ProvenanceReview value={item.provenance} bundled={item.bundledOrigin !== undefined} t={t} />
+      <ProvenanceReview
+        value={item.provenance}
+        source={item.source}
+        integrity={item.integrity}
+        capabilityHash={item.trusted ? item.capabilityHash : undefined}
+        bundled={bundled}
+        t={t}
+      />
       {!item.trusted && (
         <Technical open={item.blockers.length > 0}>
-          <TrustConfirmationFacts item={item} leadKey="lead.trust-enable" />
+          <TrustConfirmationFacts item={item} leadKey="lead.trust-enable" embedded />
         </Technical>
       )}
     </>

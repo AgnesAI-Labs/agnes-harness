@@ -223,7 +223,7 @@
                         "$ref": "extension-manifest.json#/$defs/PluginProvide"
                       },
                       "uniqueItems": true,
-                      "maxItems": 8
+                      "maxItems": 16
                     },
                     "agents": {
                       "type": "array",
@@ -278,7 +278,7 @@
                 "$ref": "extension-manifest.json#/$defs/PluginProvide"
               },
               "uniqueItems": true,
-              "maxItems": 8
+              "maxItems": 16
             },
             "agents": {
               "type": "array",
@@ -508,7 +508,7 @@
                         "$ref": "extension-manifest.json#/$defs/PluginProvide"
                       },
                       "uniqueItems": true,
-                      "maxItems": 8
+                      "maxItems": 16
                     },
                     "agents": {
                       "type": "array",
@@ -563,7 +563,7 @@
                 "$ref": "extension-manifest.json#/$defs/PluginProvide"
               },
               "uniqueItems": true,
-              "maxItems": 8
+              "maxItems": 16
             },
             "agents": {
               "type": "array",

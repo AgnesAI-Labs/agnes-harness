@@ -1,3 +1,9 @@
+/** Move cut points inward when a UTF-16 budget lands inside a code point. */
+export function safeSlice(text: string, from: number, to = text.length): string {
+  const boundary = (i: number) =>
+    i > 0 && i < text.length && /[\uD800-\uDBFF]/.test(text[i - 1]!) && /[\uDC00-\uDFFF]/.test(text[i]!)
+  return text.slice(from + Number(boundary(from)), to - Number(boundary(to)))
+}
 /** Units kept from the start of a stored text. */
 export const TITLE_HEAD = 1334
 /** Units kept from the end of a stored text. */
@@ -7,8 +13,8 @@ export const TITLE_TAIL = 667
 export type TitleSection = { head: string; tail: string; length: number }
 
 export const section = (text: string): TitleSection => ({
-  head: text.slice(0, TITLE_HEAD),
-  tail: text.slice(-TITLE_TAIL),
+  head: safeSlice(text, 0, TITLE_HEAD),
+  tail: safeSlice(text, Math.max(0, text.length - TITLE_TAIL)),
   length: text.length,
 })
 
@@ -32,13 +38,19 @@ function readFront(pieces: Piece[], want: number): string {
   let out = ''
   for (const piece of pieces) {
     const take = Math.min(want - out.length, piece.length)
-    if (typeof piece === 'string') out += piece.slice(0, take)
-    else if (take <= piece.head.length) out += piece.head.slice(0, take)
+    if (typeof piece === 'string') out += safeSlice(piece, 0, take)
+    else if (take <= piece.head.length) out += safeSlice(piece.head, 0, take)
     else {
       const { head, tail, length } = piece
-      out += head + tail.slice(tail.length - (length - head.length), tail.length - (length - take))
+      out +=
+        head +
+        safeSlice(
+          tail,
+          Math.max(0, tail.length - (length - head.length)),
+          Math.max(0, tail.length - (length - take)),
+        )
     }
-    if (out.length >= want) break
+    if (take < piece.length || out.length >= want) break
   }
   return out
 }
@@ -50,8 +62,8 @@ function readBack(pieces: Piece[], want: number): string {
     const piece = pieces[i] as Piece
     const take = Math.min(want - out.length, piece.length)
     const source = typeof piece === 'string' ? piece : piece.tail
-    out = (take ? source.slice(-take) : '') + out
-    if (out.length >= want) break
+    out = (take ? safeSlice(source, Math.max(0, source.length - take)) : '') + out
+    if (take < piece.length || out.length >= want) break
   }
   return out
 }
@@ -87,5 +99,7 @@ export function formatTitleContext(turns: TitleTurn[]): string {
     back = room - front
     omitted = total - front - back
   }
-  return readFront(pieces, front) + notice(omitted) + readBack(pieces, back)
+  const head = readFront(pieces, front),
+    tail = readBack(pieces, back)
+  return head + notice(total - head.length - tail.length) + tail
 }

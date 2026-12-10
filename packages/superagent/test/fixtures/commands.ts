@@ -17,11 +17,24 @@ export const commandPath = (path: string): string => (windows ? `${path}.cmd` : 
  * A command at `path` that runs `source`, a Node module, with the command's arguments in `process.argv.slice(2)` and its
  * exit code as the command's.
  */
+/** cmd.exe holds a running batch file open; rewriting the launcher waits for the previous run to let go. */
+function writeLauncher(path: string, text: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      writeFileSync(path, text)
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EBUSY' || attempt >= 50) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+    }
+  }
+}
+
 export function nodeCommand(path: string, source: string): string {
   const script = `${path}.mjs`
   writeFileSync(script, source)
   const launcher = commandPath(path)
-  if (windows) writeFileSync(launcher, `@"${process.execPath}" "${script}" %*\r\n`)
+  if (windows) writeLauncher(launcher, `@"${process.execPath}" "${script}" %*\r\n`)
   else {
     writeFileSync(launcher, `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"\n`)
     chmodSync(launcher, 0o755)

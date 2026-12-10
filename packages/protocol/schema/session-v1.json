@@ -654,6 +654,12 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["toolUseId", "content", "isError", "enforcement", "authz"],
+      "dependentRequired": {
+        "exitCode": ["signal", "timedOut", "providerExecuted"],
+        "signal": ["exitCode", "timedOut", "providerExecuted"],
+        "timedOut": ["exitCode", "signal", "providerExecuted"],
+        "providerExecuted": ["exitCode", "signal", "timedOut"]
+      },
       "properties": {
         "dispatchPhase": { "enum": ["not_sent", "may_have_sent", "responded"] },
         "toolUseId": { "type": "string", "maxLength": 128 },
@@ -661,6 +667,10 @@
         "structured": { "$ref": "#/$defs/JsonValue" },
         "artifactRefs": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/ArtifactRef" } },
         "artifactRefsTruncated": { "const": true },
+        "exitCode": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+        "signal": { "type": ["string", "null"], "pattern": "^SIG[A-Z0-9]+$", "maxLength": 32 },
+        "timedOut": { "type": "boolean" },
+        "providerExecuted": { "const": true },
         "isError": { "type": "boolean" },
         "code": { "type": "string", "maxLength": 64 },
         "enforcement": {
@@ -709,6 +719,7 @@
         "height": { "type": "integer", "minimum": 1 },
         "selected": { "type": "boolean" },
         "reason": { "enum": ["latest-three", "deduplicated", "compacted", "unsupported", "too-small"] },
+        "deliverySha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "elementMapDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
       }
     },
@@ -786,6 +797,7 @@
           "oneOf": [{ "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "null" }]
         },
         "tool_schema_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "tools": { "type": "array", "items": { "$ref": "model.json#/$defs/ToolSchema" } },
         "parser_version": { "type": "string", "maxLength": 32 },
         "contract_id": { "type": ["string", "null"], "maxLength": 128 },
         "model": {
@@ -1810,6 +1822,9 @@
                 }
               }
             },
+            "goal": { "type": "string", "minLength": 1, "maxLength": 2048 },
+            "reason": { "type": "string", "maxLength": 1024 },
+            "revoked": { "type": "boolean" },
             "customInstructions": {
               "type": "string",
               "maxLength": 8192
@@ -2268,7 +2283,7 @@
         "billing": { "$ref": "#/$defs/Billing" },
         "response": { "$ref": "#/$defs/ResponseMeta" },
         "creditSource": {
-          "enum": ["gateway", "estimated"]
+          "enum": ["gateway", "estimated", "unknown"]
         },
         "tokens": {
           "type": "object",

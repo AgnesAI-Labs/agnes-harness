@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 import { afterEach, expect, it, vi } from 'vitest'
-import { resourcePollDelay, watchMcpPanel } from '../src/mcp-refresh.js'
+import { resourcePollDelay, watchResourcePanel } from '../src/mcp-refresh.js'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -11,7 +11,7 @@ it('refreshes external MCP changes without polling hidden panels or surviving di
   const root = document.createElement('section')
   document.body.append(root)
   const refresh = vi.fn(async () => {})
-  const dispose = watchMcpPanel({ root, visible: () => !root.hidden, refresh })
+  const dispose = watchResourcePanel({ root, visible: () => !root.hidden, refresh })
   try {
     await vi.advanceTimersByTimeAsync(120_000)
     expect(refresh).not.toHaveBeenCalled()

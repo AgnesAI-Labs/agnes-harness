@@ -36,6 +36,7 @@ export interface KernelPorts {
       key: string,
       meta: RegMeta,
       beforeFold: () => void,
+      laneOnly?: boolean,
     ): Promise<{ asOfSeq: number; unit: ReturnType<ProjectionRegistry['snapshotOne']> }>
   }
   tools: { add(def: ToolDef, meta: RegMeta): Disposer }

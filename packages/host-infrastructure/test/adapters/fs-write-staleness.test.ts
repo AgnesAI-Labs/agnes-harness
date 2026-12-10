@@ -1,12 +1,25 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TOOLS_CORE } from '@agnes/base'
 import { fakeToolContext } from '@agnes/base/testkit'
+import { WorkspaceOpenRefusal } from '@agnes/core'
 import { testFsPolicy } from '@agnes/core/testkit'
 import type { ToolContext, ToolDef, ToolResult } from '@agnes/extension-api'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createFs } from '../../src/adapters/fs.js'
+import { localFsIo } from '../../src/adapters/fs-io-local.js'
+import { writeWorkspaceFile } from '../../src/adapters/workspace-write.js'
 
 // The tools-core unit tests run against a memory file system, whose read returns the stored bytes
 // whatever it is asked. The real adapter answers a windowed read (the one `read` makes) with the
@@ -40,6 +53,60 @@ describe('write staleness on the real file system adapter', () => {
   }
   const run = (name: string, args: Record<string, unknown>, ctx: ToolContext) =>
     tool(name).execute(args as never, ctx)
+
+  it.each([
+    ['original', undefined, true],
+    ['originaX', undefined, false],
+    ['originaX', 3, false],
+    ['original', 3, false],
+  ] as const)('checks a replacement inode (%s, read limit %s)', async (copy, limit, admitted) => {
+    const path = join(root, 'layer')
+    writeFileSync(path, 'original')
+    utimesSync(path, 100, 100)
+    const { version } = await localFsIo.readVersioned!(path, limit)
+    writeFileSync(path + '.upper', copy)
+    utimesSync(path + '.upper', 100, 100)
+    renameSync(path + '.upper', path)
+    const write = localFsIo.writeVersioned!(path, Buffer.from('next'), version)
+    if (admitted) {
+      const next = await write
+      expect(next).toBe((await localFsIo.readVersioned!(path)).version)
+      expect(readFileSync(path, 'utf8')).toBe('next')
+    } else {
+      await expect(write).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+      expect(readFileSync(path, 'utf8')).toBe(copy)
+    }
+  })
+
+  it.each(['EACCES', 'ENOTDIR'])('attests a read-only parent traversal failure (%s)', async (code) => {
+    const error = Object.assign(new Error('parent traversal failed'), { code })
+    const io = {
+      ...localFsIo,
+      lstat: async () => {
+        throw error
+      },
+      mkdir: async () => {
+        throw new Error('unexpected mutation')
+      },
+    }
+    await expect(
+      writeWorkspaceFile(io, join(root, 'nested', 'file'), new Uint8Array()),
+    ).rejects.toMatchObject({ code, cause: error })
+  })
+  it('does not recreate a parent removed after the write preflight', async () => {
+    const parent = join(root, 'removed')
+    mkdirSync(parent)
+    const error = Object.assign(new Error('parent disappeared'), { code: 'ENOENT' })
+    const io = {
+      ...localFsIo,
+      async writeFile() {
+        rmSync(parent, { recursive: true })
+        throw WorkspaceOpenRefusal.from(error)
+      },
+    }
+    await expect(writeWorkspaceFile(io, join(parent, 'file'), new Uint8Array())).rejects.toBe(error)
+    expect(existsSync(parent)).toBe(false)
+  })
 
   it.each([
     ['a byte that is not UTF-8', Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]), 'rewritten\n'.repeat(3)],

@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   type ChildControlStore,
   type CommitTx,
@@ -29,6 +31,8 @@ import { DDL } from './ddl.js'
 import { preparedStatement } from './prepared-statements.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
 import { syncCheckpointsToMedium } from './sqlite-durability.js'
+import { guardedTransaction, ownerConnections, recoverableLedger } from './sqlite-guard.js'
+import { preserveLedgerText } from './sqlite-utf16-bindings.js'
 import {
   assertDataDirVersion,
   checkDataDirBeforeOpen,
@@ -37,6 +41,7 @@ import {
 } from './storage-sqlite-data-dir.js'
 import { assertStoredHead, recordStoredHead } from './storage-sqlite-head.js'
 import { verifiedHeadStore } from './storage-sqlite-verified-head.js'
+import { writerLeases } from './writer-leases.js'
 
 // Re-exported from the module that uses it: a caller wanting the schema reaches for the storage
 // adapter, not for a file whose name it would have to know.
@@ -301,23 +306,41 @@ export function createSqliteStorage(opts: {
     file: opts.file,
     tablesDir: opts.tablesDir ?? join(dirname(opts.file), 'tables'),
   })
-  const db = new DatabaseSync(opts.file)
-  try {
-    return openSqliteStorage(db, opts)
-  } catch (error) {
-    // A refused or failed open must not keep the file open.
-    db.close()
-    throw error
+  const owned = ownerConnections()
+  const grants = { active: new Map<string, string>(), idle: randomUUID() }
+  const storage = recoverableLedger(
+    opts.file,
+    (db, retire) => openSqliteStorage(db, opts, owned, retire, grants),
+    owned.close,
+  )
+  const openOnce = storage.open
+  storage.open = async (key, claim) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await openOnce(key, claim)
+      } catch (error) {
+        if (!(error instanceof CoreError) || error.code !== 'E_WRITER_LEASE' || attempt >= 3) throw error
+        // Release both the transaction and the adapter's admission queue so a pending release can run.
+        await delay(10 * 2 ** attempt * (1 + Math.random()))
+      }
+    }
   }
+  return storage
 }
 
-function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqliteStorage>[0]): SqliteStorage {
+function openSqliteStorage(
+  db: DatabaseSync,
+  opts: Parameters<typeof createSqliteStorage>[0],
+  owned: ReturnType<typeof ownerConnections>,
+  retire: (error: unknown) => void,
+  grants: Parameters<typeof writerLeases>[2],
+): SqliteStorage {
   const tablesDir = opts.tablesDir ?? join(dirname(opts.file), 'tables')
-  const owned = new Map<string, DatabaseSync>()
   let closed = false
   const clock = opts.clock ?? (() => Date.now())
   // Another process (the artifact GC, a second daemon) may hold the write lock briefly: wait for it
   // instead of failing the commit. The wait is synchronous and blocks this thread for up to 5 s.
+  const checkSessionKey = preserveLedgerText(db)
   db.exec('PRAGMA busy_timeout = 5000')
   // Recheck after opening and again under the initialization lock before creating tables.
   assertDataDirVersion(db, { file: opts.file, tablesDir })
@@ -325,14 +348,10 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
   db.exec('PRAGMA synchronous = NORMAL')
   syncCheckpointsToMedium(db)
   db.exec('PRAGMA foreign_keys = ON')
-  prepareDataDir(db, { file: opts.file, tablesDir }, DDL)
+  prepareDataDir(db, { file: opts.file, tablesDir }, DDL, retire)
+  const leases = writerLeases(db, clock, grants)
   const q = {
-    lease: db.prepare('SELECT run_id, until, ttl_ms FROM writer_claims WHERE session_key = ?'),
-    upsertLease: db.prepare(
-      'INSERT INTO writer_claims (session_key, run_id, until, ttl_ms, generation) VALUES (?, ?, ?, ?, 1) ON CONFLICT(session_key) DO UPDATE SET run_id = excluded.run_id, until = excluded.until, ttl_ms = excluded.ttl_ms, generation = generation + CASE WHEN writer_claims.run_id = excluded.run_id THEN 0 ELSE 1 END',
-    ),
-    renew: db.prepare('UPDATE writer_claims SET until = ? WHERE session_key = ? AND run_id = ?'),
-    release: db.prepare('DELETE FROM writer_claims WHERE session_key = ? AND run_id = ?'),
+    lease: db.prepare('SELECT run_id, until FROM writer_claims WHERE session_key = ?'),
     session: db.prepare(
       'SELECT format_version, parent_key, boundary_seq FROM sessions WHERE session_key = ?',
     ),
@@ -372,38 +391,10 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     deleteSession: db.prepare('DELETE FROM sessions WHERE session_key = ?'),
     deleteVerifiedHead: db.prepare('DELETE FROM ledger_verified_head_v1 WHERE session_key = ?'),
   }
-  const tx = <T>(fn: () => T): T => {
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      const r = fn()
-      db.exec('COMMIT')
-      return r
-    } catch (e) {
-      db.exec('ROLLBACK')
-      throw e
-    }
-  }
+  const tx = <T>(fn: () => T): T => guardedTransaction(db, fn, retire)
 
-  function assertLease(key: SessionKey, runId: string): void {
-    const l = q.lease.get(key) as { run_id: string; until: number } | undefined
-    if (!l || l.run_id !== runId || l.until < clock())
-      throw new CoreError('E_WRITER_LEASE', 'writer lease not held', {
-        expected: l?.run_id ?? null,
-        actual: runId,
-      })
-  }
-  // Renew on write: a held lease is extended; a lapsed or missing one is taken back only while no
-  // other writer has the row and nothing was written since `claim.expectedLastSeq`.
-  function holdLease(key: SessionKey, runId: string, claim: LeaseClaim | undefined): void {
-    const l = q.lease.get(key) as { run_id: string; until: number; ttl_ms: number } | undefined
-    if (l?.run_id === runId && l.until >= clock()) {
-      if (claim) q.renew.run(clock() + l.ttl_ms, key, runId)
-      return
-    }
-    if (!claim || (l && l.run_id !== runId) || lastSeq(key) !== claim.expectedLastSeq) assertLease(key, runId)
-    q.upsertLease.run(key, runId, clock() + (claim as LeaseClaim).ttlMs, (claim as LeaseClaim).ttlMs)
-  }
   function parentOf(key: SessionKey): { key: SessionKey; boundarySeq: number } | undefined {
+    checkSessionKey?.(key)
     const s = q.session.get(key) as { parent_key: string | null; boundary_seq: number | null } | undefined
     return s?.parent_key ? { key: s.parent_key, boundarySeq: s.boundary_seq as number } : undefined
   }
@@ -412,6 +403,32 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     if (own > 0) return own
     return parentOf(key)?.boundarySeq ?? 0
   }
+  function effectiveRegisterSeq(key: SessionKey, register: string, rk: string): number | null {
+    const own = q.registerSeq.get(key, register, keyBytes(rk)) as { seq: number } | undefined
+    if (own || register === 'op.state' || !parentOf(key)) return own?.seq ?? null
+    // A missing local cell can also mean a local deletion. Walk register events newest
+    // first through each fork point; never consult the parent's current materialized row.
+    const rows = preparedStatement(
+      db,
+      'SELECT * FROM events WHERE session_key = ? AND register = ? AND seq <= ? ORDER BY seq DESC',
+    )
+    const seen = new Set<string>()
+    let upper = Number.MAX_SAFE_INTEGER
+    for (;;) {
+      if (seen.has(key) || seen.size >= 64)
+        throw new CoreError('E_LEDGER_INTEGRITY', 'invalid session ancestry')
+      seen.add(key)
+      for (const raw of rows.iterate(key, register, upper)) {
+        const event = rowToEvent(raw as unknown as Row)
+        if (registerKey(event) === rk) return isTombstone(register, event.data) ? null : event.seq
+      }
+      const parent = parentOf(key)
+      if (!parent) return null
+      key = parent.key
+      upper = Math.min(upper, parent.boundarySeq)
+    }
+  }
+
   /** Up to `take` matching rows, the parent prefix included; the caller decides what `take` means. */
   function scanRows(
     key: SessionKey,
@@ -514,39 +531,37 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
       })
     },
     async open(key, claim): Promise<OpenResult> {
-      return tx(() => {
-        const l = q.lease.get(key) as { run_id: string; until: number } | undefined
-        if (l && l.run_id !== claim.writerRunId && l.until >= clock())
-          throw new CoreError('E_WRITER_LEASE', 'session held by another writer', { holder: l.run_id })
+      const probe = await leases.probe(key)
+      const opened = tx(() => {
+        checkSessionKey?.(key)
         const created =
           Number(q.insertSession.run(key, null, null, new Date(clock()).toISOString()).changes) === 1
         const version = (q.session.get(key) as { format_version: number }).format_version
         if (version !== LEDGER_FORMAT_VERSION) throw ledgerFormatError(key, version, opts.file)
         if (created) recordStoredHead(db, key, 0, null)
-        q.upsertLease.run(key, claim.writerRunId, clock() + claim.ttlMs, claim.ttlMs)
+        const token = leases.acquire(key, claim.writerRunId, claim.ttlMs, probe)
         // New-product histories are never salvaged into an executable prefix after damage.
         assertStoredHead(db, key)
         const parent = parentOf(key)
         return {
+          token,
           lastSeq: lastSeq(key),
-          formatVersion: 1,
+          formatVersion: 1 as const,
           ...(created ? { created: true } : {}),
           ...(parent ? { parent } : {}),
         }
       })
+      const { token, ...result } = opened
+      grants.active.set(key, token)
+      return result
     },
     async commit(key, c: CommitTx) {
       if (c.opState && c.events.length === 0)
         throw new CoreError('E_STORAGE_FAULT', 'an op write needs at least one row in its batch')
       return tx(() => {
-        holdLease(key, c.expectedWriterRunId, c.claim)
+        leases.hold(key, c.expectedWriterRunId, c.claim, lastSeq)
         if (c.expectedRegisterSeq) {
-          const cur =
-            (
-              q.registerSeq.get(key, c.expectedRegisterSeq.register, keyBytes(c.expectedRegisterSeq.key)) as
-                | { seq: number }
-                | undefined
-            )?.seq ?? null
+          const cur = effectiveRegisterSeq(key, c.expectedRegisterSeq.register, c.expectedRegisterSeq.key)
           if (cur !== c.expectedRegisterSeq.seq)
             throw new CoreError('E_CAS', 'register seq mismatch', {
               register: c.expectedRegisterSeq.register,
@@ -607,25 +622,21 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     // never moved the deadline. The ttl the writer opened with is stored on the claim so a renewal
     // can extend by it without the caller having to repeat it (StorageAdapter.renew takes no ttl).
     async renew(key, runId, claim) {
-      tx(() => {
-        if (claim) return holdLease(key, runId, claim)
-        assertLease(key, runId)
-        const l = q.lease.get(key) as { ttl_ms: number }
-        q.renew.run(clock() + l.ttl_ms, key, runId)
-      })
+      tx(() => leases.hold(key, runId, claim, lastSeq, true))
     },
     async release(key, runId) {
-      q.release.run(key, runId)
+      if (tx(() => leases.release(key, runId))) grants.active.delete(key)
     },
     async discardNewSession(key, runId, claim) {
       tx(() => {
-        holdLease(key, runId, claim)
+        leases.hold(key, runId, claim, lastSeq)
         q.deleteEvents.run(key)
         q.deleteRegisters.run(key)
         q.deleteLease.run(key, runId)
         q.deleteSession.run(key)
         q.deleteVerifiedHead.run(key)
       })
+      grants.active.delete(key)
     },
     async scan(key, qy) {
       if (qy.toSeq === undefined && qy.limit === undefined)
@@ -665,6 +676,8 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     },
     async createChild(parentKey, boundarySeq, childKey) {
       tx(() => {
+        checkSessionKey?.(parentKey)
+        checkSessionKey?.(childKey)
         if (!q.session.get(parentKey) || boundarySeq > lastSeq(parentKey))
           throw new CoreError('E_STORAGE_FAULT', 'boundary beyond parent', { boundarySeq })
         const existing = q.session.get(childKey) as
@@ -689,8 +702,6 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
     async close() {
       if (closed) return
       closed = true
-      for (const d of owned.values()) d.close()
-      owned.clear()
       db.close()
     },
     coreTableNames: () =>
@@ -732,41 +743,25 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
       },
     },
     tables(owner: string): TableStore {
-      let odb = owned.get(owner)
-      if (!odb) {
-        mkdirSync(tablesDir, { recursive: true })
-        odb = new DatabaseSync(join(tablesDir, `${ownerFile(owner)}.db`))
-        try {
-          // Jobs/schedules are shared by daemon and worker, just like the ledger.
-          // Bound lock acquisition before installing the authorizer that refuses PRAGMA.
-          odb.exec('PRAGMA busy_timeout = 5000')
-          odb.exec('PRAGMA journal_mode = WAL')
-          syncCheckpointsToMedium(odb)
-          for (const row of odb.prepare('SELECT name FROM sqlite_master WHERE type = ?').all('table') as {
-            name: string
-          }[]) {
-            assertSessionTreeTableName(row.name)
-          }
-          // After the journal pragma, not before: the authorizer refuses PRAGMA to everyone.
-          confineToOwnFile(odb)
-        } catch (error) {
-          // A refused owner file is not kept open behind the error.
-          odb.close()
-          throw error
+      const file = join(tablesDir, `${ownerFile(owner)}.db`)
+      mkdirSync(tablesDir, { recursive: true })
+      const db = owned.open(file, (odb) => {
+        // Jobs/schedules are shared by daemon and worker, just like the ledger.
+        // Bound lock acquisition before installing the authorizer that refuses PRAGMA.
+        odb.exec('PRAGMA busy_timeout = 5000')
+        odb.exec('PRAGMA journal_mode = WAL')
+        syncCheckpointsToMedium(odb)
+        for (const row of odb.prepare('SELECT name FROM sqlite_master WHERE type = ?').all('table') as {
+          name: string
+        }[]) {
+          assertSessionTreeTableName(row.name)
         }
-        owned.set(owner, odb)
-      }
-      const conn = odb
+        // After the journal pragma, not before: the authorizer refuses PRAGMA to everyone.
+        confineToOwnFile(odb)
+      })
+      const use = <T>(fn: (db: DatabaseSync) => T) => owned.use(file, db, fn)
       const otx = <T>(fn: () => T): T => {
-        conn.exec('BEGIN IMMEDIATE')
-        try {
-          const r = fn()
-          conn.exec('COMMIT')
-          return r
-        } catch (e) {
-          conn.exec('ROLLBACK')
-          throw e
-        }
+        return use(() => guardedTransaction(db, fn, (error) => owned.retire(file, db, error)))
       }
       return {
         table(name: string): TableHandle {
@@ -775,24 +770,33 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
           return {
             name,
             schema: () =>
-              conn
-                .prepare('SELECT type, name, tbl_name AS "table", sql FROM sqlite_master ORDER BY type, name')
-                .all() as unknown as PersistenceSqliteSchemaObject[],
+              use(
+                (db) =>
+                  db
+                    .prepare(
+                      'SELECT type, name, tbl_name AS "table", sql FROM sqlite_master ORDER BY type, name',
+                    )
+                    .all() as unknown as PersistenceSqliteSchemaObject[],
+              ),
             exec: (sql) => {
               assertOwnedSql(sql)
-              conn.exec(sql)
+              use((db) => db.exec(sql))
             },
             run: (sql, params = []) => {
               assertOwnedSql(sql)
-              return { changes: Number(preparedStatement(conn, sql).run(...toSqlParams(params)).changes) }
+              return {
+                changes: use((db) => Number(preparedStatement(db, sql).run(...toSqlParams(params)).changes)),
+              }
             },
             all: <T>(sql: string, params: readonly unknown[] = []) => {
               assertOwnedSql(sql)
-              return preparedStatement(conn, sql).all(...toSqlParams(params)) as unknown as T[]
+              return use((db) => preparedStatement(db, sql).all(...toSqlParams(params))) as unknown as T[]
             },
             get: <T>(sql: string, params: readonly unknown[] = []) => {
               assertOwnedSql(sql)
-              return preparedStatement(conn, sql).get(...toSqlParams(params)) as unknown as T | undefined
+              return use((db) => preparedStatement(db, sql).get(...toSqlParams(params))) as unknown as
+                | T
+                | undefined
             },
             transaction: otx,
           }

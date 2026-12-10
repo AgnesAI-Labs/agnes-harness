@@ -1,6 +1,6 @@
 import type { PersistenceMetadataNamespace } from '@agnes/extension-api'
 
-export type ToolIndexRow = { name: string; description: string; schema: string }
+export type ToolIndexRow = { name: string; description: string; schema: string; remoteName?: string }
 export type ToolIndexHit = { name: string; score: number }
 
 export interface ToolIndex {
@@ -33,18 +33,24 @@ const scoreRows = (rows: ToolIndexRow[], query: string, limit: number): ToolInde
   return rows
     .map((row) => {
       const name = row.name.toLocaleLowerCase()
+      const raw = row.remoteName?.toLocaleLowerCase()
       const description = row.description.toLocaleLowerCase()
       const schema = row.schema.toLocaleLowerCase()
       const score = terms.reduce(
         (sum, term) =>
           sum +
-          (name.includes(term) ? 3 : 0) +
+          (name.includes(term) || raw?.includes(term) ? 3 : 0) +
           (description.includes(term) ? 1 : 0) +
           (schema.includes(term) ? 0.5 : 0),
         0,
       )
       // More than the maximum score of any row without an exact tool-name term.
-      return { name: row.name, score: score + (terms.includes(name) ? terms.length * 4.5 + 1 : 0) }
+      return {
+        name: row.name,
+        score:
+          score +
+          (terms.includes(name) || raw === query.trim().toLocaleLowerCase() ? terms.length * 4.5 + 1 : 0),
+      }
     })
     .filter(({ score }) => score > 0)
     .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))

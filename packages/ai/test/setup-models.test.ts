@@ -1,5 +1,6 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { fetchProviderModels } from '../src/adapters/pi/probe-models.js'
+import { isChatModelId } from '../src/chat-model.js'
 
 it.each([
   [{ context_length: 1048576, limit: { context: 262144 } }, 1048576],
@@ -182,10 +183,9 @@ it.each([
   [{ architecture: { input_modalities: ['image', 'text'] } }, ['image', 'text']],
   [{ input: ['text'] }, ['text']],
   [{}, undefined],
-  [{ input_modalities: [] }, undefined],
   [{ input_modalities: 'image' }, undefined],
-  [{ input_modalities: ['text', 'audio'] }, undefined],
-  [{ input_modalities: ['image', 'image'] }, undefined],
+  [{ input_modalities: ['text', 'audio'] }, ['text']],
+  [{ input_modalities: ['text', 'image', 'audio'] }, ['text', 'image']],
 ])('reads only declared valid input types from %j', async (metadata, input) => {
   const result = await fetchProviderModels({
     api: 'openai-completions',
@@ -193,4 +193,67 @@ it.each([
     request: async () => Response.json({ data: [{ id: 'custom', ...metadata }] }),
   })
   expect(result).toEqual({ ids: ['custom'], ...(input ? { inputs: { custom: input } } : {}) })
+})
+
+it('excludes declared non-chat inputs and side-model IDs', async () => {
+  const result = await fetchProviderModels({
+    api: 'openai-completions',
+    baseUrl: 'https://example.invalid',
+    request: async () =>
+      Response.json({
+        data: [
+          { id: 'draw', input_modalities: ['image'] },
+          { id: 'generator', architecture: { output_modalities: ['image'] } },
+          { id: 'no-input', input_modalities: [] },
+          { id: 'speak', input: ['audio'] },
+          { id: 'chat' },
+        ],
+      }),
+  })
+  expect(result).toEqual({ ids: ['chat'], excludedModelIds: ['draw', 'generator', 'no-input', 'speak'] })
+  for (const id of [
+    'agnes-sys1-1.0',
+    'relay/AGNES-SYS1preview',
+    'jev-test',
+    'Typesafe/Jev.1_13',
+    'JEV_side',
+    'FunAudioLLM/SenseVoiceSmall',
+    'FunAudioLLM/CosyVoice2-0.5B',
+    'gpt-4o-mini-tts',
+    'gpt-4o-mini-transcribe',
+    'stepaudio-3-tts',
+    'stepaudio-3-asr-max',
+    'relay:jev-model',
+    'dall-e-3',
+    'openai/dall-e-2',
+    'gpt-image-1',
+    'text-embedding-3-small',
+    'whisper-1',
+    'tts-1',
+  ])
+    expect(isChatModelId(id)).toBe(false)
+  for (const id of ['chat-ok-1', 'gpt-4o']) expect(isChatModelId(id)).toBe(true)
+})
+it('aborts a stalled listing body at the deadline', async () => {
+  vi.useFakeTimers()
+  try {
+    let signal: AbortSignal | null | undefined
+    const cancel = vi.fn()
+    const result = fetchProviderModels({
+      api: 'openai-completions',
+      baseUrl: 'https://example.invalid',
+      request: async (_, init) => {
+        signal = init?.signal
+        return new Response(new ReadableStream({ cancel }), {
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(await result).toEqual({ failure: { reason: 'timeout' } })
+    expect(signal?.aborted).toBe(true)
+    expect(cancel).toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })

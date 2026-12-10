@@ -1,6 +1,7 @@
 import { homedir } from 'node:os'
 import { dirname } from 'node:path'
 import type { SeamImplementations } from '@agnes/core'
+import { SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
 import { HostError } from '@agnes/host-common/errors'
 import { privateStateRoots } from '@agnes/host-common/paths'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
@@ -186,6 +187,7 @@ export function createWorkspaceRuntimeFactory(
         proc,
         providerId: sandboxProviderIdFrom(ctx.profile),
         ownerKey: binding.sessionKey,
+        ...(origin?.permission ? { permission: origin.permission } : {}),
         workspaceId: binding.workspaceId,
         implementation,
         requestedLevel: sandboxConfig.level,
@@ -292,10 +294,15 @@ export function createWorkspaceRuntimeFactory(
           runtime.root,
           remoteSandboxModule(ctx.profile, pkgs.modules)?.provider.id,
         )
-        const powerShell = adapters.powerShell
+        const { powerShell, powerShellUnavailable } = adapters
+        const { openProcess } = fence
         const shellCommand = powerShell
-          ? (command: string): string[] => powerShellCommand(powerShell, command)
-          : undefined
+          ? (command: string) => powerShellCommand(powerShell, command)
+          : powerShellUnavailable
+            ? () => {
+                throw powerShellUnavailable
+              }
+            : undefined
         return seamContexts.staticSeams.sandbox.forWorkspace({
           root: runtime.root,
           ...(runtime.invocation ? { invocation: runtime.invocation } : {}),
@@ -309,7 +316,10 @@ export function createWorkspaceRuntimeFactory(
           requiredFileIsolation: requiresFileIsolation,
           ...(providerId === RELEASE_DEFAULTS.sandboxProvider ? {} : { providerId }),
           exec: fence.exec,
-          openProcess: fence.openProcess,
+          openProcess: (argv, opts) =>
+            powerShellUnavailable && argv[0] === SHELL_STDIN_SENTINEL
+              ? Promise.reject(powerShellUnavailable)
+              : openProcess(argv, opts),
           binding: fence.binding,
         })
       },

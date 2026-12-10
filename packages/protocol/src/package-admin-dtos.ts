@@ -36,6 +36,7 @@ export type {
   PackageCatalogGetParams,
   PackageCatalogListParams,
   PackageCatalogPage,
+  PackageCollectionSummary,
   PackageCommunityCompatibility,
   PackageCommunityProvides,
   PackageCommunityPublishTimestamp,

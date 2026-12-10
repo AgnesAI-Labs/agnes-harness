@@ -80,9 +80,18 @@ Create a new cloud session after upgrading B and the plugin. Eligible existing s
 
 The connection screen discovers the sandbox from the selected credential. It has no manual address field. A legacy `?remote=` link selects an explicit backend origin and requires an existing credential binding for that exact origin in the same browser. A direct service origin looks like `https://harness.example.com:8443`. A fresh browser should use the credential discovery flow on a deployment that supports it. Keep Keys and temporary capabilities out of the link.
 
-To use a deployment-specific discovery broker, set `AGH_LLMSG_API_BASE_URL` in **A's daemon environment** to the operator-provided HTTPS origin, such as `https://broker.example.com`. Give the scheme, host and optional port. Restart A's daemon to apply changes. This setting is independent of B's model gateway base. An explicit override remains authoritative when it is invalid or unreachable.
+Without an explicit discovery broker, A's daemon selects the default origin from the managed Key prefix:
 
-A's daemon sends `POST /llmsg/api/agh/connection` with body `{}` and the managed LLMSG Key as a bearer credential. The broker discovers an existing sandbox and returns its bound HTTPS origin and a platform traffic token. A keeps this token in its daemon and launcher and uses it to relay authorized sandbox traffic. A rejected Key needs credential correction. HTTP 409 means the sandbox is unavailable. For HTTP 429, wait for the rate limit to clear before reconnecting.
+| Key | Default discovery origin |
+| --- | --- |
+| Default/legacy `agh_sk_` Keys and `agh_sk_lgl_` | `https://api.llm.sg` |
+| `agh_sk_pgl_` | `https://platform-backend.agnes-ai.com` |
+| `agh_sk_pcn_` | `https://platform-backend.agnes-ai.cn` |
+| `agh_sk_lcn_` | No production default yet; reject with “cloud connection service is not configured” before sending the Key |
+
+To use a deployment-specific discovery broker, set `AGH_LLMSG_API_BASE_URL` in **A's daemon environment** to the operator-provided HTTPS origin, such as `https://broker.example.com`. Give the scheme, host and optional port. Restart A's daemon to apply changes. This explicit override takes precedence over every Key prefix, including `agh_sk_lcn_`, and is independent of B's model gateway base. It remains authoritative when invalid or unreachable. A failed default request also never falls back to another region or product domain.
+
+A's daemon uses the managed Key as a bearer credential and chooses the connection path by Key type: LLMSG (default/legacy Keys, `agh_sk_lgl_` and `agh_sk_lcn_`) uses `/llmsg/api/agh/connection`; Platform (`agh_sk_pgl_` and `agh_sk_pcn_`) uses `/api/agh/connection`. An explicit `AGH_LLMSG_API_BASE_URL` keeps the user-configured origin, with the path still selected by this rule regardless of the hostname. Automatic discovery sends a `POST` request with body `{}`. The broker discovers an existing sandbox and returns its bound HTTPS origin and a platform traffic token. A keeps this token in its daemon and launcher and uses it to relay authorized sandbox traffic. A rejected Key needs credential correction. HTTP 409 means the sandbox is unavailable. For HTTP 429, wait for the rate limit to clear before reconnecting.
 
 The workbench address retains the local page or settings section and the workspace selected for a local draft or named by a Skills link. Reload restores that destination. Browser Back and Forward revisit the local destination or cloud conversation in the address. Reloading a new cloud conversation returns to its draft view. Returning to Local restores the page you left, including after reloading while Cloud is selected. Reconnecting to the same cloud deployment restores its selected conversation.
 

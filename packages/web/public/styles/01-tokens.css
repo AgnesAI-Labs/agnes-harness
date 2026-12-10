@@ -500,6 +500,10 @@
     --s24: 24px;
     --s32: 32px;
     --s48: 48px;
+    --brand-flow-offset: 0rem;
+    --brand-flow-start: -12rem;
+    --brand-flow-end: 10rem;
+    --agh-workbench-block-margin: 0px;
     --chat-content-width: 57.5rem;
     --composer-card-max-width: calc(var(--chat-content-width) + 2rem);
     --admin-content-width: 70rem;
@@ -538,37 +542,26 @@
     --font-weight-medium: 500;
     --font-weight-semibold: 600;
     --font-weight-bold: 700;
-    /* Motion is short (160–320ms) and moves only transform and opacity. Presses and tab changes
-     ease out; disclosures, menus, dialogs, side panels and the switch knob settle on a slight
-     spring (about 8% overshoot). Exits take 60% of the entrance and never bounce. Keyboard-opened
-     surfaces do not animate, and everything is gated by prefers-reduced-motion below. */
     --motion-fast: 120ms;
     --motion-base: 200ms;
     --motion-short: 160ms;
-    --motion-medium: 260ms;
-    --motion-long: 320ms;
+    --motion-medium: var(--motion-base);
+    --motion-long: 220ms;
     --motion-exit: 0.6;
+    --motion-layer-exit: var(--motion-short);
+    --motion-sidebar-label: 100ms;
+    --motion-feedback-hold: 1.6s;
+    --motion-feedback-exit: 240ms;
     --motion-breathe: 2.4s;
-    --motion-ease: cubic-bezier(0.2, 0, 0, 1);
-    --motion-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-    --motion-spring: linear(
-      0,
-      0.009,
-      0.035 2.1%,
-      0.141 4.4%,
-      0.723 12.9%,
-      0.938 16.7%,
-      1.017 19.4%,
-      1.067 22.9%,
-      1.079 25.6%,
-      1.075 28.6%,
-      1.021 39.4%,
-      1.003 45.8%,
-      0.997 53.3%,
-      1
-    );
-    /* A press is a slight shrink and darken; no glow, ripple or shadow animates. */
-    --press-scale: 0.97;
+    --agh-scroll-tab-width: 9rem;
+    --agh-scroll-tab-width-zh: 6.5rem;
+    --ease-fluid-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-fluid-spring: cubic-bezier(0.32, 0.72, 0, 1);
+    --ease-fluid-in: cubic-bezier(0.4, 0, 1, 1);
+    --motion-ease: var(--ease-fluid-out);
+    --motion-ease-out: var(--ease-fluid-out);
+    --motion-spring: var(--ease-fluid-spring);
+    --press-scale: 0.985;
     --press-dim: 0.96;
     --transition-fast: var(--motion-fast) var(--motion-ease);
     --transition: var(--motion-base) var(--motion-ease);
@@ -606,9 +599,8 @@
     --tracking-title: 0;
   }
 
-  /* The ring belongs to keyboard navigation. After a pointer action nothing draws it, including on
-   a control that script focused in response to the click; text fields keep their own focus style. */
-  :root[data-agnes-input="pointer"] {
+  /* Pointer-triggered focus scopes the ring override to the focused control and its wrapper. */
+  [data-agnes-pointer-focus] {
     --focus-outline: 0 solid transparent;
     --focus-line: 0 0 0 0 transparent;
     --focus-line-inset: inset 0 0 0 0 transparent;

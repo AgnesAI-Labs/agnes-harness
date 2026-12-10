@@ -225,6 +225,8 @@ export function SessionSearch({
   }
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.nativeEvent.isComposing) return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (target?.closest('button, a, [role="button"]')) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (!rows.length) return
       event.preventDefault()
@@ -351,25 +353,34 @@ export function SessionSearch({
             </div>
           ))}
         </div>
-        <p className="session-search-status" role="status" data-testid="session-search-status">
-          {status === 'error'
-            ? t('home.search.unavailable')
-            : status === 'loading'
-              ? t('home.search.searching')
-              : searching && status === 'done' && !rows.length
-                ? t('home.search.empty')
-                : !searching && !rows.length
-                  ? t('home.search.hint')
+        <div className={rows.length ? 'session-search-meta' : 'session-search-empty'}>
+          {!rows.length && (
+            <span className="session-search-empty-icon" aria-hidden="true">
+              <Icon name="search" size={18} />
+            </span>
+          )}
+          <p className="session-search-status" role="status" data-testid="session-search-status">
+            {status === 'error'
+              ? t('home.search.unavailable')
+              : status === 'loading'
+                ? t('home.search.searching')
+                : !rows.length
+                  ? searching && status === 'done'
+                    ? t('home.search.empty')
+                    : !searching
+                      ? t('home.search.hint')
+                      : ''
                   : truncated
                     ? t('home.search.capped')
                     : ''}
-        </p>
-        {!searching && total !== undefined && (
-          // Reuse the quiet status-line styling; the footer row stays for paging and key hints.
-          <p className="session-search-status" data-testid="session-search-total">
-            {t('home.search.total', { count: total })}
           </p>
-        )}
+          {!searching && total !== undefined && (
+            // Reuse the quiet status-line styling; the footer row stays for paging and key hints.
+            <p className="session-search-status session-search-total" data-testid="session-search-total">
+              {t('home.search.total', { count: total })}
+            </p>
+          )}
+        </div>
         <div className="session-search-footer">
           {next && (status === 'done' || status === 'error') ? (
             <Button

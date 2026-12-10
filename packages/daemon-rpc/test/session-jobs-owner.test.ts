@@ -83,6 +83,30 @@ it('lets the session owner stop an agent job through RPC while other principals,
     intruder = endpoint('intruder')
   const denied = { error: { data: { code: 'CAPABILITY_DENIED' } } }
   try {
+    const openProcess = tool.sandbox.openProcess
+    tool.sandbox.openProcess = async () => {
+      throw Object.assign(new Error('private process details'), {
+        code: 'SANDBOX_UNAVAILABLE',
+        reason: 'windows-conpty-unavailable',
+      })
+    }
+    const input = { operation: 'open', shell: 'pwsh', commandId: 'refused-open' }
+    const refusedOpen = {
+      error: { data: { code: 'SANDBOX_UNAVAILABLE', reason: 'windows-conpty-unavailable' } },
+    }
+    expect(await owner.control(input)).toMatchObject(refusedOpen)
+    tool.sandbox.openProcess = openProcess
+    expect(await owner.control(input)).toMatchObject(refusedOpen)
+    expect(processes).toHaveLength(0)
+
+    tool.sandbox.openProcess = async () => {
+      throw new Error('uncertain startup outcome')
+    }
+    expect(await owner.control({ ...input, commandId: 'unknown-open' })).toMatchObject({
+      error: { data: { code: 'OUTCOME_UNKNOWN' } },
+    })
+    tool.sandbox.openProcess = openProcess
+
     const agent = await jobs.openTerminal(tool, 'bash')
     const opened = await owner.control({ operation: 'open', commandId: 'open' })
     const human = (opened as { result: { output: { id: string; owner: string } } }).result.output

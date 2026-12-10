@@ -20,5 +20,6 @@ export const VENDOR_ENTRY_NAMES = new Set([
   'web-locale-catalog',
   'goal-renderers',
   'interaction-renderer',
+  'channel-draft-state',
   'presentation-renderers',
 ])

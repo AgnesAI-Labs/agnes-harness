@@ -14,6 +14,8 @@ describe('compaction prompts', () => {
     ])
       expect(SUMMARY_SYSTEM).toContain(section)
     expect(SUMMARY_SYSTEM).toMatch(/never invent/i)
+    expect(SUMMARY_SYSTEM).toContain('neutral, concise English technical prose')
+    expect(SUMMARY_SYSTEM).toContain('Never apply them to the summary itself')
   })
 
   it('builds initial and iterative variants with optional turn prefix', () => {
@@ -31,9 +33,11 @@ describe('compaction prompts', () => {
     expect(update.prefix).toContain('turn continues below')
     expect(Object.values(initial).join('\n')).not.toMatch(/\{\{(?:HISTORY|PREVIOUS_SUMMARY)\}\}/)
     expect(Object.values(update).join('\n')).not.toMatch(/\{\{(?:HISTORY|PREVIOUS_SUMMARY)\}\}/)
-    expect(update.system.endsWith('Additional instructions (highest priority):\nkeep all file paths')).toBe(
-      true,
-    )
+    expect(
+      update.system.endsWith(
+        'Additional focus within the required English summary format:\nkeep all file paths',
+      ),
+    ).toBe(true)
   })
 })
 

@@ -29,8 +29,8 @@ const setup = (provider: Provider) => setupWith(provider, (options) => Kernel.cr
 
 afterEach(closeKernels)
 
-describe('a cancelled child can still write after its record turns terminal', () => {
-  it('cancel() returns with a terminal record while the in-flight run keeps appending', async () => {
+describe('cancelled child trace settlement', () => {
+  it('cancel() waits for the terminal record and final child rows', async () => {
     const { storage, parent } = await setup(hangingProvider())
     const handle = await spawnChild(parent, 'child work')
     const slow = slowCommits(storage, () => handle.key)
@@ -46,12 +46,11 @@ describe('a cancelled child can still write after its record turns terminal', ()
     const record = await storage.lookupByKey(handle.key)
     expect(record?.state).toBe('cancelled')
     const atCancel = (await childRows(storage, handle.key)).length
-    expect((await childRows(storage, handle.key)).map((e) => e.type)).not.toContain('turn/end')
+    expect((await childRows(storage, handle.key)).map((e) => e.type)).toContain('turn/end')
 
     await running
     const after = await childRows(storage, handle.key)
-    // The terminal record plus an empty scan is therefore not proof the child ledger is settled.
-    expect(after.length).toBeGreaterThan(atCancel)
+    expect(after.length).toBe(atCancel)
     expect(after.map((e) => e.type)).toContain('turn/end')
   })
 

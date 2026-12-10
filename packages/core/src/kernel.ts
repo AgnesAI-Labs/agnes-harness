@@ -47,9 +47,8 @@ import { readRoleDelegation } from './child/role-snapshot.js'
 import { type ChildRolePort, ROLE_DELEGATION, type RoleDelegation } from './child/roles.js'
 import { bindChildFactory } from './child/sessions.js'
 import { bindChildSessionToolFilter, narrowedRuntime, sessionToolView } from './child/tool-filter.js'
-import { type DispatchContext, HookEngine } from './hooks/engine.js'
+import { type DispatchContext, HookEngine, sessionHookPorts } from './hooks/engine.js'
 import { LoopEventRegistry } from './loop/events.js'
-import { hookSideCallFactory } from './loop/scoped-side-call.js'
 import { bindRefinement, captureRefinement } from './refinement/capture.js'
 import type { RefinementDeps } from './refinement/scheduler.js'
 import type { RefinementTriggerSink } from './refinement/triggers.js'
@@ -209,6 +208,7 @@ export type KernelOptions = {
 }
 export type { RuntimePromptPreload } from './runtime/current.js'
 export type SessionOptions = {
+  scopedPermission?: boolean
   roleDelegation?: RoleDelegation
   /**
    * Hold calls whose shell text trips an outward command rule for a person, and refuse terminals and
@@ -383,7 +383,7 @@ export class Kernel {
         diag: (name, data) => logger.warn(`x/core/${name}`, data as never),
         eventsPerTurn: preset.ext.eventsPerTurn,
         platform: this.platform,
-        ...(session ? { sideCallFor: hookSideCallFactory(session) } : {}),
+        ...sessionHookPorts(session),
         toolResultMaxBytes: preset.tools.outputMaxBytes,
         ...(this.o.hookLeaseFor ? { leaseFor: this.o.hookLeaseFor } : {}),
         ...(this.o.retainSessionRefIdentity
@@ -454,13 +454,9 @@ export class Kernel {
     if (isProfileDecisionJournal(key))
       return Promise.reject(new CoreError('E_ENVELOPE', 'Reserved decision journal scope'))
     if (this.construction.signal.aborted) return Promise.reject(new CoreError('E_CLOSED', 'kernel closed'))
-    const creating = this.openSession(key, so)
-    this.creating.add(creating)
-    void creating.then(
-      () => this.creating.delete(creating),
-      () => this.creating.delete(creating),
-    )
-    return creating
+    const opened = this.openSession(key, so).finally(() => this.creating.delete(opened))
+    this.creating.add(opened)
+    return opened
   }
 
   private async bindSessionScope(session: SessionImpl, options: SessionOptions): Promise<void> {
@@ -766,6 +762,7 @@ export class Kernel {
         ...(so.childWorkspaceRuntime ? { childWorkspaceRuntime: so.childWorkspaceRuntime } : {}),
         ids: this.ids,
         clock: this.clock,
+        ...(so.scopedPermission ? { scopedPermission: true } : {}),
         actor: so.actor,
         resolvedProfileHash: so.resolvedProfileHash,
         ...(so.resolvedPresetHash ? { resolvedPresetHash: so.resolvedPresetHash } : {}),

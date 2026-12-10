@@ -3,7 +3,14 @@ import { clipUtf16 as clip } from './clip.js'
 
 type NoticeNode = Extract<
   UINode,
-  { kind: 'ledger-recovery' | 'tool-source-pending' | 'workspace-undo' | 'memory-external-change' }
+  {
+    kind:
+      | 'contribute-conflict'
+      | 'ledger-recovery'
+      | 'tool-source-pending'
+      | 'workspace-undo'
+      | 'memory-external-change'
+  }
 >
 
 /**
@@ -12,6 +19,22 @@ type NoticeNode = Extract<
  * memory files changed outside the memory provider before an injection. A malformed row projects to nothing.
  */
 export function noticeNode(type: string, id: string, seq: number, data: unknown): NoticeNode | undefined {
+  if (type === 'x/core/contribute-conflict') {
+    const value = data as { key?: unknown; ops?: unknown } | null
+    if (
+      typeof value?.key !== 'string' ||
+      !Array.isArray(value.ops) ||
+      !value.ops.every((op) => typeof op === 'string')
+    )
+      return
+    return {
+      kind: 'contribute-conflict',
+      id,
+      seq,
+      key: clip(value.key, 256),
+      ops: value.ops.map((op) => clip(op, 128)),
+    }
+  }
   if (type === 'x/core/ledger-tail-recovered') {
     const recovery = data as { diagnosticId?: unknown; validThroughSeq?: unknown }
     if (typeof recovery.diagnosticId !== 'string' || !Number.isSafeInteger(recovery.validThroughSeq))

@@ -1,4 +1,5 @@
 import { CoreError } from '@agnes/core-common/types'
+import { processReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import {
   SLOT_NAMES,
   validateAgainst,
@@ -6,11 +7,13 @@ import {
   type RequestMessage as WireMessage,
 } from '@agnes/protocol'
 import { RequestBody as WireSchema } from '@agnes/protocol/gen/model'
+import { inheritDelegatedModelMessages } from '@agnes/protocol/input-author'
 import {
   auxiliaryVisionSettledForProvider,
   requestMediaForProvider,
   requestMemoryRevision,
 } from './derive.js'
+import { authorizedLegacyImage, legacyImageLabel } from './legacy-image-surface.js'
 import { isLedgerRequest, type LedgerRequest, type RequestMessage } from './mint.js'
 
 type ProviderMediaBlock =
@@ -96,7 +99,7 @@ export function toProviderRequest(
     messages: req.messages.map((message) => {
       const media = mediaBySeq.get(message.seq) ?? []
       if (media.length > 0) mediaBySeq.delete(message.seq)
-      return toWireMessage(message, media)
+      return toWireMessage(message, media, o.sessionKey)
     }),
     tools: req.tools.map((t) => ({
       name: t.name,
@@ -110,10 +113,15 @@ export function toProviderRequest(
     throw new CoreError('E_ENVELOPE', 'request media has no matching tool-result message')
   const checked = validateAgainst<WireBody>(WireSchema, body)
   if (!checked.ok) throw new CoreError('E_ENVELOPE', 'derived request does not match provider wire schema')
+  inheritDelegatedModelMessages(req.messages, checked.value.messages)
   return checked.value
 }
 
-function toWireMessage(m: RequestMessage, media: readonly ProviderMediaBlock[]): WireMessage {
+function toWireMessage(
+  m: RequestMessage,
+  media: readonly ProviderMediaBlock[],
+  session: string,
+): WireMessage {
   if (m.role === 'tool') {
     // Core carries one tool result per message; the wire shape names the call on the message
     // itself, and the text — envelope and all — becomes its single content block.
@@ -122,15 +130,19 @@ function toWireMessage(m: RequestMessage, media: readonly ProviderMediaBlock[]):
     // shown a result that answers nothing is worse than a turn that stops with a reason.
     if (first?.type !== 'tool_result')
       throw new CoreError('E_ENVELOPE', 'tool message without a tool_result block', { seq: m.seq })
-    if (m.content.length !== 1)
-      throw new CoreError('E_ENVELOPE', 'tool-result content lacks provider media authority', {
-        seq: m.seq,
-      })
+    const legacy = m.content.slice(1).flatMap((b): ProviderMediaBlock[] => {
+      if (b.type !== 'image' || !authorizedLegacyImage(b, session, m.seq))
+        throw new CoreError('E_ENVELOPE', 'tool-result content lacks provider media authority', {
+          seq: m.seq,
+        })
+      return [{ type: 'text', text: legacyImageLabel }, b]
+    })
     return {
       role: 'tool_result',
       toolUseId: first.toolUseId,
-      content: [{ type: 'text', text: first.text }, ...media],
+      content: [{ type: 'text', text: first.text }, ...legacy, ...media],
       isError: first.isError,
+      ...processReceipt(first),
     }
   }
   if (m.role === 'assistant') {

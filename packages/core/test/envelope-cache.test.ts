@@ -28,10 +28,10 @@ const node = (seq: number, text: string): SurfaceNode => ({
 describe('envelope wrapping memo', () => {
   it('keeps different nonces for one node in separate entries', () => {
     const memo = createEnvelopeCache()
-    memo.set('12\0first', ['first wrapping'])
-    memo.set('12\0second', ['second wrapping'])
-    expect(memo.get('12\0first')).toEqual(['first wrapping'])
-    expect(memo.get('12\0second')).toEqual(['second wrapping'])
+    memo.set('12\0first', [{ text: 'first wrapping', source: 'first', dataNote: false }])
+    memo.set('12\0second', [{ text: 'second wrapping', source: 'second', dataNote: false }])
+    expect(memo.get('12\0first')).toEqual([{ text: 'first wrapping', source: 'first', dataNote: false }])
+    expect(memo.get('12\0second')).toEqual([{ text: 'second wrapping', source: 'second', dataNote: false }])
   })
 
   it('renders a loop-supplied node (non-positive seq) from its own text every time', () => {

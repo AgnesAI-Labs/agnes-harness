@@ -1,5 +1,5 @@
 import { SettingsModelExtras } from '@agnes/web-admin/settings/model-extras'
-import { SettingsPages } from '@agnes/web-admin/settings/pages'
+import { SettingsPages, SettingsPrimaryModel } from '@agnes/web-admin/settings/pages'
 import { SettingsGeneralExtras } from '@agnes/web-admin/settings/system-prompt'
 import {
   dshSlotSpec,
@@ -122,9 +122,11 @@ export function mountSettingsPaneRegion(
         <SettingsPaneBuiltin
           pane={pane}
           {...(locale ? { translate: (key: string) => locale.t(key) } : {})}
-          // The General page carries personalization extras; the Model page carries specialized models.
+          // General carries personalization extras; Model carries the new-session default model and specialized models.
           {...(pane === 'appearance' ? { extras: <SettingsGeneralExtras /> } : {})}
-          {...(pane === 'model' ? { extras: <SettingsModelExtras /> } : {})}
+          {...(pane === 'model'
+            ? { primaryModel: <SettingsPrimaryModel />, extras: <SettingsModelExtras /> }
+            : {})}
         />
       ),
     )

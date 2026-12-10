@@ -16,6 +16,7 @@ export type ProviderCatalogueFailure = Readonly<{
 /** IDs and valid window and output limits from a bounded model-list request, or why there were none. */
 export type ProviderModels =
   | Readonly<{
+      excludedModelIds?: readonly string[]
       ids: readonly string[]
       contextWindows?: Readonly<Record<string, number>>
       maxTokens?: Readonly<Record<string, number>>
@@ -34,23 +35,27 @@ function object(value: unknown): value is Record<string, unknown> {
 const positiveSafeInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 
-/** A complete declaration only: an unknown or malformed modality is not capability evidence. */
-function modelInput(item: Record<string, unknown>): ModelRecord['input'] | undefined {
+/** Null is an explicit non-chat declaration. Undefined leaves the endpoint without modality evidence. */
+function modelInput(item: Record<string, unknown>): ModelRecord['input'] | null | undefined {
+  const output =
+    item.output_modalities ??
+    (object(item.architecture) ? item.architecture.output_modalities : undefined) ??
+    item.output
+  if (Array.isArray(output) && !output.includes('text')) return null
   const value =
     item.input_modalities ??
     (object(item.architecture) ? item.architecture.input_modalities : undefined) ??
     item.input
-  return Array.isArray(value) &&
-    value.length > 0 &&
-    value.length <= 2 &&
-    new Set(value).size === value.length &&
-    value.every((one) => one === 'text' || one === 'image')
-    ? ([...value] as ModelRecord['input'])
-    : undefined
+  if (!Array.isArray(value)) return undefined
+  if (!value.includes('text')) return null
+  return [...new Set(value.filter((one): one is 'text' | 'image' => one === 'text' || one === 'image'))]
 }
 
 /** The parsed body, or `invalid` (oversized, not UTF-8) / `not-json` (does not parse). */
-async function boundedJson(response: Response): Promise<{ value: unknown } | ProviderCatalogueFailure> {
+async function boundedJson(
+  response: Response,
+  signal: AbortSignal,
+): Promise<{ value: unknown } | ProviderCatalogueFailure> {
   const length = Number(response.headers.get('content-length'))
   if (Number.isFinite(length) && length > MAX_CATALOG_BYTES) {
     await response.body?.cancel().catch(() => undefined)
@@ -58,6 +63,11 @@ async function boundedJson(response: Response): Promise<{ value: unknown } | Pro
   }
   if (!response.body) return { reason: 'not-json' }
   const reader = response.body.getReader()
+  const cancel = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  signal.addEventListener('abort', cancel, { once: true })
+  if (signal.aborted) cancel()
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let bytes = 0
   let text = ''
@@ -76,6 +86,7 @@ async function boundedJson(response: Response): Promise<{ value: unknown } | Pro
   } catch {
     return { reason: 'invalid' }
   } finally {
+    signal.removeEventListener('abort', cancel)
     reader.releaseLock()
   }
   try {
@@ -140,7 +151,12 @@ export async function fetchProviderModels(options: {
     else if (options.api === 'google-generative-ai') headers['x-goog-api-key'] = credential
     else headers.Authorization = `Bearer ${credential}`
   }
-  const timeout = AbortSignal.timeout(30_000)
+  const controller = new AbortController()
+  const timer = setTimeout(
+    () => controller.abort(new DOMException('Catalogue deadline', 'TimeoutError')),
+    15_000,
+  )
+  const timeout = controller.signal
   const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
   const read = async (target: URL): Promise<ProviderModels> => {
     let response: Response
@@ -155,6 +171,14 @@ export async function fetchProviderModels(options: {
     } catch (error) {
       return failed(timeout.aborted || (error as Error)?.name === 'TimeoutError' ? 'timeout' : 'network')
     }
+    if (signal.aborted) {
+      void response.body?.cancel().catch(() => undefined)
+      return failed(timeout.aborted ? 'timeout' : 'network')
+    }
+    if (response.redirected) {
+      void response.body?.cancel().catch(() => undefined)
+      return failed('redirect')
+    }
     if (!response.ok || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
       await response.body?.cancel().catch(() => undefined)
       if (credential !== undefined && (response.status === 401 || response.status === 403))
@@ -162,16 +186,19 @@ export async function fetchProviderModels(options: {
       if (response.status >= 300 && response.status < 400) return failed('redirect', response.status)
       return response.ok ? failed('not-json') : failed('http', response.status)
     }
-    const body = await boundedJson(response)
+    const body = await boundedJson(response, signal)
+    if (signal.aborted) return failed(timeout.aborted ? 'timeout' : 'network')
     if (!('value' in body)) return failed(body.reason)
     if (!object(body.value)) return failed('invalid')
     const data = body.value.data ?? body.value.models
     if (Array.isArray(data) && data.length === 0) return failed('empty')
     if (!Array.isArray(data) || data.length > MAX_MODELS) return failed('invalid')
+    const excludedModelIds: string[] = []
     const ids: string[] = []
     const contexts: [string, number][] = []
     const outputs: [string, number][] = []
     const inputs: [string, readonly ModelRecord['input'][number][]][] = []
+    const seen = new Set<string>()
     for (const item of data) {
       if (!object(item)) return failed('invalid')
       // Gemini lists resource names (models/{id}); OpenAI/Anthropic list plain ids.
@@ -186,8 +213,14 @@ export async function fetchProviderModels(options: {
         (credential !== undefined && id.includes(credential))
       )
         return failed('invalid')
-      ids.push(id)
+      if (seen.has(id)) return failed('invalid')
+      seen.add(id)
       const input = modelInput(item)
+      if (input === null) {
+        excludedModelIds.push(id)
+        continue
+      }
+      ids.push(id)
       if (input) inputs.push([id, input])
       const contextWindow = [
         item.context_length,
@@ -198,24 +231,39 @@ export async function fetchProviderModels(options: {
       if (contextWindow !== undefined) contexts.push([id, contextWindow])
       if (positiveSafeInteger(item.max_output_tokens)) outputs.push([id, item.max_output_tokens])
     }
-    if (new Set(ids).size !== ids.length) return failed('invalid')
     return {
       ids: Object.freeze(ids),
+      ...(excludedModelIds.length ? { excludedModelIds } : {}),
       ...(contexts.length ? { contextWindows: Object.freeze(Object.fromEntries(contexts)) } : {}),
       ...(outputs.length ? { maxTokens: Object.freeze(Object.fromEntries(outputs)) } : {}),
       ...(inputs.length ? { inputs: Object.freeze(Object.fromEntries(inputs)) } : {}),
     }
   }
-  if (options.api !== 'openai-completions') return read(url)
-  // Anything but a usable id list from the detail listing falls back to the plain one, whose answer is final.
-  // A deadline or a caller's abort ends the probe instead: a second request would only repeat it.
-  try {
-    const detailed = await read(detailUrl)
-    if ('ids' in detailed || detailed.failure.reason === 'timeout' || options.signal?.aborted) return detailed
-  } catch (error) {
-    if (!(error instanceof ApiKeyProviderError) || timeout.aborted || options.signal?.aborted) throw error
+  const probe = async () => {
+    if (options.api !== 'openai-completions') return read(url)
+    // Anything but a usable id list from the detail listing falls back to the plain one, whose answer is final.
+    // A deadline or a caller's abort ends the probe instead: a second request would only repeat it.
+    try {
+      const detailed = await read(detailUrl)
+      if ('ids' in detailed || ['timeout', 'redirect'].includes(detailed.failure.reason) || signal.aborted)
+        return detailed
+    } catch (error) {
+      if (!(error instanceof ApiKeyProviderError) || timeout.aborted || options.signal?.aborted) throw error
+    }
+    return read(url)
   }
-  return read(url)
+  let aborted!: () => void
+  const interrupted = new Promise<ProviderModels>((resolve) => {
+    aborted = () => resolve(failed(timeout.aborted ? 'timeout' : 'network'))
+    signal.addEventListener('abort', aborted, { once: true })
+  })
+  try {
+    if (signal.aborted) return failed('network')
+    return await Promise.race([probe(), interrupted])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', aborted)
+  }
 }
 
 /** Reachability only. Response contents never become catalogue or capability evidence. */

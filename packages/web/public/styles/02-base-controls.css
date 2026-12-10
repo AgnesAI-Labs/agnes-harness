@@ -105,6 +105,14 @@
     font-family: var(--font-sans);
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  @media (min-width: 901px) {
+    body[data-agnes-region="app"]:not([data-agh-backend-frame="cloud"]) {
+      background: var(--agnes-bg-app-sidebar);
+    }
   }
   /* Selection carries a tint of the accent so it reads as the user's own mark on any surface. */
   ::selection {
@@ -148,7 +156,7 @@
     left: 0.75rem;
     padding: 0.625rem 0.75rem;
     border-radius: var(--radius-lg);
-    color: var(--agnes-text-inverse);
+    color: var(--agnes-button-primary-content);
     background: var(--agnes-button-primary-bg);
     transform: translateY(-180%);
     transition: transform var(--transition-fast);

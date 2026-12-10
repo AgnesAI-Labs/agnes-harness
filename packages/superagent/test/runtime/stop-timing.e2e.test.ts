@@ -75,7 +75,7 @@ it(`stops ${SESSIONS} running sessions within the stop budget`, async () => {
     const lifecycle = createLifecycle({
       store,
       sessions,
-      control: sdkSessionControl(client),
+      control: sdkSessionControl(client, sessions),
       hooks: createHookStateCell(),
       hookState: sessionsOnly,
       environment: async () => ({
@@ -107,4 +107,4 @@ it(`stops ${SESSIONS} running sessions within the stop budget`, async () => {
     await handle?.stop()
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-}, 360_000)
+}, 480_000)

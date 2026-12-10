@@ -1,4 +1,4 @@
-import { revokeContributionOwner, updateContributionAvailability } from '@agnes/web-client'
+import { homeNavigation, revokeContributionOwner, updateContributionAvailability } from '@agnes/web-client'
 import {
   normalizeRuntimeError,
   type PluginRuntimeError,
@@ -18,6 +18,15 @@ import type {
 } from './reconcile/contracts.js'
 import { createReconcileLifecycle } from './reconcile/lifecycle.js'
 import { createRosterNavigation } from './reconcile/navigation.js'
+import {
+  ensureInputWatcher,
+  isChatModule,
+  isRealBrowser,
+  isSidebarModule,
+  nextFrame,
+  waitForChatView,
+  waitForInteractionQuiet,
+} from './reconcile/priority.js'
 import { validDocumentAdmission } from './reconcile/roster.js'
 import { prepareDocumentStyles } from './reconcile/styles.js'
 
@@ -417,7 +426,15 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       fail(rowId, state, 'row-alias')
     }
     if (!reloads) return waits
-    for (const [rowId, mod] of wanted) {
+    const prioritizeNav = isRealBrowser()
+    const entries = [...wanted.entries()]
+    if (prioritizeNav) {
+      const rankOf = (mod: ReadyClientModule) => (mod.homeEntries?.length ? 0 : isSidebarModule(mod) ? 1 : 2)
+      entries.sort(([, a], [, b]) => rankOf(a) - rankOf(b))
+    }
+    const homeEntryWaits: Promise<void>[] = []
+    const navWaits: Promise<void>[] = []
+    for (const [rowId, mod] of entries) {
       if (blockedRows.has(rowId)) continue
       const state = stateOf(rowId)
       state.rosterPresent = true
@@ -483,9 +500,51 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       }
       // Exact same-authority HMR can keep the mounted release until replacement is ready.
       state.retainsMountedDuringAttempt = unchanged
-      const applied = applyTarget(rowId, state, mod)
+      const activeHome = homeNavigation.getSnapshot()
+      const onHomePage = !!activeHome
+      if (prioritizeNav) ensureInputWatcher()
+      const isSelectedHomeEntry = Boolean(
+        activeHome && mod.homeEntries?.some((entry) => entry.id === activeHome.id),
+      )
+      const deferOffscreen =
+        !forced && prioritizeNav && !mod.homeEntries?.length && !isSidebarModule(mod) && onHomePage
+      const gates =
+        !prioritizeNav || forced
+          ? undefined
+          : mod.homeEntries?.length
+            ? onHomePage && !isSelectedHomeEntry
+              ? { beforeActivate: (signal: AbortSignal) => waitForInteractionQuiet(signal) }
+              : undefined
+            : isSidebarModule(mod)
+              ? homeEntryWaits.length || onHomePage
+                ? {
+                    beforeActivate: (signal: AbortSignal) =>
+                      (homeEntryWaits.length ? Promise.allSettled([...homeEntryWaits]) : Promise.resolve())
+                        .then(() => (onHomePage ? waitForInteractionQuiet(signal) : Promise.resolve()))
+                        .then(() => nextFrame(signal)),
+                  }
+                : undefined
+              : deferOffscreen
+                ? {
+                    beforeStart: (signal: AbortSignal) =>
+                      Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() =>
+                        waitForChatView(signal),
+                      ),
+                  }
+                : !isChatModule(mod) && (homeEntryWaits.length || navWaits.length)
+                  ? {
+                      beforeStart: () =>
+                        Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() => undefined),
+                    }
+                  : undefined
+      const applied = applyTarget(rowId, state, mod, gates)
       if (forced) reloads.work.set(mod, applied)
-      waits.push(applied)
+      if (prioritizeNav) {
+        if (mod.homeEntries?.length) homeEntryWaits.push(applied)
+        else if (isSidebarModule(mod)) navWaits.push(applied)
+      }
+      if (!deferOffscreen) waits.push(applied)
+      else void applied.catch(() => undefined)
     }
     return waits
   }

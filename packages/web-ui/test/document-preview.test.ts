@@ -99,6 +99,12 @@ it.each(['image', 'pdf'] as const)(
       )
       expect(host.querySelector('img, iframe')).toBeNull()
     }
+    if (kind === 'pdf') {
+      await render({ kind, content: 'JVBERi0xLjQK' })
+      expect(host.querySelector('.document-preview-unavailable')).toBeNull()
+      expect(host.querySelector('iframe')?.getAttribute('sandbox')).toBe('allow-scripts')
+      expect(host.querySelector('iframe')?.getAttribute('src')).toBe('/__agnes/pdf-preview')
+    }
     const revoke = vi.spyOn(URL, 'revokeObjectURL')
     await render({
       kind,

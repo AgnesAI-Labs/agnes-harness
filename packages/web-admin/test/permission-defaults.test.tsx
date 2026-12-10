@@ -91,7 +91,16 @@ it.each([false, true])(
       expect(pick('workspace-write').checked).toBe(true)
       expect(recipeSelect(host)?.value).toBe('minimal')
       expect(pick('read-only').disabled).toBe(readOnly)
-      expect(host.textContent).toContain('Only affects new sessions.')
+      const scope = host.querySelector<HTMLElement>('[data-testid="security-default-scope"]')
+      expect(scope?.textContent).toContain('Only affects new sessions.')
+      expect(scope?.classList.contains('agh-visually-hidden')).toBe(true)
+      expect(host.querySelector('h3 [role="note"]')?.getAttribute('aria-label')).toBe(scope?.textContent)
+      expect(
+        host.querySelectorAll('.agnes-settings-modes .appearance-option-hint .agh-visually-hidden'),
+      ).toHaveLength(3)
+      expect(host.querySelector('fieldset.agnes-settings-modes')?.getAttribute('aria-describedby')).toBe(
+        scope?.id,
+      )
       // A locked block says why instead of only greying out.
       expect(host.querySelector('[data-testid="security-default-locked"]')?.textContent ?? null).toBe(
         readOnly ? securityUxCatalog.en?.lockedReadOnly : null,
@@ -231,10 +240,12 @@ it('keeps the selected recipe and permission independent when saving', async () 
       ['', 'Default (Standard)'],
       ['minimal', 'Minimal tools'],
     ])
-    expect(host.textContent).toContain('Every tool the permission allows')
+    const help = () =>
+      host.querySelector('.agnes-settings-default-recipe [role="note"]')?.getAttribute('aria-label')
+    expect(help()).toContain('Every tool the permission allows')
     await pickRecipe(host, 'minimal')
     expect(writes).toEqual([{ revision: 2, defaults: { permission: 'read-only', preset: 'minimal' } }])
-    expect(host.textContent).toContain('Read tools only')
+    expect(help()).toContain('Read tools only')
   } finally {
     await act(async () => root.unmount())
   }

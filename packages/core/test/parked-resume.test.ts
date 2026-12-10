@@ -17,6 +17,7 @@ async function setup(
   policy: 'notify' | 'refuse' | 'headless' | 'headless-park' = 'notify',
   taintOnly = false,
   legacyReview = false,
+  principal = false,
 ) {
   let now = 1_757_203_200_000,
     asks = 0,
@@ -60,8 +61,11 @@ async function setup(
     headless
       ? { actor: { ...actor, attrs: { interaction: 'unattended' } }, content: [{ type: 'text', text: 'go' }] }
       : {
-          actor: { ...actor, attrs: { unattendedApproval: policy } },
-          origin: 'system',
+          actor: {
+            ...actor,
+            attrs: { unattendedApproval: policy, ...(principal ? { interaction: 'unattended' } : {}) },
+          },
+          origin: principal ? 'principal' : 'system',
           content: [{ type: 'text', text: 'go' }],
         },
   )
@@ -129,6 +133,16 @@ describe('single-tool parked continuation', () => {
         await checkRestore(legacyReview)
         expect((await run(h)).reason).toBe('completed')
         await checkRestore(false)
+        const rows = await h.log.scan({ limit: 1000 })
+        const resumed = rows.find(
+          (r) => r.type === 'turn/start' && (r.data as { trigger: string }).trigger === 'approval-resume',
+        )!
+        const call = rows.find((r) => r.type === 'tool/call')!
+        expect(resumed.sourceEventSeqs).toContain(call.seq)
+        const step = rows.find((r) => r.type === 'step/start' && r.seq > resumed.seq)!
+        expect(step.sourceEventSeqs).toEqual([resumed.seq])
+        const intent = rows.find((r) => r.type === 'effect/intent' && r.seq > step.seq)!
+        expect(intent.sourceEventSeqs).toEqual([step.seq])
       } finally {
         await h.session.close()
       }
@@ -223,23 +237,50 @@ describe('single-tool parked continuation', () => {
       await reopened.session.close()
     }
   })
-  it.each(['refuse', 'headless'] as const)(
-    'refuses an unattended (%s) approval without parking or inventing a human answer',
-    async (policy) => {
-      const h = await setup(undefined, policy)
+  it.each([false, true])(
+    'refuses an unattended approval without parking (principal=%s)',
+    async (principal) => {
+      const h = await setup(
+        [...Array.from({ length: 3 }, () => toolTurn('shell', { command: 'echo ok' })), textTurn('finished')],
+        'refuse',
+        false,
+        false,
+        principal,
+      )
       try {
         expect(h.executions()).toBe(0)
+        expect(h.asks()).toBe(0)
         expect((await h.session.decisions.list())[0]?.result).toMatchObject({
           reason: 'unavailable',
           code: 'unattended-refused',
         })
         expect(JSON.stringify(h.provider.requests[1]?.messages)).toContain('unattended-refused')
-        expect(await h.log.scan({ type: 'x/core/unattended-refused', limit: 10 })).toHaveLength(1)
+        expect(await h.log.scan({ type: 'x/core/unattended-refused', limit: 10 })).toHaveLength(3)
+        const results = await h.log.scan({ type: 'tool/result', limit: 10 })
+        expect(results.map((row) => JSON.stringify(row.data).includes('Stop repeating it'))).toEqual([
+          false,
+          false,
+          true,
+        ])
       } finally {
         await h.session.close()
       }
     },
   )
+  it('refuses an unattended (headless) approval without parking or inventing a human answer', async () => {
+    const h = await setup(undefined, 'headless')
+    try {
+      expect(h.executions()).toBe(0)
+      expect((await h.session.decisions.list())[0]?.result).toMatchObject({
+        reason: 'unavailable',
+        code: 'unattended-refused',
+      })
+      expect(JSON.stringify(h.provider.requests[1]?.messages)).toContain('unattended-refused')
+      expect(await h.log.scan({ type: 'x/core/unattended-refused', limit: 10 })).toHaveLength(1)
+    } finally {
+      await h.session.close()
+    }
+  })
   it('keeps parking an unattended approval when the preset parks for approval', async () => {
     const h = await setup(undefined, 'headless-park')
     try {

@@ -8,6 +8,8 @@ import {
   type SessionPinParams,
   type SessionRenameParams,
 } from '@agnes/protocol'
+import { type CommandQueue, runQueued } from '../command-queue.js'
+import { sessionChannelQueueKey } from './session-channels.js'
 
 /** One page of a session's ledger, oldest first; the fork copy reads only user prompts. */
 export type ForkPromptScan = (query: {
@@ -51,10 +53,20 @@ export async function copyForkBookmarks(
   }
 }
 
+/** Orders archived preference writes with managed input enqueue, independently of prompt admission. */
+export const sessionArchiveQueueKey = (sessionId: string): string => `session-archive\0${sessionId}`
+
 export function registerSessionPreferences(
   endpoint: LocalEndpoint,
   lister: SessionLister,
   store: SessionPreferencesStore,
+  hooks?: {
+    commandQueue?: CommandQueue
+    serializeArchiveWithInput?(sessionId: string): boolean
+    onArchiving?(sessionId: string): Promise<boolean>
+    onArchived?(sessionId: string): Promise<void> | void
+    onUnarchived?(sessionId: string): Promise<void> | void
+  },
 ): void {
   const requireSession = async (sessionId: string, context: CallContext) => {
     // A remote authenticated identity is not automatically the local workspace owner.
@@ -77,7 +89,32 @@ export function registerSessionPreferences(
   endpoint.register('_agnes/v1/session.archive', async (params, context) => {
     const request = params as SessionArchiveParams
     await requireSession(request.sessionId, context)
-    return store.archive(request.sessionId, request.archived)
+    const archive = async () => {
+      const detached =
+        request.archived && !store.get(request.sessionId).archived
+          ? await hooks?.onArchiving?.(request.sessionId)
+          : false
+      const save = () => store.archive(request.sessionId, request.archived)
+      const preferences =
+        hooks?.commandQueue && hooks.serializeArchiveWithInput?.(request.sessionId)
+          ? await runQueued(
+              hooks.commandQueue,
+              sessionArchiveQueueKey(request.sessionId),
+              context.signal,
+              async () => save(),
+            )
+          : save()
+      try {
+        if (!request.archived) await hooks?.onUnarchived?.(request.sessionId)
+        else if (!detached) await hooks?.onArchived?.(request.sessionId)
+      } catch {
+        // Channel cleanup is best-effort after saving the archive preference.
+      }
+      return preferences
+    }
+    return hooks?.commandQueue
+      ? runQueued(hooks.commandQueue, sessionChannelQueueKey(request.sessionId), context.signal, archive)
+      : archive()
   })
   endpoint.register('_agnes/v1/session.pin', async (params, context) => {
     const request = params as SessionPinParams

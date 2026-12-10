@@ -3,8 +3,14 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { type RequestMediaHeader, validateRequestMedia } from '@agnes/protocol'
-import { decodeSafeImageBytes, SafeImageError } from '@agnes/protocol-validation'
 import {
+  decodeSafeImageBytes,
+  NativeRenditionRequired,
+  pixelOnlyPng,
+  SafeImageError,
+} from '@agnes/protocol-validation'
+import {
+  filterPreparedNativeMedia,
   forgetVerifiedRequestMediaImage,
   isPreparedRequestMedia,
   type PreparedRequestMedia,
@@ -13,6 +19,7 @@ import {
   type RequestMediaCandidate,
   type RequestMediaLimits,
   recordVerifiedRequestMediaImage,
+  requestMediaLimits,
   restoreRequestMedia,
 } from './request-media.js'
 
@@ -76,10 +83,18 @@ type ImageReference = Readonly<{
   sourceTool: string
   sourceEventDigest: string
 }>
+const mediaDecodeLimits = (media: RequestMediaLimits) => ({
+  maxBytesPerImage: media.maxBytesPerImage,
+  maxPixelsPerImage: media.maxPixelsPerImage,
+  maxAggregateBytes: media.maxSelectedBytes,
+  maxAggregatePixels: media.maxSelectedPixels,
+})
+type Delivered = ReturnType<typeof decodeSafeImageBytes>
+type Rendition = (bytes: Uint8Array, mimeType: string, signal: AbortSignal) => Promise<Delivered>
 type CandidateBudget = { bytes: number; pixels: number }
 
 export type LedgerPreparedRequestMedia = PreparedRequestMedia & Readonly<{ sessionKey: string }>
-const ledgerPreparedMedia = new WeakSet<object>()
+const ledgerPreparedMedia = new WeakMap<object, PreparedRequestMedia>()
 
 /** Runtime authority minted only by this immutable ledger/surface bridge. */
 function attestLedgerPreparedRequestMedia(
@@ -92,12 +107,22 @@ function attestLedgerPreparedRequestMedia(
   if (value.selected.some((image) => !image.sourceEventDigest))
     throw new TypeError('selected media lacks immutable ledger provenance')
   const attested = Object.freeze({ ...value, sessionKey }) as LedgerPreparedRequestMedia
-  ledgerPreparedMedia.add(attested)
+  ledgerPreparedMedia.set(attested, value)
   return attested
 }
 
 export function isLedgerPreparedRequestMedia(value: unknown): value is LedgerPreparedRequestMedia {
   return !!value && typeof value === 'object' && ledgerPreparedMedia.has(value)
+}
+
+export function filterLedgerMedia(
+  media: LedgerPreparedRequestMedia,
+  keep: Parameters<typeof filterPreparedNativeMedia>[1],
+) {
+  const original = ledgerPreparedMedia.get(media)
+  if (!original) throw new TypeError('Expected ledger-verified media')
+  const fitted = filterPreparedNativeMedia(original, keep)
+  return fitted === original ? media : attestLedgerPreparedRequestMedia(fitted, media.sessionKey)
 }
 
 function fail(code: RequestMediaSurfaceError['code'], message: string): never {
@@ -139,18 +164,6 @@ function positive(value: number, name: string): number {
   if (!Number.isSafeInteger(value) || value < 1)
     throw new TypeError(`${name} must be a positive safe integer`)
   return value
-}
-function mediaLimits(input: RequestMediaLimits): RequestMediaLimits {
-  return Object.freeze({
-    maxManifestEntries: positive(input.maxManifestEntries, 'maxManifestEntries'),
-    maxSelectedImages: positive(input.maxSelectedImages, 'maxSelectedImages'),
-    maxSelectedBlocks: positive(input.maxSelectedBlocks, 'maxSelectedBlocks'),
-    maxBytesPerImage: positive(input.maxBytesPerImage, 'maxBytesPerImage'),
-    maxDimensionPerImage: positive(input.maxDimensionPerImage, 'maxDimensionPerImage'),
-    maxPixelsPerImage: positive(input.maxPixelsPerImage, 'maxPixelsPerImage'),
-    maxSelectedBytes: positive(input.maxSelectedBytes, 'maxSelectedBytes'),
-    maxSelectedPixels: positive(input.maxSelectedPixels, 'maxSelectedPixels'),
-  })
 }
 function surfaceLimits(input: RequestMediaSurfaceLimits): RequestMediaSurfaceLimits {
   return Object.freeze({
@@ -279,6 +292,7 @@ async function readDecoded(
   media: RequestMediaLimits,
   surface: RequestMediaSurfaceLimits,
   used: CandidateBudget,
+  render?: Rendition,
 ): Promise<ReturnType<typeof decodeSafeImageBytes> | typeof REQUEST_MEDIA_ARTIFACT_RECLAIMED> {
   const bytesLeft = surface.maxCandidateBytes - used.bytes
   const pixelsLeft = surface.maxCandidatePixels - used.pixels
@@ -319,10 +333,16 @@ async function readDecoded(
     )
     if (sha256Hex(image.bytes) !== ref.sha256)
       fail('ARTIFACT_DIGEST_MISMATCH', `artifact ${ref.sha256} bytes differ from its URI`)
-    recordVerifiedRequestMediaImage(image, ref.sha256)
     used.bytes += image.bytes.length
     used.pixels += image.pixels
-    return image
+    const delivered = render
+      ? await render(image.bytes, image.mime, authority.signal)
+      : decodeSafeImageBytes(
+          { bytes: await pixelOnlyPng(image, authority.signal), mimeType: image.mime },
+          mediaDecodeLimits(media),
+        )
+    recordVerifiedRequestMediaImage(delivered, sha256Hex(delivered.bytes))
+    return delivered
   } catch (error) {
     if (error instanceof RequestMediaSurfaceError) throw error
     if (error instanceof SafeImageError) {
@@ -454,9 +474,15 @@ async function windowReferences(
 }
 
 type WindowCandidateInput = Readonly<{
+  userImageBudget?: {
+    remaining: number
+    perMessage: number
+    referenceSlots?: ReadonlyMap<number, ReadonlySet<number>>
+  }
   surface: readonly SurfaceNode[]
   lookupToolCalls: RequestMediaToolCallLookup
   onScanTruncated?: (info: RequestMediaScanTruncation) => void
+  render?: Rendition
   readArtifact: RequestMediaArtifactReader
   surfaceLimits: RequestMediaSurfaceLimits
   mediaLimits: RequestMediaLimits
@@ -475,7 +501,7 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
   const lookupToolCalls = input.lookupToolCalls
   if (typeof lookupToolCalls !== 'function') throw new TypeError('tool/call lookup is unavailable')
   const scan = surfaceLimits(input.surfaceLimits)
-  const media = mediaLimits(input.mediaLimits)
+  const media = requestMediaLimits(input.mediaLimits)
   const authority = snapshotReadAuthority(input.sessionKey, input.lane, input.signal)
   const found = scanNewestSegment([...input.surface], scan, input.onScanTruncated)
   const newestFirst = [...found].sort((a, b) => b.node.seq - a.node.seq)
@@ -497,13 +523,34 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
       if (extensions > 0) break
       fail('MANIFEST_LIMIT', 'window image candidates exceed maxManifestEntries')
     }
-    const references = await windowReferences(batch, lookupToolCalls, scan)
+    const allowed = input.userImageBudget
+    let room = allowed
+      ? Math.min(allowed.remaining, media.maxSelectedImages, Math.floor(media.maxSelectedBlocks / 2)) -
+        out.length
+      : Infinity
+    if (room <= 0) break
+    const eligible = batch.flatMap((entry) => {
+      const slots = allowed?.referenceSlots?.get(entry.node.seq)
+      const images = slots ? entry.images.filter((i) => slots.has(i.blockIndex)) : entry.images
+      const count = Math.min(room, allowed?.perMessage ?? Infinity, images.length)
+      room -= count
+      return count ? [{ ...entry, images: images.slice(0, count) }] : []
+    })
+    const references = await windowReferences(eligible, lookupToolCalls, scan)
+    const picked = new Set(eligible.flatMap((n) => n.images.map((i) => `${n.node.seq}/${i.blockIndex}`)))
     for (const ref of references) {
-      const image = await readDecoded(ref, readArtifact, authority, media, scan, used)
+      if (!picked.has(`${ref.nodeSeq}/${ref.blockIndex}`)) continue
+      const image = await readDecoded(ref, readArtifact, authority, media, scan, used, input.render).catch(
+        (error: unknown): typeof REQUEST_MEDIA_ARTIFACT_RECLAIMED => {
+          if (error instanceof NativeRenditionRequired) return REQUEST_MEDIA_ARTIFACT_RECLAIMED
+          throw error
+        },
+      )
       if (image === REQUEST_MEDIA_ARTIFACT_RECLAIMED) continue
       out.push(
         Object.freeze({
           ...ref,
+          ...(sha256Hex(image.bytes) === ref.sha256 ? {} : { deliverySha256: sha256Hex(image.bytes) }),
           mime: image.mime,
           width: image.width,
           height: image.height,
@@ -531,12 +578,50 @@ export async function requestMediaCandidatesFromSurface(
   return candidates
 }
 
+/** Required user pixels precede optional tool pixels in the model's request budget. */
+function fitToolImages(
+  candidates: readonly RequestMediaCandidate[],
+  remaining: number,
+  perMessage: number,
+  limits: RequestMediaLimits,
+) {
+  const chosen: RequestMediaCandidate[] = []
+  const counts = new Map<number, number>()
+  let bytes = limits.maxSelectedBytes,
+    pixels = limits.maxSelectedPixels
+  for (const candidate of [...candidates].sort(
+    (a, b) => b.nodeSeq - a.nodeSeq || a.blockIndex - b.blockIndex,
+  )) {
+    const count = counts.get(candidate.nodeSeq) ?? 0
+    const size = candidate.bytes?.length ?? 0
+    const area = candidate.width * candidate.height
+    if (
+      Math.min(candidate.width, candidate.height) < (limits.minDimensionPerImage ?? 8) ||
+      count >= perMessage ||
+      chosen.length >= remaining ||
+      size > bytes ||
+      area > pixels
+    )
+      continue
+    chosen.push(candidate)
+    counts.set(candidate.nodeSeq, count + 1)
+    bytes -= size
+    pixels -= area
+  }
+  return chosen
+}
+
 /** First-send composition: selection and wire authority share one immutable ledger snapshot. */
 export async function prepareRequestMediaFromSurface(
   input: WindowCandidateInput &
     Readonly<{
       sessionKey: string
       mainModelInput: readonly ('text' | 'image')[]
+      userImageBudget?: {
+        remaining: number
+        perMessage: number
+        referenceSlots?: ReadonlyMap<number, ReadonlySet<number>>
+      }
       auxiliaryVisionAvailable: boolean
     }>,
 ): Promise<LedgerPreparedRequestMedia> {
@@ -550,21 +635,40 @@ export async function prepareRequestMediaFromSurface(
   const auxiliaryVisionAvailable = input.auxiliaryVisionAvailable
   if (typeof auxiliaryVisionAvailable !== 'boolean')
     throw new TypeError('auxiliaryVisionAvailable must be boolean')
-  const limits = mediaLimits(input.mediaLimits)
-  const candidates = await windowCandidates({
-    surface: input.surface,
-    lookupToolCalls: input.lookupToolCalls,
-    ...(input.onScanTruncated ? { onScanTruncated: input.onScanTruncated } : {}),
-    readArtifact: input.readArtifact,
-    surfaceLimits: input.surfaceLimits,
-    mediaLimits: limits,
-    sessionKey,
-    lane: input.lane,
-    signal: input.signal,
+  const limits = requestMediaLimits({
+    ...input.mediaLimits,
+    maxBytesPerImage: Math.max(1, input.mediaLimits.maxBytesPerImage),
   })
+  const candidates =
+    input.userImageBudget?.remaining === 0 || input.mediaLimits.maxBytesPerImage === 0
+      ? []
+      : await windowCandidates({
+          ...(input.render ? { render: input.render } : {}),
+          ...(input.userImageBudget ? { userImageBudget: input.userImageBudget } : {}),
+          surface: input.surface,
+          lookupToolCalls: input.lookupToolCalls,
+          ...(input.onScanTruncated ? { onScanTruncated: input.onScanTruncated } : {}),
+          readArtifact: input.readArtifact,
+          surfaceLimits: input.surfaceLimits,
+          mediaLimits: limits,
+          sessionKey,
+          lane: input.lane,
+          signal: input.signal,
+        })
   return attestLedgerPreparedRequestMedia(
     prepareRequestMedia({
-      candidates,
+      candidates: input.userImageBudget
+        ? fitToolImages(
+            candidates,
+            Math.min(
+              input.userImageBudget.remaining,
+              limits.maxSelectedImages,
+              Math.floor(limits.maxSelectedBlocks / 2),
+            ),
+            input.userImageBudget.perMessage,
+            limits,
+          )
+        : candidates,
       mainModelInput,
       auxiliaryVisionAvailable,
       limits,
@@ -596,6 +700,7 @@ export async function restoreRequestMediaFromLedger(
   input: Readonly<{
     header: RequestMediaHeader
     ledgerEvents: readonly Event[]
+    render?: Rendition
     readArtifact: RequestMediaArtifactReader
     surfaceLimits: RequestMediaSurfaceLimits
     mediaLimits: RequestMediaLimits
@@ -610,7 +715,12 @@ export async function restoreRequestMediaFromLedger(
   const readArtifact = input.readArtifact
   if (typeof readArtifact !== 'function') fail('ARTIFACT_BYTES_MISSING', 'artifact reader is unavailable')
   const scan = surfaceLimits(input.surfaceLimits)
-  const media = mediaLimits(input.mediaLimits)
+  const media = requestMediaLimits({
+    ...input.mediaLimits,
+    maxBytesPerImage: Math.max(1, input.mediaLimits.maxBytesPerImage),
+  })
+  if (input.mediaLimits.maxBytesPerImage === 0 && input.header.selectionOrder.length)
+    fail('RESTORE_SOURCE_DRIFT', 'Image delivery is disabled')
   const authority = snapshotReadAuthority(sessionKey, input.lane, input.signal)
   const ledger = snapshotLedger([...input.ledgerEvents], scan)
   const maxManifestEntries = Math.min(scan.maxManifestEntries, media.maxManifestEntries)
@@ -641,9 +751,11 @@ export async function restoreRequestMediaFromLedger(
     if (matches.length !== 1)
       fail('RESTORE_SOURCE_DRIFT', `persisted selection ${manifestIndex} has no unique ledger image`)
     const ref = matches[0] as ImageReference
-    const image = await readDecoded(ref, readArtifact, authority, media, scan, used)
+    const image = await readDecoded(ref, readArtifact, authority, media, scan, used, input.render)
     if (image === REQUEST_MEDIA_ARTIFACT_RECLAIMED)
       fail('ARTIFACT_RECLAIMED', `persisted selection ${manifestIndex} was reclaimed by retention`)
+    if (sha256Hex(image.bytes) !== (entry.deliverySha256 ?? entry.sha256))
+      fail('RESTORE_SOURCE_DRIFT', 'Rendition digest changed')
     if (image.mime !== entry.mime || image.width !== entry.width || image.height !== entry.height)
       fail('RESTORE_SOURCE_DRIFT', `artifact ${manifestIndex} metadata differs from manifest`)
     sources.push({

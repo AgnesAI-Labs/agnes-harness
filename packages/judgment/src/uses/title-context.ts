@@ -1,6 +1,13 @@
 import type { PluginProjectionDef, ProjectionEvent } from '@agnes/extension-api'
 import { object } from '../questions.js'
-import { formatTitleContext, section, TITLE_HEAD, TITLE_TAIL, type TitleTurn } from './title-format.js'
+import {
+  formatTitleContext,
+  safeSlice,
+  section,
+  TITLE_HEAD,
+  TITLE_TAIL,
+  type TitleTurn,
+} from './title-format.js'
 import { cleanTinyMessage, maskedTitleText } from './title-preprocess.js'
 
 // Folded per-session view of the conversation used to judge title drift and to regenerate titles.
@@ -110,7 +117,7 @@ function fold(state: Readonly<TitleState>, event: ProjectionEvent): TitleState {
 
   const text = cleanTinyMessage(maskedTitleText(rawText))
   const thinking = cleanTinyMessage(maskedTitleText(rawThinking))
-  const line: JudgeLine | null = text ? [role, text.slice(0, LINE_UNITS)] : null
+  const line: JudgeLine | null = text ? [role, safeSlice(text, 0, LINE_UNITS)] : null
   const mark: Mark | null = user
     ? { seq: event.seq, text: cleanTinyMessage(maskedTitleText(rawText, true)) }
     : null

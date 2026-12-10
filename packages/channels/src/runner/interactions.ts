@@ -3,6 +3,7 @@ import type {
   ApprovalDecideParams,
   ChannelCredential,
   DecisionCommandReceipt,
+  SessionBtwResult,
   UiActionParams,
   UiActionReceipt,
 } from '@agnes/protocol'
@@ -14,6 +15,11 @@ import type { RefStore } from './ref-store.js'
 export interface InteractionAdmission {
   surface(params: UiActionParams, credential: ChannelCredential): Promise<UiActionReceipt>
   approval(params: ApprovalDecideParams, credential: ChannelCredential): Promise<DecisionCommandReceipt>
+  groupQuestion?(
+    params: { sessionId: string; question: string },
+    credential: ChannelCredential,
+    signal: AbortSignal,
+  ): Promise<SessionBtwResult>
 }
 
 export async function handleInteraction(input: {

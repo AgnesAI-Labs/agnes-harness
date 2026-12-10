@@ -1,9 +1,11 @@
 /** @vitest-environment happy-dom */
 
+import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { act, createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readUiCss, readWebStyleSource } from '../../../tools/web-style-source.mjs'
+import { type ChannelCaller, registerChannelCaller } from '../src/channels/draft-channel-state.js'
 import { TOPBAR_SLOT } from '../src/region-slots.js'
 import { sessionViewCommands } from '../src/regions/session-views.js'
 import { mountRenderedIndex, resetWebDom } from './web-dom-fixture.js'
@@ -20,6 +22,47 @@ describe('rendered topbar region', () => {
     runtime = undefined
     resetWebDom()
     delete sessionViewCommands.reportProblem
+  })
+
+  it('shows the bound bot brand by the conversation title, including during connection recovery', async () => {
+    const previousLanguage = document.documentElement.lang
+    document.documentElement.lang = 'en'
+    const manifest = {
+      id: 'feishu',
+      displayName: 'Feishu',
+      icon: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    }
+    const provider = { manifest }
+    const call = vi.fn(async (method: string) => {
+      if (method === 'channels.availability') return { providers: [provider] }
+      return {
+        channels: [
+          {
+            provider,
+            instances: [{ bindings: [{ sessionId: 'bot', state: 'waiting' }] }],
+          },
+        ],
+      }
+    })
+    runtime = await mountRenderedIndex()
+    const topbar = runtime.topbar
+    assert(topbar)
+    const unregister = registerChannelCaller(call as ChannelCaller)
+    try {
+      const badge = () => document.querySelector('.task-heading [data-testid="session-channel-badge"]')
+      topbar.setSession('other')
+      expect(badge()).toBeNull()
+      topbar.setSession('bot')
+      await vi.waitFor(() => {
+        expect(badge()?.getAttribute('aria-label')).toBe('Feishu')
+        expect(badge()?.querySelector('img')?.getAttribute('src')).toMatch(/^blob:/)
+      }, committed)
+      topbar.setSession(undefined)
+      expect(badge()).toBeNull()
+    } finally {
+      unregister()
+      document.documentElement.lang = previousLanguage
+    }
   })
 
   it('edits the selected title inline with explicit save/cancel, IME and session isolation', async () => {
@@ -256,7 +299,7 @@ describe('rendered topbar region', () => {
     expect(css).not.toContain('.workbench-toggle-label')
     const shared = readUiCss(resolve(__dirname, '../../web-ui/src/refinement.css'))
     expect(shared).toContain('.agh-segmented-thumb')
-    expect(shared).toContain('cubic-bezier(0.3, 1.35, 0.5, 1)')
+    expect(shared).toContain('var(--ease-fluid-spring)')
     expect(css).toContain('.topbar-actions::before')
     expect(css).toContain('.session-view-live')
     expect(css).toContain('[data-view-enter="right"]')

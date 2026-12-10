@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 
 /** Test-only OS observation: direct children of the exact daemon PID, never a name-based kill list. */
-export function windowsChildren(pid: number): number[] {
+export function windowsChildren(distribution: string, pid: number): { pid: number; start: string }[] {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('invalid daemon PID')
   const systemRoot = process.env.SystemRoot
   if (!systemRoot) throw new Error('SystemRoot missing')
@@ -20,7 +20,14 @@ export function windowsChildren(pid: number): number[] {
   )
   if (!Array.isArray(result) || !result.every((value) => Number.isSafeInteger(value) && value > 0))
     throw new Error('invalid child process snapshot')
-  return result
+  const [parent, ...starts] = windowsIdentities(distribution, [pid, ...result])
+  if (!parent) throw new Error('daemon process exited before the child snapshot')
+  const parentStart = BigInt(parent)
+  // Windows can reuse a parent's PID while its former children keep that number.
+  return result.flatMap((child, index) => {
+    const start = starts[index]
+    return start && BigInt(start) >= parentStart ? [{ pid: child, start }] : []
+  })
 }
 
 export function windowsIdentities(distribution: string, pids: number[]): (string | null)[] {

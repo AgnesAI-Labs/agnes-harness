@@ -32,7 +32,9 @@ const roots: string[] = []
 // because no search provider is configured here.
 // shell says each call runs in a fresh shell (#728); present names ask_user_question and ui_render
 // only for when they are offered (#729).
-const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'e0e96faa66399a1509a8c1e0307d877817c585059b50fc3cf72f78488219ea26'
+// present now exposes the optional ZIP bundle argument and accepts up to 64 file entries.
+// Includes edit/write guard schemas (#824), session-persistent bash (#815), subagent/MCP discovery (#819, #820), and update_plan (#827).
+const EXPECTED_SKILL_TOOL_SCHEMA_HASH = '1e44150e0436ff4fe2365e14e386defc749983bf853ab75ff0b576bd8a8fe19a'
 const expectedToolNames = [
   'ask_user_question',
   'compact',
@@ -58,6 +60,7 @@ const expectedToolNames = [
   'ui_guide',
   'ui_render',
   'ui_update',
+  'update_plan',
   'web_fetch',
   'write',
 ]

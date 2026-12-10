@@ -32,6 +32,7 @@ describe('repo', () => {
       '@agnes/daemon-foundation',
       '@agnes/daemon-rpc',
       '@agnes/daemon-surfaces',
+      '@agnes/desktop',
       '@agnes/distribution',
       '@agnes/e2e-web',
       '@agnes/error-sanitization',

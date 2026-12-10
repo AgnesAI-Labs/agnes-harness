@@ -494,6 +494,7 @@ describe('a host assembled from a profile naming @agnes/base', () => {
         'read',
         'shell',
         'todo',
+        'update_plan',
         'write',
       ])
       expect(namesFrom('agnes/tools-search')).toEqual(['find', 'grep', 'ls'])
@@ -1315,13 +1316,13 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       packageDirs: { '@agnes/base': baseDir },
     })
     // The skills extension is loaded but inert until a daemon worker supplies a private runtime
-    // snapshot, and this host does not load code-mode. Count: tools-core 7, tools-search 3,
+    // snapshot, and this host does not load code-mode. Count: tools-core 8, tools-search 3,
     // tools-web 1 (web_search waits for a usable search provider), interaction 1, intelligent-ui 5, deliverables 1, media-gen 2, jobs 10, compaction 1,
     // refine 3 (registered; offered only to sessions that run task experience), subagent 12,
     // mcp-search 2, computer-use 1, plugin-creator 6, exit_plan_mode, and the three stable MCP
     // resource tools, workflow and workflow_status, session-query 6, two goal tools, and the four
     // schedule reminders, plus the LSP diagnostics tool.
-    expect(host.kernel.tools.size).toBe(74)
+    expect(host.kernel.tools.size).toBe(75)
     for (const name of [
       'lsp_diagnostics',
       'generate_image',
@@ -1715,8 +1716,8 @@ describe('a host assembled from a profile naming @agnes/base', () => {
           .snapshot()
           .entries('tool_call')
           .map((entry) => entry.meta.source),
-        // heads-up only observes tool calls (it always answers allow); hooks-runner is the one that blocks.
-      ).toEqual(['agnes/hooks-runner', 'agnes/heads-up'])
+        // The channel hook only gates channel posts, and heads-up only observes tool calls.
+      ).toEqual(['host/session-channels', 'agnes/hooks-runner', 'agnes/heads-up'])
       const session = await host.createSession({ cwd: dataDir })
       const payload = {
         toolUseId: 'tool-1',

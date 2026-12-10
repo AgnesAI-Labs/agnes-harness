@@ -281,7 +281,7 @@ export class WindowsExecutionAuthority {
     let state: WindowsAclReport['state'] = record.state === 'prepared' ? 'needs-attention' : record.state
     if (record.state === 'prepared')
       issues.push({ object: record.root, reason: 'interrupted: the grant is in progress or was interrupted' })
-    if (record.state === 'needs-attention') issues.push(...record.issues)
+    if (record.state === 'needs-attention' || record.state === 'revoked') issues.push(...record.issues)
     if (record.state === 'active') {
       const live = await this.#liveCheck(record)
       if (live) {
@@ -516,7 +516,15 @@ export class WindowsExecutionAuthority {
             'E_ACL_ACCESS_DENIED',
             'Windows denied permission to set up the workspace write restriction',
           ),
-          { cause: error },
+          { cause: error, aclScope: kind },
+        )
+      if (codeOf(error) === 'E_ACL_STALE_INHERITANCE')
+        throw Object.assign(
+          aclError('E_ACL_STALE_INHERITANCE', 'Windows ACL inheritance no longer matches'),
+          {
+            cause: error,
+            aclScope: kind,
+          },
         )
       throw error
     }
@@ -576,7 +584,12 @@ export class WindowsExecutionAuthority {
       } catch {}
       return
     }
-    const issue = issueOf(record.root, 'apply-failed: the grant was refused', error)
+    const path = (error as { path?: unknown } | null)?.path
+    const issue = issueOf(
+      typeof path === 'string' ? path : record.root,
+      'apply-failed: the grant was refused',
+      error,
+    )
     try {
       const now = await this.#options.native.inspect(record.root)
       const prints = (snapshot: WindowsAclSnapshot) =>
@@ -586,7 +599,15 @@ export class WindowsExecutionAuthority {
         ].join('\n')
       const untouched =
         sameIdentity(now.identity, record.rootIdentity) && prints(now) === prints(record.before)
-      this.#journal.write({ ...record, state: untouched ? 'revoked' : 'needs-attention', issues: [issue] })
+      this.#journal.write({
+        ...record,
+        state: untouched ? 'revoked' : 'needs-attention',
+        issues: [
+          untouched
+            ? { ...issue, reason: 'refused-untouched: the grant was refused before changing permissions' }
+            : issue,
+        ],
+      })
     } catch {
       // The record stays prepared or is written as needs-attention; both refuse use.
       try {
@@ -709,8 +730,11 @@ export class WindowsExecutionAuthority {
       ({ record }) =>
         (identity && sameIdentity(record.rootIdentity, identity)) || samePath(paths, record.root, path),
     )
-    const rank = { 'needs-attention': 0, prepared: 1, active: 2, revoked: 3 } as const
-    return matching.sort((a, b) => rank[a.record.state] - rank[b.record.state])[0]
+    const rank = (record: WindowsGrantRecord) => {
+      if (record.state === 'revoked') return record.issues.length > 0 ? 3 : 4
+      return { 'needs-attention': 0, prepared: 1, active: 2 }[record.state]
+    }
+    return matching.sort((a, b) => rank(a.record) - rank(b.record))[0]
   }
 
   #reportState(record: WindowsGrantRecord): WindowsAclReport['state'] {

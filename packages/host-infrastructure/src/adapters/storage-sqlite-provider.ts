@@ -59,7 +59,7 @@ export const sqlitePersistenceProvider: PersistenceProvider = definePersistenceP
   },
 })
 
-function sqliteMetadata(
+export function sqliteMetadata(
   tables: (owner: string) => TableStore,
 ): import('@agnes/extension-api').PersistenceMetadataPort {
   return {

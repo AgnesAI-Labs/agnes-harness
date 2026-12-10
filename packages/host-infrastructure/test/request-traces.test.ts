@@ -186,6 +186,44 @@ describe('local request snapshots', () => {
     })
     expect(snapshot.attempts[0]).toMatchObject({ status: 'unknown', providerActualTokens: null, wire: null })
   })
+  it('persists a cancelled named physical attempt alongside the aborted logical request', async () => {
+    const store = new RequestTraceStore(await home(), 'local')
+    const controller = new AbortController()
+    const adapter = new FakeAdapter({
+      id: 'synthetic',
+      routes: [{ route: 'test', api: 'custom', baseUrl: 'https://invalid.test', credentialRef: 'fixture' }],
+      models: { test: [fakeModel({ id: 'm', route: 'test' })] },
+    })
+    const attempt = {
+      attemptId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+      index: 0,
+      adapter: { id: 'fixture', version: null, api: 'custom', endpoint: null },
+    }
+    adapter.stream = async function* (_route, _request, opts) {
+      await opts.reportAttempt?.({ ...attempt, status: 'sent' })
+      controller.abort()
+      await opts.reportAttempt?.({ ...attempt, status: 'cancelled' })
+      yield { type: 'error', code: 'ABORTED', reason: 'aborted', message: 'cancelled', retryable: false }
+    }
+    const provider = createProvider({
+      adapters: [adapter],
+      trace: store,
+      routes: { primary: { route: 'test', model: 'm' } },
+      contract: new NullContractStore(),
+      secrets: () => 'fixture',
+      clock: Date.now,
+    })
+    const input = fakeRequest({ route: 'test', model: 'm' })
+    const events = []
+    for await (const event of provider.infer(input, { signal: controller.signal, toolNames: [] }))
+      events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'ABORTED' })
+    const call = (await store.get(input.sessionKey)).calls![0]!
+    expect((await store.get(input.sessionKey, call.id)).snapshot).toMatchObject({
+      attempts: [{ attemptId: attempt.attemptId, status: 'cancelled' }],
+      response: { status: 'error', code: 'ABORTED' },
+    })
+  })
   it.each(['default', 'generic'] as const)(
     'keeps actual ledger usage when cancellation interrupts trace finalization in the %s Loop',
     async (loop) => {

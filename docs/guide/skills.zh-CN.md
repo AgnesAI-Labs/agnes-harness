@@ -12,7 +12,7 @@ Skill 提供任务说明与资源，不等于执行权限。AGH 发现候选、�
 
 在 **插件 → 市场** 打开社区仓库详情，点击“检查并安装”。安装窗口会自动启动后台检查，展示当前阶段、内容审查和安装结果；只有一个技能时自动选择，多个时由你选择。确认审查内容后才会安装。打开社区详情不会下载或执行来源；仓库标签不代表兼容性认证。CLI 还支持本地目录、归档和 `git:` / `url:` 来源。
 
-审查页展示完整文件列表、固定来源身份及已知解释器要求。这条路径保留 `scripts/` 外的脚本、模板、HTML、图片和许可证。上限为 2048 个文件、总量 32 MiB、单文件 8 MiB、16 层路径，并受来源获取层更严格的限制约束。链接、原生可执行文件、原生扩展、WASM 和不支持的文件会明确拒绝，不静默丢弃。请选择通用技能目录，不要导入其他宿主的激活 patch。
+审查页展示完整文件列表、固定来源身份及已知解释器要求。这条路径保留 `scripts/` 外的脚本、模板、HTML、图片和许可证。上限为 2048 个文件、总量 32 MiB、单文件 8 MiB、16 层路径，并受来源获取层更严格的限制约束。附件名可以包含字母、数字、内部空格和括号。`.vue`、`.ipynb` 和 `.dot` 作为惰性文本保存，不会执行。`.tar.gz` 附件按原样保存，导入时不会解压。完整技能的 `description` 最长 2048 个字符。拒绝时会给出包内相对路径或清单字段；涉及大小或长度时同时给出实际值与允许值。链接、原生可执行文件、原生扩展、WASM 和不支持的文件会明确拒绝，不静默丢弃。请选择通用技能目录，不要导入其他宿主的激活 patch。
 
 安装不会执行包脚本、安装依赖或授予命令权限。新技能保持停用，请到 **插件 → 技能** 审查并启用。后端只探测固定解释器版本，未知依赖明确展示；环境检查通过不代表全部功能可用。脚本使用会话现有命令权限和沙箱，产物应写入任务工作区，不应修改已安装技能目录。
 
@@ -89,7 +89,7 @@ node /path/to/agnes-harness/agnes.mjs skills list
 
 刷新失败可能留下 stale/最近已知内容，不把 stale 当作本次扫描成功。内容修改会保留现有决定并更新绑定修订。
 
-磁盘上的扁平文件无需 YAML frontmatter。例如 `$AGH_HOME/skills/review-notes.md` 内容为 `# Review project notes` 时，名称取文件名 `review-notes`，描述取首个非空标题或文本行（最多 1024 字符），完整 Markdown 保留为正文。空文件与无效的显式 frontmatter 会被拒绝；目录 `SKILL.md` 与打包的 Skill 贡献仍需带 `name`、`description` 的 frontmatter。
+磁盘上的扁平文件无需 YAML frontmatter。例如 `$AGH_HOME/skills/review-notes.md` 内容为 `# Review project notes` 时，名称取文件名 `review-notes`，描述取首个非空标题或文本行（最多 1024 字符）。这一截断与完整技能 frontmatter 接受的 2048 字符描述是两套限制。完整 Markdown 保留为正文。空文件与无效的显式 frontmatter 会被拒绝；目录 `SKILL.md` 与打包的 Skill 贡献仍需带 `name`、`description` 的 frontmatter。
 
 技能根里可以是目录 `<name>/SKILL.md`，也可以是扁平的 `<name>.md`。两者同名时目录胜出。安装目录的 `context.json` 支持 `customSkillRoots`（绝对路径）。可在 **设置 → 模型 → 运行配置 → 上下文** 中配置；它们在 `AGH_HOME/skills` 之后按优先级 400 扫描。参见[默认上下文](context.zh-CN.md)。`SKILL.md` 可以设置 `disable-model-invocation`、`user-invocable` 和 `disable`；省略这些字段时模型与用户两侧都允许。daemon 会监视目录中的说明与相对资源文件；`skills refresh --yes` 可立即重扫。细节与不支持的情况见 [MCP 与 Skills 支持范围](mcp-skills-support.zh-CN.md)。
 

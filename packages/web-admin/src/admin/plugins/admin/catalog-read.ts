@@ -19,9 +19,23 @@ export class CatalogReads {
   #generation = 0
   #communityGeneration = 0
   #communityPending: { generation: number; read: Promise<void> } | undefined
+  #latest: { api: PluginAdminApi; query: string; readAt: number } | undefined
+  #reading: number | undefined
 
-  invalidate(): void {
+  invalidate(keepResult = false): boolean {
+    const interrupted = this.#reading === this.#generation
     this.#generation++
+    if (!keepResult) this.#latest = undefined
+    return interrupted
+  }
+
+  stale(api: PluginAdminApi | undefined, query: string): boolean {
+    return (
+      !this.#latest ||
+      this.#latest.api !== api ||
+      this.#latest.query !== query ||
+      Date.now() - this.#latest.readAt >= 30_000
+    )
   }
 
   async catalog(
@@ -34,13 +48,16 @@ export class CatalogReads {
     const generation = ++this.#generation
     const communityGeneration = ++this.#communityGeneration
     const valid = () => generation === this.#generation && current()
+    this.#reading = generation
     publish((state) => ({ ...state, loading: true, error: undefined }))
     try {
       const page = await api.catalog(query, cursor)
-      if (valid())
+      if (valid()) {
+        this.#latest = { api, query, readAt: Date.now() }
         publish((state) => ({
           ...state,
           catalog: cursor ? [...state.catalog, ...page.items] : page.items,
+          catalogCollections: page.collections,
           ...(communityGeneration === this.#communityGeneration
             ? {
                 community: page.community,
@@ -52,9 +69,14 @@ export class CatalogReads {
           loading: false,
           connection: 'connected',
         }))
+      }
     } catch (error) {
-      if (valid())
+      if (valid()) {
+        this.#latest = undefined
         publish((state) => ({ ...state, loading: false, error: safeMessage(error), connection: 'offline' }))
+      }
+    } finally {
+      if (this.#reading === generation) this.#reading = undefined
     }
   }
 
@@ -75,7 +97,10 @@ export class CatalogReads {
             communityReadFailed: false,
           }))
       } catch {
-        if (valid()) publish((state) => ({ ...state, communityReadFailed: true }))
+        if (valid()) {
+          this.#latest = undefined
+          publish((state) => ({ ...state, communityReadFailed: true }))
+        }
       } finally {
         if (this.#communityPending?.generation === generation) this.#communityPending = undefined
       }

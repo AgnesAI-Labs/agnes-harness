@@ -8,10 +8,14 @@ import { childReceiptNarrative } from '../../child/receipts.js'
 import { HookBlockedError } from '../../hooks/block.js'
 import { onCompactionCommitted, replaceMode } from '../../refinement/triggers.js'
 import { sanitize, wrapUntrusted } from '../../request/derive.js'
+import { renderDurableSections } from '../../request/durable-context.js'
+import { approvalGrantView } from '../../step/approval-grant-view.js'
 import { quoteBudget } from '../../step/calibrate.js'
 import { elideSpan } from '../../step/compaction-elide.js'
 import { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
+import { prepareSessionRules } from '../../step/session-rules.js'
+import { replacementSavings } from './compaction-size.js'
 import {
   compactionSettingsFor,
   compactionTriggerTokens,
@@ -22,7 +26,7 @@ import {
   lastCacheHint,
   nearlyFull,
 } from './gate.js'
-import { estimateTokens, resolveModel, surfaceToolCalls } from './inference.js'
+import { estimateTokens, resolveModel, surfaceToolCalls, turnLanguage } from './inference.js'
 
 export { CompactionRunner } from '../../step/compaction-runner.js'
 export type { BeforeCompactPayload, CompactionPlan, CompactPayload } from './compaction-summary.js'
@@ -67,6 +71,7 @@ type CompactionPhase = Extract<OpStatePhase, { kind: 'compaction' }>
 
 /** One planned compaction, as far as writing its replace needs to know. */
 type Attempt = {
+  signal: AbortSignal
   phase: CompactionPhase
   plan: CompactionPlan
   replace: ReturnType<typeof summaryRange>
@@ -105,16 +110,6 @@ function elides(
   if (phase.reason === 'requested') return false
   const runner = s.compaction as CompactionRunner
   return runner.transientFailures + 1 >= MAX_TRANSIENT_FAILURES || nearlyFull(s, contextWindow, reserveTokens)
-}
-
-/**
- * The context a compaction leaves behind, from the reading it started at: the masked span goes, the
- * summary comes. It anchors the context reading until the next request measures it, so it must not
- * be the usage of the summary request, which carried a different conversation.
- */
-function tokensAfter(a: Attempt, text: string): number {
-  const summary = estimateTokens(text)
-  return Math.max(summary, a.tokensBefore - spanTokens(a) + summary)
 }
 
 /**
@@ -165,9 +160,80 @@ async function commitReplace(
   a: Attempt,
   events: EventInput[],
   replaceIndex: number,
+  call?: SummaryCall,
 ): Promise<StepOutcome> {
   const current = s.op() as OpStateObj
-  const seqs = await s.transition(events, withPhase(current, resumed(a.phase)))
+  const opSeq = s.opSeq()
+  let seqs: Seq[]
+  try {
+    const {
+      event: evidence,
+      before,
+      after,
+    } = await prepareSessionRules(s, [...a.replace.nodes, ...(a.replace.prefixNodes ?? [])])
+    a.signal.throwIfAborted()
+    const surface = s.surface()
+    const grants = await approvalGrantView(s)
+    const language = s.turn ? await turnLanguage(s, s.turn, current.meta.triggerSeq) : undefined
+    const batch = [...events, evidence]
+    let savings: number
+    try {
+      savings = await replacementSavings(
+        s,
+        surface,
+        a.replace,
+        batch,
+        replaceIndex,
+        a.calls,
+        renderDurableSections(grants, before, surface, language),
+        (nodes) => renderDurableSections(grants, after, nodes, language),
+      )
+    } catch (error) {
+      if (!a.signal.aborted && call)
+        await settleFailed(s, a.phase, call, 'error', 'Could not measure the current request context')
+      throw error
+    }
+    a.signal.throwIfAborted()
+    if (savings <= 0) {
+      const reason = 'replacement and durable context notes are not smaller than the replaced context'
+      if (call && replaceMode(events) === 'summary') return elide(s, a, 'summary not smaller', reason, call)
+      return call ? settleFailed(s, a.phase, call, 'error', reason) : leaveWithoutEffect(s, current, reason)
+    }
+    const end = events.at(-1)!.data as { tokensAfter: number }
+    end.tokensAfter = Math.max(0, a.tokensBefore - savings)
+    seqs = await s.transition(batch, withPhase(current, resumed(a.phase)), {
+      commitCheck: () => {
+        a.signal.throwIfAborted()
+        if (s.opSeq() !== opSeq)
+          throw new CoreError('E_CAS', 'compaction operation changed before replacement')
+      },
+    })
+  } catch (error) {
+    if (!a.signal.aborted) throw error
+    if (s.opSeq() !== opSeq) {
+      if (call && s.state.pendingEffects.has(call.effect.effectId)) {
+        const id = call.effect.effectId
+        await s.transition(
+          () =>
+            s.state.pendingEffects.has(id)
+              ? [
+                  call.effect.settle('aborted'),
+                  s.ev(
+                    'x/core/compaction-failed',
+                    { effectId: id, reason: 'compaction cancelled' },
+                    { ignorable: true },
+                  ),
+                ]
+              : [],
+          (cur) => cur,
+        )
+      }
+      return { phase: 'checkpoint' }
+    }
+    return call
+      ? settleFailed(s, a.phase, call, 'aborted', 'compaction cancelled')
+      : leaveWithoutEffect(s, current, 'compaction cancelled')
+  }
   const runner = s.compaction as CompactionRunner
   runner.transientFailures = 0
   runner.unavailableFailures = 0
@@ -235,8 +301,10 @@ async function elide(
   const nodes = [...a.replace.nodes, ...(a.replace.prefixNodes ?? [])]
   const text = elideSpan(nodes, a.calls, cause, Math.min(a.plan.maxTokens, Math.floor(shadowed / 2)))
   const size = estimateTokens(text)
-  if (size >= shadowed) {
-    const message = `${failed}; elided fallback not smaller (${size} >= ${shadowed} estimated tokens)`
+  if (!text || size >= shadowed) {
+    const message = text
+      ? `${failed}; elided fallback not smaller (${size} >= ${shadowed} estimated tokens)`
+      : `${failed}; elided fallback exceeds its budget`
     if (!call) return leaveWithoutEffect(s, s.op() as OpStateObj, message)
     return settleFailed(s, a.phase, call, 'error', message)
   }
@@ -245,9 +313,9 @@ async function elide(
     ...(call ? [call.effect.settle('error')] : []),
     beginEvent(s, a, id, { mode: 'elided', cause }),
     replaceEvent(s, a, text, 'system'),
-    s.ev('x/core/compaction-end', { ...id, tokensAfter: tokensAfter(a, text) }, { ignorable: true }),
+    s.ev('x/core/compaction-end', { ...id, tokensAfter: 0 }, { ignorable: true }),
   ]
-  return commitReplace(s, a, events, events.length - 2)
+  return commitReplace(s, a, events, events.length - 2, call)
 }
 
 /** Convert an independent replacement into the existing validated transaction vocabulary. */
@@ -376,15 +444,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     phase.plan && typeof phase.plan === 'object' && !Array.isArray(phase.plan)
       ? (phase.plan as { customInstructions?: unknown }).customInstructions
       : undefined
-  const calls: ToolCallForSummary[] = [...(await surfaceToolCalls(s))].map(
-    ({ assistantSeq, toolUseId, name, args, ordinal }) => ({
-      assistantSeq,
-      toolUseId,
-      name,
-      args,
-      ordinal,
-    }),
-  )
+  const calls = [...(await surfaceToolCalls(s))]
   const argsTokens = callArgsTokens(calls)
   const payload: BeforeCompactPayload & { toolCalls: Array<{ name: string; args: unknown }> } = {
     contextTokens: tokensBefore,
@@ -448,6 +508,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
       const replacementPlan = rangePlan(output.range, surface)
       const replacement = summaryRange(replacementPlan, surface)
       const attempt: Attempt = {
+        signal,
         phase,
         plan: replacementPlan,
         replace: replacement,
@@ -460,11 +521,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
       const events = [
         beginEvent(s, attempt, {}, { mode: output.mode === 'elision' ? 'elided' : 'summary' }),
         replaceEvent(s, attempt, output.text, output.mode === 'elision' ? 'system' : 'model'),
-        s.ev(
-          'x/core/compaction-end',
-          { tokensAfter: tokensAfter(attempt, output.text) },
-          { ignorable: true },
-        ),
+        s.ev('x/core/compaction-end', { tokensAfter: 0 }, { ignorable: true }),
       ]
       return commitReplace(s, attempt, events, 1)
     }
@@ -633,13 +690,13 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     if (!fitsWindow(selected))
       return elide(
         s,
-        { phase, plan, replace, calls, argsTokens, tokensBefore },
+        { signal, phase, plan, replace, calls, argsTokens, tokensBefore },
         'preflight-overflow',
         'summary request would not fit the compaction window',
       )
     segments.push(selected)
   }
-  const attempt: Attempt = { phase, plan, replace, calls, argsTokens, tokensBefore }
+  const attempt: Attempt = { signal, phase, plan, replace, calls, argsTokens, tokensBefore }
 
   const effect = s.effects.start({ kind: 'compaction', replay: 'never', slot: 'compaction' })
   await s.transition(
@@ -720,11 +777,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     beginEvent(s, attempt, { effectId: effect.effectId }),
     replaceEvent(s, attempt, summary, 'model'),
     effect.settle('ok'),
-    s.ev(
-      'x/core/compaction-end',
-      { effectId: effect.effectId, tokensAfter: tokensAfter(attempt, summary) },
-      { ignorable: true },
-    ),
+    s.ev('x/core/compaction-end', { effectId: effect.effectId, tokensAfter: 0 }, { ignorable: true }),
   ]
-  return commitReplace(s, attempt, events, 1)
+  return commitReplace(s, attempt, events, 1, call)
 }

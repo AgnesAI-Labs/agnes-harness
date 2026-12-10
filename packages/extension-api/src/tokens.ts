@@ -24,3 +24,16 @@ export function estimateTokens(text: string): number {
   }
   return Math.ceil(cjk / 1.7 + other / 4)
 }
+
+export function estimateRequestTokens(req: import('@agnes/protocol').RequestBody): number {
+  let images = 0
+  const messages = req.messages.map((message) => ({
+    ...message,
+    content: message.content.map((block) => {
+      if (block.type !== 'image') return block
+      images++
+      return { type: block.type, mimeType: block.mimeType }
+    }),
+  }))
+  return estimateTokens(JSON.stringify([req.system, messages, req.tools])) + images * 2048
+}

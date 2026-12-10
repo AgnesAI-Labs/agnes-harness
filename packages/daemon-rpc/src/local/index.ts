@@ -72,6 +72,7 @@ import { registerDiagnostics } from './methods/diagnostics.js'
 import { registerExtensions } from './methods/extensions.js'
 import { registerFactChain } from './methods/fact-chain.js'
 import { registerProfileServices } from './methods/profile-services.js'
+import { registerSessionChannels, sessionChannelQueueKey } from './methods/session-channels.js'
 import { requireSessionHistory } from './methods/session-integrity.js'
 import { copyForkBookmarks, registerSessionPreferences } from './methods/session-preferences.js'
 import { registerSessionRuntime } from './methods/session-runtime.js'
@@ -80,6 +81,7 @@ import {
   registerSessionSelection,
   sessionSelectionProvider,
 } from './methods/session-selection.js'
+import { registerSessionSharing, ShareStore } from './methods/session-share.js'
 import { registerSessionView } from './methods/session-view.js'
 import {
   registerSessionWorkspaceReveal,
@@ -101,6 +103,7 @@ type ComputerUseStatusSource = Readonly<{
   setSessionYolo(session: Readonly<{ key: string; lane: string }>, enabled: boolean): Promise<void>
 }>
 const embeddedSessionOwnership = new WeakMap<Host, MemorySessionPrincipalOwnership>()
+const embeddedShares = new WeakMap<Host, { store: ShareStore; users: number }>()
 const embeddedSessionPreferences = new WeakMap<Host, SessionPreferencesStore>()
 
 function lockedPackageMutationStatusSource(host: Host): LockedPackageMutationStatusSource | undefined {
@@ -436,6 +439,7 @@ export function createLocalEndpoint(
     activationBarrier: host.activationBarrier,
     workspaces,
     resolveNewSessionActor: host.resolveActor.bind(host),
+    resolveActor: opts.resolveActor ?? host.resolveActor.bind(host),
     sessionCredentialAuthority: true,
     sessionOwnership,
     hasSessionFact: (sessionId: string) =>
@@ -456,7 +460,34 @@ export function createLocalEndpoint(
     return titlePreferences.get(sessionKey).title === undefined
   })
   const lister = withSessionPreferences(opts.lister ?? new RegistryLister(registry), preferences)
-  registerSessionPreferences(ep, lister, preferences)
+  registerSessionPreferences(ep, lister, preferences, {
+    commandQueue,
+    onArchived: (sessionId) => host.detachSessionChannels?.(sessionId, workspaces.sessionPath(sessionId)),
+  })
+  if (host.sessionChannels) {
+    const channels = host.sessionChannels
+    registerSessionChannels(ep, {
+      activationBarrier: cx.activationBarrier,
+      journal,
+      commandQueue,
+      requireOwner: requireSessionOwner(cx),
+      isArchived: (id) => preferences.get(id).archived,
+      resolveWorkspace: async (sessionId, action) => {
+        try {
+          return (await workspaces.restoreBinding(sessionId)).canonicalRoot
+        } catch {
+          if (action === 'unbind' || action === 'list') {
+            return workspaces.sessionPath(sessionId) ?? ''
+          }
+          throw rpcError('INTERNAL_ERROR', { code: 'E_WORKSPACE_REQUIRED', sessionId })
+        }
+      },
+      list: (params, credential, workspace) => channels.list(params, credential, { workspace }),
+      bind: (params, credential, workspace) => channels.bind(params, credential, { workspace }),
+      update: (params, credential, workspace) => channels.update(params, credential, { workspace }),
+      unbind: (params, credential, workspace) => channels.unbind(params, credential, { workspace }),
+    })
+  }
   registerConfiguration(ep, opts.configuration)
   registerSessionRuntime(ep, host, requireSessionOwner(cx), (key) =>
     registry.get(key)?.session.integrityStatus(),
@@ -464,14 +495,30 @@ export function createLocalEndpoint(
   registerSessionWorkspaceReveal(ep, workspaces, requireSessionOwner(cx), {
     local: cx.auth.config.transport === 'unix' || cx.auth.config.localWeb === true,
   })
+  let sharing = embeddedShares.get(host)
+  if (!sharing) {
+    sharing = {
+      users: 0,
+      store: new ShareStore(clock, opts.dataDir ?? host.profile.dataDir, host.profile.name),
+    }
+    embeddedShares.set(host, sharing)
+  }
+  sharing.users++
+  registerSessionSharing(ep, sharing.store, {
+    registry,
+    owner: requireSessionOwner(cx),
+    workspaceRoot: (key) => workspaces.sessionPath(key),
+    extraRoots: (key) => workspaces.extraRoots(key),
+  })
   registerSessionView(ep, host, requireSessionOwner(cx))
   registerWorkspaceReveal(ep, workspaces, {
     local: cx.auth.config.transport === 'unix' || cx.auth.config.localWeb === true,
   })
   registerWorkspaces(ep, workspaces, {
-    running: (id) => Boolean(registry.get(id)?.inflight || registry.get(id)?.session.isRunning),
+    running: (id) => Boolean(registry.isBusy(id) || commandQueue.busy(sessionChannelQueueKey(id))),
     archive: (id) => {
       preferences.archive(id, true)
+      void host.detachSessionChannels?.(id, workspaces.sessionPath(id)).catch(() => undefined)
     },
   })
   registerAcp(ep, cx, feeds, attached)
@@ -500,7 +547,6 @@ export function createLocalEndpoint(
       // Host owns the fitted principals seam. An explicit resolver remains available to transport
       // tests and enterprise adapters, but the ordinary local CLI must not lose approval support
       // merely because it did not duplicate Host's identity wiring in its boot layer.
-      resolveActor: opts.resolveActor ?? host.resolveActor.bind(host),
       ...(opts.verifyApprovalSource ? { verifyApprovalSource: opts.verifyApprovalSource } : {}),
       tickets,
       lister,
@@ -596,6 +642,10 @@ export function createLocalEndpoint(
       : {}),
   })
   registerDiagnostics(ep, {
+    workspacePaths: (key) => ({
+      ...(workspaces.sessionPath(key) ? { workspaceRoot: workspaces.sessionPath(key)! } : {}),
+      extraRoots: workspaces.extraRoots(key) ?? [],
+    }),
     authority:
       opts.packageAdmin?.authority ??
       (cx.auth.config.transport === 'unix' ? localPackageAdminAuthority() : denyPackageAdminAuthority),
@@ -662,6 +712,7 @@ export function createLocalEndpoint(
     commandQueue,
     callService: host.callService.bind(host),
     inspectService: host.inspectService.bind(host),
+    isArchived: (id) => preferences.get(id).archived,
     resolveServiceSession: async (sessionId) => {
       try {
         registry.require(sessionId)
@@ -671,6 +722,7 @@ export function createLocalEndpoint(
       return sessionId
     },
   })
+  let releasedShares = false
   const close = ep.close.bind(ep)
   return Object.assign(ep, {
     prompter,
@@ -683,6 +735,13 @@ export function createLocalEndpoint(
       prompterLifetime.abort()
       unbindAutoTitle?.()
       await close()
+      if (!releasedShares) {
+        releasedShares = true
+        if (--sharing.users === 0) {
+          sharing.store.dispose()
+          embeddedShares.delete(host)
+        }
+      }
       disposeFeeds(feeds)
       if (ownsCommandQueue) await commandQueue.close()
       await registry.closeAll()

@@ -1,3 +1,6 @@
+import { createExternalStore } from '@agnes/web-ui'
+import { useSyncExternalStore } from 'react'
+
 export interface SessionJob {
   id: string
   owner?: 'human' | 'agent'
@@ -18,8 +21,9 @@ export interface JobsSnapshot {
 }
 export function sessionJobsApi() {
   async function call(sessionId: string, input: Record<string, unknown>, effect: boolean) {
-    if (!sessions?.call) throw new Error('session jobs unavailable')
-    const result = await sessions.call(
+    const source = sessions.getSnapshot()
+    if (!source?.call) throw new Error('session jobs unavailable')
+    const result = await source.call(
       effect ? '_agnes/v1/session.jobs.control' : '_agnes/v1/session.jobs.read',
       {
         ...input,
@@ -57,17 +61,28 @@ export type JobsSessionSource = {
   current(): string | undefined
   call?(method: string, params: Record<string, unknown>): Promise<unknown>
 }
-let sessions: JobsSessionSource | undefined
+
+const sessions = createExternalStore<JobsSessionSource | undefined>(undefined)
+const hasJobsSessions = () => sessions.getSnapshot() !== undefined
+
 /** Host injects its existing authorized session client, rather than opening a second connection. */
 export function bindJobsSessions(source: JobsSessionSource): () => void {
-  sessions = source
+  sessions.set(source)
   return () => {
-    if (sessions === source) sessions = undefined
+    if (sessions.getSnapshot() === source) sessions.set(undefined)
   }
 }
+
+export function useJobsAvailable(): boolean {
+  return useSyncExternalStore(sessions.subscribe, hasJobsSessions)
+}
+
 export function jobsSessions(): JobsSessionSource {
   return {
-    list: () => (sessions ? sessions.list() : Promise.reject(new Error('Sessions unavailable'))),
-    current: () => sessions?.current(),
+    list: () => {
+      const source = sessions.getSnapshot()
+      return source ? source.list() : Promise.reject(new Error('Sessions unavailable'))
+    },
+    current: () => sessions.getSnapshot()?.current(),
   }
 }

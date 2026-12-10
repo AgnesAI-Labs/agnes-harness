@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import type { ToolContext } from '@agnes/extension-api'
 
 // Session observations are process-local and bounded. A restart or eviction requires a fresh
-// read of an existing file; absence of an observation always fails closed for mutation.
+// read or a uniquely anchored conditional edit before overwriting a nonempty file.
 export const MAX_OBSERVED_ENTRIES = 4096
 
 const table = new Map<string, string>()
@@ -52,25 +52,36 @@ function normalized(bytes: Uint8Array): Uint8Array {
   return isUtf8(bytes) ? bytes : enc.encode(dec.decode(bytes))
 }
 
-/**
- * The version of `bytes`, which are the content of the file at `path`: the SHA-256 of the text, or,
- * when the content is longer than `hashLimit` bytes, `size:mtimeMs` from the file system. A large
- * file is not hashed because `read` does not return all of it, so the two sides could not agree on
- * a hash. Returns `undefined` when no version can be named (the stat failed, or the name is a
- * symlink, whose stat describes the link and not the file), and the caller then does not check.
- */
+/** Legacy providers can attest only to a complete read. Partial reads need a descriptor-backed version. */
 export async function versionOf(
-  ctx: Pick<ToolContext, 'fs'>,
-  path: string,
+  _ctx: Pick<ToolContext, 'fs'>,
+  _path: string,
   bytes: Uint8Array,
   hashLimit: number,
 ): Promise<string | undefined> {
+  if (bytes.byteLength > hashLimit) return undefined
   const text = normalized(bytes)
   if (text.byteLength <= hashLimit) return `sha256:${createHash('sha256').update(text).digest('hex')}`
-  try {
-    const st = await ctx.fs.stat(path)
-    return st.kind === 'file' ? `stat:${st.size}:${st.mtimeMs}` : undefined
-  } catch {
-    return undefined
-  }
+  return undefined
+}
+
+const recentShells = new Map<string, number>()
+const SHELL_WINDOW_MS = 60_000
+
+export function noteShellActivity(sessionKey: string): void {
+  recentShells.delete(sessionKey)
+  recentShells.set(sessionKey, Date.now())
+  if (recentShells.size > MAX_OBSERVED_ENTRIES) recentShells.delete(recentShells.keys().next().value!)
+}
+
+export function forgetShellActivity(sessionKey: string): void {
+  recentShells.delete(sessionKey)
+}
+
+export function hasRecentShell(sessionKey: string): boolean {
+  const last = recentShells.get(sessionKey)
+  if (last === undefined) return false
+  if (Date.now() - last <= SHELL_WINDOW_MS) return true
+  forgetShellActivity(sessionKey)
+  return false
 }

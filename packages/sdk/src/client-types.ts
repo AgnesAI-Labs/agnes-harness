@@ -86,6 +86,7 @@ export type InitializeInfo = {
 }
 
 export type CallOptions = {
+  checkCapabilities?: (info: InitializeInfo) => void
   /** Existing bridge proof envelope; method parameters remain credential-free. */
   metadata?: Record<string, unknown>
   // null means no deadline at all; a turn is bounded by liveness, not by a stopwatch.
@@ -96,6 +97,8 @@ export type CallOptions = {
 }
 
 export type SessionLoadOptions = {
+  /** Fits a cold session with this permission for one headless turn. */
+  permission?: import('@agnes/protocol').ResumePermissionParams['permission']
   cwd?: string
   /** Replaces the session's own environment, as `NewSessionOptions.environment`; the same client restriction applies. */
   environment?: import('@agnes/protocol').SessionEnvironment

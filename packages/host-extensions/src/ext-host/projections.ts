@@ -47,6 +47,7 @@ export function adaptProjection<S extends JsonValue>(
     return frozen(data.value)
   }
   return {
+    inputEventTypes: [...eventTypes],
     key: `${extId}/${cap.name}`,
     stateVersion: def.stateVersion,
     init: () => check(init(), true),

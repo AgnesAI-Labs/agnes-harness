@@ -13,25 +13,31 @@ import type {
 } from '@earendil-works/pi-ai'
 import { type AdapterStreamOptions, WireAdapter, type WireEvent } from '../../adapter.js'
 import { isChatModelId } from '../../chat-model.js'
-import { AiSetupError } from '../../errors.js'
-import { sha256Hex } from '../../hash.js'
+import { estimatedUsage, outputBudget } from '../../output-budget.js'
 import {
+  DEFAULT_MAX_DELAY_MS,
   fileRetryLedger,
   memoryRetryLedger,
   nextRetryDelay,
+  permanentClientError,
   type RetryAttemptLedger,
   retryAttemptFresh,
 } from '../../retry.js'
+import { attemptTransport } from './attempt-fetch.js'
+import { accumulateUsage } from './attempt-usage.js'
 import { keepCacheBreakpointOnHistory } from './cache-breakpoint.js'
+import { classifyPiException, invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError } from './input-limits.js'
-import { networkEvent, networkFailure, watchResponse } from './network.js'
+import { networkEvent, networkFailure, observable } from './network.js'
 import { probeInference } from './probe.js'
 import { probeModelsEndpoint } from './probe-models.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
-import { defaultOutputCap, wireCompat } from './request-output.js'
+import { defaultOutputCap, toPiModel, wireCompat } from './request-output.js'
+import { requireAbsoluteHttpUrl } from './route-url.js'
+import { observeAttempt, StreamAttempt, StreamWatchdog } from './stream-watchdog.js'
 import { toContext } from './to-context.js'
-import { responseMeta, translateEvent, withResponse } from './translate.js'
-import { AMBIENT_CREDENTIAL_APIS, streamOverApi } from './wire.js'
+import { measuredWireTokens, translateEvent, withResponse } from './translate.js'
+import { AMBIENT_CREDENTIAL_APIS, compatiblePayload, geminiToolSignatures, streamOverApi } from './wire.js'
 
 /**
  * DEPLOYMENT NOTES — read these before deploying a route table, and carry them into the delivery
@@ -101,58 +107,7 @@ export type ManualRoute = RouteDecl & {
   keyless?: boolean
 }
 
-/**
- * A route has to say where it points before it may stream. The schema only bounds the length of the
- * field, so an empty or relative string arrives here as a valid declaration — and the wire library
- * reads an absent base URL as "use the vendor's default", which turns a route that declared no
- * endpoint into a request to a vendor's production API carrying the deployment's own credential.
- * Rejecting it at assembly makes that a startup failure instead of a silent egress.
- *
- * The value is not echoed. A base URL is a plausible place for a token to be hidden, and this
- * message is going to be logged.
- *
- * Half of this belongs in the schema — a minimum length and an absolute-http format, so a malformed
- * route table is refused at the door where the error can name the field while the operator is still
- * holding the file. That is owed at the next change to the declaration, along with the question this
- * function cannot answer: whether a route may state that its endpoint is final. This check stays
- * either way, because a route is also built programmatically and never meets the schema.
- */
-export function requireAbsoluteHttpUrl(decl: Pick<RouteDecl, 'route' | 'baseUrl'>): void {
-  let url: URL
-  try {
-    url = new URL(decl.baseUrl)
-  } catch {
-    throw new AiSetupError('INVALID_BASE_URL', { route: decl.route, reason: 'not an absolute URL' })
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:')
-    throw new AiSetupError('INVALID_BASE_URL', { route: decl.route, reason: 'not http or https' })
-  // Userinfo is a credential, and the client sends it as Basic auth. Allowing it would put a secret
-  // inline in the route table, which is the one place a credential may not be: every other one is
-  // named by `credentialRef` and resolved from the store, and this one would also ride out of the
-  // package inside `routes()`.
-  if (url.username !== '' || url.password !== '')
-    throw new AiSetupError('INVALID_BASE_URL', { route: decl.route, reason: 'credential in the base URL' })
-  // A host that is a template is not a destination. The wire library discards a Vertex base URL
-  // containing `{location}` and rebuilds the host out of GOOGLE_CLOUD_LOCATION, so a route declaring
-  // one would reach whichever host the environment named — the same egress this function exists to
-  // stop, spelled as a placeholder instead of as an empty string.
-  //
-  // This is stricter than the library on the host, on purpose: any brace at all is refused, so a
-  // percent-encoded `%7Blocation%7D` — which `URL` decodes back into the hostname, and which the
-  // library would have kept because it tests the raw string — is refused too, and so is a lone `{`.
-  if (url.hostname.includes('{'))
-    throw new AiSetupError('INVALID_BASE_URL', { route: decl.route, reason: 'placeholder in the host' })
-  // And the library's own condition, which is the whole trimmed string and not the host: a base URL
-  // holding `{location}` anywhere is discarded entirely. A canonical Vertex endpoint carries it in
-  // the path as well as in the host (`…/v1/projects/<p>/locations/{location}/…`), so a catalogue
-  // entry copied with the host filled in and the path left templated is the likelier shape, and it
-  // is the one that reaches `aiplatform.googleapis.com` with the route's credential.
-  if (decl.baseUrl.trim().includes('{location}'))
-    throw new AiSetupError('INVALID_BASE_URL', {
-      route: decl.route,
-      reason: 'placeholder in the base URL',
-    })
-}
+export { requireAbsoluteHttpUrl } from './route-url.js'
 
 // Only the async iteration is used, so that is all this asks for: a test can hand in a plain async
 // generator, and the real function satisfies it because its stream is one.
@@ -162,47 +117,9 @@ export type PiStream = (
   options?: ProviderStreamOptions,
 ) => AsyncIterable<AssistantMessageEvent>
 
-const DEFAULT_MAX_RETRIES = 5
+export { toPiModel } from './request-output.js'
 
-/** The declared record, in the shape the wire library reads it. */
-export function toPiModel(
-  decl: RouteDecl,
-  record: ModelRecord,
-  headers: Record<string, string> = {},
-): Model<Api> {
-  const declaredThinkingMap = record.thinkingLevelMap as Record<string, string> | undefined
-  // Once a catalogue publishes an explicit map, absence is unsupported rather than "let the wire
-  // library guess". pi uses null for that distinction while the protocol's public map exposes only
-  // usable string values, so restore the closed negative entries at this private boundary.
-  const thinkingLevelMap = declaredThinkingMap
-    ? Object.fromEntries(
-        ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((level) => [
-          level,
-          Object.hasOwn(declaredThinkingMap, level) ? declaredThinkingMap[level] : null,
-        ]),
-      )
-    : undefined
-  const compat = wireCompat(decl.api, record)
-  return {
-    id: record.id,
-    name: record.name,
-    api: decl.api as Api,
-    provider: decl.route,
-    baseUrl: decl.baseUrl,
-    reasoning: record.reasoning,
-    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-    input: record.input,
-    ...(record.inputLimits ? { inputLimits: structuredClone(record.inputLimits) } : {}),
-    cost: { ...record.cost },
-    contextWindow: record.contextWindow,
-    maxTokens: record.maxTokens,
-    ...(record.samplingParams ? { samplingParams: record.samplingParams as Record<string, unknown> } : {}),
-    // Per-request headers win over the ones the catalogue declared: the caller knows about this
-    // request, the catalogue only about the route.
-    headers: { ...(record.headers ?? {}), ...headers },
-    ...(compat ? { compat: compat as never } : {}),
-  }
-}
+const DEFAULT_MAX_RETRIES = 5
 
 /**
  * Speaks to anything the wire library speaks to, over routes this package was told about rather
@@ -221,6 +138,7 @@ export function toPiModel(
 export class PiAdapter extends WireAdapter {
   override readonly version = '0.0.0'
   readonly id: string
+  private readonly streamLifetimeMs: number
   private readonly streamImpl: PiStream
   private readonly providerId: string | undefined
   private readonly resolveCredential:
@@ -234,21 +152,12 @@ export class PiAdapter extends WireAdapter {
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
   private readonly ledger: RetryAttemptLedger
 
-  /**
-   * Whether this adapter has already asked again as often as it will. The far end was tried `maxRetries`
-   * more times after the first; a caller that asks once more gets the same answer after the same wait, so
-   * the failure it is handed is final. A call that opted out of retries, or an adapter configured not to
-   * retry, has spent nothing and leaves that decision to its caller.
-   */
-  private retriesSpent(attempt: number, retry: false | undefined): boolean {
-    return retry !== false && this.maxRetries > 0 && attempt >= this.maxRetries
-  }
-
   constructor(cfg: {
     id?: string
     /** Built-in provider identity, distinct from an account's routing name. */
     providerId?: string
     manualRoutes: ManualRoute[]
+    streamLifetimeMs?: number
     streamImpl?: PiStream
     resolveCredential?: (route: string, signal: AbortSignal) => Promise<string | ModelAuth>
     /**
@@ -267,6 +176,7 @@ export class PiAdapter extends WireAdapter {
     super()
     this.id = cfg.id ?? 'pi'
     this.providerId = cfg.providerId
+    this.streamLifetimeMs = cfg.streamLifetimeMs ?? 30 * 60_000
     this.streamImpl = cfg.streamImpl ?? streamOverApi
     this.resolveCredential = cfg.resolveCredential
     this.recoverRejectedAuth = cfg.recoverRejectedAuth
@@ -374,7 +284,14 @@ export class PiAdapter extends WireAdapter {
     }
   }
 
-  async *stream(route: string, req: RequestBody, opts: AdapterStreamOptions): AsyncIterable<WireEvent> {
+  stream(route: string, req: RequestBody, opts: AdapterStreamOptions): AsyncIterable<WireEvent> {
+    return accumulateUsage(this.attempts(route, req, opts))
+  }
+  private async *attempts(
+    route: string,
+    req: RequestBody,
+    opts: AdapterStreamOptions,
+  ): AsyncIterable<WireEvent> {
     const decl = this.manual.get(route)
     const record = decl?.models.find((m) => m.id === req.model)
     if (!decl || !record || !isChatModelId(req.model)) {
@@ -468,69 +385,14 @@ export class PiAdapter extends WireAdapter {
       req.messages.some((m) => m.role === 'assistant' && m.content.some((c) => c.type === 'thinking'))
     )
       transforms.push({ event: 'thinking_replay', ext: 'pi' })
-    const compat = wireCompat(decl.api, record)
+    const compat = wireCompat(decl.api, decl.baseUrl, record)
     if (compat && Object.keys(compat).length > 0) transforms.push({ event: 'compat', ext: 'pi' })
     // These APIs accept fetch and serialize their final request before calling it. Google rejects
     // custom fetch and Bedrock uses Smithy; those remain unreported. Codex uses SSE so
     // its requests honor the same deployment proxy and account deadlines.
-    const observable = new Set([
-      'openai-completions',
-      'openai-responses',
-      'openai-codex-responses',
-      'azure-openai-responses',
-      'anthropic-messages',
-      'mistral-conversations',
-      'pi-messages',
-    ])
     // `wire` belongs to one attempt: an abandoned attempt's late response must not overwrite the
     // metadata of the attempt that replaced it.
-    const failures = new WeakMap<ResponseMeta, NonNullable<ReturnType<typeof networkFailure>>>()
-    const fetchBody =
-      (wire: ResponseMeta, observed: ModelAdapterAttemptObservation): typeof globalThis.fetch =>
-      async (input, init) => {
-        const request = new Request(input, init)
-        const bytes = new Uint8Array(await request.clone().arrayBuffer())
-        checkPayloadBytes(bytes.byteLength)
-        opts.reportSent?.({ sentHash: sha256Hex(bytes), transforms })
-        if (opts.reportRequest) {
-          try {
-            await opts.reportRequest(JSON.parse(new TextDecoder().decode(bytes)), observed.attemptId)
-          } catch {
-            /* JSON capture is passive and never includes transport headers. */
-          }
-        }
-        observed.adapter.endpoint = `${new URL(request.url).origin}${new URL(request.url).pathname}`
-        observed.status = 'sent'
-        opts.reportDispatch?.()
-        try {
-          failures.delete(wire)
-          const response = await network.fetch(request)
-          Object.assign(wire, responseMeta(response))
-          return watchResponse(response, (error) => {
-            const failure = networkFailure(error, 'body')
-            if (failure) failures.set(wire, failure)
-          })
-        } catch (error) {
-          const failure = networkFailure(error, 'connect')
-          if (failure) failures.set(wire, failure)
-          throw error
-        }
-      }
-    // Two deadlines and a watchdog, all enforced here rather than by the wire library, and all merged
-    // with the caller's own signal into one controller so the request below sees a single cancellation.
-    //
-    // Before the first content a request is bounded: the first-token deadline asks whether the route
-    // responded at all, and the first-content deadline (`total`) caps that wait, armed once per call so
-    // that retries before any content share it. Content spends both.
-    // From then on the question is no longer "did this route respond" but "is it still answering",
-    // and only the idle watchdog asks it: it restarts on every event, so an answer that keeps coming
-    // runs as long as it takes, and one that stalls midway is cut. A route that hangs with neither is
-    // a turn that never finishes, and a session that can never be closed.
-    //
-    // A gateway that buffers tool calls is silent while the model writes one, before the first
-    // content or between two parts of an answer. There the first-content deadline alone bounds the
-    // first wait, and the watchdog allows a long silence between parts: BUFFERED_STREAM_IDLE_MS, or
-    // the route's request deadline when that is longer.
+    const isOpenAIStream = decl.api === 'openai-completions' || decl.api === 'openai-responses'
     const buffered = buffersToolCalls(decl.baseUrl, this.providerId)
     const BUFFERED_STREAM_IDLE_MS = 600_000
     const firstContentMs = Math.min(opts.timeoutMs.total, networkTimeouts?.requestMs ?? 300_000)
@@ -543,41 +405,49 @@ export class PiAdapter extends WireAdapter {
       streamIdleMs: idleMs,
       firstByteMs: Math.min(firstTokenMs ?? firstContentMs, firstContentMs),
     })
-    const inner = new AbortController()
-    const onAbort = () => inner.abort()
-    if (opts.signal.aborted) inner.abort()
-    else opts.signal.addEventListener('abort', onAbort, { once: true })
-    const deadline = Date.now() + firstContentMs
-    let total: ReturnType<typeof setTimeout> | undefined = setTimeout(() => inner.abort(), firstContentMs)
-    const armFirst = () =>
-      firstTokenMs === undefined ? undefined : setTimeout(() => inner.abort(), firstTokenMs)
-    let first: ReturnType<typeof setTimeout> | undefined = armFirst()
-    let idleExpired = false
-    let idle: ReturnType<typeof setTimeout> | undefined
-    const resetIdle = () => {
-      clearTimeout(idle)
-      idle = setTimeout(() => {
-        idleExpired = true
-        inner.abort()
-      }, idleMs)
-    }
+    const watchdog = new StreamWatchdog(opts.signal, firstContentMs, this.streamLifetimeMs, firstTokenMs)
+    const inner = watchdog.controller
+    const deadline = watchdog.deadline
+    let emptyFailures = 0
     let firstSeen = false
     // One listener for the whole run. Racing a freshly built promise per event would register a
     // listener per event, which on a long answer is a leak that grows with the answer.
     const stopped = abortPromise(inner.signal)
     const ledgerKey = `${opts.sessionKey}\0${route}\0${req.model}`
-    const pending = this.ledger.read(ledgerKey)
-    const pendingFresh = pending !== undefined && retryAttemptFresh(pending, Date.now())
-    if (pending && !pendingFresh) this.forgetAttempt(ledgerKey)
-    let preservePending = pendingFresh && (pending?.resumeAt ?? 0) > Date.now()
+    let preservePending = true
+    let cooldownFailure: string | undefined
+    const captureMinimum = (attempt: number, minimum: number) => {
+      watchdog.pauseFirst()
+      preservePending = true
+      try {
+        this.ledger.commit(
+          ledgerKey,
+          opts.retry === false ? 0 : attempt + 1,
+          Date.now() + Math.max(0, Math.ceil(minimum - performance.now())),
+        )
+      } catch (error) {
+        cooldownFailure = error instanceof Error ? error.message : 'commit failed'
+      }
+    }
+    const { missingUsage, finishing, failures, retryPolicies, badRequests, fetchBody } = attemptTransport(
+      opts,
+      transforms,
+      checkPayloadBytes,
+      network.fetch,
+      isOpenAIStream ? idleMs : undefined,
+      captureMinimum,
+    )
     try {
+      const pending = this.ledger.read(ledgerKey)
+      const pendingFresh = pending !== undefined && retryAttemptFresh(pending, Date.now())
+      if (pending && !pendingFresh) this.forgetAttempt(ledgerKey)
+      preservePending = pendingFresh && (pending?.resumeAt ?? 0) > Date.now()
       let attempt = pending !== undefined && pendingFresh ? pending.count : 0
       if (preservePending) {
         // A restored server wait consumes the first-content budget, but is not provider response time.
-        clearTimeout(first)
-        first = undefined
+        watchdog.pauseFirst()
         const remaining = (pending?.resumeAt ?? 0) - Date.now()
-        const budgetExceeded = remaining > deadline - Date.now()
+        const budgetExceeded = remaining > DEFAULT_MAX_DELAY_MS || remaining >= deadline - performance.now()
         if (!budgetExceeded && !inner.signal.aborted)
           await Promise.race([this.sleep(remaining, inner.signal), stopped])
         if (budgetExceeded || inner.signal.aborted) {
@@ -586,15 +456,16 @@ export class PiAdapter extends WireAdapter {
             type: 'error',
             reason: aborted ? 'aborted' : 'error',
             code: aborted ? 'ABORTED' : 'TIMEOUT',
-            message: aborted ? 'aborted' : 'persisted retry wait exceeds total deadline',
-            retryable: !aborted,
+            message: aborted ? 'aborted' : 'persisted retry wait exceeds retry budget',
+            retryable: false,
             ...(!aborted ? { retryAfterMs: Math.max(0, (pending?.resumeAt ?? 0) - Date.now()) } : {}),
           }
           return
         }
         preservePending = false
-        first = armFirst()
+        watchdog.armFirst()
       }
+      let wireIndex = attempt
       let authRecoveryAttempted = false
       for (;;) {
         if (inner.signal.aborted) {
@@ -604,12 +475,13 @@ export class PiAdapter extends WireAdapter {
             reason: aborted ? 'aborted' : 'error',
             code: aborted ? 'ABORTED' : 'TIMEOUT',
             message: aborted ? 'aborted' : 'network deadline',
-            retryable: !aborted,
+            retryable: !aborted && !preservePending && attempt === 0,
           }
           return
         }
         // Per attempt, not shared: two streams in flight in one process must not draw tool-call
         // ordinals from one counter.
+        const toolSignatures = dropThinking ? undefined : geminiToolSignatures(decl.api, req.model)
         let ordinal = 0
         const nextOrdinal = () => ordinal++
         let emitted = false
@@ -624,17 +496,11 @@ export class PiAdapter extends WireAdapter {
         }
         const observed: ModelAdapterAttemptObservation = {
           attemptId: randomUUID(),
-          index: attempt,
+          index: wireIndex++,
           adapter: { id: this.id, version: this.version, api: decl.api, endpoint },
           status: 'not-sent',
         }
-        const reportAttempt = async () => {
-          try {
-            await opts.reportAttempt?.(observed)
-          } catch {
-            /* Passive capture. */
-          }
-        }
+        const reportAttempt = () => observeAttempt(opts.reportAttempt, observed, inner.signal)
         if (opts.reportAttempt) await reportAttempt()
         let retryAfter: number | undefined
         let retryError: Extract<WireEvent, { type: 'error' }> | undefined
@@ -683,11 +549,42 @@ export class PiAdapter extends WireAdapter {
           ),
         )
         if (this.providerId) requestModel.provider = this.providerId
-        const defaultOutput = buffered ? record.maxTokens : defaultOutputCap(decl.api, decl.baseUrl, record)
+        const defaultOutput = outputBudget(
+          req,
+          record.contextWindow,
+          req.sampling?.maxTokens ??
+            defaultOutputCap(decl.api, requestModel.baseUrl, record) ??
+            (buffered ? record.maxTokens : undefined),
+          record.maxTokens,
+          opts.inputTokens,
+        )
+        if (defaultOutput === 0) {
+          yield {
+            type: 'error',
+            reason: 'error',
+            code: 'OVERFLOW',
+            dispatched: false,
+            message: 'No context window remains for output',
+            retryable: false,
+          }
+          return
+        }
+        const attemptWatch = new StreamAttempt(inner.signal, idleMs)
+        finishing.set(wire, () => {
+          watchdog.content()
+          attemptWatch.finishing()
+        })
+        const provisional: WireEvent[] = []
+        let provisionalChars = 0
+        const spentBeforeContent = () =>
+          !emitted && opts.retry !== false && this.maxRetries > 0 && attempt > 0
+        const mayRetry = opts.retry !== false && attempt < this.maxRetries
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
-            ...this.streamOptions(route, req, { ...opts, signal: inner.signal }),
+            ...this.streamOptions(route, req, { ...opts, signal: attemptWatch.signal }),
+            ...(toolSignatures ? { onProviderStreamEvent: toolSignatures.observe } : {}),
             onPayload: (payload) => {
+              compatiblePayload(decl.api, payload, req, dropThinking)
               keepCacheBreakpointOnHistory(decl.api, payload, req)
               payloadError = providerPayloadImageError(payload, record.inputLimits)
               if (payloadError) throw new Error(payloadError)
@@ -703,13 +600,13 @@ export class PiAdapter extends WireAdapter {
               )
             },
             // Raw pi streaming omits output caps; defaultOutputCap says which streams carry one.
-            ...(defaultOutput !== undefined ? { maxTokens: req.sampling?.maxTokens ?? defaultOutput } : {}),
+            ...(defaultOutput !== undefined ? { maxTokens: defaultOutput } : {}),
             ...(requestAuth?.apiKey === undefined ? {} : { apiKey: requestAuth.apiKey }),
             // pi-ai checks header-owned authentication in stream options before it
             // constructs a client. Model headers alone cannot authenticate Kimi OAuth.
             ...(requestAuth?.headers === undefined ? {} : { headers: requestAuth.headers }),
             ...(decl.api === 'openai-codex-responses' ? { transport: 'sse' as const } : {}),
-            ...(observable.has(decl.api) ? { fetch: fetchBody(wire, observed) } : {}),
+            ...(observable.has(decl.api) ? { fetch: fetchBody(wire, observed, attempt, requestModel) } : {}),
             timeoutMs: networkTimeouts?.requestMs ?? 300_000,
             connectTimeoutMs: networkTimeouts?.connectMs ?? 10_000,
             streamIdleTimeoutMs: idleMs,
@@ -719,8 +616,7 @@ export class PiAdapter extends WireAdapter {
           for (;;) {
             // Racing rather than `for await`, because a hung stream never produces the next value
             // and a loop waiting on it could not notice its own deadline passing.
-            if (firstSeen) resetIdle()
-            const next = await Promise.race([network.run(() => it.next()), stopped])
+            const next = await attemptWatch.next(() => network.run(() => it.next()))
             if (payloadError) {
               yield {
                 type: 'error',
@@ -731,44 +627,114 @@ export class PiAdapter extends WireAdapter {
               }
               return
             }
-            if (next === ABORTED || next.done) break
-            for (const translated of translateEvent(next.value, requestModel, nextOrdinal, wire)) {
+            if (next.done) {
+              if (!opts.signal.aborted && wire.status === 400) {
+                observed.status = 'failed'
+                yield { type: 'error', reason: 'error', ...invalidBadRequest, ...withResponse(wire) }
+                return
+              }
+              break
+            }
+            if (next.value.type === 'error' || next.value.type === 'done') {
+              const tokens = measuredWireTokens(
+                next.value.type === 'error' ? next.value.error.usage : next.value.message.usage,
+              )
+              if (tokens) observed.providerActualTokens = tokens
+            }
+            if (
+              next.value.type === 'thinking_end' &&
+              provisional.some((w) => w.type === 'thinking_delta' && w.delta.trim())
+            ) {
+              emitted = true
+              yield* provisional.splice(0)
+            }
+            if (next.value.type === 'toolcall_start') {
+              emitted = true
+              yield* provisional.splice(0)
+            }
+            for (const translated of translateEvent(
+              next.value,
+              requestModel,
+              nextOrdinal,
+              wire,
+              badRequests.get(wire)?.verdict,
+              contentSeen,
+              toolSignatures,
+            )) {
               const failure = failures.get(wire)
               let w =
-                translated.type === 'error' && translated.reason !== 'aborted' && failure
-                  ? { ...translated, ...networkEvent(failure) }
+                translated.type === 'error' &&
+                translated.reason !== 'aborted' &&
+                failure &&
+                (!permanentClientError(wire.status) || wire.status === 400)
+                  ? { ...translated, ...(wire.status === 400 ? invalidBadRequest : networkEvent(failure)) }
                   : translated
-              // A route that already produced model content was configured well enough to run.
-              // An otherwise unclassified stream failure may be a dropped connection. Surface it
-              // to Core for a bounded retry; never override known network or permanent errors.
-              if (
-                w.type === 'error' &&
-                w.reason !== 'aborted' &&
-                w.code === 'TRANSPORT' &&
-                !failure &&
-                contentSeen
-              )
-                w = { ...w, retryable: true }
-              if (('delta' in w && w.delta.length > 0) || w.type === 'toolcall_end') contentSeen = true
               if (
                 w.type === 'usage' &&
-                Object.values(w.tokens).some((value) => typeof value === 'number' && value > 0)
+                missingUsage.has(wire) &&
+                next.value.type === 'done' &&
+                !observed.providerActualTokens
               )
-                observed.providerActualTokens = w.tokens
+                w = estimatedUsage(w, req, next.value.message, opts.inputTokens)
+              if (w.type === 'usage') {
+                yield w
+                continue
+              }
+              const policy = retryPolicies.get(wire)
+              if (w.type === 'error' && policy) {
+                if (policy.refused) w = { ...w, retryable: false }
+                else if (policy.retryAt !== undefined)
+                  w = { ...w, retryAfterMs: Math.max(0, Math.ceil(policy.retryAt - performance.now())) }
+              }
+              if (
+                w.type === 'error' &&
+                w.retryable &&
+                w.retryAfterMs !== undefined &&
+                next.value.type === 'error' &&
+                statedRetryAfterMs(next.value.error.errorMessage ?? '') !== undefined &&
+                policy?.retryAt === undefined
+              ) {
+                const retryAt = performance.now() + w.retryAfterMs
+                if (!Number.isSafeInteger(Math.ceil(retryAt)) || w.retryAfterMs > 8.64e15 - Date.now()) {
+                  w = { ...w, retryable: false }
+                } else {
+                  retryPolicies.set(wire, { refused: false, retryAt })
+                  captureMinimum(attempt, retryAt)
+                }
+              }
+              if (w.type === 'error' && cooldownFailure !== undefined)
+                w = {
+                  ...w,
+                  retryable: false,
+                  message: `${w.message} (retry ledger commit failed: ${cooldownFailure})`,
+                }
+              if (('delta' in w && w.delta.length > 0) || w.type === 'toolcall_end') contentSeen = true
               if (w.type === 'done') observed.status = 'completed'
               if (w.type === 'error') observed.status = w.reason === 'aborted' ? 'cancelled' : 'failed'
-              // HTTP headers and pi's start markers contain no model output.
-              if (!firstSeen && w.type !== 'error' && (!('delta' in w) || w.delta.length > 0)) {
+              if (('delta' in w && w.delta.trim().length > 0) || w.type === 'toolcall_end') {
                 firstSeen = true
-                clearTimeout(first)
-                first = undefined
-                clearTimeout(total)
-                total = undefined
-                resetIdle()
+                watchdog.content()
+                attemptWatch.progress()
+              }
+              // Terminal usage does not expose an unfinished prefix, even on the last wire attempt.
+              if (
+                opts.retry !== false &&
+                (this.maxRetries > 0 || this.recoverRejectedAuth !== undefined) &&
+                !emitted &&
+                (w.type === 'thinking_delta' || (w.type === 'text_delta' && !w.delta.trim()))
+              ) {
+                provisional.push(w)
+                provisionalChars += w.delta.length
+                if (provisionalChars >= 65536 || provisional.length >= 1024) {
+                  emitted = true
+                  yield* provisional.splice(0)
+                }
+                continue
               }
               if (
                 w.type === 'error' &&
                 w.code === 'AUTH' &&
+                !policy?.refused &&
                 opts.retry !== false &&
                 !emitted &&
                 !authRecoveryAttempted &&
@@ -803,12 +769,22 @@ export class PiAdapter extends WireAdapter {
               ) {
                 retryAfter = w.retryAfterMs ?? nextRetryDelay(attempt + 1)
                 retryError = w
+                // A zero-output EOF can use the transport budget. Bound repeated discarded generation
+                // separately, including output billed by the SDK without a corresponding delta.
+                const billedIncomplete =
+                  next.value.type === 'error' && next.value.error.usage?.output > 0 && w.code === 'TRANSPORT'
+                if (billedIncomplete || provisional.length) emptyFailures++
+                if (emptyFailures >= 2) {
+                  yield { ...w, retryable: false }
+                  return
+                }
                 break
               }
+              if (w.type !== 'error') yield* provisional.splice(0)
+              if (w.type === 'error' && w.retryable && (spentBeforeContent() || opts.signal.aborted))
+                w = { ...w, retryable: false }
               emitted = true
-              yield w.type === 'error' && w.retryable && this.retriesSpent(attempt, opts.retry)
-                ? { ...w, retryable: false }
-                : w
+              yield w
               if (w.type === 'done' || w.type === 'error') return
             }
             if (retryAfter !== undefined) break
@@ -818,24 +794,30 @@ export class PiAdapter extends WireAdapter {
             yield { type: 'error', reason: 'error', code: 'FORMAT', message: payloadError, retryable: false }
             return
           }
+          if (wire.status === 400 && !opts.signal.aborted) {
+            observed.status = 'failed'
+            yield { type: 'error', reason: 'error', ...invalidBadRequest, ...withResponse(wire) }
+            return
+          }
           const failure = failures.get(wire) ?? networkFailure(error, 'stream')
-          const event: Extract<InferenceEvent, { type: 'error' }> = inner.signal.aborted
+          const event: Extract<InferenceEvent, { type: 'error' }> = attemptWatch.signal.aborted
             ? {
                 type: 'error',
                 reason: opts.signal.aborted ? 'aborted' : 'error',
                 code: opts.signal.aborted ? 'ABORTED' : 'TIMEOUT',
-                message: opts.signal.aborted ? 'aborted' : 'network timeout',
+                message: opts.signal.aborted
+                  ? 'aborted'
+                  : attemptWatch.idleExpired
+                    ? 'stream idle timeout'
+                    : firstSeen || firstTokenMs === undefined
+                      ? 'total timeout'
+                      : 'first token timeout',
                 retryable: !opts.signal.aborted,
               }
-            : failure
+            : failure && !permanentClientError(wire.status)
               ? networkEvent(failure)
-              : {
-                  type: 'error',
-                  reason: 'error',
-                  code: 'TRANSPORT',
-                  message: 'unclassified transport failure',
-                  retryable: contentSeen,
-                }
+              : { type: 'error', reason: 'error', ...classifyPiException(error, wire.status, contentSeen) }
+          if (retryPolicies.get(wire)?.refused || permanentClientError(wire.status)) event.retryable = false
           if (
             !emitted &&
             event.retryable &&
@@ -843,12 +825,17 @@ export class PiAdapter extends WireAdapter {
             attempt < this.maxRetries &&
             !inner.signal.aborted
           ) {
+            if (attemptWatch.idleExpired || provisional.length) emptyFailures++
+            if (emptyFailures >= 2) {
+              yield { ...event, retryable: false, ...withResponse(wire) }
+              return
+            }
             retryAfter = nextRetryDelay(attempt + 1)
             retryError = event
           } else {
             yield {
               ...event,
-              ...(event.retryable && this.retriesSpent(attempt, opts.retry) ? { retryable: false } : {}),
+              ...(event.retryable && spentBeforeContent() ? { retryable: false } : {}),
               ...withResponse(wire),
             }
             return
@@ -857,11 +844,12 @@ export class PiAdapter extends WireAdapter {
           // Abandoning an iterator without closing it leaves the previous attempt's request running
           // beside the retry. The result is not awaited: a hung generator's `return` settles only
           // when the thing it is hung on does, which is the case this exists for.
+          attemptWatch.close(it)
           if (inner.signal.aborted) observed.status = opts.signal.aborted ? 'cancelled' : 'failed'
           else if (observed.status === 'sent') observed.status = 'failed'
           observed.response = { ...wire }
+          if (retryError) watchdog.pauseFirst()
           if (opts.reportAttempt) await reportAttempt()
-          void it.return?.(undefined)?.then(undefined, () => {})
         }
         if (inner.signal.aborted) {
           // Whose cancellation it was decides what the caller is told, and the two are not the same
@@ -874,12 +862,11 @@ export class PiAdapter extends WireAdapter {
             code: aborted ? 'ABORTED' : 'TIMEOUT',
             message: aborted
               ? 'aborted'
-              : idleExpired
-                ? 'stream idle timeout'
-                : firstSeen || firstTokenMs === undefined
-                  ? 'total timeout'
-                  : 'first token timeout',
-            retryable: !aborted,
+              : firstSeen || firstTokenMs === undefined
+                ? 'total timeout'
+                : 'first token timeout',
+            retryable:
+              !aborted && !retryPolicies.get(wire)?.refused && !preservePending && (emitted || attempt === 0),
             ...withResponse(wire),
           }
           return
@@ -887,54 +874,66 @@ export class PiAdapter extends WireAdapter {
         if (retryAfter === undefined) {
           // A stream that ended without saying anything is a failure the caller has to see; silence
           // would otherwise read as an empty but successful answer.
-          if (!emitted)
-            yield {
-              type: 'error',
-              reason: 'error',
-              code: 'TRANSPORT',
-              message: 'empty stream',
-              retryable: true,
-              ...withResponse(wire),
-            }
-          return
+          const event = {
+            type: 'error',
+            reason: 'error',
+            code: 'TRANSPORT',
+            message: 'incomplete stream',
+            retryable: emitted || !mayRetry,
+            ...withResponse(wire),
+          } as const
+          if (retryPolicies.get(wire)?.refused || permanentClientError(wire.status)) {
+            yield { ...event, retryable: false }
+            return
+          }
+          if (provisional.length) emptyFailures++
+          if (emitted || !mayRetry || emptyFailures >= 2) {
+            yield { ...event, retryable: emitted || (attempt === 0 && this.maxRetries === 0 && !mayRetry) }
+            return
+          }
+          retryError = event
+          retryAfter = nextRetryDelay(attempt + 1)
         }
         // A server wait that outlasts the first-content deadline would either sleep past the caller's
         // budget or, if capped, retry before the server allows it. Stop and keep the wait.
-        if (retryError?.retryAfterMs !== undefined && retryAfter > deadline - Date.now()) {
-          yield retryError
+        const retryAt = retryPolicies.get(wire)?.retryAt
+        if (retryError && retryAt !== undefined)
+          retryAfter = Math.max(0, Math.ceil(retryAt - performance.now()))
+        if (retryError && (retryAfter > DEFAULT_MAX_DELAY_MS || retryAfter >= deadline - performance.now())) {
+          yield { ...retryError, retryable: false }
           return
         }
-        attempt++
         // Server-classified failures must commit even when Retry-After is zero.
         // Local authentication recovery has no retryError and does not consume this ledger.
         if (retryError) {
+          attempt++
           try {
-            this.ledger.commit(ledgerKey, attempt, Date.now() + retryAfter)
+            if (retryAt === undefined) this.ledger.commit(ledgerKey, attempt, Date.now() + retryAfter)
           } catch (error) {
             const diagnostic = error instanceof Error ? error.message : 'commit failed'
             yield {
               ...retryError,
               message: `${retryError.message} (retry ledger commit failed: ${diagnostic})`,
+              retryable: false,
             }
             return
           }
         }
-        await this.sleep(retryAfter, inner.signal)
+        watchdog.pauseFirst()
+        preservePending = !!retryError
+        await Promise.race([this.sleep(retryAfter, inner.signal), stopped])
         if (!inner.signal.aborted) {
+          preservePending = false
           // The event that caused a retry is suppressed, so it is not a first response from the
           // caller's perspective. Give the replacement request its own first-token deadline while
           // the first-content deadline armed when the call began keeps bounding every attempt.
           firstSeen = false
-          if (first) clearTimeout(first)
-          first = armFirst()
+          watchdog.armFirst()
         }
       }
     } finally {
-      clearTimeout(idle)
+      watchdog.close()
       void network.close().catch(() => undefined)
-      clearTimeout(total)
-      if (first) clearTimeout(first)
-      opts.signal.removeEventListener('abort', onAbort)
       if (!preservePending) this.forgetAttempt(ledgerKey)
     }
   }

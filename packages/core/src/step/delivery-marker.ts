@@ -1,4 +1,5 @@
-import type { EventInput } from '@agnes/core-common/types'
+import { newOpState } from '@agnes/core-common/step/op-state'
+import type { EventInput, Seq } from '@agnes/core-common/types'
 import { deliverer, inputDeliveredByEvent } from '@agnes/core-ledger/log/delivery-marker'
 import type { InboxItem } from '@agnes/core-ledger/reduce/shapes'
 import type { InputDeliverer } from '@agnes/protocol'
@@ -26,7 +27,25 @@ export async function claimedInputEvents(
 ): Promise<EventInput[]> {
   const deliveredBy = await inboxDeliveredBy(s, item)
   const messages = inputMessageEvents(item, lane)
-  if (!deliveredBy) return messages
+  if (!deliveredBy) {
+    const [body, references] = messages
+    if (!body || !references || item.actor.attrs?.inputAuthor === 'application') return messages
+    const bodyId = s.d.ids.ulid()
+    const referenceId = s.d.ids.ulid()
+    return [
+      { ...body, id: bodyId },
+      {
+        type: 'x/core/input-references',
+        origin: 'system',
+        trust: 'trusted',
+        actor: s.d.actor,
+        lane,
+        ignorable: true,
+        data: { bodyId, referenceId },
+      },
+      { ...references, id: referenceId },
+    ]
+  }
   const named = messages.map((message) => ({ ...message, id: s.d.ids.ulid() }))
   return [
     ...named,
@@ -37,4 +56,24 @@ export async function claimedInputEvents(
       deliveredBy,
     ),
   ]
+}
+
+export function claimedTurnState(s: SessionImpl, turn: number, firstSeq: Seq) {
+  // The inbox removal is followed by the first claimed user message in the same transaction.
+  const triggerSeq = (firstSeq + 1) as Seq
+  return {
+    lane: s.lane,
+    data: newOpState(
+      {
+        turn,
+        lane: s.lane,
+        acceptedAt: new Date(s.d.clock()).toISOString(),
+        triggerSeq,
+        presetName: s.preset.name,
+        profileHash: s.d.resolvedProfileHash,
+        depthLimit: s.preset.depthLimit,
+      },
+      triggerSeq,
+    ),
+  }
 }

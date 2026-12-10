@@ -1,4 +1,4 @@
-import { type SideModelEntry, TOOL_NAME_PATTERN } from '@agnes/extension-api'
+import { redactSecrets, type SideModelEntry, TOOL_NAME_PATTERN } from '@agnes/extension-api'
 import { object } from './questions.js'
 
 export type JudgeTarget = { route: string; model: string; native: boolean }
@@ -61,6 +61,10 @@ export const CONFIG_SCHEMA = {
               default: false,
               description: 'Opt in to native rule reminders after configured exact tool results.',
             },
+            enforceOnToolCall: { type: 'boolean', default: false },
+            resultThreshold: { type: 'number', minimum: 0, maximum: 1, default: 0.7 },
+            denyThreshold: { type: 'number', minimum: 0, maximum: 1, default: 0.7 },
+            budgetMs: { type: 'integer', minimum: 100, maximum: 3500, default: 3500 },
             items: {
               type: 'array',
               maxItems: 32,
@@ -176,18 +180,32 @@ export function resolveToolConfig(config: unknown): { find: boolean; batch: bool
 }
 
 export type Rule = { id: string; text: string; tools: string[] }
-export function resolveRulesConfig(config: unknown): { enabled: boolean; items: Rule[] } {
+export function resolveRulesConfig(config: unknown) {
   const uses = object(config) && object(config.uses) ? config.uses : {}
   const rules = object(uses.rules) ? uses.rules : {}
-  if (rules.enabled !== true || !Array.isArray(rules.items) || rules.items.length > 32)
-    return { enabled: false, items: [] }
+  const bounded = (key: string, fallback: number, min: number, max: number) => {
+    const value = rules[key]
+    return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+      ? value
+      : fallback
+  }
+  const settings = {
+    enforceOnToolCall: rules.enabled === true && rules.enforceOnToolCall === true,
+    resultThreshold: bounded('resultThreshold', 0.7, 0, 1),
+    denyThreshold: bounded('denyThreshold', 0.7, 0, 1),
+    budgetMs: bounded('budgetMs', 3500, 100, 3500),
+  }
+  const configured = rules.items === undefined ? [] : rules.items
+  if (rules.enabled !== true || !Array.isArray(configured) || configured.length > 32)
+    return { ...settings, enabled: false, items: [] as Rule[] }
   const items: Rule[] = []
-  for (const item of rules.items) {
+  for (const item of configured) {
     if (
       !object(item) ||
       typeof item.id !== 'string' ||
       !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(item.id) ||
       typeof item.text !== 'string' ||
+      redactSecrets(item.id) !== item.id ||
       !item.text.trim() ||
       item.text.length > 1000 ||
       !Array.isArray(item.tools) ||
@@ -196,10 +214,10 @@ export function resolveRulesConfig(config: unknown): { enabled: boolean; items: 
       item.tools.some((tool) => typeof tool !== 'string' || !TOOL_NAME_PATTERN.test(tool)) ||
       items.some((rule) => rule.id === item.id)
     )
-      return { enabled: false, items: [] }
+      return { ...settings, enabled: false, items: [] as Rule[] }
     items.push({ id: item.id, text: item.text, tools: [...new Set(item.tools as string[])].sort() })
   }
-  return { enabled: true, items }
+  return { ...settings, enabled: true, items }
 }
 
 export function resolveTitleConfig(config: unknown): { enabled: boolean; refreshAfterPrompts: number } {

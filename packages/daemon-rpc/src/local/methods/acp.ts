@@ -7,7 +7,7 @@ import {
   type Handler,
   type LocalEndpoint,
 } from '@agnes/daemon-foundation/local/endpoint'
-import { type MetaState, stampMeta } from '@agnes/daemon-foundation/local/meta'
+import { type MetaState, stampMeta, terminalErrorMeta } from '@agnes/daemon-foundation/local/meta'
 import { PreviewPipe } from '@agnes/daemon-foundation/local/preview'
 import type { PreviewSnapshotEntry, PreviewUpdate, Registry } from '@agnes/daemon-foundation/registry'
 import { notify } from '@agnes/daemon-foundation/rpc'
@@ -35,6 +35,7 @@ import {
 } from '@agnes/protocol'
 import { type AuthConfig, authGate, type NonceConsume } from '../auth.js'
 import { type CommandQueue, runQueued } from '../command-queue.js'
+import { authenticatedInputActor } from '../delivered-by.js'
 import { createFollowUpRunner } from '../follow-up-runner.js'
 import { toSessionUpdates } from '../project.js'
 import type { PrompterRouter } from '../prompter.js'
@@ -65,6 +66,11 @@ export type LocalContext = {
   workspaces: WorkspaceCatalog
   /** Actor resolver for a session that has no worker yet. Remote supervisors must inject this. */
   resolveNewSessionActor: Host['resolveActor']
+  resolveActor?: (
+    credential: unknown,
+    surface: 'session' | 'approval',
+    key?: string,
+  ) => ReturnType<Host['resolveActor']>
   /** True only when registry.open forwards the same authenticated credential to session creation. */
   sessionCredentialAuthority?: boolean
   /** Server-authenticated, insert-only session ownership. Never populated from request data. */
@@ -304,6 +310,7 @@ export class Feed {
             setHarnessMeta(
               {
                 sessionId: this.entry.key,
+                _meta: terminalErrorMeta(e),
                 update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' } },
               },
               meta,
@@ -404,8 +411,10 @@ export function throwSessionOpenRpcError(error: unknown, sessionId = ''): never 
     )?.[0] ?? (e?.code === 'E_LEDGER_INTEGRITY' ? 'corrupt' : undefined)
   if (versionIssue) {
     const detail = (e as { detail?: { sessionKey?: unknown; ledgerPath?: unknown; cause?: unknown } }).detail
+    const cause = typeof detail?.cause === 'string' ? detail.cause : undefined
     const notice = sessionVersionNotice(versionIssue, {
       sessionId: typeof detail?.sessionKey === 'string' ? detail.sessionKey : sessionId,
+      ...(cause ? { cause } : {}),
       ...(typeof detail?.ledgerPath === 'string' ? { ledgerPath: detail.ledgerPath } : {}),
       repinnable: versionIssue === 'older',
     })
@@ -414,7 +423,7 @@ export function throwSessionOpenRpcError(error: unknown, sessionId = ''): never 
       issue: notice.issue,
       actions: notice.actions,
       localized: notice.message,
-      ...(typeof detail?.cause === 'string' ? { reason: detail.cause } : {}),
+      ...(cause ? { reason: cause } : {}),
     })
   }
   if (e?.code === 'E_SEAM_INIT') {
@@ -605,6 +614,8 @@ export function registerAcp(
             hardTurnBudget: true,
             turnMaxSteps: true,
             turnTimeLimit: true,
+            hardTimeLimit: true,
+            unattendedRefusal: true,
             sessionOpen: true,
             sessionLoadPreparation: true,
             ...(cx.sessionPromptTitles ? { sessionPromptTitles: true } : {}),
@@ -636,10 +647,9 @@ export function registerAcp(
     return result
   })
 
-  registerSessionLoading(ep, cx, feedFor, requireOwner, throwSessionOpenRpcError)
   registerSessionIntegrity(ep, cx, requireOwner)
 
-  ep.register('session/prompt', async (params, c) => {
+  const runPrompt = async (params: unknown, c: CallContext, permissionReceipt?: string) => {
     const p = params as { sessionId: string; prompt: unknown[] }
     requireOwner('session/prompt', p.sessionId)
     let content: ReturnType<typeof fromAcpPrompt>
@@ -681,8 +691,21 @@ export function registerAcp(
     // then offers no tool that waits on a person. Per prompt, because the same session may be
     // resumed in the TUI or Web later and is attended again there.
     const unattended = pocket(params).unattended
+    const clarificationCallback = pocket(params).clarificationCallback
+    if (clarificationCallback !== undefined && (unattended !== true || clarificationCallback !== true))
+      throw rpcError('INVALID_PARAMS', { reason: 'invalid headless clarification capability' })
     if (unattended !== undefined && typeof unattended !== 'boolean')
       throw rpcError('INVALID_PARAMS', { reason: 'invalid unattended flag' })
+    const { unattendedApproval, wrapUpOnMaxSteps, hardTimeLimit } = pocket(params)
+    if (
+      unattendedApproval !== undefined &&
+      (!unattended || (unattendedApproval !== 'notify' && unattendedApproval !== 'refuse'))
+    )
+      throw rpcError('INVALID_PARAMS', { reason: 'invalid unattended approval policy' })
+    if (wrapUpOnMaxSteps !== undefined && (maxSteps === undefined || typeof wrapUpOnMaxSteps !== 'boolean'))
+      throw rpcError('INVALID_PARAMS', { reason: 'invalid step wrap-up flag' })
+    if (hardTimeLimit !== undefined && (timeLimitMs === undefined || typeof hardTimeLimit !== 'boolean'))
+      throw rpcError('INVALID_PARAMS', { reason: 'invalid hard time limit flag' })
     const titleLocale = pocket(params).titleLocale
     if (titleLocale !== undefined && titleLocale !== 'en' && titleLocale !== 'zh-CN')
       throw rpcError('SEMANTIC_REJECTED', { reason: 'unsupported title language' })
@@ -704,7 +727,7 @@ export function registerAcp(
       queued.cancel()
       throw rpcError('SESSION_BUSY', { sessionId: p.sessionId })
     }
-    entry.inflight = { promptId: 'prompt', abort }
+    entry.inflight = { promptId: permissionReceipt ?? 'prompt', abort }
     cx.onPromptStart?.(p.sessionId)
     try {
       let running: ReturnType<typeof entry.session.run> | undefined
@@ -717,13 +740,27 @@ export function registerAcp(
             pocket(params).references,
             abort.signal,
           )
-          const commandId = randomUUID()
-          const actor = connActor(c.conn)
+          const commandId = permissionReceipt ?? randomUUID()
+          const actor = await authenticatedInputActor(c.conn, entry.key, cx.resolveActor)
           await entry.session.enqueue('next-turn', {
             content,
-            actor: unattended ? { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } } : actor,
+            actor: unattended
+              ? {
+                  ...actor,
+                  attrs: {
+                    ...actor.attrs,
+                    interaction: 'unattended',
+                    ...(clarificationCallback ? { clarificationCallback: 'available' } : {}),
+                    ...(unattendedApproval === 'notify' || unattendedApproval === 'refuse'
+                      ? { unattendedApproval }
+                      : {}),
+                  },
+                }
+              : actor,
             kind: 'prompt',
             commandId,
+            ...(wrapUpOnMaxSteps !== undefined ? { wrapUpOnMaxSteps } : {}),
+            ...(hardTimeLimit === true ? { hardTimeLimit } : {}),
             ...(titleLocale ? { titleLocale } : {}),
             ...(creditLimit !== undefined ? { budget: creditLimit as number, hardBudget: true } : {}),
             ...(maxSteps !== undefined ? { maxSteps: maxSteps as number } : {}),
@@ -759,11 +796,17 @@ export function registerAcp(
         })
       return {
         stopReason: toAcpStopReason(out.reason as Exclude<TurnEndReason, 'error'>),
-        _meta: { [HARNESS]: { phase: 'terminalQuiescence', turnEnd: { reason: out.reason } } },
+        _meta: {
+          [HARNESS]: { phase: 'terminalQuiescence', turnEnd: { reason: out.reason } },
+          ...(out.error
+            ? { [`${HARNESS}.turnError`]: { code: out.error.code, message: out.error.message } }
+            : {}),
+        },
       }
     } finally {
       queued.cancel()
       const followUps =
+        !permissionReceipt &&
         entry.inflight?.abort === abort &&
         completed &&
         !abort.signal.aborted &&
@@ -782,12 +825,21 @@ export function registerAcp(
         cx.onPromptEnd?.(p.sessionId)
       }
     }
-  })
+  }
+  ep.register('session/prompt', runPrompt)
+  registerSessionLoading(ep, cx, feedFor, requireOwner, throwSessionOpenRpcError, runPrompt)
 
   ep.register('session/cancel', async (params, c) => {
     const sessionId = (params as { sessionId: string }).sessionId
     requireOwner('session/cancel', sessionId)
     const e = cx.registry.get(sessionId)
+    const receipt = pocket(params).permissionReceipt
+    if (receipt !== undefined && (!e?.inflight || receipt !== e.inflight.promptId)) return
+    const running = e?.inflight
+    if (running && receipt !== undefined) {
+      running.abort.abort()
+      return
+    }
     if (e) await e.session.controls.apply('cancel', connActor(c.conn), `acp-cancel:${cx.clock()}`)
     e?.inflight?.abort.abort()
   })

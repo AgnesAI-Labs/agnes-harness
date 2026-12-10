@@ -317,7 +317,7 @@ function failure(
   usage?: Extract<InferenceEvent, { type: 'usage' }>,
 ): AuxiliaryVisionDriverResult {
   const knownUsage =
-    usage?.credits === undefined
+    usage?.credits === undefined || usage.creditSource === 'unknown'
       ? undefined
       : Object.freeze({
           tokens: Object.freeze({ ...usage.tokens }),
@@ -413,7 +413,14 @@ function providerDriver(provider: Provider, parserVersion: string): AuxiliaryVis
           }
         }
       }
-      if (!sent || !done || !text || !usage || usage.credits === undefined)
+      if (
+        !sent ||
+        !done ||
+        !text ||
+        !usage ||
+        usage.credits === undefined ||
+        usage.creditSource === 'unknown'
+      )
         throw new TypeError('auxiliary provider stream is incomplete')
       return Object.freeze({
         status: 'completed' as const,

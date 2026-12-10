@@ -1,9 +1,8 @@
 import { CoreError } from '@agnes/core-common/types'
-import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
-import type { LoopContext, LoopJobStatus, ToolResult } from '@agnes/extension-api'
-import { deferredResultProvenance } from '../execution/turn/deferred.js'
+import type { LoopContext, LoopJobStatus } from '@agnes/extension-api'
+import { judgeDeferred, terminalResultFields } from '../execution/turn/deferred.js'
 import { deferredEffectId } from '../step/deferred.js'
 import type { SessionImpl } from '../step/session.js'
 import type { LoopInvocations } from './invocations.js'
@@ -11,7 +10,11 @@ import type { LoopInvocations } from './invocations.js'
 const RECEIPT = 'x/core/loop-job-result'
 
 /** Joins one tool-owned job, independent of the default deferred phase and scheduler. */
-export function loopJobs(s: SessionImpl, invocations: LoopInvocations): LoopContext['jobs'] {
+export function loopJobs(
+  s: SessionImpl,
+  invocations: LoopInvocations,
+  settle: (signal: AbortSignal) => Promise<void>,
+): LoopContext['jobs'] {
   const active = new Set<string>()
   async function binding(id: string) {
     const toolUseId = await invocations.toolUseId(id)
@@ -93,52 +96,43 @@ export function loopJobs(s: SessionImpl, invocations: LoopInvocations): LoopCont
             continue
           }
           const ok = job.status === 'done' && job.ref !== undefined
-          const result: ToolResult = ok
-            ? { content: [{ type: 'ref', ref: job.ref! }], isError: false }
-            : {
-                content: [
-                  {
-                    type: 'text',
-                    text:
-                      job.error ??
-                      (job.status === 'done' ? 'artifact job completed without a result' : job.status),
-                  },
-                ],
-                isError: true,
-              }
-          const provenance = await deferredResultProvenance(s, pending)
+          const { result, reminders, provenance } = await judgeDeferred(s, pending, job, signal)
           await s.locked(async () => {
             signal.throwIfAborted()
             const saved = await receipt(id)
+            signal.throwIfAborted()
             if (saved) return
             const effectId = deferredEffectId(pending.jobId, pending.toolUseId)
-            await s.d.log.append([
-              s.ev('artifact/job', job, { register: 'artifact/job' }),
-              s.ev(
-                'tool/result',
-                {
-                  toolUseId: pending.toolUseId,
-                  content: toLedgerContent(result.content),
-                  isError: !ok,
-                  ...(!ok ? { code: 'JOB_FAILED' } : {}),
-                  enforcement: s.d.runtime.enforcement(),
-                  authz: { decisionId: 'n/a' },
-                },
-                {
-                  trust: provenance.trust,
-                  ...(provenance.callSeq === undefined ? {} : { sourceEventSeqs: [provenance.callSeq] }),
-                },
-              ),
-              ...(s.state.pendingEffects.has(effectId)
-                ? [s.ev('effect/settled', { effectId, outcome: ok ? 'ok' : 'error' })]
-                : []),
-              s.ev(
-                RECEIPT,
-                { invocationId: id, jobId: job.jobId, status: job.status, result },
-                { ignorable: true },
-              ),
-            ])
+            await s.d.log.append(
+              [
+                ...reminders,
+                s.ev('artifact/job', job, { register: 'artifact/job' }),
+                s.ev(
+                  'tool/result',
+                  {
+                    toolUseId: pending.toolUseId,
+                    ...terminalResultFields(result),
+                    enforcement: s.d.runtime.enforcement(),
+                    authz: { decisionId: 'n/a' },
+                  },
+                  {
+                    trust: provenance.trust,
+                    ...(provenance.callSeq === undefined ? {} : { sourceEventSeqs: [provenance.callSeq] }),
+                  },
+                ),
+                ...(s.state.pendingEffects.has(effectId)
+                  ? [s.ev('effect/settled', { effectId, outcome: ok ? 'ok' : 'error' })]
+                  : []),
+                s.ev(
+                  RECEIPT,
+                  { invocationId: id, jobId: job.jobId, status: job.status, result },
+                  { ignorable: true },
+                ),
+              ],
+              { reminderSignal: signal },
+            )
           })
+          await settle(signal)
           return result
         }
       } finally {

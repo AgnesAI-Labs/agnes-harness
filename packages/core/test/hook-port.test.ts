@@ -592,12 +592,24 @@ describe('SessionHookPort.toolResult', () => {
       },
       meta,
     )
+    let downstream: unknown
+    engine.on(
+      'tool_result',
+      (p) => {
+        downstream = p
+        return {}
+      },
+      { ...meta, source: 'agnes/observer' },
+    )
     await expect(port.toolResult(payload())).resolves.toEqual({ result: overridden })
+    expect(downstream).toMatchObject({ result: overridden })
+    expect(downstream).not.toHaveProperty('originalResult')
   })
 
   it('chains: a later handler sees the earlier handler’s accepted result, not the original', async () => {
     const { engine, port } = setup()
     const intercepted = {
+      structured: { disposition: 'checked' },
       content: [
         { type: 'text' as const, text: 'original' },
         { type: 'text' as const, text: 'blocked: no' },
@@ -605,17 +617,26 @@ describe('SessionHookPort.toolResult', () => {
       isError: true,
     }
     const seenBySecond: unknown[] = []
-    engine.on('tool_result', () => ({ result: intercepted }), meta)
+    const reminder = { reasonCode: 'rule_violation', ruleIds: ['r'] }
+    const bound = { ...meta, pluginRowId: 'ext:review/main' }
+    engine.on('tool_result', () => ({ result: intercepted, reminder }), bound)
+    engine.on('tool_result', () => ({ reminder }), bound)
+    engine.on('tool_result', () => ({ reminder: { ...reminder, ruleIds: ['AKIA' + '0'.repeat(16)] } }), bound)
+    engine.on('tool_result', () => ({ reminder: { ...reminder, reasonCode: 'unbound' } }), meta)
     engine.on(
       'tool_result',
       (p) => {
+        expect(p.originalResult).toEqual(payload().result)
         seenBySecond.push(p.result)
         // A handler that just passes the result through must not erase what the first handler did.
         return {}
       },
       { ...meta, source: 'agnes/other' },
     )
-    await expect(port.toolResult(payload())).resolves.toEqual({ result: intercepted })
+    await expect(port.toolResult(payload())).resolves.toEqual({
+      result: intercepted,
+      reminders: [{ ...reminder, source: bound.pluginRowId, secretRedacted: false }],
+    })
     expect(seenBySecond).toEqual([intercepted])
   })
 })
@@ -786,4 +807,37 @@ it('notifies turn completion as a detached read-only observer even after executi
   )
   await expect(port.turnEnd(input)).resolves.toBeUndefined()
   expect(received).toEqual([input])
+})
+
+it('cancels a paid tool-result hook with its call while the host session remains open', async () => {
+  const host = ctx()
+  const f = setup({ context: () => host })
+  const operation = new AbortController()
+  let entered!: () => void
+  const started = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  let observed: AbortSignal | undefined
+  f.engine.on(
+    'tool_result',
+    async (_p, c) => {
+      observed = c.signal
+      entered()
+      await new Promise<void>((resolve) =>
+        c.signal.addEventListener('abort', () => resolve(), { once: true }),
+      )
+      return { reminder: { reasonCode: 'late', ruleIds: ['r'] } }
+    },
+    { ...meta, pluginRowId: 'plugin/test' },
+  )
+  const result = { content: [{ type: 'text' as const, text: 'ok' }] }
+  const pending = f.port.toolResult(
+    { toolUseId: 't', name: 'read', args: {}, result, enforcement: { level: 'full', scope: [] } },
+    operation.signal,
+  )
+  await started
+  operation.abort()
+  expect(await pending).toEqual({ result })
+  expect(observed?.aborted).toBe(true)
+  expect(host.signal.aborted).toBe(false)
 })

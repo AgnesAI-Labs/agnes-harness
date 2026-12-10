@@ -276,8 +276,8 @@ it.each(['local', 'cloud'] as const)(
     )
     expect(commands).toEqual([['cloud', { kind: 'new' }]])
     const status = host.querySelector('[data-testid="cloud-connection-status"]')
-    expect(status?.getAttribute('aria-label')).toBe('Ready')
-    expect(status?.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Ready')
+    expect(status?.getAttribute('aria-label')).toBe('Connected')
+    expect(status?.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Connected')
     await act(async () =>
       host.querySelector<HTMLButtonElement>('[data-testid="backend-group-cloud"]')?.click(),
     )
@@ -298,7 +298,7 @@ it.each(['local', 'cloud'] as const)(
 )
 
 it.each([
-  [undefined, undefined, 'Not configured'],
+  [undefined, undefined, 'Not connected'],
   ['http://cloud.test:8443', undefined, 'Connecting'],
   [
     'http://cloud.test:8443',
@@ -460,7 +460,7 @@ it('connects by credential without exposing sandbox addresses and rejects unsafe
     expect(host.textContent).not.toContain('云端服务地址')
     expect(host.querySelector('#cloud-service-origin')).toBeNull()
     expect(host.querySelector<HTMLSelectElement>('#cloud-service-credential')?.disabled).toBe(true)
-    expect(find('保存并连接')?.disabled).toBe(true)
+    expect(find('连接中')?.classList.contains('ant-btn-loading')).toBe(true)
   } finally {
     document.documentElement.lang = previousLanguage
   }

@@ -30,16 +30,18 @@ for (const locale of ['en', 'zh-CN'])
       await expect(page.getByTestId('memory-panel')).toHaveAttribute('aria-busy', 'false')
       const memorySection = page.getByTestId('personalization-memory')
       const memoryDialog = page.getByRole('dialog').filter({ has: memorySection })
-      await expect(memoryDialog.locator('#settings-group-title')).toContainText(
-        locale === 'en' ? 'General' : '通用',
-      )
+      // Memory is a page of General; with a single page the group shows no tab title, only the current rail entry.
+      const currentGroup = memoryDialog.locator('.settings-nav-item[aria-current="page"]')
+      await expect(currentGroup).toHaveAttribute('data-settings-group', 'general')
+      await expect(currentGroup).toContainText(locale === 'en' ? 'General' : '通用')
       await expect(memorySection.getByTestId('settings-refresh')).toHaveCount(0)
       await selectValue(page, 'memory-workspace', cwd)
       await expect(page.getByTestId('memory-panel')).toHaveAttribute('aria-busy', 'false')
       await expect(page.getByTestId('memory-mode-off')).toBeChecked()
       await page.getByTestId('memory-mode-auto').click()
       await expect(page.getByTestId('memory-mode-auto')).toBeChecked()
-      const savedNotice = page.locator('.agh-toast').filter({
+      // Settings saves confirm inline beside the saved control rather than as a toast.
+      const savedNotice = page.getByTestId('settings-saved-feedback').filter({
         hasText: locale === 'en' ? 'Settings saved.' : '设置已保存。',
       })
       await expect(savedNotice).toBeVisible()

@@ -5,6 +5,7 @@ import type { VerifierVerdict } from '@agnes/core-effects/effects/seams'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { BudgetState, Inbox, PlanItems, RepairDecision } from '@agnes/core-ledger/reduce/shapes'
 import { minimumContextBudget } from '@agnes/protocol'
+import { waitForChildHandoff } from '../../child/passive-handoff.js'
 import { quoteBudget } from '../../step/calibrate.js'
 import { finishAborted } from '../../step/control.js'
 import { claimFrom } from '../../step/inbox.js'
@@ -18,9 +19,12 @@ import type {
   StopGateReplacementOutput,
   TurnEndReason,
 } from '../../step/session.js'
-import { turnMaxSteps } from '../../step/step-cap.js'
+import { turnMaxSteps, wrapUpEnabled } from '../../step/step-cap.js'
+import { isDeadlineExceeded, requestTimeout, turnTimeLimit } from '../../step/time-limit.js'
 import { type CoreVerifyInput, turnVerifyInput } from '../../step/verify-input.js'
 import { discloseTools, estimateTokens, resolveModel } from './inference.js'
+import { settleToolGate } from './tool-gate-contract.js'
+import { closingRequest } from './wrap-up.js'
 
 // A provider is free to publish nothing for a route, same as resolveModel's own fallback; this is
 // the only value used when a real ModelRecord could not be found, never a default layered on top of
@@ -166,12 +170,6 @@ export function admittedStep(s: SessionImpl): number {
 }
 
 async function evaluateBudgetPreflight(s: SessionImpl): Promise<'ok' | { reason: TurnEndReason }> {
-  const op = s.op() as OpStateObj
-  const maxSteps = turnMaxSteps(s)
-  if (maxSteps !== null && admittedStep(s) > maxSteps) {
-    await s.endTurn('max_steps')
-    return { reason: 'max_steps' }
-  }
   const { model } = resolveModel(s, 'primary')
   const tokensEstimate = contextTokens(s)
   const projected = await s.d.runtime.billingProjected({ tokensEstimate, model })
@@ -204,14 +202,25 @@ export async function builtinBudgetPreflight(
 ): Promise<'ok' | { reason: TurnEndReason }> {
   const op = s.op()
   if (!op) throw new CoreError('E_RELATION', 'Budget admission requires an accepted input')
-  if (mandatoryOnly && s.turnBudgetCap() === null) {
-    const maxSteps = turnMaxSteps(s)
-    if (maxSteps !== null && admittedStep(s) > maxSteps) {
-      await s.endTurn('max_steps')
-      return { reason: 'max_steps' }
-    }
-    return 'ok'
+  const limit = turnTimeLimit(s.turn)
+  if (limit?.hardTimeLimit && isDeadlineExceeded(limit, s.d.clock())) {
+    await requestTimeout(s)
+    await finishAborted(s)
+    return { reason: 'aborted' }
   }
+  const max = turnMaxSteps(s)
+  const closing = closingRequest(s)
+  if (closing && !mandatoryOnly) {
+    // A custom loop reaching the ceiling through a tool port gets the same Core-owned summary.
+    const outcome = await s.runInference()
+    if (!outcome.reason) throw new CoreError('E_RELATION', 'closing inference did not end the turn')
+    return { reason: outcome.reason }
+  }
+  if (max !== null && admittedStep(s) > max && closing !== 'max_steps') {
+    await s.endTurn('max_steps')
+    return { reason: s.committedTurnReason === 'aborted' ? 'aborted' : 'max_steps' }
+  }
+  if (mandatoryOnly && s.turnBudgetCap() === null) return 'ok'
   const previous = s.turn?.budgetAdmission
   const step = admittedStep(s)
   const cap = s.turnBudgetCap()
@@ -364,7 +373,7 @@ async function builtinStopGate(s: SessionImpl, _resume: GateResume): Promise<Ste
     await runSlot(s, 'after-core', verifiedAfterCoreCtx)
     if (s.ac.signal.aborted) return finishAborted(s)
     await s.endTurn('completed', { events })
-    return { phase: 'terminal', reason: 'completed' }
+    return { phase: 'terminal', reason: s.committedTurnReason ?? 'completed' }
   }
   const finishUnavailable = async (unavailable: 'verifier' | 'repair'): Promise<StepOutcome> => {
     return finishCompleted([
@@ -475,6 +484,15 @@ async function builtinStopGate(s: SessionImpl, _resume: GateResume): Promise<Ste
 
 export async function stopGate(s: SessionImpl, resume: GateResume = 'continue'): Promise<StepOutcome> {
   await s.requireVerifiedHistory()
+  const handoff = await waitForChildHandoff(s)
+  if (handoff === 'claimed') return { phase: 'checkpoint' }
+  if (handoff === 'aborted') return finishAborted(s)
+  if (handoff === 'timeout') {
+    await s.endTurn('blocked', {
+      error: { code: 'CHILD_WAIT_TIMEOUT', message: 'Timed out waiting for background child results.' },
+    })
+    return { phase: 'terminal', reason: 'blocked' }
+  }
   if (!s.d.segments?.StopGate) return builtinStopGate(s, resume)
   const op = s.op() as OpStateObj
   let delegated = false
@@ -553,6 +571,12 @@ async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
 export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
   const op = s.op() as OpStateObj
   const ph = op.phase as CheckpointPhase
+  if (await settleToolGate(s, op.meta.triggerSeq)) return { phase: 'terminal', reason: 'blocked' }
+  const max = turnMaxSteps(s)
+  if (max !== null && op.step > max && wrapUpEnabled(s)) {
+    await s.endTurn('max_steps')
+    return { phase: 'terminal', reason: s.committedTurnReason ?? 'max_steps' }
+  }
   if (!ph.skipInboxOnce) {
     const claimed = await claimCheckpointInbox(s, s.latest('inbox') as Inbox | undefined)
     if (claimed) {

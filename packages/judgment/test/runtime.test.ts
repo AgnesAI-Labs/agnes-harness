@@ -1,5 +1,5 @@
 import type { PluginContextFacets, SideModelEntry } from '@agnes/extension-api'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { createJudgmentRuntime } from '../src/runtime.js'
 
 it('subscribes before reading, follows readiness, revalidates and disposes', async () => {
@@ -91,8 +91,7 @@ it('shares sixteen actual requests across judge factories and cancels a queued c
     })
   const active = Array.from({ length: 16 }, (_, i) => run(i))
   const queued = run(16, controller.signal)
-  for (let i = 0; i < 20; i++) await Promise.resolve()
-  expect(releases).toHaveLength(16)
+  await vi.waitFor(() => expect(releases).toHaveLength(16))
   controller.abort()
   expect(await queued).toMatchObject({ status: 'failed', accounting: { calls: [] } })
   releases.forEach((release) => {

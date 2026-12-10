@@ -1,5 +1,5 @@
-import { Button, Icon, type IconName, icons, PushCrumbs, useAdvancedSettings } from '@agnes/web-ui'
-import { Fragment, type ReactNode, useSyncExternalStore } from 'react'
+import { Button, Icon, type IconName, icons, PushCrumbs, useTabIndicator } from '@agnes/web-ui'
+import { Fragment, type ReactNode, useRef, useSyncExternalStore } from 'react'
 import type { SettingsDshSlotName, SettingsNavigationEntry, SettingsPane } from './settings.js'
 import {
   PANE_IDS,
@@ -12,7 +12,6 @@ import {
   advancedSettings,
   listedSettingsGroup,
   settingsGroup,
-  settingsListedEntries,
   settingsNavigationGroups,
   settingsTabGroup,
 } from './settings-navigation.js'
@@ -65,11 +64,23 @@ function SettingsRegistryNavigation({
   translate?: ((key: string) => string) | undefined
   extensionNavigation?: ReactNode
 }) {
-  const { entries, selected } = useSyncExternalStore(store.subscribe, store.snapshot)
-  const advanced = useAdvancedSettings()
-  const current = entries.find((entry) => entry.id === selected)
+  const cached = useRef<{ entries: readonly SettingsNavigationEntry[]; activeKey: string }>()
+  const { entries, activeKey } = useSyncExternalStore(store.subscribe, () => {
+    const snap = store.snapshot()
+    const current = snap.entries.find((entry) => entry.id === snap.selected)
+    const nextKey = current
+      ? listedSettingsGroup(current.group)
+        ? `listed:${current.id}`
+        : `group:${settingsGroup(current.group)}`
+      : ''
+    if (cached.current?.entries === snap.entries && cached.current.activeKey === nextKey)
+      return cached.current
+    const next = { entries: snap.entries, activeKey: nextKey }
+    cached.current = next
+    return next
+  })
   const t = translate ?? ((key: string) => key)
-  const groups = settingsNavigationGroups(settingsListedEntries(entries, advanced))
+  const groups = settingsNavigationGroups(entries)
   const renderGroup = (group: readonly SettingsNavigationEntry[]) => {
     const first = group[0]
     if (!first) return null
@@ -77,30 +88,26 @@ function SettingsRegistryNavigation({
     const listed = listedSettingsGroup(first.group)
     return (
       <Fragment key={key}>
-        {listed && (
-          <p className="settings-nav-label">
-            {t(key === 'advanced' ? 'settings-shell.advanced' : 'settings-shell.extensions')}
-          </p>
-        )}
-        {(listed ? group : [first]).map((entry) => {
+        {listed && <p className="settings-nav-label">{t('settings-shell.extensions')}</p>}
+        {(listed
+          ? group
+          : [key === 'advanced' ? (group.find((entry) => entry.id === 'diagnostics') ?? first) : first]
+        ).map((entry) => {
           const id =
             group.length > 1 && entry.nativePane && !listed
               ? `settings-group-${key}`
               : (entry.navigationId ?? `runtime-settings-${entry.id}`)
+          const isActive = activeKey === (listed ? `listed:${entry.id}` : `group:${key}`)
           return (
             <Button
               key={entry.id}
               appearance="ghost"
-              className="settings-nav-item"
+              className={isActive ? 'settings-nav-item active' : 'settings-nav-item'}
               id={id}
               data-settings-section={entry.id}
               data-testid={`settings-nav-${entry.id}`}
               data-settings-group={key}
-              aria-current={
-                current && settingsGroup(current.group) === key && (!listed || current.id === entry.id)
-                  ? 'page'
-                  : undefined
-              }
+              aria-current={isActive ? 'page' : undefined}
             >
               <NavigationIcon name={entry.icon} />
               <span>{t(listed ? entry.titleKey : entry.groupTitleKey)}</span>
@@ -119,11 +126,9 @@ function SettingsRegistryNavigation({
         {groups.filter((group) => !advancedSettings(group[0]?.group ?? '')).map(renderGroup)}
         {extensionNavigation}
       </div>
-      {advanced && (
-        <div id="settings-advanced" data-testid="settings-advanced">
-          {groups.filter((group) => advancedSettings(group[0]?.group ?? '')).map(renderGroup)}
-        </div>
-      )}
+      <div id="settings-advanced" data-testid="settings-advanced">
+        {groups.filter((group) => advancedSettings(group[0]?.group ?? '')).map(renderGroup)}
+      </div>
     </nav>
   )
 }
@@ -132,6 +137,17 @@ function SettingsRegistryNavigation({
  * A narrow screen shows one settings page at a time; its way back to the list is the same breadcrumb
  * as every page: 「‹ Settings › Current page」. The settings controller listens on `#settings-back`.
  */
+/** Shared visible page title key for a Settings entry across desktop and compact headers. */
+export function settingsPageTitleKey(
+  entries: readonly SettingsNavigationEntry[],
+  current: SettingsNavigationEntry | undefined,
+): string {
+  if (!current) return ''
+  const groupKey = settingsTabGroup(current)
+  const peers = entries.filter((entry) => settingsTabGroup(entry) === groupKey)
+  return peers.length > 1 ? current.groupTitleKey : current.titleKey
+}
+
 function SettingsBackCrumbs({
   store,
   translate,
@@ -142,10 +158,18 @@ function SettingsBackCrumbs({
   const { entries, selected } = useSyncExternalStore(store.subscribe, store.snapshot)
   const t = translate ?? ((key: string) => key)
   const current = entries.find((entry) => entry.id === selected)
+  const titleKey = settingsPageTitleKey(entries, current)
+  const title = titleKey ? t(titleKey) : ''
   return (
     <PushCrumbs
-      title={current ? t(current.titleKey) : ''}
-      crumbs={[t('settings-shell.root')]}
+      title={title}
+      heading={{}}
+      crumbs={[
+        <Fragment key="root">
+          <Icon name="chevron-left" className="settings-back-chevron" />
+          <span>{t('settings-shell.root')}</span>
+        </Fragment>,
+      ]}
       backId="settings-back"
       backTestId="settings-back"
       // The settings controller handles the click on #settings-back.
@@ -162,6 +186,7 @@ function SettingsSectionTabs({
   translate?: ((key: string) => string) | undefined
 }) {
   const { entries, selected } = useSyncExternalStore(store.subscribe, store.snapshot)
+  const indicator = useTabIndicator(selected)
   const t = translate ?? ((key: string) => key)
   const selectedEntry = entries.find((entry) => entry.id === selected)
   const groupKey = selectedEntry ? settingsTabGroup(selectedEntry) : ''
@@ -170,10 +195,17 @@ function SettingsSectionTabs({
     groups.set(settingsTabGroup(entry), [...(groups.get(settingsTabGroup(entry)) ?? []), entry])
   const tabbed = [...groups.values()].filter((group) => group.length > 1)
   const activeGroup = tabbed.find((group) => group[0] && settingsTabGroup(group[0]) === groupKey)
+  const tabLabel = (entry: SettingsNavigationEntry) => {
+    if (entry.id === 'model') {
+      const dedicated = t('settings-shell.tab.model')
+      if (dedicated !== 'settings-shell.tab.model') return dedicated
+    }
+    return t(entry.titleKey)
+  }
   // Keep native tab buttons at stable positions: resource controllers bind their IDs once.
   return (
     <>
-      {/* A group of pages is named once, above its tabs; the pages do not repeat a title. */}
+      {/* Every tabbed group renders its left-aligned 16/600 title on the exact same baseline as standalone sections. */}
       <h2 id="settings-group-title" className="agnes-settings-group-title" hidden={!activeGroup}>
         {/* The group is named as the navigation names it: by its first page. */}
         {activeGroup?.[0] ? t(activeGroup[0].groupTitleKey) : null}
@@ -183,34 +215,36 @@ function SettingsSectionTabs({
         className="agnes-settings-section-tabs"
         role="tablist"
         hidden={!activeGroup}
-        aria-labelledby="settings-group-title"
+        aria-labelledby={activeGroup ? 'settings-group-title' : undefined}
       >
-        {tabbed.flat().map((entry) => {
-          const visible = settingsTabGroup(entry) === groupKey
-          const id = entry.nativePane
-            ? (entry.navigationId ?? `settings-section-tab-${entry.id}`)
-            : `settings-section-tab-${entry.id}`
-          return (
-            <Button
-              key={entry.id}
-              appearance="ghost"
-              id={id}
-              data-settings-section={entry.id}
-              data-testid={`settings-nav-${entry.id}-tab`}
-              role={visible ? 'tab' : undefined}
-              hidden={!visible}
-              aria-controls={
-                settingsEntryPane(entry) === 'sections'
-                  ? SETTINGS_SECTIONS_HOST_ID
-                  : PANE_IDS[settingsEntryPane(entry) as SettingsPane]
-              }
-              aria-selected={visible ? entry.id === selected : undefined}
-              tabIndex={entry.id === selected ? 0 : -1}
-            >
-              <span>{t(entry.titleKey)}</span>
-            </Button>
-          )
-        })}
+        <div ref={indicator} className="agnes-settings-section-tabs-track">
+          {tabbed.flat().map((entry) => {
+            const visible = settingsTabGroup(entry) === groupKey
+            const id = entry.nativePane
+              ? (entry.navigationId ?? `settings-section-tab-${entry.id}`)
+              : `settings-section-tab-${entry.id}`
+            return (
+              <Button
+                key={entry.id}
+                appearance="ghost"
+                id={id}
+                data-settings-section={entry.id}
+                data-testid={`settings-nav-${entry.id}-tab`}
+                role={visible ? 'tab' : undefined}
+                hidden={!visible}
+                aria-controls={
+                  settingsEntryPane(entry) === 'sections'
+                    ? SETTINGS_SECTIONS_HOST_ID
+                    : PANE_IDS[settingsEntryPane(entry) as SettingsPane]
+                }
+                aria-selected={visible ? entry.id === selected : undefined}
+                tabIndex={entry.id === selected ? 0 : -1}
+              >
+                <span>{tabLabel(entry)}</span>
+              </Button>
+            )
+          })}
+        </div>
       </div>
     </>
   )
@@ -240,7 +274,9 @@ export function SettingsShell({
         >
           <div className="settings-rail-heading">
             <div>
-              <p className="settings-rail-title">{t('settings-shell.railTitle')}</p>
+              <p id="settings-dialog-title" className="settings-rail-title">
+                {t('settings-shell.railTitle')}
+              </p>
             </div>
             <Button id="config-close" appearance="ghost" aria-label={t('settings-shell.close')}>
               <Icon name="x" />
@@ -308,7 +344,9 @@ export function SettingsLegacyRail({
       <div className="settings-rail-heading">
         <div>
           <p className="eyebrow">{text('settings-shell.workbenchBrand', 'Agnes Workbench')}</p>
-          <p className="settings-rail-title">{text('settings-shell.railTitle', '设置')}</p>
+          <p id="settings-dialog-title" className="settings-rail-title">
+            {text('settings-shell.railTitle', '设置')}
+          </p>
         </div>
         <Button
           id="config-close"
@@ -342,7 +380,7 @@ export function SettingsLegacyRail({
             <path d="M7 8h10M7 12h10M7 16h6" />
             <rect x="3.5" y="4" width="17" height="16" rx="3" />
           </svg>
-          <span>{text('settings-shell.modelNav', '模型与账户')}</span>
+          <span>{text('settings-shell.modelNav', '模型与账号')}</span>
         </Button>
         <Button id="appearance-settings" className="settings-nav-item" htmlType="button" appearance="ghost">
           <svg className="icon" data-agnes-region="icon" viewBox="0 0 24 24" aria-hidden="true">

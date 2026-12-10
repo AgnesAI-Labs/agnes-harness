@@ -9,9 +9,11 @@ import {
 import {
   Badge,
   Button,
+  CapabilityList,
+  CopyableValue,
   type DetailActionSpec,
-  integrityLabel,
-  isBuiltinPlugin,
+  FactList,
+  type FactRow,
   PluginPrimaryStatus,
   PluginPurposeSections,
   SettingsState,
@@ -22,7 +24,13 @@ import {
 import { StaticPluginMarkdown } from '@agnes/web-ui/conversation'
 import { type ReactNode, useLayoutEffect, useState } from 'react'
 import type { PluginAdminApi } from '../api.js'
-import { CapabilityReview, FailureHelp, ProvenanceReview } from '../capability-review.js'
+import {
+  CapabilityReview,
+  capabilityRequests,
+  FailureHelp,
+  ProvenanceReview,
+  resolveTrustOrigin,
+} from '../capability-review.js'
 import { PluginConfigTab } from '../config-tab.js'
 import { GenerationDrainSummary, pluginFailureMessage } from '../control-panel.js'
 import { PluginDetailCopy } from '../detail-copy.js'
@@ -32,17 +40,196 @@ import type { PluginAdminViewContext } from './page.js'
 
 type Item = PackageInstalledDescriptor | PackageCatalogDescriptor
 
-function Facts({ rows }: { rows: readonly (readonly [string, ReactNode])[] }) {
-  return (
-    <dl className="plugin-facts">
-      {rows.map(([label, value]) => (
-        <div key={label}>
-          <dt>{label}</dt>
-          <dd>{value}</dd>
-        </div>
-      ))}
-    </dl>
-  )
+function collectDeclaredSlots(item: Item): string[] {
+  const declared = new Set<string>()
+  if ('declaredCapabilities' in item) {
+    for (const slot of item.declaredCapabilities?.slots ?? []) declared.add(slot)
+  }
+  for (const contribution of item.contributions) {
+    if (contribution.kind === 'extension') {
+      for (const slot of contribution.capabilities.slots ?? []) declared.add(slot)
+      for (const slot of contribution.client?.slots ?? []) declared.add(slot)
+    } else if (contribution.kind === 'client' && 'client' in contribution) {
+      for (const slot of contribution.client?.slots ?? []) declared.add(slot)
+    }
+  }
+  return [...declared]
+}
+
+function buildTechnicalRows(
+  item: Item,
+  installed: PackageInstalledDescriptor | undefined,
+  slots: readonly string[],
+  locale: string,
+  t: PluginAdminViewContext['t'],
+  adminT: PluginAdminViewContext['adminT'],
+): FactRow[] {
+  const extensionEntries = (item.presentation?.rows ?? []).map((row) => row.id)
+  const declaredSlots = collectDeclaredSlots(item)
+  const sourceText = sourceLabel(item.source as PackageSource, adminT, {
+    bundled: installed?.bundledOrigin !== undefined,
+  })
+  const extensionText = extensionEntries.join(', ')
+  const declaredSlotsText = declaredSlots.join(', ')
+  const browserSlotsText = slots.length
+    ? slots.join(locale === 'en' ? ', ' : '、')
+    : t('fact.no-browser-slots')
+  return [
+    { key: 'package-id', label: t('fact.package-id'), value: item.id, mono: true },
+    {
+      key: 'source',
+      label: t('fact.source'),
+      value: sourceText,
+      mono: true,
+      layout: sourceText.includes('/') || sourceText.length > 32 ? 'stacked' : undefined,
+    },
+    {
+      key: 'integrity',
+      label: t('fact.integrity'),
+      value: <CopyableValue label={t('fact.integrity')} value={item.integrity} />,
+      layout: 'stacked',
+    },
+    ...(extensionEntries.length
+      ? [
+          {
+            key: 'extension-entries',
+            label: t('fact.extension-entries'),
+            value: extensionText,
+            mono: true,
+            layout:
+              extensionEntries.length > 1 || extensionText.length > 32 ? ('stacked' as const) : undefined,
+          },
+        ]
+      : []),
+    ...(declaredSlots.length
+      ? [
+          {
+            key: 'declared-slots',
+            label: t('fact.declared-slots'),
+            value: declaredSlotsText,
+            mono: true,
+            layout:
+              declaredSlots.length > 1 || declaredSlotsText.length > 32 ? ('stacked' as const) : undefined,
+          },
+        ]
+      : []),
+    ...('license' in item ? [{ key: 'license', label: t('fact.license'), value: item.license }] : []),
+    ...(installed
+      ? [
+          {
+            key: 'browser-slots',
+            label: t('fact.browser-slots'),
+            value: browserSlotsText,
+            layout: 'stacked' as const,
+          },
+          {
+            key: 'cleanup',
+            label: t('fact.cleanup'),
+            value: t(installed.cleanupPending ? 'fact.cleanup-pending' : 'fact.cleanup-none'),
+          },
+        ]
+      : []),
+  ]
+}
+
+function buildRuntimeRows(
+  item: Item,
+  installed: PackageInstalledDescriptor,
+  view: PluginAdminViewContext,
+  runtime: ReturnType<PluginAdminViewContext['runtimeState']>,
+  generation: { state?: string; historicalSessions?: number } | undefined,
+): FactRow[] {
+  const { t, adminT } = view
+  return [
+    { key: 'installed', label: t('status.installed'), value: item.version, mono: true },
+    {
+      key: 'trust',
+      label: t('detail.trust'),
+      value: t(installed.trusted ? 'detail.trusted' : 'detail.untrusted'),
+    },
+    {
+      key: 'desired',
+      label: t('status.desired'),
+      value: adminT(installed.desired === 'enabled' ? 'desired.enabled' : 'desired.disabled'),
+    },
+    { key: 'actual', label: t('status.actual'), value: adminT(`actual.${installed.actual}`) },
+    {
+      key: 'actual-version',
+      label: t('status.actualVersion'),
+      value: installed.actualVersion ?? t('fact.unavailable'),
+      mono: !!installed.actualVersion,
+    },
+    {
+      key: 'actual-integrity',
+      label: t('status.actualIntegrity'),
+      value: installed.actualIntegrity ? (
+        <CopyableValue label={t('status.actualIntegrity')} value={installed.actualIntegrity} />
+      ) : (
+        t('fact.unavailable')
+      ),
+    },
+    {
+      key: 'current-generation',
+      label: t('status.currentGeneration'),
+      value: view.state.generations?.currentGenerationId ?? t('fact.unavailable'),
+      mono: !!view.state.generations?.currentGenerationId,
+      layout:
+        view.state.generations?.currentGenerationId && view.state.generations.currentGenerationId.length > 24
+          ? 'stacked'
+          : undefined,
+    },
+    {
+      key: 'browser',
+      label: t('status.browser'),
+      value:
+        runtime?.reason === 'native-ui-not-admitted'
+          ? t('status.nativeUiBlocked')
+          : (runtime?.phase ?? t('fact.unavailable')),
+    },
+    { key: 'generation', label: t('status.generation'), value: generation?.state ?? t('fact.unavailable') },
+    {
+      key: 'bound',
+      label: t('status.bound'),
+      value: installed.boundSessions ?? t('fact.unavailable'),
+      mono: installed.boundSessions !== undefined,
+    },
+    {
+      key: 'draining',
+      label: t('status.draining'),
+      value: installed.drainingSessions ?? t('fact.unavailable'),
+      mono: installed.drainingSessions !== undefined,
+    },
+    {
+      key: 'historical',
+      label: t('status.historical'),
+      value: generation?.historicalSessions ?? t('fact.unavailable'),
+      mono: generation?.historicalSessions !== undefined,
+    },
+    {
+      key: 'cleanup',
+      label: t('fact.cleanup'),
+      value: t(installed.cleanupPending ? 'fact.cleanup-pending' : 'fact.cleanup-none'),
+    },
+    {
+      key: 'reason-code',
+      label: t('status.reasonCode'),
+      value: installed.primaryStatus?.reasonCode ?? t('fact.unavailable'),
+      mono: !!installed.primaryStatus?.reasonCode,
+    },
+    ...(runtime?.error
+      ? [
+          {
+            key: 'runtime-error',
+            label: t('detail.state'),
+            value: [runtime.error.code, runtime.error.phase, ...(runtime.error.roles ?? [])]
+              .filter(Boolean)
+              .join(' · '),
+            mono: true,
+            layout: 'stacked' as const,
+          },
+        ]
+      : []),
+  ]
 }
 
 function Actions({ actions }: { actions: readonly DetailActionSpec[] }) {
@@ -52,7 +239,6 @@ function Actions({ actions }: { actions: readonly DetailActionSpec[] }) {
       {actions.map((action) => (
         <Button
           key={action.label}
-          size="small"
           appearance={action.danger ? 'danger' : 'secondary'}
           disabled={action.disabled ?? false}
           {...(action.title ? { disabledReason: action.title, title: action.title } : {})}
@@ -158,20 +344,97 @@ export function PluginDetailBody({
   const presentation = view.presentationOf(item)
   const generation = view.state.generations?.plugins.find((plugin) => plugin.id === item.id)
   const slots = installed ? (view.actualSlots?.(item.id) ?? []) : []
+  const capabilitySummary = installed ? capabilityRequests(installed.declaredCapabilities, t) : []
   const grouped = (group: DetailActionSpec['group']) => actions.filter((action) => action.group === group)
-  const technical: (readonly [string, ReactNode])[] = [
-    [t('fact.integrity'), integrityLabel(item.integrity)],
-    ...('license' in item ? [[t('fact.license'), item.license] as const] : []),
+  const trustOrigin = installed
+    ? resolveTrustOrigin({
+        bundled: installed.bundledOrigin !== undefined,
+        provenance: installed.provenance,
+        source: installed.source,
+      })
+    : resolveTrustOrigin({ source: item.source })
+  const technicalRows = buildTechnicalRows(item, installed, slots, locale, t, adminT)
+  const overviewSource = installed
+    ? sourceLabel(item.source as PackageSource, adminT, {
+        bundled: installed.bundledOrigin !== undefined,
+      })
+    : undefined
+  const overviewRows: FactRow[] = installed
+    ? [
+        {
+          key: 'state',
+          label: t('detail.state'),
+          value: (
+            <PluginPrimaryStatus status={installed.primaryStatus} action={view.primaryAction(installed)} />
+          ),
+        },
+        {
+          key: 'trust',
+          label: t('detail.trust'),
+          value: t(installed.trusted ? 'detail.trusted' : 'detail.untrusted'),
+        },
+        ...(installed.presentation?.requiredMcp?.length
+          ? [
+              {
+                key: 'required-mcp',
+                label: t('mcp.required'),
+                value: (
+                  <McpRequirements
+                    presentation={installed.presentation}
+                    requirements={installed.mcpRequirements}
+                    t={t}
+                  />
+                ),
+                layout: 'stacked' as const,
+              },
+            ]
+          : []),
+        { key: 'version', label: t('detail.version'), value: item.version, mono: true },
+        {
+          key: 'source',
+          label: t('fact.source'),
+          value: overviewSource ?? '',
+          layout:
+            overviewSource && (overviewSource.includes('/') || overviewSource.length > 32)
+              ? 'stacked'
+              : undefined,
+        },
+      ]
+    : [
+        {
+          key: 'compatibility',
+          label: t('detail.compatibility'),
+          value: t(
+            (item as PackageCatalogDescriptor).compatibility === 'unsupported'
+              ? 'state.unsupported'
+              : 'detail.compatible',
+          ),
+        },
+      ]
+  const versionRows: FactRow[] = [
+    { key: 'version', label: t('detail.version'), value: item.version, mono: true },
+    ...(update
+      ? [
+          {
+            key: 'bundled-update',
+            label: t('detail.bundled-update'),
+            value: `${item.version} → ${update.version}`,
+            mono: true,
+          },
+        ]
+      : []),
     ...(installed
-      ? ([
-          [
-            t('fact.browser-slots'),
-            slots.length ? slots.join(locale === 'en' ? ', ' : '、') : t('fact.no-browser-slots'),
-          ],
-          [t('fact.cleanup'), t(installed.cleanupPending ? 'fact.cleanup-pending' : 'fact.cleanup-none')],
-        ] as const)
+      ? [
+          {
+            key: 'rollback-target',
+            label: t('fact.rollback-target'),
+            value: installed.rollbackTarget ? installed.rollbackTarget.version : t('fact.unavailable'),
+            mono: !!installed.rollbackTarget,
+          },
+        ]
       : []),
   ]
+  const runtimeRows = installed ? buildRuntimeRows(item, installed, view, runtime, generation) : []
   return (
     <PluginConfigTab
       key={item.id}
@@ -192,37 +455,30 @@ export function PluginDetailBody({
       permissions={
         <section data-testid="plugin-permissions-detail" className="agnes-settings-stack">
           {installed && (
-            <Facts
-              rows={[
-                [
-                  t('detail.trust'),
-                  installed.trusted ? (
-                    <Badge key="trust" tone="ok">
-                      {t('detail.trusted')}
-                    </Badge>
-                  ) : (
-                    <Tag key="trust" tone="warn">
-                      {t('detail.untrusted')}
-                    </Tag>
-                  ),
-                ],
-                // A built-in's path is not a source anyone chose; it stays in the technical details.
-                ...(isBuiltinPlugin(item)
-                  ? []
-                  : [[t('fact.source'), sourceLabel(item.source as PackageSource, adminT)] as const]),
-              ]}
-            />
-          )}
-          {installed && (
             <>
               <ProvenanceReview
                 value={installed.provenance}
+                source={installed.source}
+                integrity={installed.integrity}
+                capabilityHash={installed.capabilityHash}
                 bundled={installed.bundledOrigin !== undefined}
+                leadingRows={[
+                  {
+                    key: 'trust',
+                    label: t('detail.trust'),
+                    value: installed.trusted ? (
+                      <Badge tone="ok">{t('detail.trusted')}</Badge>
+                    ) : (
+                      <Tag tone="warn">{t('detail.untrusted')}</Tag>
+                    ),
+                  },
+                ]}
                 t={t}
               />
               <CapabilityReview
                 value={installed.declaredCapabilities}
                 ownerApplication={installed.bundledOrigin?.ownerApplication === true}
+                origin={trustOrigin}
                 t={t}
               />
             </>
@@ -243,22 +499,7 @@ export function PluginDetailBody({
       }
       versions={
         <section data-testid="plugin-versions-detail" className="agnes-settings-stack">
-          <Facts
-            rows={[
-              [t('detail.version'), item.version],
-              ...(update
-                ? [[t('detail.bundled-update'), `${item.version} → ${update.version}`] as const]
-                : []),
-              ...(installed
-                ? [
-                    [
-                      t('fact.rollback-target'),
-                      installed.rollbackTarget ? installed.rollbackTarget.version : t('fact.unavailable'),
-                    ] as const,
-                  ]
-                : []),
-            ]}
-          />
+          <FactList rows={versionRows} />
           <GenerationDrainSummary
             status={view.state.generations}
             installed={view.state.installed.filter((row) => row.id === item.id)}
@@ -267,22 +508,23 @@ export function PluginDetailBody({
           />
           <Actions actions={grouped('versions')} />
           <SettingsTechnicalDetails data-testid="plugin-technical">
-            <code translate="no">{item.id}</code>
-            <PluginDetailCopy
-              value={JSON.stringify(
-                { id: item.id, version: item.version, source: item.source, integrity: item.integrity },
-                null,
-                2,
-              )}
-            />
-            <Facts rows={technical} />
+            <FactList flat rows={technicalRows} />
+            <div className="plugin-detail-copy-row">
+              <PluginDetailCopy
+                value={JSON.stringify(
+                  { id: item.id, version: item.version, source: item.source, integrity: item.integrity },
+                  null,
+                  2,
+                )}
+              />
+            </div>
           </SettingsTechnicalDetails>
         </section>
       }
       docs={
         offerDocs || purpose?.description || docsLink ? (
           <section data-testid="plugin-docs-detail" className="agnes-settings-stack">
-            {purpose?.description && <p>{purpose.description}</p>}
+            {purpose?.description && <p className="plugin-docs-summary">{purpose.description}</p>}
             {offerDocs && api && api.docsConnectionEpochFor(context) === docsEpoch ? (
               <PluginDocsRead
                 key={JSON.stringify([
@@ -317,11 +559,6 @@ export function PluginDetailBody({
       {failureReason && (
         <SettingsState tone="error">
           {pluginFailureMessage(failureReason, t, runtime?.error?.code)}
-          {runtime?.error && (
-            <span>{` · ${runtime.error.code} · ${runtime.error.phase ?? runtime.phase}${
-              runtime.error.roles?.length ? ` · ${runtime.error.roles.join(', ')}` : ''
-            }`}</span>
-          )}
           {uiRetry && (
             <Button disabled={uiRetry.disabled} onClick={() => void uiRetry.run()}>
               {uiRetry.label}
@@ -341,94 +578,36 @@ export function PluginDetailBody({
         permissions={null}
         versions={null}
       />
-      <Facts
-        rows={[
-          ...(installed
-            ? ([
-                [
-                  t('detail.state'),
-                  <PluginPrimaryStatus
-                    key="state"
-                    status={installed.primaryStatus}
-                    action={view.primaryAction(installed)}
-                  />,
-                ],
-                [t('detail.trust'), t(installed.trusted ? 'detail.trusted' : 'detail.untrusted')],
-                ...(installed.presentation?.requiredMcp?.length
-                  ? ([
-                      [
-                        t('mcp.required'),
-                        <McpRequirements
-                          key="mcp"
-                          presentation={installed.presentation}
-                          requirements={installed.mcpRequirements}
-                          t={t}
-                        />,
-                      ],
-                    ] as const)
-                  : []),
-              ] as const)
-            : ([
-                [
-                  t('detail.compatibility'),
-                  t(
-                    (item as PackageCatalogDescriptor).compatibility === 'unsupported'
-                      ? 'state.unsupported'
-                      : 'detail.compatible',
-                  ),
-                ],
-              ] as const)),
-          [t('fact.source'), sourceLabel(item.source as PackageSource, adminT)],
-        ]}
-      />
+      <FactList rows={overviewRows} />
+      {installed && (
+        <section className="plugin-overview-capabilities" aria-label={t('fact.provides')}>
+          <h3>{t('fact.provides')}</h3>
+          {capabilitySummary.length ? (
+            <CapabilityList items={capabilitySummary} variant="tags" />
+          ) : (
+            <p className="plugin-overview-capability-empty">{t('capability.none')}</p>
+          )}
+        </section>
+      )}
       {installed && (
         <SettingsTechnicalDetails data-testid="plugin-runtime-technical">
-          <p>{t('status.dimensions')}</p>
-          <Facts
-            rows={[
-              [t('status.installed'), item.version],
-              [t('detail.trust'), t(installed.trusted ? 'detail.trusted' : 'detail.untrusted')],
-              [
-                t('status.desired'),
-                adminT(installed.desired === 'enabled' ? 'desired.enabled' : 'desired.disabled'),
-              ],
-              [t('status.actual'), adminT(`actual.${installed.actual}`)],
-              [t('status.actualVersion'), installed.actualVersion ?? t('fact.unavailable')],
-              [
-                t('status.actualIntegrity'),
-                installed.actualIntegrity ? integrityLabel(installed.actualIntegrity) : t('fact.unavailable'),
-              ],
-              [
-                t('status.currentGeneration'),
-                view.state.generations?.currentGenerationId ?? t('fact.unavailable'),
-              ],
-              [
-                t('status.browser'),
-                runtime?.reason === 'native-ui-not-admitted'
-                  ? t('status.nativeUiBlocked')
-                  : (runtime?.phase ?? t('fact.unavailable')),
-              ],
-              [t('status.generation'), generation?.state ?? t('fact.unavailable')],
-              [t('status.bound'), installed.boundSessions ?? t('fact.unavailable')],
-              [t('status.draining'), installed.drainingSessions ?? t('fact.unavailable')],
-              [t('status.historical'), generation?.historicalSessions ?? t('fact.unavailable')],
-              [t('fact.cleanup'), t(installed.cleanupPending ? 'fact.cleanup-pending' : 'fact.cleanup-none')],
-              [t('status.reasonCode'), installed.primaryStatus?.reasonCode ?? t('fact.unavailable')],
-            ]}
-          />
-          <PluginDetailCopy
-            value={JSON.stringify(
-              {
-                packageId: item.id,
-                integrity: item.integrity,
-                actualIntegrity: installed.actualIntegrity,
-                currentGenerationId: view.state.generations?.currentGenerationId,
-                generation: generation?.state,
-              },
-              null,
-              2,
-            )}
-          />
+          <p className="plugin-review-note">{t('status.dimensions')}</p>
+          <FactList flat rows={runtimeRows} />
+          <div className="plugin-detail-copy-row">
+            <PluginDetailCopy
+              value={JSON.stringify(
+                {
+                  packageId: item.id,
+                  integrity: item.integrity,
+                  actualIntegrity: installed.actualIntegrity,
+                  currentGenerationId: view.state.generations?.currentGenerationId,
+                  generation: generation?.state,
+                },
+                null,
+                2,
+              )}
+            />
+          </div>
         </SettingsTechnicalDetails>
       )}
       <Actions actions={grouped('overview')} />

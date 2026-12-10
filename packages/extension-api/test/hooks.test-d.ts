@@ -21,6 +21,7 @@ describe('author hook contracts', () => {
       [HookPayloadMap['context'], HookContext]
     >()
     expectTypeOf<keyof HookContext>().toEqualTypeOf<
+      | 'canDescribeMcp'
       | 'sideCall'
       | 'session'
       | 'replayed'
@@ -48,7 +49,10 @@ describe('author hook contracts', () => {
       | 'format_deviation'
       | 'shutdown'
     expectTypeOf<HookReturnMap[Observe]>().toEqualTypeOf<void>()
-    expectTypeOf<HookReturnMap['tool_result']>().toEqualTypeOf<{ result?: ToolResult }>()
+    expectTypeOf<HookReturnMap['tool_result']>().toMatchTypeOf<{
+      result?: ToolResult
+      reminder?: { reasonCode: string; ruleIds: string[]; secretRedacted?: boolean }
+    }>()
     expectTypeOf<HookReturnMap['before_compact']>().toEqualTypeOf<CompactionPlan | null>()
     expectTypeOf<HookReturnMap['tool_call']>().toEqualTypeOf<
       { allow: true } | { allow: false; reason: string }

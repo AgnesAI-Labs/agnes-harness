@@ -63,3 +63,25 @@ it('carries the host registration timeout through the engine', async () => {
     results: [{ value: { action: 'continue', note: 'resume' } }],
   })
 })
+it.each([
+  [2300, 'ok'],
+  [3501, 'rejected'],
+])('arbitrates a %i ms tool_call at the 3500 ms boundary', async (ms, kind) => {
+  vi.useFakeTimers()
+  const dispatch = new HookDispatch({ diag() {}, onFailure() {} })
+  const pending = dispatch.run(
+    'tool_call',
+    [
+      {
+        source: 'plugin/test',
+        timeoutMs: 3500,
+        invoke: () => new Promise((resolve) => setTimeout(() => resolve({ allow: true }), Number(ms))),
+      },
+    ],
+    new AbortController().signal,
+  )
+  await vi.advanceTimersByTimeAsync(Number(ms))
+  expect(await pending).toMatchObject(
+    kind === 'ok' ? { kind, results: [{ value: { allow: true } }] } : { kind, failure: 'timeout' },
+  )
+})

@@ -1,6 +1,11 @@
+import { AttachmentError } from './attachment-errors.js'
+import { inflateOriginalScanlines, type ScanlinePass } from './original-scanlines.js'
+import { crc32 } from './png-crc.js'
+
 export type SafeImageMime = 'image/png' | 'image/jpeg'
 
 export type SafeImageLimits = Readonly<{
+  minDimensionPerImage?: number
   maxBytesPerImage: number
   maxPixelsPerImage: number
   maxAggregateBytes: number
@@ -66,6 +71,11 @@ function positiveLimit(value: number, name: string): number {
 
 function checkedLimits(input: SafeImageLimits): SafeImageLimits {
   return {
+    ...(input.minDimensionPerImage === undefined
+      ? {}
+      : {
+          minDimensionPerImage: positiveLimit(input.minDimensionPerImage, 'minDimensionPerImage'),
+        }),
     maxBytesPerImage: positiveLimit(input.maxBytesPerImage, 'maxBytesPerImage'),
     maxPixelsPerImage: positiveLimit(input.maxPixelsPerImage, 'maxPixelsPerImage'),
     maxAggregateBytes: positiveLimit(input.maxAggregateBytes, 'maxAggregateBytes'),
@@ -145,20 +155,6 @@ function dimensions(
 }
 
 const PNG_MAGIC = [137, 80, 78, 71, 13, 10, 26, 10] as const
-
-const CRC32_TABLE = new Uint32Array(256)
-for (let index = 0; index < CRC32_TABLE.length; index += 1) {
-  let value = index
-  for (let bit = 0; bit < 8; bit += 1) value = (value & 1) === 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
-  CRC32_TABLE[index] = value >>> 0
-}
-
-function crc32(bytes: Uint8Array, start: number, end: number): number {
-  let crc = 0xffffffff
-  for (let offset = start; offset < end; offset += 1)
-    crc = (CRC32_TABLE[(crc ^ (bytes[offset] as number)) & 0xff] as number) ^ (crc >>> 8)
-  return (crc ^ 0xffffffff) >>> 0
-}
 
 class BitReader {
   readonly bytes: Uint8Array
@@ -316,7 +312,6 @@ function dynamicTrees(reader: BitReader): readonly [Huffman, Huffman | undefined
 
 type InflateSink = Readonly<{
   expected: number
-  rowLengths: readonly number[]
   write: (value: number) => void
   finish: () => void
   adler: () => number
@@ -324,10 +319,15 @@ type InflateSink = Readonly<{
   prior: (distance: number) => number
 }>
 
-function inflateSink(expected: number, rowLengths: readonly number[], maxDistance: number): InflateSink {
+function inflateSink(
+  expected: number,
+  rowLengths: readonly ScanlinePass[],
+  maxDistance: number,
+): InflateSink {
   const window = new Uint8Array(32768)
   let output = 0
-  let row = 0
+  let pass = 0,
+    row = 0
   let withinRow = 0
   let adlerA = 1
   let adlerB = 0
@@ -341,17 +341,19 @@ function inflateSink(expected: number, rowLengths: readonly number[], maxDistanc
     withinRow += 1
     adlerA = (adlerA + value) % 65521
     adlerB = (adlerB + adlerA) % 65521
-    if (withinRow === rowLengths[row]) {
-      row += 1
+    if (withinRow === rowLengths[pass]?.length) {
+      if (++row === rowLengths[pass]?.count) {
+        pass++
+        row = 0
+      }
       withinRow = 0
     }
   }
   return {
     expected,
-    rowLengths,
     write,
     finish: () => {
-      if (output !== expected || row !== rowLengths.length || withinRow !== 0)
+      if (output !== expected || pass !== rowLengths.length || withinRow !== 0)
         throw new SafeImageError('FORMAT_INVALID', 'PNG decompressed data does not match its scanlines')
     },
     adler: () => ((adlerB << 16) | adlerA) >>> 0,
@@ -390,7 +392,7 @@ function inflateCodes(
   }
 }
 
-function inflateZlib(compressed: Uint8Array, expected: number, rowLengths: readonly number[]): void {
+function inflateZlib(compressed: Uint8Array, expected: number, rowLengths: readonly ScanlinePass[]): void {
   if (compressed.length < 6) throw new SafeImageError('FORMAT_INVALID', 'PNG zlib stream is truncated')
   const cmf = compressed[0] as number
   const flags = compressed[1] as number
@@ -440,10 +442,12 @@ function pngScanlines(
   bitDepth: number,
   colorType: number,
   interlace: number,
-): readonly number[] {
+): readonly ScanlinePass[] {
+  if (width > 1_048_576 || height > 65_535)
+    throw new SafeImageError('PIXEL_LIMIT', 'PNG dimensions exceed scanline limits')
   const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4
   const bitsPerPixel = channels * bitDepth
-  const rows: number[] = []
+  const rows: ScanlinePass[] = []
   const passes: readonly (readonly [number, number, number, number])[] =
     interlace === 0 ? [[0, 0, 1, 1]] : ADAM7
   for (const [xStart, yStart, xStep, yStep] of passes) {
@@ -453,7 +457,7 @@ function pngScanlines(
     const rowLength = 1 + Math.ceil((passWidth * bitsPerPixel) / 8)
     if (!Number.isSafeInteger(rowLength) || !Number.isSafeInteger(rowLength * passHeight))
       throw new SafeImageError('PIXEL_LIMIT', 'PNG scanline size is unsafe')
-    for (let row = 0; row < passHeight; row += 1) rows.push(rowLength)
+    rows.push({ length: rowLength, count: passHeight })
   }
   return rows
 }
@@ -479,9 +483,11 @@ function rejectCompressedAncillary(type: string, data: Uint8Array): void {
     throw new SafeImageError('FORMAT_INVALID', 'PNG compressed ancillary chunks are not accepted')
 }
 
-function pngDimensions(bytes: Uint8Array, maxPixels: number) {
+type Inflate = (compressed: Uint8Array, expected: number, rows: readonly ScanlinePass[]) => void
+function pngDimensions(bytes: Uint8Array, maxPixels: number, inflate: Inflate = inflateZlib) {
   if (bytes.length < 33 || !PNG_MAGIC.every((value, index) => bytes[index] === value))
     throw new SafeImageError('FORMAT_INVALID', 'invalid PNG signature or header')
+  let chunks = 0
   let offset: number = PNG_MAGIC.length
   let size: ReturnType<typeof dimensions> | undefined
   let bitDepth = 0
@@ -493,6 +499,7 @@ function pngDimensions(bytes: Uint8Array, maxPixels: number) {
   const dataChunks: Uint8Array[] = []
   let compressedLength = 0
   for (;;) {
+    if (++chunks > 4096) throw new SafeImageError('FORMAT_INVALID', 'Too many PNG chunks')
     if (offset + 12 > bytes.length) throw new SafeImageError('FORMAT_INVALID', 'truncated PNG chunk')
     const length = u32(bytes, offset)
     const dataOffset = offset + 8
@@ -507,7 +514,10 @@ function pngDimensions(bytes: Uint8Array, maxPixels: number) {
     )
     if (!/^[A-Za-z]{4}$/.test(type) || ((bytes[offset + 6] as number) & 0x20) !== 0)
       throw new SafeImageError('FORMAT_INVALID', 'PNG chunk type is invalid')
-    if (crc32(bytes, offset + 4, dataOffset + length) !== u32(bytes, dataOffset + length))
+    if (
+      inflate === inflateZlib &&
+      crc32(bytes, offset + 4, dataOffset + length) !== u32(bytes, dataOffset + length)
+    )
       throw new SafeImageError('FORMAT_INVALID', `PNG ${type} CRC does not match`)
     if (!size) {
       if (type !== 'IHDR' || length !== 13)
@@ -560,10 +570,10 @@ function pngDimensions(bytes: Uint8Array, maxPixels: number) {
         writeOffset += chunk.length
       }
       const rows = pngScanlines(size.width, size.height, bitDepth, colorType, interlace)
-      const expected = rows.reduce((sum, rowLength) => sum + rowLength, 0)
-      if (!Number.isSafeInteger(expected))
+      const expected = rows.reduce((sum, pass) => sum + pass.length * pass.count, 0)
+      if (!Number.isSafeInteger(expected) || expected > 256 * 1024 * 1024)
         throw new SafeImageError('PIXEL_LIMIT', 'PNG decompressed scanline size is unsafe')
-      inflateZlib(compressed, expected, rows)
+      inflate(compressed, expected, rows)
       return size
     }
     offset = end
@@ -634,7 +644,12 @@ function detectedMime(bytes: Uint8Array): SafeImageMime {
   throw new SafeImageError('FORMAT_INVALID', 'image magic is neither PNG nor JPEG')
 }
 
-function inspectSafeImage(bytes: Uint8Array, mimeType: string, limits: SafeImageLimits): SafeImage {
+function inspectSafeImage(
+  bytes: Uint8Array,
+  mimeType: string,
+  limits: SafeImageLimits,
+  inflate?: Inflate,
+): SafeImage {
   if (mimeType !== 'image/png' && mimeType !== 'image/jpeg')
     throw new SafeImageError('MIME_MISMATCH', 'declared image MIME is unsupported')
   const mime = detectedMime(bytes)
@@ -642,12 +657,18 @@ function inspectSafeImage(bytes: Uint8Array, mimeType: string, limits: SafeImage
     throw new SafeImageError('MIME_MISMATCH', 'declared image MIME does not match image magic')
   const size =
     mime === 'image/png'
-      ? pngDimensions(bytes, limits.maxPixelsPerImage)
+      ? pngDimensions(bytes, limits.maxPixelsPerImage, inflate)
       : jpegDimensions(bytes, limits.maxPixelsPerImage)
+  if (Math.min(size.width, size.height) < (limits.minDimensionPerImage ?? 1))
+    throw new SafeImageError('DIMENSIONS_INVALID', 'image is smaller than the delivery minimum')
   return Object.freeze({ bytes, mime, ...size })
 }
 
-export function decodeSafeImageBytes(input: SafeImageBytesInput, limitsInput: SafeImageLimits): SafeImage {
+function inspectBytes(
+  input: SafeImageBytesInput,
+  limitsInput: SafeImageLimits,
+  inflate?: Inflate,
+): SafeImage {
   const limits = checkedLimits(limitsInput)
   if (!(input.bytes instanceof Uint8Array) || !typedArrayByteLength)
     throw new SafeImageError('FORMAT_INVALID', 'image bytes must be a Uint8Array')
@@ -658,7 +679,76 @@ export function decodeSafeImageBytes(input: SafeImageBytesInput, limitsInput: Sa
   // TypedArray subclass from changing different stages of the admission decision independently.
   const bytes = new Uint8Array(byteLength)
   Uint8Array.prototype.set.call(bytes, input.bytes)
-  return inspectSafeImage(bytes, input.mimeType, limits)
+  return inspectSafeImage(bytes, input.mimeType, limits, inflate)
+}
+
+export function decodeSafeImageBytes(input: SafeImageBytesInput, limits: SafeImageLimits): SafeImage {
+  return inspectBytes(input, limits)
+}
+
+let activeOriginals = 0
+/** Large originals use the runtime's streaming native inflater. No decompressed raster is retained. */
+export async function decodeOriginalImage(
+  input: SafeImageBytesInput,
+  limits: SafeImageLimits,
+  signal: AbortSignal,
+): Promise<SafeImage> {
+  signal.throwIfAborted()
+  let plan: Parameters<Inflate> | undefined
+  if (activeOriginals >= 4) throw new AttachmentError('ATTACHMENT_QUOTA')
+  activeOriginals++
+  try {
+    const verified = checkedLimits(limits)
+    if (!(input.bytes instanceof Uint8Array) || !typedArrayByteLength)
+      throw new SafeImageError('FORMAT_INVALID', 'Expected bytes')
+    const length = typedArrayByteLength.call(input.bytes) as number
+    if (length > verified.maxBytesPerImage)
+      throw new SafeImageError('BYTE_LIMIT', 'Original exceeds byte cap')
+    const bytes = new Uint8Array(length)
+    Uint8Array.prototype.set.call(bytes, input.bytes)
+    if (detectedMime(bytes) === 'image/png') {
+      if (bytes.length >= 24 && (u32(bytes, 16) > 65535 || u32(bytes, 20) > 65535))
+        throw new SafeImageError('PIXEL_LIMIT', 'Original exceeds stored image dimensions')
+      let chunkCount = 0,
+        work = 0
+      for (let pos = 8; pos < bytes.length; ) {
+        const size = u32(bytes, pos)
+        const end = pos + 8 + size
+        if (++chunkCount > 4096 || end + 4 > bytes.length)
+          throw new SafeImageError('FORMAT_INVALID', 'Invalid PNG chunks')
+        let crc = 0
+        for (let at = pos + 4; at < end; at += 65536) {
+          const stop = Math.min(end, at + 65536)
+          crc = crc32(bytes, at, stop, crc)
+          work += stop - at
+          if (work >= 262144) {
+            await new Promise<void>((r) => setTimeout(r, 0))
+            signal.throwIfAborted()
+            work = 0
+          }
+        }
+        if (crc !== u32(bytes, end)) throw new SafeImageError('FORMAT_INVALID', 'Invalid PNG checksum')
+        pos = end + 4
+      }
+    }
+    const image = inspectSafeImage(bytes, input.mimeType, verified, (...args) => {
+      plan = args
+    })
+    if (image.width > 65535 || image.height > 65535)
+      throw new SafeImageError('PIXEL_LIMIT', 'Original exceeds stored image dimensions')
+    if (plan) {
+      try {
+        await inflateOriginalScanlines(...plan, signal)
+      } catch {
+        signal.throwIfAborted()
+        throw new SafeImageError('FORMAT_INVALID', 'PNG compressed scanlines are invalid')
+      }
+    }
+    signal.throwIfAborted()
+    return image
+  } finally {
+    activeOriginals--
+  }
 }
 
 export function decodeSafeImage(input: SafeImageInput, limitsInput: SafeImageLimits): SafeImage {

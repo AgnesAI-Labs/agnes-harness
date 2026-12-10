@@ -22,8 +22,9 @@ import { NO_TOOL_FILTER } from '../step/tool-filter.js'
 import { childCompletedTurnBounds, childResultSequence } from './collected-result.js'
 import { childCompletionId } from './completion-notice.js'
 import { childControlMetrics } from './control-metrics.js'
+import { childDispatch } from './creation.js'
 import { childExecutionReceipt } from './execution-receipt.js'
-import { type ChildEnd, childEnd } from './failure.js'
+import { type ChildEnd, childEnd, latestChildTurn } from './failure.js'
 import { retiredCompletionIdentity } from './idle-retirement-fact.js'
 import { ROLE_DELEGATION, recordedChildRole } from './roles.js'
 import { childSessionToolFilter, narrowChildToolFilter } from './tool-filter.js'
@@ -177,8 +178,8 @@ export async function snapshotFromLedger(
             ? await childResultSequence(parent, current, upperSeq)
             : 0
           : undefined
-      const msgFromSeq = idle && turnBounds ? turnBounds.startSeq : fromSeq
       const boundSeq = idle && turnBounds ? turnBounds.endSeq : upperSeq
+      const { fromSeq: msgFromSeq, ...diagnostics } = await latestChildTurn(parent, current, boundSeq)
       const msgs =
         boundSeq > 0
           ? await parent.d.log.storage.scan(current.childKey, {
@@ -237,7 +238,9 @@ export async function snapshotFromLedger(
       }
       return {
         ...base,
+        ...diagnostics,
         ...(await lifecycleFacts(parent, current)),
+        ...(await childDispatch(parent, current)),
         ...(failedEnd ?? {}),
         ...(completionId && completionSeq !== undefined ? { completionId, completionSeq } : {}),
         lastSeq: upperSeq || base.lastSeq,
@@ -275,7 +278,8 @@ export async function snapshotFromLive(
     const state = record.state
     const idle = record.state === 'idle'
     const terminal = state === 'completed' || state === 'failed' || state === 'cancelled'
-    const query = { fromSeq: record.boundarySeq + 1, toSeq: lastSeq, order: 'desc' as const, limit: 1 }
+    const { fromSeq, ...diagnostics } = await latestChildTurn(parent, record, lastSeq)
+    const query = { fromSeq, toSeq: lastSeq, order: 'desc' as const, limit: 1 }
     const [messages, completionSeq] = await Promise.all([
       parent.d.log.storage.scan(record.childKey, { ...query, type: 'assistant/message', limit: 1 }),
       terminal || idle ? childResultSequence(parent, record, lastSeq) : 0,
@@ -290,7 +294,9 @@ export async function snapshotFromLive(
       state === 'completed' ? await retiredCompletionIdentity(parent, record, completionSeq) : undefined
     return {
       ...snapshotFromRecord(record),
+      ...diagnostics,
       ...(await lifecycleFacts(parent, record)),
+      ...(await childDispatch(parent, record)),
       lastSeq,
       ...(state === 'failed' ? snapshot.end : state === 'cancelled' ? { cancelled: true as const } : {}),
       ...(idle ? { idle: true } : {}),

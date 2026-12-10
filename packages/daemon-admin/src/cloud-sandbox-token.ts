@@ -1,6 +1,14 @@
 import { remoteFrontendOrigin, rpcError } from '@agnes/protocol'
 import { discardCloudBody, readCloudAuthorizationBody } from './cloud-authorization-request.js'
 
+function defaultCloudBroker(key: string): string {
+  if (key.startsWith('agh_sk_pgl_')) return 'https://platform-backend.agnes-ai.com'
+  if (key.startsWith('agh_sk_pcn_')) return 'https://platform-backend.agnes-ai.cn'
+  // LLMSG CN has no production broker yet. Do not send its Key to another region.
+  if (key.startsWith('agh_sk_lcn_')) throw rpcError('SEMANTIC_REJECTED', { reason: 'CLOUD_BROKER_REQUIRED' })
+  return 'https://api.llm.sg'
+}
+
 /** Platform credentials stay on A's trusted daemon/launcher leg, for this exact sandbox. */
 export async function cloudSandboxConnection(
   origin: string | undefined,
@@ -18,12 +26,16 @@ export async function cloudSandboxConnection(
   if (target && (target.protocol !== 'https:' || target.port || (origin?.length ?? 0) > 512))
     throw rpcError('SEMANTIC_REJECTED', { reason: 'CLOUD_CONNECTION_INVALID' })
   // An explicit override is authoritative, including when it is invalid or unavailable.
-  const configured = process.env.AGH_LLMSG_API_BASE_URL ?? 'https://api.llm.sg'
+  const configured = process.env.AGH_LLMSG_API_BASE_URL ?? defaultCloudBroker(key)
   const base = remoteFrontendOrigin(configured)
   const broker = new URL(base)
   if (broker.protocol !== 'https:' && !['127.0.0.1', '[::1]'].includes(broker.hostname))
     throw Error('sandbox credential service requires HTTPS')
-  const response = await fetcher(`${base}/llmsg/api/agh/connection`, {
+  const path =
+    key.startsWith('agh_sk_pgl_') || key.startsWith('agh_sk_pcn_')
+      ? '/api/agh/connection'
+      : '/llmsg/api/agh/connection'
+  const response = await fetcher(`${base}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
     body: JSON.stringify(origin ? { sandbox_url: origin } : {}),

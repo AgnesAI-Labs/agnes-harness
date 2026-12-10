@@ -111,7 +111,8 @@ it('runs a ticket end to end, stops its worker on a disable and resumes it on en
     const ticketId = seedTicket(database, stateDir, cli)
     await calls.enable()
     const workerId = `superagent:worker:${ticketId}`
-    await until('the worker session', () => calls.exists(workerId)).catch(diagnose)
+    // On a loaded Windows runner, re-enabling boots the shared worker, main session, prepare script and worker in sequence.
+    await until('the worker session', () => calls.exists(workerId), 300_000).catch(diagnose)
     expect(existsSync(join(stateDir, 'worker-gitconfig')), 'the agent environment is written').toBe(true)
     const main = await client().session.load('superagent:orchestrator', { history: 'none' })
     expect((await main.tools()).capabilities).toMatchObject({ preset: 'superagent-router' })

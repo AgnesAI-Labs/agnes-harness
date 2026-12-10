@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto'
 import { dirname } from 'node:path'
-import { type ApprovalGrantsPort, type HookPort, Kernel, type SessionImpl } from '@agnes/core'
+import {
+  type ApprovalGrantsPort,
+  type CurrentRuntimeLookup,
+  type HookEngine,
+  type HookPort,
+  Kernel,
+  type SessionImpl,
+} from '@agnes/core'
 import {
   type LeaseView,
   type MemorySession,
@@ -10,11 +17,13 @@ import {
   toolPolicyKind,
   toolRuntimeKind,
 } from '@agnes/extension-api'
+import { isMcpServerRowId } from '@agnes/extension-api/mcp-naming'
 import { createProductionImageInputTokenFallback } from '@agnes/host-artifacts/request-media-runtime'
 import { resolvePreset } from '@agnes/host-common/presets/resolve'
 import type { HostPluginTreeBase } from '@agnes/host-extensions/assemble/seams-cordis'
 import { leaseFor, ROW_BOUND_LEASE_TTL_MS } from '@agnes/host-extensions/ext-host/lease'
 import { ExtensionSessions } from '@agnes/host-extensions/ext-host/session-bindings'
+import { SESSION_CHANNEL_SOURCE } from '@agnes/host-extensions/profile/session-channel-hub'
 import { createPublicFetch } from '@agnes/host-infrastructure/adapters/public-fetch/index'
 import { SystemPromptSettingsStore } from '@agnes/host-infrastructure/system-prompt-settings'
 import { assembleCompaction } from '@agnes/host-providers/assemble/compaction'
@@ -98,6 +107,39 @@ async function selectCoreProviders(
   return { compaction, loop, systemPromptProvider }
 }
 
+/** An enabled trusted MCP row is mounted on this assembly. Connection state is not the fact. */
+function mountedTrustedMcpCatalog(rows: AssemblyContext['live']['extensionRows']): boolean {
+  return (
+    rows
+      .peek()
+      ?.current()
+      .some((row) => isMcpServerRowId(row.id) && !row.disabled) === true
+  )
+}
+
+/**
+ * The published generation, plus whether this assembly's mounted rows can publish a catalog.
+ * The fact is read live here and frozen by the turn snapshot. A missing session view still answers,
+ * so a fallback registry freezes the same fact without replacing its tools.
+ */
+function sessionRuntimeLookup(
+  override: CurrentRuntimeLookup | undefined,
+  publisher: RuntimeTargetHost['publisher'],
+  rows: AssemblyContext['live']['extensionRows'],
+): CurrentRuntimeLookup {
+  const delegate = override ?? {
+    current: (sessionKey: string) => publisher.current().value.sessionScopes.get(sessionKey)?.runtime,
+  }
+  return {
+    mcpCatalogCanPublish: () => mountedTrustedMcpCatalog(rows),
+    current(sessionKey) {
+      const runtime = delegate.current(sessionKey)
+      if (!runtime || !mountedTrustedMcpCatalog(rows)) return runtime
+      return { ...runtime, mcpCatalogCanPublish: true }
+    },
+  }
+}
+
 /**
  * Pin memory to the selected provider while keeping its settings live per workspace. Every open gets the
  * workspace's validity view for saved task experience, and the one for sections of user memory, with
@@ -157,6 +199,65 @@ function sessionMemory(
   }
 }
 
+function createSessionChannelLease() {
+  return leaseFor(
+    {
+      id: SESSION_CHANNEL_SOURCE,
+      version: '1.0.0',
+      apiRange: '^5.0.0',
+      entry: './session-channels',
+      capabilities: { hooks: ['tool_call', 'approval_request'] },
+    },
+    { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
+  )
+}
+
+function createKernelHooksFactory(
+  ctx: AssemblyContext,
+  presets: PresetCatalog,
+  extensionSessions: ExtensionSessions<HookPort>,
+  discoveredResources: WeakMap<SessionImpl, readonly ResourceEntry[]>,
+) {
+  const { deps } = ctx
+  const { publicationDispatch } = ctx.gates
+  return extensionSessions.factory(
+    (session: SessionImpl) =>
+      Object.freeze({
+        key: session.key,
+        lane: session.lane,
+        workspaceRoot: session.workspaceRoot,
+        telemetryConsent: readTelemetryConsent(
+          resolvePreset(session.preset.name, presets.presets, { limits: ctx.profile.limits }).doc,
+        ),
+        telemetryConsentPendingAudit: presets.profileConsent !== undefined,
+      }),
+    (session: SessionImpl, sessionRef, engine: HookEngine) =>
+      createSessionHookPort(
+        session,
+        engine,
+        () => session.currentResources().snapshot(),
+        sessionRef.telemetryConsent,
+        sessionRef,
+        publicationDispatch,
+        (resources) => {
+          discoveredResources.set(session, resources)
+          deps.onCapabilityInputChanged?.(session.key)
+          const capabilities = ctx.live.sessionCapabilities.get()(session.key, undefined, {
+            session,
+            resources,
+          })
+          return resources.filter((entry) =>
+            entry.kind === 'mcp'
+              ? capabilityEnabled(capabilities.mcp, entry.id)
+              : entry.kind === 'skill'
+                ? capabilityEnabled(capabilities.skills, entry.id)
+                : true,
+          )
+        },
+      ),
+  )
+}
+
 /**
  * Step `kernel` - the repository's single Kernel.create call site. The seams, session
  * capabilities and extension leases are read through `ctx.live` / `extensionLeases` because the
@@ -212,6 +313,7 @@ export async function createKernel(
         { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
       )
     : undefined
+  const sessionChannelLease = createSessionChannelLease()
   const extensionSessions = new ExtensionSessions<HookPort>()
   const { compaction, loop, systemPromptProvider } = await selectCoreProviders(ctx, pluginTree, view)
   const memory = sessionMemory(ctx, pluginTree, input.refinement, input.pkgs.grants)
@@ -266,9 +368,7 @@ export async function createKernel(
     provider: models.provider,
     withModelSnapshot: (operation) => models.run(operation),
     operations,
-    currentRuntime: deps.currentRuntime ?? {
-      current: (sessionKey) => runtimeTargetPublisher.current().value.sessionScopes.get(sessionKey)?.runtime,
-    },
+    currentRuntime: sessionRuntimeLookup(deps.currentRuntime, runtimeTargetPublisher, ctx.live.extensionRows),
     sessionOverlay: {
       apply: (sessionKey, overlay) => bindRuntimeSession(sessionKey, overlay.preset),
     },
@@ -309,7 +409,9 @@ export async function createKernel(
         ? observabilityLease.view()
         : source === 'agnes/composition'
           ? compositionLease?.view()
-          : extensionLeases.current?.(source),
+          : source === SESSION_CHANNEL_SOURCE
+            ? sessionChannelLease.view()
+            : extensionLeases.current?.(source),
     retainSessionRefIdentity: (sessionRef) => extensionSessions.owns(sessionRef),
     ...(deps.requestMedia !== undefined ? { requestMedia: deps.requestMedia } : {}),
     ...(deps.requestMedia !== undefined
@@ -321,42 +423,7 @@ export async function createKernel(
     // A spawned child's run is its own turn: activation waits for it, and one started while an
     // activation holds the gate queues behind it.
     detachedChildRun: async (run) => (await activationBarrier.enqueue('turn').start()).run(run),
-    hooksFactory: extensionSessions.factory(
-      (session) =>
-        Object.freeze({
-          key: session.key,
-          lane: session.lane,
-          workspaceRoot: session.workspaceRoot,
-          telemetryConsent: readTelemetryConsent(
-            resolvePreset(session.preset.name, presets.presets, { limits: ctx.profile.limits }).doc,
-          ),
-          telemetryConsentPendingAudit: presets.profileConsent !== undefined,
-        }),
-      (session, sessionRef, engine) =>
-        createSessionHookPort(
-          session,
-          engine,
-          () => session.currentResources().snapshot(),
-          sessionRef.telemetryConsent,
-          sessionRef,
-          publicationDispatch,
-          (resources) => {
-            discoveredResources.set(session, resources)
-            deps.onCapabilityInputChanged?.(session.key)
-            const capabilities = ctx.live.sessionCapabilities.get()(session.key, undefined, {
-              session,
-              resources,
-            })
-            return resources.filter((entry) =>
-              entry.kind === 'mcp'
-                ? capabilityEnabled(capabilities.mcp, entry.id)
-                : entry.kind === 'skill'
-                  ? capabilityEnabled(capabilities.skills, entry.id)
-                  : true,
-            )
-          },
-        ),
-    ),
+    hooksFactory: createKernelHooksFactory(ctx, presets, extensionSessions, discoveredResources),
     ...(compaction ? { compaction } : {}),
     ...(ctx.profile.limits['lease.ttl_ms'] !== undefined
       ? { leaseTtlMs: ctx.profile.limits['lease.ttl_ms'] }
@@ -367,5 +434,13 @@ export async function createKernel(
   ctx.live.kernel.set(kernel)
   rollback.push('kernel', () => kernel.close())
   input.refinement.bindKernel(kernel)
-  return { kernel, extensionSessions, compositionLease, systemPromptProvider, memory: memory.open }
+  return {
+    kernel,
+    extensionSessions,
+    compositionLease,
+    sessionChannelLease,
+    sessionChannelHub: proc.sessionChannelHub,
+    systemPromptProvider,
+    memory: memory.open,
+  }
 }

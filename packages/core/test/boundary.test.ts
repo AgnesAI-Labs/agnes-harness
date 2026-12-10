@@ -33,6 +33,7 @@ const EXT_VALUE_ALLOWED = new Set([
   'ProviderError', // shared provider admission failures; Core session opening keeps its compatibility alias
   'createCompactionThreshold', // authority-free default threshold shared with Base
   'mcpStablePrefix', // authority-free MCP namespace binding shared with role delegation
+  'mcpServerExtensionId', // same mcp-naming module: authority-free server identity shared with catalog admission
   'defaultToolPolicy', // authority-free default risk decision shared with Base
   'APPROVAL_DEFAULTS', // single public configuration defaults, shared with Core
   'isOutwardCheckpoint', // authority-free reading of the outward checkpoint marker, shared with Effects
@@ -42,6 +43,10 @@ const EXT_VALUE_ALLOWED = new Set([
   'unavailableProjections', // authority-free default; Host supplies the scoped invocation reader
   'isWorkflowRunId', // the one rule for a well-formed workflow run id, shared with the planner parser
   'estimateTokens', // the one token estimator, shared with every token budget outside Core
+  'estimateRequestTokens', // request-level token estimator built on estimateTokens, shared with Core execution
+  'budgetEffectIdError', // authority-free validation of budget effect identifiers, shared with recovered-spend
+  'supportsBoundCreate', // authority-free capability check on ToolContext['fs']
+  'toolAuthentication', // authority-free extraction of tool authentication metadata from parameter schemas
 ])
 
 function moduleSpecifiers(text: string): string[] {

@@ -1,8 +1,9 @@
 import { realpath } from 'node:fs/promises'
-import type { Locator, Page } from '@playwright/test'
+import type { Locator, Page, TestInfo } from '@playwright/test'
 import { expect } from './fixtures.js'
-import { settled } from './quality.js'
+import { accessible, settled, translated } from './quality.js'
 import type { Runtime } from './runtime.js'
+import { prompt } from './sdk.js'
 
 /** Select the interactive tab, whose localized label may span several lines on a phone. */
 export function pluginTab(page: Page, name: 'permissions' | 'versions' | 'config' | 'details' | 'docs') {
@@ -96,6 +97,7 @@ export async function expand(root: import('@playwright/test').Locator) {
     )
     .first()
   const native = (await root.evaluate((node) => node.tagName)) === 'DETAILS'
+  if (!native && (await toggle.count()) === 0) return
   const open = native
     ? (await root.getAttribute('open')) !== null
     : (await root.getAttribute('data-open')) === 'true' ||
@@ -107,12 +109,21 @@ export async function expand(root: import('@playwright/test').Locator) {
 
 /** Consecutive activity steps have their own disclosure inside the turn process. */
 export async function expandActivityGroups(turn: import('@playwright/test').Locator) {
-  for (const group of await turn.getByTestId('turn-activity-toggle').all()) {
-    if ((await group.isVisible()) && (await group.getAttribute('aria-expanded')) !== 'true') {
-      await group.click()
-      await expect(group).toHaveAttribute('aria-expanded', 'true')
+  await expect(async () => {
+    const process = turn.getByTestId('turn-process-toggle')
+    if (
+      (await process.count()) > 0 &&
+      (await process.isVisible()) &&
+      (await process.evaluate((node) => node.parentElement?.getAttribute('data-open') !== 'true'))
+    )
+      await process.click({ timeout: 2_000 })
+    for (const group of await turn.getByTestId('turn-activity-toggle').all()) {
+      if ((await group.isVisible()) && (await group.getAttribute('aria-expanded')) !== 'true') {
+        await group.click({ timeout: 2_000 })
+        await expect(group).toHaveAttribute('aria-expanded', 'true', { timeout: 2_000 })
+      }
     }
-  }
+  }).toPass({ timeout: 15_000 })
 }
 
 export async function sidebar(page: Page) {
@@ -158,15 +169,48 @@ export async function homePage(page: Page, id: string, tab?: string) {
   }
   await expect(back).toBeHidden()
   if (tab) {
-    if (id === 'plugins')
-      await page
-        .getByRole('tab')
-        .filter({ has: page.getByTestId(`plugins-tab-${tab}`) })
-        .click()
-    else if (id === 'automation' && tab === 'schedules')
+    if (id === 'plugins') {
+      const button = page.getByRole('tab').filter({ has: page.getByTestId(`plugins-tab-${tab}`) })
+      await button.click()
+      await expect(button).toHaveAttribute('aria-selected', 'true')
+      await expect(page.locator(`.plugins-page-panel[data-plugin-tab="${tab}"]`)).toBeVisible()
+    } else if (id === 'automation' && tab === 'schedules')
       await expect(page.getByTestId('schedules-page')).toBeVisible()
     else throw new Error(`Unsupported home tab: ${id}/${tab}`)
   }
+}
+
+export async function installPluginFromSource(page: Page) {
+  await page.getByTestId('plugin-add-more').click()
+  await page.getByTestId('plugin-install-source').click()
+}
+
+export async function addExternalTool(page: Page, type: 'service' | 'preset' = 'service') {
+  await page.getByTestId('mcp-actions').click()
+  await page.getByTestId(type === 'preset' ? 'mcp-add-preset-action' : 'mcp-add-service-action').click()
+}
+
+/** Open a recorded Demo conversation without coupling its browser test to onboarding controls. */
+export async function openDemoSession(page: Page, runtime: Runtime, message: string) {
+  await preferences(page)
+  const client = await runtime.connect()
+  const session = await client.session.new({ cwd: runtime.workspace, permission: 'full-access' })
+  await session.attach()
+  await prompt(session, message)
+  await page.goto(`${runtime.url}/?session=${encodeURIComponent(session.id)}`)
+  await expect(page.getByTestId('conversation-turn').last()).toContainText(message)
+  return { client, id: session.id }
+}
+
+export async function scheduledTaskForSession(page: Page) {
+  await page.getByTestId('schedules-new').click()
+  await expand(page.getByTestId('schedules-advanced'))
+  await page.getByTestId('schedules-target-session').click()
+}
+
+export async function backgroundJobs(page: Page) {
+  await page.getByTestId('settings-nav-diagnostics').click()
+  await page.getByTestId('diagnostics-open-jobs').click()
 }
 
 export async function advanced(page: Page) {
@@ -174,11 +218,7 @@ export async function advanced(page: Page) {
     await settings(page, (await page.locator('html').getAttribute('lang')) ?? 'en')
   const back = page.getByTestId('settings-back')
   if (await back.isVisible()) await back.click()
-  await page.getByTestId('settings-nav-general').click()
-  const toggle = page.getByTestId('settings-advanced-switch')
-  if ((await toggle.getAttribute('aria-checked')) !== 'true') await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-checked', 'true')
-  if (await back.isVisible()) await back.click()
+  await expect(page.getByTestId('settings-nav-diagnostics')).toBeVisible()
 }
 
 /** The visible owner after information architecture moves a settings destination. */
@@ -202,9 +242,9 @@ export function sectionSurface(page: Page, id: string) {
   if (id === 'history') return page.getByTestId('session-search')
   if (id === 'archived') return page.locator('#sessions')
   if (id === 'jobs') return page.getByTestId('terminal-panel')
-  const canonical = ['bundles', 'system-prompt', 'context'].includes(id)
+  const canonical = ['system-prompt', 'context'].includes(id)
     ? 'models'
-    : id === 'providers'
+    : id === 'providers' || id === 'bundles' || id === 'background-jobs'
       ? 'diagnostics'
       : id === 'credentials'
         ? 'security'
@@ -257,15 +297,14 @@ export async function section(page: Page, id: string) {
     await homePage(page, entry, tab?.startsWith('plugins.') ? undefined : tab)
     if (tab?.startsWith('plugins.')) {
       const capability = tab.slice(8)
-      const zh = (await page.locator('html').getAttribute('lang')) === 'zh-CN'
-      const labels: Record<string, readonly [string, string]> = {
-        search: ['Web search', '网页搜索'],
-        subagents: ['Subagents', '子代理'],
-        'computer-use': ['Computer use', '电脑操作'],
+      const labels: Record<string, RegExp> = {
+        search: /^(Web browsing|Web search|网页浏览|网页搜索)/,
+        subagents: /^(Subagents|子智能体|子代理)/,
+        'computer-use': /^(Computer use|电脑操控|电脑操作)/,
       }
       await page
-        .getByTestId('plugin-capability-settings')
-        .getByRole('button', { name: new RegExp(`^${labels[capability]![zh ? 1 : 0]}(?: ·|$)`) })
+        .locator(`[data-testid="plugin-capability-row"][data-capability="${capability}"]`)
+        .getByRole('button', { name: labels[capability]! })
         .click()
       await expect(page.getByTestId(`home-page-plugins-${tab.slice(8)}`)).toBeVisible()
     }
@@ -274,6 +313,8 @@ export async function section(page: Page, id: string) {
         .getByTestId('review-view')
         .getByRole('radio', { name: /^(Feedback|反馈记录)$/ })
         .check()
+    // The Skills tab opens on the market; local skill management lives under Installed.
+    if (id === 'skills') await page.getByTestId('skills-segment-installed').click()
     return
   }
   if (id === 'history' || id === 'archived') {
@@ -289,9 +330,9 @@ export async function section(page: Page, id: string) {
     await settings(page, (await page.locator('html').getAttribute('lang')) ?? 'en')
   const back = page.getByTestId('settings-back')
   if (await back.isVisible()) await back.click()
-  const canonical = ['bundles', 'system-prompt', 'context'].includes(id)
+  const canonical = ['system-prompt', 'context'].includes(id)
     ? 'models'
-    : id === 'providers'
+    : id === 'providers' || id === 'bundles' || id === 'background-jobs'
       ? 'diagnostics'
       : id === 'credentials'
         ? 'security'
@@ -299,11 +340,10 @@ export async function section(page: Page, id: string) {
   if (['models', 'diagnostics'].includes(canonical)) await advanced(page)
   await page.getByTestId(`settings-nav-${canonical === 'models' ? 'model' : canonical}`).click()
   if (canonical === 'models') await page.getByTestId('settings-nav-models-tab').click()
+  if (id === 'background-jobs') await page.getByTestId('diagnostics-open-jobs').click()
   if (id === 'models') await expect(page.locator('#settings-subsection-models')).toBeVisible()
-  else if (id === 'bundles') {
-    await expand(page.getByTestId('run-config-technical'))
-    await expand(page.getByTestId('settings-drill-bundles'))
-  } else if (id === 'system-prompt') await expand(page.getByTestId('settings-drill-system-prompt'))
+  else if (id === 'bundles') await expand(page.getByTestId('settings-drill-bundles'))
+  else if (id === 'system-prompt') await expand(page.getByTestId('settings-drill-system-prompt'))
   else if (id === 'context') await expect(page.locator('#settings-subsection-context')).toBeVisible()
   if (id === 'providers') {
     await expand(page.getByTestId('plugin-diagnostics'))
@@ -457,10 +497,10 @@ export async function chooseWorkspace(page: Page, runtime: Pick<Runtime, 'worksp
     .poll(async () => (await skip.isVisible()) || (await workspace.isVisible()) || (await chip.isVisible()))
     .toBe(true)
   // The chip opens the workspace switcher; adding a workspace opens the full dialog.
-  if (!(await workspace.isVisible())) {
+  if (!(await workspace.isVisible()) && (await chip.getAttribute('title')) !== workspacePath) {
     await expect(chip).toBeEnabled({ timeout: 30_000 })
-    await chip.click()
     choosingFromPicker = true
+    await chip.click()
     await expect(picker).toBeVisible()
     const existing = picker.getByTitle(workspacePath, { exact: true })
     if (await existing.count()) {
@@ -502,20 +542,22 @@ export async function fresh(page: Page, locale = 'en') {
 export async function fullAccess(page: Page, locale = 'en') {
   const permission = page.locator('#composer-permission')
   await expect(permission).toBeEnabled()
-  await permission.click()
   const option = page.getByRole('option', { name: locale === 'en' ? /^Full access\b/ : /^完全访问/ })
-  await expect(option).toBeVisible()
-  // Playwright visibility includes opacity-zero menus. Finish the finite entry motion before
-  // hit-testing an option whose popup is still translating; no sleep or action retry is needed.
-  await option.evaluate(async (element) => {
-    const motions: Animation[] = []
-    for (let node: Element | null = element; node; node = node.parentElement)
-      for (const motion of node.getAnimations())
-        if (motion.playState === 'running' && motion.effect?.getComputedTiming().endTime !== Infinity)
-          motions.push(motion)
-    await Promise.all(motions.map((motion) => motion.finished.catch(() => undefined)))
-  })
-  await option.click()
+  // Session controls can refresh right after opening a new conversation and close a just-opened popover;
+  // ensure the option is open, finish finite entry motion, and click cleanly.
+  await expect(async () => {
+    if (!(await option.isVisible())) await permission.click()
+    await expect(option).toBeVisible({ timeout: 2_000 })
+    await option.evaluate(async (element) => {
+      const motions: Animation[] = []
+      for (let node: Element | null = element; node; node = node.parentElement)
+        for (const motion of node.getAnimations())
+          if (motion.playState === 'running' && motion.effect?.getComputedTiming().endTime !== Infinity)
+            motions.push(motion)
+      await Promise.all(motions.map((motion) => motion.finished.catch(() => undefined)))
+    })
+    await option.click({ timeout: 2_000 })
+  }).toPass({ timeout: 15_000 })
   await expect(permission).toContainText(locale === 'en' ? 'Full access' : '完全访问')
   await expect(page.locator('#permission-picker-popover')).toBeHidden()
   await page
@@ -583,4 +625,59 @@ export async function openWorkspace(page: Page, runtime: Runtime) {
   }
   await chooseWorkspace(page, runtime)
   await fresh(page)
+}
+
+export async function checkHomeLayouts(page: Page, info: TestInfo, locale: string) {
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    for (const id of ['agents', 'plugins', 'automation']) {
+      await homePage(page, id)
+      await translated(page)
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `${id}/${width}`,
+      ).toBe(true)
+      await accessible(page, info, `${id}-${width}`)
+    }
+    for (const tab of ['skills', 'mcp', 'review', 'market']) {
+      await homePage(page, 'plugins', tab)
+      await translated(page)
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `${tab}/${width}`,
+      ).toBe(true)
+      await accessible(page, info, `${tab}-${width}`)
+    }
+    for (const capability of ['search', 'computer-use', 'subagents']) {
+      await homePage(page, 'plugins')
+      const label = {
+        search: /^(Web browsing|Web search|网页浏览)/,
+        'computer-use': /^(Computer use|电脑操控)/,
+        subagents: /^(Subagents|子智能体)/,
+      }[capability]!
+      await page
+        .locator(`[data-testid="plugin-capability-row"][data-capability="${capability}"]`)
+        .getByRole('button', { name: label })
+        .click()
+      await expect(page.getByTestId(`home-page-plugins-${capability}`)).toBeVisible()
+      await translated(page)
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `${capability}/${width}`,
+      ).toBe(true)
+      await accessible(page, info, `${capability}-${width}`)
+    }
+    await sidebar(page)
+    await settings(page, locale)
+    for (const id of ['general', 'model', 'security', 'application']) {
+      await section(page, id)
+      await translated(page)
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `${id}/${width}`,
+      ).toBe(true)
+      await accessible(page, info, `${id}-${width}`)
+    }
+    await closeSettings(page, locale)
+  }
 }

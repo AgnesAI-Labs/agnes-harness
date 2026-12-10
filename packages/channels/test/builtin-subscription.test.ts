@@ -120,10 +120,16 @@ it('gives a subscribed group only to its subscriber and leaves other groups and 
 it('attaches the running adapter for sends and declared reads, and detaches it on stop', async () => {
   const f = await bridgeFixture(cleanups)
   const history = vi.fn(async () => ({ events: [groupMessage('earlier')] }))
+  let reportState: import('../src/adapter.js').ConnectOptions['onStateChange']
   const create = f.provider.create.bind(f.provider)
   // Reads are declared at run time only; the manifest check must still admit the adapter.
   f.provider.create = async (input) => {
     const adapter = await create(input)
+    const origConnect = adapter.connect.bind(adapter)
+    adapter.connect = async (options) => {
+      reportState = options.onStateChange
+      await origConnect(options)
+    }
     const capabilities = adapter.capabilities()
     return Object.assign(adapter, {
       listHistory: history,
@@ -163,6 +169,133 @@ it('attaches the running adapter for sends and declared reads, and detaches it o
     start: '2026-11-14T00:00:00Z',
     end: '2026-11-14T00:01:00Z',
   })
+  // After auth-expired, reads() must return {} and any retained read handle must reject without hitting the adapter.
+  const retainedHistory = link.reads().listHistory!
+  reportState?.({ status: 'auth-expired', code: 'token-revoked' })
+  expect(link.connected()).toBe(false)
+  expect(link.reads()).toEqual({})
+  await expect(
+    retainedHistory('group-a', {
+      start: '2026-11-14T00:00:00Z',
+      end: '2026-11-14T00:01:00Z',
+    }),
+  ).rejects.toThrow(/auth/i)
+  expect(history).toHaveBeenCalledTimes(1)
   await f.stop()
   expect(sub.links.size).toBe(0)
+})
+
+it('fences subscription reads during auth-expired reconfigure teardown and across supervised generation restarts', async () => {
+  // Part A: auth-expired + reconfigure() pending disconnect() must keep reads() empty and block retained listHistory.
+  {
+    const f = await bridgeFixture(cleanups)
+    const histories: ReturnType<typeof vi.fn>[] = []
+    let reportState: import('../src/adapter.js').ConnectOptions['onStateChange']
+    let releaseDisconnect!: () => void
+    let markDisconnectEntered!: () => void
+    const disconnectEntered = new Promise<void>((resolve) => {
+      markDisconnectEntered = resolve
+    })
+    let holdFirstDisconnect = false
+    const create = f.provider.create.bind(f.provider)
+    let gen = 0
+    f.provider.create = async (input) => {
+      const myGen = ++gen
+      const adapter = await create(input)
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = async (options) => {
+        if (myGen === 1) reportState = options.onStateChange
+        await origConnect(options)
+      }
+      const origDisconnect = adapter.disconnect.bind(adapter)
+      adapter.disconnect = async () => {
+        if (myGen === 1 && holdFirstDisconnect) {
+          holdFirstDisconnect = false
+          markDisconnectEntered()
+          await new Promise<void>((resolve) => {
+            releaseDisconnect = resolve
+          })
+        }
+        await origDisconnect()
+      }
+      const history = vi.fn(async () => ({ events: [groupMessage(`gen-${myGen}`)] }))
+      histories.push(history)
+      const capabilities = adapter.capabilities()
+      return Object.assign(adapter, {
+        listHistory: history,
+        capabilities: () => ({ ...capabilities, read: { history: true } }),
+      })
+    }
+    const sub = subscriptions()
+    const runtime = await startChannelBridge(f.provider, f.init, { ...f.options, subscriptions: sub.port })
+    const link = sub.links.get('first')!
+    const retainedHistory = link.reads().listHistory!
+
+    reportState?.({ status: 'auth-expired', code: 'token-revoked' })
+    await vi.waitFor(() => expect(link.connected()).toBe(false))
+    // Hold disconnect() during reconfigure() teardown (after runner.stop() -> transport.markStopped() -> channel === 'stopped').
+    holdFirstDisconnect = true
+    const reconfiguring = runtime.reconfigure!(f.init.config as never)
+    await disconnectEntered
+
+    try {
+      expect(link.connected()).toBe(false)
+      expect(link.reads()).toEqual({})
+      await expect(
+        retainedHistory('group-a', {
+          start: '2026-11-14T00:00:00Z',
+          end: '2026-11-14T00:01:00Z',
+        }),
+      ).rejects.toThrow(/auth/i)
+      expect(histories[0]).not.toHaveBeenCalled()
+    } finally {
+      releaseDisconnect()
+    }
+    await reconfiguring
+    await f.stop()
+  }
+
+  // Part B: Supervised SDK-close restart must reject retained listHistory1 from generation 1 without touching adapter1.
+  {
+    const f = await bridgeFixture(cleanups)
+    const histories: ReturnType<typeof vi.fn>[] = []
+    const create = f.provider.create.bind(f.provider)
+    let gen = 0
+    f.provider.create = async (input) => {
+      const myGen = ++gen
+      const adapter = await create(input)
+      const history = vi.fn(async () => ({ events: [groupMessage(`gen-${myGen}`)] }))
+      histories.push(history)
+      const capabilities = adapter.capabilities()
+      return Object.assign(adapter, {
+        listHistory: history,
+        capabilities: () => ({ ...capabilities, read: { history: true } }),
+      })
+    }
+    const sub = subscriptions()
+    await startChannelBridge(f.provider, f.init, { ...f.options, subscriptions: sub.port })
+    const link = sub.links.get('first')!
+    const listHistory1 = link.reads().listHistory!
+
+    // Close SDK client 1 to force supervised restart into generation 2.
+    f.clients[0]!.emit('closed', undefined)
+    await vi.waitFor(() => expect(f.adapters.length).toBeGreaterThanOrEqual(2))
+    await vi.waitFor(() => expect(link.connected()).toBe(true))
+
+    await expect(
+      listHistory1('group-a', {
+        start: '2026-11-14T00:00:00Z',
+        end: '2026-11-14T00:01:00Z',
+      }),
+    ).rejects.toThrow()
+    expect(histories[0]).not.toHaveBeenCalled()
+
+    const page2 = await link.reads().listHistory!('group-a', {
+      start: '2026-11-14T00:00:00Z',
+      end: '2026-11-14T00:01:00Z',
+    })
+    expect(page2.events.map((event) => event.text)).toEqual(['gen-2'])
+    expect(histories[1]).toHaveBeenCalledTimes(1)
+    await f.stop()
+  }
 })

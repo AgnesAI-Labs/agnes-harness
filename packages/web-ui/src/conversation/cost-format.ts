@@ -44,7 +44,7 @@ export function costSummary(node: CostNode, t: Translate = fallbackT): string {
     : []
   const amount = node.billing
     ? t('cost.billing.usd', { usd: usd(node.billing.usdMicros), source: source(node.billing.source, t) })
-    : node.credits === undefined
+    : node.credits === undefined || node.source === 'unknown'
       ? t('cost.summary.noBilling')
       : t('cost.summary.credits', { credits: credits(node.credits), source: source(node.source, t) })
   return [...parts, amount, ...(node.interrupted ? [t('cost.summary.interrupted')] : [])].join(' · ')
@@ -102,7 +102,7 @@ export function costDetails(
       : []),
     [
       t('cost.rows.credits'),
-      node.credits === undefined
+      node.credits === undefined || node.source === 'unknown'
         ? t('cost.rows.notProvided')
         : `${credits(node.credits)} credits · ${source(node.source, t)}`,
     ],

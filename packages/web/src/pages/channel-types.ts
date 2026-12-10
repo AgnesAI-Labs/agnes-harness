@@ -1,4 +1,4 @@
-import type { ChannelManifest, JsonValue, SessionMeta } from '@agnes/protocol'
+import type { ChannelManifest, InstalledChannelSummary, SessionMeta } from '@agnes/protocol'
 
 export type Provider = {
   extension: string
@@ -6,67 +6,36 @@ export type Provider = {
   rowId: string
   revision?: string
   manifest: ChannelManifest
-  configSchema: Record<string, unknown>
-  bindingAvailable: boolean
 }
-export type Instance = {
-  id: string
-  workspace: string
-  agent: string
-  credentialRefs: Record<string, string>
-  allowFrom: string[]
-  requireMention: boolean
-  config?: JsonValue
+
+export function supportsBotBinding(provider: Provider): boolean {
+  return provider.manifest.auth?.sessionBinding === true && provider.manifest.auth.modes.includes('qr')
 }
-export type SessionInstance = {
+
+export type ChannelAvailability = {
+  providers: Provider[]
+  installedChannels: InstalledChannelSummary[]
+}
+
+export type ManagedInstance = {
   id: string
-  version: number
+  label?: string
   connection: { channel: string; daemon: string } | null
-  targets: { id: string; label: string; confirmed: boolean; unavailable: boolean }[]
-  bindings: { targetId: string; label: string; state: string }[]
-}
-export type ManagedInstance = Instance & {
-  connection: SessionInstance['connection']
   version: number
-  bindings: (SessionInstance['bindings'][number] & { sessionId: string; sessionTitle: string })[]
+  bindings: { sessionId: string; sessionTitle: string; label: string; state: string; session?: SessionMeta }[]
   unavailable: boolean
   statusUnavailable?: boolean
   recovery?: boolean
-  intendedSession?: SessionMeta
-  pairings?: ChannelPairing[]
 }
-export type ChannelPairing = {
-  id: string
-  label: string
-  target: { owner: string; service: string; packageId: string }
-  pairedAt: string
-  running: boolean
-}
-export type ChannelPairingTarget = {
-  owner: string
-  service: string
-  packageId: string
-  label: string
-  paired: boolean
-}
+
 export type ChannelGroup = {
   provider: Provider
   configurationRevision?: string
   instances: ManagedInstance[]
   error?: boolean
 }
-export type ChannelOverview = { channels: ChannelGroup[]; sessions: SessionMeta[] }
-export type ChannelContext = {
-  sessionId: string
-  title: string
-  workspace: string
-  agent: string
-  agentTitle: { en: string; 'zh-CN': string }
-  instanceId: string
-}
-export type DedicatedContext = {
-  instanceId: string
-  agent: string
-  agentTitle: { en: string; 'zh-CN': string }
-  workspaces: { workspaceId: string; name: string; path: string }[]
+
+export type ChannelOverview = {
+  channels: ChannelGroup[]
+  installedChannels?: InstalledChannelSummary[]
 }

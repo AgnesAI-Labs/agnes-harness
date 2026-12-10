@@ -200,7 +200,10 @@ export function createRowServiceHost(
                 (context) => {
                   alive()
                   const projections = {
-                    async readOwn<T extends JsonValue = JsonValue>(name: string) {
+                    async readOwn<T extends JsonValue = JsonValue>(
+                      name: string,
+                      options?: { currentLaneOnly?: boolean },
+                    ) {
                       alive()
                       if (!projectionNames.get(origin)?.has(name))
                         throw new ExtensionError('E_CAPABILITY_UNDECLARED', 'projection not owned by row')
@@ -209,6 +212,7 @@ export function createRowServiceHost(
                           `${owner}/${name}`,
                           { source: owner, trust: origin.trustTier === 'builtin' ? 'builtin' : 'trusted' },
                           alive,
+                          options?.currentLaneOnly === true,
                         )
                         alive()
                         if (!result || 'error' in result.unit) throw new Error('projection unavailable')

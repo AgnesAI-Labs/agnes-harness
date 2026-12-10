@@ -11,13 +11,18 @@ import type {
   LoopEventReturnMap,
   ToolResult,
 } from '@agnes/extension-api'
-import { inspectJsonData } from '@agnes/protocol'
-import { authorHookReturn } from '../hooks/returns.js'
+import { toolAuthentication } from '@agnes/extension-api/host'
+import { automaticPermissionDecision, inspectJsonData } from '@agnes/protocol'
+import { preflightDeclaredPaths } from '../execution/turn/preflight-paths.js'
+import { authorHookReturn, HOOK_TOOL_RESULT_MAX_BYTES } from '../hooks/returns.js'
+import { reconcileStreamPreviews } from '../hooks/stream-previews.js'
+import { resolveValidatedToolCallPolicy } from '../registry/tool-policy.js'
 import type { DeriveOutput } from '../request/derive.js'
 import { applyBeforeRequestPatches } from '../request/transforms.js'
+import { verifiedToolMeta } from '../step/history.js'
 import type { SessionImpl } from '../step/session.js'
-
-const LOOP_RESULT_MAX_BYTES = 16_777_216
+import { toolArgumentError } from '../step/tool-args.js'
+import { sessionTool } from '../step/tool-policy.js'
 
 const EVENTS: Record<LoopEventName, true> = {
   before_model_request: true,
@@ -29,6 +34,9 @@ const EVENTS: Record<LoopEventName, true> = {
 
 export class LoopEventRegistry implements LoopEventRegistryPort {
   private readonly handlers = new Map<LoopEventName, Set<unknown>>()
+  has(event: LoopEventName): boolean {
+    return !!this.handlers.get(event)?.size
+  }
   on<E extends LoopEventName>(event: E, handler: LoopEventHandler<E>): () => void {
     if (!Object.hasOwn(EVENTS, event) || typeof handler !== 'function')
       throw new Error('Invalid loop event listener')
@@ -104,8 +112,12 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
           } as LoopEventPayloadMap[E]
         }
       } else if (event === 'after_tool_result') {
-        const result = boundedLoopResult(next, resultMaxBytes)
-        if (result) {
+        const replacement = boundedLoopResult(next, resultMaxBytes)
+        if (replacement) {
+          const result = reconcileStreamPreviews(
+            (current as HookPayloadMap['tool_result']).result,
+            replacement,
+          )
           value = { result }
           current = { ...current, result }
         }
@@ -117,7 +129,7 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
 
 /** Copies a handler's replacement under a ceiling and cuts it to the budget before it is validated or fanned out. */
 function boundedLoopResult(next: unknown, resultMaxBytes: number): ToolResult | undefined {
-  const inspected = inspectJsonData(next, LOOP_RESULT_MAX_BYTES)
+  const inspected = inspectJsonData(next, HOOK_TOOL_RESULT_MAX_BYTES)
   const result = inspected.ok ? (inspected.value as { result?: unknown } | null)?.result : undefined
   const bounded = result === undefined ? undefined : boundToolResult(result, resultMaxBytes)
   return isToolResult(bounded) ? bounded : undefined
@@ -176,32 +188,111 @@ export async function beforeLoopModelRequest(
     : hooked
 }
 
+const commandTableDenial = Object.freeze({ allow: false, reason: 'blocked by the command policy' } as const)
+
+// Direct loop events have no persisted call envelope. Rebuild it from the backend definition
+// and apply the same selected policy and ancestor floors before any hook receives the arguments.
+async function directToolCall(s: SessionImpl, input: HookPayloadMap['tool_call'], signal: AbortSignal) {
+  const { name, toolUseId, args, taint } = structuredClone(input)
+  const def = sessionTool(s, name)
+  if (!def || toolArgumentError(def.parameters, args)) return
+  const meta = await verifiedToolMeta(s.d.log, def.meta)
+  const resolvedPaths: Record<string, string> = Object.create(null)
+  const turn = s.op()?.meta.turn ?? 0
+  if (await preflightDeclaredPaths(s, { name, toolUseId, args }, turn, meta, signal, resolvedPaths)) return
+  const envelope = resolveValidatedToolCallPolicy(def, args)
+  const settings = await s.d.toolPolicySettings?.(s.preset.approval.policy ?? 'default', signal)
+  const tainted = taint || s.laneTaint()
+  const policy = envelope.resolvedPolicy
+  const actor = s.d.actor
+  const decision = await s.toolPolicy(settings?.policy).decide(
+    structuredClone({
+      sessionKey: s.key,
+      workspaceRoot: s.workspaceRoot,
+      cwd: s.d.cwd,
+      actor,
+      call: {
+        id: toolUseId,
+        name,
+        args,
+        description: def.description,
+        parameters: def.parameters as import('@agnes/protocol').JsonValue,
+        definitionFingerprint: def.definitionFingerprint,
+      },
+      category: def.meta.isOpenWorld ? 'external' : policy.isReadOnly ? 'read' : 'write',
+      policy,
+      tainted,
+      fullAccess: s.yolo || automaticPermissionDecision(s.permissionContext) !== undefined,
+      approvalMode: s.d.approvalMode ?? 'manual',
+      ...(settings?.config === undefined ? {} : { config: settings.config }),
+    }),
+    signal,
+  )
+  if (decision.effect !== 'allow' && decision.effect !== 'ask') return
+  if (sessionTool(s, name)?.definitionFingerprint !== def.definitionFingerprint) return
+  return {
+    name,
+    toolUseId,
+    args,
+    actor,
+    meta,
+    taint: tainted,
+    resolvedPaths,
+    ...toolAuthentication(def.parameters),
+    ...envelope,
+  }
+}
+
 /** Aliases reuse existing hook decisions; a denial is terminal and cannot be reversed. */
 export async function dispatchLoopEvent<E extends LoopEventName>(
   s: SessionImpl,
   event: E,
   payload: LoopEventPayloadMap[E],
   signal: AbortSignal,
+  onDenied?: (source: string) => void,
+  onReminders?: (reminders: import('../execution/turn/tool-gate-contract.js').BoundReminder[]) => void,
+  commandPolicyChecked = false,
 ): Promise<LoopEventReturnMap[E]> {
   if (event === 'before_tool_call') {
-    const result = await s.hooks.toolCall(payload as LoopEventPayloadMap['before_tool_call'])
+    const supplied = payload as LoopEventPayloadMap['before_tool_call']
+    const call = commandPolicyChecked ? supplied : await directToolCall(s, supplied, signal)
+    if (!call) return commandTableDenial as LoopEventReturnMap[E]
+    const result = await s.hooks.toolCall(structuredClone(call), onDenied, signal)
     if (!result.allow) return result as LoopEventReturnMap[E]
+    return s.loopEvents.dispatch('before_tool_call', call, loopEventContext(s, signal)) as Promise<
+      LoopEventReturnMap[E]
+    >
   }
   if (event === 'after_tool_result') {
     const p = payload as HookPayloadMap['tool_result']
-    const hooked = await s.hooks.toolResult?.(p)
+    const {
+      builtinReadPage: _claim,
+      authenticationArgs: _declared,
+      originalResult: _original,
+      ...resultInput
+    } = p
+    const observation = { ...resultInput, ...toolAuthentication(sessionTool(s, p.name)?.parameters) }
+    const source = onReminders && s.turn?.snapshot.byName.get(p.name)?.source
+    const builtinReadPage =
+      p.name === 'read' &&
+      source &&
+      source.trust === 'builtin' &&
+      (source.pluginRowId === 'ext:agnes/tools-core' || source.source === 'agnes/tools-core')
+    const hooked = await s.hooks.toolResult?.(
+      builtinReadPage ? { ...observation, builtinReadPage: true } : observation,
+      signal,
+    )
+    const transformed = hooked?.result && reconcileStreamPreviews(observation.result, hooked.result)
     const result = await s.loopEvents.dispatch(
       'after_tool_result',
-      hooked?.result ? { ...p, result: hooked.result } : p,
+      transformed ? { ...observation, result: transformed } : observation,
       loopEventContext(s, signal),
       s.preset.tools.outputMaxBytes,
     )
-    const final = result.result ? result : (hooked ?? {})
-    // A hook may replace the result; the replacement meets the same budget as the tool's own.
+    onReminders?.(hooked?.reminders ?? [])
+    const final = result.result ?? transformed
     return (
-      final.result
-        ? { ...final, result: boundToolResult(final.result, s.preset.tools.outputMaxBytes) }
-        : final
+      final ? { result: boundToolResult(final, s.preset.tools.outputMaxBytes) } : {}
     ) as LoopEventReturnMap[E]
   }
   if (event === 'before_model_request') {

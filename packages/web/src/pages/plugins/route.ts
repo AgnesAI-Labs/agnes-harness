@@ -1,6 +1,7 @@
+import { PLUGIN_KINDS, type PluginKind } from '@agnes/web-admin/admin/plugins/control-panel'
 import { homeNavigation } from '@agnes/web-client'
 
-export const PLUGIN_TABS = ['plugins', 'channels', 'skills', 'mcp', 'review', 'market'] as const
+export const PLUGIN_TABS = ['plugins', 'market', 'skills', 'mcp', 'channels', 'review'] as const
 export type PluginTab = (typeof PLUGIN_TABS)[number]
 export type PluginSegment = 'market' | 'installed'
 export const DEFAULT_SEGMENT: Readonly<Partial<Record<PluginTab, PluginSegment>>> = {
@@ -12,6 +13,7 @@ export type Capability = (typeof CAPABILITIES)[number]
 export type PluginsRoute = Readonly<{
   tab: PluginTab
   segment?: PluginSegment
+  kind?: PluginKind
   capability?: Capability
   settings?: string
 }>
@@ -27,14 +29,19 @@ function parseSegment(raw: unknown): PluginSegment | undefined {
   return raw === 'market' || raw === 'installed' ? raw : undefined
 }
 
+function parseKind(raw: unknown): PluginKind | undefined {
+  return typeof raw === 'string' ? PLUGIN_KINDS.find((known) => known === raw) : undefined
+}
+
 /**
- * `?page=plugins&tab=<tab>` (plus `&segment=<market|installed>` on `tab=skills`).
+ * `?page=plugins&tab=<tab>` (plus `&segment=<market|installed>` on `tab=skills` and `&kind=<kind>` on `tab=market`).
  * Legacy `tab=plugins.<capability>` opens the built-in as a pushed page (`view=<capability>`).
  */
 export function pluginsRoute(selection: unknown): PluginsRoute {
-  const record = selection as { tab?: unknown; segment?: unknown } | undefined
+  const record = selection as { tab?: unknown; segment?: unknown; kind?: unknown } | undefined
   const raw = record?.tab
   const segment = parseSegment(record?.segment)
+  const kind = parseKind(record?.kind)
   if (typeof raw !== 'string') return { tab: 'plugins' }
   if (raw.startsWith(CAPABILITY_PREFIX)) {
     const id = raw.slice(CAPABILITY_PREFIX.length)
@@ -44,11 +51,23 @@ export function pluginsRoute(selection: unknown): PluginsRoute {
     return settings ? { tab: 'plugins', settings } : { tab: 'plugins' }
   }
   const tab = PLUGIN_TABS.find((id) => id === raw) ?? 'plugins'
-  return { tab, ...(segment && tab === 'skills' ? { segment } : {}) }
+  return {
+    tab,
+    ...(segment && tab === 'skills' ? { segment } : {}),
+    ...(kind && tab === 'market' ? { kind } : {}),
+  }
 }
 
-export function openPlugins(tab: PluginTab, segment?: PluginSegment): void {
-  homeNavigation.open('plugins', segment ? { tab, segment } : { tab })
+export function openPlugins(
+  tab: PluginTab,
+  segment?: PluginSegment,
+  options?: Readonly<{ kind?: PluginKind }>,
+): void {
+  homeNavigation.open('plugins', {
+    tab,
+    ...(segment ? { segment } : {}),
+    ...(options?.kind ? { kind: options.kind } : {}),
+  })
 }
 
 /** The address parameter that names the pages pushed over the plugins page. */

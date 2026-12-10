@@ -3,7 +3,7 @@ import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { TodoParams } from '../src/tools/schemas.js'
-import { todoTool } from '../src/tools/todo.js'
+import { todoTool, updatePlanTool } from '../src/tools/todo.js'
 
 function textOf(r: ToolResult): string {
   const first = r.content[0]
@@ -82,6 +82,25 @@ describe('todo', () => {
     const items = ctx.calls.plan[0] as Array<{ id: string }>
     expect(new Set(items.map((i) => i.id)).size).toBe(2)
     for (const i of items) expect(i.id).toMatch(/^[0-9a-f]{12}$/)
+  })
+
+  it('addresses the same register through both names and refuses contradictory updates', async () => {
+    const base = fakeToolContext()
+    const history = [{ version: 7, goal: 'Release', status: 'active' as const }]
+    const ctx = { ...base, plan: { ...base.plan, history: async () => history } }
+    const result = await updatePlanTool.execute({ action: 'get' }, ctx)
+    expect(result.structured).toEqual({ active: 'Release', history })
+    expect(
+      (
+        await todoTool.execute(
+          { action: 'revoke', items: [{ content: 'unexpected', status: 'pending' }] },
+          ctx,
+        )
+      ).isError,
+    ).toBe(true)
+    expect(ctx.calls.plan).toHaveLength(0)
+    await todoTool.execute({ action: 'revoke', reason: 'superseded' }, ctx)
+    expect(ctx.calls.plan).toEqual([[]])
   })
 
   it('counts what is done and what is in progress', async () => {

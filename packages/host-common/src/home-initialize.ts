@@ -16,7 +16,12 @@ import {
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createPrivateFileSync, hasPrivateDaclSync, renameWriteThroughSync } from '@agnes/system-node'
+import {
+  createPrivateFileSync,
+  hasPrivateDaclSync,
+  renameWriteThroughSync,
+  windowsHasStableAncestorDaclSync,
+} from '@agnes/system-node'
 import { isValidConfigurationLockFileSync, withConfigurationLock } from './configuration-lock.js'
 import { HOME_LAYOUT_VERSION, homeVersionFault, inspectHome } from './home-layout.js'
 import { createHomeDirectory, prepareHomeLock, prepareWindowsHomeDirectories } from './home-private.js'
@@ -288,4 +293,27 @@ async function initializeWithLock(
     if (llmsg.phase === 'persist-key') ensureLlmsgKey(canonicalHome, initialized.paths.credentials, llmsg.env)
     return initialized
   })
+}
+
+export function prepareWindowsPrivateDatabase(file: string): void {
+  const dir = dirname(file)
+  const ancestors: string[] = []
+  for (let path = dirname(dir); ; path = dirname(path)) {
+    ancestors.unshift(path)
+    if (dirname(path) === path) break
+  }
+  const verify = () => {
+    for (const path of ancestors) {
+      if (lstatSync(path, { throwIfNoEntry: false }) && !windowsHasStableAncestorDaclSync(path))
+        throw homeFault('E_HOME_UNSAFE')
+    }
+  }
+  verify()
+  prepareWindowsHomeDirectories(dir, [dir])
+  verify()
+  prepareHomeLock(file)
+  for (const suffix of ['-journal', '-wal', '-shm']) {
+    const sidecar = file + suffix
+    if (lstatSync(sidecar, { throwIfNoEntry: false })) prepareHomeLock(sidecar)
+  }
 }

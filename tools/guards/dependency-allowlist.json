@@ -28,6 +28,7 @@
   "@agnes/resource-control-runtime": ["@agnes/cordis", "@agnes/protocol", "@agnes/system-node"],
   "@agnes/resource-control-store": ["@agnes/protocol", "@agnes/system-node"],
   "@agnes/cli-tui": ["@agnes/protocol", "@agnes/sdk"],
+  "@agnes/desktop": [],
   "@agnes/resource-control-web": ["@agnes/protocol", "@agnes/resource-control-contracts", "@agnes/web-ui"],
   "@agnes/resource-control-worker": [
     "@agnes/base",

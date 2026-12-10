@@ -12,6 +12,7 @@
 | --- | --- | --- |
 | 参数/启动/运行目录 | [cli](../../packages/cli/src)、[启动资源](../../packages/cli/launch/resources.ts) | [CLI 参数](../../packages/cli/test/args.test.ts)、[共享本地验收](../../tools/acceptance/shared-local-delivery.e2e.test.ts) |
 | TUI | [cli-tui](../../packages/cli-tui/src) | [测试](../../packages/cli-tui/test) |
+| 桌面窗口、本地 Web 进程与打包 | [桌面端](../../packages/desktop/src)、[打包](../../packages/desktop/scripts/package.mjs) | [Web 启动测试](../../packages/cli/launch/web-command.test.ts)、[桌面启动](../guide/install.zh-CN.md#desktop) |
 | Web 展示与连接 | [web](../../packages/web/src)、[web-server](../../packages/web-server/src) | [Web 测试](../../packages/web/test) |
 | Web 外观与语言基础 | [web-foundation](../../packages/web-foundation/src) | [基础模块测试](../../packages/web-foundation/test) |
 | Web 会话展示 | [web-conversation](../../packages/web-conversation/src) | [模块测试](../../packages/web-conversation/test) |

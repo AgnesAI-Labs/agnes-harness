@@ -234,21 +234,22 @@ function publish(
       rowExtensions.replacedBy,
     )
   ctx.say('host.ready', { hash: ctx.profile.hash, extensions: extensionStatus().length, ...timing })
-  const { servicesInvocation, sessionConfiguration, profileServices, pairing } = createHostServices(ctx, {
-    proc: f.proc,
-    kernel: c.kernelStage.kernel,
-    host: e.host,
-    publishProfileCurrent: t.runtimeTarget.publishProfileCurrent,
-    seams: t.seams,
-    refinement: t.ecosystem.refinement,
-  })
+  const { servicesInvocation, sessionConfiguration, profileServices, pairing, bindingApprovals } =
+    createHostServices(ctx, {
+      proc: f.proc,
+      kernel: c.kernelStage.kernel,
+      host: e.host,
+      publishProfileCurrent: t.runtimeTarget.publishProfileCurrent,
+      seams: t.seams,
+      refinement: t.ecosystem.refinement,
+    })
   return {
     memory: c.kernelStage.memory,
     savedParagraphs: t.ecosystem.refinement.workspace.paragraphs,
     activationBarrier: ctx.activationBarrier,
     approvalGrants: t.approvalGrantControl.management,
     profileServices,
-    ...channelControls(f.proc, ctx.profile.name, pairing, ctx.deps.log),
+    ...channelControls(ctx, f.proc, { pairing, bindingApprovals }, c.kernelStage.kernel, t),
     serviceBinding: (names) => e.host.services.binding(names),
     callService: servicesInvocation.call,
     inspectService: servicesInvocation.inspect,

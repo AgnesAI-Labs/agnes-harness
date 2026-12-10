@@ -15,6 +15,27 @@ import { broadcast } from './global-events.js'
 import { sessionIsolationOf } from './isolation-note.js'
 import type { SessionBindingOwner } from './session-owner.js'
 
+export type OpenSessionOptions = {
+  created?: Session
+  preserveSending?: boolean
+  /** An attachment or create-now action opened this session before sending; keep the typed draft in it. */
+  carryDraft?: boolean
+  workspace?: WorkspaceEntry
+  initialModel?: KnownSessionModel
+}
+
+function updateSessionLocation(id: string): void {
+  const url = localLocationUrl()
+  if (!skillsWorkspaceId(url.searchParams)) url.searchParams.delete('workspaceId')
+  // Launch parameters describe a draft; replaying them would replace this session on refresh.
+  for (const key of ['new', 'bundle', 'preset', 'loop', 'prompt']) url.searchParams.delete(key)
+  url.searchParams.set('session', id)
+  const settingsHash =
+    url.searchParams.has('settings') && url.hash.startsWith('#settings-subsection-') ? url.hash : ''
+  url.hash = settingsHash
+  history.replaceState(null, '', preserveRouteParams(url))
+}
+
 export function createSessionController(
   context: Pick<
     AppSessionContext,
@@ -69,6 +90,7 @@ export function createSessionController(
     | 'titleRefresh'
     | 'topbarRuntime'
     | 'transcriptMeta'
+    | 'readOnly'
     | 'readOnlyController'
     | 'readSessionControls'
     | 'windowAtStart'
@@ -76,21 +98,11 @@ export function createSessionController(
   >,
   bindingOwner: SessionBindingOwner,
 ) {
-  async function open(
-    id: string,
-    options: {
-      created?: Session
-      preserveSending?: boolean
-      /** An attachment opened this session before sending; keep the typed draft in it. */
-      carryDraft?: boolean
-      workspace?: WorkspaceEntry
-      initialModel?: KnownSessionModel
-    } = {},
-  ): Promise<void> {
+  async function open(id: string, options: OpenSessionOptions = {}): Promise<void> {
     const preserved = options.preserveSending ? context.submissions.currentComposer : undefined
     context.selectComposerDraft(id, {
       ...(options.preserveSending ? { preserve: true } : {}),
-      ...(options.carryDraft ? { carry: true } : {}),
+      ...(options.carryDraft ? { carry: options.carryDraft } : {}),
     })
     // Clearing the previous session's references can immediately render the workspace controls.
     context.sessionPending = true
@@ -235,15 +247,7 @@ export function createSessionController(
         context.selectedWorkspace =
           context.workspaceRows.find((entry) => entry.path === workspacePath) ??
           (options.workspace?.path === workspacePath ? options.workspace : undefined)
-      const url = localLocationUrl()
-      if (!skillsWorkspaceId(url.searchParams)) url.searchParams.delete('workspaceId')
-      // Launch parameters describe a draft; replaying them would replace this session on refresh.
-      for (const key of ['new', 'bundle', 'preset', 'loop', 'prompt']) url.searchParams.delete(key)
-      url.searchParams.set('session', id)
-      const settingsHash =
-        url.searchParams.has('settings') && url.hash.startsWith('#settings-subsection-') ? url.hash : ''
-      url.hash = settingsHash
-      history.replaceState(null, '', preserveRouteParams(url))
+      updateSessionLocation(id)
       let opened = false
       const selected = () => context.sessionBinding.isCurrent(epoch, loaded)
       const liveProjection = createLiveProjection(loaded, context.client, {
@@ -371,7 +375,10 @@ export function createSessionController(
           !options.preserveSending &&
           (await context.readOnlyController.show(id, error, epoch))
         ) {
-          if (context.sessionBinding.isCurrent(epoch)) context.clearSessionRecovery()
+          if (context.sessionBinding.isCurrent(epoch) && context.readOnly?.id === id) {
+            updateSessionLocation(id)
+            context.clearSessionRecovery()
+          }
           return
         }
         if (!context.sessionBinding.isCurrent(epoch)) return

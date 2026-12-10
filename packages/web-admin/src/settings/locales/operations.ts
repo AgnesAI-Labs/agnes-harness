@@ -18,7 +18,8 @@ export const operationsCatalog: LocaleCatalog = {
     schedulesCreate: 'Create task',
     schedulesSave: 'Save task',
     schedulesConfirm: 'Archive task',
-    schedulesConfirmBody: 'Archive this task? A message already queued will still be delivered.',
+    schedulesConfirmBody:
+      'Archive this scheduled task? It will stop running automatically, and you can still view it under Archived.',
     schedulesCancel: 'Cancel',
     schedulesNext: 'Next run',
     schedulesError: 'Could not update scheduled tasks.',
@@ -60,7 +61,7 @@ export const operationsCatalog: LocaleCatalog = {
     schedulesCreate: '创建定时任务',
     schedulesSave: '保存定时任务',
     schedulesConfirm: '归档定时任务',
-    schedulesConfirmBody: '归档这条定时任务？已经排队的消息仍会送达。',
+    schedulesConfirmBody: '确定归档这条定时任务吗？归档后将停止自动运行，你随时可以在已归档中查看。',
     schedulesCancel: '取消',
     schedulesNext: '下次运行',
     schedulesError: '无法更新定时任务。',
