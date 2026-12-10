@@ -4,7 +4,6 @@ import { sessionLoopSelection } from '@agnes/web-admin/admin/plugins/session-loo
 import type { ApprovalAction } from '@agnes/web-conversation/approval'
 import {
   approvalIsDelegated,
-  approvalIsPermission,
   approvalToolName,
   liveApprovalCard,
 } from '@agnes/web-conversation/approval-card'
@@ -247,17 +246,11 @@ export function createTurnController(
         ? cachedApproval?.node
         : undefined)
     const durable = known?.state === 'pending' ? known : undefined
-    const fullAccess =
-      context.sessionRows.find((row) => row.sessionId === context.current?.id)?.permission === 'full-access'
     const live = context.liveApproval
-    // A new live question takes precedence over an older durable permission projection.
-    if (
-      (!live && known?.decision?.reason === 'full-access') ||
-      (fullAccess &&
-        (live
-          ? approvalIsPermission(live.request.toolCall)
-          : !known?.reconcile && known?.purpose !== 'plan.exit' && known?.category === 'permission'))
-    ) {
+    // Core owns automatic allowances. A pending request can still require a human
+    // under full-access (for example, an outward upload checkpoint); never hide it
+    // based on the selected permission mode. A live request also wins over history.
+    if (!live && known?.state === 'decided' && known.decision?.reason === 'full-access') {
       context.approvalRuntime.render(undefined)
       return
     }
