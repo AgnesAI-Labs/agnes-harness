@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto'
 import { dirname } from 'node:path'
-import type { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { CompositeTargetStore } from '@agnes/daemon-foundation/storage/composite-target-store'
-import { safeAuthoringDiagnostics } from '@agnes/error-sanitization'
 import { parseSemver, type Semver } from '@agnes/extension-api'
 import type { AdditiveServiceAdmission } from '@agnes/host'
 import type {
@@ -26,7 +24,6 @@ import {
   type ClientModuleServiceCallParams,
   type FrontendPublicationOwnerResult,
   jcs,
-  PACKAGE_ADMIN_METHODS,
   PACKAGE_DOCS_FEATURE,
   type PackageAdminError,
   type PackageAdminMethodName,
@@ -58,8 +55,8 @@ import { createAuthoringTestRunner, runAuthoringTests } from './authoring-tests.
 import { queryCatalog, sortCatalog } from './catalog-query.js'
 import {
   type ClientModuleRegistry,
-  type ClientModulesChanged,
   type ClientModuleRegistryOptions,
+  type ClientModulesChanged,
   createClientModuleRegistry,
   defaultClientModuleSnapshotDirectory,
 } from './client-modules.js'
@@ -82,28 +79,40 @@ import {
   withMcpRequirements,
 } from './mcp-requirements.js'
 import { metadataView } from './metadata-view.js'
-import { failureHelp, operationError, removalRefusal } from './operation-error.js'
 import {
+  operationError,
+  packageError,
+  removalRefusal,
+  safeBlockers,
+  safeMessage,
+  safeWarnings,
+} from './operation-error.js'
+import {
+  legacyPackageContributions,
   type PackageOperationKind,
   type PackageOperationRecovery,
-  legacyPackageContributions,
   type PackageOperationStore,
   packageOperationTerminal,
   type StoredPackageOperation,
   withOperationState,
 } from './operations.js'
+import {
+  type AdditiveClientServiceProof,
+  type AdditiveStreamProjection,
+  type AdditiveStreamSelector,
+  type ClientEffectDispatch,
+  type ClientModuleHandoffAdmission,
+  type ClientModuleHandoffDispatch,
+  type ClientModuleHandoffRequest,
+  type ClientServiceDispatch,
+  PackageClientModules,
+} from './package-client-modules.js'
 import { optionalBundled, packageOrigin } from './package-origin.js'
 import {
   type PackageAdminAuthority,
-  type PackageAdminAuthorityResolver,
   requirePackageAdmin,
   requirePackageAdminPermissions,
 } from './permissions.js'
-import {
-  type AdditiveClientServiceProof, type ClientEffectDispatch, type ClientServiceDispatch, PackageClientModules,
-  type AdditiveStreamProjection, type AdditiveStreamSelector,
-  type ClientModuleHandoffAdmission, type ClientModuleHandoffDispatch, type ClientModuleHandoffRequest,
-} from './package-client-modules.js'
 import { PluginConfiguration } from './plugin-config.js'
 import { projectPluginUiEntries } from './plugin-ui-entries.js'
 import { projectPluginPrimaryStatus, projectPluginReadStatus } from './primary-status.js'
@@ -111,7 +120,6 @@ import type { PackageProfileDirectory } from './project.js'
 import { publicationAdmission, publicationMetadata } from './publication-admission.js'
 import { packageReadOperation, readPackageDocs } from './read-operation.js'
 import { Skins } from './skins.js'
-import { packageSourceFailure } from './source-failure.js'
 import { type TrustParams, trustAndRefresh } from './trust-workspace.js'
 
 export type PackageActivationActual = PackageInstalledDescriptor['actual']
@@ -198,9 +206,7 @@ export type PackageAdminService = Readonly<{
   subscribe(listener: (operation: PackageOperation) => void): () => void
   authorizeAdditiveClient?(input: AdditiveClientServiceProof): Promise<AdditiveServiceAdmission>
   authorizeClientModuleHandoff?(request: ClientModuleHandoffRequest): Promise<ClientModuleHandoffAdmission>
-  authorizeAdditiveStream?(
-    input: AdditiveStreamSelector,
-  ): Promise<AdditiveStreamProjection>
+  authorizeAdditiveStream?(input: AdditiveStreamSelector): Promise<AdditiveStreamProjection>
   subscribeClientModules(listener: (event: ClientModulesChanged) => void): () => void
   closeClientModules(): void
 }>
@@ -234,28 +240,6 @@ const actuals = new Set<PackageActivationActual>([
   'restart-required',
   'unavailable',
 ])
-const safeMessage: Record<PackageAdminError['code'], string> = {
-  E_PACKAGE_PROVENANCE: 'Package provenance verification failed. Reinstall from a verified source.',
-  E_PACKAGE_SOURCE_POLICY: 'The administrator policy does not allow this package source.',
-
-  E_PACKAGE_SOURCE: 'The package source could not be accepted.',
-  E_PACKAGE_INTEGRITY: 'Package data could not be verified.',
-  E_PACKAGE_TRUST: 'The package does not meet the required trust policy.',
-  E_PACKAGE_STATE: 'The package operation cannot run in the current state.',
-  E_PACKAGE_BLOCKED: 'The package operation is blocked by active references or policy.',
-  E_PACKAGE_PREVIEW_STALE: 'The preview no longer matches the package source.',
-  E_PACKAGE_CANCELLED: 'The package operation was cancelled.',
-  E_PACKAGE_BUSY: 'Another package operation is using this profile. Try again shortly.',
-}
-const safeWarningMessage = {
-  'unverified-provenance': 'Package provenance has not been independently verified.',
-  unlicensed: 'Package license information is unavailable.',
-  'capability-change': 'The package requests capabilities that require review.',
-  'runtime-support-change': 'The package runtime support changed.',
-  'dependency-change': 'The package dependency set changed.',
-  'service-grant-change': 'The package service grants changed.',
-} as const
-
 function effectPayload(method: PackageAdminMethodName, params: EffectParams): string {
   const { clientId: _clientId, commandId: _commandId, ...payload } = params
   return createHash('sha256').update(jcs({ method, payload }), 'utf8').digest('hex')
@@ -263,55 +247,6 @@ function effectPayload(method: PackageAdminMethodName, params: EffectParams): st
 
 function receipt(operation: PackageOperation): PackageOperationReceipt {
   return { operationId: operation.operationId, profile: operation.profile }
-}
-
-function safeBlockers(input: unknown): PackageAdminError['blockers'] {
-  const safeReference = (value: string): string =>
-    /^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}$/.test(value) && !/[A-Za-z0-9_-]{40,}/.test(value)
-      ? value
-      : 'redacted'
-  if (!Array.isArray(input)) return []
-  return input
-    .filter((value) => validatePackageAdminData('PackageBlocker', value).ok)
-    .map((value) => ({
-      code: (value as { code: PackageAdminError['blockers'][number]['code'] }).code,
-      references: (value as { references: string[] }).references.map(safeReference),
-    }))
-}
-
-function safeWarnings(input: unknown): PackagePreview['warnings'] {
-  if (!Array.isArray(input)) return []
-  return input
-    .filter((value) => validatePackageAdminData('PackageWarning', value).ok)
-    .map((value) => {
-      const code = (value as { code: keyof typeof safeWarningMessage }).code
-      return { code, safeMessage: safeWarningMessage[code] }
-    })
-}
-
-function packageError(error: unknown): PackageAdminError {
-  const raw = error && typeof error === 'object' ? (error as Record<string, unknown>) : {}
-  const code: PackageAdminError['code'] =
-    typeof raw.code === 'string' && Object.hasOwn(safeMessage, raw.code)
-      ? (raw.code as PackageAdminError['code'])
-      : 'E_PACKAGE_STATE'
-  const detail =
-    raw.detail && typeof raw.detail === 'object' ? (raw.detail as Record<string, unknown>) : undefined
-  const blockers = safeBlockers(
-    detail?.blockers ??
-      (detail?.reason === 'residue'
-        ? [{ code: 'generation', references: ['live-extension-resources'] }]
-        : []),
-  )
-  const sourceFailure = packageSourceFailure(code, detail?.reason)
-  return {
-    code,
-    ...(sourceFailure ? { sourceFailure } : {}),
-    safeMessage: safeMessage[code],
-    blockers,
-    diagnostics: safeAuthoringDiagnostics(detail?.diagnostics),
-    ...failureHelp(blockers, detail, raw.message ?? code),
-  }
 }
 
 function operationWithHelp(operation: PackageOperation): PackageOperation {
@@ -542,15 +477,29 @@ class Service implements PackageAdminService {
         if (!options.pluginTree) return true
         const store = this.pluginTreeStore()
         const lastGood = store?.lastGood()
-        if (!store || !lastGood || !pluginTreeActual(store, options.workerGeneration?.())?.actual) return false
+        if (!store || !lastGood || !pluginTreeActual(store, options.workerGeneration?.())?.actual)
+          return false
         const { rows } = decodeRuntimeTargetArtifact(lastGood).tree
         const webRow = rows.find((row) => row.id === candidate.rowId)
         const locator = webRow && activeWebSnapshotLocator(webRow)
-        if (locator?.packageId !== candidate.packageId || locator.snapshotId !== candidate.integrity) return false
-        if (!rows.some((row) => row.id === candidate.backendRowId && !row.disabled &&
-            row.entryRevision === candidate.integrity && row.plugin.startsWith(`${candidate.packageId}@`))) return false
+        if (locator?.packageId !== candidate.packageId || locator.snapshotId !== candidate.integrity)
+          return false
+        if (
+          !rows.some(
+            (row) =>
+              row.id === candidate.backendRowId &&
+              !row.disabled &&
+              row.entryRevision === candidate.integrity &&
+              row.plugin.startsWith(`${candidate.packageId}@`),
+          )
+        )
+          return false
         const active = await options.activeProfileBackendRows?.(profile, lastGood.digest)
-        return !!active && active.has(candidate.backendRowId) && candidate.requiredBackendRows.every((id) => active.has(id))
+        return (
+          !!active &&
+          active.has(candidate.backendRowId) &&
+          candidate.requiredBackendRows.every((id) => active.has(id))
+        )
       },
     })
     this.skins = new Skins({
@@ -708,7 +657,11 @@ class Service implements PackageAdminService {
         ])
       if ('additiveUiReviewId' in data) {
         if (granted.installer === 'agent') throw rpcError('CAPABILITY_DENIED')
-        requirePackageAdminPermissions(method, granted, ['packages.install', 'packages.trust', 'packages.activate'])
+        requirePackageAdminPermissions(method, granted, [
+          'packages.install',
+          'packages.trust',
+          'packages.activate',
+        ])
       }
       if (method.startsWith('_agnes/v1/applications.')) {
         if (method !== '_agnes/v1/applications.get' && method !== '_agnes/v1/applications.clear') {
@@ -922,7 +875,10 @@ class Service implements PackageAdminService {
         if (method === '_agnes/v1/clientModules.handoff')
           return await this.clientModules.handoff(data as ClientModuleHandoffParams, granted)
         if (method === '_agnes/v1/packages.operation.get')
-          return await this.operationGet(data as { profile: string; operationId: string; includeAdditiveUi?: true }, granted)
+          return await this.operationGet(
+            data as { profile: string; operationId: string; includeAdditiveUi?: true },
+            granted,
+          )
         if (method === '_agnes/v1/packages.operation.cancel')
           return await this.cancel(data as EffectParams & { operationId: string }, granted)
         if (method === '_agnes/v1/packages.trustWorkspace')
@@ -943,7 +899,11 @@ class Service implements PackageAdminService {
     })
   }
 
-  private async additiveUiAction(method: PackageAdminMethodName, data: EffectParams, authority: PackageAdminAuthority) {
+  private async additiveUiAction(
+    method: PackageAdminMethodName,
+    data: EffectParams,
+    authority: PackageAdminAuthority,
+  ) {
     const directory = await this.options.profileDirectory(data.profile)
     if (method === '_agnes/v1/additiveUi.list') return this.additiveUi.list(data.profile, directory)
     this.requireBoundClient(method, data, authority)
@@ -952,8 +912,13 @@ class Service implements PackageAdminService {
       if (params.inspectOperationId !== undefined) {
         requirePackageAdminPermissions(method, authority, ['packages.install', 'packages.trust'])
         const inspect = await this.options.operations.get(data.profile, params.inspectOperationId)
-        if (inspect?.identity.principalId !== authority.principalId || inspect.identity.clientId !== authority.clientId ||
-            inspect.operation.state !== 'completed' || inspect.request.kind !== 'inspect') return {}
+        if (
+          inspect?.identity.principalId !== authority.principalId ||
+          inspect.identity.clientId !== authority.clientId ||
+          inspect.operation.state !== 'completed' ||
+          inspect.request.kind !== 'inspect'
+        )
+          return {}
       }
       return this.additiveUi.preview(params, authority, directory)
     }
@@ -962,13 +927,22 @@ class Service implements PackageAdminService {
       return this.additiveUi.confirm(data as EffectParams & { reviewId: string }, authority, directory)
     }
     if (method === '_agnes/v1/additiveUi.approve') {
-      const result = await this.additiveUi.approve(data as EffectParams & { reviewId: string }, authority, directory)
+      const result = await this.additiveUi.approve(
+        data as EffectParams & { reviewId: string },
+        authority,
+        directory,
+      )
       await this.clientModules.refresh(data.profile, directory, 'inventory', result.packageId)
       return result
     }
     if (method === '_agnes/v1/additiveUi.revoke') {
-      const result = await this.additiveUi.revoke(data as EffectParams & { approvalId: string }, authority, directory)
-      if (result.packageId !== undefined) await this.clientModules.refresh(data.profile, directory, 'inventory', result.packageId)
+      const result = await this.additiveUi.revoke(
+        data as EffectParams & { approvalId: string },
+        authority,
+        directory,
+      )
+      if (result.packageId !== undefined)
+        await this.clientModules.refresh(data.profile, directory, 'inventory', result.packageId)
       return { revoked: result.revoked }
     }
     throw rpcError('METHOD_NOT_FOUND', { method })
@@ -1217,15 +1191,15 @@ class Service implements PackageAdminService {
     return this.clientModules.authorizeAdditiveClient(input)
   }
 
-  async authorizeClientModuleHandoff(request: ClientModuleHandoffRequest): Promise<ClientModuleHandoffAdmission> {
+  async authorizeClientModuleHandoff(
+    request: ClientModuleHandoffRequest,
+  ): Promise<ClientModuleHandoffAdmission> {
     await this.boot
     if (this.recoveryError) throw rpcError('SEMANTIC_REJECTED', { code: 'HANDOFF_AUTHORITY_UNAVAILABLE' })
     return this.clientModules.authorizeClientModuleHandoff(request)
   }
 
-  async authorizeAdditiveStream(
-    input: AdditiveStreamSelector,
-  ): Promise<AdditiveStreamProjection> {
+  async authorizeAdditiveStream(input: AdditiveStreamSelector): Promise<AdditiveStreamProjection> {
     await this.boot
     if (this.recoveryError) throw rpcError('CAPABILITY_DENIED')
     return this.clientModules.authorizeAdditiveStream(input)
@@ -1280,7 +1254,9 @@ class Service implements PackageAdminService {
       return operationWithHelp({ ...operation, preview: { ...preview, additiveUiEligible: true } })
     if (operation.operation === 'enable' || operation.operation === 'update') {
       const bound = await this.additiveUi.operation(directory, operation.operationId).catch(() => undefined)
-      const additiveUi = bound?.outcome ?? this.additiveUi.failedOutcome(operation.operationId) ??
+      const additiveUi =
+        bound?.outcome ??
+        this.additiveUi.failedOutcome(operation.operationId) ??
         (bound && packageOperationTerminal(operation.state)
           ? { status: 'unapproved' as const, reason: 'ADDITIVE_UI_REVIEW_NOT_APPLIED' }
           : undefined)
@@ -1330,7 +1306,8 @@ class Service implements PackageAdminService {
         if (bound?.reviewId !== additiveUiReviewId)
           throw rpcError('SEMANTIC_REJECTED', { reason: 'PACKAGE_COMMAND_ID_CONFLICT' })
       } else if (typeof additiveUiReviewId === 'string') {
-        await this.additiveUi.bindOperation(directory, operation.operationId, additiveUiReviewId)
+        await this.additiveUi
+          .bindOperation(directory, operation.operationId, additiveUiReviewId)
           .catch(() => this.additiveUi.markUnavailable(operation.operationId, additiveUiReviewId))
       }
       this.schedule(admitted.record.operation.operationId, admitted.record.operation.profile)
@@ -1453,9 +1430,10 @@ class Service implements PackageAdminService {
         }
       }
       const applied = await this.applied(pending, directory)
-      const bound = pending.request.kind === 'enable' || pending.request.kind === 'update'
-        ? await this.additiveUi.operation(directory, operationId).catch(() => undefined)
-        : undefined
+      const bound =
+        pending.request.kind === 'enable' || pending.request.kind === 'update'
+          ? await this.additiveUi.operation(directory, operationId).catch(() => undefined)
+          : undefined
       if (applied === 'yes') {
         // Already committed, so a cancel request no longer stops it; only a cancellation that
         // finalized the still-`received` record does.
@@ -1517,7 +1495,7 @@ class Service implements PackageAdminService {
         execution = executing
       }
       if (!(await this.advance(operationId, this.startState(executing.request.kind)))) return
-      const review = bound && await this.additiveUi.claim(directory, executing, bound.reviewId)
+      const review = bound && (await this.additiveUi.claim(directory, executing, bound.reviewId))
       const outcome = await this.invoke(executing, directory, controller.signal)
       if (outcome.kind === 'preview') {
         const { profile } = executing.operation
@@ -1546,8 +1524,14 @@ class Service implements PackageAdminService {
       )
       const reconciliation = await this.reconcile(executing, controller.signal)
       if (reconciliation?.error) return await this.activationFailed(executing, directory, reconciliation)
-      if (bound) await this.additiveUi.finish(directory, operationId, bound.reviewId, review,
-        reconciliation?.actual === 'running' ? executing.request.kind : undefined)
+      if (bound)
+        await this.additiveUi.finish(
+          directory,
+          operationId,
+          bound.reviewId,
+          review,
+          reconciliation?.actual === 'running' ? executing.request.kind : undefined,
+        )
       return await this.completeFromInventory(executing, directory, reconciliation)
     } catch (error) {
       if (controller.signal.aborted || packageError(error).code === 'E_PACKAGE_CANCELLED') {
@@ -1644,7 +1628,8 @@ class Service implements PackageAdminService {
           preview = await this.options.manager.inspect(directory, params.source as PackageSource, {
             signal,
             onProgress,
-            onVerifiedAdditiveCandidate: (input) => this.additiveUi.recordInspection(record.operation.operationId, input),
+            onVerifiedAdditiveCandidate: (input) =>
+              this.additiveUi.recordInspection(record.operation.operationId, input),
           })
           break
         case 'install':
@@ -1938,11 +1923,16 @@ class Service implements PackageAdminService {
       entries.push(
         projectPluginReadStatus(
           withMcpRequirements(
-            withAdminLayer({
-              ...projectPackage(row, observation),
-              ...(includeAdditiveUi && this.additiveUi.eligibleInstalled(row, observation)
-                ? { additiveUiEligible: true as const } : {}),
-            }, mcp, row.directory),
+            withAdminLayer(
+              {
+                ...projectPackage(row, observation),
+                ...(includeAdditiveUi && this.additiveUi.eligibleInstalled(row, observation)
+                  ? { additiveUiEligible: true as const }
+                  : {}),
+              },
+              mcp,
+              row.directory,
+            ),
             mcp,
             row.entry.dependencies,
           ),
@@ -2121,34 +2111,4 @@ export function createPackageAdminService(options: PackageAdminServiceOptions): 
   return new Service({ ...options, clock: options.clock ?? (() => new Date().toISOString()) })
 }
 
-/** Register the same handler on in-process, Unix and supervisor endpoints. */
-export function registerPackageAdmin(
-  endpoint: LocalEndpoint,
-  service: PackageAdminService,
-  authority: PackageAdminAuthorityResolver,
-  allowAdditiveEffects = true,
-): void {
-  for (const method of Object.keys(PACKAGE_ADMIN_METHODS) as PackageAdminMethodName[])
-    endpoint.register(method, async (params, context) => {
-      if (method === '_agnes/v1/clientModules.handoff' &&
-          (!allowAdditiveEffects || context.conn.authKind !== 'local' || context.conn.credentialKind !== 'local'))
-        throw rpcError('CAPABILITY_DENIED')
-      if (!allowAdditiveEffects &&
-          ((method.startsWith('_agnes/v1/additiveUi.') && method !== '_agnes/v1/additiveUi.list') ||
-            ((method === '_agnes/v1/packages.enable' || method === '_agnes/v1/packages.update') &&
-              !!params && typeof params === 'object' && 'additiveUiReviewId' in params)))
-        throw rpcError('CAPABILITY_DENIED')
-      const granted = authority(context)
-      const result =
-        method === '_agnes/v1/packages.docs.get'
-          ? await service.call(method, params, granted, context.signal)
-          : await service.call(method, params, granted)
-      // Successful roster authorization enrolls this exact connection for profile-scoped invalidation
-      // notices. Transport/auth kind alone is insufficient: Unix launchers and denied remote clients
-      // can share the same profile but must not receive browser roster events.
-      if (method === '_agnes/v1/clientModules.list' || method === '_agnes/v1/clientModules.listAdditive' ||
-          method === '_agnes/v1/clientModules.uiEntries')
-        context.conn.clientModuleNotices = true
-      return result
-    })
-}
+export { registerPackageAdmin } from './register.js'

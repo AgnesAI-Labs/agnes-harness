@@ -306,11 +306,14 @@ export function createReconcileLifecycle(context: ReconcileLifecycleContext) {
             return
           }
           preparedStyles.activate()
-          const wrapped = clientModule(mod as never, target.documentAdmission.kind === 'approved-additive'
-            ? () => {
-                if (state.target === target || state.active === target) fail(rowId, state, 'apply')
-              }
-            : undefined)
+          const wrapped = clientModule(
+            mod as never,
+            target.documentAdmission.kind === 'approved-additive'
+              ? () => {
+                  if (state.target === target || state.active === target) fail(rowId, state, 'apply')
+                }
+              : undefined,
+          )
           const created = ctx.plugin(wrapped, {
             ...(target.documentAdmission.kind === 'approved-additive'
               ? { additiveUi: target.documentAdmission }

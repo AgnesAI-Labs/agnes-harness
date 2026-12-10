@@ -231,7 +231,8 @@ export function clientModule(
             profileCall(name, input, options),
           readOperation: (name: string, operationId: string, options?: { includeApprovalStatus?: true }) =>
             profileCall(name, undefined, {
-              operationId, read: true,
+              operationId,
+              read: true,
               ...(options?.includeApprovalStatus === true ? { includeApprovalStatus: true } : {}),
             }),
         }),
@@ -246,7 +247,11 @@ export function clientModule(
       }
       if (onAdditiveConflict) {
         if (!config.additiveUi) throw new Error('Missing additive UI approval')
-        const { rowId, handoffActions, additiveUi: { bindingDigest } } = config
+        const {
+          rowId,
+          handoffActions,
+          additiveUi: { bindingDigest },
+        } = config
         const caller = agnes.handoffCaller
         let handoffs: ClientProfileHandoffs | undefined
         if (rowId && handoffActions?.length && caller) {
@@ -258,15 +263,24 @@ export function clientModule(
               if (!isActive()) controller.abort()
             })
             try {
-              const { workspaceId, ...result } = await caller({
-                rowId, bindingDigest, actionId, operationId,
-                ...(taskRef === undefined ? {} : { taskRef, locale: locale.locale === 'zh-CN' ? 'zh-CN' : 'en' }),
-              }, controller.signal)
+              const { workspaceId, ...result } = await caller(
+                {
+                  rowId,
+                  bindingDigest,
+                  actionId,
+                  operationId,
+                  ...(taskRef === undefined
+                    ? {}
+                    : { taskRef, locale: locale.locale === 'zh-CN' ? 'zh-CN' : 'en' }),
+                },
+                controller.signal,
+              )
               controller.signal.throwIfAborted()
               if (result.sessionId && !notified.has(result.sessionId)) {
                 notified.add(result.sessionId)
                 agnes.notifySessionChanged({
-                  sessionId: result.sessionId, created: true,
+                  sessionId: result.sessionId,
+                  created: true,
                   ...(workspaceId === undefined ? {} : { workspaceId }),
                 })
               }
@@ -276,8 +290,11 @@ export function clientModule(
             }
           }
           handoffs = Object.freeze({
-            start: (actionId: string, { taskRef }: { taskRef: string }, { operationId }: { operationId: string }) =>
-              request(actionId, operationId, taskRef),
+            start: (
+              actionId: string,
+              { taskRef }: { taskRef: string },
+              { operationId }: { operationId: string },
+            ) => request(actionId, operationId, taskRef),
             readOperation: (actionId: string, operationId: string) => request(actionId, operationId),
           })
         }

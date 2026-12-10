@@ -2,13 +2,13 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage } from 'node:http'
 import { join } from 'node:path'
 import { agnesHome, type Host, hostInspectionSource } from '@agnes/host'
+import { encodeRuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
 import {
   createPluginStreamBroker,
   createPluginStreamGateway,
   createRosterStreamAuthorizer,
   type StreamPrincipal,
 } from '@agnes/plugin-streams'
-import { encodeRuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
 import type { ClientModuleRosterRow, ExtensionCallParams } from '@agnes/protocol'
 import { jcs, validateActor } from '@agnes/protocol'
 import type { SupervisorToWorker } from './frames.js'
@@ -35,8 +35,13 @@ export function dispatchStreamInvalidation(
   frame: SupervisorToWorker,
   send: (reply: unknown) => void,
 ): boolean {
-  if (!('kind' in frame) || frame.kind !== 'command' || 'sessionKey' in frame ||
-      frame.method !== 'profileStreams.invalidate') return false
+  if (
+    !('kind' in frame) ||
+    frame.kind !== 'command' ||
+    'sessionKey' in frame ||
+    frame.method !== 'profileStreams.invalidate'
+  )
+    return false
   const { packageId, globalEpoch } = frame.params
   if (!host) throw new Error('additive-ui-stream-refused')
   if (packageId === undefined) {
@@ -55,25 +60,32 @@ export function profileBackendRows(
   params: Record<string, unknown>,
 ) {
   const snapshot = host?.runtimeTargetSnapshot?.()
-  if (!host || !snapshot || params.generation !== generation)
-    throw new Error('additive-backend-unavailable')
+  if (!host || !snapshot || params.generation !== generation) throw new Error('additive-backend-unavailable')
   const digest = encodeRuntimeTargetArtifact(snapshot).digest
   if (params.digest !== digest) throw new Error('additive-backend-unavailable')
   const report = hostInspectionSource(host).ordinaryConvergence()
   if (!report.ok) throw new Error('additive-backend-unavailable')
   return {
-    digest, generation,
-    rows: report.rows.filter((row) => row.state === 'active' && !row.id.startsWith('web:')).map(({ id }) => id),
+    digest,
+    generation,
+    rows: report.rows
+      .filter((row) => row.state === 'active' && !row.id.startsWith('web:'))
+      .map(({ id }) => id),
   }
 }
 
 /** Private loopback transport for the launcher. Neither its proof nor endpoint goes to the browser. */
 export async function profileStreamEndpoint(host: Host, origin: string, additive?: unknown) {
   // An older endpoint frame may have waited behind the worker's command admission gate.
-  if (additive !== undefined &&
-      (!additive || typeof additive !== 'object' || !('globalEpoch' in additive) ||
-       typeof additive.globalEpoch !== 'number' || !Number.isSafeInteger(additive.globalEpoch) ||
-       additive.globalEpoch < (lastGlobalNotice.get(host) ?? 0)))
+  if (
+    additive !== undefined &&
+    (!additive ||
+      typeof additive !== 'object' ||
+      !('globalEpoch' in additive) ||
+      typeof additive.globalEpoch !== 'number' ||
+      !Number.isSafeInteger(additive.globalEpoch) ||
+      additive.globalEpoch < (lastGlobalNotice.get(host) ?? 0))
+  )
     throw new Error('additive-ui-stream-refused')
   let entries = endpoints.get(host)
   if (!entries) {
@@ -84,12 +96,15 @@ export async function profileStreamEndpoint(host: Host, origin: string, additive
   if (!endpoint) {
     if (entries.size >= 4) throw new Error('stream-endpoint-limit')
     const lifetime = new AbortController()
-    const authority = createProfileAdditiveStreamAuthority({
-      profile: host.profile.name,
-      profileDirectory: join(agnesHome(process.env), 'profiles', host.profile.name),
-      runtimeTargetSnapshot: () => host.runtimeTargetSnapshot?.(),
-      ordinaryConvergence: () => hostInspectionSource(host).ordinaryConvergence(),
-    }, lifetime.signal)
+    const authority = createProfileAdditiveStreamAuthority(
+      {
+        profile: host.profile.name,
+        profileDirectory: join(agnesHome(process.env), 'profiles', host.profile.name),
+        runtimeTargetSnapshot: () => host.runtimeTargetSnapshot?.(),
+        ordinaryConvergence: () => hostInspectionSource(host).ordinaryConvergence(),
+      },
+      lifetime.signal,
+    )
     const opening = start(host, origin, lifetime, authority)
     endpoint = { opening, authority }
     entries.set(origin, endpoint)
@@ -105,7 +120,10 @@ export async function profileStreamEndpoint(host: Host, origin: string, additive
   return { ...address, proof }
 }
 async function start(
-  host: Host, origin: string, lifetime: AbortController, authority: Endpoint['authority'],
+  host: Host,
+  origin: string,
+  lifetime: AbortController,
+  authority: Endpoint['authority'],
 ) {
   const proof = randomBytes(32).toString('hex')
   const rows = new WeakMap<StreamPrincipal, ClientModuleRosterRow>()
@@ -170,9 +188,13 @@ async function start(
         legacy,
       }
       registrations.set(key, registration)
-      signal.addEventListener('abort', () => {
-        if (registrations.get(key) === registration) registrations.delete(key)
-      }, { once: true })
+      signal.addEventListener(
+        'abort',
+        () => {
+          if (registrations.get(key) === registration) registrations.delete(key)
+        },
+        { once: true },
+      )
     },
     authorize: createRosterStreamAuthorizer({
       async resolve(principal, request, registration) {
@@ -185,15 +207,25 @@ async function start(
         }
         const row = current()
         if (bindingDigest !== undefined) {
-          if (!additiveLease || !row?.packageId || !row.enabled || row.phase !== 'ready' ||
-              row.documentAdmission?.kind !== 'approved-additive' ||
-              bindingDigest !== row.documentAdmission.bindingDigest || request.client?.rowId !== row.rowId ||
-              request.client.revision !== row.revision || request.client.contentDigest !== row.contentDigest ||
-              row.binding?.profileId !== principal.profileId || row.moduleName !== request.owner ||
-              !row.extIds?.includes(request.owner) || !row.streams?.includes(request.name))
+          if (
+            !additiveLease ||
+            !row?.packageId ||
+            !row.enabled ||
+            row.phase !== 'ready' ||
+            row.documentAdmission?.kind !== 'approved-additive' ||
+            bindingDigest !== row.documentAdmission.bindingDigest ||
+            request.client?.rowId !== row.rowId ||
+            request.client.revision !== row.revision ||
+            request.client.contentDigest !== row.contentDigest ||
+            row.binding?.profileId !== principal.profileId ||
+            row.moduleName !== request.owner ||
+            !row.extIds?.includes(request.owner) ||
+            !row.streams?.includes(request.name)
+          )
             throw new Error('additive-ui-stream-refused')
           additiveLease.assertCurrent()
-        } else if (row?.documentAdmission?.kind === 'approved-additive') throw new Error('additive-ui-stream-refused')
+        } else if (row?.documentAdmission?.kind === 'approved-additive')
+          throw new Error('additive-ui-stream-refused')
         const entry = runtime().streams.describe(request.owner, request.name)
         if (additiveLease && entry.integrity !== row?.revision) throw new Error('additive-ui-stream-refused')
         const controlService = registration.declaration.controlService
@@ -230,13 +262,22 @@ async function start(
           if ((await host.inspectService(params, credential(readService))).kind !== 'query')
             throw new Error('read-service-required')
           additiveLease?.assertCurrent()
-          if (additiveLease) await host.callService(params, credential(readService), additiveLease.signal, undefined,
-            (service, source) => {
-              if (service.packageId !== row.packageId || service.integrity !== row.revision || source !== 'client-web')
-                throw new Error('additive-ui-stream-refused')
-              additiveLease.assertCurrent()
-            },
-          )
+          if (additiveLease)
+            await host.callService(
+              params,
+              credential(readService),
+              additiveLease.signal,
+              undefined,
+              (service, source) => {
+                if (
+                  service.packageId !== row.packageId ||
+                  service.integrity !== row.revision ||
+                  source !== 'client-web'
+                )
+                  throw new Error('additive-ui-stream-refused')
+                additiveLease.assertCurrent()
+              },
+            )
           else await host.callService(params, credential(readService))
         }
         additiveLease?.assertCurrent()

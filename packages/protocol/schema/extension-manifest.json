@@ -262,7 +262,12 @@
       "required": ["id", "workspace", "agent", "prepare", "start"],
       "properties": {
         "id": { "$ref": "#/$defs/ClientHandoffActionId" },
-        "workspace": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f]+$" },
+        "workspace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f]+$"
+        },
         "agent": { "$ref": "#/$defs/AgentRef" },
         "prepare": { "type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$" },
         "start": { "type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$" }

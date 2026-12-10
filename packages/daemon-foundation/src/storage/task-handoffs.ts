@@ -23,11 +23,12 @@ export type TaskHandoff<Request> = Readonly<{
   input: Record<string, JsonValue>
   proof: HandoffStartProof
   request: Request
-}> & (
-  | { phase: 'reserved' | 'dispatching' | 'unknown' }
-  | { phase: 'queued' | 'completed'; wakeId: string }
-  | { phase: 'refused'; code: string; wakeId?: string }
-)
+}> &
+  (
+    | { phase: 'reserved' | 'dispatching' | 'unknown' }
+    | { phase: 'queued' | 'completed'; wakeId: string }
+    | { phase: 'refused'; code: string; wakeId?: string }
+  )
 
 export class TaskHandoffs<Request> {
   constructor(private readonly table: TableHandle) {
@@ -40,7 +41,9 @@ export class TaskHandoffs<Request> {
   }
 
   private row(where: 'task_key' | 'session_id', value: string): TaskHandoff<Request> | undefined {
-    const row = this.table.get<{ value: string }>(`SELECT value FROM task_handoffs WHERE ${where} = ?`, [value])
+    const row = this.table.get<{ value: string }>(`SELECT value FROM task_handoffs WHERE ${where} = ?`, [
+      value,
+    ])
     return row ? (JSON.parse(row.value) as TaskHandoff<Request>) : undefined
   }
 
@@ -54,7 +57,8 @@ export class TaskHandoffs<Request> {
 
   operation(key: string): { task: TaskHandoff<Request>; locale: string } | undefined {
     const row = this.table.get<{ task_key: string; locale: string }>(
-      'SELECT task_key, locale FROM task_handoff_operations WHERE operation_key = ?', [key],
+      'SELECT task_key, locale FROM task_handoff_operations WHERE operation_key = ?',
+      [key],
     )
     if (!row) return undefined
     const task = this.task(row.task_key)
@@ -64,8 +68,11 @@ export class TaskHandoffs<Request> {
 
   bind(operation: string, locale: string, task: TaskHandoff<Request>): void {
     this.table.transaction(() => {
-      this.table.exec('INSERT INTO task_handoffs VALUES (?, ?, ?) ON CONFLICT(task_key) DO NOTHING',
-        [task.key, task.sessionId, JSON.stringify(task)])
+      this.table.exec('INSERT INTO task_handoffs VALUES (?, ?, ?) ON CONFLICT(task_key) DO NOTHING', [
+        task.key,
+        task.sessionId,
+        JSON.stringify(task),
+      ])
       this.table.exec('INSERT INTO task_handoff_operations VALUES (?, ?, ?)', [operation, task.key, locale])
     })
   }

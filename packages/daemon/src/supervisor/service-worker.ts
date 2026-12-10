@@ -210,12 +210,18 @@ export function workerProfileServices(
     call: (params: ProfileServiceCallParams, credential: unknown, signal?: AbortSignal) =>
       call(params, credential, signal),
     callAdditive: (
-      params: ProfileServiceCallParams, credential: unknown, signal: AbortSignal, additive: AdditiveServiceAdmission,
+      params: ProfileServiceCallParams,
+      credential: unknown,
+      signal: AbortSignal,
+      additive: AdditiveServiceAdmission,
     ) => call(params, credential, signal, additive),
     readOperation: (async (params, credential) =>
       command('readOperation', params, credential)) as Runtime['readOperation'],
     readAdditiveOperation: async (
-      params: ProfileServiceOperationParams, credential: unknown, signal: AbortSignal, additive: AdditiveServiceAdmission,
+      params: ProfileServiceOperationParams,
+      credential: unknown,
+      signal: AbortSignal,
+      additive: AdditiveServiceAdmission,
     ) => (await command('readOperation', params, credential, additive, signal)) as ProfileServiceReceipt,
     listDecisionState: async (credential: unknown) =>
       (await command('listDecisions', {}, credential)) as {
@@ -329,8 +335,23 @@ export function workerClientServices(
 ) {
   const callService = workerServiceCaller(pool, profile)
   const inspectService = workerServiceInspector(pool, profile)
-  const callAdditiveService: AdditiveServiceCaller = async (params, credential, signal, admission, additive) =>
-    (await callWorker(pool, profile, 'callService', params, credential, signal, admission, additive)) as ExtensionCallResult
+  const callAdditiveService: AdditiveServiceCaller = async (
+    params,
+    credential,
+    signal,
+    admission,
+    additive,
+  ) =>
+    (await callWorker(
+      pool,
+      profile,
+      'callService',
+      params,
+      credential,
+      signal,
+      admission,
+      additive,
+    )) as ExtensionCallResult
   return {
     callService,
     callAdditiveService,

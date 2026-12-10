@@ -85,10 +85,8 @@ export const operationsCatalog: LocaleCatalog = {
     'additive.codeStyles': 'Native JavaScript and declared styles',
     'additive.codeOnly': 'Native JavaScript, no declared styles',
     'additive.handoff': 'Task handoff (action · workspace · agent · prepare service · start service)',
-    'additive.warning':
-      'Native plugin code runs in the same document as the workbench. It is not sandboxed.',
-    'additive.recovery':
-      'Revoke this permission in plugin details or on the recovery page at /?admin.',
+    'additive.warning': 'Native plugin code runs in the same document as the workbench. It is not sandboxed.',
+    'additive.recovery': 'Revoke this permission in plugin details or on the recovery page at /?admin.',
     'additive.install': 'Install and enable, and allow this plugin UI to run',
     'additive.update': 'Update and enable, and allow this plugin UI to run',
     'additive.review': 'Review and add interface',
@@ -98,7 +96,8 @@ export const operationsCatalog: LocaleCatalog = {
     'additive.revoke': 'Revoke interface approval',
     'additive.revokeIntro':
       'This removes only this interface approval. An adopted application can still have separate approval. Reload affected workbench tabs to finish removing native code.',
-    'additive.revoked': 'Interface approval revoked. Reload this workbench tab before using the interface again.',
+    'additive.revoked':
+      'Interface approval revoked. Reload this workbench tab before using the interface again.',
     'additive.unapproved': 'Interface not approved',
     'additive.pending': 'Interface approved. Waiting for this workbench tab to load it.',
     'additive.displayed': 'Interface displayed in this workbench tab',
@@ -322,7 +321,8 @@ export const operationsCatalog: LocaleCatalog = {
     'additive.approve': '允许此版本的插件前端运行',
     'additive.reviewIntro': '允许当前安装的确切版本添加页面和面板，不采用应用。',
     'additive.revoke': '撤销界面批准',
-    'additive.revokeIntro': '只撤销这项界面批准。已采用的应用仍可有独立批准。请刷新受影响的工作台标签页以移除原生代码。',
+    'additive.revokeIntro':
+      '只撤销这项界面批准。已采用的应用仍可有独立批准。请刷新受影响的工作台标签页以移除原生代码。',
     'additive.revoked': '界面批准已撤销。请刷新此工作台标签页。',
     'additive.unapproved': '界面未批准',
     'additive.pending': '界面已批准，等待此工作台标签页载入。',

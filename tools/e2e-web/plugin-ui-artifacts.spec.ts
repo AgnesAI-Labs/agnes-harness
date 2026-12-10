@@ -1,14 +1,19 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { NodeClient } from '@agnes/sdk'
-import type { Locator, Page, TestInfo } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { stagedEntry, verifiedPosttrainArchive } from './artifact-input.js'
 import {
+  adoptInstalledApplicationFromAgents,
   applicationCard,
   assertNoPosttrainPanel,
+  capture,
+  installedPackage,
+  observeLegacyNavigation,
   observePrivateAssets,
   openPosttrainPanel,
   openPosttrainWorkbenchFromAgents,
+  openSeededSession,
   posttrainClientId,
   posttrainId,
   posttrainProgress,
@@ -38,53 +43,6 @@ const posttrainEntryLabel = 'Post-training workbench'
 
 function application(client: NodeClient) {
   return client.request('_agnes/v1/applications.get', { profile })
-}
-
-async function installedPackage(client: NodeClient, id: string) {
-  return (await client.packages.list({ profile })).packages.find((pkg) => pkg.id === id)
-}
-
-async function capture(info: TestInfo, name: string, page: Page, surface: Locator) {
-  await info.attach(`${name}.aria.txt`, { body: await surface.ariaSnapshot(), contentType: 'text/plain' })
-  await info.attach(`${name}.png`, {
-    body: await page.screenshot({ animations: 'disabled' }),
-    contentType: 'image/png',
-  })
-}
-
-async function openSeededSession(page: Page, rootUrl: string, title: string, id: string) {
-  const url = new URL(rootUrl)
-  url.searchParams.set('session', id)
-  await page.goto(url.href)
-  await expect(page.getByRole('heading', { name: title, level: 1, exact: true })).toBeVisible()
-  await expect(page).toHaveURL((current) => current.searchParams.get('session') === id)
-}
-
-async function observeLegacyNavigation(page: Page) {
-  const nav = page.getByTestId('home-entries')
-  const buttons = await nav
-    .getByRole('button')
-    .evaluateAll((buttons) =>
-      buttons.map((button) => [button.getAttribute('aria-label'), button.getAttribute('aria-current')]),
-    )
-  const more = nav.getByTestId('home-entry-more')
-  if (!(await more.isVisible())) return { buttons, moreItems: [] }
-  await more.click()
-  const menu = page.getByRole('menuitem')
-  await expect(menu.first()).toBeVisible()
-  const moreItems = await menu.allInnerTexts()
-  await page.keyboard.press('Escape')
-  await expect(menu.first()).toBeHidden()
-  return { buttons, moreItems }
-}
-
-async function adoptInstalledApplicationFromAgents(page: Page, packageId: string) {
-  await homePage(page, 'agents')
-  await applicationCard(page, packageId).getByRole('button', { name: 'Adopt', exact: true }).click()
-  const consent = page.getByRole('region', { name: 'Application consent preview', exact: true })
-  const confirm = consent.getByRole('button', { name: 'Adopt', exact: true })
-  await expect(confirm).toBeVisible()
-  await Promise.all([page.waitForEvent('load'), confirm.click()])
 }
 
 async function seedDevboard(client: NodeClient) {
@@ -372,7 +330,10 @@ test.describe('real PostTrain archive review', () => {
     await stagedEntry(candidateEntry, 'AGH_WEB_TEST_ENTRY')
   })
 
-  test('task handoff refuses an unaccepted task from the reviewed PostTrain archive', async ({ page, runtime }) => {
+  test('task handoff refuses an unaccepted task from the reviewed PostTrain archive', async ({
+    page,
+    runtime,
+  }) => {
     test.setTimeout(90_000)
     const { ref } = await verifiedPosttrainArchive()
     const client = await runtime.connect()
@@ -383,7 +344,8 @@ test.describe('real PostTrain archive review', () => {
     await expect(review.getByText(/^Task handoff\b/)).toBeVisible()
     await review.getByTestId('install-review-confirm').click()
     await expect(review).toBeHidden({ timeout: 30_000 })
-    await expect.poll(() => installedPackage(client, posttrainId), { timeout: 40_000 })
+    await expect
+      .poll(() => installedPackage(client, posttrainId), { timeout: 40_000 })
       .toMatchObject({ actual: 'running', desired: 'enabled', trusted: true })
     const entry = page.getByTestId(`home-entry-${posttrainClientId}`)
     await expect(entry).toBeVisible({ timeout: 30_000 })
@@ -416,7 +378,9 @@ test.describe('real PostTrain archive review', () => {
     )
     expect(result).toMatchObject({ status: 200, body: { state: 'refused' } })
     expect((await client.session.list()).items.map(({ sessionId }) => sessionId)).toEqual(sessionsBefore)
-    expect((await client.workspace.list()).items.map(({ workspaceId }) => workspaceId)).toEqual(workspacesBefore)
+    expect((await client.workspace.list()).items.map(({ workspaceId }) => workspaceId)).toEqual(
+      workspacesBefore,
+    )
   })
 
   for (const mode of ['keep the default approval', 'uncheck and enable without UI'] as const) {

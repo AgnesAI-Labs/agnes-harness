@@ -33,7 +33,16 @@ export function profileServiceRelay(input: {
     if (
       !body ||
       !Object.keys(body).every((key) =>
-        ['rowId', 'service', 'input', 'operationId', 'read', 'sessionReads', 'bindingDigest', 'includeApprovalStatus'].includes(key),
+        [
+          'rowId',
+          'service',
+          'input',
+          'operationId',
+          'read',
+          'sessionReads',
+          'bindingDigest',
+          'includeApprovalStatus',
+        ].includes(key),
       ) ||
       typeof body.rowId !== 'string' ||
       (body.bindingDigest !== undefined &&

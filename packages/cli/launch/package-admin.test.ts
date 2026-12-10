@@ -773,7 +773,13 @@ it('relays only a same-origin typed browser service request and strips page-supp
       { ...profileCall, sessionReads: [''] },
       { ...profileCall, read: true, operationId: 'one', sessionReads: ['owned-session'] },
       { ...profileCall, includeApprovalStatus: true },
-      { rowId: profileCall.rowId, service: profileCall.service, read: true, operationId: 'one', includeApprovalStatus: false },
+      {
+        rowId: profileCall.rowId,
+        service: profileCall.service,
+        read: true,
+        operationId: 'one',
+        includeApprovalStatus: false,
+      },
       { ...profileCall, sessionId: 'forged' },
       { ...profileCall, actor: {} },
     ]) {

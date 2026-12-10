@@ -8,8 +8,8 @@ import { buildRuntimeTarget, createPluginRow, encodeRuntimeTargetArtifact } from
 import type {
   AdditiveUiListResult,
   AdditiveUiPreviewResult,
-  ClientModuleListAdditiveResult,
   ClientModuleHandoffResult,
+  ClientModuleListAdditiveResult,
   PackageAdminMethodName,
   PackageCatalogDescriptor,
   PackageCatalogPage,
@@ -44,7 +44,9 @@ function fixture(slots: boolean, executeClientModuleHandoff?: ClientModuleHandof
   const withHandoff = executeClientModuleHandoff !== undefined
   const serviceBase = {
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    outputSchema: {}, timeoutMs: 100, maxResultBytes: 1024,
+    outputSchema: {},
+    timeoutMs: 100,
+    maxResultBytes: 1024,
   }
   const root = mkdtempSync(join(tmpdir(), 'agnes-additive-lifecycle-'))
   const directory = join(root, 'profiles', profile)
@@ -61,7 +63,10 @@ function fixture(slots: boolean, executeClientModuleHandoff?: ClientModuleHandof
         { provider: 'local' },
       ]),
     ),
-    policySnapshot: { capabilityCeiling: withHandoff ? ['ui', 'services'] : ['ui'], workspacePackages: 'require-project-trust' },
+    policySnapshot: {
+      capabilityCeiling: withHandoff ? ['ui', 'services'] : ['ui'],
+      workspacePackages: 'require-project-trust',
+    },
   })
   writeFileSync(
     join(sourceDirectory, 'package.json'),
@@ -79,10 +84,14 @@ function fixture(slots: boolean, executeClientModuleHandoff?: ClientModuleHandof
             runtime: 'in-process',
             capabilities: {
               ui: true,
-              ...(withHandoff ? { services: [
-                { ...serviceBase, name: handoff.prepare, kind: 'query', scope: 'profile' },
-                { ...serviceBase, name: handoff.start, kind: 'effect', scope: 'session' },
-              ] } : {}),
+              ...(withHandoff
+                ? {
+                    services: [
+                      { ...serviceBase, name: handoff.prepare, kind: 'query', scope: 'profile' },
+                      { ...serviceBase, name: handoff.start, kind: 'effect', scope: 'session' },
+                    ],
+                  }
+                : {}),
             },
           },
           {
@@ -97,14 +106,20 @@ function fixture(slots: boolean, executeClientModuleHandoff?: ClientModuleHandof
           { rowId: 'ext:fixture/additive', path: './agnes.client.json' },
           { rowId: 'ext:fixture/sibling', path: './sibling/agnes.client.json' },
         ],
-        ...(withHandoff ? {
-          bundles: {
-            assistant: {
-              profile: { toolPolicy: { readOnly: true } },
-              launch: { title: { en: 'Assistant' }, description: { en: 'Help with a task' }, preset: 'standard' },
-            },
-          },
-        } : {}),
+        ...(withHandoff
+          ? {
+              bundles: {
+                assistant: {
+                  profile: { toolPolicy: { readOnly: true } },
+                  launch: {
+                    title: { en: 'Assistant' },
+                    description: { en: 'Help with a task' },
+                    preset: 'standard',
+                  },
+                },
+              },
+            }
+          : {}),
         application: {
           id: 'fixture-panel',
           presentation: { navigation: { entries: [`${packageId}#fixture-page`] } },
@@ -330,7 +345,12 @@ it('keeps a marked archive discoverable through the legacy catalog projection', 
 
 it('binds a confirmed archive review to the one exact active client and retires it across same-byte re-enable', async () => {
   const execute = vi.fn<ClientModuleHandoffDispatch>(async (_request, authorization) =>
-    authorization.withAuthorization(async () => ({ state: 'queued', sessionId: 'named-session', workspaceId: 'fixture-workspace' })))
+    authorization.withAuthorization(async () => ({
+      state: 'queued',
+      sessionId: 'named-session',
+      workspaceId: 'fixture-workspace',
+    })),
+  )
   const f = fixture(false, execute)
   const streamLifetime = new AbortController()
   try {
@@ -404,8 +424,11 @@ it('binds a confirmed archive review to the one exact active client and retires 
       throw new Error('missing approved stream row')
     expect(member.handoffActions).toEqual(['assist'])
     const handoffPost = {
-      rowId: member.rowId, bindingDigest: member.documentAdmission.bindingDigest,
-      actionId: 'assist', operationId: 'handoff-operation', taskRef: 'accepted-task',
+      rowId: member.rowId,
+      bindingDigest: member.documentAdmission.bindingDigest,
+      actionId: 'assist',
+      operationId: 'handoff-operation',
+      taskRef: 'accepted-task',
     }
     await expect(
       f.call('_agnes/v1/clientModules.handoff', { ...handoffPost, actionId: 'unreviewed' }),
@@ -414,15 +437,26 @@ it('binds a confirmed archive review to the one exact active client and retires 
       f.call('_agnes/v1/clientModules.handoff', { ...handoffPost, rowId: `web:${packageId}:sibling-panel` }),
     ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
     expect(execute).not.toHaveBeenCalled()
-    await expect(f.call<ClientModuleHandoffResult>('_agnes/v1/clientModules.handoff', handoffPost)).resolves.toEqual({
-      state: 'queued', sessionId: 'named-session', workspaceId: 'fixture-workspace',
+    await expect(
+      f.call<ClientModuleHandoffResult>('_agnes/v1/clientModules.handoff', handoffPost),
+    ).resolves.toEqual({
+      state: 'queued',
+      sessionId: 'named-session',
+      workspaceId: 'fixture-workspace',
     })
-    expect(execute).toHaveBeenLastCalledWith(expect.objectContaining({
-      action: handoff, actor: owner.principalId, inventoryId: review.integrity, locale: 'en', generation: 7,
-    }), expect.objectContaining({
-      prepare: expect.objectContaining({ proof: expect.objectContaining({ service: handoff.prepare }) }),
-      start: expect.objectContaining({ proof: expect.objectContaining({ service: handoff.start }) }),
-    }))
+    expect(execute).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: handoff,
+        actor: owner.principalId,
+        inventoryId: review.integrity,
+        locale: 'en',
+        generation: 7,
+      }),
+      expect.objectContaining({
+        prepare: expect.objectContaining({ proof: expect.objectContaining({ service: handoff.prepare }) }),
+        start: expect.objectContaining({ proof: expect.objectContaining({ service: handoff.start }) }),
+      }),
+    )
     const trackProof = createPackageUiStreamAuthority(f.directory, profile, streamLifetime.signal)
     const proof = {
       packageId,
@@ -447,8 +481,9 @@ it('binds a confirmed archive review to the one exact active client and retires 
     }
     for (const service of [handoff.prepare, handoff.start]) {
       expect(member.services).not.toContain(service)
-      await expect(f.bridge({ ...bridgeRequest, service }))
-        .rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      await expect(f.bridge({ ...bridgeRequest, service })).rejects.toMatchObject({
+        data: { code: 'CAPABILITY_DENIED' },
+      })
     }
     const gettingAdmission = f.bridge(bridgeRequest)
     await expect(gettingAdmission).resolves.toMatchObject({
@@ -466,16 +501,18 @@ it('binds a confirmed archive review to the one exact active client and retires 
     assertBridge(service, 'client-web')
     f.setDependencyActive(false)
     await expect(admission.revalidate()).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
-    await expect(f.call('_agnes/v1/clientModules.handoff', handoffPost))
-      .rejects.toMatchObject({ data: { code: 'HANDOFF_AUTHORITY_UNAVAILABLE' } })
+    await expect(f.call('_agnes/v1/clientModules.handoff', handoffPost)).rejects.toMatchObject({
+      data: { code: 'HANDOFF_AUTHORITY_UNAVAILABLE' },
+    })
     expect(() => assertBridge(service, 'client-web')).toThrow('CAPABILITY_DENIED')
     f.setDependencyActive(true)
     await expect(admission.revalidate()).resolves.toBeUndefined()
     assertBridge(service, 'client-web')
     await f.manager.setEnabled(f.directory, packageId, false)
     await f.manager.setEnabled(f.directory, packageId, true)
-    await expect(f.call('_agnes/v1/clientModules.handoff', handoffPost))
-      .rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    await expect(f.call('_agnes/v1/clientModules.handoff', handoffPost)).rejects.toMatchObject({
+      data: { code: 'CAPABILITY_DENIED' },
+    })
     expect(() => lease.assertCurrent()).toThrow('additive-ui-stream-refused')
     expect(() => assertBridge(service, 'client-web')).toThrow('CAPABILITY_DENIED')
     f.restart()

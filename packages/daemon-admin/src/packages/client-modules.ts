@@ -40,21 +40,21 @@ import {
   type ReleaseEvidence,
 } from './client-admission.js'
 import {
-  assetAuthority,
-  assetRoute as route,
   type AssetPurpose,
+  assetAuthority,
   authoritySet,
-  isAdditiveAssetPath,
   checkAuthority,
   createPublishedAssetReads,
+  isAdditiveAssetPath,
   MAX_BATCH_READS,
-  observationAllows,
   type ObservationStatus,
+  observationAllows,
   type PendingRead,
   type ReadAuthority,
   type ReadInput,
   type RowAssets,
   readAssetBatch,
+  assetRoute as route,
   runtimeObservation,
   type SelectedAsset,
   type SourceTreeProof,
@@ -187,7 +187,10 @@ type Reconciled = {
   /** How the runtime looked when the assets were selected; `runtime-changed` withholds every asset. */
   freshness: ObservationStatus
   authorities: ReadonlySet<ReadAuthority>
-  checkCurrent(authorities: ReadonlySet<ReadAuthority>, purpose?: 'asset-delivery'): Promise<ObservationStatus>
+  checkCurrent(
+    authorities: ReadonlySet<ReadAuthority>,
+    purpose?: 'asset-delivery',
+  ): Promise<ObservationStatus>
 }
 
 type ReadBatch = { input: ReadInput; reads: PendingRead[]; tail: Promise<void> | undefined }
@@ -531,16 +534,17 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
       }
     }
     const additive = observedAdditive?.kind === 'available' ? observedAdditive : undefined
-    const qualifiedTarget = artifacts?.lastGood?.digest === artifacts?.desired?.digest ? artifacts?.lastGood : undefined
+    const qualifiedTarget =
+      artifacts?.lastGood?.digest === artifacts?.desired?.digest ? artifacts?.lastGood : undefined
     const activeProfileBackend = options.activeProfileBackendRows
-    const additiveBackendRows = additive?.approvals.length && qualifiedTarget && activeProfileBackend
-      ? await activeProfileBackend(input.profile, qualifiedTarget.digest).catch(() => undefined)
-      : undefined
+    const additiveBackendRows =
+      additive?.approvals.length && qualifiedTarget && activeProfileBackend
+        ? await activeProfileBackend(input.profile, qualifiedTarget.digest).catch(() => undefined)
+        : undefined
     const observations = new Map<string, PackageActivationObservation>()
     const additiveActual = new Map<string, PackageActivationObservation>()
-    const observedActual = presentation || additive
-      ? new Map<string, PackageActivationObservation | undefined>()
-      : undefined
+    const observedActual =
+      presentation || additive ? new Map<string, PackageActivationObservation | undefined>() : undefined
     const observedSources: SourceTreeProof[] = []
     let activationUnavailable = false
     let additiveActivationUnavailable = Boolean(additive?.approvals.length && !additiveBackendRows)
@@ -738,7 +742,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
             observation.actual === 'unavailable' ||
             observation.actual === 'restart-required' ||
             observation.cleanupPending ||
-            (observation.actual === 'running' && (!observation.actualIntegrity || !observation.actualVersion)))
+            (observation.actual === 'running' &&
+              (!observation.actualIntegrity || !observation.actualVersion)))
         )
           additiveActivationUnavailable = true
       } catch {
@@ -969,11 +974,9 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         candidateRows.splice(additiveIndex, 1)
         if (!candidateRows.length) continue
         const legacyRecords = new Map<string, VerifiedAsset>()
-        for (const { files } of candidateRows)
-          for (const file of files) legacyRecords.set(file.path, file)
+        for (const { files } of candidateRows) for (const file of files) legacyRecords.set(file.path, file)
         const legacyFiles = new Map<string, Buffer>()
-        for (const [path, bytes] of packageFiles)
-          if (legacyRecords.has(path)) legacyFiles.set(path, bytes)
+        for (const [path, bytes] of packageFiles) if (legacyRecords.has(path)) legacyFiles.set(path, bytes)
         publication = await publish(legacyFiles, [...legacyRecords.values()])
         if (publication === 'invalid' || publication === 'quota') continue
       }
@@ -1076,7 +1079,11 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
             documentAdmission =
               admission.source === 'release'
                 ? { kind: admission.source, bindingDigest }
-                : { kind: admission.source, bindingDigest, presentationRevision: admission.presentationRevision }
+                : {
+                    kind: admission.source,
+                    bindingDigest,
+                    presentationRevision: admission.presentationRevision,
+                  }
           }
         }
         const additiveBindingDigest =
@@ -1112,7 +1119,9 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           })
           continue
         }
-        const styleUrls = item.styles.map((path) => route(row.id, selectedRevision, path, additiveBindingDigest))
+        const styleUrls = item.styles.map((path) =>
+          route(row.id, selectedRevision, path, additiveBindingDigest),
+        )
         statuses.push({ ...baseStatus, state: 'ready', ...(visible.length ? { retained: visible } : {}) })
         if (documentAdmission.kind !== 'approved-additive')
           modules.push({
@@ -1141,7 +1150,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
             : { slotCatalogVersion: item.client.slotCatalogVersion }),
           extIds: [...item.extIds],
           services: (item.client.services ?? []).filter(
-            (service) => documentAdmission.kind !== 'approved-additive' ||
+            (service) =>
+              documentAdmission.kind !== 'approved-additive' ||
               !item.client.handoffs?.some((action) => action.prepare === service || action.start === service),
           ),
           ...(item.client.streams ? { streams: [...item.client.streams] } : {}),
@@ -1163,7 +1173,9 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     const allowedRows = new Set(allowed.map((asset) => asset.rowId))
     const selectedRows = rows.filter((row) => allowedRows.has(row.rowId))
     const aliasTargets = new Set(
-      selectedRows.filter((row) => row.documentAdmission?.kind !== 'approved-additive').map((row) => row.rowId),
+      selectedRows
+        .filter((row) => row.documentAdmission?.kind !== 'approved-additive')
+        .map((row) => row.rowId),
     )
     const selectedModules = modulesForContributionRows(modules, selectedRows)
     const selectedAliases = Object.fromEntries(
@@ -1316,7 +1328,10 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         }
       },
       (authorities) =>
-        prepared.checkCurrent(authorities, authorities.has('approved-additive') ? 'asset-delivery' : undefined),
+        prepared.checkCurrent(
+          authorities,
+          authorities.has('approved-additive') ? 'asset-delivery' : undefined,
+        ),
       delivery,
     )
 

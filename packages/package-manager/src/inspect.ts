@@ -204,14 +204,25 @@ export type InspectOptions = OperationOptions & {
 }
 
 export function observeAdditiveCandidate(
-  options: InspectOptions, directory: string, preview: PackagePreview, treeIntegrity: string,
+  options: InspectOptions,
+  directory: string,
+  preview: PackagePreview,
+  treeIntegrity: string,
 ): Promise<void> | undefined {
-  if (!options.onVerifiedAdditiveCandidate || preview.blockers.length ||
-      !preview.contributions.some((item) =>
-        item.kind === 'client' && 'client' in item && item.client.supportsAdditiveUi === true)) return
+  if (
+    !options.onVerifiedAdditiveCandidate ||
+    preview.blockers.length ||
+    !preview.contributions.some(
+      (item) => item.kind === 'client' && 'client' in item && item.client.supportsAdditiveUi === true,
+    )
+  )
+    return
   return options.onVerifiedAdditiveCandidate({ directory, preview, treeIntegrity }).then(() => {
-    if (hashDirectory(directory, { exclude: [], ...(options.signal ? { signal: options.signal } : {}) }) !==
-        treeIntegrity) throw new PackageError('E_LOCK_MISMATCH', 'additive review staging tree changed')
+    if (
+      hashDirectory(directory, { exclude: [], ...(options.signal ? { signal: options.signal } : {}) }) !==
+      treeIntegrity
+    )
+      throw new PackageError('E_LOCK_MISMATCH', 'additive review staging tree changed')
   })
 }
 
@@ -426,7 +437,9 @@ export function inspectVerifiedTree(
     if (
       c.kind === 'client' &&
       'client' in c &&
-      (c.client.supportsAdditiveUi !== undefined || c.client.handoffs !== undefined || c.authoredClientFields !== undefined)
+      (c.client.supportsAdditiveUi !== undefined ||
+        c.client.handoffs !== undefined ||
+        c.authoredClientFields !== undefined)
     )
       invalid('additive-client-descriptor-required')
     containedEntry(input.dir, c.path, 'file', 'package.json')

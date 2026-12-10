@@ -4,8 +4,8 @@ import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { PackageSource } from '../gen/ts/package-admin.js'
 import {
-  canAccessPackageAdmin,
   type ClientModuleListAdditiveResult,
+  canAccessPackageAdmin,
   METHODS,
   PACKAGE_ADMIN_METHODS,
   PACKAGE_ADMIN_PERMISSIONS,
@@ -165,8 +165,11 @@ describe('PM4 management contracts', () => {
       expect(PACKAGE_ADMIN_PERMISSIONS).toContain(policy.permission)
       expect(['read', 'effect', 'unblock']).toContain(policy.execution)
       expect(policy.identity).toBe(
-        name === '_agnes/v1/clientModules.handoff' ? 'principal-operation'
-          : policy.execution === 'read' ? 'none' : 'principal-client-command',
+        name === '_agnes/v1/clientModules.handoff'
+          ? 'principal-operation'
+          : policy.execution === 'read'
+            ? 'none'
+            : 'principal-client-command',
       )
       expect(Object.isFrozen(policy)).toBe(true)
       const params = structuredClone(
@@ -355,9 +358,9 @@ describe('PM4 management contracts', () => {
     ] as const) {
       expect(validateMethod(method, 'params', params).ok).toBe(true)
       expect(validateMethod(method, 'params', { ...params, clientModule: proof }).ok).toBe(true)
-      expect(
-        validateMethod(method, 'params', { ...params, clientModule: { rowId: proof.rowId } }).ok,
-      ).toBe(false)
+      expect(validateMethod(method, 'params', { ...params, clientModule: { rowId: proof.rowId } }).ok).toBe(
+        false,
+      )
       expect(
         validateMethod(method, 'params', { ...params, clientModule: { ...proof, bindingDigest: 'stale' } })
           .ok,

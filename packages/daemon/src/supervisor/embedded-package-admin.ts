@@ -43,9 +43,11 @@ export function packageAdminHandoff(catalog: PackageAdminService) {
   }
   const service: PackageAdminService = {
     get features(): readonly string[] {
-      return closed ? [] : (current.features ?? []).filter(
-        (feature) => feature === PACKAGE_DOCS_FEATURE || feature === 'packages.additive-ui.v1',
-      )
+      return closed
+        ? []
+        : (current.features ?? []).filter(
+            (feature) => feature === PACKAGE_DOCS_FEATURE || feature === 'packages.additive-ui.v1',
+          )
     },
     call: async (...args) => await read().call(...args),
     recover: async () => await read().recover(),

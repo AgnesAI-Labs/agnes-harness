@@ -7225,14 +7225,20 @@ const PROFILE_SAMPLES: Record<string, Sample> = {
   JsonValue: SESSION_SAMPLES.JsonValue as Sample,
 }
 const handoffDeclaration = {
-  id: 'assist', workspace: 'Work', agent: 'acme/panel#assistant',
-  prepare: 'panel.assist.prepare', start: 'panel.assist.start',
+  id: 'assist',
+  workspace: 'Work',
+  agent: 'acme/panel#assistant',
+  prepare: 'panel.assist.prepare',
+  start: 'panel.assist.start',
 }
 const EXTENSION_SAMPLES: Record<string, Sample> = {
   ClientHandoffActionId: { valid: 'assist', invalid: ['Assist', ''], note: 'Exact action selector' },
   ClientHandoffDeclaration: {
     valid: handoffDeclaration,
-    invalid: [{ ...handoffDeclaration, agent: 'ordinary-session' }, { ...handoffDeclaration, sessionId: 'other' }],
+    invalid: [
+      { ...handoffDeclaration, agent: 'ordinary-session' },
+      { ...handoffDeclaration, sessionId: 'other' },
+    ],
     note: 'Static action has no caller-selected target',
   },
   ClientHandoffDeclarations: {

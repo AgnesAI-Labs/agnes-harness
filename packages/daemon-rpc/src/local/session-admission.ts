@@ -34,9 +34,11 @@ export async function reserveOwnedSession(input: {
   /** Recorded only by a first reservation; a replay keeps the creator, or the absence of one, it began with. */
   creator?: SessionCreator
 }): Promise<{ envelope: WorkspaceBindingEnvelope; reservedNew: boolean }> {
-  if (input.creator === 'handoff' &&
-      (input.hasSessionFact || input.ownership.ownsNewReservation(input.sessionKey, input.principalId)) &&
-      input.ownership.creator(input.sessionKey) !== 'handoff')
+  if (
+    input.creator === 'handoff' &&
+    (input.hasSessionFact || input.ownership.ownsNewReservation(input.sessionKey, input.principalId)) &&
+    input.ownership.creator(input.sessionKey) !== 'handoff'
+  )
     throw new SessionAdmissionDenied(input.sessionKey)
   let reservedNew = false
   if (input.hasSessionFact) {

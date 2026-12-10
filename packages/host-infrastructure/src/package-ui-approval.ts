@@ -34,13 +34,18 @@ export function createPackageUiApprovalAssertion(directory: string, profile: str
       const current = revisionOf(stat)
       if (revision !== current) {
         const snapshot = parsePackageUiApprovalJournal(
-          JSON.parse(readFileSync(path, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW })),
+          JSON.parse(
+            readFileSync(path, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW }),
+          ),
         )
-        grants = new Map(snapshot.grants.map((record) => [additiveUiBindingDigest(profile, record.grant), record]))
+        grants = new Map(
+          snapshot.grants.map((record) => [additiveUiBindingDigest(profile, record.grant), record]),
+        )
         revision = current
       }
       const record = grants?.get(proof.bindingDigest)
-      if (!record || record.grant.packageId !== proof.packageId || record.grant.rowId !== proof.rowId) return false
+      if (!record || record.grant.packageId !== proof.packageId || record.grant.rowId !== proof.rowId)
+        return false
       const key = revisionOf(statSync(lockFile, { bigint: true }))
       if (!lockSnapshot || lockSnapshot.key !== key) {
         const lock = readLock(directory, { profile, agnesVersion: '0.0.0' })
@@ -50,10 +55,15 @@ export function createPackageUiApprovalAssertion(directory: string, profile: str
       const { packages } = lockSnapshot.lock
       const entry = Object.hasOwn(packages, proof.packageId) ? packages[proof.packageId] : undefined
       const { grant } = record
-      const currentApproval = !!entry?.state.enabled && !!entry.state.trusted &&
-        entry.integrity === proof.integrity && grant.integrity === entry.integrity &&
-        grant.version === entry.version && grant.treeIntegrity === entry.treeIntegrity &&
-        grant.capabilityHash === capabilityHash(entry) && jcs(grant.source) === jcs(entry.source) &&
+      const currentApproval =
+        !!entry?.state.enabled &&
+        !!entry.state.trusted &&
+        entry.integrity === proof.integrity &&
+        grant.integrity === entry.integrity &&
+        grant.version === entry.version &&
+        grant.treeIntegrity === entry.treeIntegrity &&
+        grant.capabilityHash === capabilityHash(entry) &&
+        jcs(grant.source) === jcs(entry.source) &&
         record.epoch === readPackageUiEpoch(directory, proof.packageId, entry)
       // A later lock publication can change which installed entry an epoch belongs to.
       if (key === revisionOf(statSync(lockFile, { bigint: true }))) return currentApproval
@@ -74,7 +84,9 @@ export type PackageUiStreamAuthority = (proof: Proof, consumer: AbortSignal) => 
 
 /** Recheck disk authority synchronously as well as when the watcher delivers changes. */
 export function createPackageUiStreamAuthority(
-  directory: string, profile: string, lifetime: AbortSignal,
+  directory: string,
+  profile: string,
+  lifetime: AbortSignal,
 ): PackageUiStreamAuthority {
   const leases = new Map<string, { proof: Proof; controller: AbortController; consumers: number }>()
   const assertApproval = createPackageUiApprovalAssertion(directory, profile)
@@ -95,17 +107,26 @@ export function createPackageUiStreamAuthority(
     }
   }
   const watcher = watch(directory, { persistent: false, signal: lifetime }, (_event, filename) => {
-    if (filename === null || filename === PACKAGE_UI_APPROVALS_FILE || filename.startsWith('.agnes-additive-ui-') ||
-        join(directory, filename) === lockFile) reconcile()
+    if (
+      filename === null ||
+      filename === PACKAGE_UI_APPROVALS_FILE ||
+      filename.startsWith('.agnes-additive-ui-') ||
+      join(directory, filename) === lockFile
+    )
+      reconcile()
   })
   watcher.on('error', () => {
     unavailable = true
     reconcile()
   })
-  lifetime.addEventListener('abort', () => {
-    unavailable = true
-    reconcile()
-  }, { once: true })
+  lifetime.addEventListener(
+    'abort',
+    () => {
+      unavailable = true
+      reconcile()
+    },
+    { once: true },
+  )
   return (proof, consumer) => {
     const assertCurrent = () => {
       consumer.throwIfAborted()
@@ -119,10 +140,14 @@ export function createPackageUiStreamAuthority(
     }
     const subscribed = lease
     subscribed.consumers++
-    consumer.addEventListener('abort', () => {
-      if (--subscribed.consumers === 0 && leases.get(proof.bindingDigest) === subscribed)
-        leases.delete(proof.bindingDigest)
-    }, { once: true })
+    consumer.addEventListener(
+      'abort',
+      () => {
+        if (--subscribed.consumers === 0 && leases.get(proof.bindingDigest) === subscribed)
+          leases.delete(proof.bindingDigest)
+      },
+      { once: true },
+    )
     return { signal: AbortSignal.any([consumer, subscribed.controller.signal]), assertCurrent }
   }
 }

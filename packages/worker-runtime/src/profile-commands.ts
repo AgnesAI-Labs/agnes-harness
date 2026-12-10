@@ -204,11 +204,20 @@ export async function profileServiceCommand(
       const proof = p.additiveUi
       const approvalScope = (() => {
         if (proof === undefined) return
-        if (!proof || typeof proof !== 'object' ||
-            !('rowId' in proof) || typeof proof.rowId !== 'string' ||
-            !('bindingDigest' in proof) || typeof proof.bindingDigest !== 'string')
+        if (
+          !proof ||
+          typeof proof !== 'object' ||
+          !('rowId' in proof) ||
+          typeof proof.rowId !== 'string' ||
+          !('bindingDigest' in proof) ||
+          typeof proof.bindingDigest !== 'string'
+        )
           throw rpcError('CAPABILITY_DENIED')
-        return { rowId: proof.rowId, bindingDigest: proof.bindingDigest, guard: additiveServiceGuard(host, proof) }
+        return {
+          rowId: proof.rowId,
+          bindingDigest: proof.bindingDigest,
+          guard: additiveServiceGuard(host, proof),
+        }
       })()
       if (method === 'readOperation')
         return host.profileServices.readOperation(

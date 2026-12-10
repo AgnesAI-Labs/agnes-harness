@@ -1,6 +1,6 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { rpcError, type ClientModuleHandoffParams, type ClientModuleHandoffResult } from '@agnes/protocol'
+import { type ClientModuleHandoffParams, type ClientModuleHandoffResult, rpcError } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { clientHandoffRelay } from './client-handoff-relay.js'
 
@@ -15,7 +15,9 @@ it('accepts only same-origin handoff selectors and preserves refusal versus unce
     if (!address || typeof address === 'string') throw new Error('missing test listener address')
     const origin = `http://127.0.0.1:${address.port}`
     const handle = clientHandoffRelay({
-      call, origin, profile: 'local-dev',
+      call,
+      origin,
+      profile: 'local-dev',
       async body(request) {
         let text = ''
         for await (const chunk of request) text += String(chunk)
@@ -27,10 +29,18 @@ it('accepts only same-origin handoff selectors and preserves refusal versus unce
       },
     })
     server.on('request', (request, response) => void handle(request, response))
-    const send = (body: unknown, from = origin) => fetch(`${origin}/api/client-modules/handoffs`, {
-      method: 'POST', headers: { Origin: from, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    })
-    const read = { rowId: 'web:acme/panel', bindingDigest: 'a'.repeat(64), actionId: 'assist', operationId: 'one' }
+    const send = (body: unknown, from = origin) =>
+      fetch(`${origin}/api/client-modules/handoffs`, {
+        method: 'POST',
+        headers: { Origin: from, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const read = {
+      rowId: 'web:acme/panel',
+      bindingDigest: 'a'.repeat(64),
+      actionId: 'assist',
+      operationId: 'one',
+    }
     expect((await send(read, 'http://other.test')).status).toBe(403)
     for (const extra of [{ profile: 'other' }, { sessionId: 'unrelated' }, { locale: 'en' }])
       expect((await send({ ...read, ...extra })).status).toBe(400)
@@ -45,10 +55,13 @@ it('accepts only same-origin handoff selectors and preserves refusal versus unce
     call.mockRejectedValueOnce(rpcError('CAPABILITY_DENIED'))
     expect(await (await send(read)).json()).toEqual({ state: 'refused', code: 'CAPABILITY_DENIED' })
     call.mockRejectedValueOnce(rpcError('SEMANTIC_REJECTED', { code: 'HANDOFF_AUTHORITY_UNAVAILABLE' }))
-    expect(await (await send(read)).json()).toEqual({ state: 'unknown', code: 'HANDOFF_AUTHORITY_UNAVAILABLE' })
+    expect(await (await send(read)).json()).toEqual({
+      state: 'unknown',
+      code: 'HANDOFF_AUTHORITY_UNAVAILABLE',
+    })
   } finally {
-    const { promise, resolve, reject } = Promise.withResolvers<void>()
-    server.close((error) => error ? reject(error) : resolve())
-    await promise
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()))
+    })
   }
 })

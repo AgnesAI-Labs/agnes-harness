@@ -784,7 +784,10 @@ const clientModules = await startClientModules({
       body: JSON.stringify(request),
     })
     if (!response.ok) throw new Error(t('app.plugin.serviceUnavailable'))
-    const result = validateAgainst<ClientModuleHandoffResult>(ClientModuleHandoffResult, await response.json())
+    const result = validateAgainst<ClientModuleHandoffResult>(
+      ClientModuleHandoffResult,
+      await response.json(),
+    )
     if (!result.ok) throw new Error(t('app.plugin.serviceUnavailable'))
     return result.value
   },
@@ -1648,16 +1651,14 @@ function transcriptMeta(): {
 function searchApproval(limit?: number): void {
   turnController.searchApproval(limit)
 }
-async function list(
-  change?: ClientModuleSessionChange,
-  metadata = false,
-): Promise<PageSessionMeta> {
+async function list(change?: ClientModuleSessionChange, metadata = false): Promise<PageSessionMeta> {
   const epoch = ++listGeneration
   if (change) sidebarPages.invalidateSession(change.sessionId, change.cwd, workspaceRows, change.workspaceId)
   // A session that has just started is not in the cached full list yet.
   if (change?.created) sessionInventory.invalidate()
   if (change?.created) {
-    const groupId = change.workspaceId ?? workspaceRows.find((row) => row.path === change.cwd)?.workspaceId ?? 'unassigned'
+    const groupId =
+      change.workspaceId ?? workspaceRows.find((row) => row.path === change.cwd)?.workspaceId ?? 'unassigned'
     await sidebarPages.created(groupId)
   } else await sidebarPages.refresh(metadata)
   const page = { items: sidebarPages.rows() }

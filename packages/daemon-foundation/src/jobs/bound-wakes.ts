@@ -15,7 +15,12 @@ export class BoundWakeService {
       profileHash: string
       clock(): number
       resolve(bindingId: string, credential: unknown): Promise<BoundWakeTarget>
-      enqueueHandoff?(binding: PluginWakeBinding, wakeId: string, credential: unknown, commit: CommitHandoffWake): Promise<void>
+      enqueueHandoff?(
+        binding: PluginWakeBinding,
+        wakeId: string,
+        credential: unknown,
+        commit: CommitHandoffWake,
+      ): Promise<void>
     },
   ) {}
   async enqueue(raw: BoundWakeEnqueueParams, credential: unknown): Promise<BoundWakeReceipt> {
@@ -54,7 +59,8 @@ export class BoundWakeService {
     if (binding.handoff) {
       if (!this.deps.enqueueHandoff) throw rpcError('CAPABILITY_DENIED')
       await this.deps.enqueueHandoff(binding, wakeId, credential, (transition) =>
-        this.deps.repo.insertHandoffWake(job, transition))
+        this.deps.repo.insertHandoffWake(job, transition),
+      )
     } else this.deps.repo.insert(job)
     return this.read(wakeId, credential)
   }

@@ -115,13 +115,15 @@ export async function openSessionServices(
     ownership: sessionOwnership,
     workspaces: workspaceCatalog,
     registry,
-    ...(taskHandoffs && o.packageRuntime && authorizeHandoff ? {
-      handoffs: {
-        engine: taskHandoffs,
-        authorize: authorizeHandoff,
-        directory: await o.packageRuntime.profileDirectory(o.profile.name),
-      },
-    } : {}),
+    ...(taskHandoffs && o.packageRuntime && authorizeHandoff
+      ? {
+          handoffs: {
+            engine: taskHandoffs,
+            authorize: authorizeHandoff,
+            directory: await o.packageRuntime.profileDirectory(o.profile.name),
+          },
+        }
+      : {}),
   })
   const boundWakes = profilePorts.boundWakes
   const scheduler = jobsRepo

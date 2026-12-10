@@ -55,6 +55,14 @@ system-input wake path, without owner-identity input or additional approval auth
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.29.0
+
+- Reviewed additive UI task handoffs provide optional `ServiceContext.handoff` only to the
+  declared, server-admitted start effect. It carries the verified task reference and target
+  ordinary session, plus `bindWake()` for that session's first system input. Caller parameters
+  cannot create the port, change its target or authorize later writes. Other service invocations
+  receive no handoff port. Use matching Host and client builds for the reviewed handoff declaration.
+
 ## 5.28.0
 
 - A registered `tool_result` handler can return a structured `reminder` with a reason code,

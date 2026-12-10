@@ -1,5 +1,9 @@
 import type {
-  ArtifactRef, ClientModuleHandoffParams, ClientModuleHandoffResult, ContributionBinding, HomeContributionDeclaration,
+  ArtifactRef,
+  ClientModuleHandoffParams,
+  ClientModuleHandoffResult,
+  ContributionBinding,
+  HomeContributionDeclaration,
 } from '@agnes/protocol'
 
 export type HostAgnesClient = import('@agnes/sdk/browser').Client
@@ -183,7 +187,11 @@ export type ClientHandoffCaller = (
 type ClientHandoffReceipt = Omit<ClientModuleHandoffResult, 'workspaceId'>
 
 export interface ClientProfileHandoffs {
-  start(actionId: string, input: { taskRef: string }, options: { operationId: string }): Promise<ClientHandoffReceipt>
+  start(
+    actionId: string,
+    input: { taskRef: string },
+    options: { operationId: string },
+  ): Promise<ClientHandoffReceipt>
   readOperation(actionId: string, operationId: string): Promise<ClientHandoffReceipt>
 }
 
@@ -194,5 +202,9 @@ export interface ClientProfileServices {
     options?: { sessionReads?: readonly string[] },
   ): Promise<unknown>
   effect(service: string, input: Record<string, unknown>, options: { operationId: string }): Promise<unknown>
-  readOperation(service: string, operationId: string, options?: { includeApprovalStatus?: true }): Promise<unknown>
+  readOperation(
+    service: string,
+    operationId: string,
+    options?: { includeApprovalStatus?: true },
+  ): Promise<unknown>
 }

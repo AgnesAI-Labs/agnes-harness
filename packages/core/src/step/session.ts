@@ -184,7 +184,12 @@ import { compactionSettingsFor, contextWindowFor } from './gate.js'
 import { createChildTraceCache, exportVerifiedRlaf } from './history.js'
 import { claimFrom, type EnqueueMsg, inboxEvent, inputTainted, TRIGGER } from './inbox.js'
 import { discloseTools, resolveModel, runInference } from './inference.js'
-import { admitQueuedInput, type FirstInput, firstQueuedInput, type InputAdmissionOptions } from './input-admission.js'
+import {
+  admitQueuedInput,
+  type FirstInput,
+  firstQueuedInput,
+  type InputAdmissionOptions,
+} from './input-admission.js'
 import { LoopScope, stepWithinLoopDeadline } from './loop-deadline.js'
 import { resolvedModelInput, supportsComputerUse, toolNamesForModel, toolsForModel } from './model-tools.js'
 import type { OperationCommon } from './operation-common.js'

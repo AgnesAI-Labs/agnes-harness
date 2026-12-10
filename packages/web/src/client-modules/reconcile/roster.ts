@@ -33,9 +33,7 @@ export function validDocumentAdmission(
 function isAssetOf(url: string, prefix: string, archived: boolean) {
   const path = archived ? url.replace(/^\/plugins\/generations\/[a-f0-9-]{36}\//, '/plugins/') : url
   return (
-    path.startsWith(prefix) &&
-    !/[\\?#]/.test(path) &&
-    new URL(path, 'http://localhost').pathname === path
+    path.startsWith(prefix) && !/[\\?#]/.test(path) && new URL(path, 'http://localhost').pathname === path
   )
 }
 

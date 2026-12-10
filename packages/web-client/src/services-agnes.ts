@@ -7,7 +7,12 @@ import type {
   HostAgnesClient,
 } from './service-contracts.js'
 
-export type ClientModuleSessionChange = { sessionId: string; cwd?: string; created?: boolean; workspaceId?: string }
+export type ClientModuleSessionChange = {
+  sessionId: string
+  cwd?: string
+  created?: boolean
+  workspaceId?: string
+}
 
 export class AgnesClientService extends Service {
   constructor(

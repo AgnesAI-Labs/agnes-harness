@@ -2,20 +2,41 @@ import type { Context } from '@agnes/cordis'
 import { Component, createElement, type ReactNode } from 'react'
 import { effectiveApplication } from './application-identity.js'
 import type { ClientContext, ClientModule } from './client-module.js'
-import { type ContributionAvailability, ownContribution, revokeContributionOwner } from './contribution-scope.js'
+import {
+  type ContributionAvailability,
+  ownContribution,
+  revokeContributionOwner,
+} from './contribution-scope.js'
 import { scopedProfileStreams } from './profile-streams.js'
 import { contributionScope } from './scoped-contributions.js'
-import type { ClientProfileHandoffs, ClientProfileServices, ClientServiceApi, ModuleIdentity } from './service-contracts.js'
+import type {
+  ClientProfileHandoffs,
+  ClientProfileServices,
+  ClientServiceApi,
+  ModuleIdentity,
+} from './service-contracts.js'
 import type { LocaleCatalog, LocaleService } from './services-locale.js'
 import type { SessionService } from './services-session.js'
 import type { ThemeService } from './services-theme.js'
-import { homeEntries, type HomeEntry, type UiExtensionContext, workbenchPanels, type WorkbenchPanel } from './ui-registries.js'
+import {
+  type HomeEntry,
+  homeEntries,
+  type UiExtensionContext,
+  type WorkbenchPanel,
+  workbenchPanels,
+} from './ui-registries.js'
 
-class AdditiveRenderGuard extends Component<{ children: ReactNode; fail(): void }, { failed: boolean }> {
+class AdditiveRenderGuard extends Component<{ children?: ReactNode; fail(): void }, { failed: boolean }> {
   override state = { failed: false }
-  static getDerivedStateFromError() { return { failed: true } }
-  override componentDidCatch() { this.props.fail() }
-  override render() { return this.state.failed ? null : this.props.children }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  override componentDidCatch() {
+    this.props.fail()
+  }
+  override render() {
+    return this.state.failed ? null : this.props.children
+  }
 }
 
 /** A native module shares this document. This facade limits only host-supplied capabilities. */
@@ -32,7 +53,8 @@ export async function applyAdditiveModule(options: {
   handoffs?: ClientProfileHandoffs
   onConflict(): void
 }): Promise<void> {
-  const { mod, ctx, config, availability, locale, theme, session, services, profileServices, onConflict } = options
+  const { mod, ctx, config, availability, locale, theme, session, services, profileServices, onConflict } =
+    options
   const { binding, additiveUi: approval, homeEntries: declarations } = config
   if (!binding || !approval || !declarations?.length) throw new Error('Missing additive UI declaration')
   const owner = binding.owner
@@ -68,7 +90,9 @@ export async function applyAdditiveModule(options: {
       }
     }
     let off: (() => void) | undefined
-    const commit = () => { off = ownContribution(owner, register(), scope.effect) }
+    const commit = () => {
+      off = ownContribution(owner, register(), scope.effect)
+    }
     pending.add(commit)
     return () => {
       pending.delete(commit)
@@ -77,20 +101,24 @@ export async function applyAdditiveModule(options: {
   }
   const prefix = `additive:${owner}:`
   const catalogKeys = new Set<string>()
-  const localKey = (key: string) => catalogKeys.has(key) ? `${prefix}${key}` : key
+  const localKey = (key: string) => (catalogKeys.has(key) ? `${prefix}${key}` : key)
   const t: LocaleService['t'] = (key, vars) => locale.t(localKey(key), vars)
   const localeFacade = Object.freeze({
-    get locale() { return locale.locale },
+    get locale() {
+      return locale.locale
+    },
     getSnapshot: locale.getSnapshot,
     subscribe: locale.subscribe,
     t,
     register(namespace: string, catalog: LocaleCatalog) {
       const entries = Object.entries(catalog).map(([lang, dictionary]) => [
         lang,
-        Object.fromEntries(Object.entries(dictionary).map(([key, value]) => {
-          catalogKeys.add(key)
-          return [`${prefix}${key}`, value]
-        })),
+        Object.fromEntries(
+          Object.entries(dictionary).map(([key, value]) => {
+            catalogKeys.add(key)
+            return [`${prefix}${key}`, value]
+          }),
+        ),
       ])
       return stage(() => locale.register(`${prefix}${namespace}`, Object.fromEntries(entries)))
     },
@@ -106,7 +134,9 @@ export async function applyAdditiveModule(options: {
   const effect: ClientContext['effect'] = (callback, label) => {
     scope.assert()
     const off = ctx.effect(callback, label)
-    scope.effect(() => { void Promise.resolve(off()).catch(() => undefined) })
+    scope.effect(() => {
+      void Promise.resolve(off()).catch(() => undefined)
+    })
     return off
   }
   const context = Object.freeze({
@@ -128,7 +158,9 @@ export async function applyAdditiveModule(options: {
     locale: localeFacade,
     theme: Object.freeze({ getSnapshot: theme.getSnapshot, subscribe: theme.subscribe }),
     session: Object.freeze({
-      get sessionId() { return session.sessionId },
+      get sessionId() {
+        return session.sessionId
+      },
       getSnapshot: session.getSnapshot,
       subscribe: session.subscribe,
       readiness: Object.freeze({ ...session.readiness }),
@@ -139,15 +171,24 @@ export async function applyAdditiveModule(options: {
         if (declarations[index]?.placement !== (entry.placement ?? 'secondary'))
           throw new Error('Undeclared home entry placement')
         const { component: Page, subtitleKey, ...data } = entry
-        return stage(() => homeEntries.registerAdditive(config.packageId, {
-          ...data,
-          titleKey: localKey(entry.titleKey),
-          ...(subtitleKey === undefined ? {} : { subtitleKey: localKey(subtitleKey) }),
-          component: ({ context }) => createElement(
-            AdditiveRenderGuard,
-            { fail: renderFailed, children: createElement(Page, { context: safeContext(context) }) },
+        return stage(() =>
+          homeEntries.registerAdditive(
+            config.packageId,
+            {
+              ...data,
+              titleKey: localKey(entry.titleKey),
+              ...(subtitleKey === undefined ? {} : { subtitleKey: localKey(subtitleKey) }),
+              component: ({ context }) =>
+                createElement(
+                  AdditiveRenderGuard,
+                  { fail: renderFailed },
+                  createElement(Page, { context: safeContext(context) }),
+                ),
+            },
+            { approvedAt: approval.approvedAt, owner, index },
+            conflict,
           ),
-        }, { approvedAt: approval.approvedAt, owner, index }, conflict))
+        )
       },
     }),
     workbenchPanels: Object.freeze({
@@ -157,19 +198,42 @@ export async function applyAdditiveModule(options: {
         return stage(() => {
           if (effectiveApplication()?.workbench?.tabs?.some(({ id }) => `application.${id}` === entry.id))
             throw new Error(`UI extension already registered: ${entry.id}`)
-          return workbenchPanels.registerAdditive({
-            ...data,
-            titleKey: localKey(entry.titleKey),
-            visibility: 'contextual',
-            when: (context) =>
-              Boolean(session.getSnapshot() && (!when || readPresentation(() => when(safeContext(context))))),
-            ...(title ? { title: (context: UiExtensionContext) => readPresentation(() => title(safeContext(context))) ?? t(entry.titleKey) } : {}),
-            ...(count ? { count: { subscribe: count.subscribe, read: (context: UiExtensionContext) => readPresentation(() => count.read(safeContext(context))) } } : {}),
-            component: ({ context, headerId }) => createElement(AdditiveRenderGuard, {
-              fail: renderFailed,
-              children: createElement(Panel, { context: safeContext(context), ...(headerId === undefined ? {} : { headerId }) }),
-            }),
-          }, conflict)
+          return workbenchPanels.registerAdditive(
+            {
+              ...data,
+              titleKey: localKey(entry.titleKey),
+              visibility: 'contextual',
+              when: (context) =>
+                Boolean(
+                  session.getSnapshot() && (!when || readPresentation(() => when(safeContext(context)))),
+                ),
+              ...(title
+                ? {
+                    title: (context: UiExtensionContext) =>
+                      readPresentation(() => title(safeContext(context))) ?? t(entry.titleKey),
+                  }
+                : {}),
+              ...(count
+                ? {
+                    count: {
+                      subscribe: count.subscribe,
+                      read: (context: UiExtensionContext) =>
+                        readPresentation(() => count.read(safeContext(context))),
+                    },
+                  }
+                : {}),
+              component: ({ context, headerId }) =>
+                createElement(
+                  AdditiveRenderGuard,
+                  { fail: renderFailed },
+                  createElement(Panel, {
+                    context: safeContext(context),
+                    ...(headerId === undefined ? {} : { headerId }),
+                  }),
+                ),
+            },
+            conflict,
+          )
         })
       },
     }),
@@ -177,7 +241,9 @@ export async function applyAdditiveModule(options: {
   try {
     // The public author interface includes legacy capabilities; those are deliberately absent here.
     const setup = ctx.effect(() => Reflect.apply(mod.apply, mod, [context, context.module]))
-    scope.effect(() => { void Promise.resolve(setup()).catch(() => undefined) })
+    scope.effect(() => {
+      void Promise.resolve(setup()).catch(() => undefined)
+    })
     await setup
     scope.assert()
     applying = false

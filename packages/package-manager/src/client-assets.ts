@@ -154,7 +154,15 @@ export function normalizeClientContribution(client: ClientContribution): Normali
     ...(client.streams === undefined ? {} : { streams: set(client.streams) }),
     ...(client.handoffs === undefined
       ? {}
-      : { handoffs: client.handoffs.map(({ id, workspace, agent, prepare, start }) => ({ id, workspace, agent, prepare, start })) }),
+      : {
+          handoffs: client.handoffs.map(({ id, workspace, agent, prepare, start }) => ({
+            id,
+            workspace,
+            agent,
+            prepare,
+            start,
+          })),
+        }),
     ...(client.presentationRoles ? { presentationRoles: [...client.presentationRoles].sort() } : {}),
     ...(client.id === undefined ? {} : { id: client.id }),
     entry: normalizeClientPath(client.entry),

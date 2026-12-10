@@ -206,10 +206,14 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
       if (cap.kind === 'effect') {
         if (!params.commandId) throw fail('INVALID_PARAMS')
         if (mode.admission?.commandId !== params.commandId) throw fail('CAPABILITY_DENIED')
-        if (mode.admission?.handoff && (
-          !mode.guard || mode.admission.handoff.sessionId !== params.sessionId ||
-          entry.declaredCapabilities?.wake !== true || !deps.bindWake
-        )) throw fail('CAPABILITY_DENIED')
+        if (
+          mode.admission?.handoff &&
+          (!mode.guard ||
+            mode.admission.handoff.sessionId !== params.sessionId ||
+            entry.declaredCapabilities?.wake !== true ||
+            !deps.bindWake)
+        )
+          throw fail('CAPABILITY_DENIED')
       } else if (mode.admission) throw fail('CAPABILITY_DENIED')
       const control = cap.kind === 'effect' ? controls.prepare(entry, params, actor, sourceId!) : undefined
       const baseContext = deps.context(
@@ -238,15 +242,19 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
       const targetSession = baseContext.session
       const effectCommandId = params.commandId
       const handoff = mode.admission?.handoff
-      const bind = cap.kind === 'effect' && entry.declaredCapabilities?.wake === true &&
-        bindWake && targetSession && effectCommandId
-        ? async (first?: true) => {
-            alive()
-            const target = await bindWake(entry, targetSession, effectCommandId, first)
-            alive()
-            return target
-          }
-        : undefined
+      const bind =
+        cap.kind === 'effect' &&
+        entry.declaredCapabilities?.wake === true &&
+        bindWake &&
+        targetSession &&
+        effectCommandId
+          ? async (first?: true) => {
+              alive()
+              const target = await bindWake(entry, targetSession, effectCommandId, first)
+              alive()
+              return target
+            }
+          : undefined
       const context: ServiceContext = Object.freeze({
         ...baseContext,
         ...(bind ? { wake: Object.freeze({ bind: () => bind() }) } : {}),

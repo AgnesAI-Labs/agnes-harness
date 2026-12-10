@@ -1,4 +1,5 @@
-import type { Page } from '@playwright/test'
+import type { NodeClient } from '@agnes/sdk'
+import type { Locator, Page, TestInfo } from '@playwright/test'
 import { expect } from './fixtures.js'
 import { settled } from './quality.js'
 import { homePage, pluginTab } from './ui.js'
@@ -108,4 +109,51 @@ export async function observePrivateAssets(page: Page, urls: readonly string[], 
     }
   }
   return results
+}
+
+export async function capture(info: TestInfo, name: string, page: Page, surface: Locator) {
+  await info.attach(`${name}.aria.txt`, { body: await surface.ariaSnapshot(), contentType: 'text/plain' })
+  await info.attach(`${name}.png`, {
+    body: await page.screenshot({ animations: 'disabled' }),
+    contentType: 'image/png',
+  })
+}
+
+export async function openSeededSession(page: Page, rootUrl: string, title: string, id: string) {
+  const url = new URL(rootUrl)
+  url.searchParams.set('session', id)
+  await page.goto(url.href)
+  await expect(page.getByRole('heading', { name: title, level: 1, exact: true })).toBeVisible()
+  await expect(page).toHaveURL((current) => current.searchParams.get('session') === id)
+}
+
+export async function observeLegacyNavigation(page: Page) {
+  const nav = page.getByTestId('home-entries')
+  const buttons = await nav
+    .getByRole('button')
+    .evaluateAll((buttons) =>
+      buttons.map((button) => [button.getAttribute('aria-label'), button.getAttribute('aria-current')]),
+    )
+  const more = nav.getByTestId('home-entry-more')
+  if (!(await more.isVisible())) return { buttons, moreItems: [] }
+  await more.click()
+  const menu = page.getByRole('menuitem')
+  await expect(menu.first()).toBeVisible()
+  const moreItems = await menu.allInnerTexts()
+  await page.keyboard.press('Escape')
+  await expect(menu.first()).toBeHidden()
+  return { buttons, moreItems }
+}
+
+export async function installedPackage(client: NodeClient, id: string) {
+  return (await client.packages.list({ profile })).packages.find((pkg) => pkg.id === id)
+}
+
+export async function adoptInstalledApplicationFromAgents(page: Page, packageId: string) {
+  await homePage(page, 'agents')
+  await applicationCard(page, packageId).getByRole('button', { name: 'Adopt', exact: true }).click()
+  const consent = page.getByRole('region', { name: 'Application consent preview', exact: true })
+  const confirm = consent.getByRole('button', { name: 'Adopt', exact: true })
+  await expect(confirm).toBeVisible()
+  await Promise.all([page.waitForEvent('load'), confirm.click()])
 }

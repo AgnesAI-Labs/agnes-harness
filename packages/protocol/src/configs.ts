@@ -121,18 +121,26 @@ export const validateExtensionManifest = (
     const prepare = services?.find((service) => service.name === action.prepare)
     const start = services?.find((service) => service.name === action.start)
     if (
-      client?.supportsAdditiveUi !== true || client.lifetime !== 'profile' ||
-      actions.has(action.id) || !validateAgainst(WorkspaceEnsureParams, { name: action.workspace }).ok ||
-      prepare?.kind !== 'query' || prepare.scope !== 'profile' ||
-      start?.kind !== 'effect' || (start.scope !== undefined && start.scope !== 'session')
-    ) return {
-      ok: false,
-      errors: [{
-        path: `/contributes/client/handoffs/${index}`,
-        code: 'OTHER',
-        message: 'Handoff needs a unique ID, an additive profile client, and own profile query and session effect services',
-      }],
-    }
+      client?.supportsAdditiveUi !== true ||
+      client.lifetime !== 'profile' ||
+      actions.has(action.id) ||
+      !validateAgainst(WorkspaceEnsureParams, { name: action.workspace }).ok ||
+      prepare?.kind !== 'query' ||
+      prepare.scope !== 'profile' ||
+      start?.kind !== 'effect' ||
+      (start.scope !== undefined && start.scope !== 'session')
+    )
+      return {
+        ok: false,
+        errors: [
+          {
+            path: `/contributes/client/handoffs/${index}`,
+            code: 'OTHER',
+            message:
+              'Handoff needs a unique ID, an additive profile client, and own profile query and session effect services',
+          },
+        ],
+      }
     actions.add(action.id)
   }
   return checked

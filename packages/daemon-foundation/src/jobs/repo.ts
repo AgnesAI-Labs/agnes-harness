@@ -217,8 +217,13 @@ export class JobsRepo {
   retryBoundWake(key: string, sessionKey: string, transition: () => void): boolean {
     return this.table.transaction(() => {
       const wake = this.get(key)
-      if (!wake?.protected || !('pluginNotification' in wake.payload) || wake.sessionKey !== sessionKey ||
-          !['failed', 'dead', 'cancelled'].includes(wake.status)) return false
+      if (
+        !wake?.protected ||
+        !('pluginNotification' in wake.payload) ||
+        wake.sessionKey !== sessionKey ||
+        !['failed', 'dead', 'cancelled'].includes(wake.status)
+      )
+        return false
       const now = this.clock()
       this.table.exec(
         `UPDATE jobs SET status = 'waiting', attempts = 0, stalled_counter = 0,

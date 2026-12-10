@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { CallContext } from '@agnes/daemon-foundation/local/endpoint'
 import type { WorkspaceCatalog } from '@agnes/daemon-foundation/storage/workspaces'
-import { HANDOFF_SESSION_PREFIX, sessionKey as canonicalSessionKey } from '@agnes/host'
+import { sessionKey as canonicalSessionKey, HANDOFF_SESSION_PREFIX } from '@agnes/host'
 import { parseAgentRef, parseLoopSelection, parseSessionBundles, rpcError } from '@agnes/protocol'
 import type { LocalContext } from './methods/acp.js'
 import { admitSessionEnvironment } from './methods/session-environment.js'
@@ -134,8 +134,11 @@ export async function createSessionWithAdmission(
           await cx.resolveNewSessionActor(c.conn.credential, 'session'),
           workspace.path,
         )}${agent ? `:agent:${randomUUID()}` : loop ? `:loop:${randomUUID()}` : bundles !== undefined ? `:composition:${randomUUID()}` : extraRoots.length ? `:dirs:${randomUUID()}` : ''}`
-  if (requestedKey.startsWith(HANDOFF_SESSION_PREFIX) &&
-      !origin?.handoff && cx.sessionOwnership?.resolve(requestedKey)?.principalId !== c.conn.principalId)
+  if (
+    requestedKey.startsWith(HANDOFF_SESSION_PREFIX) &&
+    !origin?.handoff &&
+    cx.sessionOwnership?.resolve(requestedKey)?.principalId !== c.conn.principalId
+  )
     return denyOwnership('session/new', requestedKey)
   const hasSessionFact =
     cx.registry.get(requestedKey) !== undefined ||
@@ -161,8 +164,11 @@ export async function createSessionWithAdmission(
       extraRoots,
       hasSessionFact,
       // Derived from the connection the auth gate verified, never from the request.
-      ...(origin?.handoff ? { creator: 'handoff' as const } :
-        c.conn.bundledApp === true ? { creator: 'bundled-app' as const } : {}),
+      ...(origin?.handoff
+        ? { creator: 'handoff' as const }
+        : c.conn.bundledApp === true
+          ? { creator: 'bundled-app' as const }
+          : {}),
     })
     reservedNew = reserved.reservedNew
     binding = reserved.envelope

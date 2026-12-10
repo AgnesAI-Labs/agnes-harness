@@ -46,7 +46,12 @@ import {
   hostDecisionPending,
   hostOperation,
 } from './host-decisions.js'
-import { type DecisionsChanged, ProfileJournal, type ProfileOperation, type ProfileOperationBinding } from './journal.js'
+import {
+  type DecisionsChanged,
+  ProfileJournal,
+  type ProfileOperation,
+  type ProfileOperationBinding,
+} from './journal.js'
 import {
   configurationPrecondition,
   conflictReceipt,
@@ -55,6 +60,13 @@ import {
   settleStaleConfiguration,
   withdrawStale,
 } from './managed-configuration.js'
+import {
+  approvalStatus,
+  hostPrepared,
+  operationRow,
+  requireDecisionBinding,
+  requireOperationBinding,
+} from './operation-state.js'
 import { retainProfileJournal } from './shared-journal.js'
 
 export { HOST_DECISION_ACTIVATION, type HostDecisionOwner } from './host-decisions.js'
@@ -250,8 +262,13 @@ export function createProfileServiceRuntime(deps: {
     check()
     const key = keyFor(id, params.operationId)
     const operation = log.operations.get(key)
-    if (!operation && additive && params.includeApprovalStatus && id.source === 'client-web' &&
-        id.entry.capability.kind === 'effect')
+    if (
+      !operation &&
+      additive &&
+      params.includeApprovalStatus &&
+      id.source === 'client-web' &&
+      id.entry.capability.kind === 'effect'
+    )
       return { operationId: params.operationId, state: 'refused', code: 'OPERATION_NOT_RECORDED' }
     if (!operation || operation.service !== params.service) throw rpcError('CAPABILITY_DENIED')
     requireOperationBinding(operation, additive)
@@ -259,7 +276,13 @@ export function createProfileServiceRuntime(deps: {
       return { operationId: params.operationId, state: 'refused', code: 'ACTIVATION_CHANGED' }
     const decisions = log.decisions(id.actor)
     const source = sourceFor(id, params.operationId, check)
-    const settled = await settleStaleConfiguration(log, deps.managed, operation, withdrawStale(decisions, source), check)
+    const settled = await settleStaleConfiguration(
+      log,
+      deps.managed,
+      operation,
+      withdrawStale(decisions, source),
+      check,
+    )
     check()
     if (settled) return settled
     const receipt = log.operations.get(key)?.receipt ?? operation.receipt
@@ -301,10 +324,12 @@ export function createProfileServiceRuntime(deps: {
       signal.throwIfAborted()
       id.alive()
     }
-    const check = guard ? () => {
-      alive()
-      guard(id.entry, id.source)
-    } : alive
+    const check = guard
+      ? () => {
+          alive()
+          guard(id.entry, id.source)
+        }
+      : alive
     alive()
     if (!id.entry.input(params.input)) throw rpcError('INVALID_PARAMS')
     const expected = params.expectedConfigurationRevision
@@ -375,7 +400,14 @@ export function createProfileServiceRuntime(deps: {
         ...(binding ? { additive: binding } : {}),
       })
       if (existing && existing.digest !== digest) throw rpcError('SEMANTIC_REJECTED', { code: 'ID_CONFLICT' })
-      const base = { key, digest, requestDigest, input: params.input, prepared, ...(binding ? { additive: binding } : {}) }
+      const base = {
+        key,
+        digest,
+        requestDigest,
+        input: params.input,
+        prepared,
+        ...(binding ? { additive: binding } : {}),
+      }
       const policy = await defaultToolPolicy.decide(
         {
           sessionKey: '',
@@ -407,7 +439,8 @@ export function createProfileServiceRuntime(deps: {
         return receipt
       }
       if (guard) check()
-      const decision = existing?.receipt.decision ??
+      const decision =
+        existing?.receipt.decision ??
         (needsApproval
           ? await decisions.port(source).request({
               key,
@@ -541,7 +574,10 @@ export function createProfileServiceRuntime(deps: {
         receipt = additiveRefused
           ? { state: 'refused', operationId, code: 'CAPABILITY_DENIED' }
           : failedEffectReceipt(
-              error, expected !== undefined, operationId, bestEffort(deps.log, 'profile-effect-execution'),
+              error,
+              expected !== undefined,
+              operationId,
+              bestEffort(deps.log, 'profile-effect-execution'),
             )
       }
       try {
@@ -770,73 +806,4 @@ export function createProfileServiceRuntime(deps: {
       else await (await opening)?.close()
     },
   })
-}
-
-function requireOperationBinding(operation: ProfileOperation, binding: ProfileOperationBinding | undefined): void {
-  if (operation.additive?.rowId !== binding?.rowId || operation.additive?.bindingDigest !== binding?.bindingDigest)
-    throw rpcError('CAPABILITY_DENIED')
-}
-
-function requireDecisionBinding(snapshot: DecisionSnapshot, actor: Actor, operation: ProfileOperation): void {
-  const { requestedBy, operationId, spec } = snapshot.request
-  const { subject } = spec
-  if (
-    requestedBy.id !== actor.id ||
-    requestedBy.org !== actor.org ||
-    operationId !== operation.receipt.operationId ||
-    spec.key !== operation.key ||
-    spec.purpose !== 'service.effect' ||
-    !subject || typeof subject !== 'object' || !('digest' in subject) || subject.digest !== operation.digest
-  ) throw rpcError('CAPABILITY_DENIED')
-}
-
-function approvalStatus(
-  snapshot: DecisionSnapshot,
-  now: number,
-): NonNullable<ProfileServiceReceipt['approvalStatus']> {
-  if (snapshot.invalidation?.code === 'deadline' || snapshot.result?.reason === 'expired') return 'expired'
-  if (snapshot.invalidation || snapshot.consumption) return 'withdrawn'
-  if (snapshot.result?.reason === 'answered' && snapshot.result.response.option !== 'allowed-once')
-    return 'rejected'
-  if (snapshot.result && snapshot.result.reason !== 'answered') return 'withdrawn'
-  if (snapshot.request.expiresAt !== null && now >= Date.parse(snapshot.request.expiresAt)) return 'expired'
-  return snapshot.result ? 'allowed' : 'pending'
-}
-
-type OperationBase = Pick<ProfileOperation, 'key' | 'digest' | 'requestDigest' | 'input' | 'additive'> & {
-  prepared: PreparedServiceEffect
-}
-type OperationIdentity = {
-  actor: Actor
-  source: string
-  activationId: string
-  entry: { owner: string; capability: { name: string } }
-}
-function operationRow(
-  id: OperationIdentity,
-  base: OperationBase,
-  receipt: ProfileServiceReceipt,
-): ProfileOperation {
-  return {
-    ...base,
-    prepared: base.prepared as unknown as JsonValue,
-    control: null,
-    actorId: id.actor.id,
-    owner: id.entry.owner,
-    source: id.source,
-    service: id.entry.capability.name,
-    activationId: id.activationId,
-    receipt,
-  }
-}
-/** A stated configuration revision is Host-prepared: bound as the resource revision, never plugin-prepared. */
-function hostPrepared(
-  entry: { prepare?: unknown; capability: { name: string } },
-  input: JsonValue,
-  revision: string | undefined,
-) {
-  if (revision === undefined) return undefined
-  // Only Host-registered managed configure effects reach here, and they have no preparation to skip.
-  if (entry.prepare) throw rpcError('INTERNAL_ERROR')
-  return { input, presentation: { service: entry.capability.name }, resourceRevision: revision }
 }

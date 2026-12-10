@@ -2750,7 +2750,17 @@
     "AdditiveUiReview": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "packageId", "version", "source", "rowId", "moduleClientId", "integrity", "pages", "hasStyles"],
+      "required": [
+        "id",
+        "packageId",
+        "version",
+        "source",
+        "rowId",
+        "moduleClientId",
+        "integrity",
+        "pages",
+        "hasStyles"
+      ],
       "properties": {
         "id": { "$ref": "#/$defs/AdditiveUiIntentId" },
         "packageId": { "$ref": "#/$defs/AdditiveUiPackageId" },
@@ -3654,14 +3664,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "packageId",
-          "revision",
-          "entryUrl",
-          "styleUrls",
-          "slots",
-          "extIds"
-        ],
+        "required": ["packageId", "revision", "entryUrl", "styleUrls", "slots", "extIds"],
         "properties": {
           "rowId": {
             "description": "Stable browser lifecycle row id. Omitted only by legacy producers; packageId remains the authorization subject.",
@@ -3750,12 +3753,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "packageId",
-          "installedRevision",
-          "backendRevision",
-          "state"
-        ],
+        "required": ["packageId", "installedRevision", "backendRevision", "state"],
         "properties": {
           "packageId": {
             "type": "string",
@@ -3769,18 +3767,11 @@
           },
           "backendRevision": {
             "description": "Revision the backend extensions actually run at; null for pure-frontend packages or when unknown.",
-            "type": [
-              "string",
-              "null"
-            ],
+            "type": ["string", "null"],
             "maxLength": 128
           },
           "state": {
-            "enum": [
-              "ready",
-              "pending-activation",
-              "blocked"
-            ]
+            "enum": ["ready", "pending-activation", "blocked"]
           },
           "reason": {
             "description": "Fixed-enum reason text; never leaks internal paths.",
@@ -3801,10 +3792,7 @@
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": [
-                "revision",
-                "expiresAt"
-              ],
+              "required": ["revision", "expiresAt"],
               "properties": {
                 "revision": {
                   "type": "string",
@@ -3826,13 +3814,7 @@
       "description": "Opt-in Web roster. Only `rows` can carry additive admission; `modules` remains a legacy projection.",
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "revision",
-        "modules",
-        "statuses",
-        "serverTime",
-        "rows"
-      ],
+      "required": ["revision", "modules", "statuses", "serverTime", "rows"],
       "properties": {
         "revision": {
           "type": "string",

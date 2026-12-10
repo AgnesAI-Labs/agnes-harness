@@ -326,7 +326,11 @@ export class RemoteSession {
   }
 
   async inspectHandoffInput(): Promise<{ seq: number; commandId?: string; pending: boolean } | null> {
-    return (await this.link.command('inspectHandoffInput', {})) as { seq: number; commandId?: string; pending: boolean } | null
+    return (await this.link.command('inspectHandoffInput', {})) as {
+      seq: number
+      commandId?: string
+      pending: boolean
+    } | null
   }
 
   /** Whether the session's live policy holds outward calls for a person (see `outwardCheckpointEnforced`). */

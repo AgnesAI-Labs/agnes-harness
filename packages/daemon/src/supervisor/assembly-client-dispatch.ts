@@ -1,7 +1,11 @@
 import type { PackageAdminAuthority } from '@agnes/daemon-admin/packages/index'
 import { CommandQueue } from '@agnes/daemon-rpc/local/command-queue'
 import { executeJournaledEffect } from '@agnes/daemon-rpc/local/methods/extensions'
-import { ActivationInProgressError, type AdditiveServiceAdmission, type ExtensionActivationBarrier } from '@agnes/host'
+import {
+  ActivationInProgressError,
+  type AdditiveServiceAdmission,
+  type ExtensionActivationBarrier,
+} from '@agnes/host'
 import {
   type ClientModuleEffectCallParams,
   type ExtensionCallParams,
@@ -11,8 +15,8 @@ import {
 import type { AssemblyLifetime } from './assembly-lifetime.js'
 import type { AssemblyBase } from './assembly-options.js'
 import type { StoresState } from './assembly-stores.js'
-import type { WorkersState } from './assembly-workers.js'
 import { openTaskHandoffs } from './assembly-task-handoffs.js'
+import type { WorkersState } from './assembly-workers.js'
 import { supervisorHostFacade } from './host-facade.js'
 import { workerClientServices } from './service-worker.js'
 

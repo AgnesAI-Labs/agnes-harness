@@ -527,11 +527,13 @@ export class HostedSessions {
     if (!key.startsWith(HANDOFF_SESSION_PREFIX)) return {}
     return {
       inputAdmission: async (commandId, first) => {
-        const allowed = await this.options.channel.run(key, () => this.options.channel.request(
-          'handoff-input-admission',
-          { first, ...(commandId ? { commandId } : {}) },
-          AbortSignal.timeout(10_000),
-        ))
+        const allowed = await this.options.channel.run(key, () =>
+          this.options.channel.request(
+            'handoff-input-admission',
+            { first, ...(commandId ? { commandId } : {}) },
+            AbortSignal.timeout(10_000),
+          ),
+        )
         if (allowed !== true) throw rpcError('SEMANTIC_REJECTED', { reason: 'HANDOFF_FIRST_INPUT_RESERVED' })
       },
     }

@@ -13,15 +13,24 @@ export function clientHandoffRelay(input: {
   return async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const url = new URL(request.url ?? '/', input.origin)
     if (url.pathname !== '/api/client-modules/handoffs') return false
-    if (request.method !== 'POST' || url.search || request.headers.host !== host || request.headers.origin !== input.origin) {
+    if (
+      request.method !== 'POST' ||
+      url.search ||
+      request.headers.host !== host ||
+      request.headers.origin !== input.origin
+    ) {
       request.resume()
       input.reply(response, 403, { error: httpRpcError(403, 'CAPABILITY_DENIED') })
       return true
     }
     const body = await input.body(request)
-    const params = body && !Object.hasOwn(body, 'profile')
-      ? validateAgainst<ClientModuleHandoffParams>(ClientModuleHandoffParams, { ...body, profile: input.profile })
-      : undefined
+    const params =
+      body && !Object.hasOwn(body, 'profile')
+        ? validateAgainst<ClientModuleHandoffParams>(ClientModuleHandoffParams, {
+            ...body,
+            profile: input.profile,
+          })
+        : undefined
     if (!params?.ok || (params.value.taskRef === undefined && params.value.locale !== undefined)) {
       input.reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
       return true
@@ -31,12 +40,10 @@ export function clientHandoffRelay(input: {
     } catch (error) {
       const data = error && typeof error === 'object' && 'data' in error ? error.data : undefined
       const code = data && typeof data === 'object' && 'code' in data ? data.code : undefined
-      if (code === 'CAPABILITY_DENIED')
-        input.reply(response, 200, { state: 'refused', code })
+      if (code === 'CAPABILITY_DENIED') input.reply(response, 200, { state: 'refused', code })
       else if (code === 'HANDOFF_AUTHORITY_UNAVAILABLE')
         input.reply(response, 200, { state: 'unknown', code })
-      else
-        input.reply(response, 200, { state: 'unknown', code: 'OUTCOME_UNKNOWN' })
+      else input.reply(response, 200, { state: 'unknown', code: 'OUTCOME_UNKNOWN' })
     }
     return true
   }

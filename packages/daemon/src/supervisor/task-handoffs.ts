@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import type { ClientModuleHandoffAdmission, ClientModuleHandoffDispatch, ClientModuleHandoffRequest } from '@agnes/daemon-admin/packages/index'
+import type {
+  ClientModuleHandoffAdmission,
+  ClientModuleHandoffDispatch,
+  ClientModuleHandoffRequest,
+} from '@agnes/daemon-admin/packages/index'
 import type { BoundWakeTarget, CommitHandoffWake } from '@agnes/daemon-foundation/jobs/bound-wakes'
 import type { JobsRepo } from '@agnes/daemon-foundation/jobs/repo'
 import type { TaskHandoff, TaskHandoffs } from '@agnes/daemon-foundation/storage/task-handoffs'
 import type { CommandQueue } from '@agnes/daemon-rpc/local/command-queue'
 import { HANDOFF_SESSION_PREFIX } from '@agnes/host'
-import { inspectJsonData, jcs, rpcError, sha256Hex, type ClientModuleHandoffResult } from '@agnes/protocol'
+import { type ClientModuleHandoffResult, inspectJsonData, jcs, rpcError, sha256Hex } from '@agnes/protocol'
 
 export type Handoff = TaskHandoff<ClientModuleHandoffRequest>
 const RETRYABLE_WAKE = 'HANDOFF_WAKE_FAILED'
@@ -39,49 +43,31 @@ export type TaskHandoffEngine = {
   refuse(task: Handoff, code: string): Handoff
 }
 
-export function createTaskHandoffEngine(deps: {
+type TaskHandoffDependencies = {
   store: TaskHandoffs<ClientModuleHandoffRequest>
   jobs: JobsRepo
   queue: CommandQueue
-  prepare(request: ClientModuleHandoffRequest, taskRef: string, admission: ClientModuleHandoffAdmission, signal: AbortSignal): Promise<unknown>
-  resolveTarget(request: ClientModuleHandoffRequest): Promise<Pick<Handoff, 'cwd' | 'workspaceId' | 'agentDigest'>>
+  prepare(
+    request: ClientModuleHandoffRequest,
+    taskRef: string,
+    admission: ClientModuleHandoffAdmission,
+    signal: AbortSignal,
+  ): Promise<unknown>
+  resolveTarget(
+    request: ClientModuleHandoffRequest,
+  ): Promise<Pick<Handoff, 'cwd' | 'workspaceId' | 'agentDigest'>>
   open(task: Handoff, signal: AbortSignal): Promise<void>
   available(task: Handoff): boolean
   inspectInput(task: Handoff): Promise<{ commandId?: string } | null>
   start(task: Handoff, admission: ClientModuleHandoffAdmission, signal: AbortSignal): Promise<unknown>
-}): TaskHandoffEngine {
+}
+
+export function createTaskHandoffEngine(deps: TaskHandoffDependencies): TaskHandoffEngine {
   const { store, jobs } = deps
   const dispatching = new Set<string>()
   const reclaiming = new Set<string>()
-  const reconcile = (task: Handoff): Handoff => {
-    let next = task
-    if (task.phase === 'dispatching' && !dispatching.has(task.key)) next = { ...task, phase: 'unknown' }
-    if (task.phase === 'queued') {
-      const job = jobs.get(task.wakeId)
-      if (!job) {
-        if (!dispatching.has(task.key)) next = { ...task, phase: 'unknown' }
-      } else {
-        const result = job.result as { reason?: string; code?: string } | undefined
-        if (result?.reason === 'delivered') next = { ...task, phase: 'completed' }
-        else if (result?.reason === 'refused' || job.status === 'dead' || job.status === 'failed' || job.status === 'cancelled')
-          next = { ...task, phase: 'refused', code: result?.code ?? RETRYABLE_WAKE }
-      }
-    }
-    if (next !== task) store.save(next)
-    return next
-  }
-  const receipt = (task: Handoff): ClientModuleHandoffResult => {
-    switch (task.phase) {
-      case 'reserved':
-        return deps.queue.busy(`handoff-task:${task.key}`)
-          ? { state: 'pending' } : { state: 'pending', code: 'HANDOFF_RETRY_START' }
-      case 'dispatching': return { state: 'pending', ...target(task) }
-      case 'refused': return { state: 'refused', ...(deps.available(task) ? target(task) : {}), code: task.code }
-      case 'queued': return { state: 'queued', ...target(task) }
-      case 'completed': return { state: 'completed', ...target(task) }
-      case 'unknown': return { state: 'unknown', ...target(task) }
-    }
-  }
+  const reconcile = (task: Handoff) => reconcileTask(task, store, jobs, dispatching)
+  const receipt = (task: Handoff) => taskReceipt(task, deps.queue, deps.available)
   const refuse = (task: Handoff, code: string): Handoff => {
     const next: Handoff = { ...task, phase: 'refused', code }
     store.save(next)
@@ -105,7 +91,8 @@ export function createTaskHandoffEngine(deps: {
           if (first) return receipt(refuse(task, NO_FIRST_SLOT))
           const queued: Handoff = { ...task, phase: 'queued', wakeId }
           return jobs.retryBoundWake(wakeId, task.sessionId, () => store.save(queued))
-            ? receipt(queued) : receipt(task)
+            ? receipt(queued)
+            : receipt(task)
         } finally {
           reclaiming.delete(task.key)
         }
@@ -119,8 +106,13 @@ export function createTaskHandoffEngine(deps: {
       await admission.start.revalidate()
     } catch (error) {
       const code = failure(error)?.code
-      if (code === 'CAPABILITY_DENIED' || code === 'SEMANTIC_REJECTED' ||
-          code === 'BUNDLE_UNAVAILABLE' || code === 'WORKSPACE_INVALID' || code === 'ID_CONFLICT')
+      if (
+        code === 'CAPABILITY_DENIED' ||
+        code === 'SEMANTIC_REJECTED' ||
+        code === 'BUNDLE_UNAVAILABLE' ||
+        code === 'WORKSPACE_INVALID' ||
+        code === 'ID_CONFLICT'
+      )
         return receipt(refuse(task, 'HANDOFF_TARGET_UNAVAILABLE'))
       throw error
     }
@@ -155,12 +147,15 @@ export function createTaskHandoffEngine(deps: {
     }
   }
   const execute: ClientModuleHandoffDispatch = async (request, admission) => {
-    const { actor, profileId, rowId, action, packageName, approvalId, bindingDigest, operationId, taskRef } = request
+    const { actor, profileId, rowId, action, packageName, approvalId, bindingDigest, operationId, taskRef } =
+      request
     const scope = [profileId, actor, rowId, packageName, action.id]
     const operationKey = hash([...scope, approvalId, bindingDigest, operationId])
     const remembered = store.operation(operationKey)
     if (taskRef === undefined)
-      return remembered ? receipt(reconcile(remembered.task)) : { state: 'refused', code: 'HANDOFF_NOT_FOUND' }
+      return remembered
+        ? receipt(reconcile(remembered.task))
+        : { state: 'refused', code: 'HANDOFF_NOT_FOUND' }
     const locale = request.locale ?? 'en'
     const key = hash([...scope, taskRef])
     return deps.queue.run(`handoff-operation:${operationKey}`, new AbortController().signal, (signal) =>
@@ -177,15 +172,30 @@ export function createTaskHandoffEngine(deps: {
         if (!task) {
           const prepared = inspectJsonData(await deps.prepare(request, taskRef, admission, taskSignal), 65536)
           const value = prepared.ok ? prepared.value : null
-          if (!value || typeof value !== 'object' || Array.isArray(value) ||
-              typeof value.title !== 'string' || !value.title.trim() || Array.from(value.title.trim()).length > 80 ||
-              /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(value.title) ||
-              !value.input || typeof value.input !== 'object' || Array.isArray(value.input))
+          if (
+            !value ||
+            typeof value !== 'object' ||
+            Array.isArray(value) ||
+            typeof value.title !== 'string' ||
+            !value.title.trim() ||
+            Array.from(value.title.trim()).length > 80 ||
+            /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(value.title) ||
+            !value.input ||
+            typeof value.input !== 'object' ||
+            Array.isArray(value.input)
+          )
             return { state: 'refused', code: 'HANDOFF_PREPARATION_REFUSED' }
           const resolved = await admission.withAuthorization(() => deps.resolveTarget(request))
           task = {
-            key, sessionId: `${HANDOFF_SESSION_PREFIX}${randomUUID()}`, taskRef, ...resolved,
-            title: value.title, input: value.input, proof: admission.start.proof, request, phase: 'reserved',
+            key,
+            sessionId: `${HANDOFF_SESSION_PREFIX}${randomUUID()}`,
+            taskRef,
+            ...resolved,
+            title: value.title,
+            input: value.input,
+            proof: admission.start.proof,
+            request,
+            phase: 'reserved',
           }
         }
         store.bind(operationKey, locale, task)
@@ -203,9 +213,14 @@ export function createTaskHandoffEngine(deps: {
     ): Promise<void> {
       const pending = () => {
         const task = store.session(binding.sessionId)
-        if (!task || task.proof.packageId !== binding.producerPackageId || task.proof.extension !== binding.producerOwner ||
-            task.proof.integrity !== binding.producerIntegrity || !deps.available(task) ||
-            (task.phase !== 'dispatching' && !('wakeId' in task && task.wakeId === wakeId)))
+        if (
+          !task ||
+          task.proof.packageId !== binding.producerPackageId ||
+          task.proof.extension !== binding.producerOwner ||
+          task.proof.integrity !== binding.producerIntegrity ||
+          !deps.available(task) ||
+          (task.phase !== 'dispatching' && !('wakeId' in task && task.wakeId === wakeId))
+        )
           throw rpcError('CAPABILITY_DENIED')
         return task
       }
@@ -221,8 +236,13 @@ export function createTaskHandoffEngine(deps: {
       if (!input || typeof input !== 'object' || !('first' in input)) return false
       const task = store.session(sessionId)
       if (!task) return input.first === false
-      if (input.first === true) return task.phase === 'queued' && 'commandId' in input &&
-        input.commandId === task.wakeId && deps.available(task)
+      if (input.first === true)
+        return (
+          task.phase === 'queued' &&
+          'commandId' in input &&
+          input.commandId === task.wakeId &&
+          deps.available(task)
+        )
       // A retry is holding the slot while Core decides whether it really is still empty.
       if (reclaiming.has(task.key)) return false
       const { phase } = reconcile(task)
@@ -234,7 +254,8 @@ export function createTaskHandoffEngine(deps: {
       if (!task) return undefined
       const current = reconcile(task)
       return current.phase === 'reserved' || current.phase === 'dispatching' || current.phase === 'queued'
-        ? current : undefined
+        ? current
+        : undefined
     },
     wake(sessionId: string, wakeId: string): Handoff | undefined {
       const task = store.session(sessionId)
@@ -244,5 +265,56 @@ export function createTaskHandoffEngine(deps: {
       store.save({ ...task, phase: 'completed', wakeId })
     },
     refuse,
+  }
+}
+
+function reconcileTask(
+  task: Handoff,
+  store: TaskHandoffs<ClientModuleHandoffRequest>,
+  jobs: JobsRepo,
+  dispatching: ReadonlySet<string>,
+): Handoff {
+  let next = task
+  if (task.phase === 'dispatching' && !dispatching.has(task.key)) next = { ...task, phase: 'unknown' }
+  if (task.phase === 'queued') {
+    const job = jobs.get(task.wakeId)
+    if (!job) {
+      if (!dispatching.has(task.key)) next = { ...task, phase: 'unknown' }
+    } else {
+      const result = job.result as { reason?: string; code?: string } | undefined
+      if (result?.reason === 'delivered') next = { ...task, phase: 'completed' }
+      else if (
+        result?.reason === 'refused' ||
+        job.status === 'dead' ||
+        job.status === 'failed' ||
+        job.status === 'cancelled'
+      )
+        next = { ...task, phase: 'refused', code: result?.code ?? RETRYABLE_WAKE }
+    }
+  }
+  if (next !== task) store.save(next)
+  return next
+}
+
+function taskReceipt(
+  task: Handoff,
+  queue: CommandQueue,
+  available: (task: Handoff) => boolean,
+): ClientModuleHandoffResult {
+  switch (task.phase) {
+    case 'reserved':
+      return queue.busy(`handoff-task:${task.key}`)
+        ? { state: 'pending' }
+        : { state: 'pending', code: 'HANDOFF_RETRY_START' }
+    case 'dispatching':
+      return { state: 'pending', ...target(task) }
+    case 'refused':
+      return { state: 'refused', ...(available(task) ? target(task) : {}), code: task.code }
+    case 'queued':
+      return { state: 'queued', ...target(task) }
+    case 'completed':
+      return { state: 'completed', ...target(task) }
+    case 'unknown':
+      return { state: 'unknown', ...target(task) }
   }
 }

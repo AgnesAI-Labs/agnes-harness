@@ -172,12 +172,23 @@ const hasDerived = (value: Derived | undefined) =>
     value.mcpRequirements !== undefined ||
     value.presentation?.requiredMcp !== undefined ||
     value.primaryStatus?.reasonCode === 'mcp-required')
-export function legacyPackageContributions(contributions: PackagePreview['contributions']): PackagePreview['contributions'] {
-  if (!contributions.some((item) => 'client' in item &&
-      (item.client?.supportsAdditiveUi !== undefined || 'authoredClientFields' in item))) return contributions
+export function legacyPackageContributions(
+  contributions: PackagePreview['contributions'],
+): PackagePreview['contributions'] {
+  if (
+    !contributions.some(
+      (item) =>
+        'client' in item && (item.client?.supportsAdditiveUi !== undefined || 'authoredClientFields' in item),
+    )
+  )
+    return contributions
   return contributions.map((item) => {
-    if (!('client' in item) || !item.client ||
-        (item.client.supportsAdditiveUi === undefined && !('authoredClientFields' in item))) return item
+    if (
+      !('client' in item) ||
+      !item.client ||
+      (item.client.supportsAdditiveUi === undefined && !('authoredClientFields' in item))
+    )
+      return item
     const { supportsAdditiveUi: _supported, handoffs: _handoffs, ...client } = item.client
     if (item.kind !== 'client') return { ...item, client }
     const { authoredClientFields: _fields, ...contribution } = item

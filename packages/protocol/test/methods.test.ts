@@ -430,6 +430,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/refinement.save',
         '_agnes/v1/refinement.skills',
         '_agnes/v1/workspace.add',
+        '_agnes/v1/workspace.ensure',
         '_agnes/v1/workspace.list',
         '_agnes/v1/workspace.reveal',
         '_agnes/v1/workspace.remove',

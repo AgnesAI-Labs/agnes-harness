@@ -542,10 +542,11 @@ for (const target of TARGETS) {
     target.imports?.some((entry) => entry.from === 'schema/extension-manifest.json')
   ) {
     target.imports ??= []
-    if (target.schema !== 'schema/extension-manifest.json') target.imports.push({
-      from: 'schema/extension-manifest.json',
-      defs: ['ClientHandoffActionId', 'ClientHandoffDeclaration', 'ClientHandoffDeclarations'],
-    })
+    if (target.schema !== 'schema/extension-manifest.json')
+      target.imports.push({
+        from: 'schema/extension-manifest.json',
+        defs: ['ClientHandoffActionId', 'ClientHandoffDeclaration', 'ClientHandoffDeclarations'],
+      })
     target.imports.push(
       { from: 'schema/plugin-stream.json', defs: ['StreamDeclaration', 'StreamScope'] },
       { from: 'schema/managed-service.json', defs: ['ManagedServiceDescriptor'] },
