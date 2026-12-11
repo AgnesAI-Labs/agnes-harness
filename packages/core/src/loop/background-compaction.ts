@@ -150,7 +150,7 @@ type Job = {
   foreground: AbortSignal
   unlink(): void
   applying?: Promise<CommitResult>
-  revoked?: DiscardReason
+  revoked?: { reason: DiscardReason; miss: MissReason }
   controller: AbortController
   cut: number
   stamp: number
@@ -439,7 +439,7 @@ export class BackgroundCompaction {
     const job = this.job
     if (job && !job.disposition) {
       if (job.applying) {
-        job.revoked ??= reason
+        job.revoked ??= { reason, miss: miss ?? 'stale' }
         if (job.plan) {
           try {
             this.s.contextWriter.assertCurrent(job.plan.ticket)
@@ -740,13 +740,18 @@ export class BackgroundCompaction {
   }
   private async commit(job: Job, candidate: Candidate): Promise<CommitResult> {
     try {
-      if (job.beforeAdopt && !(await job.beforeAdopt())) {
-        this.finish(job, 'revoked', 'unsafe', 'skipped-hook')
-        return { kind: 'discarded', reason: 'unsafe' }
-      }
-      const result = await this.s.contextWriter.tryCommit(candidate)
-      if (result.kind === 'applied') this.finish(job, 'applied', 'adopted', 'adopted')
-      else this.finish(job, 'revoked', job.revoked ?? result.reason, 'stale')
+      const observe = job.beforeAdopt
+      const result = await this.s.contextWriter.tryCommit(
+        candidate,
+        observe &&
+          (async () => {
+            const allowed = await observe()
+            if (!allowed) job.revoked ??= { reason: 'unsafe', miss: 'skipped-hook' }
+            return allowed
+          }),
+      )
+      if (result.kind === 'discarded') return this.discardAdoption(job, result.reason)
+      this.finish(job, 'applied', 'adopted', 'adopted')
       return result
     } catch (error) {
       const ticket = candidate.ticket
@@ -757,6 +762,7 @@ export class BackgroundCompaction {
         this.finish(job, 'applied', 'adopted', 'adopted')
         return { kind: 'applied', replaceSeq: seq }
       }
+      if (job.revoked) return this.discardAdoption(job, job.revoked.reason)
       const reason = discardReason(error)
       this.finish(job, 'failed', reason, 'failed')
       if (
@@ -766,6 +772,11 @@ export class BackgroundCompaction {
         return { kind: 'discarded', reason }
       throw error
     }
+  }
+  private discardAdoption(job: Job, discard: DiscardReason): CommitResult {
+    const { reason, miss } = job.revoked ?? { reason: discard, miss: 'stale' }
+    this.finish(job, 'revoked', reason, miss)
+    return { kind: 'discarded', reason }
   }
   takeoverUnresolved(trigger: number) {
     return (

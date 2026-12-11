@@ -96,7 +96,7 @@ export class SessionCompactionWriter implements CompactionWriter {
     this.slot = undefined
   }
 
-  async tryCommit(input: Candidate): Promise<CommitResult> {
+  async tryCommit(input: Candidate, beforeAdopt?: () => Promise<boolean>): Promise<CommitResult> {
     const s = this.session
     const ticket = input.ticket
     const id = ticketId(ticket)
@@ -118,8 +118,15 @@ export class SessionCompactionWriter implements CompactionWriter {
         checked()
         const prepared = await adopt(candidate)
         if (typeof prepared === 'string') return { kind: 'discarded', reason: prepared }
-        try {
+        checked()
+        if (beforeAdopt) {
+          // Observe only a viable adoption, once even when the append needs history verification.
+          const allowed = await beforeAdopt()
+          beforeAdopt = undefined
           checked()
+          if (!allowed) return { kind: 'discarded', reason: 'unsafe' }
+        }
+        try {
           const seq = await prepared.append(checked)
           if (this.slot?.ticket.issueSeq === ticket.issueSeq) this.revoke()
           await prepared.published(seq)

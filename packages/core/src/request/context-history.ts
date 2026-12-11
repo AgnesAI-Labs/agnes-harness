@@ -93,6 +93,21 @@ function* surfaceDependencies(
   }
 }
 
+/** The ledger stores a prefix even for a spawn. Model history crosses fork edges only. */
+async function scopedHistoryOwners(log: SessionImpl['d']['log']) {
+  const identity = log.contextIdentity!
+  const owners = new Map([[log.key, identity.incarnation]])
+  let edge = identity.metadata.parentAnchor
+  while (edge?.delegationKind === 'fork') {
+    if (owners.has(edge.parentKey)) denied()
+    owners.set(edge.parentKey, edge.parentIncarnation)
+    const parent = await log.storage.contextV2!.inspect(edge.parentKey)
+    if (parent && parent.incarnation !== edge.parentIncarnation) denied()
+    edge = parent?.metadata.parentAnchor
+  }
+  return owners
+}
+
 export type ContextHistory = NonNullable<Awaited<ReturnType<typeof freezeContextHistory>>>
 export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq) {
   const identity = s.d.log.contextIdentity
@@ -120,6 +135,7 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
   await s.d.log.fullVerified()
   const prefix = identity && (await readContextPrefix(s.d.log.storage, s.key, cut, s.ac.signal))
   if (prefix && prefix.identity.incarnation !== identity.incarnation) denied()
+  const scopedOwners = identity && (await scopedHistoryOwners(s.d.log))
   const rows = new Map<number, PhysicalRow>()
   const summaries = new Map<number, ContextSummaryData>()
   let owner: { session: string; incarnation: string } | undefined
@@ -134,6 +150,7 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
         structured = !!data.contextPipeline && data.contextPipeline.summary !== 'legacy'
       }
       if (!owner) denied()
+      if (scopedOwners && scopedOwners.get(owner.session) !== owner.incarnation) continue
       const lane = event.lane ?? 'main'
       if (lane !== s.lane) continue
       const origin = { ...owner, lane, seq: event.seq, eventId: event.id }

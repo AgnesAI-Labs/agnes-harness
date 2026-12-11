@@ -6,7 +6,7 @@ import type { ApprovalAnswer, ApprovalRequest } from '@agnes/core'
 import type { ChildControlStore } from '@agnes/extension-api'
 import { createConfigurationService } from '@agnes/host-infrastructure/configuration'
 import { hashDirectory } from '@agnes/package-manager'
-import type { JsonValue } from '@agnes/protocol'
+import type { JsonValue, SessionStart } from '@agnes/protocol'
 import { jcs } from '@agnes/protocol'
 import {
   pluginHost,
@@ -29,6 +29,7 @@ export async function setupRoleEscalation(
     tools?: string[]
     commandAction?: 'allow' | 'deny' | 'require_approval'
     home?: string
+    contextPipeline?: NonNullable<SessionStart['contextPipeline']>
   } = {},
 ) {
   const raw = pluginSourceWith(
@@ -51,6 +52,7 @@ export async function setupRoleEscalation(
       role: {
         name: 'role',
         extends: 'standard',
+        ...(review.contextPipeline ? { contextPipeline: review.contextPipeline } : {}),
         subagent: { max_depth: 2, max_fan_out: 4, isolation: 'shared' },
         approval: {
           command_policy: [
@@ -188,6 +190,7 @@ export async function setupRoleEscalation(
     key: 'parent',
     cwd: workspaceRoot,
     agent: `${vendor}#coordinator`,
+    ...(review.contextPipeline ? { context: { pins: review.contextPipeline, ports: () => ({}) } } : {}),
   })
   return {
     ...fixture,

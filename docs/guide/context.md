@@ -53,3 +53,5 @@ contextPipeline:
 ```
 
 Use `structured-async` for background compaction with a separate compaction model route. Structured compaction uses model routes that can count the rendered request and check the physical send. Sessions keep the settings recorded when they were created, including on resume and fork. Presets that omit this field keep the legacy defaults for new sessions.
+
+An in-process fork inherits history through its recorded fork point. An in-process spawn starts with its own history. Imported sessions and named application roles open fresh legacy ledgers.

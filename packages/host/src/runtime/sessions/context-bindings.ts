@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { type HostToolDispatchPort, Kernel, type SessionOptions, type StorageAdapter } from '@agnes/core'
 import { createContextSpillStore, createSpillProjection } from '@agnes/host-artifacts'
-import type { WorkspaceBinding } from '@agnes/host-common/workspace-authority'
+import { assertWorkspaceBinding, type WorkspaceBinding } from '@agnes/host-common/workspace-authority'
 import { authorizedComputerUseDispatch } from '@agnes/host-computer-use/computer-use/host-dispatch'
 import { ownerFile, sqliteHistoryRows } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import {
@@ -16,6 +16,12 @@ import { createHistoryAuthority, historyBinding } from '@agnes/host-providers/as
 import { contextTransportQuota } from './context-quota.js'
 
 type AdmitView = Parameters<typeof createHistoryAuthority>[0]['admitView']
+
+/** Only a live Kernel child can add an edge. The external root remains daemon-owned. */
+type DelegatedWorkspace = {
+  root: WorkspaceBinding
+  edges: ReadonlyMap<string, { bound: WorkspaceBinding; parent: string; forkAt: number }>
+}
 
 /** Opens the daemon's read-only, versioned owner and workspace views. */
 export function openHistoryBindings(
@@ -36,6 +42,7 @@ function historyBindings(
   admitView: AdmitView,
   audit?: () => boolean,
   readHistoryNode?: Parameters<typeof createHistoryAuthority>[0]['readHistoryNode'],
+  delegated?: DelegatedWorkspace,
 ): ReturnType<typeof createHistoryAuthority> & { close(): void } {
   const directory = join(dataDir, 'tables')
   const filename = ownerFile(tablesOwner) + '.db'
@@ -54,13 +61,58 @@ function historyBindings(
       JOIN context_workspace_bindings w ON w.session_key=o.session_id
       WHERE o.session_id=? AND o.principal_id=? AND w.workspace_id=? AND o.parent_session_id IS ? AND o.boundary_seq IS ?
       AND typeof(w.revision)='integer'`)
+    const owner =
+      delegated &&
+      db.prepare(`SELECT 1 FROM context_active_owners o
+      JOIN context_workspace_bindings w ON w.session_key=o.session_id
+      WHERE o.session_id=? AND o.principal_id=? AND w.workspace_id=? AND w.revision=?`)
     function fixedState(key: string, prior: ReturnType<typeof historyBinding>) {
+      if (delegated?.edges.has(key)) {
+        const root = delegated.root
+        return owner!.get(root.sessionKey, prior.principal, root.workspaceId, root.authorityRevision)
+          ? 'same'
+          : 'denied'
+      }
       const row = state.get(key, prior.principal, prior.workspace, prior.parent, prior.forkAt)
       if (!row) return 'denied'
       if (row.revision === prior.revision) return 'same'
       return bound?.sessionKey === key && row.revision !== bound.authorityRevision ? 'denied' : 'changed'
     }
-    const binding = (key: string, reserve?: (bytes: number) => boolean) => {
+    function binding(
+      key: string,
+      reserve?: (bytes: number) => boolean,
+    ): ReturnType<typeof historyBinding> | undefined {
+      const edge = delegated?.edges.get(key)
+      if (edge) {
+        const root = delegated!.root
+        const live = binding(root.sessionKey, reserve)
+        if (!live) return
+        const anchor = {
+          key: root.sessionKey,
+          principal: live.principal,
+          workspace: root.workspaceId,
+          root: root.canonicalRoot,
+          revision: root.authorityRevision,
+          extraRoots: root.extraRoots,
+          parent: live.parent,
+          forkAt: live.forkAt,
+        }
+        if (historyBinding(anchor).workspaceBindingHash !== live.workspaceBindingHash) return
+        // The authorizer still checks each edge against the ledger’s immutable cut. Spawns get
+        // their own domain; only a fork grants sources from an ancestor’s domain.
+        const derived = historyBinding({
+          key,
+          principal: live.principal,
+          workspace: edge.bound.workspaceId,
+          root: edge.bound.canonicalRoot,
+          revision: edge.bound.authorityRevision,
+          extraRoots: edge.bound.extraRoots,
+          parent: edge.parent,
+          forkAt: edge.forkAt,
+        })
+        versions.set(derived, versions.get(live)!)
+        return derived
+      }
       db.exec('BEGIN')
       try {
         if (reserve) {
@@ -212,9 +264,32 @@ export function workerHistoryContext(
   spills = createContextSpillStore(dataDir),
   hostToolDispatch?: HostToolDispatchPort,
 ): NonNullable<SessionOptions['context']> {
+  return scopedWorkerHistoryContext(dataDir, tablesOwner, storage, bound, spills, hostToolDispatch)
+}
+
+function scopedWorkerHistoryContext(
+  dataDir: string,
+  tablesOwner: string,
+  storage: StorageAdapter,
+  bound: WorkspaceBinding,
+  spills: ReturnType<typeof createContextSpillStore>,
+  hostToolDispatch: HostToolDispatchPort | undefined,
+  delegated?: DelegatedWorkspace,
+): NonNullable<SessionOptions['context']> {
   const quota = contextTransportQuota(dataDir)
   return {
     provider: quota.provider,
+    forChild(child, forkAt) {
+      assertWorkspaceBinding(child)
+      return scopedWorkerHistoryContext(dataDir, tablesOwner, storage, child, spills, hostToolDispatch, {
+        root: delegated?.root ?? bound,
+        edges: new Map(delegated?.edges).set(child.sessionKey, {
+          bound: child,
+          parent: bound.sessionKey,
+          forkAt,
+        }),
+      })
+    },
     ports() {
       let principal: string | undefined
       let expectedWorkspace: string | undefined
@@ -251,6 +326,7 @@ export function workerHistoryContext(
           physical ??= sqliteHistoryRows(ledgerReader())
           return physical.node(...args)
         },
+        delegated,
       )
       let pages: ReturnType<typeof createContextRefReaders> | undefined
       let projection: ReturnType<typeof createSpillProjection> | undefined

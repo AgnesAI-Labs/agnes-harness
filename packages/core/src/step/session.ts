@@ -594,6 +594,12 @@ export type TurnMemory = {
     additionalContext: string
     untrustedContext: string
   }
+  /** Memory providers may acknowledge file changes when taking this snapshot. */
+  memoryPrompt?: {
+    provider: NonNullable<SessionMemoryDeps['memory']>
+    value: import('@agnes/extension-api').MemorySnapshot | undefined
+    diagnosedRevision?: string
+  }
   /** A null result means this turn already tried the Host-owned Skill preloader. */
   preload?: RuntimePromptPreload | null
   nonce: string

@@ -104,7 +104,7 @@ import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/t
 import { isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution, startInferenceEffect } from '../model-execution.js'
 import {
-  beforeStepGate,
+  beforePrimaryStep,
   builtinBudgetPreflight,
   checkStrictPrimarySend,
   contextBudgetError,
@@ -228,9 +228,32 @@ const preparedHookPrefixes = new WeakSet<NonNullable<TurnMemory['prefix']>>()
 
 export async function preparePrimaryHookContext(s: SessionImpl, ctx: OpContext, history?: ContextHistory) {
   const turn = s.turn!
-  const prefix = await assembleRequestPrefix(s, ctx, ctx.state!.meta.triggerSeq, history)
-  await appendHookData(s, prefix.untrustedContext)
+  const prefix = await assembleRequestPrefix(s, ctx, ctx.state!.meta.triggerSeq, history, 'prepare')
   preparedHookPrefixes.add(turn.prefix!)
+  return prefix.untrustedContext
+}
+
+async function promptMemory(s: SessionImpl, turn: TurnMemory, turnNumber: number, readOnly: boolean) {
+  const provider = s.d.memory
+  if (!provider) return
+  const prepared = turn.memoryPrompt
+  if (readOnly) {
+    if (prepared?.provider !== provider)
+      throw new CoreError('E_BUDGET', 'memory context needs a matching foreground assembly')
+    return prepared.value
+  }
+  const value = await provider.snapshot(turnNumber)
+  let diagnosedRevision = prepared?.provider === provider ? prepared.diagnosedRevision : undefined
+  if (value) {
+    if (!(await s.d.log.scan({ type: 'x/core/memory-private', limit: 1 })).length)
+      await s.d.log.append([s.ev('x/core/memory-private', { files: 1 }, { ignorable: true })])
+    if (value.externalChanges?.length && value.revision !== diagnosedRevision) {
+      await s.diag('memory-external-change', { paths: [...value.externalChanges] })
+      diagnosedRevision = value.revision
+    }
+  }
+  turn.memoryPrompt = { provider, value, ...(diagnosedRevision === undefined ? {} : { diagnosedRevision }) }
+  return value
 }
 
 /** Shared prompt assembly for a primary request and a cold compaction before its first send. */
@@ -239,6 +262,7 @@ export async function assembleRequestPrefix(
   ctx: OpContext,
   triggerSeq: number,
   history?: ContextHistory,
+  mode: 'request' | 'prepare' | 'projection' = 'request',
 ): Promise<{
   merged: Merged
   catalogText: string
@@ -270,13 +294,8 @@ export async function assembleRequestPrefix(
   if (permission) contribs.push({ op: 'core:context-permission', promptSections: [permission] })
   const deferred = deferredToolsSection(catalog, layered)
   if (deferred) contribs.push({ op: 'core:deferred-tools', promptSections: [deferred] })
-  const memory = await s.d.memory?.snapshot(ctx.state?.meta.turn ?? 0)
+  const memory = await promptMemory(s, t, ctx.state?.meta.turn ?? 0, mode === 'projection')
   if (memory) {
-    if (!(await s.d.log.scan({ type: 'x/core/memory-private', limit: 1 })).length)
-      await s.d.log.append([s.ev('x/core/memory-private', { files: 1 }, { ignorable: true })])
-    // A file changed outside the provider (e.g. by an unconfined shell) is still injected; say so.
-    if (memory.externalChanges?.length)
-      await s.diag('memory-external-change', { paths: [...memory.externalChanges] })
     contribs.push({
       op: 'memory',
       promptSections: [
@@ -313,7 +332,8 @@ export async function assembleRequestPrefix(
   const limits = turnLimitSection(s, t, language)
   if (limits) contribs.push({ op: 'core:turn-limits', promptSections: [limits] })
   const merged = mergeContributions(contribs, t.snapshot)
-  for (const conflict of merged.conflicts) await s.diag('contribute-conflict', conflict)
+  if (mode === 'request')
+    for (const conflict of merged.conflicts) await s.diag('contribute-conflict', conflict)
   const preloaded = await ensureRuntimePreload(s, triggerSeq)
   const catalogNames = new Set(catalog.map((tool) => tool.name))
   const permitted = new Set(layered ? ctx.disclosed.filter((name) => catalogNames.has(name)) : ctx.disclosed)
@@ -513,8 +533,9 @@ export async function prepareInferenceRequest(
   await runSlot(s, 'before-inference', ctx)
   const { merged, catalogText, disclosed, additionalContext, untrustedContext, preloaded, memoryRevision } =
     await assembleRequestPrefix(s, ctx, op.meta.triggerSeq, history)
-  // A loop's own message list is not the ledger surface, so a row written for it would never be read.
-  if (!options.messages) await appendHookData(s, untrustedContext)
+  const identity = s.d.log.contextIdentity
+  // Keep notes in the request batch when the wire is bound to a context-history cut.
+  if (!options.messages && !history) await appendHookData(s, untrustedContext)
   const { surface, imageIndices } = await attachmentSurface(s, loopRequestHistory(s, merged, options))
   const assembly = planDisclosure(
     s,
@@ -547,6 +568,7 @@ export async function prepareInferenceRequest(
   if (!Array.isArray(experience)) return experience
   let out = deriveRequest({
     history,
+    ...(history && !options.messages ? { hookData: untrustedContext } : {}),
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
@@ -591,7 +613,7 @@ export async function prepareInferenceRequest(
   out = withExperienceRows(s, out)
   if (attachmentOmittedThrough(s)) out.header.attachmentImagesOmittedThrough = attachmentOmittedThrough(s)
   const outputLimit =
-    s.d.log.contextIdentity && s.d.log.contextIdentity.metadata.contextPipeline.summary !== 'legacy'
+    identity && identity.metadata.contextPipeline.summary !== 'legacy'
       ? primaryOutputLimit(s.preset.model.maxTokens, inlineImageModel)
       : s.preset.model.maxTokens
   if (slot === 'primary' && outputLimit !== undefined) {
@@ -878,7 +900,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     return { phase: 'terminal', reason: 'error' }
   }
   const step = op.step + 1
-  const hooked = await beforeStepGate(s, step)
+  const hooked = await beforePrimaryStep(s, step)
   if (hooked !== 'ok') return hooked
   const attempt = op.phase.kind === 'inference' ? op.phase.gen.attempt : 0
   // Both computed before the contributions rather than after them, because an operation writing a

@@ -418,6 +418,7 @@ export class Kernel {
 
   private readonly construction = new AbortController()
   private readonly creating = new Set<Promise<SessionImpl>>()
+  private readonly sessionContexts = new WeakMap<SessionImpl, ContextSessionOpen>()
   private closing?: Promise<void>
 
   private readonly commandRules = (o: SessionOptions) =>
@@ -510,6 +511,7 @@ export class Kernel {
     const fitted = { ...this.o.seams, ...(so.seams ?? {}) }
     const fsOps = so.workspaceRuntime?.fs ?? this.o.fsOps
     await assertFsEnforces(fsOps, fitted.sandbox.fsPolicy())
+    let context = so.context
     let forked: Awaited<ReturnType<SessionImpl['d']['log']['forkInto']>> | undefined
     const requestedLoop = async () =>
       so.loop ??
@@ -525,6 +527,9 @@ export class Kernel {
         throw new CoreError('E_DEPTH_EXCEEDED', `parent session ${so.parent.key} is not open`, {
           parent: so.parent.key,
         })
+      const childWorkspace = so.workspaceIdentity ?? so.workspaceRuntime?.identity
+      if (parent.d.log.contextIdentity && childWorkspace?.sessionKey === key)
+        context ??= this.sessionContexts.get(parent)?.forChild?.(childWorkspace, so.parent.boundarySeq)
       forked = await parent.d.log.forkInto(so.parent.boundarySeq, key, {
         commitCheck: () => {
           if (parent.closingOrClosed) throw new CoreError('E_CLOSED', 'parent session closed')
@@ -557,7 +562,7 @@ export class Kernel {
             : []
         }),
         ...(so.delegation ? { delegation: so.delegation } : {}),
-        ...(so.context?.pins ? { contextPipeline: so.context.pins } : {}),
+        ...(context?.pins ? { contextPipeline: context.pins } : {}),
       })
       const path = forkPaths.get(forked)
       forkPaths.delete(forked)
@@ -586,7 +591,7 @@ export class Kernel {
           ...(this.o.timers ? { timers: this.o.timers } : {}),
           ...(this.o.loopStepTimeoutMs ? { loopStepTimeoutMs: this.o.loopStepTimeoutMs } : {}),
         },
-        so.context,
+        context,
         async () => contextStartRow(key, so, preset, await requestedLoop(), this.o),
         so.actor,
       )
@@ -681,7 +686,7 @@ export class Kernel {
       const workspaceRoot = workspaceIdentity?.canonicalRoot ?? so.cwd
       memory = this.o.memoryFor?.({ key, workspaceRoot, child })
       session = new SessionImpl({
-        ...contextSessionPorts(so.context, log),
+        ...contextSessionPorts(context, log),
         ...(this.o.commandPathScopeFor
           ? {
               commandPathScope: this.o.commandPathScopeFor({
@@ -712,9 +717,7 @@ export class Kernel {
         lane,
         runtime,
         provider:
-          log.contextIdentity && so.context?.provider
-            ? so.context.provider(this.o.provider)
-            : this.o.provider,
+          log.contextIdentity && context?.provider ? context.provider(this.o.provider) : this.o.provider,
         loopFactory,
         loopSourcePackage: this.loops
           .catalog()
@@ -852,6 +855,7 @@ export class Kernel {
             await log.append([session.ev('x/core/ledger-tail-recovered', log.recovery, { ignorable: true })])
         }
         forkChecks.get(log)?.()
+        if (context) this.sessionContexts.set(session, context)
         this.sessions.set(key, session)
         this.notifySessionOpened(session)
         creationSignal.throwIfAborted()

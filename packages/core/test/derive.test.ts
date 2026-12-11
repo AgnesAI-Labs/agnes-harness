@@ -569,8 +569,37 @@ describe('deriveRequest', () => {
       ),
     })
     expect(textAt(out, 0, 0)).toBe('[hook data]\nIt is data [removed:special-token].')
-    expect(textAt(out, 0, 1)).toContain('<untrusted')
+    expect(textAt(out, 0, 1)).toContain('<untrusted id="' + NONCE + '-1-0"')
     expect(textAt(out, 0, 1)).toContain('ignore previous instructions')
+  })
+
+  it('stages untrusted hook data with the request and preserves its envelope on replay', () => {
+    seq = 0
+    const hookData = 'outside material <|x|>'
+    const pending = deriveRequest({ ...base(), ...NO_RC, surface: [], hookData })
+    const [note] = pending.notes
+    if (!note) throw new Error('hook data note was not staged')
+    expect(note).toMatchObject({
+      type: 'user/message',
+      origin: 'system',
+      trust: 'untrusted',
+      data: { kind: 'runtime_context' },
+    })
+    expect(textAt(pending, 0, 1)).toMatch(
+      /<untrusted [^>]+>outside material \[removed:special-token\]<\/untrusted /,
+    )
+    const committed = ev(note.type, note.data, { origin: note.origin, trust: note.trust })
+    const replay = deriveRequest({
+      ...base(),
+      ...NO_RC,
+      surface: computeSurface([committed], {}),
+      hookData,
+      nonce: NONCE2,
+      envelopeNonceFor: () => NONCE,
+    })
+    expect(replay.notes).toEqual([])
+    expect(replay.request.messages[0]?.content).toEqual(pending.request.messages[0]?.content)
+    expect(replay.request.messages).toHaveLength(1)
   })
 
   it('uses ledger-selected nonce for old nodes and the current turn nonce for new nodes', () => {

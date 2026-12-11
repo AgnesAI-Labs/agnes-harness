@@ -23,8 +23,10 @@ import { type TailHandle, tailSession } from './tail.js'
  * authorization wrapper exposes only the attempt. The Host still acquires and releases the permit. */
 export function withCompactionDrain(context: ReturnType<typeof workerHistoryContext>): typeof context {
   const proofs = new Map<string, Promise<void>>()
+  const { forChild } = context
   return {
     ...context,
+    ...(forChild ? { forChild: (key, at) => withCompactionDrain(forChild(key, at)) } : {}),
     provider(source) {
       const provider = context.provider!(source)
       return new Proxy(provider, {

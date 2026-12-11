@@ -12,6 +12,11 @@ import { appendToSystemPromptConfig, composeSystemPrompt } from './request/syste
 export interface ContextSessionOpen {
   pins?: NonNullable<SessionStart['contextPipeline']>
   ports(): ContextPorts
+  /** Fits new ports to an in-process child using its parent’s immutable fork point. */
+  forChild?(
+    workspace: NonNullable<SessionOptions['workspaceIdentity']>,
+    boundarySeq: number,
+  ): ContextSessionOpen
   provider?(source: import('@agnes/protocol').Provider): import('@agnes/protocol').Provider
 }
 

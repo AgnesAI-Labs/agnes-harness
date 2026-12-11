@@ -246,6 +246,7 @@ export async function primaryPrefix(s: SessionImpl, history?: ContextHistory): P
     ctx,
     op.meta.triggerSeq,
     history,
+    history ? 'projection' : 'request',
   )
   const target = resolveModel(s, 'primary')
   const out = deriveRequest({

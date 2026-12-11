@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdtempSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -20,6 +21,7 @@ import { authGate } from '@agnes/daemon-rpc/local/auth'
 import { registerAppServerAdmin } from '@agnes/daemon-rpc/local/methods/admin'
 import type { ToolDef } from '@agnes/extension-api'
 import {
+  CliWorkspaceAuthority,
   configureContextQuota,
   createSpillProjection,
   createSqliteStorage,
@@ -79,7 +81,7 @@ function fixture(historyTools = false, computerUse = false, usePresetPins = fals
   )
   let selected: ReturnType<typeof fakeProvider> | undefined
   let sends = 0
-  let beforeDispatch: (() => void) | undefined
+  let beforeDispatch: ((wire: Parameters<Provider['infer']>[0]) => void) | undefined
   const provider: Provider = {
     models: () => [
       {
@@ -144,7 +146,7 @@ function fixture(historyTools = false, computerUse = false, usePresetPins = fals
           },
           { drained },
         )
-        beforeDispatch?.()
+        beforeDispatch?.(wire)
         beforeDispatch = undefined
         recheck?.()
         sends++
@@ -252,7 +254,7 @@ function fixture(historyTools = false, computerUse = false, usePresetPins = fals
       )
     },
     sendCount: () => sends,
-    atNextDispatch(check: () => void) {
+    atNextDispatch(check: NonNullable<typeof beforeDispatch>) {
       beforeDispatch = check
     },
     async close() {
@@ -270,6 +272,158 @@ function fixture(historyTools = false, computerUse = false, usePresetPins = fals
     },
   }
 }
+
+it.each(['spawn', 'fork'] as const)('runs a structured %s with the right history scope', async (kind) => {
+  const f = fixture(true, false, true)
+  try {
+    await f.boot()
+    expect(f.owners.bindNew(key, principal) && f.owners.activateNew(key, principal)).toBe(true)
+    const parent = await f.open(key, undefined, 'structured')
+    const parentText = 'Unique parent evidence KEPT-ONLY-BY-FORK.'
+    const signal = new AbortController().signal
+    await parent.enqueue('next-turn', {
+      actor: parent.d.actor,
+      content: [{ type: 'text', text: parentText }],
+    })
+    expect((await parent.run({ until: 'turn-end', signal })).reason).toBe('completed')
+
+    const handle = await parent.d.children.createWithKind!(kind, {
+      parent: parent.key,
+      cwd: f.root,
+      input: 'Inspect the delegated task.',
+    })
+    const child = f.host.kernel.get(handle.key)!
+    const identity = child.d.log.contextIdentity!
+    expect(identity.metadata.contextPipeline).toEqual(pins)
+    const view = await child.d.resolveAuthSnapshot!({
+      session: child.key,
+      incarnation: identity.incarnation,
+      lane: child.lane,
+      cut: child.lastSeq,
+      purpose: 'send',
+    })
+    const dep = {
+      origin: {
+        session: parent.key,
+        incarnation: parent.d.log.contextIdentity!.incarnation,
+        lane: parent.lane,
+      },
+      requiredSeq: identity.metadata.parentAnchor!.boundarySeq,
+    }
+    const authorizer = child.d.historyAuthorizer!
+    expect(authorizer.authorize(view.ctx, [dep], view.snapshot).allow).toBe(kind === 'fork')
+    expect(
+      authorizer.authorize(view.ctx, [{ ...dep, requiredSeq: dep.requiredSeq + 1 }], view.snapshot).allow,
+    ).toBe(false)
+    let sent: string | undefined
+    f.atNextDispatch((wire) => {
+      sent = JSON.stringify(wire.messages)
+    })
+    expect((await handle.run('Inspect the delegated task.')).text).toContain(
+      'The earlier inspection is complete',
+    )
+    expect(sent).toContain('Inspect the delegated task.')
+    expect(sent!.includes(parentText)).toBe(kind === 'fork')
+  } finally {
+    await f.close()
+  }
+})
+
+it('fits a deferred worktree child and rebinds history after a worker restart', async () => {
+  const f = fixture(true, false, true)
+  try {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: f.root, stdio: 'ignore' })
+    git('init', '-b', 'main')
+    git(
+      '-c',
+      'user.name=W3 test',
+      '-c',
+      'user.email=w3@example.test',
+      'commit',
+      '--allow-empty',
+      '-m',
+      'init',
+    )
+    const worktree = join(f.root, '.worktrees', 'w3-child')
+    git('worktree', 'add', '--detach', worktree)
+
+    await f.boot()
+    expect(f.owners.bindNew(key, principal) && f.owners.activateNew(key, principal)).toBe(true)
+    const parent = await f.open(key, undefined, 'structured')
+    const signal = new AbortController().signal
+    await parent.enqueue('next-turn', {
+      actor: parent.d.actor,
+      content: [{ type: 'text', text: 'Parent-only worktree evidence.' }],
+    })
+    expect((await parent.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    const task = 'Inspect the worktree.'
+    const handle = await parent.d.children.createWithKind!('spawn', {
+      parent: parent.key,
+      cwd: f.root,
+      input: task,
+      resident: true,
+      isolation: 'worktree',
+      start: false,
+    })
+    const record = (await f.storage.lookupByKey(handle.key))!
+    await f.storage.updateWorkspace!(record.workspaceId!, { phase: 'attached', path: worktree, root: f.root })
+    expect((await handle.run(task)).text).toContain('The earlier inspection is complete')
+    const child = f.host.kernel.get(handle.key)!
+    expect(child.d.cwd).toBe(worktree)
+    expect(child.d.workspaceIdentity?.canonicalRoot).toBe(f.root)
+
+    await f.restart()
+    const reopened = await f.open(key)
+    let sent: string | undefined
+    f.atNextDispatch((wire) => {
+      sent = JSON.stringify(wire.messages)
+    })
+    await reopened.d.children.sendMessage!(handle.key, 'Continue after restart.', signal)
+    await vi.waitFor(() => expect(sent).toContain('Continue after restart.'))
+    expect(sent).not.toContain('Parent-only worktree evidence.')
+    const resumed = f.host.kernel.get(handle.key)!
+    const view = await resumed.d.resolveAuthSnapshot!({
+      session: resumed.key,
+      incarnation: resumed.d.log.contextIdentity!.incarnation,
+      lane: resumed.lane,
+      cut: resumed.lastSeq,
+      purpose: 'send',
+    })
+    f.tables
+      .table('workspace_bindings')
+      .exec('UPDATE workspace_bindings SET revision=revision+1 WHERE session_key=?', [key])
+    expect(view.refresh?.()).toBe(false)
+  } finally {
+    await f.close()
+  }
+})
+
+it('preserves the fresh import ledger with a structured default preset', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agh-w3-import-')))
+  const { host } = await createTestHost({
+    dataDir: root,
+    profileInputs: {
+      user: { name: 'local-dev', presets: { default: 'structured', allowed: ['structured'] } },
+    },
+    presets: { structured: { name: 'structured', extends: 'standard', contextPipeline: pins } },
+    script: [],
+  })
+  try {
+    const session = await host.createSession({
+      key,
+      cwd: root,
+      binding: new CliWorkspaceAuthority(root).bind(key),
+      requireNew: true,
+      skipSessionStartHooks: true,
+      skipBackgroundWriters: true,
+    })
+    expect(session.lastSeq).toBe(1)
+    expect(session.d.log.contextIdentity).toBeUndefined()
+  } finally {
+    await host.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 it('opens a structured preset through the worker and resumes both ledger formats', async () => {
   const f = fixture(true, false, true)

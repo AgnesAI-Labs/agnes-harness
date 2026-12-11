@@ -537,10 +537,18 @@ export async function createSession(
   await workspace?.runtime.verifySession?.(key)
 
   // The resolved preset has already passed schema validation. Pins select a new root ledger
-  // only; reopen and fork take their format and pins from the existing ledger.
+  // only; reopen and fork take their format and pins from the existing ledger. Imports and
+  // isolated role ledgers retain their original formats.
   let context = opts.context
   const pins = preset.doc.contextPipeline as SessionStart['contextPipeline']
-  if (!opts.parent && !context?.pins && pins && Object.values(pins).some((value) => value !== 'legacy')) {
+  if (
+    !opts.parent &&
+    !opts.requireNew &&
+    !opts.roleDelegation &&
+    !context?.pins &&
+    pins &&
+    Object.values(pins).some((value) => value !== 'legacy')
+  ) {
     const [start] = await a.adapters.storage.scan(key, { type: 'session/start', limit: 1 })
     if (!start) {
       if (!context)

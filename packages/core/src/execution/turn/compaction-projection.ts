@@ -17,10 +17,12 @@ import {
   SKILL_LOADED_PREFIX,
   TURN_TIME_PREFIX,
 } from '../../request/derive.js'
+import { wrapNoteData } from '../../request/envelope.js'
 import { experienceNotes, experienceStamp, messageText, stampChanged } from '../../request/experience.js'
 import { checkRequestBytes, fundedOutputLimit, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { projectionStamp, projectionSurfaceStamp } from '../../request/projected-primary.js'
+import { pendingHookData, REQUEST_HOOK_DATA_HEADER } from '../../request/render-history.js'
 import { structuredBlocks } from '../../request/structured-history.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import {
@@ -31,8 +33,12 @@ import {
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import { identityContext, identityRequest, type SessionImpl } from '../../step/session.js'
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
-import { appendHookData } from './hook-data-note.js'
-import { assembleRequestPrefix, preparePrimaryHookContext, resolveModel } from './inference.js'
+import {
+  assembleRequestPrefix,
+  estimateTokens,
+  preparePrimaryHookContext,
+  resolveModel,
+} from './inference.js'
 import { surfaceProducers } from './message-producers.js'
 import { progressCheckNote } from './progress-check.js'
 import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
@@ -207,12 +213,15 @@ function structuredPromptFacts<T extends object>(facts: T): T {
 }
 
 export async function prepareProjectionContext(s: SessionImpl) {
-  if (!s.hooks.hasContextHooks?.() && !s.d.memory) return
+  if (!s.hooks.hasContextHooks?.() && !s.d.memory) return 0
+  const { nonce } = s.turn!
   const history = await freezeContextHistory(s)
   await restoreToolDisclosure(s, history)
   await restoreToolArgumentRecovery(s)
   const { ctx } = inferenceAssembly(s, s.surface())
-  await preparePrimaryHookContext(s, { ...ctx, session: s }, history)
+  const text = await preparePrimaryHookContext(s, { ...ctx, session: s }, history)
+  const data = pendingHookData(s.surface(), text)
+  return data ? estimateTokens(REQUEST_HOOK_DATA_HEADER) + estimateTokens(wrapNoteData(nonce, data, 0)) : 0
 }
 
 export async function freezePrimary(
@@ -229,7 +238,7 @@ export async function freezePrimary(
   const { model } = ctx
   const routeStamp = calibrationRouteFingerprint(s, model)
   const { inlineImageModel, contract, modelInput } = freezeRequestModel(s, model)
-  const prefix = await assembleRequestPrefix(view, ctx, op.meta.triggerSeq, p.history)
+  const prefix = await assembleRequestPrefix(view, ctx, op.meta.triggerSeq, p.history, 'projection')
   const disclosure = (visible: readonly SurfaceNode[], history = p.history) =>
     planDisclosure(
       view,
@@ -245,7 +254,6 @@ export async function freezePrimary(
   const offered = assembly
     ? assembly.plan.offered.map((name) => ctx.snapshot.byName.get(name)!)
     : prefix.disclosed
-  await appendHookData(view, prefix.untrustedContext)
   const { surface, imageIndices } = await attachmentSurface(s, p.surface)
   const runtime = s.d.requestMedia
   if (
@@ -283,6 +291,7 @@ export async function freezePrimary(
     surface,
     merged: structuredClone(prefix.merged),
     disclosed: [...offered],
+    hookData: prefix.untrustedContext,
     model,
     contract,
     nonce: t.nonce,
