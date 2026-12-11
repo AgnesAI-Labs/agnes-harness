@@ -263,7 +263,8 @@ it.each(['pending', 'busy', 'closed'] as const)(
 
 it.each([
   { rawReason: 'stop', missingUsage: false, accepted: true },
-  { rawReason: 'stop', missingUsage: false, accepted: false, unpriced: true },
+  // A deployment without a credits rate admits the summary on the ledger estimate, like primary inference.
+  { rawReason: 'stop', missingUsage: false, accepted: true, unpriced: true },
   { rawReason: 'length', missingUsage: false, accepted: false },
   { rawReason: 'stop', missingUsage: true, accepted: false },
 ])(
@@ -300,10 +301,9 @@ it.each([
     if (row.unpriced) delete s.d.provider.catalogPricing
     await s.requestCompaction({ actor, admissionId: 'paid' })
     await s.runCompaction()
-    expect(fake.requests).toHaveLength(row.unpriced ? 2 : 3)
+    expect(fake.requests).toHaveLength(3)
     const [paid] = await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })
-    if (row.unpriced) expect(paid).toBeUndefined()
-    else expect(paid?.data).toMatchObject({ ordinal: 1, segment: 0, attemptId: 'attempt-3' })
+    expect(paid?.data).toMatchObject({ ordinal: 1, segment: 0, attemptId: 'attempt-3' })
     const rows = await log.scan({ type: 'x/core/context-summary', limit: 2 })
     expect(
       rows.length,

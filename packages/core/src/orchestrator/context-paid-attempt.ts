@@ -214,7 +214,8 @@ async function recordAttempt(
             BINDING,
             {
               ...binding,
-              ...attempt,
+              // An unpriced deployment may report no pricing; the row stores only what was bound.
+              ...(attempt.pricing === undefined ? (({ pricing: _, ...rest }) => rest)(attempt) : attempt),
               ...(tree
                 ? {
                     tree: {

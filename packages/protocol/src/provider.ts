@@ -107,7 +107,9 @@ export interface Provider {
   /** Deployment pricing bound to the physical attempt. Implementing this capability makes its
    * quote authoritative for reservations. An unavailable quote refuses the reservation.
    * Ordinary v1 providers without the capability use their model record and the ledger projection.
-   * Paid structured compaction requires an authoritative quote. */
+   * A structured summary is quoted from it when it returns a price; when it returns none, the
+   * summary is admitted on the ledger projection like primary inference, unless a hard cap needs
+   * the exact price. */
   catalogPricing?(route: string, model: string): CatalogPricing | undefined
   /** Synchronous, offline upper bounds including contract, transport serialization and model framing. */
   localBounds?(req: RequestBody): RenderedBounds | undefined

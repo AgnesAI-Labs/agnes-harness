@@ -2634,3 +2634,23 @@ it('runs the primary step hook once when a later turn is queued during its check
   expect(step).toHaveBeenCalledOnce()
   expect(requests).toHaveLength(1)
 })
+
+it('admits a structured summary on estimates when the deployment declares no credits rate', async () => {
+  const { s, turn, requests, log, provider } = await isolatedSummary({
+    previousInput: 3900,
+    repeats: 1100,
+  })
+  // A deployment with no credits rate still publishes the catalogue hook; it prices nothing.
+  provider.catalogPricing = () => undefined
+  await turn('禁止重做 BOOK-33。')
+  s.preset.compaction.reserveTokens = 512
+  s.preset.model.contextWindow = { primary: 4096 }
+  await turn('请继续检查。')
+  const failed = await log.scan({ type: 'x/core/compaction-failed', limit: 4 })
+  expect(failed.map((e) => e.data)).toEqual([])
+  expect(requests.map((r) => r.kind)).toEqual(['inference', 'summary', 'inference'])
+  const [summary] = await log.scan({ type: 'x/core/context-summary', limit: 2 })
+  expect(JSON.stringify(summary?.data)).toContain('保留委托原文')
+  const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })
+  expect(attempt).toBeDefined()
+})

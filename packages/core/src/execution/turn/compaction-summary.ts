@@ -8,7 +8,6 @@ import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import type { Billing, InferenceEvent, RequestBody, ThinkingLevel } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
 import { reserveTreeBudgetHandle, type TreeReservationHandle } from '../../child/runtime-budget.js'
-import { summaryQuote } from '../../child/runtime-budget-quote.js'
 import {
   type PaidBinding,
   reservePaidAttempt,
@@ -28,7 +27,7 @@ import { resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl, TurnEndReason } from '../../step/session.js'
 import { checkProjectionHooks, countStructuredWire, inferenceAssembly } from './compaction-projection.js'
 import { recordSummaryUsage, summaryEvidence } from './compaction-receipt.js'
-import { classify, recordSummaryIntent, thrownFailure } from './compaction-summary-attempt.js'
+import { classify, recordSummaryIntent, summaryPrice, thrownFailure } from './compaction-summary-attempt.js'
 import { contextWindowFor } from './gate.js'
 import {
   assembleRequestPrefix,
@@ -610,16 +609,9 @@ async function summarize(
     tokensEstimate: priced ? forHold : forHold + output,
     model: target.model,
   })
-  const pricing = segment.paid && structuredClone(s.d.provider.catalogPricing?.(target.route, target.model))
-  let quote = projected.credits
-  if (segment.paid) {
-    try {
-      if (!pricing) return refuseSpend(s, segment)
-      quote = Math.max(quote, summaryQuote(s, target, forHold, output, pricing))
-    } catch {
-      return refuseSpend(s, segment)
-    }
-  }
+  const price = segment.paid && summaryPrice(s, target, projected.credits, forHold, output)
+  if (segment.paid && !price) return refuseSpend(s, segment)
+  const quote = price ? price.quote : projected.credits
   const cap = s.turnBudgetCap()
   if (retryAfterLength && cap !== null && quote > cap) return retryAfterLength
   const { allowed: spendAllowed, ended } = await summarySpendPermission(s, quote)
@@ -684,12 +676,7 @@ async function summarize(
               segment,
               effect.effectId,
               evidence,
-              (attempt) =>
-                spendAllowed() &&
-                !!pricing &&
-                canonicalJson(attempt.pricing ?? null) === canonicalJson(pricing) &&
-                canonicalJson(s.d.provider.catalogPricing?.(target.route, target.model) ?? null) ===
-                  canonicalJson(pricing),
+              (attempt) => spendAllowed() && !!price && price.sendable(attempt),
               tree.status === 'reserved' ? tree.handle : undefined,
               (error) => {
                 const budget = error instanceof CoreError && error.code === 'E_BUDGET'
