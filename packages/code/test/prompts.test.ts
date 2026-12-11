@@ -184,6 +184,16 @@ const PROMPT_TEXT: Record<string, string> = {
     'When the user specifies a strict format, length, word count or character count for the reply, return only the requested content. Omit unsolicited commentary, including preambles and self-check checklists.',
     '',
     'Before delivering, reconcile internal contradictions (including dates, times and totals) against the source and correct your output. Do not infer unstated facts from related information. When the source makes the answer clear, complete the correction yourself; ask the user only for a genuinely unresolved decision.',
+    '',
+    'For coding tasks, re-read the original task statement before giving a final answer. Check each explicit requirement',
+    'one by one against the actual result, including exact paths, filenames, output formats, command spelling and syntax,',
+    'required behavior, and files that must stay unchanged. Keep working if any requirement is unmet.',
+    '',
+    "Test beyond the happy path. Prefer the task's own tests or validators when available. Write and run checks for relevant",
+    'edge cases, including adversarial, out-of-order, duplicate, empty, and large inputs. Claim verification only for cases you ran and saw pass.',
+    '',
+    'If the task gives a time budget and much of it remains, spend that time hardening and testing the work.',
+    'Stop once the work is verified.',
   ].join('\n'),
   'tools-available': [
     'Use only tools offered in this request. When a capability is missing, use tool_search if offered, then tool_describe to load a matching deferred tool for subsequent requests. If the first search is inconclusive, try at most one more query with different keywords specific to the action. For plugin or Skill authoring, search for the version-matched authoring guide first, then describe the tools it recommends. Discovery grants no execution permission. If the capability is unavailable or still undiscovered, stop searching for it. Explain what is missing and complete independent parts of the request. Do not guess tool names or search past sessions for a capability. Filesystem, command and network access require the corresponding tools.',
@@ -348,11 +358,12 @@ it('composes deployment persona around plugin sections and makes full replacemen
     defaultSystemPrompt.compose({ fullOverride: 'replacement', personaPrefix: 'ambiguous' }, []),
   ).toThrow('conflicts')
   const defaults = defaultSystemPrompt.defaults()
-  expect(defaults.find((section) => section.id === 'persona')?.source).toBe('@agnes/code/prompts/persona.md')
-  const persona = defaults.find((section) => section.id === 'persona')!.text
-  expect(persona).not.toContain('re-read the original request and check each explicit requirement')
-  expect(persona).not.toContain('against the actual artifact')
-  expect(persona).not.toContain('compare exact content for equality, not just inclusion')
+  const personaSection = defaults.find((section) => section.id === 'persona')
+  expect(personaSection?.source).toBe('@agnes/code/prompts/persona.md')
+  const persona = personaSection?.text
+  expect(persona).toContain(
+    'For coding tasks, re-read the original task statement before giving a final answer.',
+  )
   expect(persona).toContain('Deliverable files contain only the requested content; put caveats in the reply.')
   expect(persona).toContain('complete requested content in the final reply unless the user or channel')
   expect(persona).toContain('asks for an acknowledgement only')
