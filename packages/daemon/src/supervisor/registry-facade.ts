@@ -3,6 +3,7 @@ import type { Disposer } from '@agnes/daemon-foundation/local/tail'
 import type { PreviewSnapshotEntry, PreviewUpdate, Registry } from '@agnes/daemon-foundation/registry'
 import { canAccessPermissionTurn, checkPermissionTurn } from '@agnes/daemon-foundation/registry'
 import type { SessionWorkspacePort } from '@agnes/daemon-foundation/storage/lister'
+import type { SessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
 import type { WorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
 import type { SessionEntry } from '@agnes/daemon-rpc/local/sessions'
 import type { HostSession } from '@agnes/host'
@@ -254,6 +255,31 @@ export class SupervisorRegistry implements Registry<SessionEntry> {
   }
   closeAll(): Promise<void> {
     return this.inner.closeAll()
+  }
+}
+
+/**
+ * Activates a fork child's reservation before the parent's worker starts the child: a child on a pinned
+ * context pipeline reads its own history through the owner/workspace binding while it starts. Returns
+ * the undo for a fork that then fails, which leaves the child reserved and not reachable by its owner.
+ */
+export function activateForkBeforeStart(
+  ownership: Pick<SessionPrincipalOwnership, 'resolve' | 'activateFork' | 'withdraw'>,
+  parent: string,
+  child: string,
+  principalId: string,
+  at: number,
+): () => void {
+  const pending = ownership.resolve(child) === undefined
+  if (!ownership.activateFork(parent, child, principalId, at))
+    throw rpcError('CAPABILITY_DENIED', { method: 'session.fork', reason: 'session owner unavailable' })
+  return () => {
+    if (!pending) return
+    try {
+      ownership.withdraw(child, principalId)
+    } catch {
+      // The fork failure is the answer; a failed withdrawal leaves a child the owner can retry.
+    }
   }
 }
 

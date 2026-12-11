@@ -21,6 +21,12 @@ export interface SessionPrincipalOwnership {
   creator(sessionId: string): SessionCreator | undefined
   ownsNewReservation(sessionId: string, principalId: string): boolean
   activateNew(sessionId: string, principalId: string): boolean
+  /**
+   * Returns this principal's active reservation, new or fork, to pending: for a create or fork that
+   * activated it so the session could start, and then failed. The key is left reserved, not reachable,
+   * and the same request can finish it.
+   */
+  withdraw(sessionId: string, principalId: string): boolean
   inherit(parentSessionId: string, childSessionId: string, principalId: string, boundarySeq: number): boolean
   activateFork(
     parentSessionId: string,
@@ -71,7 +77,7 @@ function unavailable(): Error {
 
 const isCreator = (value: unknown): value is SessionCreator => value === 'bundled-app'
 
-/** Durable insert-only ownership. Existing rows can be read or inherited, never reassigned. */
+/** Durable insert-only ownership. Existing rows can be read or inherited, never reassigned to another principal. */
 export class SessionPrincipalOwnershipIndex implements SessionPrincipalOwnership {
   private readonly table: TableHandle
 
@@ -167,6 +173,24 @@ export class SessionPrincipalOwnershipIndex implements SessionPrincipalOwnership
 
   activateNew(sessionId: string, principalId: string): boolean {
     return this.activate({ sessionId, principalId, kind: 'new' })
+  }
+
+  withdraw(sessionId: string, principalId: string): boolean {
+    if (!validIdentity(sessionId) || !validIdentity(principalId)) return false
+    try {
+      return this.table.transaction(() => {
+        const current = this.read(sessionId)
+        if (current?.principalId !== principalId) return false
+        if (current.state === 'pending') return true
+        this.table.exec(
+          "UPDATE session_principal_ownership SET reservation_state = 'pending' WHERE session_id = ? AND reservation_state = 'active'",
+          [sessionId],
+        )
+        return this.read(sessionId)?.state === 'pending'
+      })
+    } catch {
+      throw unavailable()
+    }
   }
 
   inherit(
@@ -367,6 +391,14 @@ export class MemorySessionPrincipalOwnership implements SessionPrincipalOwnershi
 
   activateNew(sessionId: string, principalId: string): boolean {
     return this.activate({ sessionId, principalId, kind: 'new' })
+  }
+
+  withdraw(sessionId: string, principalId: string): boolean {
+    if (!validIdentity(sessionId) || !validIdentity(principalId)) return false
+    const current = this.owners.get(sessionId)
+    if (current?.principalId !== principalId) return false
+    this.owners.set(sessionId, { ...current, state: 'pending' })
+    return true
   }
 
   inherit(

@@ -64,7 +64,7 @@ import { feedbackPorts } from './feedback-ports.js'
 import { registerOwnerInputReview } from './managed-input-review.js'
 import { registerManagedWorkspaceGrants } from './managed-workspace-grants.js'
 import { registerPluginRuntimeIngress } from './plugin-runtime-ingress.js'
-import { activateForkOwnership } from './registry-facade.js'
+import { activateForkBeforeStart, activateForkOwnership } from './registry-facade.js'
 import { detachArchivedSessionChannels, registerSessionMethods } from './session-methods.js'
 import { telemetrySurface } from './telemetry/wire.js'
 import { workspaceDeployments } from './workspace-deployments.js'
@@ -259,6 +259,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
       if (!Number.isSafeInteger(at) || at < 1)
         throw rpcError('SEMANTIC_REJECTED', { reason: 'fork boundary must be a completed turn/end' })
       const ownedChildKey = childKey ?? `agnes:fork:${randomUUID()}`
+      let undoActivation = () => {}
       try {
         if (sessionOwnership.resolve(sessionId)?.principalId !== ownerPrincipal) denyFork()
         if (!sessionOwnership.inherit(sessionId, ownedChildKey, ownerPrincipal, at)) denyFork()
@@ -273,17 +274,25 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
           // The child keeps every directory the parent had; admission checks the union as a whole.
           [...new Set([...(parentBinding.extraRoots ?? []), ...(additionalDirectories ?? [])])],
         )
+        undoActivation = activateForkBeforeStart(
+          sessionOwnership,
+          sessionId,
+          ownedChildKey,
+          ownerPrincipal,
+          at,
+        )
         const created = await supervisorRegistry.fork({
           parent: sessionId,
           at,
           childKey: ownedChildKey,
           binding: childBinding,
-          // The durable fork exists before activation; history replay requires its active owner.
+          // History replay requires the active owner; this confirms it still holds.
           beforeHistoryReplay: (key) => {
             if (!sessionOwnership.activateFork(sessionId, key, ownerPrincipal, at)) denyFork()
           },
           ...(credential === undefined ? {} : { credential }),
         })
+        undoActivation = () => {}
         const entry = await activateForkOwnership(supervisorRegistry, created, () =>
           sessionOwnership.activateFork(sessionId, created.key, ownerPrincipal, at),
         )
@@ -291,6 +300,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
         o.telemetry?.sessionCreated(entry.key, telemetrySurface(ep.conn, entry.key))
         return { result: { sessionId: entry.key } }
       } catch (error) {
+        undoActivation()
         if ((error as { code?: unknown }).code === 'E_LANE_BUSY')
           throw rpcError('SESSION_BUSY', { sessionId, reason: 'fork requires an idle parent' })
         throw error

@@ -187,6 +187,8 @@ export async function createSessionWithAdmission(
     if (error instanceof SessionAdmissionDenied) denyOwnership('session/new', requestedKey)
     throwSessionOpenRpcError(error, requestedKey)
   }
+  // Set when this request moved the reservation from pending to active, so a failure can move it back.
+  let activated = false
   try {
     c.signal.throwIfAborted()
     // Kept before the session opens, so its very first command already runs with it; the Host reads it on each command.
@@ -194,6 +196,13 @@ export async function createSessionWithAdmission(
     if (origin) {
       origin.afterBind(requestedKey)
       binding = await cx.workspaces.restoreBinding(requestedKey)
+    }
+    // Active before the session opens: a pinned context pipeline reads its own history through the
+    // owner/workspace binding while it starts, and that binding only counts once it is active.
+    if (reservedNew) {
+      const pending = ownership.resolve(requestedKey) === undefined
+      if (!ownership.activateNew(requestedKey, c.conn.principalId)) denyOwnership('session/new', requestedKey)
+      activated = pending
     }
     entry = await cx.registry.open({
       cwd: binding.canonicalRoot,
@@ -208,11 +217,17 @@ export async function createSessionWithAdmission(
       key: requestedKey,
       ...(c.conn.credential === undefined ? {} : { credential: c.conn.credential }),
     })
-    // Before activation: until the owner can reach the session, no prompt can run it unfiltered.
+    // Before session/new answers: the caller gets no session ID to prompt until the filter holds.
     if (toolFilter) await applyOpenToolFilter(cx, entry.key, toolFilter)
-    if (reservedNew && !ownership.activateNew(entry.key, c.conn.principalId))
-      denyOwnership('session/new', requestedKey)
   } catch (error) {
+    // A session/new that failed leaves the key as it found it: reserved, not reachable by its owner.
+    if (activated) {
+      try {
+        ownership.withdraw(requestedKey, c.conn.principalId)
+      } catch {
+        // The open failure is the answer; a failed withdrawal leaves the owner with a session it can retry.
+      }
+    }
     // A session that never came to be keeps no environment for the next one to open under this key.
     if (environment && reservedNew) await cx.sessionEnvironment?.release(requestedKey).catch(() => undefined)
     throwSessionOpenRpcError(error, requestedKey)
