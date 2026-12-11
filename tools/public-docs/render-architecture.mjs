@@ -61,7 +61,7 @@ const translations = {
     ],
     learn: ['ACROSS SESSIONS', 'What is learned settles into Harness memory and returns later'],
     learnModules: [
-      ['File memory', 'Markdown files people read and edit', 'Loaded each turn; writes can ask first'],
+      ['Memory', 'Markdown files people read and edit', 'Loaded each turn; writes can ask first'],
       [
         'Retrieval & knowledge',
         'Keyword-first search, optional vectors',
@@ -96,7 +96,7 @@ const translations = {
     footer:
       'FDE delivers at enterprise sites. MHS connects the physical world. Both run on the same foundation.',
     description:
-      'Animated AGH architecture with LLM reasoning, Agnes Sys1 judgment, Harness memory and MHS devices connected through AgnesHub. Clients reach the App Server. The Agent Runtime runs the agent loop, with Sys1 judgment and the RSI improvement loop beside it. Context assembly, context compaction and subagents act on every turn. File memory, retrieval and knowledge, and task lessons carry what was learned into later sessions. Controlled execution and observability apply throughout. Plugins extend the runtime, and the Router-Worker application is built from them. The same foundation supports enterprise FDE delivery and device integration.',
+      'Animated AGH architecture with LLM reasoning, Agnes Sys1 judgment, Harness memory and MHS devices connected through AgnesHub. Clients reach the App Server. The Agent Runtime runs the agent loop, with Sys1 judgment and the RSI improvement loop beside it. Context assembly, context compaction and subagents act on every turn. Memory, retrieval and knowledge, and task lessons carry what was learned into later sessions. Controlled execution and observability apply throughout. Plugins extend the runtime, and the Router-Worker application is built from them. The same foundation supports enterprise FDE delivery and device integration.',
   },
   'zh-CN': {
     title: 'Agnes Harness',
@@ -127,7 +127,7 @@ const translations = {
     ],
     learn: ['ACROSS SESSIONS · 越用越懂', '学到的沉淀进 Harness 记忆，带进之后的会话'],
     learnModules: [
-      ['文件记忆', '用户能读能改的 Markdown 文件', '每轮带入上下文，写入可设审批'],
+      ['记忆', '用户能读能改的 Markdown 文件', '每轮带入上下文，写入可设审批'],
       ['检索与知识', '关键词为主、向量可选的检索内核', '知识库的论断带证据、可更正'],
       ['任务经验 · RSI', '后台复盘会话，提炼经验条目', '校验通过后带进之后的会话'],
     ],
@@ -156,7 +156,7 @@ const translations = {
     mhsNote: '设备仅为示意 · 互锁与急停由设备负责',
     footer: 'FDE 服务企业现场，MHS 连接物理世界；两者运行在同一套底座上。',
     description:
-      'AGH 架构动画展示 LLM 推理、Agnes Sys1 判断、Harness 记忆与通过 AgnesHub 接入的 MHS 设备。客户端经 App Server 接入，运行时负责推进 Agent 循环，Sys1 判断与 RSI 改进循环在一旁运行。上下文组装、上下文压缩与子智能体作用于每一轮；文件记忆、检索与知识、任务经验把学到的内容带进之后的会话；受控执行与可观测贯穿全程。插件扩展运行时，Router-Worker 应用由插件构成。同一套底座支撑企业 FDE 交付与设备接入。',
+      'AGH 架构动画展示 LLM 推理、Agnes Sys1 判断、Harness 记忆与通过 AgnesHub 接入的 MHS 设备。客户端经 App Server 接入，运行时负责推进 Agent 循环，Sys1 判断与 RSI 改进循环在一旁运行。上下文组装、上下文压缩与子智能体作用于每一轮；记忆、检索与知识、任务经验把学到的内容带进之后的会话；受控执行与可观测贯穿全程。插件扩展运行时，Router-Worker 应用由插件构成。同一套底座支撑企业 FDE 交付与设备接入。',
   },
 }
 
