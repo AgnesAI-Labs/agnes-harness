@@ -221,10 +221,10 @@
 <rect x="84" y="1364" width="1032" height="62" rx="14" fill="rgba(56,214,255,0.05)" stroke="rgba(56,214,255,0.42)" stroke-width="1.4"/>
 <g transform="translate(103 1382) scale(1.0833333333333333)" fill="none" stroke="#38d6ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></g>
 <text x="144" y="1390" font-size="13.5" font-weight="800" fill="#38d6ff" letter-spacing="1.2">APPLICATIONS · ROUTER-WORKER</text>
-<text x="144" y="1411" font-size="13" font-weight="400" fill="#9aa6d8">The Superagent plugin: chat in, one session per task</text>
+<text x="144" y="1411" font-size="13" font-weight="400" fill="#9aa6d8">Superagent: called on GitHub or Feishu, one session per ticket</text>
 <rect x="544" y="1374" width="172" height="42" rx="12" fill="rgba(56,214,255,0.08)" stroke="rgba(56,214,255,0.4)" stroke-width="1.4"/>
 <g transform="translate(559 1384) scale(0.9166666666666666)" fill="none" stroke="#38d6ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></g>
-<text x="592" y="1400" font-size="13.5" font-weight="600" fill="#eef1ff">Feishu message</text>
+<text x="592" y="1400" font-size="13.5" font-weight="600" fill="#eef1ff">GitHub / Feishu</text>
 <rect x="738" y="1374" width="172" height="42" rx="12" fill="rgba(56,214,255,0.08)" stroke="rgba(56,214,255,0.4)" stroke-width="1.4"/>
 <g transform="translate(753 1384) scale(0.9166666666666666)" fill="none" stroke="#38d6ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12H9M9 12c4 0 3-6 7-6h4.5M9 12c4 0 3 6 7 6h4.5M18.5 4l2 2-2 2M18.5 16l2 2-2 2"/></g>
 <text x="786" y="1400" font-size="13.5" font-weight="600" fill="#eef1ff">Router</text>
