@@ -171,6 +171,19 @@ describe('primary plugin read status', () => {
     blockers: [],
     contributions: [],
   }
+  it('names the missing service or package in both status languages', () => {
+    const cases: [Partial<PackageInstalledDescriptor>, string][] = [
+      [{ actual: 'failed', actualReason: 'Missing required plugin services: fixtureStore.' }, 'fixtureStore'],
+      [{ blockers: [{ code: 'dependency', references: ['@example/provider'] }] }, '@example/provider'],
+    ]
+    for (const [patch, dependency] of cases) {
+      const result = projectPluginPrimaryStatus({ ...installed, ...patch })
+      expect(result).toMatchObject({ state: 'blocked', reasonCode: 'dependency-missing' })
+      expect(result.reason.en).toContain(dependency)
+      expect(result.reason['zh-CN']).toContain(dependency)
+    }
+  })
+
   it.each([
     [{ trusted: false, desired: 'installed-disabled' }, undefined, 'untrusted', 'trust-required', 'trust'],
     [

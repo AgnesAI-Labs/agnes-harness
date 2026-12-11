@@ -1,5 +1,9 @@
+import { missingPluginServices, pluginServiceFailureReason } from '@agnes/protocol/plugin-dependency'
+
 /** Public diagnostics classify failures without forwarding exception text, paths or credentials. */
 export function publicPluginFailureReason(reason: string): string {
+  const dependency = pluginServiceFailureReason(missingPluginServices(reason))
+  if (dependency) return dependency
   if (/missing[-_ ]?export|export.*(?:missing|not found|not (?:a )?function)/i.test(reason))
     return 'Plugin export is missing.'
   if (/api.*(?:range|mismatch|incompatib)|(?:range|mismatch).*api/i.test(reason))

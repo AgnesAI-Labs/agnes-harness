@@ -15,7 +15,7 @@ const revision = 'b'.repeat(64)
 const snap1 = `sha256-${'1'.repeat(64)}`
 const snap2 = `sha256-${'2'.repeat(64)}`
 
-function row(id: string, packageId: string, snapshotId: string) {
+function row(id: string, packageId: string, snapshotId: string, inject: string[] = []) {
   return createPluginRow({
     id,
     plugin: `${packageId}@${snapshotId}/main`,
@@ -24,6 +24,7 @@ function row(id: string, packageId: string, snapshotId: string) {
     entryRevision: snapshotId,
     extrasRevision: 'none',
     mountRevision: 'host-ordinary-row:v1',
+    inject,
   })
 }
 
@@ -112,6 +113,43 @@ const failFrame = (store: CompositeTargetStore, artifact: RuntimeTargetArtifact)
   })
 
 describe('package state after a failed target', () => {
+  it('names the missing service in a failed enable and after the target is reverted', async () => {
+    const service = 'fixtureStore'
+    const { activation, store } = setup({
+      settle: { timeoutMs: 500, intervalMs: 2 },
+      desiredFor: () =>
+        target([
+          row('ext:pkg-a/main', 'pkg-a', snap1),
+          row('ext:pkg-b/main', 'pkg-b', snap2, [service, 'otherService']),
+        ]),
+      deliver: (artifact, candidate) => {
+        candidate.qualifyFailed(1, artifact, {
+          generation: 1,
+          digest: artifact.digest,
+          identity: artifact.identity,
+          phase: 'dependency-missing',
+          message: JSON.stringify([
+            ['ext:pkg-b/main', [service, 'undeclared']],
+            ['ext:unrelated/main', ['otherService']],
+          ]),
+        })
+      },
+    })
+    const result = await activation.reconcile(input('pkg-b'))
+    const back = store.desired()!
+    store.qualifyConverged(1, back, report(back, ['ext:pkg-a/main']))
+    expect(result).toMatchObject({
+      actual: 'failed',
+      actualReason: 'Missing required plugin services: fixtureStore.',
+      error: { code: 'E_PACKAGE_STATE', fixHint: expect.stringContaining(service) },
+    })
+    expect(await stateOf(activation, 'pkg-b')).toMatchObject({
+      actual: 'failed',
+      actualReason: 'Missing required plugin services: fixtureStore.',
+    })
+    expect(await stateOf(activation, 'pkg-a')).toMatchObject({ actual: 'running' })
+  })
+
   it('requires worker confirmation for automatic rollback to a reviewed target', async () => {
     const { store, activation, first } = setup({ settle: { timeoutMs: 10, intervalMs: 2 } })
     store.publishDesired(bad())

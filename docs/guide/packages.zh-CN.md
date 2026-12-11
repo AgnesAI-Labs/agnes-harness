@@ -95,7 +95,7 @@ profile 的 `policy.capabilityCeiling` 在安装时检查每个插件声明的�
 | --- | --- |
 | 缺少导出 | 导出 `agnes.plugins` 指定的函数，核对 `package.json.exports`。 |
 | API 范围不兼容 | 安装兼容版本，或更新 Host。 |
-| 缺少 inject | 安装并启用必需服务的提供者。 |
+| 缺少 inject | 在「插件」页或 `agh package status` 查看缺失的服务名。安装并启用提供该服务的插件，再重试启用受影响的插件。 |
 | Schema 错误 | 按 schema 修正清单或配置。 |
 | 能力被策略拒绝 | 核对声明及 allow/deny；经授权修改后重试。 |
 | 前端加载失败 | 重新构建前端，核对声明路径，再刷新页面。 |

@@ -1,3 +1,4 @@
+import { escapeControl } from '@agnes/cli-tui'
 import type {
   PackageInstalledDescriptor,
   PackageOperation,
@@ -8,6 +9,7 @@ import type { NodeClient } from '@agnes/sdk'
 import { UsageError } from '../errors.js'
 import {
   activateReviewedPackage,
+  formatPackageOperation as formatOperation,
   formatPreview,
   inspectPackage,
   installPreview,
@@ -67,17 +69,12 @@ async function confirmInstalled(
   return io.confirmEnable ? io.confirmEnable(installed, action) : io.confirm(installed, action)
 }
 
-function formatOperation(operation: PackageOperation): string {
-  const installed = operation.installed
-  return [
-    `${operation.operation} ${operation.state} (${operation.progress}%)`,
-    ...(installed
-      ? [
-          `${installed.id}@${installed.version}`,
-          `desired ${installed.desired}; actual ${installed.actual}; trusted ${String(installed.trusted)}`,
-        ]
-      : []),
-  ].join('\n')
+function formatInstalled(entry: PackageInstalledDescriptor): string {
+  const summary = `${entry.id}@${entry.version} desired=${entry.desired} actual=${entry.actual} trusted=${entry.trusted}`
+  const status = entry.primaryStatus
+  return status?.reasonCode === 'dependency-missing'
+    ? `${summary} — ${escapeControl(status.reason.en).replace(/\s+/g, ' ')}`
+    : summary
 }
 
 function requireArg(args: readonly string[], index: number, usage: string): string {
@@ -186,12 +183,7 @@ export async function runPackageCommand(
       io.write(
         result.packages.length === 0
           ? 'No packages installed.'
-          : result.packages
-              .map(
-                (entry) =>
-                  `${entry.id}@${entry.version} desired=${entry.desired} actual=${entry.actual} trusted=${entry.trusted}`,
-              )
-              .join('\n'),
+          : result.packages.map(formatInstalled).join('\n'),
       )
       return
     }

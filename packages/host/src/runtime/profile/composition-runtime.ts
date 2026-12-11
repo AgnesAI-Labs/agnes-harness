@@ -23,7 +23,7 @@ import {
   sameGenerationSourceIdentity,
   withPackageVerification,
 } from '@agnes/package-manager'
-import type { PluginRow, RuntimeConvergenceRow, RuntimeTarget } from '@agnes/plugin-runtime/host'
+import type { PluginRow, RuntimeTarget } from '@agnes/plugin-runtime/host'
 import { createRuntimeGenerationHost, type PluginGenerationStatus } from '../generation/host.js'
 import { generationPackages, selectGenerationSources } from '../generation/packages.js'
 import { projectGenerationStatus } from '../generation/runtime-descriptor.js'
@@ -35,7 +35,6 @@ import type { Host, HostOptions } from '../lifecycle/host.js'
 import {
   assertHostPublication,
   createHostFacade,
-  HostDependencyMissing,
   type HostPublicationReport,
 } from '../lifecycle/host-facade.js'
 import { createHostCallQueue, createIdleCollection, generationIdleMs } from '../lifecycle/host-idle.js'
@@ -55,6 +54,7 @@ import {
 } from './agent-plan.js'
 import { createCompositionLiveStatus } from './composition-live-status.js'
 import { compositionPresets } from './composition-presets.js'
+import { publishToCompositions } from './composition-publication.js'
 import {
   type CompositionContainer as Container,
   effectiveCompositionTarget,
@@ -439,49 +439,13 @@ export async function createCompositionHost(
     operation: HostPublicationReport['operation'],
     apply: (container: Container) => Promise<unknown>,
   ): Promise<HostPublicationReport> => {
-    const results: HostPublicationReport['containers'][number][] = []
-    let failure: unknown
-    for (const container of containers.values()) {
-      // Skills, models and extension rows change a container outside the runtime target, so the next
-      // target is applied to it in full.
-      if (operation !== 'runtime-target') delete container.applied
-      try {
-        const report = await apply(container)
-        if (report && typeof report === 'object' && 'ok' in report && report.ok === false) {
-          const rows =
-            'rows' in report && Array.isArray(report.rows)
-              ? (report.rows as readonly RuntimeConvergenceRow[])
-              : []
-          const waiting = rows.filter((row) => row.state !== 'active' && row.state !== 'disabled')
-          if (
-            waiting.length &&
-            waiting.every(
-              (row) => row.state === 'pending' && /^waiting for services?: /.test(row.reason ?? ''),
-            )
-          )
-            throw new HostDependencyMissing()
-          throw new Error('Container did not converge; inspect ordinaryConvergence for row failures')
-        }
-        results.push({ compositionHash: container.tree.hash, status: 'applied' })
-      } catch (error) {
-        if (!(error instanceof HostDependencyMissing)) {
-          if (failure === undefined || failure instanceof HostDependencyMissing) failure = error
-        } else failure ??= error
-        results.push({ compositionHash: container.tree.hash, status: 'failed', error: String(error) })
-      }
-    }
+    const { report, failure } = await publishToCompositions(containers.values(), operation, apply)
     // Every session may read what changed, including a registry its next description subscribes to.
     liveStatus.markAll()
-    lastPublication = Object.freeze({
-      operation,
-      ok: results.every((result) => result.status === 'applied'),
-      recovery: 'retry-same-input',
-      ...(failure instanceof HostDependencyMissing ? { failurePhase: 'dependency-missing' as const } : {}),
-      containers: Object.freeze(results.map((result) => Object.freeze(result))),
-    })
+    lastPublication = report
     // Live-source admission adds composition isolation without changing legacy publication errors.
     if (legacyPublication && failure) throw failure
-    return lastPublication
+    return report
   }
   const publishAdapters = modelCatalogPublisher(initial.host, options, () => modelProfile)
   await publishAdapters()

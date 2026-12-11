@@ -97,7 +97,7 @@ The plugin's primary state describes its current version. A failed retained gene
 | --- | --- |
 | Missing export | Export the function named by `agnes.plugins`; verify `package.json.exports`. |
 | API range mismatch | Use a compatible plugin version or update the Host. |
-| Missing inject | Install and enable the required service provider. |
+| Missing inject | Check the service named in Plugins or `agh package status`. Install and enable a plugin that provides it, then retry enabling the affected plugin. |
 | Schema error | Correct the manifest/configuration to match its schema. |
 | Capability blocked | Review the declaration and administrator allow/deny policy; retry after an authorized change. |
 | Frontend load failure | Rebuild declared assets, check their paths, then reload the page. |

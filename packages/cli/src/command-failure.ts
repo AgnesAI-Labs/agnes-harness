@@ -46,11 +46,12 @@ const PACKAGE_FAILURES: Readonly<Record<string, string>> = {
   E_PACKAGE_BUSY: 'another operation is running on this package. Wait for it to finish, then retry.',
 }
 
-/** A failed package operation: map its known code (and the running-package blocker) to fixed text. */
+/** Render failed package operations using known codes and validated dependency hints. */
 export function safePackageFailureLine(error: unknown): string | undefined {
   if (!(error instanceof PackageOperationFailure)) return undefined
   if (error.rollbackMessage) return error.rollbackMessage
   if (!error.code) return undefined
+  if (error.dependencyHint) return `${error.code}: ${error.dependencyHint}`
   if (error.code === 'E_PACKAGE_STATE' && error.blockerReferences.includes('package-running'))
     return 'E_PACKAGE_STATE: the package is still running. Run `agh package disable <id>`, wait until it stops, then retry.'
   if (error.blockerCodes.includes('profile')) {
@@ -118,7 +119,14 @@ export function reportCommandFailure(
   if (packageFailure !== undefined && e instanceof PackageOperationFailure) {
     io.stderr.write(
       json
-        ? `${JSON.stringify({ error: { code: e.code, blockers: e.blockerCodes, operationId: e.operationId } })}\n`
+        ? `${JSON.stringify({
+            error: {
+              code: e.code,
+              blockers: e.blockerCodes,
+              operationId: e.operationId,
+              ...(e.dependencyHint ? { fixHint: e.dependencyHint } : {}),
+            },
+          })}\n`
         : `${packageFailure}\n`,
     )
     return ExitCode.ERROR

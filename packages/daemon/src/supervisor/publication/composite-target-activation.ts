@@ -22,6 +22,8 @@ import type {
   RuntimePinDescriptor,
   RuntimePinReleaseResult,
 } from '@agnes/protocol'
+import { pluginFailureHelp } from '@agnes/protocol'
+import { pluginServiceFailureHint, pluginServiceFailureReason } from '@agnes/protocol/plugin-dependency'
 import { idle, type SettleOptions, settle } from './composite-target-settle.js'
 import { providerSelectionFacts, type ReadProviderSelections } from './provider-selection-facts.js'
 import { type createRuntimePinCoordinator, referencedRuntimePins } from './runtime-pin-coordinator.js'
@@ -181,11 +183,17 @@ function observation(
   const held = packageId ? options.store.packageFailure(packageId) : undefined
   if (packageId && held) {
     if (!confirmedRunning(options.store, options.workerGeneration?.(), packageId))
-      return { actual: 'failed', actualReason: held.phase }
+      return {
+        actual: 'failed',
+        actualReason: pluginServiceFailureReason(held.missingServices ?? []) ?? held.phase,
+      }
     // A mark the failure left on a package that turned out to run fine does not outlive that.
     options.store.clearPackageFailure(packageId)
   }
-  if (view.failurePhase) return withPackageIdentity(options, packageId, 'failed', view.failurePhase)
+  if (view.failurePhase) {
+    const missing = packageId && pluginServiceFailureReason(options.store.missingServices(packageId))
+    return withPackageIdentity(options, packageId, 'failed', missing || view.failurePhase)
+  }
   if (packageId && options.contributions) {
     const contributions = options.contributions(packageId) ?? []
     const surfaceRunningRevision = options.surfaceRunningRevision?.(packageId)
@@ -412,7 +420,16 @@ export function createCompositeTargetActivation(
         (outcome === 'superseded' && options.store.packageFailure(input.packageId)?.digest === next.digest)
       if (failedTarget) {
         await options.revertFailedDesired?.()
-        return { ...observation(options, input.packageId), error: unavailable }
+        const fixHint = pluginServiceFailureHint(
+          pluginServiceFailureReason(options.store.missingServices(input.packageId, next.digest)),
+        )
+        const observed = observation(options, input.packageId)
+        return {
+          ...observed,
+          error: fixHint
+            ? { ...unavailable, ...pluginFailureHelp('dependency-missing'), fixHint }
+            : unavailable,
+        }
       }
       if (input.rollbackTargetDigest !== undefined && outcome !== 'converged')
         return { ...observation(options, input.packageId), error: unavailable }

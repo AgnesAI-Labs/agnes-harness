@@ -1,4 +1,5 @@
 import type { PackageInstalledDescriptor } from '@agnes/protocol'
+import { requiredPluginDependencyPrefix } from '@agnes/protocol/plugin-dependency'
 import { useId } from 'react'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
@@ -93,11 +94,19 @@ export function PluginPrimaryStatus({
   const reason = t(reasonKey)
   // Only nominal enabled/disabled rows without retained older generations omit extra copy.
   const nominal = reasonCode === 'ready' || reasonCode === 'disabled'
-  const mcpReason =
-    reasonCode === 'mcp-required' && status?.reason
+  const namesDependency =
+    reasonCode === 'dependency-missing' && status?.reason.en.startsWith(requiredPluginDependencyPrefix)
+  const setupReason =
+    (reasonCode === 'mcp-required' || namesDependency) && status?.reason
       ? (locale === 'zh-CN' ? status.reason['zh-CN'] : status.reason.en) || status.reason.en
       : undefined
-  const explanation = nominal ? '' : mcpReason ? mcpReason : reason !== reasonKey ? reason : t('unconfirmed')
+  const explanation = nominal
+    ? ''
+    : setupReason
+      ? setupReason
+      : reason !== reasonKey
+        ? reason
+        : t('unconfirmed')
   const hasAction = Boolean(status && status.nextAction !== 'none' && action)
   const quiet =
     presentation === 'installed-row' &&

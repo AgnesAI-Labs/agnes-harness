@@ -238,6 +238,14 @@ export function runtimeTargetFailurePhase(error: unknown): string {
 
 /** Preserve the plugin's original refusal through Host transaction wrappers; the admin redacts it. */
 export function runtimeTargetFailureMessage(error: unknown): string {
+  const missingServices =
+    error instanceof HostDependencyMissing
+      ? error.missingServices
+      : error instanceof HostPublicationError
+        ? error.report.missingServices
+        : undefined
+  // The supervisor attributes these observations against the qualified target's row declarations.
+  if (missingServices?.length) return JSON.stringify(missingServices)
   const seen = new Set<unknown>()
   let cause: unknown = error
   for (let depth = 0; depth < 8 && cause instanceof Error && !seen.has(cause); depth++) {
