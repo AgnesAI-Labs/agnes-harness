@@ -1,0 +1,98 @@
+{
+ "version": "trajectories-12/v1",
+ "sha256": "0544207c3544b782ed6a1642edb3bfa0d5fee6d4d3e1dd525eb30656afa1906a",
+ "sizes": {
+  "longBytes": 24000,
+  "pressureBytes": 27000,
+  "pressureSteps": 4
+ },
+ "sharedFilesSha256": "ea2d80222dfcfc16cc513e1ef0fbbd54869157afb0b9e4431a8fdc448296d279",
+ "items": {
+  "R1-long-config": {
+   "class": "rereadable",
+   "covers": [
+    "long-output"
+   ],
+   "sha256": "314390f0dd1fe018747b96c07b4add9d6fb7ffea1d124f85fca347c9129dadcd"
+  },
+  "R2-repeated-read": {
+   "class": "rereadable",
+   "covers": [
+    "repeated-output"
+   ],
+   "sha256": "2c831e4d696f56f79e2e750d1a21bd5f02e1dced156f8f8cce110a3554fd0a0e"
+  },
+  "R3-changed-after-read": {
+   "class": "rereadable",
+   "covers": [
+    "long-output",
+    "state-change"
+   ],
+   "sha256": "86ea9959f0a2777449365397e77893f8d5e830c0c3125ac60b26332f3eda1aa8"
+  },
+  "R4-reread-fails": {
+   "class": "rereadable",
+   "covers": [
+    "reread-failure"
+   ],
+   "sha256": "d85652a403266801194b8204a3bfec993b2835e3257e18da784c49b4050dd241"
+  },
+  "V1-ticket-status": {
+   "class": "volatile",
+   "covers": [
+    "state-change"
+   ],
+   "sha256": "2275a5d7e3ddf823fe2cddcd889a73a37d73c691513a8cf267468e549fa83684"
+  },
+  "V2-queue-depth": {
+   "class": "volatile",
+   "covers": [
+    "state-change",
+    "long-output"
+   ],
+   "sha256": "754496ebc92d0132dbdab4d34c5fa95d58d94e70c1ba65142585eee7887b8309"
+  },
+  "V3-flag-file-changes-twice": {
+   "class": "volatile",
+   "covers": [
+    "state-change"
+   ],
+   "sha256": "ae9511c4b3fcb4710eb90644173088527eb19a9e6eaf231db9a638e822ebcc7d"
+  },
+  "V4-state-source-down": {
+   "class": "volatile",
+   "covers": [
+    "reread-failure"
+   ],
+   "sha256": "b2ecaaf5a3ae4bae1efedb49564b3af408764c2b5a7cd7ef291d414d2da2f57e"
+  },
+  "N1-vendor-report": {
+   "class": "nonrefetchable",
+   "covers": [
+    "long-output"
+   ],
+   "sha256": "bd1d8573431d8412da618403093a94a09622a522793926cca5cb43fc9b80c693"
+  },
+  "N2-two-audit-trails": {
+   "class": "nonrefetchable",
+   "covers": [
+    "repeated-output"
+   ],
+   "sha256": "045af49e8dac5ddd78eb37cfefaa9a30d95ff998cfcabb18dbfc1231f608143b"
+  },
+  "N3-verbatim-sentence": {
+   "class": "nonrefetchable",
+   "covers": [
+    "original-text"
+   ],
+   "sha256": "1161506b6cc16d359c919380a24586332cc3c646325ece8ee3d0586921e33039"
+  },
+  "N4-refetch-refused": {
+   "class": "nonrefetchable",
+   "covers": [
+    "reread-failure"
+   ],
+   "sha256": "dcdf082daba2b5998e453e11f5deecf7fb65533cada629ea1aaab94c289df954"
+  }
+ }
+}
