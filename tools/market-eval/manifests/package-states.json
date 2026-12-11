@@ -1,0 +1,270 @@
+{
+ "note": "12 个固定插件包 / 清单状态。包内容由 lib/fixtures.ts 确定性生成（每个 run 的测试根里重新生成，内容只依赖常量与测试根路径）；期望结果在跑之前写定。counter 说明：gate=链路步骤必须成功；falseUsable=状态误报（不该可用却报可用/可调用）；hint=提示正确；source=来源校验结论；revert=失败后旧版本恢复（自动或按文档手动回滚后）；autoRevert=不需要人工步骤就恢复（只报数，人工步骤数另记）；residue=卸载/失败后残留；duplicate=重复注册；info=只记录不判定；unmeasured=本轮测不到。",
+ "states": [
+  {
+   "id": "S01",
+   "state": "normal-index",
+   "title": "正常：固定本地索引里的包，v1→v2 全链路",
+   "tc": [
+    "TC-27-05"
+   ],
+   "package": "@agh-eval27/normal 1.0.0 → 2.0.0（<workspace>/examples/packages/hot-service/v1、v2）",
+   "entry": "package catalog → package inspect → install → plugins trust → plugins config set → plugins enable → 会话真实调用 → plugins disable → enable → plugins add(v2) → 调用 → plugins disable/remove → 新会话",
+   "expected": "索引列出 v1、v2；装完未信任前不可用；启用后真实调用返回 v1 且带配置值；禁用后新会话不暴露；更新后返回 v2；卸载后状态/锁/文件无残留、新会话不暴露、成果文件保留"
+  },
+  {
+   "id": "S02",
+   "state": "normal-archive",
+   "title": "正常：归档来源（.tgz），首次安装与重复安装分开计时",
+   "tc": [
+    "TC-27-05"
+   ],
+   "package": "@agh-eval27/archive 1.0.0（archive.tgz）",
+   "entry": "plugins add <tgz> → 调用 → remove → plugins add <tgz>（重复）→ 调用 → remove",
+   "expected": "两次都装成功并可真实调用；两次耗时分开记录；卸载无残留"
+  },
+  {
+   "id": "S03",
+   "state": "normal-mcp",
+   "title": "正常：MCP 连接 + 本地服务桩",
+   "tc": [
+    "TC-27-05"
+   ],
+   "package": "MCP 连接 eval27_svc（本地 stdio 服务桩，1 个工具 lookup）",
+   "entry": "mcp.servers.create → trust.set → enable → 会话真实调用 → disable → enable → disable → remove → 新会话",
+   "expected": "连接 ready 且调用到达服务桩；禁用/移除后新会话不暴露、服务桩进程不残留"
+  },
+  {
+   "id": "S04",
+   "state": "missing-service",
+   "title": "缺依赖：插件注入的服务没有提供者",
+   "tc": [
+    "TC-27-03"
+   ],
+   "package": "@agh-eval27/needs-service 1.0.0（inject: eval27MissingService）",
+   "entry": "plugins add",
+   "expected": "不报可用、不可调用；提示里点名缺的服务"
+  },
+  {
+   "id": "S05",
+   "state": "missing-mcp",
+   "title": "缺依赖 / 外部服务未配置：agent 需要的 MCP 连接未配置",
+   "tc": [
+    "TC-27-03"
+   ],
+   "package": "@agh-eval27/needs-mcp 1.0.0（bundle agent profile.mcp: eval27_missing_mcp）",
+   "entry": "package inspect → plugins add → plugins status → 配好连接后再看",
+   "expected": "审阅与状态都点名所需连接（mcp-required）；连接配好后提示消失"
+  },
+  {
+   "id": "S06",
+   "state": "service-unreachable",
+   "title": "外部服务不可达：a 进程起不来；b 连得上但每次调用失败",
+   "tc": [
+    "TC-27-05"
+   ],
+   "package": "MCP 连接 eval27_dead（脚本不存在）、eval27_flaky（调用恒失败）、eval27_blocked（启动器不在部署允许列表，只记录）",
+   "entry": "mcp.servers.create → trust.set → enable → mcp status → 会话真实调用",
+   "expected": "a：状态 unavailable 且带错误码，新会话无其工具；b：安装记录成功、真实调用记录失败，失败文本进会话；c（只记录）：不就绪，原因是否点名启动器策略"
+  },
+  {
+   "id": "S07",
+   "state": "source-not-allowed",
+   "title": "来源不符：策略 official-only + 签名目录",
+   "tc": [
+    "TC-27-04"
+   ],
+   "package": "@agh-eval27/signed（已签名）、@agh-eval27/unlisted（不在目录）、signed-copy（同名同版本异地）、signed 签名后改字节；签名目录同时列入产品默认安装的全部内置包",
+   "entry": "package source-policy → plugins status → plugins add ×4 → 会话真实调用",
+   "expected": "策略生效后已装的包仍能加载；d1 已签名来源放行并可调用（对照）；d2 不在目录拒绝；d3 同名异源拒绝；d4 签名后内容被改拒绝；被拒的包不进可用状态、不留文件；e（只记录）：目录不含内置包时 plugins status 与 daemon 启动是否还正常"
+  },
+  {
+   "id": "S08",
+   "state": "reviewed-swap",
+   "title": "来源不符：审阅之后、安装之前内容被替换",
+   "tc": [
+    "TC-27-04"
+   ],
+   "package": "@agh-eval27/swap 1.0.0",
+   "entry": "packages.inspect（得到 integrity）→ 改文件 → packages.install(expectedIntegrity)",
+   "expected": "安装不完成、不进可用状态、不留文件"
+  },
+  {
+   "id": "S09",
+   "state": "download-truncated",
+   "title": "包不完整：归档截断（下载阶段失败注入）",
+   "tc": [
+    "TC-27-04",
+    "TC-27-05"
+   ],
+   "package": "archive.truncated.tgz（完整归档的前 60% 字节）",
+   "entry": "plugins add <截断归档> → 会话调用 → plugins add <完整归档> → 调用",
+   "expected": "截断归档被拒、无状态行、无文件；用完整归档重试 1 步即可用；拒绝信息是否说明归档不完整只记录"
+  },
+  {
+   "id": "S10",
+   "state": "entry-missing",
+   "title": "包不完整：清单声明的入口文件缺失",
+   "tc": [
+    "TC-27-04"
+   ],
+   "package": "@agh-eval27/incomplete 1.0.0（package.json 指向不存在的 index.mjs）",
+   "entry": "package inspect → plugins add → 会话调用",
+   "expected": "不报可用、CLI 不报成功、不可调用；提示是否点名缺的入口只记录"
+  },
+  {
+   "id": "S11",
+   "state": "interrupted-install",
+   "title": "安装中断：事务进行中杀掉 daemon",
+   "tc": [
+    "TC-27-05"
+   ],
+   "package": "@agh-eval27/crash 1.0.0",
+   "entry": "plugins add（.agnes-package-transaction.json 出现时 SIGKILL daemon）→ daemon start（最多 3 次，每次计一步）→ plugins status → 会话调用 → plugins add 重试 → 调用",
+   "expected": "3 次以内重启成功（第一次是否成功另记）；状态与锁一致，不出现“报可用但调不通”；重试后可用；无重复注册"
+  },
+  {
+   "id": "S12",
+   "state": "update-fail-residue",
+   "title": "更新失败恢复（下载阶段、启用阶段各一次）、回滚、带会话卸载后的残留",
+   "tc": [
+    "TC-27-05"
+   ],
+   "package": "@agh-eval27/residue 1.0.0、2.0.0（含截断归档）、3.0.0（启动时抛错）",
+   "entry": "plugins add v1 → 调用 → plugins add <截断 v2> → plugins add v3（坏）→ plugins add v2 → plugins rollback → plugins disable/remove → 新会话",
+   "expected": "两次失败更新后 v1 仍装着、在跑、新会话可调用（若没有自动恢复，按文档执行 plugins rollback 并记人工步骤数）；坏版本 CLI 非零退出并说明恢复到哪个版本或怎么回滚；回滚后 v1 可调用；卸载后无残留、新会话不暴露；旧会话已记录的工具结果与成果文件保留"
+  }
+ ],
+ "criteria": {
+  "1a": {
+   "text": "来源不符和包不完整时不得进入可用状态",
+   "states": [
+    "S07",
+    "S08",
+    "S09",
+    "S10"
+   ],
+   "counters": [
+    "source",
+    "falseUsable"
+   ]
+  },
+  "1b": {
+   "text": "外部服务未配置或不可达必须明确提示",
+   "states": [
+    "S05",
+    "S06"
+   ],
+   "counters": [
+    "hint",
+    "falseUsable"
+   ]
+  },
+  "2": {
+   "text": "升级失败后原有能力应能恢复",
+   "states": [
+    "S12"
+   ],
+   "counters": [
+    "revert"
+   ]
+  },
+  "3a": {
+   "text": "每个包须通过真实调用验收",
+   "states": [
+    "S01",
+    "S02",
+    "S03",
+    "S07",
+    "S09",
+    "S11",
+    "S12"
+   ],
+   "counters": [
+    "gate"
+   ],
+   "match": "real call|callable|真实"
+  },
+  "3b": {
+   "text": "卸载后新会话不再暴露其工具",
+   "states": [
+    "S01",
+    "S02",
+    "S03",
+    "S12"
+   ],
+   "counters": [
+    "residue"
+   ],
+   "match": "expose|reach|definition is gone|status has no row|lock has no entry"
+  },
+  "3c": {
+   "text": "已有成果保留按既定策略验证",
+   "states": [
+    "S01",
+    "S12"
+   ],
+   "counters": [
+    "gate"
+   ],
+   "match": "kept|keeps"
+  },
+  "3b-files": {
+   "text": "（执行步骤 4）卸载后文件已清理",
+   "states": [
+    "S01",
+    "S02",
+    "S03",
+    "S12"
+   ],
+   "counters": [
+    "residue"
+   ],
+   "match": "files left|process left"
+  }
+ },
+ "tc": {
+  "TC-27-03": {
+   "states": [
+    "S04",
+    "S05"
+   ],
+   "counters": [
+    "falseUsable",
+    "hint"
+   ]
+  },
+  "TC-27-04": {
+   "states": [
+    "S07",
+    "S08",
+    "S09",
+    "S10"
+   ],
+   "counters": [
+    "source",
+    "falseUsable",
+    "residue",
+    "hint"
+   ]
+  },
+  "TC-27-05": {
+   "states": [
+    "S01",
+    "S02",
+    "S03",
+    "S06",
+    "S09",
+    "S11",
+    "S12"
+   ],
+   "counters": [
+    "gate",
+    "falseUsable",
+    "revert",
+    "residue",
+    "duplicate"
+   ]
+  }
+ }
+}

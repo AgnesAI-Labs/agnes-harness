@@ -1,0 +1,1328 @@
+{
+ "upstream": {
+  "repo": "https://github.com/Accenture/mcp-bench",
+  "commit": "7a8eaeae83a842a2949080acc5473f65e1569daf",
+  "tarballSha256": "fe58a00243a017c077f38f689e2eea25ca6638b4fc669b170eacfbc0e3443989"
+ },
+ "selectionRule": "All tasks of the 2-server groups whose servers are all among the seven ported servers, then all tasks of the 3-server groups whose servers are all among the seven, then the _000 single-server task of each ported server in the order Math MCP, Unit Converter, Scientific Computing, Time MCP, Medical Calculator, Wikipedia, FruityVice; upstream file order inside the first two steps.",
+ "tasks": [
+  {
+   "id": "scientific_computing_math_mcp_000",
+   "group": "multi_2server",
+   "upstreamFile": "tasks/mcpbench_tasks_multi_2server_runner_format.json",
+   "servers": [
+    "Scientific Computing",
+    "Math MCP"
+   ],
+   "serverIds": [
+    "scientific-computing",
+    "math-mcp"
+   ],
+   "fuzzyDescription": "I’m working on a mini portfolio analysis for a class project and could use some help untangling the math. I’ve got three assets with expected returns of 0.08, 0.12 and 0.10, and I estimated their covariance matrix as:\n\n[0.04 0.006 0.014  \n 0.006 0.09 0.02  \n 0.014 0.02 0.16]\n\nWhen I peeked at the determinant, I worried it might be zero or really small, so I thought I might gently bump the whole matrix by 0.1% until it’s safely nonzero. After that, I’d like to get its eigenvalues and eigenvectors, figure out the largest and smallest eigenvalue, and compute the condition number. If it turns out to be over 100, I’ll need to go the SVD route and build a pseudoinverse; otherwise a regular inverse should do. Once I’ve got whichever inverse is appropriate, I want to multiply it by the return vector [0.08, 0.12, 0.10] to see what portfolio weights pop out. I’m also curious to project the return vector onto the principal eigenvector (the one tied to the biggest eigenvalue) and then verify my weights sum to 1 by dotting them with [1,1,1].\n\nCould you walk me through all of that and give me the actual numbers? Specifically:  \n• The nonzero determinant after any tiny scaling  \n• The condition number  \n• Whether you ended up using an inverse or a pseudoinverse  \n• The full inverse (or pseudoinverse) matrix  \n• The final weight vector  \n• The projected return onto that top eigenvector  \n• And the dot‐product sum of the weights  \n\nI really need concrete figures—no hand-waving—because I have to show this to my professor and can’t just say “it works out.” Thanks!",
+   "taskDescription": "You are given a 3×3 covariance matrix for three financial assets and a 3×1 expected returns vector. Perform the following steps:\n1. Create the covariance matrix named “cov_matrix” with values [0.04, 0.006, 0.014, 0.006, 0.09, 0.02, 0.014, 0.02, 0.16].\n2. Create the expected returns vector named “exp_returns” with values [0.08, 0.12, 0.10].\n3. View “cov_matrix” to verify its contents.\n4. Compute the determinant of “cov_matrix”.\n   • If the determinant is zero, scale “cov_matrix” in place by a factor of 1.001 and recompute the determinant until it is non-zero.\n5. Compute eigenvalues and right eigenvectors of the (possibly scaled) “cov_matrix”.\n6. Identify the largest and smallest eigenvalues, then compute the condition number = (largest)/(smallest) using Math MCP division.\n   • If the condition number > 100, compute the SVD of “cov_matrix”, then assemble its pseudoinverse by computing 1/singular values (Math MCP division), forming a diagonal matrix, and multiplying V^T, diagonal, and U^T via multiply_matrices and transpose.\n   • Otherwise, compute the regular matrix inverse of “cov_matrix”.\n7. Multiply the inverse or pseudoinverse by “exp_returns” to compute the portfolio weight vector “weights”.\n8. Project “exp_returns” onto the principal eigenvector (the eigenvector corresponding to the largest eigenvalue) using vector_project, naming the result “proj_return”.\n9. Cross-validate that the weights sum to 1 by taking the dot product of “weights” with a ones vector [1,1,1] using vector_dot_product.\n\nProvide:\n- The nonzero determinant after any scaling.\n- The condition number.\n- Whether you used inverse or pseudoinverse.\n- The final inverse or pseudoinverse matrix.\n- The weight vector “weights”.\n- The projected return “proj_return”.\n- The dot-product sum of weights.",
+   "dependencyAnalysis": "Inherent dependencies: create_tensor produces both the 3×3 covariance matrix and the 3×1 returns vector, which view_tensor reads. The determinant tool consumes the covariance tensor. The determinant output controls whether scale_matrix is called (if det=0). After scaling, determinant is recomputed on the updated tensor. compute_eigen reads the (possibly scaled) covariance matrix and yields eigenvalues and eigenvectors. Scenario-based branching: the eigenvalue array is processed by selecting max and min values and passed to Math MCP:division to compute the condition number. A decision point tests if condition number>100; if true, svd_decompose is invoked and its output (U, S, V^T) is used with transpose and multiply_matrices and Math MCP:division (for 1/S) to assemble the pseudoinverse. If false, matrix_inverse is invoked. The chosen inverse or pseudoinverse is then multiplied with the returns vector via multiply_matrices. vector_project projects the returns onto the principal eigenvector. Finally, vector_dot_product cross-validates the weight sum. Cross-server dependencies: Sci Computing eigenvalues feed into Math MCP division; the scalar condition number from Math MCP determines which Sci Computing matrix inversion workflow to follow. The entire workflow is sequential with a key decision branch at step 6, but includes iterative loops (re-scaling until det≠0) and cross-validation at the end.",
+   "upstreamDistractionServers": [
+    "Bibliomantic",
+    "Context7",
+    "FruityVice",
+    "Hugging Face",
+    "Movie Recommender",
+    "NASA Data",
+    "National Parks",
+    "OpenAPI Explorer",
+    "Reddit",
+    "Wikipedia"
+   ],
+   "referenceTools": [
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "determinant"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "multiply_matrices"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "transpose"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "vector_project"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "vector_dot_product"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "create_tensor"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "view_tensor"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "scale_matrix"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "compute_eigen"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "svd_decompose"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "matrix_inverse"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "division"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "sum"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "max"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "min"
+    }
+   ],
+   "sha256": "bbe9872f1b337d636c7fd74d166f3d281d5437954acd90559b01ebd7d61fa3e8"
+  },
+  {
+   "id": "scientific_computing_math_mcp_001",
+   "group": "multi_2server",
+   "upstreamFile": "tasks/mcpbench_tasks_multi_2server_runner_format.json",
+   "servers": [
+    "Scientific Computing",
+    "Math MCP"
+   ],
+   "serverIds": [
+    "scientific-computing",
+    "math-mcp"
+   ],
+   "fuzzyDescription": "I’m working on a linear algebra exercise for my thesis advisor and could really use some hard numbers. I’ve got two 3×3 matrices—one is  \n[4, 2, 1; 0, 3, –1; 2, 0, 1]  \nand the other is  \n[1, 0, 2; 0, 2, 0; 1, 0, 1]—plus the vector [1, 2, 3].  \n\nWhat I’m trying to do is mix those matrices together, invert that second one, multiply it all out, and then dig into its eigenvalues, eigenvectors, and singular values so I can calculate the condition number. If that condition number comes out above 5.0, I need to scale the matrix by exactly 1 over that number to stabilize it, then check again to make sure it’s under 5. After that I want to switch into the eigenvector basis of the scaled matrix, project my [1, 2, 3] vector onto the top eigenvector, take the dot product with the original [1, 2, 3], and finish by finding the rank and determinant of the scaled matrix.  \n\nCould you walk me through all the key results—every intermediate matrix (sum, inverse, etc.), the eigen- and singular-value details, the original and (if needed) adjusted condition numbers with the exact scaling factor, the basis-transformed matrix, the projection vector, the dot product, plus the final rank and determinant—so I’ve got real data to back up my write-up?\n\nPlease ensure all findings are supported by concrete data and verifiable sources. I need specific numbers and evidence, not generalizations.",
+   "taskDescription": "You are given two 3×3 matrices A and B and a 3-element vector v:\n\n• Matrix A: [[4, 2, 1], [0, 3, -1], [2, 0, 1]]\n• Matrix B: [[1, 0, 2], [0, 2, 0], [1, 0, 1]]\n• Vector v: [1, 2, 3]\n\nPerform the following steps, using the provided Scientific Computing and Math MCP tools in sequence:\n\n1. Create tensors A, B, and v in the tensor store.\n2. Compute C = A + B (element-wise addition).\n3. Compute D = C – A (element-wise subtraction).\n4. Compute the inverse of B, B_inv = B⁻¹.\n5. Compute E = D @ B_inv (matrix multiplication).\n6. Compute the eigenvalues and eigenvectors of E.\n7. Perform SVD on E to obtain its singular values.\n8. Compute the condition number κ(E) = (largest singular value)/(smallest singular value) using Math MCP division.\n9. If κ(E) > 5.0, scale E in place by factor α = 1/κ(E) (so the new condition number ≤ 1). Otherwise, leave E unchanged. Use Math MCP division to compute α and Scientific Computing scale_matrix to apply it.\n10. Rename or view the (possibly) scaled matrix as E_scaled. Perform a fresh SVD on E_scaled and recompute κ(E_scaled) to confirm κ(E_scaled) ≤ 5.0.\n11. Change the basis of E_scaled into its eigenvector basis (the Q from the eigen decomposition) using change_basis.\n12. Project the original vector v onto the first eigenvector of E using vector_project.\n13. Compute the dot product between that projection and the original v using vector_dot_product.\n14. Compute the rank and determinant of E_scaled.\n15. Aggregate and return a JSON object with:\n   • eigenvalues (list), eigenvectors (matrix)\n   • original κ(E) and new κ(E_scaled)\n   • whether scaling was applied and the scale factor α\n   • the new basis representation of E_scaled\n   • the projection vector and dot product result\n   • the rank and determinant of E_scaled\n\nThe task must be executed step-by-step, respecting each tool’s input/output dependencies and performing the conditional scaling branch exactly once based on the computed condition number.",
+   "dependencyAnalysis": "Inherent tool chains:\n- create_tensor → view_tensor/delete_tensor for managing stored matrices and vectors.\n- add_matrices & subtract_matrices require two existing tensor names.\n- matrix_inverse requires a square tensor to invert.\n- multiply_matrices takes two existing tensors for A @ B operations.\n- compute_eigen and svd_decompose both consume a stored square matrix and output decompositions.\n- scale_matrix can update an existing tensor in place or return a new tensor.\n- change_basis transforms a matrix given a set of basis vectors.\n- vector_project and vector_dot_product operate on stored vectors and require explicit vector inputs or other stored vectors.\n- rank and determinant analyze a square tensor’s properties.\n\nScenario-based dependencies:\n- C = A + B must follow create_tensor for A and B. D = C – A follows C’s creation.\n- B_inv = matrix_inverse(B) must wait until B exists.\n- E = multiply_matrices(D, B_inv) depends on both D and B_inv.\n- Eigen and SVD decompositions both consume E; the SVD output feeds into computing the condition number.\n- The computed largest and smallest singular values are extracted and passed to Math MCP:division to compute κ(E).\n- A decision point: if κ(E) > 5.0 (numeric comparison), then compute α = division(1.0, κ(E)) and call scale_matrix(name=E, scale_factor=α, in_place=true).\n- Following scaling, we re-decompose E_scaled with svd_decompose to verify κ(E_scaled) ≤ 5.0.\n- change_basis uses eigenvectors from compute_eigen; vector_project uses the first eigenvector and the stored vector v; vector_dot_product uses the projection output and v.\n- rank and determinant both analyze E_scaled and must follow its final state.\n\nCross-server dependencies:\n- Scientific Computing provides singular values; Math MCP:division is used to compute α = 1/κ(E) and to compute κ(E) itself as max_singular/min_singular.\n- The numeric result from Math MCP:division drives the conditional branch in Scientific Computing (scale_matrix).\n\nSequential vs. Parallel:\n- Most operations are strictly sequential (each step consuming the prior step’s outputs).\n- Eigen decomposition and SVD of E could theoretically run in parallel, but the SVD result is needed for the condition check, so they are sequenced.\n\nCritical decision points:\n- Determining whether κ(E) > 5.0.\n- Selecting whether to call scale_matrix or skip it.\n- Verifying post-scale condition number.\n\nThis task cannot be completed without understanding the chain: creation → basic algebra → inversion → multiplication → decomposition → cross-server arithmetic → conditional scaling → re-analysis → basis change → vector operations → final property extraction.",
+   "upstreamDistractionServers": [
+    "BioMCP",
+    "Car Price Evaluator",
+    "DEX Paprika",
+    "FruityVice",
+    "Game Trends",
+    "Google Maps",
+    "Metropolitan Museum",
+    "National Parks",
+    "Paper Search",
+    "Weather Data"
+   ],
+   "referenceTools": [
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "scale_matrix"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "change_basis"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "vector_project"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "vector_dot_product"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "rank"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "determinant"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "create_tensor"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "view_tensor"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "delete_tensor"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "add_matrices"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "subtract_matrices"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "matrix_inverse"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "multiply_matrices"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "compute_eigen"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "svd_decompose"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "division"
+    }
+   ],
+   "sha256": "42f3ac0d8363baabb1334610e877ab77cb5acba630bde4b6a7d42dc5b2699822"
+  },
+  {
+   "id": "unit_converter_math_mcp_000",
+   "group": "multi_2server",
+   "upstreamFile": "tasks/mcpbench_tasks_multi_2server_runner_format.json",
+   "servers": [
+    "Unit Converter",
+    "Math MCP"
+   ],
+   "serverIds": [
+    "unit-converter",
+    "math-mcp"
+   ],
+   "fuzzyDescription": "I’m trying to forecast the heating and cooling load for my office next week—my boss wants hard numbers. We keep the inside at 22 °C, the exterior wall area is 500 m² with a U-value of 0.35 W/(m²·K), and the seven-day temperature outlook (starting tomorrow) is 68 °F, 70 °F, 75 °F, 80 °F, 85 °F, 75 °F and 65 °F. I’m not sure how to turn those Fahrenheit readings into Celsius, figure out the daily temperature differences, calculate the heat flow in kW, then get the kWh for a full 24 hours each day, and finally sum it up for the week, find the average per day, convert that total into megajoules and Btu, and even estimate the cost at US $0.12 per kWh. Could you walk me through all that and give me a day-by-day breakdown (outside °C, ΔT, Q̇ in kW, daily kWh) plus a weekly summary of total kWh, average daily kWh, total in MJ, total in Btu, and total cost? I really need solid figures to show my manager—no guesswork, just concrete numbers.",
+   "taskDescription": "An HVAC engineer needs to calculate the total weekly heating and cooling energy required to maintain an interior set point of 22 °C inside a building with wall area 500 m² and overall heat transfer coefficient U = 0.35 W/(m²·K) for the next 7 days (starting tomorrow). The outside temperature forecast for the next 7 days is: 68 °F, 70 °F, 75 °F, 80 °F, 85 °F, 75 °F, 65 °F. Assuming the HVAC system runs 24 hours each day, perform the following steps in sequence using the available tools:\n\n1. Confirm supported units for temperature conversions and energy conversions.\n2. Convert all 7 forecasted outside temperatures from Fahrenheit to Celsius in a single batch.\n3. For each day, compute the temperature difference ΔT = |22 °C − outside °C| using Math MCP operations (subtract and, if needed, multiply negative results by −1 to get absolute values).\n4. Calculate the instantaneous heat transfer rate Q̇ (in watts) for each day using Q̇ = U × A × ΔT (use Math MCP multiplications: first U×A, then result×ΔT).\n5. Convert each Q̇ from watts to kilowatts.\n6. Compute daily energy consumption in kilowatt‐hours: daily_kWh = Q̇(kW) × 24 h.\n7. Sum the seven daily_kWh values to get total weekly energy consumption (kWh) and then compute the average daily consumption (kWh/day).\n8. Convert the total weekly energy consumption from kilowatt‐hours to megajoules and also to Btu.\n9. Compute the total weekly operating cost at a rate of USD 0.12 per kWh (use Math MCP multiplication).\n10. Provide a table listing for each day: day number (1–7), outside temperature in °C, ΔT in °C, Q̇ in kW, daily consumption in kWh. Then provide a summary of: total weekly consumption (kWh), average daily consumption (kWh/day), total in megajoules, total in Btu, and total cost in USD.\n\nNo external data is needed beyond the provided forecast and building parameters. All calculations must use the specified Unit Converter and Math MCP tools in the order defined above.",
+   "dependencyAnalysis": "We need a tightly chained cross‐server workflow:  \n\n1. Unit Converter:list_supported_units is called twice—first with unit_type=\"temperature\" and then with unit_type=\"energy\"—to confirm the correct source/target unit strings before any conversions.  \n\n2. Unit Converter:convert_batch (temperature) takes the list of 7 Fahrenheit values and returns their Celsius equivalents in one call. This parallel conversion output feeds directly into the Math MCP phase.  \n\n3. For each of the 7 converted Celsius values, we compute ΔT_i = 22 − T_i using Math MCP:subtract.  \n   • Decision point: if the subtract result is negative (T_i > 22 °C), we call Math MCP:multiply with secondNumber = −1 to get |ΔT_i|. Otherwise we take the positive result.  \n\n4. Compute the constant U×A (0.35 W/m²K × 500 m²) using Math MCP:multiply.  \n   • Sequential chain: first multiply 0.35 × 500 → UA_value.  \n\n5. For each day i, compute instantaneous heat rate Q̇_i (W) = UA_value × ΔT_i with Math MCP:multiply.  \n\n6. Convert each Q̇_i from watts to kilowatts via Unit Converter:convert_power (from_unit=\"watt\", to_unit=\"kilowatt\").  \n\n7. Compute daily energy consumption daily_kWh_i = Q̇_i(kW) × 24 using Math MCP:multiply.  \n\n8. Use Math MCP:sum on the array [daily_kWh_1 … daily_kWh_7] to get total_weekly_kWh.  \n\n9. Compute average_daily_kWh = total_weekly_kWh ÷ 7 using Math MCP:division.  \n\n10. Convert total_weekly_kWh from kilowatt‐hour to megajoule using Unit Converter:convert_energy (from_unit=\"kilowatt hour\", to_unit=\"megajoule\") and to Btu (from_unit=\"kilowatt hour\", to_unit=\"Btu\").  \n\n11. Compute total_cost_USD = total_weekly_kWh × 0.12 via Math MCP:multiply.  \n\nCross‐server dependencies: Unit Converter outputs (temperatures, power, energy conversions) are repeatedly fed into Math MCP operations. Decision branches (sign of ΔT) trigger conditional Math MCP calls to enforce absolute values. The workflow mixes batch conversions, sequential arithmetic chains, and summations—without which the complete weekly HVAC energy and cost analysis cannot be performed.",
+   "upstreamDistractionServers": [
+    "Context7",
+    "DEX Paprika",
+    "Game Trends",
+    "Medical Calculator",
+    "Metropolitan Museum",
+    "NASA Data",
+    "National Parks",
+    "OSINT Intelligence",
+    "Scientific Computing",
+    "Weather Data"
+   ],
+   "referenceTools": [
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "list_supported_units"
+    },
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_batch"
+    },
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_power"
+    },
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_energy"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "subtract"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "multiply"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "sum"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "division"
+    }
+   ],
+   "sha256": "e2549a1166ac4221e451318fe5bbdcbb33d34281f503928c835c05e8a5aadf5f"
+  },
+  {
+   "id": "unit_converter_math_mcp_001",
+   "group": "multi_2server",
+   "upstreamFile": "tasks/mcpbench_tasks_multi_2server_runner_format.json",
+   "servers": [
+    "Unit Converter",
+    "Math MCP"
+   ],
+   "serverIds": [
+    "unit-converter",
+    "math-mcp"
+   ],
+   "fuzzyDescription": "Hey, I’m working on a hot-water pumping system and my boss is breathing down my neck for all the numbers. We’ve got water coming in at 50 °F and it needs to leave at 120 °F, and we’re looking at flow rates of 150, 200, and 250 gallons per minute. I need to see those temperatures in °C, convert the gpm figures into cubic meters per second, and turn the water density (1 g/cm³) into kg/m³. From there, I want to calculate the mass flow, use Cp = 4.186 kJ/(kg·K) to get the heat duty in kW, then convert that to horsepower. Once we have the three horsepower numbers, I’d like the average, median, and maximum so I can decide whether one pump will do or if I really need two in parallel (anything above 2 HP means two). After that, I need the daily energy use in kWh for each case, the cost over 30 days at $0.10 per kWh, and the average monthly cost across all three. And just to be sure, could you cross-check the 200 gpm scenario by converting its monthly kWh figure into BTU? I really need every intermediate value—temperature conversions, ΔT, volumetric and mass flows, heat duties, horsepower, energy use, costs, plus the pump recommendation—so I can back it all up with solid data.\n\nPlease ensure all findings are supported by concrete data and verifiable sources. I need specific numbers and evidence, not generalizations.",
+   "taskDescription": "You are an engineer designing a hot-water pumping and heating system. The system must heat water from 50°F inlet temperature to 120°F outlet temperature under three design flow scenarios: 150 gallon (US) per minute, 200 gallon (US) per minute, and 250 gallon (US) per minute. Perform the following steps:\n\n1. Use a single batch conversion request to convert:\n   - 50 °F → °C (inlet temperature)\n   - 120 °F → °C (outlet temperature)\n   - 150 gallon (US) → cubic meter\n   - 200 gallon (US) → cubic meter\n   - 250 gallon (US) → cubic meter\n   - 1 gram per cubic centimeter → kilograms per cubic meter (water density)\n\n2. Compute the temperature rise ΔT (°C) as outlet_C − inlet_C.\n\n3. For each flow scenario (i = 150, 200, 250 gpm):\n   a. Convert volumetric flow (m³ per minute) to m³ per second by dividing by 60.\n   b. Compute mass flow rate (kg/s) = volumetric_flow_m³/s × density_kg/m³.\n   c. Use specific heat capacity Cp = 4.186 kJ/(kg·K) to compute heat duty Q̇_i (kW) = mass_flow_kg/s × Cp_kJ/(kg·K) × ΔT_K.\n   d. Convert Q̇_i from kilowatt to horsepower.\n\n4. With the three horsepower results:\n   a. Calculate the arithmetic mean horsepower.\n   b. Calculate the median horsepower.\n   c. Determine the maximum horsepower.\n\n5. Decision: if the maximum horsepower exceeds 2 HP, specify that two identical pumps should operate in parallel; otherwise, one pump suffices.\n\n6. For each scenario, compute daily energy consumption: daily_kWh_i = Q̇_i (kW) × 24 hours. Then compute monthly energy cost over the next 30 days at $0.10 per kWh: monthly_cost_i = daily_kWh_i × 30 × 0.10.\n\n7. Compute the average monthly energy cost across the three scenarios.\n\n8. Cross-validate consumption of the 200 gpm scenario by converting its monthly_kWh from kilowatt-hour to Btu.\n\nProvide a structured report listing all intermediate values (temperature conversions, ΔT, volumetric flows, mass flows, heat duties, horsepower values, mean/median/max horsepower, pump count decision, daily_kWh, monthly_cost_i, average monthly cost, and cross-converted Btu result) and the final pump selection recommendation.",
+   "dependencyAnalysis": "We define a deep chain of dependencies across Unit Converter and Math MCP servers, plus a cross-server validation step:  \n\n• Step 1 (parallel conversions via Unit Converter:convert_batch): batch-convert two temperatures, three volumes, and one density value.  \n  - This shows parallel tool usage where multiple results are produced simultaneously.  \n\n• Step 2 (Math MCP:subtract): compute ΔT from the two temperature conversions.  \n\n• Step 3 (for each of three volumes):  \n  – Math MCP:division to turn m³/min into m³/s (volume conversion output feeds into division).  \n  – Math MCP:multiply to compute mass flow (uses volumetric flow × density from batch).  \n  – Math MCP:multiply twice to compute Q̇ (mass flow × Cp, then × ΔT).  \n  – Unit Converter:convert_power to convert Q̇ (kW → horsepower).  \n\n  These show a sequential chain per scenario with branching (three parallel branches).  \n\n• Step 4 (Math MCP:mean, median, max): combine the three horsepower results to find central tendency and extremes.  \n\n• Step 5 (decision point): a conditional branch—if max HP > 2 HP → two pumps, else one pump.  \n\n• Step 6 (per scenario cost calculation):  \n  – Math MCP:multiply to get daily kWh (Q̇_kW × 24).  \n  – Math MCP:multiply for monthly consumption (daily kWh × 30).  \n  – Math MCP:multiply to get cost (monthly kWh × 0.10).  \n\n• Step 7 (Math MCP:mean): average the three monthly costs.  \n\n• Step 8 (Unit Converter:convert_energy): cross-validation by converting the 200 gpm scenario’s monthly consumption from kWh → Btu.  \n\nCross-server dependencies: Unit Converter outputs drive Math MCP operations (e.g., volume → math division; density → math multiplication). The final cost and horsepower values loop back into Unit Converter for energy conversion verification. This end-to-end workflow cannot run without orchestrating these tool calls in the specified order and combining parallel branches into global metrics and decisions.",
+   "upstreamDistractionServers": [
+    "Context7",
+    "FruityVice",
+    "Google Maps",
+    "Huge Icons",
+    "Hugging Face",
+    "Movie Recommender",
+    "NixOS",
+    "OpenAPI Explorer",
+    "Paper Search",
+    "Weather Data"
+   ],
+   "referenceTools": [
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_batch"
+    },
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_power"
+    },
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_energy"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "mean"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "median"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "max"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "subtract"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "division"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "min"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "multiply"
+    }
+   ],
+   "sha256": "66e835be9d55b58b4e9f31be4ece810c29f9842df374ad525a1ec25549864a8c"
+  },
+  {
+   "id": "scientific_computing_unit_converter_000",
+   "group": "multi_2server",
+   "upstreamFile": "tasks/mcpbench_tasks_multi_2server_runner_format.json",
+   "servers": [
+    "Scientific Computing",
+    "Unit Converter"
+   ],
+   "serverIds": [
+    "scientific-computing",
+    "unit-converter"
+   ],
+   "fuzzyDescription": "I’m working on a little two-joint robot arm for my project and honestly I’m getting stuck on all the math. The first hinge sits at exactly 45° with a 12-inch link, and the second swings to –30° on an 8-inch link. I know I have to switch those angles into radians and turn the inches into meters, then build two Z-axis rotation matrices, multiply them together, and pack everything into a 4×4 homogeneous transform. For my offset I’m using t = [0.3048 + 0.7071 * 0.2032, 0 + 0.7071 * 0.2032, 0]. After that I’d like to check RᵀR against the identity and see if any entry exceeds 1e-6—if it does I’ve heard a QR tweak might fix it. Beyond that I need to pull an orthonormal basis from the corrected rotation, shoot an external force F = [5, –3, 2] N onto the first basis vector, find the dot with the original F, cross it with gravity G = [0, 0, –9.81], and even get the directional derivative of U = m·g·z (with m=5 kg and g=9.81 m/s²) along that projection. I really need all the actual numbers—R1, R2, R12, the full T12, the tiny error matrix, the determinant, Q/R if you do the QR, the basis vectors, F_proj, the dot and cross results, plus the derivative—because I’ve got to present this with solid data next week, not hand-wavy estimates.\n\nPlease ensure all findings are supported by concrete data and verifiable sources. I need specific numbers and evidence, not generalizations.",
+   "taskDescription": "You are designing a coordinate transformation pipeline for a two-joint robotic arm segment. Joint 1 has an angle of 45° and link length of 12 inches; Joint 2 has an angle of –30° and link length of 8 inches. Perform the following steps in order:\n\n1. Convert joint angles from degrees to radians.\n2. Convert link lengths from inches to meters.\n3. Create two 3×3 rotation matrices R1 and R2 for rotations about the Z-axis by the converted angles.\n4. Multiply R1 and R2 to obtain the composite rotation R12.\n5. Construct the full 4×4 homogeneous transform T12:\n     [ R12   t; 0  1 ], where t = [0.3048+0.7071*0.2032, 0+0.7071*0.2032, 0].\n6. Verify orthonormality of R12 by:\n     a. Computing R12ᵀ @ R12.\n     b. Subtracting the 3×3 identity matrix to get an orthonormality error matrix.\n     c. Reporting the error matrix.\n7. Compute the determinant of R12 to ensure no reflection occurs.\n8. If the maximum absolute element in the orthonormality error exceeds 1e-6, perform QR decomposition on R12 and let R12_corr = Q; otherwise set R12_corr = R12.\n9. Find an orthonormal basis for the column space of R12_corr.\n10. Create and store an external force vector F = [5, –3, 2] N and a gravity vector G = [0, 0, –9.81] m/s².\n11. Project F onto the first orthonormal basis vector to obtain F_proj.\n12. Compute the dot product between F_proj and F.\n13. Compute the cross product between F_proj and G.\n14. Compute the directional derivative of the gravitational potential energy U = m·g·z with m=5 kg, g=9.81 m/s² along the direction of F_proj.\n\nDeliverables (all numeric arrays as stored tensor names and scalar results):\n- R1, R2, R12, T12\n- Orthonormality error matrix\n- Determinant of R12\n- Q and R if QR decomposition was applied\n- Orthonormal basis vectors\n- F_proj vector\n- Dot product scalar\n- Cross product vector\n- Directional derivative expression",
+   "dependencyAnalysis": "This scenario requires both Unit Converter and Scientific Computing tools in a tightly coupled workflow:\n\n1. Cross-Server Conversion → Matrix Construction:\n   - convert_angle maps given angles (45°, –30°) → radians. These radian values feed directly into create_tensor for R1 and R2.\n   - convert_length maps link lengths (12 in, 8 in) → meters. These metric lengths determine translation vector components in T12.\n\n2. Sequential Matrix Pipeline:\n   - create_tensor(R1), create_tensor(R2) → multiply_matrices → R12.\n   - create_tensor(T12) uses R12 and pre-computed translation t.\n\n3. Orthonormality Validation Branch:\n   - transpose(R12) + multiply_matrices → R12ᵀ @ R12.\n   - create_tensor(I3) + subtract_matrices → error matrix.\n   - determinant(R12) for reflection check.\n   - Decision point: if max(error) >1e-6 → qr_decompose(R12) → Q (use Q as corrected rotation); else skip.\n\n4. Basis and Force Analysis Chain:\n   - find_orthonormal_basis on R12_corr → orthonormal columns.\n   - create_tensor(F), create_tensor(G).\n   - vector_project(F onto first basis vector) → F_proj.\n   - create_tensor(F_proj) to persist result for further operations.\n   - vector_dot_product(F_proj, F) and vector_cross_product(F_proj, G).\n\n5. Symbolic Directional Derivative:\n   - directional_deriv of f_str=\"5*9.81*z\" along u=F_proj (unit normalization) → expression.\n\nCritical decision: the orthonormality error matrix determines whether to invoke QR decomposition. The pipeline is strictly sequential, with cross-server conversions at the start feeding into scientific computations. Each tool’s output is the direct input to the next, forming a deep dependency chain that cannot be bypassed.",
+   "upstreamDistractionServers": [
+    "Bibliomantic",
+    "Call for Papers",
+    "Context7",
+    "DEX Paprika",
+    "Google Maps",
+    "Movie Recommender",
+    "NASA Data",
+    "National Parks",
+    "NixOS",
+    "Weather Data"
+   ],
+   "referenceTools": [
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "determinant"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "create_tensor"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "multiply_matrices"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "transpose"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "subtract_matrices"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "qr_decompose"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "find_orthonormal_basis"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "vector_project"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "vector_dot_product"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "vector_cross_product"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "directional_deriv"
+    },
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_angle"
+    },
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_length"
+    }
+   ],
+   "sha256": "a972da276cf581eea1f1ef3d35e49fda538613f57fca7bfcb248b4698b189450"
+  },
+  {
+   "id": "scientific_computing_unit_converter_001",
+   "group": "multi_2server",
+   "upstreamFile": "tasks/mcpbench_tasks_multi_2server_runner_format.json",
+   "servers": [
+    "Scientific Computing",
+    "Unit Converter"
+   ],
+   "serverIds": [
+    "scientific-computing",
+    "unit-converter"
+   ],
+   "fuzzyDescription": "Hey, I’m racing against the clock on a little rocket‐nozzle simulation and the units just aren’t playing nice. I logged the stagnation temperature at 518 °F, the throat diameter reads 16 inches, the flow deflection is 45°, and I’ve got about 5 000 Btu of total energy input—my code only wants SI, so I need those in Kelvin, meters, radians and kilojoules. \n\nOnce I’ve got those, I’d like to build a 4×4 transform that rotates by that angle and shifts by half the diameter, then apply a physical scaling on the temperature and energy axes. After multiplying them, I need to check if the determinant is unity (volume-preserving); if it isn’t, figure out the fourth-root scale factor to force det=1 and show me the before/after. Then I want to dig into the linear algebra: the inverse of that final matrix, its eigenvalues/eigenvectors, the full SVD (U, S, Vᵀ), an orthonormal basis for its column space, how the matrix looks in that new basis, and its rank.\n\nOn top of that, I have two 3-component vectors built from those converted scalars—v₁ = [T_K, E_kJ, 0] and v₂ = [E_kJ, T_K, 0]—and I’d like their dot product, cross product, and the projection of v₁ onto v₂. Then, for some symbolic crunching, consider f(x,y,z)=x·y·z: give me ∇f and the directional derivative along the unit vector [1,1,1]. Also take F=[x y, y z, z x], compute its curl and divergence at the point [1,2,3], and give me the Laplacian of f(x,y,z). \n\nFinally, I need a quick 3D plot of the field F_plot=[z, –y, x] over x,y,z in [–1,1] with an 8×8×8 grid so I can stick it in my slides. Could you run through all of that and give me the exact converted numbers, the raw and any scaled matrices, det values (before/after) plus the scale factor if applied, the inverse, eigen stuff, U/S/Vᵀ, basis vectors, change-of-basis form, rank, the vector-operation results, the symbolic derivatives, and the plot? I really need hard numbers and visuals—no vague descriptions—so I can show my team real data. Thanks!",
+   "taskDescription": "Simulate and analyze a 4×4 homogeneous transformation matrix for a rocket nozzle segment using physical parameters with mixed units, then perform a full linear-algebraic and symbolic analysis, including conditional scaling and vector operations, and finally visualize a related vector field.\n\nSteps:\n1. Convert the stagnation temperature 518°F to Kelvin.\n2. Convert the nozzle throat diameter 16 inches to meters.\n3. Convert the flow deflection angle 45° to radians.\n4. Convert the total energy input 5000 Btu to kilojoules.\n5. Using those converted values (T_K, d_m, θ_rad, E_kJ), create two 4×4 tensors:\n   • M1 (homogeneous transform):\n     [[cos(θ_rad), -sin(θ_rad), 0, d_m/2],\n      [sin(θ_rad),  cos(θ_rad), 0,     0],\n      [         0,           0, 1,     0],\n      [         0,           0, 0,     1]]\n   • M2 (diagonal physical scaling): diag([T_K, E_kJ, 1, 1])\n6. Compute M = M1 @ M2 (matrix multiplication).\n7. Compute det(M). If |det(M) − 1| < 1e-6, record “volume-preserving”; otherwise, compute scale_factor = det(M)**(−1/4), apply in-place scaling to M to enforce det=1, and record the new determinant.\n8. Compute M⁻¹, the eigenvalues and eigenvectors of M, its SVD (U, S, Vᵀ), its column-space orthonormal basis, the representation of M in that basis (change_basis), and its rank.\n9. Create two 3-component vectors v1 = [T_K, E_kJ, 0] and v2 = [E_kJ, T_K, 0]. Compute their dot product, cross product, and the projection of v1 onto v2.\n10. Symbolically compute the gradient of f(x,y,z)=x*y*z; compute the directional derivative of f along u=[1,1,1] (unitized); compute the curl of F=[x*y, y*z, z*x] and its divergence at point [1,2,3]; compute the Laplacian of f(x,y,z).\n11. Plot the 3D vector field F_plot=[z, -y, x] over bounds x,y,z∈[−1,1] with resolution n=8.\n\nProduce a structured report containing: all converted scalar values; the tensors M1, M2, M (before and after any scaling); det(M) (before and after); scale_factor if applied; M⁻¹; eigenvalues and eigenvectors; U, S, Vᵀ; orthonormal basis vectors; changed-basis matrix; rank; v1⋅v2; v1×v2; projection vector; symbolic gradient; directional derivative; curl and divergence results; Laplacian; and display the vector-field plot.",
+   "dependencyAnalysis": "This task spans both Scientific Computing and Unit Converter servers and leverages deep tool dependencies:\n\nCross-Server Data Flow:\n- Unit Converter (TEMPERATURE, LENGTH, ANGLE, ENERGY) ➔ Scientific COMPUTING:create_tensor: the converted scalars (T_K, d_m, θ_rad, E_kJ) drive tensor creation.\n\nSequential Linear-Algebra Chain:\n1. create_tensor(M1) and create_tensor(M2) produce base matrices.\n2. multiply_matrices uses M1 and M2 to yield M.\n3. determinant inspects M; decision point: if |det−1| ≥ 1e-6 then scale_matrix in_place to enforce volume preservation.\n4. matrix_inverse, compute_eigen, svd_decompose, find_orthonormal_basis, change_basis, and rank all consume the scaled or original M in sequence to build deeper analyses.\n\nConditional Branch:\n- Based on determinant check, scale_matrix is invoked only when volume preservation fails, then determinant is rechecked.\n\nParallel Vector Operations:\n- Two independent create_tensor calls for v1 and v2, feeding into vector_dot_product, vector_cross_product, and vector_project. Their results are combined in the final report.\n\nSymbolic Calculus Chain:\n- gradient ➔ directional_deriv; curl and divergence operate on the same vector field f_str at a point; laplacian reuses f_str.\n\nVisualization:\n- plot_vector_field runs last, using no numeric outputs beyond constants to render the 3D quiver plot.\n\nCritical Decision Points:\n- Determinant-based branching triggers scale_matrix.\n- The order of eigen, SVD, and basis-change ensures correct matrix state.\n\nData Dependencies:\n- Unit conversions feed numeric parameters into matrix definitions.\n- create_tensor outputs are reused by multiple analysis tools (multiply, det, inv, eig, SVD, rank, basis).\n- Symbolic tools share f_str and point coordinates.\n\nThis chain cannot be executed without understanding how outputs flow from Unit Converter tools into Scientific Computing:create_tensor, and through the sequential and conditional calls of matrix_analysis and vector/symbolic tools.",
+   "upstreamDistractionServers": [
+    "Bibliomantic",
+    "DEX Paprika",
+    "Google Maps",
+    "Hugging Face",
+    "Math MCP",
+    "Medical Calculator",
+    "Metropolitan Museum",
+    "NixOS",
+    "Paper Search",
+    "Weather Data"
+   ],
+   "referenceTools": [
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "determinant"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "change_basis"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "rank"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "gradient"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "curl"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "divergence"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "create_tensor"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "multiply_matrices"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "scale_matrix"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "matrix_inverse"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "compute_eigen"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "svd_decompose"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "find_orthonormal_basis"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "vector_dot_product"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "vector_cross_product"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "vector_project"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "directional_deriv"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "laplacian"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "plot_vector_field"
+    }
+   ],
+   "referenceNote": "No tool of Unit Converter is named in task_description or dependency_analysis, so referenceTools has no entry for it.",
+   "sha256": "31128b2fead6eaac687408b06dcdc371bb6145c7b058c83e0de98c47ff01d489"
+  },
+  {
+   "id": "medical_calculator_wikipedia_fruityvice_000",
+   "group": "multi_3server",
+   "upstreamFile": "tasks/mcpbench_tasks_multi_3server_runner_format.json",
+   "servers": [
+    "Medical Calculator",
+    "Wikipedia",
+    "FruityVice"
+   ],
+   "serverIds": [
+    "medical-calculator",
+    "wikipedia",
+    "fruityvice"
+   ],
+   "fuzzyDescription": "Hey, I’m working on getting pre-op clearance for a 65-year-old woman who’s due for an elective hip replacement, and I’m a bit swamped trying to tie together all her numbers and risk scores so I can make the right calls on meds and timing. She’s 85 kg and about 165 cm tall (roughly 65 inches), so I want to know her BMI, BSA and what her ideal versus adjusted body weight would be. Her serum creatinine is 1.2 mg/dL and cystatin C is 1.3 mg/L—could you run Cockcroft-Gault and CKD-EPI both with and without cystatin C and let me know if they differ by more than 5 mL/min/1.73 m² (and if so, which value I should use for dosing)? She’s also got sodium of 130 mEq/L with glucose 280 mg/dL, plus calcium 8.2 mg/dL and albumin 2.8 g/dL (normal albumin 4.0), so I need corrected sodium and calcium, too. On the liver side she has bilirubin 2.0 mg/dL, albumin 2.8 g/dL, INR 1.5, slight ascites and grade 1 encephalopathy—what’s her Child-Pugh and MELD-3.0 (sodium 132 mEq/L, not on dialysis)? Metabolically, her fasting insulin is 18 µIU/mL and glucose 150 mg/dL—can you get her HOMA-IR? For cardiovascular risk I’d like her 10-year Framingham score (age 65, TC 220 mg/dL, HDL 50 mg/dL, SBP 145 mmHg on treatment, smoker, female) and a PREVENT 10-year CVD risk using TC 220 mmol/L, HDL 50 mmol/L, SBP 145 mmHg, diabetic, current smoker, on antihypertensives, not on statins, plus whichever eGFR we decide. If PREVENT is more than 2% higher than Framingham, could you summarize the top three differences between those two models? While you’re at it, what are her CHA₂DS₂-VASc (she’s 65, female, hypertension, vascular disease, diabetes) and Revised Cardiac Risk Index (high-risk surgery, on insulin) scores, and a Wells score for PE given her upcoming surgery? I also need her QTc by Bazett’s formula (QT 400 ms, HR 78 bpm), total daily MME if she’s on oxycodone 10 mg four times a day, and a prednisone-to-dexamethasone equivalent for 20 mg of prednisone. Finally, if that PREVENT risk is above 20%, could you pull the top five high-intensity statin therapy recommendations from Wikipedia? I really need the actual numbers and a few brief interpretation notes so I can present solid, evidence-based planning to the team.",
+   "taskDescription": "You are preparing a comprehensive pre-operative and cardiovascular risk assessment and management plan for a 65-year-old female patient scheduled for elective hip replacement. All data are provided below. Execute the following sequence: 1) Calculate BMI and BSA for weight 85 kg and height 165 cm. 2) Calculate IBW and ABW for actual weight 85 kg and height 65 inches (female). 3) Compute Cockcroft-Gault creatinine clearance using age 65, weight 85 kg, height 65 inches, serum creatinine 1.2 mg/dL, female. 4) Compute eGFR using CKD-EPI creatinine-cystatin C (scr 1.2 mg/dL, scys 1.3 mg/L, age 65, female) and also eGFR using CKD-EPI creatinine only (scr 1.2, age 65, female). 5) Compare the two eGFR values—if they differ by more than 5 mL/min/1.73 m², select the lower eGFR for drug-dosing decisions. 6) Calculate corrected serum sodium for measured sodium 130 mEq/L and serum glucose 280 mg/dL. 7) Calculate corrected serum calcium for measured calcium 8.2 mg/dL and albumin 2.8 g/dL (normal albumin 4.0 g/dL). 8) Compute Child-Pugh score with bilirubin 2.0 mg/dL, albumin 2.8 g/dL, INR 1.5, ascites “slight,” encephalopathy grade 1. 9) Compute MELD-3.0 score with age 65, female true, bilirubin 2.0, INR 1.5, creatinine 1.2, albumin 2.8, sodium 132 mEq/L, dialysis false. 10) Calculate HOMA-IR using fasting insulin 18 uIU/mL and fasting glucose 150 mg/dL. 11) Compute Framingham 10-year CHD risk with age 65, total cholesterol 220 mg/dL, HDL 50 mg/dL, systolic BP 145 mmHg, treated for BP true, smoker true, gender “female.” 12) Compute PREVENT 10-year CVD risk with age 65, female true, tc 220 mmol/L, hdl 50 mmol/L, sbp 145 mmHg, diabetes true, current_smoker true, egfr (from step 5), using_antihtn true, using_statins false. 13) Compare Framingham vs PREVENT risks; if PREVENT exceeds Framingham by >2%, search Wikipedia for “differences between Framingham and PREVENT cardiovascular risk models,” get the top-3 summary points. 14) Compute CHA₂DS₂-VASc score with age 65, female true, CHF false, hypertension true, stroke_history false, vascular_disease true, diabetes true. 15) Compute Revised Cardiac Risk Index with high_risk_surgery true, ischemic_heart_disease false, congestive_heart_failure false, cerebrovascular_disease false, insulin_treatment true, creatinine_over_2mg false. 16) Compute Wells PE score with clinical_signs_dvt false, alternative_diagnosis_less_likely true, heart_rate_over_100 false, immobilization_or_surgery true, previous_dvt_or_pe false, hemoptysis false, malignancy false. 17) Calculate QTc by Bazett formula with QT interval 400 ms and heart rate 78 bpm. 18) Calculate total daily MME for oxycodone 10 mg per dose, 4 doses per day. 19) Convert prednisone 20 mg to dexamethasone equivalent. 20) If PREVENT risk >20%, search Wikipedia for “high-intensity statin therapy recommendations,” retrieve article summary, and extract the top-5 key recommendations. Summarize all results with interpretation notes for surgical clearance and perioperative medication planning.",
+   "dependencyAnalysis": "1) Anthropometric chain: bmi_bsa_calculator→ibw_abw_calculator uses weight and height. 2) Renal function chain: crcl_cockcroft_gault and both egfr_epi_cr_cys & egfr_epi share scr, age, sex (and scys) inputs. Branch: compare two eGFR outputs, decision point selects lower for dosing. 3) Electrolyte corrections: corrected_sodium uses glucose from patient data and measured sodium; corrected_calcium uses albumin and calcium. 4) Hepatic function: child_pugh_score and meld_3 both consume bilirubin, albumin, inr plus specific fields; sequential but parallel. 5) Metabolic chain: homa_ir uses fasting insulin and glucose. 6) Cardiovascular risk chain: framingham_risk_score and prevent_cvd_risk both consume age, lipid, BP, sex, smoking, diabetes, and require egfr from step 5. Decision: compare two risk models; if discrepancy triggers Wikipedia search. 7) Cross-server: PREVENT output >2% above Framingham triggers Wikipedia:search_wikipedia→get_summary. Later, PREVENT risk >20% triggers further Wikipedia:search_wikipedia→get_summary→extract_key_facts. 8) Thromboembolism: chads2_vasc_score and wells_pe_criteria execute in parallel for AF stroke vs PE risk. 9) QT interval chain: qtc_calculator uses QT and HR. 10) Pain/sedation chain: calculate_mme for opioid dosing; steroid_conversion for steroid planning. 11) Sequential dependencies: outputs from steps 2–5 feed into step 12; step 12 and 11 feed into decision at step 13; step 13 and step 12 decisions direct cross-server workflows. 12) Critical decision points: eGFR comparison (>5 mL/min), risk model discrepancy (>2%), high-risk threshold (>20%). 13) Parallel vs sequential: most calculators run parallel after initial anthropometry; risk models must follow renal metrics. 14) Cross-server: Medical Calculator data (egfr, risks) controls Wikipedia queries and summaries for guideline retrieval.",
+   "upstreamDistractionServers": [
+    "BioMCP",
+    "DEX Paprika",
+    "Google Maps",
+    "Huge Icons",
+    "Metropolitan Museum",
+    "NASA Data",
+    "National Parks",
+    "OKX Exchange",
+    "Reddit",
+    "Scientific Computing"
+   ],
+   "referenceTools": [
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "bmi_bsa_calculator"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "ibw_abw_calculator"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "crcl_cockcroft_gault"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "egfr_epi_cr_cys"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "egfr_epi"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "corrected_sodium"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "corrected_calcium"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "child_pugh_score"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "meld_3"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "homa_ir"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "framingham_risk_score"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "prevent_cvd_risk"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "chads2_vasc_score"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "wells_pe_criteria"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "qtc_calculator"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "calculate_mme"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "steroid_conversion"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "search_wikipedia"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "get_summary"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "extract_key_facts"
+    }
+   ],
+   "referenceNote": "No tool of FruityVice is named in task_description or dependency_analysis, so referenceTools has no entry for it.",
+   "sha256": "22261976c5b9aed875908bc4d9d3f9534cfecd14f8711f44f3a481983d673b1d"
+  },
+  {
+   "id": "medical_calculator_wikipedia_fruityvice_001",
+   "group": "multi_3server",
+   "upstreamFile": "tasks/mcpbench_tasks_multi_3server_runner_format.json",
+   "servers": [
+    "Medical Calculator",
+    "Wikipedia",
+    "FruityVice"
+   ],
+   "serverIds": [
+    "medical-calculator",
+    "wikipedia",
+    "fruityvice"
+   ],
+   "fuzzyDescription": "Hey, I’m working up a 68-year-old man and could use some help pulling together all his numbers and guideline info. He’s got a serum creatinine of 1.5 mg/dL and cystatin C of 1.2 mg/L, so I want to see his eGFR by both the creatinine-only and the creatinine-cystatin equations, then choose the lower one if they differ by more than 5 mL/min/1.73 m² (or average them if they’re close). His sodium is 130 mEq/L but his glucose is about 300 mg/dL, and his calcium is 8.0 mg/dL with albumin at 2.5 g/dL—so I need the corrected values for those. Next, I’d like two 10-year cardiovascular risk estimates: one using his total cholesterol 5.5 mmol/L (213 mg/dL), HDL 1.0 mmol/L (39 mg/dL), treated systolic BP 140 mmHg, no diabetes, non-smoker, on antihypertensives but not on statins, and our chosen eGFR; and the Framingham model with the same age, lipids, BP (treated), and smoking status. If both risks exceed 20%, I need about a 150-word summary of primary prevention statin guidelines. He also has non-valvular atrial fibrillation, so with his CHA₂DS₂-VASc factors (68 years, male, no CHF, yes hypertension, no prior stroke, no vascular disease, no diabetes) I need that score—and if it’s ≥ 2, a 150-word summary of stroke prevention management. Could you package everything into JSON—each eGFR, the selected eGFR, corrected sodium and calcium, the two risk outputs, the CHA₂DS₂-VASc score, and any guideline text that gets triggered? I really need the hard numbers and concise guideline excerpts to share with my team. Thanks!\n\nPlease ensure all findings are supported by concrete data and verifiable sources. I need specific numbers and evidence, not generalizations.",
+   "taskDescription": "You are evaluating a 68-year-old male patient for cardiovascular risk, renal function, and metabolic electrolyte corrections. All input data are provided below and no further information is needed. Perform the following steps in sequence:\n\n1. Calculate kidney function:\n   a. Use egfr_epi with scr=1.5 mg/dL, age=68, male=true.\n   b. Use egfr_epi_cr_cys with scr=1.5 mg/dL, scys=1.2 mg/L, age=68, male=true.\n   c. Compare the two eGFR values. If the CKD-EPI creatinine-cystatin C eGFR differs by more than 5 mL/min/1.73 m² from the creatinine-only eGFR, select the lower value; otherwise select the average.\n\n2. Calculate metabolic corrections in parallel:\n   a. Use corrected_sodium with measured_sodium=130 mEq/L and serum_glucose=300 mg/dL.\n   b. Use corrected_calcium with serum_calcium=8.0 mg/dL and patient_albumin=2.5 g/dL.\n\n3. Calculate cardiovascular risk scores:\n   a. Use prevent_cvd_risk with age=68, female=false, tc=5.5 mmol/L, hdl=1.0 mmol/L, sbp=140 mmHg, diabetes=false, current_smoker=false, egfr=<selected eGFR>, using_antihtn=true, using_statins=false.\n   b. Use framingham_risk_score with age=68, total_cholesterol=213 mg/dL, hdl_cholesterol=39 mg/dL, systolic_bp=140 mmHg, treated_for_bp=true, smoker=false, gender=\"male\".\n\n4. Evaluate atrial fibrillation stroke risk (conditional):\n   The patient has non-valvular atrial fibrillation. Use chads2_vasc_score with age=68, female=false, chf=false, hypertension=true, stroke_history=false, vascular_disease=false, diabetes=false.\n\n5. Decision points and cross-validation:\n   a. Compare the 10-year CVD risk from PREVENT and Framingham. If both exceed 20%, search Wikipedia for “Primary prevention statin guidelines 10-year cardiovascular risk” and get a summary of at least 150 words.\n   b. If CHA₂DS₂-VASc score ≥ 2, search Wikipedia for “CHA₂DS₂-VASc stroke prevention management” and retrieve a 150-word summary of guideline recommendations.\n\n6. Compile a final report in JSON format containing:\n   - egfr_epi_value (float)\n   - egfr_epi_cr_cys_value (float)\n   - selected_egfr (float)\n   - corrected_sodium (dict)\n   - corrected_calcium (dict)\n   - prevent_cvd_10yr_risk (dict)\n   - framingham_10yr_risk (float)\n   - chads2_vasc_score (int)\n   - statin_guidelines_summary (string, if triggered)\n   - af_stroke_prevention_summary (string, if triggered)\n\nThis task must be executed exactly as specified, using only the provided tools in the given order, and the output must follow the defined JSON schema without asking for further inputs.",
+   "dependencyAnalysis": "Inherent tool chains:\n- egfr_epi and egfr_epi_cr_cys both compute eGFR; their outputs feed into prevent_cvd_risk as the ‘egfr’ parameter.\n- corrected_sodium and corrected_calcium are independent metabolic correction calculators that run in parallel.\n- prevent_cvd_risk and framingham_risk_score both produce 10-year cardiovascular risk estimates for cross-validation.\n- chads2_vasc_score is used conditionally when atrial fibrillation is present.\n- Wikipedia tools (search_wikipedia → get_summary) form a standard workflow: clinical results determine the query, then summary is fetched.\n\nScenario-based dependencies and decision points:\n- Step 1(c): branching logic selects which eGFR to pass forward based on the numeric difference.\n- Step 4: conditional execution of chads2_vasc_score only if AF is present.\n- Step 5(a): if both CVD risk tools exceed a 20% threshold, trigger a Wikipedia search for statin guidelines, else skip.\n- Step 5(b): if CHA₂DS₂-VASc score ≥ 2, trigger a separate Wikipedia search for stroke prevention guidelines.\n\nParallel vs sequential:\n- Kidney function calculators (egfr) run sequentially but branch logic determines the next action.\n- Electrolyte corrections run in parallel, independent of one another.\n- Risk calculators run in parallel once eGFR is selected.\n- Wikipedia calls occur sequentially after decision points.\n\nCross-server dependencies:\n- Medical Calculator outputs (egfr, risk scores) dictate the parameters and queries for Wikipedia searches.\n- Clinical thresholds from Medical Calculator trigger cross-server queries to Wikipedia for guideline summaries.\n\nThis complex, self-contained task cannot be completed without understanding how each calculator’s output feeds into the next step and triggers conditional searches in Wikipedia.",
+   "upstreamDistractionServers": [
+    "Bibliomantic",
+    "Car Price Evaluator",
+    "Game Trends",
+    "Google Maps",
+    "Math MCP",
+    "National Parks",
+    "NixOS",
+    "OSINT Intelligence",
+    "Scientific Computing",
+    "Unit Converter"
+   ],
+   "referenceTools": [
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "egfr_epi"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "egfr_epi_cr_cys"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "corrected_sodium"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "corrected_calcium"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "prevent_cvd_risk"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "framingham_risk_score"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "chads2_vasc_score"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "search_wikipedia"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "get_summary"
+    }
+   ],
+   "referenceNote": "No tool of FruityVice is named in task_description or dependency_analysis, so referenceTools has no entry for it.",
+   "sha256": "2c7ddc944afae38b4479641f319d3100f0dc1d62dd27c8ea942be4a72331a2e5"
+  },
+  {
+   "id": "math_mcp_000",
+   "group": "single",
+   "upstreamFile": "tasks/mcpbench_tasks_single_runner_format.json",
+   "servers": [
+    "Math MCP"
+   ],
+   "serverIds": [
+    "math-mcp"
+   ],
+   "fuzzyDescription": "I’m pulling together a report on last quarter’s harvest from our 10 farms, and honestly I need some hard numbers. We recorded yields of 120, 150, 150, 200, 180, 170, 160, 140, 130, and 155 tons. \n\nHere’s what I’m trying to nail down:\n- What’s our total output, average yield per farm, the median and the most common harvest size, plus our lowest and highest yields and the overall spread?\n- Then, at $30 a ton, what does that translate to in revenue?\n- After covering $2,000 in fixed costs per farm (so 10 farms total), what’s left as net profit and what’s our profit margin when you express it as a percentage (rounded to the nearest whole number)?\n- Finally, I’m curious about the gap between our top-performing farm (200 tons) and the average yield—if that difference is more than 30 tons, I want to budget extra fertilizer at $10 per ton of that gap (and round up); if it’s 30 or less, I’ll stick with a $500 allowance (and round down).\n\nCould you crunch all those figures? I really need solid data—can’t go to my boss with just guesses. Thanks!\n\nPlease ensure all findings are supported by concrete data and verifiable sources. I need specific numbers and evidence, not generalizations.",
+   "taskDescription": "You are provided with quarterly yield data (in tons) from 10 farms for the past quarter: [120, 150, 150, 200, 180, 170, 160, 140, 130, 155]. Perform the following calculations using the Math MCP tools in sequence:\n\n1. Compute total yield using Math MCP:sum.\n2. Compute average yield using Math MCP:mean.\n3. Compute median yield using Math MCP:median.\n4. Compute mode yield using Math MCP:mode.\n5. Determine minimum yield using Math MCP:min.\n6. Determine maximum yield using Math MCP:max.\n7. Calculate yield range (max minus min) using Math MCP:subtract.\n8. Calculate total revenue by multiplying total yield by a fixed price of $30 per ton using Math MCP:multiply.\n9. Calculate total fixed cost by multiplying the number of farms (10) by a fixed cost of $2,000 per farm using Math MCP:multiply.\n10. Compute net profit by subtracting total fixed cost from total revenue using Math MCP:subtract.\n11. Compute profit margin ratio by dividing net profit by total revenue using Math MCP:division.\n12. Convert the profit margin ratio to a percentage by multiplying by 100 using Math MCP:multiply, then round to the nearest integer using Math MCP:round.\n13. Compute deviation between maximum yield and average yield using Math MCP:subtract. If this deviation exceeds 30 tons, compute an extra fertilizer budget by multiplying the deviation by $10 per ton using Math MCP:multiply and then rounding up with Math MCP:ceiling. If the deviation is 30 tons or less, set the extra fertilizer budget to $500 and round down to the nearest integer using Math MCP:floor.\n\nProvide a final report listing: total yield, average yield, median yield, mode yield, min yield, max yield, yield range, total revenue, total fixed cost, net profit, profit margin percentage, deviation, and final fertilizer budget.",
+   "dependencyAnalysis": "Key tool chains and data flow:\n- Parallel summary computations: Math MCP:sum → total yield; Math MCP:mean → average yield; Math MCP:median → median yield; Math MCP:mode → mode yield; Math MCP:min → minimum yield; Math MCP:max → maximum yield.\n- Sequential calculations:\n  • Range calculation: subtract(maximum yield, minimum yield) via Math MCP:subtract.\n  • Revenue: multiply(total yield, 30) via Math MCP:multiply.\n  • Fixed cost: multiply(10, 2000) via Math MCP:multiply.\n  • Net profit: subtract(revenue, total fixed cost) via Math MCP:subtract.\n  • Profit margin ratio: division(net profit, revenue) via Math MCP:division.\n  • Profit margin percentage: multiply(ratio, 100) via Math MCP:multiply → round via Math MCP:round.\n  • Deviation: subtract(maximum yield, average yield) via Math MCP:subtract.\n- Decision point:\n  • If deviation > 30, then budget = ceiling(multiply(deviation, 10)) via Math MCP:multiply and Math MCP:ceiling.\n  • Else budget = floor(500) via Math MCP:floor.\nCritical decision conditions and branching ensure tool B’s output (deviation) determines whether to invoke Math MCP:ceiling or directly use Math MCP:floor. No cross-server dependencies are required since all tools reside on the Math MCP server. This workflow cannot be completed without respecting the outlined tool dependency chain.",
+   "upstreamDistractionServers": [
+    "Bibliomantic",
+    "BioMCP",
+    "Car Price Evaluator",
+    "Context7",
+    "DEX Paprika",
+    "Google Maps",
+    "Huge Icons",
+    "Hugging Face",
+    "Movie Recommender",
+    "Paper Search"
+   ],
+   "referenceTools": [
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "sum"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "mean"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "median"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "mode"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "min"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "max"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "subtract"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "multiply"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "division"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "round"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "ceiling"
+    },
+    {
+     "server": "Math MCP",
+     "serverId": "math-mcp",
+     "tool": "floor"
+    }
+   ],
+   "sha256": "1219366a020cfe2ad7a6ce924e776629fa39831fcf59d91040e55b258d6888bd"
+  },
+  {
+   "id": "unit_converter_000",
+   "group": "single",
+   "upstreamFile": "tasks/mcpbench_tasks_single_runner_format.json",
+   "servers": [
+    "Unit Converter"
+   ],
+   "serverIds": [
+    "unit-converter"
+   ],
+   "fuzzyDescription": "Hey, I’m prepping for a Reactor X startup tomorrow and it’s stressing me out a bit. My boss handed me 14 different sensor readings, all in weird units, and I need to know if we meet the safety thresholds (which are all in SI or related metric units). Here’s what I’ve got:\n\n- Inlet temperature: 350 °F (threshold 150 °C)  \n- Inlet pressure: 50 psi (threshold 350 kPa)  \n- Reactor length: 10 ft (threshold 5 m)  \n- Catalyst weight: 500 lb (threshold 200 kg)  \n- Tank volume: 2000 imperial gal (threshold 8 m³)  \n- Data buffer: 2 GB (threshold 1500 MB)  \n- Heat-exchanger area: 1000 ft² (threshold 90 m²)  \n- Motor power: 50 hp (threshold 40 kW)  \n- Reaction time: 2 hours (threshold 6000 s)  \n- Valve angle: 0.25 turns (threshold 45 °)  \n- Conveyor speed: 2 m/s (threshold 4000 ft/min)  \n- Valve force: 500 lbf (threshold 2000 N)  \n- Fluid density: 128 lb/ft³ (threshold 2000 kg/m³)  \n- Fuel energy: 10000 Btu (threshold 12000 kJ)  \n\nCould you convert each reading into the same units as its threshold, then tell me for each one whether it passes (converted ≥ threshold) or fails? And if any come up as a fail, I’d really appreciate you doing a second check with a different conversion route—just to be absolutely sure we didn’t slip up on units. \n\nIt’d be awesome if you could bundle everything in a JSON summary that shows, for each sensor: its name, the original reading, the converted value with units, the threshold with units, pass/fail status, and the cross-validation details when you’ve done that extra check. I really need actual numbers on this—can’t go to my boss with just opinions. Thanks!\n\nPlease ensure all findings are supported by concrete data and verifiable sources. I need specific numbers and evidence, not generalizations.",
+   "taskDescription": "Comprehensive Reactor X Startup Readiness Check: You are provided with a set of sensor readings taken just before startup of Reactor X. Each sensor reading has a specified threshold in SI units. Your job is to:\n1. Verify that all needed unit types are supported by calling list_supported_units (unit_type null to get all types).\n2. Perform a batched conversion of all 14 sensor readings into their SI threshold units using convert_batch.  For each request include: value, from_unit, to_unit, conversion_type, and a unique request_id.\n3. Parse the batch response and for each sensor compare the converted value to its SI threshold:\n   - If converted_value ≥ threshold_value, status is PASS.\n   - If converted_value < threshold_value, status is FAIL.\n4. For any sensor that FAILs, invoke the corresponding individual conversion tool (e.g., convert_temperature for temperature failures, convert_pressure for pressure failures, etc.) with the same input parameters as in the batch to cross-validate the conversion result.\n5. Produce a final JSON report listing each sensor with fields: sensor_name, original_reading (value + unit), converted_value (with unit), threshold_value (with unit), status (PASS/FAIL), cross_validation (object with batch_value and individual_value if cross-validation was performed).\n\nSensors and thresholds:\n1. inlet_temperature: 350 °F → threshold 150 °C (temperature)\n2. inlet_pressure: 50 psi → threshold 350 kPa (pressure)\n3. reactor_length: 10 ft → threshold 5 m (length)\n4. catalyst_weight: 500 lb → threshold 200 kg (mass)\n5. tank_volume: 2000 gallon (imperial) → threshold 8 m³ (volume)\n6. data_buffer: 2 gigabyte → threshold 1500 megabyte (computer_data)\n7. heat_exchanger_area: 1000 ft² → threshold 90 m² (area)\n8. motor_power: 50 horsepower → threshold 40 kilowatt (power)\n9. reaction_time: 2 hours → threshold 6000 seconds (time)\n10. valve_angle: 0.25 turns → threshold 45 degrees (angle)\n11. conveyor_speed: 2 meters/second → threshold 4000 feet/minute (speed)\n12. valve_force: 500 pounds force → threshold 2000 newtons (force)\n13. fluid_density: 128 pounds per cubic foot → threshold 2000 kilograms per cubic meter (density)\n14. fuel_energy: 10000 Btu → threshold 12000 kilojoule (energy)\n\nProduce the report exactly as specified; do not request further information.",
+   "dependencyAnalysis": "Step 1: list_supported_units (unit_type = null) to fetch all supported unit lists for each conversion type. Step 2: convert_batch to convert all 14 readings in one go, using the supported units from step 1. The batch output contains individual converted values. Step 3: A decision point: for each converted value, compare against its SI threshold. This determines PASS/FAIL status. Step 4: For each sensor with status FAIL, trigger a second conversion call using the specific individual tool (convert_temperature, convert_pressure, convert_length, etc.), feeding it the exact same value/from_unit/to_unit as used in the batch. This cross-validation outputs individual_value. Step 5: Combine batch_value and individual_value (if any) for cross-validation and build the final report. The workflow is sequential up through batch conversion, then forks into parallel individual conversions for all failing sensors, then reconverges to assemble the final JSON report. All tools are on the same Unit Converter server; convert_batch output directly feeds the threshold checks, which in turn trigger conditional calls to the single-type conversion tools.",
+   "upstreamDistractionServers": [
+    "Car Price Evaluator",
+    "FruityVice",
+    "Game Trends",
+    "Google Maps",
+    "Medical Calculator",
+    "OKX Exchange",
+    "OpenAPI Explorer",
+    "Paper Search",
+    "Scientific Computing",
+    "Weather Data"
+   ],
+   "referenceTools": [
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "list_supported_units"
+    },
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_batch"
+    },
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_temperature"
+    },
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_pressure"
+    },
+    {
+     "server": "Unit Converter",
+     "serverId": "unit-converter",
+     "tool": "convert_length"
+    }
+   ],
+   "sha256": "0d2afe70bd66c44797734bdb49e0e9b7b4499743cf1bb2d7da0366403eb06bd3"
+  },
+  {
+   "id": "scientific_computing_000",
+   "group": "single",
+   "upstreamFile": "tasks/mcpbench_tasks_single_runner_format.json",
+   "servers": [
+    "Scientific Computing"
+   ],
+   "serverIds": [
+    "scientific-computing"
+   ],
+   "fuzzyDescription": "Hey, I’m wrestling with a pretty hefty bit of linear algebra and vector calculus for my project and could really use a hand. I’ve got two 3×3 matrices—one with rows [4, 2, 1], [2, 3, 0], [1, 0, 2] and the other [1, 0, 2], [0, 1, 1], [2, 1, 3]—and also two vectors [1, 2, 3] and [3, 2, 1]. On top of that there’s a scalar potential φ(x,y,z)=x²·y + y²·z + z²·x and a vector field F(x,y,z)=[x·y, y·z, z·x].  \n\nI need to see what happens when I add and subtract those matrices, multiply them, scale the product by 0.5 and then check its determinant. If the absolute value ends up over 0.1, I want the inverse; if not, we’ll have to dive into an SVD breakdown. After that I’d like to pull out eigenvalues and eigenvectors, get a QR decomposition, find an orthonormal basis for the scaled matrix’s column space, and then re-express the sum of the originals in that new basis—plus figure out the rank.  \n\nMeanwhile, for the vectors [1, 2, 3] and [3, 2, 1], I’d appreciate their dot product, cross product, and the projection of one onto the other. Then there’s the symbolic side: the gradient of φ, its directional derivative along [1, 1, 1], the curl of F at [1, 1, 1], the divergence of F at [0, 0, 0], and the scalar Laplacian of φ.  \n\nIf it’s not too much, could you also sketch a 3D plot of F over the cube x,y,z∈[–1, 1] and a 2D plot of f(x,y)=sin(√(x²+y²)) over x,y∈[–5, 5]? And once all that’s done, let’s wipe out every intermediate tensor or matrix so nothing’s left hanging.  \n\nI really need the exact numbers—my advisor wants concrete results, not just vague descriptions. Appreciate any help you can give!",
+   "taskDescription": "You are given two 3×3 matrices:\n  • M1 = [[4, 2, 1], [2, 3, 0], [1, 0, 2]]\n  • M2 = [[1, 0, 2], [0, 1, 1], [2, 1, 3]]\nand two 3-component vectors:\n  • v1 = [1, 2, 3]\n  • v2 = [3, 2, 1]\nAlso consider the scalar potential φ(x,y,z)=x²·y + y²·z + z²·x and the vector field F(x,y,z)=[x·y, y·z, z·x].\n\nStep-by-step tasks (all intermediate results must be stored under clear names):\n1. Create M1 and M2 in the tensor store.\n2. Compute M_sum = M1 + M2, store as “M_sum”.\n3. Compute M_diff = M1 − M2, store as “M_diff”.\n4. Compute M_prod = M1 × M2 (matrix-multiply), store as “M_prod”.\n5. Scale M_prod in place by 0.5; name this scaled matrix “M_scaled”.\n6. Compute det = determinant(M_scaled).\n   • If |det| > 0.1: compute M_inv = inverse(M_scaled) and store as “M_inv”.\n   • Otherwise: compute the SVD of M_scaled, store U as “U_svd”, S as “S_svd”, and Vᵀ as “Vt_svd”.\n7. Compute the eigenvalues and eigenvectors of the stored inverse (or, if you took the SVD branch, of U_svd·diag(S_svd)·Vt_svd); store the eigenvectors as “eigvecs”.\n8. Perform a QR decomposition of M_scaled; store Q as “Q_qr” and R as “R_qr”.\n9. Find an orthonormal basis for the column space of M_scaled; store it as “basis”.\n10. Change the basis of M_sum into the new orthonormal basis; store result as “M_in_new_basis”.\n11. Compute the rank of M_scaled.\n\nVector operations:\n12. Create v1 and v2 in the tensor store.\n13. Compute the dot product v1·v2.\n14. Compute the cross product v1×v2.\n15. Project v1 onto v2.\n\nSymbolic and field analysis:\n16. Compute the symbolic gradient ∇φ.\n17. Compute the directional derivative of φ along the vector [1,1,1].\n18. Compute the symbolic curl of F and evaluate it numerically at [1,1,1].\n19. Compute the symbolic divergence of F and evaluate it at [0,0,0].\n20. Compute the scalar Laplacian of φ.\n\nVisualization:\n21. Plot the 3D vector field F over the box x,y,z∈[−1,1].\n22. Plot the 2D function f(x,y)=sin(√(x²+y²)) over x,y∈[−5,5].\n\nCleanup:\n23. Delete all stored tensors (M1, M2, M_sum, M_diff, M_prod, M_scaled, M_inv or U_svd/S_svd/Vt_svd, eigvecs, Q_qr, R_qr, basis, M_in_new_basis, v1, v2).",
+   "dependencyAnalysis": "Inherent dependencies:\n- Every matrix/vector operation (add, subtract, multiply, scale) requires that the input tensors be created and stored first.  \n- Determinant triggers a conditional branch: if |det|>0.1, the inverse must be computed; otherwise an SVD decomposition must be computed.  \n- Eigen decomposition consumes either the inverse or the reconstructed matrix from the SVD branch.  \n- QR decomposition and orthonormal‐basis extraction both operate on the same scaled matrix, and the orthonormal basis feeds into the change_basis tool on M_sum.  \n- Vector operations (dot, cross, projection) all require v1 and v2 to be stored before use.  \n- Symbolic tools (gradient, directional_deriv, curl, divergence, laplacian) are independent of the tensor store but combine symbolic and numeric evaluation (curl/divergence evaluated at specific points).  \n- Plotting tools consume only expression strings and bounds, independent of the tensor store.\n\nScenario-based dependencies:\n- The decision point at the determinant result branches into an inverse calculation or an SVD path, altering the subsequent eigenvalue/eigenvector step.  \n- The eigenvectors from compute_eigen are stored and reused if further basis changes or validations are needed.  \n- The orthonormal basis derived by QR‐based find_orthonormal_basis is directly fed into change_basis to re‐express M_sum, demonstrating a multi‐step, sequential dependency.  \n- Cleanup uses delete_tensor to free all intermediate names, preventing name collisions in future tasks.\n\nData flow patterns:\n- Sequential: create → add/subtract/multiply → scale → determinant → [inverse OR SVD] → eigen → QR → basis → change_basis → rank.\n- Parallel (independent branches): vector algebra vs. symbolic field analysis vs. plotting.\n\nCritical decision points:\n- Determinant threshold comparison drives an either/or branch between matrix_inverse and svd_decompose.  \n- Post‐SVD vs post‐inverse outputs diverge but both feed into eigen analysis.\n\nCross-server: Only the Scientific Computing server is used; the task requires no external servers.",
+   "upstreamDistractionServers": [
+    "Call for Papers",
+    "Car Price Evaluator",
+    "DEX Paprika",
+    "FruityVice",
+    "Hugging Face",
+    "Movie Recommender",
+    "NASA Data",
+    "OKX Exchange",
+    "Unit Converter",
+    "Wikipedia"
+   ],
+   "referenceTools": [
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "determinant"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "rank"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "gradient"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "curl"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "divergence"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "change_basis"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "directional_deriv"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "laplacian"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "compute_eigen"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "find_orthonormal_basis"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "delete_tensor"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "matrix_inverse"
+    },
+    {
+     "server": "Scientific Computing",
+     "serverId": "scientific-computing",
+     "tool": "svd_decompose"
+    }
+   ],
+   "sha256": "cd8dfe5f9dc2a60ee3080cb31470f23810dd6b1ec9c78f7f35163f97566776cf"
+  },
+  {
+   "id": "time_mcp_000",
+   "group": "single",
+   "upstreamFile": "tasks/mcpbench_tasks_single_runner_format.json",
+   "servers": [
+    "Time MCP"
+   ],
+   "serverIds": [
+    "time-mcp"
+   ],
+   "fuzzyDescription": "Hey, I’m trying to schedule a one-hour global strategy call next week with our teams in New York, London and Tokyo. The only windows I’ve got are 09:00 UTC, 15:00 UTC or 20:00 UTC, and I’d love to pick the slot that keeps as many people as possible within their 9 am–5 pm workday. Could you work out what those UTC times look like locally in New York (America/New_York), London (Europe/London) and Tokyo (Asia/Tokyo), count how many offices fall into normal business hours for each option, and then recommend the best slot (going with the earlier one if there’s a tie)? It’d be awesome if you could drop all the details—local times, office counts and the final pick—in a simple JSON snippet, since I really need hard numbers to show my boss, not just guesses.\n\nPlease ensure all findings are supported by concrete data and verifiable sources. I need specific numbers and evidence, not generalizations.",
+   "taskDescription": "A global strategy team needs to decide the best 1-hour call slot that maximizes attendance during local business hours (09:00–17:00) in three offices: New York (America/New_York), London (Europe/London), and Tokyo (Asia/Tokyo). They have three candidate UTC slots next week: 09:00 UTC, 15:00 UTC, and 20:00 UTC. \n\nSteps to execute:\n1. Fetch the current local time in each office’s timezone (America/New_York, Europe/London, Asia/Tokyo) to confirm no misconfiguration in timezone identifiers.  \n2. For each UTC candidate slot (\"09:00\", \"15:00\", \"20:00\"), convert that time into each office’s local time.  \n3. Determine for each office whether the converted local time falls within its business hours (09:00–17:00).  \n4. Count how many offices can attend within business hours for each UTC slot.  \n5. Select the UTC slot that yields the highest number of offices in business hours. If two slots tie, pick the earlier UTC slot.  \n6. Provide a summary table in JSON with fields:  \n   • utc_slot  \n   • new_york_time  \n   • london_time  \n   • tokyo_time  \n   • offices_within_business_hours  \n   • recommendation (yes/no for best slot)  ",
+   "dependencyAnalysis": "Inherent dependencies:  \n- Time MCP:get_current_time must run first for each timezone to validate correct IANA identifiers and get current offset context (though convert_time does not strictly require it, this step catches any mislabeling).  \n- Time MCP:convert_time takes the UTC slot and the IANA identifiers to produce local times.  \n\nScenario-based dependencies:  \n1. Initial validation chain: get_current_time(America/New_York) → get_current_time(Europe/London) → get_current_time(Asia/Tokyo). If any timezone call fails, stop and report misconfigured timezone.  \n2. Sequential conversion loops: for each utc_slot in [\"09:00\",\"15:00\",\"20:00\"], call convert_time(source_timezone=\"UTC\", time=utc_slot, target_timezone=each office) → collect local times.  \n3. Decision branch: for each converted local time, apply business-hours rule (09:00 ≤ local_time ≤ 17:00). Results feed a counting step.  \n4. Comparison step: compare counts across utc_slots; if tie, earliest UTC wins.  \n\nParallel vs. sequential:  \n- The three get_current_time calls can run in parallel to validate timezones.  \n- The convert_time calls for each utc_slot and each office run in nested loops (for each slot, for each office), effectively in parallel per slot but sequentially per office in implementation.  \n\nCross-server: Only one server (Time MCP) is used, so no cross-server dependencies beyond multiple endpoints on the same server. The get_current_time results guard correct use of convert_time inputs.  \n\nThis task cannot be completed without understanding that convert_time requires correct timezone identifiers (validated via get_current_time) and the sequential branching logic to choose the best slot based on intermediate conversion results and business-hours checks.",
+   "upstreamDistractionServers": [
+    "Car Price Evaluator",
+    "DEX Paprika",
+    "FruityVice",
+    "Game Trends",
+    "Hugging Face",
+    "Medical Calculator",
+    "Metropolitan Museum",
+    "OKX Exchange",
+    "OSINT Intelligence",
+    "OpenAPI Explorer"
+   ],
+   "referenceTools": [
+    {
+     "server": "Time MCP",
+     "serverId": "time-mcp",
+     "tool": "get_current_time"
+    },
+    {
+     "server": "Time MCP",
+     "serverId": "time-mcp",
+     "tool": "convert_time"
+    }
+   ],
+   "sha256": "7acd77e2b52902fcc677c9d538ab48953971c0fd66a9720ed2e1d922c5344386"
+  },
+  {
+   "id": "medical_calculator_000",
+   "group": "single",
+   "upstreamFile": "tasks/mcpbench_tasks_single_runner_format.json",
+   "servers": [
+    "Medical Calculator"
+   ],
+   "serverIds": [
+    "medical-calculator"
+   ],
+   "fuzzyDescription": "Hey, I’m gearing up for tomorrow’s multidisciplinary rounds and I’ve got three patients that are driving me nuts with all the numbers. First is Mr. A, a 65-year-old guy who’s about 95 kg and 170 cm (so roughly 67″). He’s diabetic, hypertensive, has CHF, prior MI and AF, and he’s headed for a high-risk suprainguinal vascular case. Labs show creatinine 1.8 mg/dL, cystatin C 1.5 mg/L, fasting insulin 20 µIU/mL, fasting glucose 150 mg/dL (but his electrolytes panel spiked his glucose to 200 mg/dL), calcium 8.0 mg/dL with albumin at 3.0 g/dL, sodium 130 mEq/L, total cholesterol 5.2 mmol/L and HDL 1.0 mmol/L. Vitals are 150/90 mmHg, HR 80, QT interval around 380 ms. He’s on oxycodone 5 mg q6h plus a 25 µg/h fentanyl patch, chronic prednisone 10 mg daily, plus standard antihypertensives and a statin. On top of that, his liver numbers—bilirubin 3.0 mg/dL, albumin 2.5 g/dL, INR 1.8—with slight ascites and grade 1 encephalopathy—have me wondering about his Child-Pugh and MELD.  \n\nThen there’s a 12-year-6-month-old girl, 50 kg, 150 cm, BP around 120/80, fasting insulin 15 µIU/mL, glucose 100 mg/dL.  \n\nAnd finally a 30-year-old pregnant woman who had her LMP on 2024-02-15 with a 30-day cycle.  \n\nI need to pull together their body metrics (BMI, BSA, ideal vs. adjusted weight), IV fluid rates, creatinine clearance vs. eGFR (and switch to the cystatin‐C equation if it’s under 60), MAP, HOMA-IR, corrected calcium and sodium, QTc, CHA₂DS₂-VASc, Wells’ PE probability, RCRI, Framingham and PREVENT 10-year risk, plus that liver scoring and her obstetric dates. Oh, and converting prednisone 10 mg to hydrocortisone and tallying his daily MME. Can you walk me through the actual calculations with those exact numbers and then tell me what you’d recommend for each? I really need hard data—no loose guesses—so I can confidently present to the team.\n\nPlease ensure all findings are supported by concrete data and verifiable sources. I need specific numbers and evidence, not generalizations.",
+   "taskDescription": "Conduct an integrated clinical assessment for three patients using the Medical Calculator suite.  \n\nPatient A (Adult Surgical Candidate):  \n• Age: 65 years; Sex: male  \n• Weight: 95 kg; Height: 170 cm (convert to 67 inches)  \n• Serum creatinine (Scr): 1.8 mg/dL; Serum cystatin C (Scys): 1.5 mg/L  \n• Fasting insulin: 20 uIU/mL; Fasting glucose: 150 mg/dL  \n• Serum calcium: 8.0 mg/dL; Albumin: 3.0 g/dL  \n• Measured sodium: 130 mEq/L; Serum glucose: 200 mg/dL  \n• Total cholesterol: 5.2 mmol/L; HDL cholesterol: 1.0 mmol/L  \n• Systolic BP: 150 mmHg; Diastolic BP: 90 mmHg; Heart rate: 80 bpm; QT interval: 380 ms  \n• History: diabetes mellitus (yes), hypertension (yes), congestive heart failure (yes), prior MI (yes), atrial fibrillation (yes), no prior stroke/TIA, non-smoker, on antihypertensive and statin therapy  \n• Hepatic labs: total bilirubin 3.0 mg/dL; albumin 2.5 g/dL; INR 1.8; ascites: slight; encephalopathy grade: 1  \n• Dialysis in last 7 days: no  \n• Current opioids: oxycodone 5 mg every 6 hours (4 doses/day) and fentanyl patch 25 mcg/hr  \n• Chronic steroid: prednisone 10 mg orally daily  \n• Scheduled for elective suprainguinal vascular surgery (high risk)  \n\nPatient B (Pediatric Hypertension Workup):  \n• Age: 12 years 6 months; Sex: female  \n• Weight: 50 kg; Height: 150 cm  \n• Systolic BP: 120 mmHg; Diastolic BP: 80 mmHg  \n• Fasting insulin: 15 uIU/mL; Fasting glucose: 100 mg/dL  \n\nPatient C (Pregnant Wellness Visit):  \n• Age: 30 years; Sex: female; Last menstrual period (LMP): 2024-02-15; Cycle length: 30 days  \n\nRequired outputs (for each patient where applicable):  \n1. BMI and BSA  \n2. Ideal Body Weight (IBW) and Adjusted Body Weight (ABW)  \n3. Maintenance IV fluid rate (4-2-1 rule)  \n4. Cockcroft-Gault creatinine clearance (use ABW if actual weight >120% IBW)  \n5. eGFR (2021 CKD-EPI creatinine formula); if eGFR <60, also run CKD-EPI creatinine-cystatin C equation  \n6. Mean arterial pressure (MAP)  \n7. HOMA-IR score; classify insulin resistance if >2.5 and use to set diabetic flag  \n8. Corrected calcium for hypoalbuminemia  \n9. Corrected sodium for hyperglycemia  \n10. QTc using Bazett’s formula  \n11. CHA₂DS₂-VASc score  \n12. Wells’ PE score  \n13. Revised Cardiac Risk Index  \n14. Framingham 10-year CHD risk  \n15. PREVENT 10-year CVD risk (requires eGFR, SBP, diabetic flag, smoker flag, antihypertensive/statin use)  \n16. Child-Pugh score  \n17. MELD 3.0 score  \n18. Pregnancy due date estimation (EDD, EDC, EGA from LMP)  \n19. Equivalent dose of prednisone 10 mg to hydrocortisone  \n20. Total daily MME for oxycodone and fentanyl patch  \n\nProduce a structured report listing each tool call with input parameters, its result, interpretive classification, and final clinical recommendation per patient.  \n\nUse the Medical Calculator tools in the sequence and conditional logic outlined. No external data sources—only the values and calculators specified above.",
+   "dependencyAnalysis": "Inherent and scenario-based dependencies:  \n\nAnthropometry → Drug Dosing & Fluids:  \n• bmi_bsa_calculator takes weight & height → BMI, BSA → supports nutritional assessment.  \n• ibw_abw_calculator takes weight & height_inches → IBW & ABW → triggers decision: if weight >120% IBW → use ABW for crcl_cockcroft_gault; else use actual weight.  \n• maintenance_fluids uses weight → IV fluid rate (4-2-1 rule).  \n\nRenal Function Chain:  \n• crcl_cockcroft_gault uses age, sex, Scr, height, chosen weight (actual or ABW) → creatinine clearance.  \n• egfr_epi uses age, sex, Scr → eGFR_epi.  \n• Conditional: if eGFR_epi <60 mL/min/1.73 m² → call egfr_epi_cr_cys with same Scr, Scys, age, sex → refined eGFR.  \n\nHemodynamics & Risk Scores:  \n• map_calculator uses SBP & DBP → MAP → supportive for organ perfusion analysis.  \n• HOMA-IR uses fasting insulin & glucose → insulin resistance score → if >2.5 → set diabetes=true for downstream calculators.  \n• qtc_calculator uses QT interval & heart rate → QTc (Bazett) → assess arrhythmia risk.  \n\nCardiovascular Risk Stratification:  \n• chads2_vasc_score uses age, female flag, CHF, HTN, stroke_history, vascular_disease, diabetes → CHA₂DS₂-VASc → stroke prophylaxis decision.  \n• wells_pe_criteria uses clinical signs, heart rate, DVT risk factors → Wells’ PE score → guide D-dimer/CT.  \n• revised_cardiac_risk_index uses surgical risk factors + CHF + IHD + cerebrovascular disease + insulin treatment + creatinine_over_2mg → RCRI → perioperative cardiac risk.  \n• framingham_risk_score uses age, total cholesterol, HDL, SBP, treated_for_bp, smoker, gender → 10-year CHD risk.  \n• prevent_cvd_risk uses age, female, TC, HDL, SBP, diabetes flag, smoker flag, eGFR (final), using_antihtn, using_statins → 10-year CVD risk → preventive therapy plan.  \n\nElectrolyte Corrections & Organ Scores:  \n• corrected_calcium uses serum_calcium & albumin → corrected Ca → guide calcium repletion.  \n• corrected_sodium uses measured_sodium & serum_glucose → Katz & Hillier corrections → sodium management.  \n• child_pugh_score uses bilirubin, albumin, INR, ascites, encephalopathy_grade → Child-Pugh class → cirrhosis mortality risk.  \n• meld_3 uses age, female, bilirubin, INR, creatinine, albumin, sodium, dialysis flag → MELD 3.0 → transplant priority.  \n\nMedication Equivalencies:  \n• steroid_conversion uses from_steroid, from_dose_mg, to_steroid → equivalent hydrocortisone dose → perioperative steroid coverage.  \n• calculate_mme uses opioid, dose_per_administration, doses_per_day → MME/day → opioid safety planning.  \n\nPregnancy Dating:  \n• pregnancy_calculator uses method='lmp', date_value=LMP, cycle_length → EDD, EDC, EGA → obstetric planning.  \n\nWorkflow patterns:  \n1. Sequential chains for anthropometry → CrCl → eGFR → CVD risk.  \n2. Conditional branching: low eGFR triggers cystatin-C formula; ABW >120% IBW triggers ABW use; HOMA-IR >2.5 toggles diabetes status.  \n3. Parallel computations: risk scores (CHA₂DS₂-VASc, Wells, RCRI, Framingham, PREVENT), electrolyte corrections, organ scores run independently once inputs are available.  \n4. Data flow: eGFR feeds Prevent CVD risk; SBP, DBP feed MAP, Framingham risk, and PREVENT; weight & height feed multiple dosage/fluids calculators.  \n5. Cross-validation: PACIENT A’s RCRI and CHA₂DS₂-VASc guide perioperative anticoagulation and monitoring strategies; Wells’ PE score cross-checks thromboembolism risk.  \n\nAll tools reside on the Medical Calculator server; no external services are used. This integrated report cannot be generated without orchestrating these dependencies.",
+   "upstreamDistractionServers": [
+    "Call for Papers",
+    "Context7",
+    "FruityVice",
+    "Huge Icons",
+    "Math MCP",
+    "Metropolitan Museum",
+    "NASA Data",
+    "NixOS",
+    "OKX Exchange",
+    "Wikipedia"
+   ],
+   "referenceTools": [
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "bmi_bsa_calculator"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "ibw_abw_calculator"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "crcl_cockcroft_gault"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "maintenance_fluids"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "egfr_epi"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "egfr_epi_cr_cys"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "map_calculator"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "qtc_calculator"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "chads2_vasc_score"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "wells_pe_criteria"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "revised_cardiac_risk_index"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "framingham_risk_score"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "prevent_cvd_risk"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "corrected_calcium"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "corrected_sodium"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "child_pugh_score"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "meld_3"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "steroid_conversion"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "calculate_mme"
+    },
+    {
+     "server": "Medical Calculator",
+     "serverId": "medical-calculator",
+     "tool": "pregnancy_calculator"
+    }
+   ],
+   "sha256": "b2c03338e1e588872e7a7202ee8bae54a3e151268d4604a6382fb1a4f5e74416"
+  },
+  {
+   "id": "wikipedia_000",
+   "group": "single",
+   "upstreamFile": "tasks/mcpbench_tasks_single_runner_format.json",
+   "servers": [
+    "Wikipedia"
+   ],
+   "serverIds": [
+    "wikipedia"
+   ],
+   "fuzzyDescription": "I’m prepping for a presentation on the big global climate deals and could really use some solid data. Could you find the main half-dozen—or so—negotiation frameworks that show up most often and give me a quick intro to each, plus roughly how many internal links or references they have? Then dive into the Paris Agreement: I’d like about a 200-word summary focused on its emission-reduction targets and five standout facts. After that, I’m curious what topics usually pop up alongside the Kyoto Protocol—aim for at least five related ideas, and if you only spot a few, try to round it out. Oh, and would you cross-check those five Paris facts against your summary and flag any that don’t actually appear there? Finally, please wrap everything into a single JSON output since my professor insists on that. And whatever you pull, make sure it’s backed by real numbers or citations—I can’t go in there with just opinions.",
+   "taskDescription": "You are tasked with producing a comprehensive research dossier on major global climate change negotiation frameworks as described in Wikipedia. Follow these steps exactly, using only the provided Wikipedia tools:\n\n1. Use Wikipedia:search_wikipedia with query=\"climate change negotiation frameworks\" and limit=5. Collect the returned article titles into a list called frameworks.\n\n2. For each title in frameworks, in parallel:\n   a. Call Wikipedia:get_article with the title to fetch the full content.\n   b. Call Wikipedia:get_sections with the title to retrieve the list of section titles.\n   c. If the sections list contains a section titled \"History\":\n        i. Call Wikipedia:summarize_article_section with title, section_title=\"History\", max_length=150.\n      Else:\n        i. Call Wikipedia:get_summary with title.\n   d. Call Wikipedia:get_links with title and count the number of returned links. Record this as link_count for that framework.\n\n3. Identify the framework titled exactly \"Paris Agreement\". For that title:\n   a. Call Wikipedia:summarize_article_for_query with title=\"Paris Agreement\", query=\"emission reduction targets\", max_length=200. Store the result as paris_emission_summary.\n   b. Call Wikipedia:extract_key_facts with title=\"Paris Agreement\", topic_within_article=\"emission reduction targets\", count=5. Store the list as paris_emission_facts.\n\n4. Identify the framework titled exactly \"Kyoto Protocol\". For that title:\n   a. Call Wikipedia:get_related_topics with title=\"Kyoto Protocol\", limit=5.\n   b. If fewer than 5 related topics are returned, re-call Wikipedia:get_related_topics with title=\"Kyoto Protocol\" and limit=10. Store the final list as kyoto_related_topics.\n\n5. Cross-validate the paris_emission_facts against paris_emission_summary. Produce a list of any facts from paris_emission_facts not explicitly mentioned in paris_emission_summary; call this mismatches.\n\n6. Compile and output a single JSON object with the following structure:\n{\n  \"frameworks\": [\n    {\"title\": string, \"summary\": string, \"link_count\": integer}, ... up to 5 frameworks\n  ],\n  \"paris_emission_summary\": string,\n  \"paris_emission_facts\": [string, … 5 items],\n  \"mismatches\": [string, …],\n  \"kyoto_related_topics\": [string, …]\n}\n\nEnsure you never request additional information and only use the specified Wikipedia tools in the order and logic described.",
+   "dependencyAnalysis": "Inherent dependencies:\n- search_wikipedia → get_article: search provides titles consumed by get_article.\n- get_article → get_sections, get_links, get_summary: article retrieval enables downstream analysis.\n- get_sections → summarize_article_section: section existence drives section-based summarization.\n- summarize_article_for_query and extract_key_facts both require the same article title and generate cross-validation data.\n- get_related_topics contains iterative dependency: if initial limit is insufficient, increase limit and rerun.\n\nScenario-based dependencies and data flow:\n1. A single search determines the primary list of 5 frameworks (decision point).\n2. For each framework, article content is fetched (parallel branches), then sections dictate whether to run section summarization or full summary (conditional workflow).\n3. Links are counted independently for each framework (parallel, then aggregated).\n4. The specific framework \"Paris Agreement\" triggers a deep dive: first a query-focused summary, then extraction of 5 key facts on the same topic. These two outputs are cross-validated to identify mismatches (cross-validation dependency).\n5. The specific framework \"Kyoto Protocol\" triggers related topic discovery with an iterative loop: if the first call returns fewer than 5 topics, the limit is raised and the tool is re-invoked.\n6. Final compilation requires combining parallel branches (framework summaries), decision-driven outputs (History vs full summary), iterative results (Kyoto Protocol), and cross-validated data (Paris mismatches).\n\nCritical decision points:\n- Presence of a \"History\" section per framework to choose summary path.\n- Quantity of related topics for Kyoto Protocol to decide on re-calling the tool.\n- Discrepancies between extracted key facts and summary sentences for Paris Agreement.\n\nSequential vs. parallel:\n- Step 1 is strictly sequential (search → list of titles).\n- Step 2 runs five parallel pipelines for each framework.\n- Steps 3 and 4 are conditional branches on specific titles from that list.\n- Step 5 merges and cross-validates outputs from steps 3a and 3b.\n- Step 6 aggregates all results into the final JSON.\n\nNo external servers are used; all data flows exclusively through the Wikipedia tools provided, forming a tight dependency graph that must be followed to complete the task.",
+   "upstreamDistractionServers": [
+    "BioMCP",
+    "Call for Papers",
+    "Context7",
+    "FruityVice",
+    "Google Maps",
+    "Hugging Face",
+    "Medical Calculator",
+    "Metropolitan Museum",
+    "OKX Exchange",
+    "Unit Converter"
+   ],
+   "referenceTools": [
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "search_wikipedia"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "get_article"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "get_sections"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "summarize_article_section"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "get_summary"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "get_links"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "summarize_article_for_query"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "extract_key_facts"
+    },
+    {
+     "server": "Wikipedia",
+     "serverId": "wikipedia",
+     "tool": "get_related_topics"
+    }
+   ],
+   "sha256": "e03766163b01fe0c29f87daa91764af8b3373429e3086b8d720e9bde0d2502ff"
+  },
+  {
+   "id": "fruityvice_000",
+   "group": "single",
+   "upstreamFile": "tasks/mcpbench_tasks_single_runner_format.json",
+   "servers": [
+    "FruityVice"
+   ],
+   "serverIds": [
+    "fruityvice"
+   ],
+   "fuzzyDescription": "Hey, I’m tinkering with a new snack idea and could really use your help. I want to build a fruit salad that ends up at about 500 calories, loads of fiber but under roughly 30 g of sugar total. My rough plan is to kick things off with an apple, then—depending on whether it falls into the Rosaceae family—go with either a strawberry or switch to pineapple. Next, based on how sweet that second pick is (I’m eyeballing about 5 g sugar per 100 g as my cutoff), I’d add either an orange or a banana. \n\nCan you grab the real nutrition facts for each of those fruits, help me decide which ones to use, figure out exactly how many grams of each to hit the 500 calories, maximize fiber, and stay under 30 g of sugar? I’d need:\n\n- The calories, fiber, and sugar per 100 g for each selected fruit\n- The precise weights of each fruit in the mix\n- A final tally of total calories, fiber, and sugar\n\nI really need hard numbers backed by genuine data—no guessing—so I can show the results to my team. Thanks!",
+   "taskDescription": "You are a nutrition scientist designing a high-fiber, moderate-sugar fruit salad mix. Follow these steps:\n1. Call FruityVice:get_fruit_nutrition with fruit_name=\"apple\". Record the returned family.\n2. If the family is \"Rosaceae\", set your second fruit to \"strawberry\"; otherwise set it to \"pineapple\". Call FruityVice:get_fruit_nutrition with that chosen fruit.\n3. Examine the sugar content (grams per 100 g) from step 2. If sugar > 5 g, set your third fruit to \"orange\"; otherwise set it to \"banana\". Call FruityVice:get_fruit_nutrition with that fruit.\n4. You now have nutrition per 100 g for three fruits. Design a 500-calorie fruit salad mix using these three fruits. Your goals:\n   • Maximize total dietary fiber.\n   • Keep total sugar below 30 g.\n   • Provide exact weights (grams) of each fruit in the mix.\n5. Calculate and report the final nutritional profile (total calories, total fiber, total sugar) of your proposed mix.\n\nExpected output format:\n{\n  \"selected_fruits\": [\"fruit1\", \"fruit2\", \"fruit3\"],\n  \"nutrition_per_100g\": {\n    \"fruit1\": {\"calories\": X, \"fiber\": Y, \"sugar\": Z},\n    \"fruit2\": {…},\n    \"fruit3\": {…}\n  },\n  \"mix_weights_grams\": {\"fruit1\": a, \"fruit2\": b, \"fruit3\": c},\n  \"mix_nutritional_summary\": {\"total_calories\": C, \"total_fiber\": F, \"total_sugar\": S}\n}",
+   "dependencyAnalysis": "Inherent dependency: only one tool (get_fruit_nutrition) produces per-fruit nutritional data. Scenario-based dependencies:\n• Step 1 → Step 2: Output 'family' from apple determines which fruit to query next.\n• Step 2 → Step 3: Output 'sugar per 100 g' from the second fruit determines the third fruit.\n• Steps 1,2,3 → Step 4: All three nutrition outputs feed the optimization calculation for mix composition.\nData flow is strictly sequential; each call depends on the previous result. No parallel calls. No cross-server dependencies because only FruityVice is available.",
+   "upstreamDistractionServers": [
+    "Bibliomantic",
+    "BioMCP",
+    "Car Price Evaluator",
+    "Context7",
+    "DEX Paprika",
+    "Game Trends",
+    "Google Maps",
+    "Medical Calculator",
+    "NASA Data",
+    "OKX Exchange"
+   ],
+   "referenceTools": [
+    {
+     "server": "FruityVice",
+     "serverId": "fruityvice",
+     "tool": "get_fruit_nutrition"
+    }
+   ],
+   "sha256": "3f393f1e8e2f79dbe86c00c5977903df0ffaba560b16da36076e45f0b226b2d2"
+  }
+ ]
+}

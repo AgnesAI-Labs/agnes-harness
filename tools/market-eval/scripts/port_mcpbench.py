@@ -1,0 +1,1617 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Static, deterministic port of MCP-Bench tool schemas and 15 tasks into frozen JSON manifests.
+
+    python3 -I scripts/port_mcpbench.py --upstream <mcp-bench checkout> --out <manifests dir> [--check]
+
+Writes <out>/mcpbench-servers.json and <out>/mcpbench-tasks.json. With --check nothing is written:
+both manifests are regenerated in memory and the exit status is 1 when a file on disk differs.
+
+The upstream checkout (github.com/Accenture/mcp-bench at the commit pinned below) is untrusted data.
+This script only reads it: Python sources are parsed with `ast` (never imported or executed), the
+TypeScript source with a small scanner, the task files and commands.json with `json`. Standard
+library only, no network, no model calls. Needs Python 3.9 or newer; the output is the same bytes
+on 3.9, 3.12 and 3.13 (checked).
+
+What is derived and what is hand-written:
+  - tool names, descriptions and input schemas are derived from the upstream sources;
+  - the frozen sample answers (SAMPLES below) are hand-written, one per non-math tool, shaped after
+    the upstream return value. The script fails when a non-math tool has no sample.
+"""
+
+import argparse
+import ast
+import hashlib
+import json
+import os
+import re
+import sys
+import textwrap
+
+UPSTREAM = {
+    "repo": "https://github.com/Accenture/mcp-bench",
+    "commit": "7a8eaeae83a842a2949080acc5473f65e1569daf",
+    "tarballSha256": "fe58a00243a017c077f38f689e2eea25ca6638b4fc669b170eacfbc0e3443989",
+}
+
+SERVERS_FILE = "mcpbench-servers.json"
+TASKS_FILE = "mcpbench-tasks.json"
+
+# JSON Schema keywords the consumer accepts, in the order they are written.
+SCHEMA_KEYS = ("type", "description", "enum", "items", "properties", "required", "default")
+
+SERVER_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
+TOOL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
+MAX_DESCRIPTION = 4096
+MAX_SAMPLE = 600  # frozen sample texts stay under this many characters
+
+_UC = "mcp_servers/unit-converter-mcp/src/unit_converter_mcp/"
+_SC = "mcp_servers/scientific_computation_mcp/src/"
+
+# The seven ported servers, in manifest order.
+#   kind      zod       TypeScript `server.tool("name", "description", { zod shape }, handler)`
+#             fastmcp   Python `@<server>.tool()` functions (signature + docstring)
+#             lowlevel  Python `Tool(name=..., description=..., inputSchema={...})` literals
+#   main      file holding the server object (and its tool registrations)
+#   modules   {python module name: file} whose `register_tools(...)` the main file calls
+#   aliases   files searched for module-level type aliases (`LENGTH_UNIT = Literal[...]`)
+#   logic     implementation files the frozen samples (or the math stub) were shaped after; hashed only
+SERVERS = [
+    {
+        "name": "Math MCP",
+        "id": "math-mcp",
+        "kind": "zod",
+        "main": "mcp_servers/math-mcp/src/index.ts",
+        "logic": [
+            "mcp_servers/math-mcp/src/Classes/Arithmetic.ts",
+            "mcp_servers/math-mcp/src/Classes/Statistics.ts",
+        ],
+        "result": "math",
+    },
+    {
+        "name": "Unit Converter",
+        "id": "unit-converter",
+        "kind": "fastmcp",
+        "main": _UC + "server.py",
+        "aliases": [
+            _UC + "tools/" + name + ".py"
+            for name in (
+                "angle", "area", "computer", "density", "energy", "force", "length",
+                "mass", "power", "pressure", "speed", "temperature", "time", "volume",
+            )
+        ],
+        "logic": [_UC + "tools/batch.py"],
+    },
+    {
+        "name": "Scientific Computing",
+        "id": "scientific-computing",
+        "kind": "fastmcp",
+        "main": _SC + "server.py",
+        "modules": {
+            "linear_algebra": _SC + "linear_algebra.py",
+            "vector_calculus": _SC + "vector_calculus.py",
+            "visualization": _SC + "visualization.py",
+        },
+    },
+    {
+        "name": "Time MCP",
+        "id": "time-mcp",
+        "kind": "lowlevel",
+        "main": "mcp_servers/time-mcp/src/mcp_server_time/server.py",
+        # Upstream interpolates the host's local time zone (tzlocal) into the parameter
+        # descriptions when the server starts. A static port has no host: use a fixed value.
+        "runtimeValues": {"local_tz": "UTC"},
+    },
+    {
+        "name": "Medical Calculator",
+        "id": "medical-calculator",
+        "kind": "fastmcp",
+        "main": "mcp_servers/medcalc/medcalc/__main__.py",
+    },
+    {
+        "name": "Wikipedia",
+        "id": "wikipedia",
+        "kind": "fastmcp",
+        "main": "mcp_servers/wikipedia-mcp/wikipedia_mcp/server.py",
+        "logic": ["mcp_servers/wikipedia-mcp/wikipedia_mcp/wikipedia_client.py"],
+    },
+    {
+        "name": "FruityVice",
+        "id": "fruityvice",
+        "kind": "fastmcp",
+        "main": "mcp_servers/fruityvice-mcp/server.py",
+        "logic": ["mcp_servers/fruityvice-mcp/app.py"],
+    },
+]
+
+PORT_NOTE = (
+    "Static port generated by scripts/port_mcpbench.py from the pinned upstream checkout; nothing "
+    "upstream is imported, built or executed. Reproduced: each server's upstream name and launch "
+    "command, and the name, description and input parameters of every tool it registers (Python "
+    "sources read with ast, the TypeScript source with a scanner, the Time MCP inputSchema copied "
+    "from its literal); tools are listed in upstream registration order. Descriptions of FastMCP "
+    "tools are the docstrings normalised the way inspect.cleandoc does it. Not reproduced: tool "
+    "behaviour. Math MCP tools are marked result.kind=math and are computed by the local stub; "
+    "every other tool answers one fixed, hand-written sample text (result.kind=frozen) whose shape "
+    "follows the upstream return value and which is the same for every input, so it is sample data, "
+    "not live data, and image results are replaced by a text placeholder. Input schemas use only "
+    "type, properties, required, items, enum, description and default: constraints outside that set "
+    "(zod .min(1), pydantic min_items, fixed tuple lengths, nullability) are dropped, a tuple is "
+    "ported as an array, Optional parameters and parameters with a default are not required, a "
+    "default of None is not written, `required` is left out when it would be empty, and a parameter "
+    "without a type annotation is ported as an untyped schema. Time MCP interpolates the host's "
+    "local time zone into its parameter descriptions at start-up; the port writes 'UTC' there. "
+    "upstreamFiles lists the files the tools were parsed from (server file, registered modules, "
+    "type-alias files) followed by the implementation files the samples were shaped after. A "
+    "server's `skipped` list names source registrations that are not in `tools`, with the reason."
+)
+
+# ---------------------------------------------------------------------------------------------
+# Hand-written frozen sample answers, keyed by (server id, tool name).
+# A str is used verbatim; any other value is written as single-line JSON.
+# Each one follows the shape of the upstream return value and is the same for every input.
+# ---------------------------------------------------------------------------------------------
+
+
+def _conversion(value, from_unit, converted, to_unit, kind):
+    return {
+        "original_value": value,
+        "original_unit": from_unit,
+        "converted_value": converted,
+        "converted_unit": to_unit,
+        "conversion_type": kind,
+    }
+
+
+_MATRIX = "[[1. 2.]\n [3. 4.]]"
+_Q = "[[-0.31622777 -0.9486833 ]\n [-0.9486833   0.31622777]]"
+_PY = "Python (programming language)"
+_PY_FIRST = "Python is a high-level, general-purpose programming language."
+_PY_SUMMARY = _PY_FIRST + (
+    " Its design philosophy emphasizes code readability with the use of significant indentation."
+)
+_PY_URL = "https://en.wikipedia.org/wiki/Python_(programming_language)"
+
+SAMPLES = {
+    # --- Unit Converter: server.py returns {original_value, original_unit, converted_value,
+    #     converted_unit, conversion_type}; convert_batch wraps tools/batch.py results.
+    ("unit-converter", "convert_temperature"): _conversion(25.0, "celsius", 77.0, "fahrenheit", "temperature"),
+    ("unit-converter", "convert_angle"): _conversion(180.0, "degrees", 3.141592653589793, "radians", "angle"),
+    ("unit-converter", "convert_length"): _conversion(1.0, "mile", 1.609344, "kilometer", "length"),
+    ("unit-converter", "convert_energy"): _conversion(1.0, "kilowatt hour", 3.6, "megajoule", "energy"),
+    ("unit-converter", "convert_force"): _conversion(1.0, "kilograms force", 9.80665, "newtons", "force"),
+    ("unit-converter", "convert_pressure"): _conversion(1.0, "atmosphere", 101.325, "kilopascal", "pressure"),
+    ("unit-converter", "convert_power"): _conversion(1500.0, "watt", 1.5, "kilowatt", "power"),
+    ("unit-converter", "convert_speed"): _conversion(
+        100.0, "kilometers per hour", 27.7777777778, "meters per second", "speed"
+    ),
+    ("unit-converter", "convert_area"): _conversion(1.0, "hectare", 10000.0, "square meter", "area"),
+    ("unit-converter", "convert_mass"): _conversion(2.0, "kilogram", 4.409245243697551, "pound", "mass"),
+    ("unit-converter", "convert_volume"): _conversion(1.0, "gallon (US)", 3.785411784, "liter", "volume"),
+    ("unit-converter", "convert_computer_data"): _conversion(
+        1.0, "gigabytes", 1024.0, "megabytes", "computer_data"
+    ),
+    ("unit-converter", "convert_density"): _conversion(
+        1.0, "grams per cubic centimeter", 1000.0, "kilograms per cubic meter", "density"
+    ),
+    ("unit-converter", "convert_time"): _conversion(2.0, "hours", 120.0, "minutes", "time"),
+    ("unit-converter", "convert_batch"): {
+        "batch_results": [
+            dict(
+                [("request_id", "req-1"), ("success", True)]
+                + list(_conversion(68.0, "fahrenheit", 20.0, "celsius", "temperature").items())
+            )
+        ],
+        "summary": {"total_requests": 1, "successful_conversions": 1, "failed_conversions": 0},
+    },
+    ("unit-converter", "list_supported_units"): {"temperature": ["celsius", "fahrenheit", "kelvin"]},
+    # --- Scientific Computing: NumPy arrays and SymPy objects reach the client as their str().
+    ("scientific-computing", "create_tensor"): _MATRIX,
+    ("scientific-computing", "view_tensor"): _MATRIX,
+    # delete_tensor returns None upstream (an empty result); the stub needs some text.
+    ("scientific-computing", "delete_tensor"): "null",
+    ("scientific-computing", "add_matrices"): "[[ 6.  8.]\n [10. 12.]]",
+    ("scientific-computing", "subtract_matrices"): "[[-4. -4.]\n [-4. -4.]]",
+    ("scientific-computing", "multiply_matrices"): "[[19. 22.]\n [43. 50.]]",
+    ("scientific-computing", "scale_matrix"): "[[2. 4.]\n [6. 8.]]",
+    ("scientific-computing", "matrix_inverse"): "[[-2.   1. ]\n [ 1.5 -0.5]]",
+    ("scientific-computing", "transpose"): "[[1. 3.]\n [2. 4.]]",
+    ("scientific-computing", "determinant"): "-2.0000000000000004",
+    ("scientific-computing", "rank"): "2",
+    ("scientific-computing", "compute_eigen"): {
+        "eigenvalues": "[-0.37228132  5.37228132]",
+        "eigenvectors": "[[-0.82456484 -0.41597356]\n [ 0.56576746 -0.90937671]]",
+    },
+    ("scientific-computing", "qr_decompose"): {
+        "q": _Q,
+        "r": "[[-3.16227766 -4.42718872]\n [ 0.         -0.63245553]]",
+    },
+    ("scientific-computing", "svd_decompose"): {
+        "u": "[[-0.40455359 -0.9145143 ]\n [-0.9145143   0.40455359]]",
+        "s": "[5.4649857  0.36596619]",
+        "v_t": "[[-0.57604844 -0.81741556]\n [ 0.81741556 -0.57604844]]",
+    },
+    ("scientific-computing", "find_orthonormal_basis"): _Q,
+    ("scientific-computing", "change_basis"): "[[-2. -4.]\n [ 3.  7.]]",
+    ("scientific-computing", "vector_project"): "[0. 0. 3.]",
+    ("scientific-computing", "vector_dot_product"): "32.0",
+    ("scientific-computing", "vector_cross_product"): "[-3.  6. -3.]",
+    ("scientific-computing", "gradient"): "Matrix([[2*x, z, y]])",
+    ("scientific-computing", "curl"): {"curl_sym": "(-2)*C.k"},
+    ("scientific-computing", "divergence"): {"divergence_sym": "C.x + C.y + C.z"},
+    ("scientific-computing", "laplacian"): "6",
+    ("scientific-computing", "directional_deriv"): "C.y*C.z",
+    # The two plot tools return a PNG image upstream; a text-only stub cannot carry it.
+    ("scientific-computing", "plot_vector_field"): (
+        "[image/png result omitted by the static port: 3D quiver plot of the vector field]"
+    ),
+    ("scientific-computing", "plot_function"): (
+        "[image/png result omitted by the static port: plot of the function]"
+    ),
+    # --- Time MCP: TimeResult / TimeConversionResult dumped as JSON.
+    ("time-mcp", "get_current_time"): {
+        "timezone": "America/New_York",
+        "datetime": "2025-01-15T09:30:00-05:00",
+        "is_dst": False,
+    },
+    ("time-mcp", "convert_time"): {
+        "source": {"timezone": "UTC", "datetime": "2025-01-15T15:00:00+00:00", "is_dst": False},
+        "target": {"timezone": "Asia/Tokyo", "datetime": "2025-01-16T00:00:00+09:00", "is_dst": False},
+        "time_difference": "+9.0h",
+    },
+    # --- Medical Calculator: values worked out by hand from the upstream formulas for one
+    #     made-up patient per tool.
+    ("medical-calculator", "egfr_epi"): "91.6914786098333",
+    ("medical-calculator", "egfr_epi_cr_cys"): {
+        "egfr": 88.1,
+        "equation": "2021 CKD-EPI Creatinine-Cystatin C",
+        "parameters": {"k_cr": 0.9, "k_cys": 0.8, "alpha": -0.544, "beta": -0.778, "sex_factor": 1.0},
+    },
+    ("medical-calculator", "bp_children"): {"systolic": 71.5, "diastolic": 64.2},
+    ("medical-calculator", "bmi_bsa_calculator"): {
+        "bmi": 22.9,
+        "bsa": 1.84,
+        "bmi_classification": "Normal weight",
+        "formulas": {
+            "bmi": "weight(kg) / height(m)²",
+            "bsa": "√(height(cm) × weight(kg) / 3600) [Mosteller formula]",
+        },
+    },
+    ("medical-calculator", "crcl_cockcroft_gault"): {
+        "creatinine_clearance": 87.5,
+        "ibw": 70.7,
+        "abw": 70.4,
+        "weight_used": "IBW (Normal BMI)",
+    },
+    ("medical-calculator", "map_calculator"): {
+        "map": 93.3,
+        "formula": "1/3 × SBP + 2/3 × DBP",
+        "inputs": {"sbp": 120, "dbp": 80},
+    },
+    ("medical-calculator", "chads2_vasc_score"): {
+        "score": 3,
+        "risk_category": "Moderate-High",
+        "annual_stroke_risk": "3.2%",
+        "risk_factors": {
+            "age": {"value": 70, "points": 1},
+            "sex": {"value": "Male", "points": 0},
+            "congestive_heart_failure": {"value": False, "points": 0},
+            "hypertension": {"value": True, "points": 1},
+            "stroke_history": {"value": False, "points": 0},
+            "vascular_disease": {"value": False, "points": 0},
+            "diabetes": {"value": True, "points": 1},
+        },
+    },
+    ("medical-calculator", "prevent_cvd_risk"): {
+        "risk_10yr": 10.6,
+        "risk_category": "Intermediate",
+        "transformed_variables": {
+            "cage": 0.5,
+            "cnhdl": 0.4,
+            "chdl": 0.0,
+            "csbp": 0.0,
+            "csbp2": 0.0,
+            "cegfr": 1.0,
+            "cegfr2": 2.0,
+        },
+        "model_score": -2.1339,
+    },
+    ("medical-calculator", "corrected_calcium"): {
+        "measured_calcium": 8.0,
+        "corrected_calcium": 8.8,
+        "calcium_interpretation": "Normocalcemia",
+        "albumin_status": "Hypoalbuminemia",
+        "calculations": {
+            "formula": "Corrected Ca = (0.8 * (Normal Albumin - Patient's Albumin)) + Serum Ca",
+            "calculation": "(0.8 * (4.0 - 3.0)) + 8.0 = 8.8",
+            "note": "Reference ranges: Normal calcium 8.5-10.5 mg/dL, Normal albumin ~4.0 g/dL",
+        },
+    },
+    ("medical-calculator", "qtc_calculator"): {
+        "qt_interval": 400.0,
+        "heart_rate": 75.0,
+        "rr_interval": 0.8,
+        "formula_used": "Bazett",
+        "qtc": 447.2,
+        "interpretation": "Normal QTc interval",
+        "risk_assessment": "No increased risk",
+        "calculation": "QT / √(RR) = 400.0 / √(0.800) = 447.2 ms",
+        "note": "Normal QTc values: ≤450 ms (male), ≤460 ms (female). Values >500 ms indicate high risk.",
+    },
+    ("medical-calculator", "wells_pe_criteria"): {
+        "score": 4.5,
+        "three_tier_model": "Moderate Risk",
+        "two_tier_model": "PE Likely (proceed to CTA)",
+        "score_interpretation": "Score: 4.5, Moderate Risk (three-tier), PE Likely (proceed to CTA) (two-tier)",
+    },
+    ("medical-calculator", "ibw_abw_calculator"): {
+        "actual_weight_kg": 85.0,
+        "ideal_body_weight_kg": 57.0,
+        "adjusted_body_weight_kg": 68.2,
+        "percent_ibw": 149.1,
+        "obesity_status": "Obese (>120% of IBW)",
+    },
+    ("medical-calculator", "pregnancy_calculator"): {
+        "lmp_date": "2025-01-01",
+        "conception_date": "2025-01-15",
+        "due_date": "2025-10-08",
+        "current_gestational_age": "12w0d",
+        "current_trimester": "First trimester",
+        "cycle_length_used": 28,
+        "calculation_method": "lmp",
+    },
+    ("medical-calculator", "revised_cardiac_risk_index"): {
+        "rcri_score": 2,
+        "risk_factors": ["High-risk surgery", "Pre-operative treatment with insulin"],
+        "risk_percent": 10.1,
+        "risk_category": "Elevated risk",
+        "score_interpretation": "RCRI Score: 2 - 10.1% risk of major cardiac event",
+    },
+    ("medical-calculator", "child_pugh_score"): "9",
+    ("medical-calculator", "steroid_conversion"): "3.0",
+    ("medical-calculator", "calculate_mme"): "60.0",
+    ("medical-calculator", "maintenance_fluids"): "110.0",
+    ("medical-calculator", "corrected_sodium"): {"katz": 132.88, "hillier": 134.32},
+    ("medical-calculator", "meld_3"): "17",
+    ("medical-calculator", "framingham_risk_score"): "6.55",
+    ("medical-calculator", "homa_ir"): "2.22",
+    # --- Wikipedia: server.py wraps wikipedia_client.py results in small dicts.
+    ("wikipedia", "search_wikipedia"): {
+        "query": "Python programming language",
+        "results": [
+            {
+                "title": _PY,
+                "snippet": "<span class=\"searchmatch\">Python</span> is a high-level, general-purpose "
+                "<span class=\"searchmatch\">programming</span> <span class=\"searchmatch\">language</span>.",
+                "pageid": 23862,
+                "wordcount": 14000,
+                "timestamp": "2025-01-10T12:00:00Z",
+            }
+        ],
+    },
+    ("wikipedia", "get_article"): {
+        "title": _PY,
+        "pageid": 23862,
+        "summary": _PY_FIRST,
+        "text": _PY_FIRST + "\n\nHistory\nPython was conceived in the late 1980s by Guido van Rossum.",
+        "url": _PY_URL,
+        "sections": [
+            {
+                "title": "History",
+                "level": 0,
+                "text": "Python was conceived in the late 1980s by Guido van Rossum.",
+                "sections": [],
+            }
+        ],
+        "categories": ["Category:Programming languages"],
+        "links": ["Guido van Rossum"],
+        "exists": True,
+    },
+    ("wikipedia", "get_summary"): {"title": _PY, "summary": _PY_SUMMARY},
+    ("wikipedia", "summarize_article_for_query"): {
+        "title": _PY,
+        "query": "design philosophy",
+        "summary": "Its design philosophy emphasizes code readability with the use of significant indentation...",
+    },
+    ("wikipedia", "summarize_article_section"): {
+        "title": _PY,
+        "section_title": "History",
+        "summary": "Python was conceived in the late 1980s by Guido van Rossum.",
+    },
+    ("wikipedia", "extract_key_facts"): {
+        "title": _PY,
+        "topic_within_article": "",
+        "facts": [
+            "Python is a high-level, general-purpose programming language.",
+            "Its design philosophy emphasizes code readability with the use of significant indentation.",
+        ],
+    },
+    ("wikipedia", "get_related_topics"): {
+        "title": _PY,
+        "related_topics": [
+            {
+                "title": "Guido van Rossum",
+                "summary": "Guido van Rossum is a Dutch programmer. He is the creator of the Python "
+                "programming language.",
+                "url": "https://en.wikipedia.org/wiki/Guido_van_Rossum",
+                "type": "link",
+            },
+            {"title": "Programming languages", "type": "category"},
+        ],
+    },
+    ("wikipedia", "get_sections"): {
+        "title": _PY,
+        "sections": [
+            {
+                "title": "History",
+                "level": 0,
+                "text": "Python was conceived in the late 1980s by Guido van Rossum.",
+                "sections": [],
+            },
+            {
+                "title": "Design philosophy and features",
+                "level": 0,
+                "text": "Python is a multi-paradigm programming language.",
+                "sections": [],
+            },
+        ],
+    },
+    ("wikipedia", "get_links"): {
+        "title": _PY,
+        "links": ["ABC (programming language)", "Guido van Rossum", "Indentation style", "Programming paradigm"],
+    },
+    # --- FruityVice: app.py returns these keys from the Fruityvice record.
+    ("fruityvice", "get_fruit_nutrition"): {
+        "name": "Apple",
+        "family": "Rosaceae",
+        "genus": "Malus",
+        "order": "Rosales",
+        "nutritions": {"calories": 52, "fat": 0.4, "sugar": 10.3, "carbohydrates": 11.4, "protein": 0.3},
+        "id": 6,
+    },
+}
+
+# ---------------------------------------------------------------------------------------------
+# Task selection
+# ---------------------------------------------------------------------------------------------
+
+TASK_FILES = {
+    "single": "tasks/mcpbench_tasks_single_runner_format.json",
+    "multi_2server": "tasks/mcpbench_tasks_multi_2server_runner_format.json",
+    "multi_3server": "tasks/mcpbench_tasks_multi_3server_runner_format.json",
+}
+
+SELECTION_RULE = (
+    "All tasks of the 2-server groups whose servers are all among the seven ported servers, then all "
+    "tasks of the 3-server groups whose servers are all among the seven, then the _000 single-server "
+    "task of each ported server in the order Math MCP, Unit Converter, Scientific Computing, Time MCP, "
+    "Medical Calculator, Wikipedia, FruityVice; upstream file order inside the first two steps."
+)
+
+# The rule above must select exactly these, in this order. A different upstream fails the port.
+EXPECTED_TASK_IDS = [
+    "scientific_computing_math_mcp_000",
+    "scientific_computing_math_mcp_001",
+    "unit_converter_math_mcp_000",
+    "unit_converter_math_mcp_001",
+    "scientific_computing_unit_converter_000",
+    "scientific_computing_unit_converter_001",
+    "medical_calculator_wikipedia_fruityvice_000",
+    "medical_calculator_wikipedia_fruityvice_001",
+    "math_mcp_000",
+    "unit_converter_000",
+    "scientific_computing_000",
+    "time_mcp_000",
+    "medical_calculator_000",
+    "wikipedia_000",
+    "fruityvice_000",
+]
+
+
+class PortError(Exception):
+    """The upstream sources do not look the way this port expects."""
+
+
+# ---------------------------------------------------------------------------------------------
+# Reading the upstream checkout (bytes only)
+# ---------------------------------------------------------------------------------------------
+
+
+class Upstream(object):
+    def __init__(self, root):
+        self.root = os.path.realpath(root)
+        if not os.path.isdir(self.root):
+            raise PortError("upstream checkout not found: %s" % root)
+        self._cache = {}
+
+    def read(self, rel):
+        if rel not in self._cache:
+            path = os.path.realpath(os.path.join(self.root, *rel.split("/")))
+            if os.path.commonpath([self.root, path]) != self.root:
+                raise PortError("%s resolves outside the upstream checkout" % rel)
+            try:
+                with open(path, "rb") as handle:
+                    self._cache[rel] = handle.read()
+            except OSError as error:
+                raise PortError("cannot read upstream file %s: %s" % (rel, error))
+        return self._cache[rel]
+
+    def text(self, rel):
+        try:
+            return self.read(rel).decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise PortError("%s is not UTF-8: %s" % (rel, error))
+
+    def json(self, rel):
+        try:
+            return json.loads(self.text(rel))
+        except ValueError as error:
+            raise PortError("%s is not JSON: %s" % (rel, error))
+
+    def sha256(self, rel):
+        return hashlib.sha256(self.read(rel)).hexdigest()
+
+
+# ---------------------------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------------------------
+
+_MISSING = object()
+
+
+def _is_json_literal(value):
+    if value is None or isinstance(value, (bool, str, int)):
+        return True
+    if isinstance(value, float):
+        return value == value and value not in (float("inf"), float("-inf"))
+    if isinstance(value, (list, tuple)):
+        return all(_is_json_literal(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _is_json_literal(item) for key, item in value.items())
+    return False
+
+
+def _jsonable(value):
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, dict):
+        return dict((key, _jsonable(item)) for key, item in value.items())
+    return value
+
+
+def _ordered_schema(schema):
+    """Schema with its keywords in SCHEMA_KEYS order (properties keep their upstream order)."""
+    out = {}
+    for key in SCHEMA_KEYS:
+        if key not in schema:
+            continue
+        value = schema[key]
+        if key == "properties":
+            value = dict((name, _ordered_schema(sub)) for name, sub in value.items())
+        elif key == "items":
+            value = _ordered_schema(value)
+        out[key] = value
+    return out
+
+
+def _sanitize_schema(schema, where, notes):
+    """Copy of a literal schema with keywords outside SCHEMA_KEYS dropped (and noted)."""
+    if not isinstance(schema, dict):
+        raise PortError("%s: schema is not an object" % where)
+    out = {}
+    for key, value in schema.items():
+        if key not in SCHEMA_KEYS:
+            notes.append("%s: schema keyword %r dropped" % (where, key))
+        elif key == "properties":
+            if not isinstance(value, dict):
+                raise PortError("%s: properties is not an object" % where)
+            out[key] = dict(
+                (name, _sanitize_schema(sub, "%s.%s" % (where, name), notes)) for name, sub in value.items()
+            )
+        elif key == "items":
+            out[key] = _sanitize_schema(value, where + "[]", notes)
+        else:
+            out[key] = value
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# TypeScript / zod server (Math MCP)
+# ---------------------------------------------------------------------------------------------
+
+_ZOD_TYPES = {"number": "number", "string": "string", "boolean": "boolean"}
+# zod refinements that have no counterpart among SCHEMA_KEYS: dropped, and noted.
+_ZOD_DROPPED = frozenset(
+    ["min", "max", "length", "nonempty", "positive", "negative", "nonnegative", "nonpositive",
+     "gt", "gte", "lt", "lte", "finite", "safe", "multipleOf"]
+)
+_JS_IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+
+
+def _blank_js_comments(src):
+    """Same text with // and /* */ comments replaced by spaces (offsets and strings unchanged)."""
+    out = list(src)
+    i, n = 0, len(src)
+    while i < n:
+        char = src[i]
+        if char in "\"'`":
+            i += 1
+            while i < n and src[i] != char:
+                i += 2 if src[i] == "\\" else 1
+            i += 1
+        elif src.startswith("//", i):
+            end = src.find("\n", i)
+            end = n if end < 0 else end
+            out[i:end] = " " * (end - i)
+            i = end
+        elif src.startswith("/*", i):
+            end = src.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out[i:end] = ["\n" if c == "\n" else " " for c in src[i:end]]
+            i = end
+        else:
+            i += 1
+    return "".join(out)
+
+
+class _JsCursor(object):
+    def __init__(self, src, pos, rel):
+        self.src, self.pos, self.rel = src, pos, rel
+
+    def fail(self, message):
+        line = self.src.count("\n", 0, self.pos) + 1
+        raise PortError("%s:%d: %s" % (self.rel, line, message))
+
+    def skip(self):
+        while self.pos < len(self.src) and self.src[self.pos].isspace():
+            self.pos += 1
+
+    def take(self, literal):
+        self.skip()
+        if self.src.startswith(literal, self.pos):
+            self.pos += len(literal)
+            return True
+        return False
+
+    def expect(self, literal):
+        if not self.take(literal):
+            self.fail("expected %r" % literal)
+
+    def ident(self):
+        self.skip()
+        match = _JS_IDENT.match(self.src, self.pos)
+        if not match:
+            self.fail("expected an identifier")
+        self.pos = match.end()
+        return match.group(0)
+
+    def string(self):
+        self.skip()
+        quote = self.src[self.pos:self.pos + 1]
+        if quote not in ("'", '"'):
+            self.fail("expected a plain string literal")
+        self.pos += 1
+        out = []
+        while True:
+            if self.pos >= len(self.src):
+                self.fail("unterminated string literal")
+            char = self.src[self.pos]
+            self.pos += 1
+            if char == quote:
+                return "".join(out)
+            if char == "\n":
+                self.fail("unterminated string literal")
+            if char != "\\":
+                out.append(char)
+                continue
+            escape = self.src[self.pos:self.pos + 1]
+            self.pos += 1
+            if escape == "u":
+                out.append(chr(int(self.src[self.pos:self.pos + 4], 16)))
+                self.pos += 4
+            elif escape == "x":
+                out.append(chr(int(self.src[self.pos:self.pos + 2], 16)))
+                self.pos += 2
+            else:
+                out.append(_JS_ESCAPES.get(escape, escape))
+
+    def until_close(self):
+        """Raw text up to the ")" matching an already consumed "(" (which is consumed too)."""
+        start, depth = self.pos, 1
+        while self.pos < len(self.src):
+            char = self.src[self.pos]
+            if char in "\"'`":
+                self.pos += 1
+                while self.pos < len(self.src) and self.src[self.pos] != char:
+                    self.pos += 2 if self.src[self.pos] == "\\" else 1
+            elif char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+                if depth == 0:
+                    self.pos += 1
+                    return self.src[start:self.pos - 1].strip()
+            self.pos += 1
+        self.fail("unbalanced parentheses")
+
+
+def _zod_schema(cursor, where, notes):
+    """Parse `z.<type>(...)[.<modifier>(...)]*` at the cursor. Returns (schema, optional)."""
+    if cursor.ident() != "z":
+        cursor.fail("%s: expected a zod expression" % where)
+    cursor.expect(".")
+    base = cursor.ident()
+    cursor.expect("(")
+    if base in _ZOD_TYPES:
+        cursor.expect(")")
+        schema = {"type": _ZOD_TYPES[base]}
+    elif base == "array":
+        items, _ = _zod_schema(cursor, where + "[]", notes)
+        cursor.expect(")")
+        schema = {"type": "array", "items": items}
+    else:
+        cursor.fail("%s: unsupported zod type z.%s()" % (where, base))
+    optional = False
+    while cursor.take("."):
+        method = cursor.ident()
+        cursor.expect("(")
+        if method == "describe":
+            schema["description"] = cursor.string()
+            cursor.expect(")")
+        elif method == "optional":
+            cursor.expect(")")
+            optional = True
+        elif method == "int" and schema["type"] == "number":
+            cursor.expect(")")
+            schema["type"] = "integer"
+        elif method in _ZOD_DROPPED:
+            notes.append("%s: zod .%s(%s) dropped" % (where, method, cursor.until_close()))
+        else:
+            cursor.fail("%s: unsupported zod modifier .%s()" % (where, method))
+    return schema, optional
+
+
+def parse_zod_server(up, config, notes):
+    rel = config["main"]
+    src = _blank_js_comments(up.text(rel))
+    match = re.search(r"\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*new\s+McpServer\s*\(", src)
+    if not match:
+        raise PortError("%s: no `new McpServer(` found" % rel)
+    server_var = match.group(1)
+    tools = []
+    for call in re.finditer(r"(?<![A-Za-z0-9_$.])" + re.escape(server_var) + r"\s*\.\s*tool\s*\(", src):
+        cursor = _JsCursor(src, call.end(), rel)
+        name = cursor.string()
+        cursor.expect(",")
+        description = cursor.string()
+        cursor.expect(",")
+        cursor.expect("{")
+        where = "%s:%s" % (config["id"], name)
+        properties, required = {}, []
+        while not cursor.take("}"):
+            cursor.skip()
+            if cursor.src[cursor.pos:cursor.pos + 1] in ("'", '"'):
+                key = cursor.string()
+            else:
+                key = cursor.ident()
+            cursor.expect(":")
+            schema, optional = _zod_schema(cursor, "%s.%s" % (where, key), notes)
+            if key in properties:
+                cursor.fail("%s: parameter %s declared twice" % (where, key))
+            properties[key] = schema
+            if not optional:
+                required.append(key)
+            if not cursor.take(","):
+                cursor.expect("}")
+                break
+        cursor.expect(",")  # the handler follows the shape
+        tools.append(
+            {
+                "name": name,
+                "description": description,
+                "inputSchema": _object_schema(properties, required),
+                "source": "%s:%d" % (rel, src.count("\n", 0, call.start()) + 1),
+            }
+        )
+    return {"tools": tools, "files": [rel], "registrations": len(tools), "skipped": []}
+
+
+def _object_schema(properties, required):
+    schema = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = list(required)
+    return schema
+
+
+# ---------------------------------------------------------------------------------------------
+# Python FastMCP servers
+# ---------------------------------------------------------------------------------------------
+
+_PY_TYPES = {"str": "string", "int": "integer", "float": "number", "bool": "boolean"}
+_PY_ARRAYS = frozenset(["list", "List"])
+_PY_TUPLES = frozenset(["tuple", "Tuple"])
+_PY_OBJECTS = frozenset(["dict", "Dict"])
+
+
+def _py_name(node):
+    """`Name` or the last part of a dotted name (`typing.List` -> "List")."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _subscript_args(node):
+    inner = node.slice
+    index_type = getattr(ast, "Index", None)  # Python 3.8 wraps the slice
+    if index_type is not None and isinstance(inner, index_type):
+        inner = inner.value
+    return list(inner.elts) if isinstance(inner, ast.Tuple) else [inner]
+
+
+def _is_none(node):
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+class _PyFile(object):
+    def __init__(self, rel, text):
+        self.rel = rel
+        try:
+            self.tree = ast.parse(text)
+        except SyntaxError as error:
+            raise PortError("%s does not parse as Python: %s" % (rel, error))
+        self.assigns = {}
+        for node in self.tree.body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                self.assigns[node.targets[0].id] = node.value
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+                self.assigns[node.target.id] = node.value
+
+
+def _tool_decorator(function):
+    """The `@<server>.tool` / `@<server>.tool(...)` decorator of a function, if it has one."""
+    for decorator in function.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if isinstance(target, ast.Attribute) and target.attr == "tool":
+            return decorator
+    return None
+
+
+def _tool_functions(tree):
+    """[(function node, decorator, [enclosing def/class names])] in source order."""
+    found = []
+
+    def visit(node, parents):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                decorator = _tool_decorator(child)
+                if decorator is not None:
+                    found.append((child, decorator, parents))
+                visit(child, parents + [child.name])
+            elif isinstance(child, ast.ClassDef):
+                visit(child, parents + [child.name])
+            else:
+                visit(child, parents)
+
+    visit(tree, [])
+    found.sort(key=lambda item: (item[0].lineno, item[0].col_offset))
+    return found
+
+
+class _FastMcpPort(object):
+    def __init__(self, up, config, notes):
+        self.up, self.config, self.notes = up, config, notes
+        self.main = _PyFile(config["main"], up.text(config["main"]))
+        self.modules = dict(
+            (name, _PyFile(rel, up.text(rel))) for name, rel in sorted(config.get("modules", {}).items())
+        )
+        self.alias_files = [_PyFile(rel, up.text(rel)) for rel in config.get("aliases", [])]
+        self.used_aliases = set()
+
+    # -- which FastMCP ---------------------------------------------------------------------
+
+    def flavor(self):
+        """"sdk" for mcp.server.fastmcp (official SDK), "fastmcp" for the standalone package."""
+        found = set()
+        for node in ast.walk(self.main.tree):
+            if isinstance(node, ast.ImportFrom) and any(alias.name == "FastMCP" for alias in node.names):
+                if node.module == "mcp.server.fastmcp":
+                    found.add("sdk")
+                elif node.module == "fastmcp":
+                    found.add("fastmcp")
+        if len(found) != 1:
+            raise PortError("%s: cannot tell which FastMCP is imported" % self.main.rel)
+        return found.pop()
+
+    # -- annotations -----------------------------------------------------------------------
+
+    def _resolve_alias(self, name, pyfile):
+        if name in pyfile.assigns:
+            return pyfile.assigns[name], pyfile
+        others = [self.main] + list(self.modules.values()) + self.alias_files
+        hits = [other for other in others if other is not pyfile and name in other.assigns]
+        if not hits:
+            return None, None
+        dumps = set(ast.dump(hit.assigns[name]) for hit in hits)
+        if len(dumps) > 1:
+            raise PortError(
+                "%s: type alias %s is defined differently in %s"
+                % (pyfile.rel, name, ", ".join(hit.rel for hit in hits))
+            )
+        self.used_aliases.add(hits[0].rel)
+        return hits[0].assigns[name], hits[0]
+
+    def _union(self, members, pyfile, where, depth):
+        real = [member for member in members if not _is_none(member)]
+        nullable = len(real) < len(members)
+        if len(real) == 1:
+            schema, inner_nullable, field = self._annotation(real[0], pyfile, where, depth + 1)
+            return schema, nullable or inner_nullable, field
+        self.notes.append("%s: union of %d types has no single schema -> {}" % (where, len(real)))
+        return {}, nullable, {}
+
+    def _annotation(self, node, pyfile, where, depth=0):
+        """(schema, nullable, field) for an annotation; field holds Field(...) description/default."""
+        if depth > 20:
+            raise PortError("%s: annotation nests too deeply" % where)
+        if node is None:
+            self.notes.append("%s: no type annotation -> {}" % where)
+            return {}, False, {}
+        if _is_none(node):
+            return {}, True, {}
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            try:
+                inner = ast.parse(node.value, mode="eval").body
+            except SyntaxError:
+                self.notes.append("%s: unreadable string annotation -> {}" % where)
+                return {}, False, {}
+            return self._annotation(inner, pyfile, where, depth + 1)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            members, stack = [], [node]
+            while stack:
+                item = stack.pop()
+                if isinstance(item, ast.BinOp) and isinstance(item.op, ast.BitOr):
+                    stack.extend([item.right, item.left])
+                else:
+                    members.append(item)
+            return self._union(members, pyfile, where, depth)
+        if isinstance(node, ast.Subscript):
+            base = _py_name(node.value)
+            args = _subscript_args(node)
+            if base in _PY_ARRAYS:
+                schema = {"type": "array"}
+                items = self._annotation(args[0], pyfile, where + "[]", depth + 1)[0]
+                if items:
+                    schema["items"] = items
+                return schema, False, {}
+            if base in _PY_TUPLES:
+                schema = {"type": "array"}
+                if len(args) == 2 and isinstance(args[1], ast.Constant) and args[1].value is Ellipsis:
+                    members = [self._annotation(args[0], pyfile, where + "[]", depth + 1)[0]]
+                else:
+                    members = [self._annotation(arg, pyfile, where + "[]", depth + 1)[0] for arg in args]
+                    self.notes.append("%s: tuple of %d ported as array (length dropped)" % (where, len(args)))
+                if members and members[0] and all(member == members[0] for member in members):
+                    schema["items"] = members[0]
+                return schema, False, {}
+            if base in _PY_OBJECTS:
+                return {"type": "object"}, False, {}
+            if base == "Optional":
+                schema, _, field = self._annotation(args[0], pyfile, where, depth + 1)
+                return schema, True, field
+            if base == "Union":
+                return self._union(args, pyfile, where, depth)
+            if base == "Literal":
+                try:
+                    values = [ast.literal_eval(arg) for arg in args]
+                except ValueError:
+                    raise PortError("%s: Literal[...] holds a non-literal value" % where)
+                kinds = set(type(value) for value in values)
+                schema = {}
+                if kinds == {str}:
+                    schema["type"] = "string"
+                elif kinds == {int}:
+                    schema["type"] = "integer"
+                elif kinds == {bool}:
+                    schema["type"] = "boolean"
+                schema["enum"] = values
+                return schema, False, {}
+            if base == "Annotated":
+                schema, nullable, field = self._annotation(args[0], pyfile, where, depth + 1)
+                schema, field = dict(schema), dict(field)
+                for meta in args[1:]:
+                    if isinstance(meta, ast.Call) and _py_name(meta.func) == "Field":
+                        self._field(meta, field, where)
+                return schema, nullable, field
+            self.notes.append("%s: unsupported annotation %s[...] -> {}" % (where, base))
+            return {}, False, {}
+        name = _py_name(node)
+        if name in _PY_TYPES:
+            return {"type": _PY_TYPES[name]}, False, {}
+        if name in _PY_ARRAYS or name in _PY_TUPLES:
+            return {"type": "array"}, False, {}
+        if name in _PY_OBJECTS:
+            return {"type": "object"}, False, {}
+        if name == "Any":
+            return {}, False, {}
+        if isinstance(node, ast.Name):
+            alias, alias_file = self._resolve_alias(name, pyfile)
+            if alias is not None:
+                return self._annotation(alias, alias_file, where, depth + 1)
+        self.notes.append("%s: unknown annotation %s -> {}" % (where, name or type(node).__name__))
+        return {}, False, {}
+
+    def _field(self, call, field, where):
+        """Read pydantic `Field(...)` arguments into `field`."""
+        if call.args:
+            first = call.args[0]
+            if not (isinstance(first, ast.Constant) and first.value is Ellipsis):
+                field["default"] = self._literal(first, where)
+        for keyword in call.keywords:
+            if keyword.arg == "description":
+                value = self._literal(keyword.value, where)
+                if not isinstance(value, str):
+                    raise PortError("%s: Field(description=...) is not a string literal" % where)
+                field["description"] = value
+            elif keyword.arg == "default":
+                field["default"] = self._literal(keyword.value, where)
+            else:
+                self.notes.append("%s: Field(%s=...) dropped" % (where, keyword.arg))
+
+    @staticmethod
+    def _literal(node, where):
+        try:
+            return ast.literal_eval(node)
+        except (ValueError, SyntaxError):
+            return _MISSING
+
+    # -- one tool --------------------------------------------------------------------------
+
+    def _tool(self, pyfile, function, decorator):
+        name, description = function.name, None
+        if isinstance(decorator, ast.Call):
+            if decorator.args:
+                first = decorator.args[0]
+                if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    name = first.value
+            for keyword in decorator.keywords:
+                if keyword.arg in ("name", "description"):
+                    if not (isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str)):
+                        raise PortError(
+                            "%s:%d: tool %s= is not a string literal" % (pyfile.rel, function.lineno, keyword.arg)
+                        )
+                    if keyword.arg == "name":
+                        name = keyword.value.value
+                    else:
+                        description = keyword.value.value
+        if description is None:
+            description = ast.get_docstring(function, clean=True) or ""
+        where = "%s:%s" % (self.config["id"], name)
+        arguments = function.args
+        if arguments.vararg is not None or arguments.kwarg is not None:
+            raise PortError("%s:%d: *args/**kwargs tools are not supported" % (pyfile.rel, function.lineno))
+        positional = list(getattr(arguments, "posonlyargs", [])) + list(arguments.args)
+        defaults = [None] * (len(positional) - len(arguments.defaults)) + list(arguments.defaults)
+        pairs = list(zip(positional, defaults)) + list(zip(arguments.kwonlyargs, arguments.kw_defaults))
+        properties, required = {}, []
+        for parameter, default_node in pairs:
+            if parameter.arg in ("self", "cls"):
+                continue
+            if _py_name(parameter.annotation) == "Context":
+                self.notes.append("%s.%s: injected Context parameter left out" % (where, parameter.arg))
+                continue
+            here = "%s.%s" % (where, parameter.arg)
+            schema, nullable, field = self._annotation(parameter.annotation, pyfile, here)
+            schema = dict(schema)
+            if field.get("description") is not None:
+                schema["description"] = field["description"]
+            has_default, default = False, _MISSING
+            if "default" in field:
+                has_default, default = True, field["default"]
+            if default_node is not None:
+                has_default, default = True, self._literal(default_node, here)
+            if has_default:
+                if default is _MISSING or not _is_json_literal(default):
+                    self.notes.append("%s: default is not a JSON literal, not written" % here)
+                elif default is not None:
+                    schema["default"] = _jsonable(default)
+            elif not nullable:
+                required.append(parameter.arg)
+            properties[parameter.arg] = schema
+        return {
+            "name": name,
+            "description": description,
+            "inputSchema": _object_schema(properties, required),
+            "source": "%s:%d" % (pyfile.rel, function.lineno),
+        }
+
+    # -- the server ------------------------------------------------------------------------
+
+    def _registrations(self):
+        """[(file, function, decorator)] in the order upstream registers them."""
+        events = []
+        for function, decorator, _ in _tool_functions(self.main.tree):
+            events.append((function.lineno, [(self.main, function, decorator)]))
+        registered = set()
+        for statement in self.main.tree.body:
+            call = statement.value if isinstance(statement, ast.Expr) else None
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
+                continue
+            owner = call.func.value
+            if not (isinstance(owner, ast.Name) and owner.id in self.modules):
+                continue
+            module = self.modules[owner.id]
+            inside = [
+                (module, function, decorator)
+                for function, decorator, parents in _tool_functions(module.tree)
+                if parents == [call.func.attr]
+            ]
+            events.append((statement.lineno, inside))
+            registered.add((owner.id, call.func.attr))
+        for name, module in self.modules.items():
+            for function, _, parents in _tool_functions(module.tree):
+                if len(parents) != 1 or (name, parents[0]) not in registered:
+                    raise PortError(
+                        "%s:%d: cannot tell how tool %s is registered" % (module.rel, function.lineno, function.name)
+                    )
+        events.sort(key=lambda event: event[0])
+        return [item for _, items in events for item in items]
+
+    def run(self):
+        flavor = self.flavor()
+        registrations = self._registrations()
+        tools, skipped = [], []
+        for pyfile, function, decorator in registrations:
+            tool = self._tool(pyfile, function, decorator)
+            earlier = [index for index, other in enumerate(tools) if other["name"] == tool["name"]]
+            if not earlier:
+                tools.append(tool)
+            elif flavor == "sdk":
+                # mcp.server.fastmcp ToolManager.add_tool: an existing name is kept, the new one ignored.
+                skipped.append(
+                    {
+                        "name": tool["name"],
+                        "source": tool["source"],
+                        "reason": "second registration of the same tool name; mcp.server.fastmcp keeps the "
+                        "first one (%s) and ignores this one, so it is never advertised" % tools[earlier[0]]["source"],
+                    }
+                )
+            else:
+                # fastmcp 2.x ToolManager (default on_duplicate_tools="warn"): the new one replaces it.
+                skipped.append(
+                    {
+                        "name": tool["name"],
+                        "source": tools[earlier[0]]["source"],
+                        "reason": "replaced by a later registration of the same tool name (%s); fastmcp "
+                        "keeps the last one" % tool["source"],
+                    }
+                )
+                tools[earlier[0]] = tool
+        unused = [alias.rel for alias in self.alias_files if alias.rel not in self.used_aliases]
+        if unused:
+            raise PortError("%s: alias files never used: %s" % (self.config["id"], ", ".join(unused)))
+        files = [self.main.rel] + [self.modules[name].rel for name in sorted(self.modules)]
+        files += [alias.rel for alias in self.alias_files]
+        return {"tools": tools, "files": files, "registrations": len(registrations), "skipped": skipped}
+
+
+def parse_fastmcp_server(up, config, notes):
+    return _FastMcpPort(up, config, notes).run()
+
+
+# ---------------------------------------------------------------------------------------------
+# Python low-level server (Time MCP): Tool(name=..., description=..., inputSchema={...}) literals
+# ---------------------------------------------------------------------------------------------
+
+
+def _python_block(lines, start):
+    """Dedented source of the def/class statement that starts at lines[start]."""
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    end, depth = start, 0
+    while end < len(lines):  # the header may span lines until its brackets close
+        depth += sum(lines[end].count(c) for c in "([{") - sum(lines[end].count(c) for c in ")]}")
+        end += 1
+        if depth <= 0:
+            break
+    while end < len(lines):
+        line = lines[end]
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        end += 1
+    return textwrap.dedent("\n".join(lines[start:end]) + "\n")
+
+
+def _find_block(src, rel, header):
+    lines = src.split("\n")
+    hits = [index for index, line in enumerate(lines) if re.match(header, line)]
+    if len(hits) != 1:
+        raise PortError("%s: expected exactly one line matching %s, found %d" % (rel, header, len(hits)))
+    try:
+        return ast.parse(_python_block(lines, hits[0]))
+    except SyntaxError as error:
+        raise PortError("%s: block %s does not parse: %s" % (rel, header, error))
+
+
+def _static_value(node, names, enums, where):
+    """Value of a literal expression; names/enum members come from the given tables only."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Dict):
+        return dict(
+            (_static_value(key, names, enums, where), _static_value(value, names, enums, where))
+            for key, value in zip(node.keys, node.values)
+        )
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return [_static_value(item, names, enums, where) for item in node.elts]
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for part in node.values:
+            if isinstance(part, ast.FormattedValue):
+                if part.conversion != -1 or part.format_spec is not None:
+                    raise PortError("%s: f-string formatting is not supported" % where)
+                parts.append(str(_static_value(part.value, names, enums, where)))
+            else:
+                parts.append(str(_static_value(part, names, enums, where)))
+        return "".join(parts)
+    if isinstance(node, ast.Name) and node.id in names:
+        return names[node.id]
+    if (
+        isinstance(node, ast.Attribute)
+        and node.attr == "value"
+        and isinstance(node.value, ast.Attribute)
+        and isinstance(node.value.value, ast.Name)
+    ):
+        members = enums(node.value.value.id)
+        if node.value.attr in members:
+            return members[node.value.attr]
+    raise PortError("%s: expression is not static: %s" % (where, ast.dump(node)[:120]))
+
+
+def parse_lowlevel_server(up, config, notes):
+    rel = config["main"]
+    src = up.text(rel)
+    # Only the list_tools function and the enums it names are parsed: the rest of the file may use
+    # syntax newer than the Python running this script.
+    lines = src.split("\n")
+    decorators = [index for index, line in enumerate(lines) if re.match(r"\s*@\w+\.list_tools\(\)\s*$", line)]
+    if len(decorators) != 1:
+        raise PortError("%s: expected exactly one @<server>.list_tools()" % rel)
+    start = decorators[0] + 1
+    if not re.match(r"\s*(async\s+)?def\s", lines[start]):
+        raise PortError("%s:%d: expected the list_tools function" % (rel, start + 1))
+    try:
+        tree = ast.parse(_python_block(lines, start))
+    except SyntaxError as error:
+        raise PortError("%s: list_tools does not parse: %s" % (rel, error))
+    enum_cache = {}
+
+    def enums(class_name):
+        if class_name not in enum_cache:
+            block = _find_block(src, rel, r"class\s+%s\b" % re.escape(class_name))
+            members = {}
+            for node in block.body[0].body:
+                if (
+                    isinstance(node, ast.Assign)
+                    and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)
+                    and isinstance(node.value, ast.Constant)
+                ):
+                    members[node.targets[0].id] = node.value.value
+            enum_cache[class_name] = members
+        return enum_cache[class_name]
+
+    names = dict(config.get("runtimeValues", {}))
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and _py_name(node.func) == "Tool"]
+    calls.sort(key=lambda node: (node.lineno, node.col_offset))
+    tools = []
+    for call in calls:
+        line = start + call.lineno
+        keywords = dict((keyword.arg, keyword.value) for keyword in call.keywords)
+        missing = [key for key in ("name", "description", "inputSchema") if key not in keywords]
+        if call.args or missing:
+            raise PortError("%s:%d: Tool(...) is not name=/description=/inputSchema=" % (rel, line))
+        name = _static_value(keywords["name"], names, enums, "%s:%d" % (rel, line))
+        where = "%s:%s" % (config["id"], name)
+        description = _static_value(keywords["description"], names, enums, where)
+        schema = _sanitize_schema(_static_value(keywords["inputSchema"], names, enums, where), where, notes)
+        if not isinstance(name, str) or not isinstance(description, str):
+            raise PortError("%s:%d: Tool name/description is not a string" % (rel, line))
+        tools.append({"name": name, "description": description, "inputSchema": schema, "source": "%s:%d" % (rel, line)})
+    for key, value in sorted(names.items()):
+        notes.append("%s: runtime value {%s} written as %r" % (config["id"], key, value))
+    return {"tools": tools, "files": [rel], "registrations": len(tools), "skipped": []}
+
+
+_PARSERS = {"zod": parse_zod_server, "fastmcp": parse_fastmcp_server, "lowlevel": parse_lowlevel_server}
+
+
+# ---------------------------------------------------------------------------------------------
+# Manifests
+# ---------------------------------------------------------------------------------------------
+
+
+def _sample_text(value):
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def build_servers(up, notes, counts):
+    commands = up.json("mcp_servers/commands.json")
+    servers, used_samples = [], set()
+    for config in SERVERS:
+        if config["name"] not in commands:
+            raise PortError("mcp_servers/commands.json has no entry for %s" % config["name"])
+        parsed = _PARSERS[config["kind"]](up, config, notes)
+        if not parsed["tools"]:
+            raise PortError("%s: no tools found" % config["name"])
+        tools = []
+        for tool in parsed["tools"]:
+            if config.get("result") == "math":
+                result = {"kind": "math"}
+            else:
+                key = (config["id"], tool["name"])
+                if key not in SAMPLES:
+                    raise PortError("no frozen sample for %s:%s (add one to SAMPLES)" % key)
+                used_samples.add(key)
+                result = {"kind": "frozen", "text": _sample_text(SAMPLES[key])}
+            tools.append(
+                {
+                    "name": tool["name"],
+                    "description": tool["description"],
+                    "inputSchema": _ordered_schema(tool["inputSchema"]),
+                    "result": result,
+                }
+            )
+        paths = parsed["files"] + [rel for rel in config.get("logic", []) if rel not in parsed["files"]]
+        command = commands[config["name"]]
+        servers.append(
+            {
+                "name": config["name"],
+                "id": config["id"],
+                "upstreamCommand": dict((key, command[key]) for key in sorted(command)),
+                "upstreamFiles": [{"path": rel, "sha256": up.sha256(rel)} for rel in paths],
+                "tools": tools,
+                "skipped": parsed["skipped"],
+            }
+        )
+        counts.append((config["id"], len(tools), parsed["registrations"], len(parsed["skipped"])))
+    stale = sorted(key for key in SAMPLES if key not in used_samples)
+    if stale:
+        raise PortError("SAMPLES has entries for tools that do not exist: %s" % ", ".join("%s:%s" % key for key in stale))
+    return {"upstream": dict(UPSTREAM), "portNote": PORT_NOTE, "servers": servers}
+
+
+def _reference_tools(required, texts, tools_by_server, all_server_names):
+    """Tools of the required servers named in the texts: [(server, tool, qualified)]."""
+    names = sorted(set(tool for server in required for tool in tools_by_server[server]), key=lambda n: (-len(n), n))
+    pattern = re.compile(r"(?<![A-Za-z0-9_])(?:%s)(?![A-Za-z0-9_])" % "|".join(re.escape(name) for name in names))
+    first, qualified_hits = {}, set()
+    offset = 0
+    for text in texts:
+        for match in pattern.finditer(text):
+            tool = match.group(0)
+            before = text[:match.start()].lower()
+            prefixes = [server for server in all_server_names if before.endswith(server.lower() + ":")]
+            if prefixes:
+                # "Server Name:tool" names one server; it only counts when that server is required.
+                server = max(prefixes, key=len)
+                owners = [server] if server in required and tool in tools_by_server[server] else []
+                qualified_hits.update((owner, tool) for owner in owners)
+            else:
+                owners = [server for server in required if tool in tools_by_server[server]]
+            for owner in owners:
+                first.setdefault((owner, tool), offset + match.start())
+        offset += len(text) + 1
+    ordered = sorted(first, key=lambda key: (required.index(key[0]), first[key]))
+    return [(server, tool, (server, tool) in qualified_hits) for server, tool in ordered]
+
+
+def build_tasks(up, servers_manifest, notes, task_lines):
+    ids = dict((server["name"], server["id"]) for server in servers_manifest["servers"])
+    tools_by_server = dict(
+        (server["name"], [tool["name"] for tool in server["tools"]]) for server in servers_manifest["servers"]
+    )
+    all_server_names = sorted(up.json("mcp_servers/commands.json"))
+    order = [config["name"] for config in SERVERS]
+    selected = []
+    for group in ("multi_2server", "multi_3server"):
+        for entry in up.json(TASK_FILES[group])["server_tasks"]:
+            if all(server in ids for server in entry["servers"]):
+                selected.extend((group, entry, task) for task in entry["tasks"])
+    single = up.json(TASK_FILES["single"])["server_tasks"]
+    for name in order:
+        entries = [entry for entry in single if entry["servers"] == [name]]
+        tasks = [task for entry in entries for task in entry["tasks"] if task["task_id"].endswith("_000")]
+        if len(tasks) != 1:
+            raise PortError("%s: expected one _000 single-server task, found %d" % (name, len(tasks)))
+        selected.append(("single", entries[0], tasks[0]))
+    found = [task["task_id"] for _, _, task in selected]
+    if found != EXPECTED_TASK_IDS:
+        raise PortError("task selection changed: expected %s, got %s" % (EXPECTED_TASK_IDS, found))
+    tasks = []
+    for group, entry, task in selected:
+        required = list(entry["servers"])
+        for key in ("task_description", "fuzzy_description", "dependency_analysis"):
+            if not isinstance(task.get(key), str):
+                raise PortError("%s: %s is not a string" % (task["task_id"], key))
+        if not isinstance(task.get("distraction_servers"), list):
+            raise PortError("%s: distraction_servers is not a list" % task["task_id"])
+        references = _reference_tools(
+            required, [task["task_description"], task["dependency_analysis"]], tools_by_server, all_server_names
+        )
+        item = {
+            "id": task["task_id"],
+            "group": group,
+            "upstreamFile": TASK_FILES[group],
+            "servers": required,
+            "serverIds": [ids[server] for server in required],
+            "fuzzyDescription": task["fuzzy_description"],
+            "taskDescription": task["task_description"],
+            "dependencyAnalysis": task["dependency_analysis"],
+            "upstreamDistractionServers": list(task["distraction_servers"]),
+            "referenceTools": [
+                {"server": server, "serverId": ids[server], "tool": tool} for server, tool, _ in references
+            ],
+        }
+        without = [server for server in required if not any(ref[0] == server for ref in references)]
+        if without:
+            item["referenceNote"] = (
+                "No tool of %s is named in task_description or dependency_analysis, so referenceTools "
+                "has no entry for %s." % (", ".join(without), "it" if len(without) == 1 else "them")
+            )
+        item["sha256"] = hashlib.sha256(task["fuzzy_description"].encode("utf-8")).hexdigest()
+        tasks.append(item)
+        bare = ["%s:%s" % (ids[server], tool) for server, tool, qualified in references if not qualified]
+        task_lines.append(
+            "  %-45s %2d reference tools%s%s"
+            % (
+                item["id"],
+                len(references),
+                "; matched only as a bare word: " + ", ".join(bare) if bare else "",
+                "; referenceNote" if without else "",
+            )
+        )
+    return {"upstream": dict(UPSTREAM), "selectionRule": SELECTION_RULE, "tasks": tasks}
+
+
+# ---------------------------------------------------------------------------------------------
+# Self-check of what is about to be written
+# ---------------------------------------------------------------------------------------------
+
+
+def _check_schema(schema, where, root=False):
+    if not isinstance(schema, dict):
+        raise PortError("%s: schema is not an object" % where)
+    extra = [key for key in schema if key not in SCHEMA_KEYS]
+    if extra:
+        raise PortError("%s: schema keywords not allowed: %s" % (where, ", ".join(extra)))
+    if root and schema.get("type") != "object":
+        raise PortError("%s: root schema type is not object" % where)
+    if "type" in schema and schema["type"] not in ("object", "array", "string", "number", "integer", "boolean"):
+        raise PortError("%s: unexpected type %r" % (where, schema["type"]))
+    if "description" in schema and not isinstance(schema["description"], str):
+        raise PortError("%s: description is not a string" % where)
+    if "enum" in schema and not (isinstance(schema["enum"], list) and schema["enum"]):
+        raise PortError("%s: enum is not a non-empty list" % where)
+    properties = schema.get("properties", {})
+    if not isinstance(properties, dict):
+        raise PortError("%s: properties is not an object" % where)
+    for name, sub in properties.items():
+        _check_schema(sub, "%s.%s" % (where, name))
+    if "items" in schema:
+        _check_schema(schema["items"], where + "[]")
+    if "required" in schema:
+        required = schema["required"]
+        if not (isinstance(required, list) and required and all(name in properties for name in required)):
+            raise PortError("%s: required does not name declared properties" % where)
+    if "default" in schema and not _is_json_literal(schema["default"]):
+        raise PortError("%s: default is not a JSON literal" % where)
+
+
+def check_manifests(servers_manifest, tasks_manifest):
+    known = set()
+    server_ids = set()
+    for server in servers_manifest["servers"]:
+        if not SERVER_ID_RE.match(server["id"]) or server["id"] in server_ids:
+            raise PortError("bad or repeated server id %r" % server["id"])
+        server_ids.add(server["id"])
+        names = set()
+        for tool in server["tools"]:
+            where = "%s:%s" % (server["id"], tool["name"])
+            if not TOOL_NAME_RE.match(tool["name"]):
+                raise PortError("%s: tool name does not match %s" % (where, TOOL_NAME_RE.pattern))
+            if tool["name"] in names:
+                raise PortError("%s: tool name repeated" % where)
+            names.add(tool["name"])
+            if len(tool["description"]) > MAX_DESCRIPTION:
+                raise PortError("%s: description longer than %d characters" % (where, MAX_DESCRIPTION))
+            _check_schema(tool["inputSchema"], where, root=True)
+            result = tool["result"]
+            if result["kind"] == "frozen":
+                if not result["text"] or len(result["text"]) >= MAX_SAMPLE:
+                    raise PortError("%s: frozen sample must be 1..%d characters" % (where, MAX_SAMPLE - 1))
+            elif result != {"kind": "math"}:
+                raise PortError("%s: unexpected result %r" % (where, result))
+            known.add((server["name"], server["id"], tool["name"]))
+    tasks = tasks_manifest["tasks"]
+    if len(tasks) != 15 or len(set(task["id"] for task in tasks)) != 15:
+        raise PortError("expected 15 distinct tasks, got %d" % len(tasks))
+    for task in tasks:
+        for reference in task["referenceTools"]:
+            if (reference["server"], reference["serverId"], reference["tool"]) not in known:
+                raise PortError("%s: reference tool %r is not in the servers manifest" % (task["id"], reference))
+            if reference["server"] not in task["servers"]:
+                raise PortError("%s: reference tool %r is not of a required server" % (task["id"], reference))
+
+
+# ---------------------------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------------------------
+
+
+def render(manifest):
+    return (json.dumps(manifest, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
+
+
+def generate(upstream_root):
+    up = Upstream(upstream_root)
+    notes, counts, task_lines = [], [], []
+    servers_manifest = build_servers(up, notes, counts)
+    tasks_manifest = build_tasks(up, servers_manifest, notes, task_lines)
+    check_manifests(servers_manifest, tasks_manifest)
+    report = ["%s: %d servers, %d tools" % (SERVERS_FILE, len(counts), sum(count[1] for count in counts))]
+    for server_id, tools, registrations, skipped in counts:
+        report.append(
+            "  %-22s %2d tools from %2d registrations in source, %d skipped" % (server_id, tools, registrations, skipped)
+        )
+    for server in servers_manifest["servers"]:
+        for entry in server["skipped"]:
+            report.append("  skipped %s:%s (%s): %s" % (server["id"], entry["name"], entry["source"], entry["reason"]))
+    report.append("port notes (lossy or assumed points, %d):" % len(notes))
+    report.extend("  " + note for note in notes)
+    report.append("%s: %d tasks" % (TASKS_FILE, len(tasks_manifest["tasks"])))
+    report.extend(task_lines)
+    return {SERVERS_FILE: render(servers_manifest), TASKS_FILE: render(tasks_manifest)}, report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--upstream", required=True, help="path to the mcp-bench checkout (read only)")
+    parser.add_argument("--out", required=True, help="directory for the two manifests")
+    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when the files on disk differ")
+    parser.add_argument("--quiet", action="store_true", help="do not print the port report")
+    options = parser.parse_args(argv)
+    try:
+        files, report = generate(options.upstream)
+    except PortError as error:
+        sys.stderr.write("port_mcpbench: %s\n" % error)
+        return 2
+    if not options.quiet:
+        sys.stdout.write("\n".join(report) + "\n")
+    status = 0
+    if options.check:
+        for name in sorted(files):
+            path = os.path.join(options.out, name)
+            try:
+                with open(path, "rb") as handle:
+                    same = handle.read() == files[name]
+            except OSError:
+                same = False
+            sys.stdout.write("%s %s\n" % ("same     " if same else "DIFFERENT", path))
+            if not same:
+                status = 1
+        return status
+    if not os.path.isdir(options.out):
+        os.makedirs(options.out)
+    for name in sorted(files):
+        path = os.path.join(options.out, name)
+        with open(path, "wb") as handle:
+            handle.write(files[name])
+        digest = hashlib.sha256(files[name]).hexdigest()
+        sys.stdout.write("wrote %s (%d bytes, sha256 %s)\n" % (path, len(files[name]), digest))
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
