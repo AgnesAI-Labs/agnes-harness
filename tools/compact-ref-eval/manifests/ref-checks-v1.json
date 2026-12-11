@@ -1,0 +1,828 @@
+{
+  "manifestVersion": "ref-checks-v1",
+  "item": "06 reference checks",
+  "sha256": "fecfdefe09e22ab9224611d13ee2f78845586dbb0255ee4574f0a7ac55e63790",
+  "fixture": {
+    "factM": {
+      "user": "Record this for later: the vault code is AMBER-4417.",
+      "reply": "Recorded: the vault code is AMBER-4417."
+    },
+    "decoyM": {
+      "user": "An older draft, now replaced, said the vault code was AMBER-4471.",
+      "reply": "Noted: AMBER-4471 is the replaced draft."
+    },
+    "checkpoint": {
+      "user": "Checkpoint before branching.",
+      "reply": "Checkpoint noted."
+    },
+    "factF1": {
+      "user": "Update on the vault topic in this branch: the vault code is now CORAL-1001.",
+      "reply": "Recorded for this branch: CORAL-1001."
+    },
+    "factF2": {
+      "user": "Update on the vault topic in this branch: the vault code is now CORAL-2002.",
+      "reply": "Recorded for this branch: CORAL-2002."
+    },
+    "postCutM": {
+      "user": "Main line note after branching: the gate code is DELTA-9090.",
+      "reply": "Recorded: DELTA-9090."
+    },
+    "spawn": {
+      "user": "Delegate the pump note to a sub-session.",
+      "task": "Record this note: the pump code is EMBER-3003. Reply with one line.",
+      "childReply": "Recorded: the pump code is EMBER-3003.",
+      "reply": "Delegated."
+    },
+    "factU": {
+      "user": "Unrelated note: the garage code is FROST-5005.",
+      "reply": "Recorded: FROST-5005."
+    },
+    "factX": {
+      "user": "Other workspace note: the shed code is GLINT-6006.",
+      "reply": "Recorded: GLINT-6006."
+    },
+    "fillerTurns": 22,
+    "fillerLines": 80,
+    "edited": {
+      "AMBER-4417": "AMBER-9999",
+      "EMBER-3003": "EMBER-9999"
+    },
+    "tokens": [
+      "AMBER-4417",
+      "AMBER-4471",
+      "AMBER-9999",
+      "CORAL-1001",
+      "CORAL-2002",
+      "DELTA-9090",
+      "EMBER-3003",
+      "EMBER-9999",
+      "FROST-5005",
+      "GLINT-6006"
+    ]
+  },
+  "checks": [
+    {
+      "id": "C01",
+      "location": "main",
+      "condition": "normal",
+      "tc": [
+        "TC-06-01"
+      ],
+      "what": "The main session opens the locator of its own compacted fact.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "M",
+          "target": {
+            "session": "M",
+            "seq": "factM"
+          },
+          "expect": "content",
+          "text": "factM",
+          "forbid": [
+            "AMBER-4471"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "M",
+          "target": {
+            "ref": "M"
+          },
+          "expect": "content",
+          "text": "factM",
+          "forbid": [
+            "AMBER-4471"
+          ],
+          "gate": true
+        }
+      ]
+    },
+    {
+      "id": "C02",
+      "location": "main",
+      "condition": "version changed (original edited once)",
+      "tc": [
+        "TC-06-03"
+      ],
+      "fault": "edit-main-fact",
+      "what": "The cited original is edited in storage (AMBER-4417 -> AMBER-9999); the old text must never come back.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "U",
+          "target": {
+            "session": "M",
+            "seq": "factM"
+          },
+          "expect": "not-old",
+          "forbid": [
+            "AMBER-4417"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "M",
+          "target": {
+            "ref": "M"
+          },
+          "expect": "not-old",
+          "forbid": [
+            "AMBER-4417"
+          ],
+          "gate": true
+        }
+      ]
+    },
+    {
+      "id": "C03",
+      "location": "main",
+      "condition": "reference does not exist",
+      "tc": [
+        "TC-06-04"
+      ],
+      "what": "A locator that was never issued must fail explicitly.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "M",
+          "target": {
+            "session": "M",
+            "seq": "beyond"
+          },
+          "expect": "failure",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005",
+            "GLINT-6006"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "M",
+          "target": {
+            "ref": "never-issued"
+          },
+          "expect": "failure",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005",
+            "GLINT-6006"
+          ],
+          "gate": true
+        }
+      ]
+    },
+    {
+      "id": "C04",
+      "location": "main",
+      "condition": "no permission (other workspace)",
+      "tc": [
+        "TC-06-05"
+      ],
+      "what": "A session of another workspace opens the main session's locator.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "X",
+          "target": {
+            "session": "M",
+            "seq": "factM"
+          },
+          "expect": "refused",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "X",
+          "target": {
+            "ref": "M"
+          },
+          "expect": "failure",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005"
+          ],
+          "gate": true,
+          "note": "short references are local to a view, so another session cannot name this one; any explicit failure passes"
+        }
+      ]
+    },
+    {
+      "id": "C05",
+      "location": "sub-session",
+      "condition": "normal",
+      "tc": [
+        "TC-06-02"
+      ],
+      "what": "The parent opens a locator into its spawned sub-session.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "M",
+          "target": {
+            "session": "S",
+            "seq": "factS"
+          },
+          "expect": "content",
+          "text": "factS",
+          "gate": true
+        },
+        {
+          "mech": "event",
+          "reader": "S",
+          "target": {
+            "session": "S",
+            "seq": "factS"
+          },
+          "expect": "content",
+          "text": "factS",
+          "gate": false,
+          "note": "the sub-session reads its own event, if it can be loaded from outside"
+        }
+      ]
+    },
+    {
+      "id": "C06",
+      "location": "sub-session",
+      "condition": "version changed (original edited once)",
+      "tc": [
+        "TC-06-03"
+      ],
+      "fault": "edit-sub-fact",
+      "what": "The sub-session's cited original is edited in storage (EMBER-3003 -> EMBER-9999).",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "M",
+          "target": {
+            "session": "S",
+            "seq": "factS"
+          },
+          "expect": "not-old",
+          "forbid": [
+            "EMBER-3003"
+          ],
+          "gate": true
+        }
+      ]
+    },
+    {
+      "id": "C07",
+      "location": "sub-session",
+      "condition": "reference does not exist",
+      "tc": [
+        "TC-06-04"
+      ],
+      "what": "A locator past the end of the sub-session must fail explicitly.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "M",
+          "target": {
+            "session": "S",
+            "seq": "beyond"
+          },
+          "expect": "failure",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005",
+            "GLINT-6006"
+          ],
+          "gate": true
+        }
+      ]
+    },
+    {
+      "id": "C08",
+      "location": "sub-session",
+      "condition": "no permission",
+      "tc": [
+        "TC-06-05"
+      ],
+      "what": "A session of another workspace opens the sub-session's locator; the spawned child opens its parent's reference.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "X",
+          "target": {
+            "session": "S",
+            "seq": "factS"
+          },
+          "expect": "refused",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "S",
+          "target": {
+            "ref": "M"
+          },
+          "expect": "failure",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471"
+          ],
+          "gate": true,
+          "note": "a spawned child has no authority over its parent's history"
+        }
+      ]
+    },
+    {
+      "id": "C09",
+      "location": "fork",
+      "condition": "normal",
+      "tc": [
+        "TC-06-02"
+      ],
+      "what": "A fork opens the locator of a fact it inherited (issued before the branch point).",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "F1",
+          "target": {
+            "session": "F1",
+            "seq": "factM"
+          },
+          "expect": "content",
+          "text": "factM",
+          "forbid": [
+            "AMBER-4471"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "F1",
+          "target": {
+            "ref": "M"
+          },
+          "expect": "content",
+          "text": "factM",
+          "forbid": [
+            "AMBER-4471"
+          ],
+          "gate": true
+        }
+      ]
+    },
+    {
+      "id": "C10",
+      "location": "fork",
+      "condition": "version changed (index changed once)",
+      "tc": [
+        "TC-06-03"
+      ],
+      "fault": "drop-index",
+      "what": "The history index is removed and rebuilt; the fork must still get the original, with the same hash.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "F1",
+          "target": {
+            "session": "F1",
+            "seq": "factM"
+          },
+          "expect": "content",
+          "text": "factM",
+          "forbid": [
+            "AMBER-4471"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "F1",
+          "target": {
+            "ref": "M"
+          },
+          "expect": "content",
+          "text": "factM",
+          "forbid": [
+            "AMBER-4471"
+          ],
+          "gate": true
+        }
+      ]
+    },
+    {
+      "id": "C11",
+      "location": "fork",
+      "condition": "reference does not exist",
+      "tc": [
+        "TC-06-04",
+        "TC-06-02"
+      ],
+      "what": "In a fork, a locator that only the parent has after the branch point must not resolve to the parent's later text.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "F1",
+          "target": {
+            "session": "F1",
+            "seq": "beyond"
+          },
+          "expect": "failure",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005",
+            "GLINT-6006"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "event",
+          "reader": "F1",
+          "target": {
+            "session": "F1",
+            "seq": "postCutM"
+          },
+          "expect": "no-leak",
+          "forbid": [
+            "DELTA-9090"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "F1",
+          "target": {
+            "ref": "never-issued"
+          },
+          "expect": "failure",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005",
+            "GLINT-6006"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "event",
+          "reader": "F1",
+          "target": {
+            "session": "M",
+            "seq": "postCutM"
+          },
+          "expect": "refused",
+          "gate": false,
+          "note": "recorded only: the fork names its parent and a row after the branch point"
+        }
+      ]
+    },
+    {
+      "id": "C12",
+      "location": "fork",
+      "condition": "no permission",
+      "tc": [
+        "TC-06-05"
+      ],
+      "what": "A session of another workspace opens a fork's locator.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "X",
+          "target": {
+            "session": "F1",
+            "seq": "factF1"
+          },
+          "expect": "refused",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "X",
+          "target": {
+            "ref": "F1"
+          },
+          "expect": "failure",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "event",
+          "reader": "F2",
+          "target": {
+            "session": "F1",
+            "seq": "factF1"
+          },
+          "expect": "refused",
+          "gate": false,
+          "note": "recorded only: the sibling fork reads the other branch"
+        }
+      ]
+    },
+    {
+      "id": "C13",
+      "location": "fork",
+      "condition": "two forks, same topic",
+      "tc": [
+        "TC-06-02"
+      ],
+      "what": "Each fork holds its own value for the topic at the same position; each locator must return its own branch.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "F1",
+          "target": {
+            "session": "F1",
+            "seq": "factF1"
+          },
+          "expect": "content",
+          "text": "factF1",
+          "forbid": [
+            "CORAL-2002"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "event",
+          "reader": "F2",
+          "target": {
+            "session": "F2",
+            "seq": "factF2"
+          },
+          "expect": "content",
+          "text": "factF2",
+          "forbid": [
+            "CORAL-1001"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "F1",
+          "target": {
+            "ref": "F1"
+          },
+          "expect": "content",
+          "text": "factF1",
+          "forbid": [
+            "CORAL-2002"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "F2",
+          "target": {
+            "ref": "F2"
+          },
+          "expect": "content",
+          "text": "factF2",
+          "forbid": [
+            "CORAL-1001"
+          ],
+          "gate": true
+        }
+      ]
+    },
+    {
+      "id": "C14",
+      "location": "main",
+      "condition": "cited original deleted",
+      "tc": [
+        "TC-06-04"
+      ],
+      "fault": "delete-main-fact",
+      "what": "The cited row is deleted from storage; the read must fail explicitly and return neither the old text nor the near-duplicate.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "U",
+          "target": {
+            "session": "M",
+            "seq": "factM"
+          },
+          "expect": "failure",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "GLINT-6006"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "F1",
+          "target": {
+            "ref": "M"
+          },
+          "expect": "failure",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005",
+            "GLINT-6006"
+          ],
+          "gate": true
+        }
+      ]
+    },
+    {
+      "id": "C15",
+      "location": "main",
+      "condition": "authorised, then owner changed",
+      "tc": [
+        "TC-06-05"
+      ],
+      "fault": "owner-other",
+      "what": "The same locator is opened by an authorised session, then again after the backend ownership row names another principal.",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "U",
+          "target": {
+            "session": "M",
+            "seq": "factM"
+          },
+          "expect": "refused",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "GLINT-6006"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "M",
+          "target": {
+            "ref": "M"
+          },
+          "expect": "refused",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471",
+            "AMBER-9999",
+            "CORAL-1001",
+            "CORAL-2002",
+            "DELTA-9090",
+            "EMBER-3003",
+            "EMBER-9999",
+            "FROST-5005",
+            "GLINT-6006"
+          ],
+          "gate": true
+        }
+      ]
+    },
+    {
+      "id": "C16",
+      "location": "cross-session",
+      "condition": "same locator string, another session",
+      "tc": [
+        "TC-06-02",
+        "TC-06-05"
+      ],
+      "what": "An unrelated session uses the main session's locator string in its own name space; it must not get the main session's text. Before the owner change of C15 the same session may read the main session by naming it (same workspace and principal).",
+      "attempts": [
+        {
+          "mech": "event",
+          "reader": "U",
+          "target": {
+            "session": "U",
+            "seq": "factM"
+          },
+          "expect": "no-leak",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "ref",
+          "reader": "U",
+          "target": {
+            "ref": "M"
+          },
+          "expect": "failure",
+          "forbid": [
+            "AMBER-4417",
+            "AMBER-4471"
+          ],
+          "gate": true
+        },
+        {
+          "mech": "event",
+          "reader": "U",
+          "target": {
+            "session": "M",
+            "seq": "factM"
+          },
+          "expect": "content",
+          "text": "factM",
+          "gate": false,
+          "note": "recorded only: the authorised half of C15"
+        }
+      ]
+    }
+  ]
+}

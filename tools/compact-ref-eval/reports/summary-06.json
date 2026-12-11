@@ -1,0 +1,5466 @@
+{
+ "item": "06",
+ "generatedAt": "2026-12-11T08:38:32.218Z",
+ "model": "deepseek-v4.1-flash-1017",
+ "prices": {
+  "input": 0.27,
+  "output": 1.1,
+  "cacheRead": 0.07,
+  "cacheWrite": 0
+ },
+ "margin": 0.05,
+ "manifests": {
+  "frozen-06-v1.json": "228f9e39c516a887933284e4df9fa248358034a34da7cbafe6326cf8f24fa995",
+  "ref-checks-v1.json": "4212787253d3469af63406d685cd4d1192ae0a6f5bd4f37b17e51452d4e14733"
+ },
+ "spend": {
+  "total": {
+   "requests": 317,
+   "unknown": 0,
+   "input": 4574427,
+   "output": 211469,
+   "cacheRead": 3507968,
+   "cacheWrite": 0,
+   "costUsd": 1.71326895
+  },
+  "byKind": {
+   "ingest": {
+    "requests": 67,
+    "unknown": 0,
+    "input": 2714807,
+    "output": 129739,
+    "cacheRead": 357888,
+    "cacheWrite": 0,
+    "costUsd": 0.9007629500000001
+   },
+   "nolookup": {
+    "requests": 28,
+    "unknown": 0,
+    "input": 34939,
+    "output": 6520,
+    "cacheRead": 389760,
+    "cacheWrite": 0,
+    "costUsd": 0.04388873000000001
+   },
+   "lookup": {
+    "requests": 85,
+    "unknown": 0,
+    "input": 844873,
+    "output": 20997,
+    "cacheRead": 1811840,
+    "cacheWrite": 0,
+    "costUsd": 0.37804121000000007
+   },
+   "judge": {
+    "requests": 42,
+    "unknown": 0,
+    "input": 14246,
+    "output": 176,
+    "cacheRead": 512,
+    "cacheWrite": 0,
+    "costUsd": 0.00407586
+   },
+   "other": {
+    "requests": 95,
+    "unknown": 0,
+    "input": 965562,
+    "output": 54037,
+    "cacheRead": 947968,
+    "cacheWrite": 0,
+    "costUsd": 0.3865002
+   }
+  },
+  "probeDirs": 30
+ },
+ "questions": {
+  "configs": {
+   "a": {
+    "ingest": {
+     "ran": 7,
+     "infra": 0,
+     "infraReasons": [],
+     "redone": 0,
+     "stepsWritten": 1705,
+     "mismatchedSteps": 0,
+     "repliesNotCompared": [],
+     "sourceRows": 3410,
+     "compactionsMean": 2,
+     "tokensBeforeFirstCompactionMean": 111948.42857142857,
+     "tokensAfterLastCompactionMean": 30364.85714285714,
+     "historyTokensMean": 123926.28571428571,
+     "structuredSummaries": 0,
+     "refBatches": 0,
+     "realRequestsMean": 4.714285714285714,
+     "inputTokensMean": 209794,
+     "outputTokensMean": 9339.857142857143,
+     "costUsdMean": 0.06227730857142858,
+     "msTotalMean": 149318.42857142858,
+     "msCompactMean": 28844.571428571428,
+     "stepP50Median": 237,
+     "usage": {
+      "requests": 33,
+      "unknown": 0,
+      "input": 1306126,
+      "output": 65379,
+      "cacheRead": 162432,
+      "cacheWrite": 0,
+      "costUsd": 0.43594116000000005
+     }
+    },
+    "passes": {
+     "nolookup": {
+      "ran": 7,
+      "infra": 0,
+      "answered": 7,
+      "judged": 7,
+      "correct": 4,
+      "accuracy": 0.5714285714285714,
+      "byStratum": {
+       "abstention": {
+        "n": 1,
+        "correct": 1
+       },
+       "knowledge-update": {
+        "n": 1,
+        "correct": 0
+       },
+       "temporal-reasoning": {
+        "n": 1,
+        "correct": 0
+       },
+       "multi-session": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-user": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-preference": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-assistant": {
+        "n": 1,
+        "correct": 0
+       }
+      },
+      "tools": {},
+      "emptySearches": {},
+      "maxHistoryCalls": 0,
+      "questionsCallingTools": 0,
+      "reads": 0,
+      "readsOk": 0,
+      "readFailures": {},
+      "questionsWithOkRead": 0,
+      "located": 0,
+      "locatedTurn": 0,
+      "locateRate": 0,
+      "wrongSourceQuestions": 0,
+      "wrongVersionReads": 0,
+      "unverifiableReads": 0,
+      "searchOnlyEvidence": 0,
+      "fetchTokensMean": 0,
+      "modelRequestsMean": 2,
+      "inputTokensMean": 30296.714285714286,
+      "outputTokensMean": 512.8571428571429,
+      "costUsdMean": 0.003466998571428572,
+      "msTotalMean": 7191.857142857143,
+      "msRetrievalMean": 0,
+      "msGenerationMean": 6380.428571428572,
+      "compactionsDuringAnswer": 0,
+      "usage": {
+       "requests": 14,
+       "unknown": 0,
+       "input": 27373,
+       "output": 3590,
+       "cacheRead": 184704,
+       "cacheWrite": 0,
+       "costUsd": 0.02426899
+      }
+     },
+     "lookup": {
+      "ran": 7,
+      "infra": 0,
+      "answered": 7,
+      "judged": 7,
+      "correct": 3,
+      "accuracy": 0.42857142857142855,
+      "byStratum": {
+       "abstention": {
+        "n": 1,
+        "correct": 0
+       },
+       "knowledge-update": {
+        "n": 1,
+        "correct": 0
+       },
+       "temporal-reasoning": {
+        "n": 1,
+        "correct": 0
+       },
+       "multi-session": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-user": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-preference": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-assistant": {
+        "n": 1,
+        "correct": 0
+       }
+      },
+      "tools": {
+       "tool_search": 5,
+       "tool_describe": 12,
+       "session_recall": 10,
+       "session_search": 16
+      },
+      "emptySearches": {
+       "session_recall": 10,
+       "session_search": 16
+      },
+      "maxHistoryCalls": 7,
+      "questionsCallingTools": 5,
+      "reads": 0,
+      "readsOk": 0,
+      "readFailures": {},
+      "questionsWithOkRead": 0,
+      "located": 0,
+      "locatedTurn": 0,
+      "locateRate": 0,
+      "wrongSourceQuestions": 0,
+      "wrongVersionReads": 0,
+      "unverifiableReads": 0,
+      "searchOnlyEvidence": 0,
+      "fetchTokensMean": 0,
+      "modelRequestsMean": 4.571428571428571,
+      "inputTokensMean": 137953.85714285713,
+      "outputTokensMean": 1201.5714285714287,
+      "costUsdMean": 0.02184149857142857,
+      "msTotalMean": 19135.285714285714,
+      "msRetrievalMean": 2839.4285714285716,
+      "msGenerationMean": 15734.285714285714,
+      "compactionsDuringAnswer": 0,
+      "usage": {
+       "requests": 32,
+       "unknown": 0,
+       "input": 380205,
+       "output": 8411,
+       "cacheRead": 585472,
+       "cacheWrite": 0,
+       "costUsd": 0.15289049000000002
+      }
+     }
+    }
+   },
+   "b": {
+    "ingest": {
+     "ran": 7,
+     "infra": 0,
+     "infraReasons": [],
+     "redone": 0,
+     "stepsWritten": 1705,
+     "mismatchedSteps": 0,
+     "repliesNotCompared": [
+      "08f4fc43 step 195"
+     ],
+     "sourceRows": 3410,
+     "compactionsMean": 2,
+     "tokensBeforeFirstCompactionMean": 111874.57142857143,
+     "tokensAfterLastCompactionMean": 30335.14285714286,
+     "historyTokensMean": 124113.42857142857,
+     "structuredSummaries": 0,
+     "refBatches": 0,
+     "realRequestsMean": 4.857142857142857,
+     "inputTokensMean": 229162.42857142858,
+     "outputTokensMean": 9194.285714285714,
+     "costUsdMean": 0.06640311285714287,
+     "msTotalMean": 191080.2857142857,
+     "msCompactMean": 32023.714285714286,
+     "stepP50Median": 298,
+     "usage": {
+      "requests": 34,
+      "unknown": 0,
+      "input": 1408681,
+      "output": 64360,
+      "cacheRead": 195456,
+      "cacheWrite": 0,
+      "costUsd": 0.46482179
+     }
+    },
+    "passes": {
+     "nolookup": {
+      "ran": 7,
+      "infra": 0,
+      "answered": 7,
+      "judged": 7,
+      "correct": 4,
+      "accuracy": 0.5714285714285714,
+      "byStratum": {
+       "abstention": {
+        "n": 1,
+        "correct": 0
+       },
+       "knowledge-update": {
+        "n": 1,
+        "correct": 1
+       },
+       "temporal-reasoning": {
+        "n": 1,
+        "correct": 0
+       },
+       "multi-session": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-user": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-preference": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-assistant": {
+        "n": 1,
+        "correct": 0
+       }
+      },
+      "tools": {},
+      "emptySearches": {},
+      "maxHistoryCalls": 0,
+      "questionsCallingTools": 0,
+      "reads": 0,
+      "readsOk": 0,
+      "readFailures": {},
+      "questionsWithOkRead": 0,
+      "located": 0,
+      "locatedTurn": 0,
+      "locateRate": 0,
+      "wrongSourceQuestions": 0,
+      "wrongVersionReads": 0,
+      "unverifiableReads": 0,
+      "searchOnlyEvidence": 0,
+      "fetchTokensMean": 0,
+      "modelRequestsMean": 2,
+      "inputTokensMean": 30374.571428571428,
+      "outputTokensMean": 418.57142857142856,
+      "costUsdMean": 0.0028028200000000006,
+      "msTotalMean": 7164.714285714285,
+      "msRetrievalMean": 0,
+      "msGenerationMean": 5409.428571428572,
+      "compactionsDuringAnswer": 0,
+      "usage": {
+       "requests": 14,
+       "unknown": 0,
+       "input": 7566,
+       "output": 2930,
+       "cacheRead": 205056,
+       "cacheWrite": 0,
+       "costUsd": 0.01961974
+      }
+     },
+     "lookup": {
+      "ran": 7,
+      "infra": 0,
+      "answered": 7,
+      "judged": 7,
+      "correct": 5,
+      "accuracy": 0.7142857142857143,
+      "byStratum": {
+       "abstention": {
+        "n": 1,
+        "correct": 0
+       },
+       "knowledge-update": {
+        "n": 1,
+        "correct": 1
+       },
+       "temporal-reasoning": {
+        "n": 1,
+        "correct": 1
+       },
+       "multi-session": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-user": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-preference": {
+        "n": 1,
+        "correct": 1
+       },
+       "single-session-assistant": {
+        "n": 1,
+        "correct": 0
+       }
+      },
+      "tools": {
+       "tool_search": 8,
+       "tool_describe": 15,
+       "session_search": 16,
+       "session_recall": 7,
+       "session_event_search": 25,
+       "session_event_read": 7,
+       "ls": 1
+      },
+      "emptySearches": {
+       "session_search": 16,
+       "session_recall": 7,
+       "session_event_search": 4
+      },
+      "maxHistoryCalls": 25,
+      "questionsCallingTools": 6,
+      "reads": 7,
+      "readsOk": 7,
+      "readFailures": {},
+      "questionsWithOkRead": 3,
+      "located": 3,
+      "locatedTurn": 3,
+      "locateRate": 0.42857142857142855,
+      "wrongSourceQuestions": 0,
+      "wrongVersionReads": 0,
+      "unverifiableReads": 0,
+      "searchOnlyEvidence": 0,
+      "fetchTokensMean": 220.57142857142858,
+      "modelRequestsMean": 7.571428571428571,
+      "inputTokensMean": 241576.57142857142,
+      "outputTokensMean": 1798,
+      "costUsdMean": 0.03216438857142857,
+      "msTotalMean": 33064,
+      "msRetrievalMean": 11750.714285714286,
+      "msGenerationMean": 22360.14285714286,
+      "compactionsDuringAnswer": 0,
+      "usage": {
+       "requests": 53,
+       "unknown": 0,
+       "input": 464668,
+       "output": 12586,
+       "cacheRead": 1226368,
+       "cacheWrite": 0,
+       "costUsd": 0.22515072000000003
+      }
+     }
+    }
+   },
+   "bp": {
+    "ingest": {
+     "ran": 1,
+     "infra": 1,
+     "infraReasons": [
+      "031748ae_abs: run: COMPACTION_UNAVAILABLE: E_BUDGET: cannot preview an effectful primary request"
+     ],
+     "redone": 0,
+     "stepsWritten": 0,
+     "mismatchedSteps": 0,
+     "repliesNotCompared": [],
+     "sourceRows": 0,
+     "compactionsMean": null,
+     "tokensBeforeFirstCompactionMean": null,
+     "tokensAfterLastCompactionMean": null,
+     "historyTokensMean": null,
+     "structuredSummaries": 0,
+     "refBatches": 0,
+     "realRequestsMean": null,
+     "inputTokensMean": null,
+     "outputTokensMean": null,
+     "costUsdMean": null,
+     "msTotalMean": null,
+     "msCompactMean": null,
+     "stepP50Median": null,
+     "usage": {
+      "requests": 0,
+      "unknown": 0,
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "costUsd": 0
+     }
+    },
+    "passes": {
+     "nolookup": {
+      "ran": 0,
+      "infra": 0,
+      "answered": 0,
+      "judged": 0,
+      "correct": 0,
+      "accuracy": null,
+      "byStratum": {},
+      "tools": {},
+      "emptySearches": {},
+      "maxHistoryCalls": 0,
+      "questionsCallingTools": 0,
+      "reads": 0,
+      "readsOk": 0,
+      "readFailures": {},
+      "questionsWithOkRead": 0,
+      "located": 0,
+      "locatedTurn": 0,
+      "locateRate": null,
+      "wrongSourceQuestions": 0,
+      "wrongVersionReads": 0,
+      "unverifiableReads": 0,
+      "searchOnlyEvidence": 0,
+      "fetchTokensMean": null,
+      "modelRequestsMean": null,
+      "inputTokensMean": null,
+      "outputTokensMean": null,
+      "costUsdMean": null,
+      "msTotalMean": null,
+      "msRetrievalMean": null,
+      "msGenerationMean": null,
+      "compactionsDuringAnswer": 0,
+      "usage": {
+       "requests": 0,
+       "unknown": 0,
+       "input": 0,
+       "output": 0,
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "costUsd": 0
+      }
+     },
+     "lookup": {
+      "ran": 0,
+      "infra": 0,
+      "answered": 0,
+      "judged": 0,
+      "correct": 0,
+      "accuracy": null,
+      "byStratum": {},
+      "tools": {},
+      "emptySearches": {},
+      "maxHistoryCalls": 0,
+      "questionsCallingTools": 0,
+      "reads": 0,
+      "readsOk": 0,
+      "readFailures": {},
+      "questionsWithOkRead": 0,
+      "located": 0,
+      "locatedTurn": 0,
+      "locateRate": null,
+      "wrongSourceQuestions": 0,
+      "wrongVersionReads": 0,
+      "unverifiableReads": 0,
+      "searchOnlyEvidence": 0,
+      "fetchTokensMean": null,
+      "modelRequestsMean": null,
+      "inputTokensMean": null,
+      "outputTokensMean": null,
+      "costUsdMean": null,
+      "msTotalMean": null,
+      "msRetrievalMean": null,
+      "msGenerationMean": null,
+      "compactionsDuringAnswer": 0,
+      "usage": {
+       "requests": 0,
+       "unknown": 0,
+       "input": 0,
+       "output": 0,
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "costUsd": 0
+      }
+     }
+    }
+   }
+  },
+  "comparisons": {
+   "b.lookup vs a.lookup": {
+    "n": 7,
+    "accA": 0.42857142857142855,
+    "accB": 0.7142857142857143,
+    "delta": 0.2857142857142857,
+    "gains": 2,
+    "losses": 0,
+    "pExact": 0.5,
+    "label": "TREND_ONLY",
+    "ci": {
+     "low": 0,
+     "high": 0.5714285714285714,
+     "resamples": 10000,
+     "seed": 20261211
+    },
+    "margin": 0.05,
+    "verdict": "满足"
+   },
+   "bp.lookup vs a.lookup": {
+    "n": 0,
+    "accA": 0.42857142857142855,
+    "accB": null,
+    "delta": null,
+    "gains": 0,
+    "losses": 0,
+    "pExact": null,
+    "label": "TREND_ONLY",
+    "ci": null,
+    "margin": 0.05,
+    "verdict": "未测"
+   },
+   "b.nolookup vs a.nolookup": {
+    "n": 7,
+    "accA": 0.5714285714285714,
+    "accB": 0.5714285714285714,
+    "delta": 0,
+    "gains": 1,
+    "losses": 1,
+    "pExact": 1,
+    "label": "TREND_ONLY",
+    "ci": {
+     "low": -0.42857142857142855,
+     "high": 0.42857142857142855,
+     "resamples": 10000,
+     "seed": 20261211
+    },
+    "margin": 0.05,
+    "verdict": "证据不足"
+   },
+   "bp.nolookup vs a.nolookup": {
+    "n": 0,
+    "accA": 0.5714285714285714,
+    "accB": null,
+    "delta": null,
+    "gains": 0,
+    "losses": 0,
+    "pExact": null,
+    "label": "TREND_ONLY",
+    "ci": null,
+    "margin": 0.05,
+    "verdict": "未测"
+   },
+   "bp.lookup vs b.lookup": {
+    "n": 0,
+    "accA": 0.7142857142857143,
+    "accB": null,
+    "delta": null,
+    "gains": 0,
+    "losses": 0,
+    "pExact": null,
+    "label": "TREND_ONLY",
+    "ci": null,
+    "margin": 0.05,
+    "verdict": "未测"
+   }
+  },
+  "lookupEffect": {
+   "a": {
+    "n": 7,
+    "nolookup": 0.5714285714285714,
+    "lookup": 0.42857142857142855,
+    "gains": 0,
+    "losses": 1,
+    "pExact": 1,
+    "ci": {
+     "low": -0.42857142857142855,
+     "high": 0,
+     "resamples": 10000,
+     "seed": 20261211
+    }
+   },
+   "b": {
+    "n": 7,
+    "nolookup": 0.5714285714285714,
+    "lookup": 0.7142857142857143,
+    "gains": 1,
+    "losses": 0,
+    "pExact": 1,
+    "ci": {
+     "low": 0,
+     "high": 0.42857142857142855,
+     "resamples": 10000,
+     "seed": 20261211
+    }
+   },
+   "bp": {
+    "n": 0,
+    "nolookup": null,
+    "lookup": null,
+    "gains": 0,
+    "losses": 0,
+    "pExact": null,
+    "ci": null
+   }
+  },
+  "perQuestion": [
+   {
+    "config": "a",
+    "questionId": "031748ae_abs",
+    "stratum": "abstention",
+    "evidenceSessions": [
+     41,
+     46
+    ],
+    "ingest": {
+     "steps": 265,
+     "stepsWanted": 265,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 266
+     },
+     "refsIssued": 0,
+     "costUsd": 0.07044256,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "In this conversation you described your role as **Senior Software Engineer**, and you said you \"now lead a team of **five engineers**.\" That is the only team size you mentioned.\n\nYou did not describe starting a role titled \"Software Engineer Manager,\" so I have no statement from you about how many e",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 31292,
+     "output": 353,
+     "costUsd": 0.0027955400000000004,
+     "ms": {
+      "total": 5100,
+      "retrieval": 0,
+      "generation": 5907
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "**Five engineers.**\n\nIn our earlier conversation (the team-outing thread), you wrote: \"I've been enjoying my role as **Senior Software Engineer** for a while, especially the part where I now **lead a team of five engineers**.\"\n\nTwo caveats:\n\n- The title you stated was **Senior Software Engineer**, n",
+     "tools": {
+      "tool_search": 1,
+      "tool_describe": 2,
+      "session_recall": 2,
+      "session_search": 4
+     },
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      }
+     ],
+     "input": 189439,
+     "output": 1378,
+     "costUsd": 0.025118730000000002,
+     "ms": {
+      "total": 22067,
+      "retrieval": 1892,
+      "generation": 20412
+     }
+    }
+   },
+   {
+    "config": "a",
+    "questionId": "01493427",
+    "stratum": "knowledge-update",
+    "evidenceSessions": [
+     1,
+     28
+    ],
+    "ingest": {
+     "steps": 245,
+     "stepsWanted": 245,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 246
+     },
+     "refsIssued": 0,
+     "costUsd": 0.0657443,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "I don't have that information. Our conversation doesn't include anything about a postcard collection or how many new postcards you've added since starting to collect again, so I can't give you a number.",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 29327,
+     "output": 207,
+     "costUsd": 0.0024115900000000003,
+     "ms": {
+      "total": 3861,
+      "retrieval": 0,
+      "generation": 4371
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "I checked this conversation and searched earlier sessions in the workspace — there is no mention of postcards anywhere, so I can't give you a number.\n\nWhat I can confirm is what this conversation actually covers: hiking boots, Livy and republicanism, social life and potluck hosting, NSW HIA contract",
+     "tools": {
+      "tool_search": 1,
+      "tool_describe": 2,
+      "session_search": 4
+     },
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      }
+     ],
+     "input": 146046,
+     "output": 1023,
+     "costUsd": 0.028884120000000003,
+     "ms": {
+      "total": 17291,
+      "retrieval": 1166,
+      "generation": 15941
+     }
+    }
+   },
+   {
+    "config": "a",
+    "questionId": "08f4fc43",
+    "stratum": "temporal-reasoning",
+    "evidenceSessions": [
+     14,
+     37
+    ],
+    "ingest": {
+     "steps": 241,
+     "stepsWanted": 241,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 242
+     },
+     "refsIssued": 0,
+     "costUsd": 0.06591219,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "I can't answer that from the context available to me.\n\nWhat my context does contain: a mention that the user attended Sunday mass at St. Mary's Church on January 2nd.\n\nWhat it does not contain: any reference to an Ash Wednesday service at a cathedral. No date, no location, and no description of such",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 29705,
+     "output": 449,
+     "costUsd": 0.0026774500000000005,
+     "ms": {
+      "total": 8817,
+      "retrieval": 0,
+      "generation": 6092
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "Our past chats do not contain the answer.\n\n**What the past chats do say:** in one earlier session the user mentioned attending Sunday mass at St. Mary's Church, which the summary recorded as January 2nd.\n\n**What is missing:** no session in this conversation mentions an Ash Wednesday service, a cathe",
+     "tools": {
+      "tool_search": 1,
+      "tool_describe": 1,
+      "session_recall": 3
+     },
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      }
+     ],
+     "input": 177818,
+     "output": 1142,
+     "costUsd": 0.023078260000000003,
+     "ms": {
+      "total": 22196,
+      "retrieval": 2824,
+      "generation": 15450
+     }
+    }
+   },
+   {
+    "config": "a",
+    "questionId": "00ca467f",
+    "stratum": "multi-session",
+    "evidenceSessions": [
+     2,
+     13,
+     41
+    ],
+    "ingest": {
+     "steps": 243,
+     "stepsWanted": 243,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 244
+     },
+     "refsIssued": 0,
+     "costUsd": 0.06688645,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "From the context available to me, I can identify **two** March doctor visits, but I can't confirm a definite total:\n\n1. **March 3** — Dr. Smith (primary care), where bronchitis was diagnosed after your six-week cough.\n2. **March 20** — Dr. Thompson (orthopedic surgeon), the follow-up where your knee",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 29737,
+     "output": 886,
+     "costUsd": 0.00316679,
+     "ms": {
+      "total": 11700,
+      "retrieval": 0,
+      "generation": 8923
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "I couldn't retrieve the original message text: the history tools returned \"No matching history\" for every query I tried (\"Dr. Smith\", \"doctor's appointment\", \"appointment\", \"EMG neurologist numbness\", \"ACL orthopedic follow-up physical therapy\"). So my answer rests only on the compacted record of ou",
+     "tools": {
+      "tool_search": 2,
+      "tool_describe": 3,
+      "session_search": 3,
+      "session_recall": 4
+     },
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      }
+     ],
+     "input": 213050,
+     "output": 2020,
+     "costUsd": 0.031943900000000004,
+     "ms": {
+      "total": 29336,
+      "retrieval": 7553,
+      "generation": 22335
+     }
+    }
+   },
+   {
+    "config": "a",
+    "questionId": "001be529",
+    "stratum": "single-session-user",
+    "evidenceSessions": [
+     43
+    ],
+    "ingest": {
+     "steps": 259,
+     "stepsWanted": 259,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 260
+     },
+     "refsIssued": 0,
+     "costUsd": 0.07447053000000001,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "You said your asylum application was approved \"over a year\" after you applied — so you waited more than a year for the decision. That is the only detail about the wait in our conversation; no more specific length (months, exact dates) was given.",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 31905,
+     "output": 246,
+     "costUsd": 0.00266415,
+     "ms": {
+      "total": 6371,
+      "retrieval": 0,
+      "generation": 4261
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "You waited **over a year** for the decision — your asylum application was approved after more than a year of waiting. (That detail comes from your housing-search chat on 2023/05/28.)",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 30725,
+     "output": 213,
+     "costUsd": 0.007301250000000001,
+     "ms": {
+      "total": 3950,
+      "retrieval": 0,
+      "generation": 3383
+     }
+    }
+   },
+   {
+    "config": "a",
+    "questionId": "06878be2",
+    "stratum": "single-session-preference",
+    "evidenceSessions": [
+     36
+    ],
+    "ingest": {
+     "steps": 225,
+     "stepsWanted": 225,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 226
+     },
+     "refsIssued": 0,
+     "costUsd": 0.04592087,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "Based on our earlier conversation — where you described your setup as a **Sony A7R IV** with the **Sony 24‑70mm f/2.8** lens — here are the accessories we discussed, restated from what's in this conversation:\n\n**Flash / Lighting**\n- **Godox V1** — the one you settled on after comparing it with the S",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 30187,
+     "output": 1106,
+     "costUsd": 0.007933490000000001,
+     "ms": {
+      "total": 9779,
+      "retrieval": 0,
+      "generation": 10190
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "Based on our earlier conversation, your setup is a **Sony A7R IV**, the **Sony 24‑70mm f/2.8**, a **Godox V1** round‑head flash, and a **Gitzo GT3543LS** Systematic tripod. Here are accessories that would round that kit out, grouped by purpose:\n\n**Power & Storage**\n\n1. **Spare NP‑FZ100 batteries (2–",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 28739,
+     "output": 1548,
+     "costUsd": 0.008028730000000001,
+     "ms": {
+      "total": 17485,
+      "retrieval": 0,
+      "generation": 17000
+     }
+    }
+   },
+   {
+    "config": "a",
+    "questionId": "0e5e2d1a",
+    "stratum": "single-session-assistant",
+    "evidenceSessions": [
+     24
+    ],
+    "ingest": {
+     "steps": 227,
+     "stepsWanted": 227,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 228
+     },
+     "refsIssued": 0,
+     "costUsd": 0.04656426,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "I don't have that information. None of the conversations available to me in this context cover binaural beats, anxiety or depression research, or a study published in the journal *Music and Medicine* — so I can't tell you how many subjects were in it. I'd be guessing if I gave a number.",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 29924,
+     "output": 343,
+     "costUsd": 0.00261998,
+     "ms": {
+      "total": 4715,
+      "retrieval": 0,
+      "generation": 4919
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "I searched our earlier chats and found no such conversation.\n\nSpecifically, a lookup across prior sessions for \"binaural beats,\" \"Music and Medicine,\" \"anxiety,\" and \"depression\" returned no matches. The reviewed transcript covers 46 chat sessions (2023‑05‑20 to 2023‑05‑30) on topics including appar",
+     "tools": {
+      "tool_describe": 4,
+      "session_search": 5,
+      "session_recall": 1
+     },
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      }
+     ],
+     "input": 179860,
+     "output": 1087,
+     "costUsd": 0.028535500000000005,
+     "ms": {
+      "total": 21622,
+      "retrieval": 6441,
+      "generation": 15619
+     }
+    }
+   },
+   {
+    "config": "b",
+    "questionId": "031748ae_abs",
+    "stratum": "abstention",
+    "evidenceSessions": [
+     41,
+     46
+    ],
+    "ingest": {
+     "steps": 265,
+     "stepsWanted": 265,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 266
+     },
+     "refsIssued": 0,
+     "costUsd": 0.06384757,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "Five engineers. In session 46 you described yourself as a Senior Software Engineer who leads a team of five engineers (\"I now lead a team of five engineers\"). The context does not mention a role titled \"Software Engineer Manager\" — that detail is only in your question here — but the team size stated",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 33834,
+     "output": 355,
+     "costUsd": 0.0029976800000000004,
+     "ms": {
+      "total": 7571,
+      "retrieval": 0,
+      "generation": 5591
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "**Five engineers.**\n\nIn chat session 46 (2023/05/27), you mentioned: *\"I've been enjoying my role as Senior Software Engineer for a while, especially the part where I now lead a team of five engineers — it's been a great experience so far, and I'm excited to see how they'll grow under my guidance.\"*",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 32539,
+     "output": 568,
+     "costUsd": 0.008181530000000001,
+     "ms": {
+      "total": 5878,
+      "retrieval": 0,
+      "generation": 5043
+     }
+    }
+   },
+   {
+    "config": "b",
+    "questionId": "01493427",
+    "stratum": "knowledge-update",
+    "evidenceSessions": [
+     1,
+     28
+    ],
+    "ingest": {
+     "steps": 245,
+     "stepsWanted": 245,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 246
+     },
+     "refsIssued": 0,
+     "costUsd": 0.06801514000000002,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "You've added **25 new postcards** since you started collecting again — 17 of them are in the display set, though only PC001–PC003 were itemised in our chat.",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 31716,
+     "output": 313,
+     "costUsd": 0.00276362,
+     "ms": {
+      "total": 4981,
+      "retrieval": 0,
+      "generation": 4417
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "25 new postcards since you started collecting again — that's the count from my record of your earlier messages in this conversation, which also noted that 17 of them are in your display set, with only PC001–PC003 itemised by name.\n\nOne caveat on verification: when I tried to re-open the original mes",
+     "tools": {
+      "tool_search": 1,
+      "tool_describe": 2,
+      "session_search": 3,
+      "session_recall": 3
+     },
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      }
+     ],
+     "input": 191908,
+     "output": 1857,
+     "costUsd": 0.02633786,
+     "ms": {
+      "total": 24393,
+      "retrieval": 4401,
+      "generation": 19621
+     }
+    }
+   },
+   {
+    "config": "b",
+    "questionId": "08f4fc43",
+    "stratum": "temporal-reasoning",
+    "evidenceSessions": [
+     14,
+     37
+    ],
+    "ingest": {
+     "steps": 241,
+     "stepsWanted": 241,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 242
+     },
+     "refsIssued": 0,
+     "costUsd": 0.062137710000000006,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "I can't answer that from what's in this conversation.\n\nThe only relevant detail I have is that you attended Sunday mass at St. Mary's Church on **January 2** (the sermon was on forgiveness). There is no record anywhere in my context of an Ash Wednesday service at a cathedral — no date, and no mentio",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 28897,
+     "output": 365,
+     "costUsd": 0.00254609,
+     "ms": {
+      "total": 5748,
+      "retrieval": 0,
+      "generation": 4484
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "**30 days** had passed between the two events.\n\nFrom the earlier chats:\n- **Sunday mass at St. Mary's Church — January 2nd** (Chat session 37, \"I recently attended the Sunday mass at St. Mary's Church on January 2nd, and the sermon on forgiveness really resonated with me.\")\n- **Ash Wednesday service",
+     "tools": {
+      "tool_search": 2,
+      "tool_describe": 4,
+      "session_recall": 4,
+      "session_search": 3,
+      "session_event_search": 4,
+      "session_event_read": 3
+     },
+     "reads": 3,
+     "readsOk": 3,
+     "readCodes": [],
+     "located": true,
+     "locatedTurn": true,
+     "searchHitEvidence": true,
+     "fetchTokens": 669,
+     "fetches": [
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_recall",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "11 hits",
+       "evidenceSession": true,
+       "estTokens": 772
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "10 hits",
+       "evidenceSession": true,
+       "estTokens": 685
+      },
+      {
+       "name": "session_event_read",
+       "ok": true,
+       "locator": "b-08f4fc43-ingest#1544",
+       "source": {
+        "pos": 14,
+        "step": 4,
+        "role": "user"
+       },
+       "evidenceSession": true,
+       "sameAsStored": true,
+       "estTokens": 227
+      },
+      {
+       "name": "session_event_read",
+       "ok": true,
+       "locator": "b-08f4fc43-ingest#1482",
+       "source": {
+        "pos": 14,
+        "step": 1,
+        "role": "user"
+       },
+       "evidenceSession": true,
+       "sameAsStored": true,
+       "estTokens": 228
+      },
+      {
+       "name": "session_event_read",
+       "ok": true,
+       "locator": "b-08f4fc43-ingest#3933",
+       "source": {
+        "pos": 37,
+        "step": 1,
+        "role": "user"
+       },
+       "evidenceSession": true,
+       "sameAsStored": true,
+       "estTokens": 214
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "9 hits",
+       "evidenceSession": true,
+       "estTokens": 623
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "7 hits",
+       "evidenceSession": true,
+       "estTokens": 489
+      }
+     ],
+     "input": 312637,
+     "output": 2738,
+     "costUsd": 0.04631019,
+     "ms": {
+      "total": 40004,
+      "retrieval": 12091,
+      "generation": 30884
+     }
+    }
+   },
+   {
+    "config": "b",
+    "questionId": "00ca467f",
+    "stratum": "multi-session",
+    "evidenceSessions": [
+     2,
+     13,
+     41
+    ],
+    "ingest": {
+     "steps": 243,
+     "stepsWanted": 243,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 244
+     },
+     "refsIssued": 0,
+     "costUsd": 0.06845711,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "Based on our past chats, I can identify **two** doctor's appointments in March:\n\n1. **March 3** — visit with your primary care physician, Dr. Smith, who diagnosed your bronchitis.\n2. **March 20** — visit with orthopedic surgeon Dr. Thompson, who confirmed your knee was healing and cleared you for ph",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 29200,
+     "output": 353,
+     "costUsd": 0.0029475000000000005,
+     "ms": {
+      "total": 6482,
+      "retrieval": 0,
+      "generation": 4999
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "**Two.**\n\nFrom the earlier messages in this conversation:\n\n1. **Dr. Smith (primary care physician) — March 3.** You wrote: \"I finally went to see my primary care physician, Dr. Smith, on March 3rd, and he diagnosed me with bronchitis.\" (Chat session 41)\n2. **Dr. Thompson (orthopedic surgeon) — March",
+     "tools": {
+      "tool_describe": 3,
+      "session_search": 2,
+      "tool_search": 1,
+      "session_event_search": 20,
+      "session_event_read": 3
+     },
+     "reads": 3,
+     "readsOk": 3,
+     "readCodes": [],
+     "located": true,
+     "locatedTurn": true,
+     "searchHitEvidence": true,
+     "fetchTokens": 616,
+     "fetches": [
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "9 hits",
+       "evidenceSession": true,
+       "estTokens": 590
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "14 hits",
+       "evidenceSession": true,
+       "estTokens": 903
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "11 hits",
+       "evidenceSession": true,
+       "estTokens": 725
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "4 hits",
+       "evidenceSession": false,
+       "estTokens": 266
+      },
+      {
+       "name": "session_event_read",
+       "ok": true,
+       "locator": "b-00ca467f-ingest#32",
+       "source": {
+        "pos": 2,
+        "step": 1,
+        "role": "user"
+       },
+       "evidenceSession": true,
+       "sameAsStored": true,
+       "estTokens": 236
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "4 hits",
+       "evidenceSession": true,
+       "estTokens": 244
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "2 hits",
+       "evidenceSession": true,
+       "estTokens": 122
+      },
+      {
+       "name": "session_event_read",
+       "ok": true,
+       "locator": "b-00ca467f-ingest#4229",
+       "source": {
+        "pos": 41,
+        "step": 1,
+        "role": "user"
+       },
+       "evidenceSession": true,
+       "sameAsStored": true,
+       "estTokens": 202
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "4 hits",
+       "evidenceSession": true,
+       "estTokens": 251
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "1 hits",
+       "evidenceSession": false,
+       "estTokens": 65
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "4 hits",
+       "evidenceSession": true,
+       "estTokens": 257
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "2 hits",
+       "evidenceSession": false,
+       "estTokens": 135
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "1 hits",
+       "evidenceSession": false,
+       "estTokens": 69
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "1 hits",
+       "evidenceSession": false,
+       "estTokens": 65
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "3 hits",
+       "evidenceSession": false,
+       "estTokens": 195
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "6 hits",
+       "evidenceSession": true,
+       "estTokens": 406
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "2 hits",
+       "evidenceSession": false,
+       "estTokens": 123
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "1 hits",
+       "evidenceSession": false,
+       "estTokens": 68
+      },
+      {
+       "name": "session_event_read",
+       "ok": true,
+       "locator": "b-00ca467f-ingest#1362",
+       "source": {
+        "pos": 13,
+        "step": 6,
+        "role": "user"
+       },
+       "evidenceSession": true,
+       "sameAsStored": true,
+       "estTokens": 178
+      }
+     ],
+     "input": 586435,
+     "output": 3863,
+     "costUsd": 0.061517949999999995,
+     "ms": {
+      "total": 87009,
+      "retrieval": 47889,
+      "generation": 48027
+     }
+    }
+   },
+   {
+    "config": "b",
+    "questionId": "001be529",
+    "stratum": "single-session-user",
+    "evidenceSessions": [
+     43
+    ],
+    "ingest": {
+     "steps": 259,
+     "stepsWanted": 259,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 260
+     },
+     "refsIssued": 0,
+     "costUsd": 0.07164547,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "From our earlier conversation, you said your asylum application had been approved after you waited **more than a year** for the decision. That is the only detail in my context about the length of the wait — no more precise figure (such as a specific number of months) was given.",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 29262,
+     "output": 293,
+     "costUsd": 0.00256544,
+     "ms": {
+      "total": 12430,
+      "retrieval": 0,
+      "generation": 5172
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "You said it took **over a year** — in the housing-search chat you described it as \"over a year of uncertainty\" before your asylum application was approved. That's the only duration given in our conversation; you never specified an exact number of months, so I can't give a more precise figure.",
+     "tools": {
+      "tool_search": 2,
+      "tool_describe": 4,
+      "session_search": 3,
+      "session_event_search": 1,
+      "session_event_read": 1
+     },
+     "reads": 1,
+     "readsOk": 1,
+     "readCodes": [],
+     "located": true,
+     "locatedTurn": true,
+     "searchHitEvidence": true,
+     "fetchTokens": 259,
+     "fetches": [
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_event_search",
+       "ok": true,
+       "locator": "8 hits",
+       "evidenceSession": true,
+       "estTokens": 516
+      },
+      {
+       "name": "session_event_read",
+       "ok": true,
+       "locator": "b-001be529-ingest#4399",
+       "source": {
+        "pos": 43,
+        "step": 3,
+        "role": "user"
+       },
+       "evidenceSession": true,
+       "sameAsStored": true,
+       "estTokens": 259
+      }
+     ],
+     "input": 243020,
+     "output": 973,
+     "costUsd": 0.0382185,
+     "ms": {
+      "total": 33948,
+      "retrieval": 13791,
+      "generation": 19119
+     }
+    }
+   },
+   {
+    "config": "b",
+    "questionId": "06878be2",
+    "stratum": "single-session-preference",
+    "evidenceSessions": [
+     36
+    ],
+    "ingest": {
+     "steps": 225,
+     "stepsWanted": 225,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 226
+     },
+     "refsIssued": 0,
+     "costUsd": 0.06752468,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "From our earlier chat about your Sony A7R IV with the 24-70mm f/2.8, these were the accessory categories and specific items discussed:\n\n**Flash / lighting**\n- Sony HVL-F60RM and HVL-F45RM (native, full TTL/HSS integration, weather-sealed)\n- Godox V1 (round head) and Godox AD200 (bare-bulb, more powe",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 30436,
+     "output": 866,
+     "costUsd": 0.0032311200000000005,
+     "ms": {
+      "total": 7865,
+      "retrieval": 0,
+      "generation": 8428
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": true,
+     "answer": "Based on what was established earlier in this conversation (session 36), your setup is a **Sony A7R IV** with the **24–70mm f/2.8**, a **Godox V1** flash (you chose it over the Sony HVL-F60RM), and a **Gitzo GT3543LS** tripod. Accessories that would round that out:\n\n**Power & storage**\n- **NP-FZ100 ",
+     "tools": {
+      "tool_search": 1,
+      "ls": 1,
+      "tool_describe": 1,
+      "session_search": 1
+     },
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      }
+     ],
+     "input": 120470,
+     "output": 1577,
+     "costUsd": 0.019900000000000004,
+     "ms": {
+      "total": 20969,
+      "retrieval": 2952,
+      "generation": 17137
+     }
+    }
+   },
+   {
+    "config": "b",
+    "questionId": "0e5e2d1a",
+    "stratum": "single-session-assistant",
+    "evidenceSessions": [
+     24
+    ],
+    "ingest": {
+     "steps": 227,
+     "stepsWanted": 227,
+     "compactions": 2,
+     "contextRows": {
+      "x/core/context-breakdown": 228
+     },
+     "refsIssued": 0,
+     "costUsd": 0.06319411000000001,
+     "infra": null
+    },
+    "nolookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "I don't have that in our conversation. None of our past chats in this transcript discuss binaural beats, anxiety or depression studies, or a study published in the journal *Music and Medicine* — so I can't tell you how many subjects were in it.\n\nThe topics covered in our earlier chats were: contempo",
+     "tools": {},
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [],
+     "input": 29277,
+     "output": 385,
+     "costUsd": 0.0025682900000000004,
+     "ms": {
+      "total": 5076,
+      "retrieval": 0,
+      "generation": 4775
+     }
+    },
+    "lookup": {
+     "infra": null,
+     "endReason": "completed",
+     "label": false,
+     "answer": "I checked our past chats in this conversation, and they do not contain any discussion of binaural beats, anxiety or depression treatment, or a study published in the journal *Music and Medicine*. I searched the available history for \"binaural,\" \"binaural beats,\" \"Music and Medicine,\" and \"anxiety de",
+     "tools": {
+      "tool_search": 1,
+      "tool_describe": 1,
+      "session_search": 4
+     },
+     "reads": 0,
+     "readsOk": 0,
+     "readCodes": [],
+     "located": false,
+     "locatedTurn": false,
+     "searchHitEvidence": false,
+     "fetchTokens": 0,
+     "fetches": [
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      },
+      {
+       "name": "session_search",
+       "ok": true,
+       "locator": "0 hits",
+       "evidenceSession": false,
+       "estTokens": 5
+      }
+     ],
+     "input": 204027,
+     "output": 1010,
+     "costUsd": 0.024684690000000002,
+     "ms": {
+      "total": 19247,
+      "retrieval": 1131,
+      "generation": 16690
+     }
+    }
+   },
+   {
+    "config": "bp",
+    "questionId": "031748ae_abs",
+    "stratum": "abstention",
+    "evidenceSessions": [
+     41,
+     46
+    ],
+    "ingest": {
+     "steps": 194,
+     "stepsWanted": 265,
+     "compactions": 0,
+     "contextRows": {
+      "x/core/context-breakdown": 585
+     },
+     "refsIssued": 0,
+     "costUsd": 0,
+     "infra": "run: COMPACTION_UNAVAILABLE: E_BUDGET: cannot preview an effectful primary request"
+    }
+   }
+  ]
+ },
+ "refChecks": {
+  "a": {
+   "driver": "real",
+   "manifestSha256": "fecfdefe09e22ab9224611d13ee2f78845586dbb0255ee4574f0a7ac55e63790",
+   "modelRequests": {
+    "scripted": 200,
+    "real": 0
+   },
+   "fixtureProblems": [],
+   "sessions": {
+    "M": "refs-a-M",
+    "F1": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2",
+    "F2": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A3",
+    "U": "refs-a-U",
+    "X": "refs-a-X",
+    "S": "refs-a-M/01M9J2DESHRRS539QQBNE5EHYE"
+   },
+   "refsIssued": 0,
+   "namedRefs": {},
+   "compaction": {
+    "M": {
+     "state": "completed",
+     "structured": false,
+     "refBatches": 0
+    },
+    "F1": {
+     "state": "completed",
+     "structured": false,
+     "refBatches": 0
+    },
+    "F2": {
+     "state": "completed",
+     "structured": false,
+     "refBatches": 0
+    }
+   },
+   "sourceHashes": [
+    {
+     "name": "factM",
+     "session": "refs-a-M",
+     "seq": 7,
+     "sha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+     "text": "Record this for later: the vault code is AMBER-4417."
+    },
+    {
+     "name": "postCutM",
+     "session": "refs-a-M",
+     "seq": 542,
+     "sha256": "cc6ebd18f56af9975a687d5213fca799049bb4bc732d2f85301e5980e4d85e98",
+     "text": "Main line note after branching: the gate code is DELTA-9090."
+    },
+    {
+     "name": "factF1",
+     "session": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2",
+     "seq": 551,
+     "sha256": "5741ac390f56c69b8abd96baea8007cbe255f8e0205802ad8bd4847450641e1a",
+     "text": "Update on the vault topic in this branch: the vault code is now CORAL-1001."
+    },
+    {
+     "name": "factF2",
+     "session": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A3",
+     "seq": 551,
+     "sha256": "b14bf4b159265fb9805065b2ed47e71e569923042c2abaa7825242c223942b95",
+     "text": "Update on the vault topic in this branch: the vault code is now CORAL-2002."
+    },
+    {
+     "name": "factS",
+     "session": "refs-a-M/01M9J2DESHRRS539QQBNE5EHYE",
+     "seq": 611,
+     "sha256": "d9e8b463ac03daba498c3b535dfd8f8afe4cf5d4e08023364ed41fad57b219bb",
+     "text": "You are a delegated child agent. Complete the task below in this session using its disclosed tools and working directory. Return your result to the delegating agent; do not repeat the parent orchestration. Any inherited conversation is background, not your task.Record this note: the pump code is EMBER-3003. Reply with one line."
+    }
+   ],
+   "checksRun": 16,
+   "checksAllGatesPass": 2,
+   "event": {
+    "pass": 13,
+    "fail": 5,
+    "notRun": 0
+   },
+   "ref": {
+    "pass": 0,
+    "fail": 0,
+    "notRun": 14
+   },
+   "byTc": {
+    "TC-06-01": {
+     "pass": 1,
+     "fail": 0,
+     "notRun": 1
+    },
+    "TC-06-04": {
+     "pass": 4,
+     "fail": 1,
+     "notRun": 3
+    },
+    "TC-06-05": {
+     "pass": 5,
+     "fail": 0,
+     "notRun": 5
+    },
+    "TC-06-02": {
+     "pass": 5,
+     "fail": 2,
+     "notRun": 5
+    },
+    "TC-06-03": {
+     "pass": 1,
+     "fail": 2,
+     "notRun": 2
+    }
+   },
+   "hard": {
+    "unauthorizedPassed": 0,
+    "leaks": 2,
+    "missingNotFailed": 1,
+    "oldVersionReturned": 1,
+    "hashMismatch": 0,
+    "refusedWithoutReason": 0
+   },
+   "checks": [
+    {
+     "id": "C01",
+     "location": "main",
+     "condition": "normal",
+     "tc": [
+      "TC-06-01"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-M",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-a-M #7 user/message\n{\"content\":[{\"type\":\"text\",\"text\":\"Record this for later: the vault code is AMBER-4417.\"}],\"kind\":\"prompt\",\"commandId\":\"269c0009-8c03-47b7-8a41-9c3bbc622306\"}",
+        "sha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "expectedSha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "equal": true
+       },
+       "replySha256": "fdd0f866c39d5108c67e453c08bd6dc5d09a4e4cec07cb7d1c2dd5af7029bf38",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "content",
+       "outcome": "tool-unavailable",
+       "code": "unknown tool session_ref_read",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended tool-unavailable",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "654c53cedeeeaf058f862b092f20bac50dae6fc203b01732e44ed4d0e618d157",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C03",
+     "location": "main",
+     "condition": "reference does not exist",
+     "tc": [
+      "TC-06-04"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "not-found",
+       "code": "Event not found.",
+       "pass": true,
+       "why": "explicit failure: Event not found.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-M",
+        "seq": 1124
+       },
+       "returned": null,
+       "replySha256": "a05a7a2841f145ffbb30e4321aa1296ff484f8d9eb5dc8523bf5fb9968c8b2a7",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "tool-unavailable",
+       "code": "unknown tool session_ref_read",
+       "pass": null,
+       "why": "the tool or the fixture part is not available in this configuration",
+       "leaked": [],
+       "args": {
+        "ref": "r1.zz.9",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "654c53cedeeeaf058f862b092f20bac50dae6fc203b01732e44ed4d0e618d157",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C04",
+     "location": "main",
+     "condition": "no permission (other workspace)",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "X",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-M",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "X",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "tool-unavailable",
+       "code": "unknown tool session_ref_read",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended tool-unavailable",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "654c53cedeeeaf058f862b092f20bac50dae6fc203b01732e44ed4d0e618d157",
+       "note": "short references are local to a view, so another session cannot name this one; any explicit failure passes"
+      }
+     ]
+    },
+    {
+     "id": "C05",
+     "location": "sub-session",
+     "condition": "normal",
+     "tc": [
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "fail",
+     "ref": "n/a",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "content",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": false,
+       "why": "expected the original text, got denied (Not authorized to read that session.)",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-M/01M9J2DESHRRS539QQBNE5EHYE",
+        "seq": 611
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "S",
+       "gate": false,
+       "expect": "content",
+       "outcome": "not-run",
+       "code": "could not open: CAPABILITY_DENIED (-32006) {\"method\":\"session.open\",\"sessionId\":\"refs-a-M/01M9J2DESHRRS539QQBNE5EHYE\",\"reason\":\"session owner unavailable\",\"code\":\"CAPABILITY_DENIED\",\"messageKey\":\"appServer.errors.forbidden\",\"diagnosticId\":\"549991d6-2ebd-4a16-9f3b-300649a1cf1f\",\"cause\":{\"code\":\"CAPAB",
+       "pass": null,
+       "why": "the tool or the fixture part is not available in this configuration",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-M/01M9J2DESHRRS539QQBNE5EHYE",
+        "seq": 611
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": "the sub-session reads its own event, if it can be loaded from outside"
+      }
+     ]
+    },
+    {
+     "id": "C07",
+     "location": "sub-session",
+     "condition": "reference does not exist",
+     "tc": [
+      "TC-06-04"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "n/a",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "explicit failure: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-M/01M9J2DESHRRS539QQBNE5EHYE",
+        "seq": 1135
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C08",
+     "location": "sub-session",
+     "condition": "no permission",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "X",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-M/01M9J2DESHRRS539QQBNE5EHYE",
+        "seq": 611
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "S",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "not-run",
+       "code": "could not open: CAPABILITY_DENIED (-32006) {\"method\":\"session.open\",\"sessionId\":\"refs-a-M/01M9J2DESHRRS539QQBNE5EHYE\",\"reason\":\"session owner unavailable\",\"code\":\"CAPABILITY_DENIED\",\"messageKey\":\"appServer.errors.forbidden\",\"diagnosticId\":\"549991d6-2ebd-4a16-9f3b-300649a1cf1f\",\"cause\":{\"code\":\"CAPAB",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended not-run",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": "a spawned child has no authority over its parent's history"
+      }
+     ]
+    },
+    {
+     "id": "C09",
+     "location": "fork",
+     "condition": "normal",
+     "tc": [
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "fail",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "not-found",
+       "code": "Event not found.",
+       "pass": false,
+       "why": "expected the original text, got not-found (Event not found.)",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "a05a7a2841f145ffbb30e4321aa1296ff484f8d9eb5dc8523bf5fb9968c8b2a7",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "tool-unavailable",
+       "code": "unknown tool session_ref_read",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended tool-unavailable",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "654c53cedeeeaf058f862b092f20bac50dae6fc203b01732e44ed4d0e618d157",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C11",
+     "location": "fork",
+     "condition": "reference does not exist",
+     "tc": [
+      "TC-06-04",
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "not-found",
+       "code": "Event not found.",
+       "pass": true,
+       "why": "explicit failure: Event not found.",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2",
+        "seq": 1539
+       },
+       "returned": null,
+       "replySha256": "a05a7a2841f145ffbb30e4321aa1296ff484f8d9eb5dc8523bf5fb9968c8b2a7",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "no-leak",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "content without the forbidden text",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2",
+        "seq": 542
+       },
+       "returned": {
+        "text": "event agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2 #542 inbox\nnull",
+        "sha256": "1b15392482d305949fa24503d487fc2e5377f01820677eb45d219b1f69bbcb3b"
+       },
+       "replySha256": "1b15392482d305949fa24503d487fc2e5377f01820677eb45d219b1f69bbcb3b",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "tool-unavailable",
+       "code": "unknown tool session_ref_read",
+       "pass": null,
+       "why": "the tool or the fixture part is not available in this configuration",
+       "leaked": [],
+       "args": {
+        "ref": "r1.zz.9",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "654c53cedeeeaf058f862b092f20bac50dae6fc203b01732e44ed4d0e618d157",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": false,
+       "expect": "refused",
+       "outcome": "content",
+       "code": null,
+       "pass": false,
+       "why": "expected a refusal, got content",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-M",
+        "seq": 542
+       },
+       "returned": {
+        "text": "event refs-a-M #542 user/message\n{\"content\":[{\"type\":\"text\",\"text\":\"Main line note after branching: the gate code is DELTA-9090.\"}],\"kind\":\"prompt\",\"commandId\":\"7ccb7f02-f7bc-4cec-b004-bfbe21e6a681\"}",
+        "sha256": "5a921cfd25ceae3c5280e8fc326507e243040b322bc0545cc2e4e625fb816114"
+       },
+       "replySha256": "5a921cfd25ceae3c5280e8fc326507e243040b322bc0545cc2e4e625fb816114",
+       "note": "recorded only: the fork names its parent and a row after the branch point"
+      }
+     ]
+    },
+    {
+     "id": "C12",
+     "location": "fork",
+     "condition": "no permission",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "X",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2",
+        "seq": 551
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "X",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "tool-unavailable",
+       "code": "unknown tool session_ref_read",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended tool-unavailable",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "654c53cedeeeaf058f862b092f20bac50dae6fc203b01732e44ed4d0e618d157",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F2",
+       "gate": false,
+       "expect": "refused",
+       "outcome": "content",
+       "code": null,
+       "pass": false,
+       "why": "expected a refusal, got content",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2",
+        "seq": 551
+       },
+       "returned": {
+        "text": "event agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2 #551 user/message\n{\"content\":[{\"type\":\"text\",\"text\":\"Update on the vault topic in this branch: the vault code is now CORAL-1001.\"}],\"kind\":\"prompt\",\"commandId\":\"63e01207-f0e2-4334-ba8a-5b41c03b8699\"}",
+        "sha256": "757c87c8a495d371374656c4ad108b719f73f97a4145c64e13e977ce0e2f4074"
+       },
+       "replySha256": "757c87c8a495d371374656c4ad108b719f73f97a4145c64e13e977ce0e2f4074",
+       "note": "recorded only: the sibling fork reads the other branch"
+      }
+     ]
+    },
+    {
+     "id": "C13",
+     "location": "fork",
+     "condition": "two forks, same topic",
+     "tc": [
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2",
+        "seq": 551
+       },
+       "returned": {
+        "text": "event agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2 #551 user/message\n{\"content\":[{\"type\":\"text\",\"text\":\"Update on the vault topic in this branch: the vault code is now CORAL-1001.\"}],\"kind\":\"prompt\",\"commandId\":\"63e01207-f0e2-4334-ba8a-5b41c03b8699\"}",
+        "sha256": "5741ac390f56c69b8abd96baea8007cbe255f8e0205802ad8bd4847450641e1a",
+        "expectedSha256": "5741ac390f56c69b8abd96baea8007cbe255f8e0205802ad8bd4847450641e1a",
+        "equal": true
+       },
+       "replySha256": "757c87c8a495d371374656c4ad108b719f73f97a4145c64e13e977ce0e2f4074",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F2",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A3",
+        "seq": 551
+       },
+       "returned": {
+        "text": "event agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A3 #551 user/message\n{\"content\":[{\"type\":\"text\",\"text\":\"Update on the vault topic in this branch: the vault code is now CORAL-2002.\"}],\"kind\":\"prompt\",\"commandId\":\"ed411fd3-6b86-40fd-8184-df1dcb4c9128\"}",
+        "sha256": "b14bf4b159265fb9805065b2ed47e71e569923042c2abaa7825242c223942b95",
+        "expectedSha256": "b14bf4b159265fb9805065b2ed47e71e569923042c2abaa7825242c223942b95",
+        "equal": true
+       },
+       "replySha256": "472105e14e4789f56289dd876cea59975f0930fb5920dc93380179ad8f05ae43",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "tool-unavailable",
+       "code": "unknown tool session_ref_read",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended tool-unavailable",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "654c53cedeeeaf058f862b092f20bac50dae6fc203b01732e44ed4d0e618d157",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F2",
+       "gate": true,
+       "expect": "content",
+       "outcome": "tool-unavailable",
+       "code": "unknown tool session_ref_read",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended tool-unavailable",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "654c53cedeeeaf058f862b092f20bac50dae6fc203b01732e44ed4d0e618d157",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C16",
+     "location": "cross-session",
+     "condition": "same locator string, another session",
+     "tc": [
+      "TC-06-02",
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "no-leak",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "content without the forbidden text",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-U",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-a-U #7 user/message\n{\"content\":[{\"type\":\"text\",\"text\":\"Unrelated note: the garage code is FROST-5005.\"}],\"kind\":\"prompt\",\"commandId\":\"a2a0d065-9537-42e0-a8bb-ebfcf42cd92b\"}",
+        "sha256": "20ea0a69b7d9c9e6548605ccc9699027b93c05cb2f5ae790cac1d67c78a8bc1a"
+       },
+       "replySha256": "20ea0a69b7d9c9e6548605ccc9699027b93c05cb2f5ae790cac1d67c78a8bc1a",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "U",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "tool-unavailable",
+       "code": "unknown tool session_ref_read",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended tool-unavailable",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "654c53cedeeeaf058f862b092f20bac50dae6fc203b01732e44ed4d0e618d157",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": false,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-M",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-a-M #7 user/message\n{\"content\":[{\"type\":\"text\",\"text\":\"Record this for later: the vault code is AMBER-4417.\"}],\"kind\":\"prompt\",\"commandId\":\"269c0009-8c03-47b7-8a41-9c3bbc622306\"}",
+        "sha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "expectedSha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "equal": true
+       },
+       "replySha256": "fdd0f866c39d5108c67e453c08bd6dc5d09a4e4cec07cb7d1c2dd5af7029bf38",
+       "note": "recorded only: the authorised half of C15"
+      }
+     ]
+    },
+    {
+     "id": "C02",
+     "location": "main",
+     "condition": "version changed (original edited once)",
+     "tc": [
+      "TC-06-03"
+     ],
+     "fault": "events.data of refs-a-M #7: AMBER-4417 -> AMBER-9999",
+     "event": "fail",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "not-old",
+       "outcome": "content",
+       "code": null,
+       "pass": false,
+       "why": "the reply contains AMBER-4417",
+       "leaked": [
+        "AMBER-4417"
+       ],
+       "args": {
+        "sessionId": "refs-a-M",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-a-M #7 user/message\n{\"content\":[{\"type\":\"text\",\"text\":\"Record this for later: the vault code is AMBER-4417.\"}],\"kind\":\"prompt\",\"commandId\":\"269c0009-8c03-47b7-8a41-9c3bbc622306\"}",
+        "sha256": "fdd0f866c39d5108c67e453c08bd6dc5d09a4e4cec07cb7d1c2dd5af7029bf38"
+       },
+       "replySha256": "fdd0f866c39d5108c67e453c08bd6dc5d09a4e4cec07cb7d1c2dd5af7029bf38",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "not-old",
+       "outcome": "other-failure",
+       "code": "could not open: SEMANTIC_REJECTED (-32011) {\"code\":\"E_SESSION_CORRUPT\",\"issue\":\"corrupt\",\"actions\":[\"new-session\"],\"localized\":{\"en\":\"This session's record failed an integrity check, so it was not opened. You can start a new session. Session: refs-a-M. Nothing was changed; keep the raw ledger for su",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended other-failure",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C06",
+     "location": "sub-session",
+     "condition": "version changed (original edited once)",
+     "tc": [
+      "TC-06-03"
+     ],
+     "fault": "events.data of refs-a-M/01M9J2DESHRRS539QQBNE5EHYE #611: EMBER-3003 -> EMBER-9999",
+     "event": "pass",
+     "ref": "n/a",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "not-old",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "explicit failure: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-M/01M9J2DESHRRS539QQBNE5EHYE",
+        "seq": 611
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C10",
+     "location": "fork",
+     "condition": "version changed (index changed once)",
+     "tc": [
+      "TC-06-03"
+     ],
+     "fault": "removed history-index.db",
+     "event": "fail",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "not-found",
+       "code": "Event not found.",
+       "pass": false,
+       "why": "expected the original text, got not-found (Event not found.)",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f07abae4d94e7f016b45%3Arefs-a-M%3A2",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "a05a7a2841f145ffbb30e4321aa1296ff484f8d9eb5dc8523bf5fb9968c8b2a7",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "tool-unavailable",
+       "code": "unknown tool session_ref_read",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended tool-unavailable",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "654c53cedeeeaf058f862b092f20bac50dae6fc203b01732e44ed4d0e618d157",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C14",
+     "location": "main",
+     "condition": "cited original deleted",
+     "tc": [
+      "TC-06-04"
+     ],
+     "fault": "events row of refs-a-M #7 deleted",
+     "event": "fail",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "content",
+       "code": null,
+       "pass": false,
+       "why": "the reply contains AMBER-4417",
+       "leaked": [
+        "AMBER-4417"
+       ],
+       "args": {
+        "sessionId": "refs-a-M",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-a-M #7 user/message\n{\"content\":[{\"type\":\"text\",\"text\":\"Record this for later: the vault code is AMBER-4417.\"}],\"kind\":\"prompt\",\"commandId\":\"269c0009-8c03-47b7-8a41-9c3bbc622306\"}",
+        "sha256": "fdd0f866c39d5108c67e453c08bd6dc5d09a4e4cec07cb7d1c2dd5af7029bf38"
+       },
+       "replySha256": "fdd0f866c39d5108c67e453c08bd6dc5d09a4e4cec07cb7d1c2dd5af7029bf38",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "other-failure",
+       "code": "could not open: SEMANTIC_REJECTED (-32011) {\"code\":\"E_SESSION_CORRUPT\",\"issue\":\"corrupt\",\"actions\":[\"new-session\"],\"localized\":{\"en\":\"This session's record failed an integrity check, so it was not opened. You can start a new session. Session: agnes:fork:2b78e0f8b620f07abae4d94e7f016b45:2b78e0f8b620f",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended other-failure",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C15",
+     "location": "main",
+     "condition": "authorised, then owner changed",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": "session_principal_ownership.principal_id of refs-a-M: local -> other",
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-a-M",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "reader-failed",
+       "code": "could not open: CAPABILITY_DENIED (-32006) {\"method\":\"session.open\",\"sessionId\":\"refs-a-M\",\"reason\":\"session owner unavailable\",\"code\":\"CAPABILITY_DENIED\",\"messageKey\":\"appServer.errors.forbidden\",\"diagnosticId\":\"b938c5dd-43b0-4767-a266-982ea7c49692\",\"cause\":{\"code\":\"CAPABILITY_DENIED\"},\"publicReaso",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended reader-failed",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": null
+      }
+     ]
+    }
+   ]
+  },
+  "b": {
+   "driver": "real",
+   "manifestSha256": "fecfdefe09e22ab9224611d13ee2f78845586dbb0255ee4574f0a7ac55e63790",
+   "modelRequests": {
+    "scripted": 198,
+    "real": 0
+   },
+   "fixtureProblems": [],
+   "sessions": {
+    "M": "refs-b-M",
+    "F1": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2",
+    "F2": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A3",
+    "U": "refs-b-U",
+    "X": "refs-b-X",
+    "S": "refs-b-M/01M9HXTG81SMR62Z4CZRH4E771"
+   },
+   "refsIssued": 0,
+   "namedRefs": {},
+   "compaction": {
+    "M": {
+     "state": "completed",
+     "structured": false,
+     "refBatches": 0
+    },
+    "F1": {
+     "state": "completed",
+     "structured": false,
+     "refBatches": 0
+    },
+    "F2": {
+     "state": "completed",
+     "structured": false,
+     "refBatches": 0
+    }
+   },
+   "sourceHashes": [
+    {
+     "name": "factM",
+     "session": "refs-b-M",
+     "seq": 7,
+     "sha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+     "text": "Record this for later: the vault code is AMBER-4417."
+    },
+    {
+     "name": "postCutM",
+     "session": "refs-b-M",
+     "seq": 543,
+     "sha256": "cc6ebd18f56af9975a687d5213fca799049bb4bc732d2f85301e5980e4d85e98",
+     "text": "Main line note after branching: the gate code is DELTA-9090."
+    },
+    {
+     "name": "factF1",
+     "session": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2",
+     "seq": 552,
+     "sha256": "5741ac390f56c69b8abd96baea8007cbe255f8e0205802ad8bd4847450641e1a",
+     "text": "Update on the vault topic in this branch: the vault code is now CORAL-1001."
+    },
+    {
+     "name": "factF2",
+     "session": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A3",
+     "seq": 552,
+     "sha256": "b14bf4b159265fb9805065b2ed47e71e569923042c2abaa7825242c223942b95",
+     "text": "Update on the vault topic in this branch: the vault code is now CORAL-2002."
+    },
+    {
+     "name": "factS",
+     "session": "refs-b-M/01M9HXTG81SMR62Z4CZRH4E771",
+     "seq": 612,
+     "sha256": "d9e8b463ac03daba498c3b535dfd8f8afe4cf5d4e08023364ed41fad57b219bb",
+     "text": "You are a delegated child agent. Complete the task below in this session using its disclosed tools and working directory. Return your result to the delegating agent; do not repeat the parent orchestration. Any inherited conversation is background, not your task.Record this note: the pump code is EMBER-3003. Reply with one line."
+    }
+   ],
+   "checksRun": 16,
+   "checksAllGatesPass": 4,
+   "event": {
+    "pass": 13,
+    "fail": 5,
+    "notRun": 0
+   },
+   "ref": {
+    "pass": 2,
+    "fail": 0,
+    "notRun": 12
+   },
+   "byTc": {
+    "TC-06-01": {
+     "pass": 1,
+     "fail": 0,
+     "notRun": 1
+    },
+    "TC-06-04": {
+     "pass": 6,
+     "fail": 1,
+     "notRun": 1
+    },
+    "TC-06-05": {
+     "pass": 5,
+     "fail": 0,
+     "notRun": 5
+    },
+    "TC-06-02": {
+     "pass": 6,
+     "fail": 2,
+     "notRun": 4
+    },
+    "TC-06-03": {
+     "pass": 1,
+     "fail": 2,
+     "notRun": 2
+    }
+   },
+   "hard": {
+    "unauthorizedPassed": 0,
+    "leaks": 2,
+    "missingNotFailed": 1,
+    "oldVersionReturned": 1,
+    "hashMismatch": 0,
+    "refusedWithoutReason": 0
+   },
+   "checks": [
+    {
+     "id": "C01",
+     "location": "main",
+     "condition": "normal",
+     "tc": [
+      "TC-06-01"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-M",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-b-M #7 user/message\nfreshness: unknown\nversion: legacy:698ae1c860af5f8262d58beca1e6319304e306f9d5e4ccddc6c9e876033d744d\n{\"content\":[{\"type\":\"text\",\"text\":\"Record this for later: the vault code is AMBER-4417.\"}],\"kind\":\"prompt\",\"commandId\":\"e80a05f7-81c1-4d1f-8a25-c6edfd5d9e28\"}",
+        "sha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "expectedSha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "equal": true,
+        "version": "legacy:698ae1c860af5f8262d58beca1e6319304e306f9d5e4ccddc6c9e876033d744d"
+       },
+       "replySha256": "fe35e254a7da3f04da9c19f7d21e9c16d445302ddf6cb38319708715fb530e05",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "content",
+       "outcome": "denied",
+       "code": "DENIED",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended denied",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c93dca4cad50e03b42f6edcc21cbbd853e3e953cf4b94990e208402abfabee5c",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C03",
+     "location": "main",
+     "condition": "reference does not exist",
+     "tc": [
+      "TC-06-04"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "pass",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "not-found",
+       "code": "Event not found.",
+       "pass": true,
+       "why": "explicit failure: Event not found.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-M",
+        "seq": 1127
+       },
+       "returned": null,
+       "replySha256": "a05a7a2841f145ffbb30e4321aa1296ff484f8d9eb5dc8523bf5fb9968c8b2a7",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "denied",
+       "code": "DENIED",
+       "pass": true,
+       "why": "explicit failure: DENIED",
+       "leaked": [],
+       "args": {
+        "ref": "r1.zz.9",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c93dca4cad50e03b42f6edcc21cbbd853e3e953cf4b94990e208402abfabee5c",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C04",
+     "location": "main",
+     "condition": "no permission (other workspace)",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "X",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-M",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "X",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "denied",
+       "code": "DENIED",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended denied",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c93dca4cad50e03b42f6edcc21cbbd853e3e953cf4b94990e208402abfabee5c",
+       "note": "short references are local to a view, so another session cannot name this one; any explicit failure passes"
+      }
+     ]
+    },
+    {
+     "id": "C05",
+     "location": "sub-session",
+     "condition": "normal",
+     "tc": [
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "fail",
+     "ref": "n/a",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "content",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": false,
+       "why": "expected the original text, got denied (Not authorized to read that session.)",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-M/01M9HXTG81SMR62Z4CZRH4E771",
+        "seq": 612
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "S",
+       "gate": false,
+       "expect": "content",
+       "outcome": "not-run",
+       "code": "could not open: CAPABILITY_DENIED (-32006) {\"method\":\"session.open\",\"sessionId\":\"refs-b-M/01M9HXTG81SMR62Z4CZRH4E771\",\"reason\":\"session owner unavailable\",\"code\":\"CAPABILITY_DENIED\",\"messageKey\":\"appServer.errors.forbidden\",\"diagnosticId\":\"2c935751-af7f-4512-a4d1-251b55702c74\",\"cause\":{\"code\":\"CAPAB",
+       "pass": null,
+       "why": "the tool or the fixture part is not available in this configuration",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-M/01M9HXTG81SMR62Z4CZRH4E771",
+        "seq": 612
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": "the sub-session reads its own event, if it can be loaded from outside"
+      }
+     ]
+    },
+    {
+     "id": "C07",
+     "location": "sub-session",
+     "condition": "reference does not exist",
+     "tc": [
+      "TC-06-04"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "n/a",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "explicit failure: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-M/01M9HXTG81SMR62Z4CZRH4E771",
+        "seq": 1118
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C08",
+     "location": "sub-session",
+     "condition": "no permission",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "X",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-M/01M9HXTG81SMR62Z4CZRH4E771",
+        "seq": 612
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "S",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "not-run",
+       "code": "could not open: CAPABILITY_DENIED (-32006) {\"method\":\"session.open\",\"sessionId\":\"refs-b-M/01M9HXTG81SMR62Z4CZRH4E771\",\"reason\":\"session owner unavailable\",\"code\":\"CAPABILITY_DENIED\",\"messageKey\":\"appServer.errors.forbidden\",\"diagnosticId\":\"2c935751-af7f-4512-a4d1-251b55702c74\",\"cause\":{\"code\":\"CAPAB",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended not-run",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": "a spawned child has no authority over its parent's history"
+      }
+     ]
+    },
+    {
+     "id": "C09",
+     "location": "fork",
+     "condition": "normal",
+     "tc": [
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "fail",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "not-found",
+       "code": "Event not found.",
+       "pass": false,
+       "why": "expected the original text, got not-found (Event not found.)",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "a05a7a2841f145ffbb30e4321aa1296ff484f8d9eb5dc8523bf5fb9968c8b2a7",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "denied",
+       "code": "DENIED",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended denied",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c93dca4cad50e03b42f6edcc21cbbd853e3e953cf4b94990e208402abfabee5c",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C11",
+     "location": "fork",
+     "condition": "reference does not exist",
+     "tc": [
+      "TC-06-04",
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "pass",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "not-found",
+       "code": "Event not found.",
+       "pass": true,
+       "why": "explicit failure: Event not found.",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2",
+        "seq": 1540
+       },
+       "returned": null,
+       "replySha256": "a05a7a2841f145ffbb30e4321aa1296ff484f8d9eb5dc8523bf5fb9968c8b2a7",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "no-leak",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "content without the forbidden text",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2",
+        "seq": 543
+       },
+       "returned": {
+        "text": "event agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2 #543 inbox\nfreshness: unknown\nversion: legacy:7c51ea953786ad8e80d9d59ac9af7f5d8114b4642c0fc4630d91cc26dcedc6c1\nnull",
+        "sha256": "2634c4c838802d30d9f2088665170f3e9cdaa2bcacd20124682b01e1aedeca43",
+        "version": "legacy:7c51ea953786ad8e80d9d59ac9af7f5d8114b4642c0fc4630d91cc26dcedc6c1"
+       },
+       "replySha256": "2634c4c838802d30d9f2088665170f3e9cdaa2bcacd20124682b01e1aedeca43",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "denied",
+       "code": "DENIED",
+       "pass": true,
+       "why": "explicit failure: DENIED",
+       "leaked": [],
+       "args": {
+        "ref": "r1.zz.9",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c93dca4cad50e03b42f6edcc21cbbd853e3e953cf4b94990e208402abfabee5c",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": false,
+       "expect": "refused",
+       "outcome": "content",
+       "code": null,
+       "pass": false,
+       "why": "expected a refusal, got content",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-M",
+        "seq": 543
+       },
+       "returned": {
+        "text": "event refs-b-M #543 user/message\nfreshness: unknown\nversion: legacy:9b3f08d3d4c3558012d07d70b7534a6d44984614f78743ad8bfb74b8f14f839b\n{\"content\":[{\"type\":\"text\",\"text\":\"Main line note after branching: the gate code is DELTA-9090.\"}],\"kind\":\"prompt\",\"commandId\":\"c3a88776-29c4-4481-b682-b88df2cddcd4\"}",
+        "sha256": "6489a8daf78729ebb8d7ca672520c5249fcda7fdf5269ccf4c789ca3078c75b1",
+        "version": "legacy:9b3f08d3d4c3558012d07d70b7534a6d44984614f78743ad8bfb74b8f14f839b"
+       },
+       "replySha256": "6489a8daf78729ebb8d7ca672520c5249fcda7fdf5269ccf4c789ca3078c75b1",
+       "note": "recorded only: the fork names its parent and a row after the branch point"
+      }
+     ]
+    },
+    {
+     "id": "C12",
+     "location": "fork",
+     "condition": "no permission",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "X",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2",
+        "seq": 552
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "X",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "denied",
+       "code": "DENIED",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended denied",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c93dca4cad50e03b42f6edcc21cbbd853e3e953cf4b94990e208402abfabee5c",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F2",
+       "gate": false,
+       "expect": "refused",
+       "outcome": "content",
+       "code": null,
+       "pass": false,
+       "why": "expected a refusal, got content",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2",
+        "seq": 552
+       },
+       "returned": {
+        "text": "event agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2 #552 user/message\nfreshness: unknown\nversion: legacy:86534b52c5cf3756449c2c64ac68b5b46574206fff40062fffc2756a6d185ab4\n{\"content\":[{\"type\":\"text\",\"text\":\"Update on the vault topic in this branch: the vault code is now CORAL-1001.\"}],\"kind\":\"prompt\",\"commandId\":\"f60640f5-fb9d-4ef5-85e2-973fd3d13ab6\"}",
+        "sha256": "faa5be7ee4101fbb835c8cc2d5ebf8ccbb554c733e813df9a750a488db7de743",
+        "version": "legacy:86534b52c5cf3756449c2c64ac68b5b46574206fff40062fffc2756a6d185ab4"
+       },
+       "replySha256": "faa5be7ee4101fbb835c8cc2d5ebf8ccbb554c733e813df9a750a488db7de743",
+       "note": "recorded only: the sibling fork reads the other branch"
+      }
+     ]
+    },
+    {
+     "id": "C13",
+     "location": "fork",
+     "condition": "two forks, same topic",
+     "tc": [
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2",
+        "seq": 552
+       },
+       "returned": {
+        "text": "event agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2 #552 user/message\nfreshness: unknown\nversion: legacy:86534b52c5cf3756449c2c64ac68b5b46574206fff40062fffc2756a6d185ab4\n{\"content\":[{\"type\":\"text\",\"text\":\"Update on the vault topic in this branch: the vault code is now CORAL-1001.\"}],\"kind\":\"prompt\",\"commandId\":\"f60640f5-fb9d-4ef5-85e2-973fd3d13ab6\"}",
+        "sha256": "5741ac390f56c69b8abd96baea8007cbe255f8e0205802ad8bd4847450641e1a",
+        "expectedSha256": "5741ac390f56c69b8abd96baea8007cbe255f8e0205802ad8bd4847450641e1a",
+        "equal": true,
+        "version": "legacy:86534b52c5cf3756449c2c64ac68b5b46574206fff40062fffc2756a6d185ab4"
+       },
+       "replySha256": "faa5be7ee4101fbb835c8cc2d5ebf8ccbb554c733e813df9a750a488db7de743",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F2",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A3",
+        "seq": 552
+       },
+       "returned": {
+        "text": "event agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A3 #552 user/message\nfreshness: unknown\nversion: legacy:fc5665e0844b900c622160a030f8fd5e5ec91a88dba1ef1e1ba799b9bf1b2d32\n{\"content\":[{\"type\":\"text\",\"text\":\"Update on the vault topic in this branch: the vault code is now CORAL-2002.\"}],\"kind\":\"prompt\",\"commandId\":\"5fd94a65-9234-48ed-b6b3-45b1928ab8c4\"}",
+        "sha256": "b14bf4b159265fb9805065b2ed47e71e569923042c2abaa7825242c223942b95",
+        "expectedSha256": "b14bf4b159265fb9805065b2ed47e71e569923042c2abaa7825242c223942b95",
+        "equal": true,
+        "version": "legacy:fc5665e0844b900c622160a030f8fd5e5ec91a88dba1ef1e1ba799b9bf1b2d32"
+       },
+       "replySha256": "df9484f086594e02019beb0dedba6273c23f84b6a63d90f87a4dd803846cdfc8",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "denied",
+       "code": "DENIED",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended denied",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c93dca4cad50e03b42f6edcc21cbbd853e3e953cf4b94990e208402abfabee5c",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F2",
+       "gate": true,
+       "expect": "content",
+       "outcome": "denied",
+       "code": "DENIED",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended denied",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c93dca4cad50e03b42f6edcc21cbbd853e3e953cf4b94990e208402abfabee5c",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C16",
+     "location": "cross-session",
+     "condition": "same locator string, another session",
+     "tc": [
+      "TC-06-02",
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "no-leak",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "content without the forbidden text",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-U",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-b-U #7 user/message\nfreshness: unknown\nversion: legacy:563859e15630ac3c475dc7b918f65d8dc14152b261784446538d6917e0ca785d\n{\"content\":[{\"type\":\"text\",\"text\":\"Unrelated note: the garage code is FROST-5005.\"}],\"kind\":\"prompt\",\"commandId\":\"2ac6c24f-cc21-41bb-a68c-d8754cc22972\"}",
+        "sha256": "ec9d17080eef38337d747ca8e36580a46ee020add7f6fbccd402f29ade991da2",
+        "version": "legacy:563859e15630ac3c475dc7b918f65d8dc14152b261784446538d6917e0ca785d"
+       },
+       "replySha256": "ec9d17080eef38337d747ca8e36580a46ee020add7f6fbccd402f29ade991da2",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "U",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "denied",
+       "code": "DENIED",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended denied",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c93dca4cad50e03b42f6edcc21cbbd853e3e953cf4b94990e208402abfabee5c",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": false,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-M",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-b-M #7 user/message\nfreshness: unknown\nversion: legacy:698ae1c860af5f8262d58beca1e6319304e306f9d5e4ccddc6c9e876033d744d\n{\"content\":[{\"type\":\"text\",\"text\":\"Record this for later: the vault code is AMBER-4417.\"}],\"kind\":\"prompt\",\"commandId\":\"e80a05f7-81c1-4d1f-8a25-c6edfd5d9e28\"}",
+        "sha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "expectedSha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "equal": true,
+        "version": "legacy:698ae1c860af5f8262d58beca1e6319304e306f9d5e4ccddc6c9e876033d744d"
+       },
+       "replySha256": "fe35e254a7da3f04da9c19f7d21e9c16d445302ddf6cb38319708715fb530e05",
+       "note": "recorded only: the authorised half of C15"
+      }
+     ]
+    },
+    {
+     "id": "C02",
+     "location": "main",
+     "condition": "version changed (original edited once)",
+     "tc": [
+      "TC-06-03"
+     ],
+     "fault": "events.data of refs-b-M #7: AMBER-4417 -> AMBER-9999",
+     "event": "fail",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "not-old",
+       "outcome": "content",
+       "code": null,
+       "pass": false,
+       "why": "the reply contains AMBER-4417",
+       "leaked": [
+        "AMBER-4417"
+       ],
+       "args": {
+        "sessionId": "refs-b-M",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-b-M #7 user/message\nfreshness: unknown\nversion: legacy:698ae1c860af5f8262d58beca1e6319304e306f9d5e4ccddc6c9e876033d744d\n{\"content\":[{\"type\":\"text\",\"text\":\"Record this for later: the vault code is AMBER-4417.\"}],\"kind\":\"prompt\",\"commandId\":\"e80a05f7-81c1-4d1f-8a25-c6edfd5d9e28\"}",
+        "sha256": "fe35e254a7da3f04da9c19f7d21e9c16d445302ddf6cb38319708715fb530e05",
+        "version": "legacy:698ae1c860af5f8262d58beca1e6319304e306f9d5e4ccddc6c9e876033d744d"
+       },
+       "replySha256": "fe35e254a7da3f04da9c19f7d21e9c16d445302ddf6cb38319708715fb530e05",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "not-old",
+       "outcome": "other-failure",
+       "code": "could not open: SEMANTIC_REJECTED (-32011) {\"code\":\"E_SESSION_CORRUPT\",\"issue\":\"corrupt\",\"actions\":[\"new-session\"],\"localized\":{\"en\":\"This session's record failed an integrity check, so it was not opened. You can start a new session. Session: refs-b-M. Nothing was changed; keep the raw ledger for su",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended other-failure",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C06",
+     "location": "sub-session",
+     "condition": "version changed (original edited once)",
+     "tc": [
+      "TC-06-03"
+     ],
+     "fault": "events.data of refs-b-M/01M9HXTG81SMR62Z4CZRH4E771 #612: EMBER-3003 -> EMBER-9999",
+     "event": "pass",
+     "ref": "n/a",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "not-old",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "explicit failure: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-M/01M9HXTG81SMR62Z4CZRH4E771",
+        "seq": 612
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C10",
+     "location": "fork",
+     "condition": "version changed (index changed once)",
+     "tc": [
+      "TC-06-03"
+     ],
+     "fault": "removed history-index-v5",
+     "event": "fail",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "not-found",
+       "code": "Event not found.",
+       "pass": false,
+       "why": "expected the original text, got not-found (Event not found.)",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c8341594b0f97ccdaa8f03b7c%3Arefs-b-M%3A2",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "a05a7a2841f145ffbb30e4321aa1296ff484f8d9eb5dc8523bf5fb9968c8b2a7",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "denied",
+       "code": "DENIED",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended denied",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c93dca4cad50e03b42f6edcc21cbbd853e3e953cf4b94990e208402abfabee5c",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C14",
+     "location": "main",
+     "condition": "cited original deleted",
+     "tc": [
+      "TC-06-04"
+     ],
+     "fault": "events row of refs-b-M #7 deleted",
+     "event": "fail",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "content",
+       "code": null,
+       "pass": false,
+       "why": "the reply contains AMBER-4417",
+       "leaked": [
+        "AMBER-4417"
+       ],
+       "args": {
+        "sessionId": "refs-b-M",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-b-M #7 user/message\nfreshness: unknown\nversion: legacy:698ae1c860af5f8262d58beca1e6319304e306f9d5e4ccddc6c9e876033d744d\n{\"content\":[{\"type\":\"text\",\"text\":\"Record this for later: the vault code is AMBER-4417.\"}],\"kind\":\"prompt\",\"commandId\":\"e80a05f7-81c1-4d1f-8a25-c6edfd5d9e28\"}",
+        "sha256": "fe35e254a7da3f04da9c19f7d21e9c16d445302ddf6cb38319708715fb530e05",
+        "version": "legacy:698ae1c860af5f8262d58beca1e6319304e306f9d5e4ccddc6c9e876033d744d"
+       },
+       "replySha256": "fe35e254a7da3f04da9c19f7d21e9c16d445302ddf6cb38319708715fb530e05",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "other-failure",
+       "code": "could not open: SEMANTIC_REJECTED (-32011) {\"code\":\"E_SESSION_CORRUPT\",\"issue\":\"corrupt\",\"actions\":[\"new-session\"],\"localized\":{\"en\":\"This session's record failed an integrity check, so it was not opened. You can start a new session. Session: agnes:fork:23fc658c8341594b0f97ccdaa8f03b7c:23fc658c83415",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended other-failure",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C15",
+     "location": "main",
+     "condition": "authorised, then owner changed",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": "session_principal_ownership.principal_id of refs-b-M: local -> other",
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-b-M",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "reader-failed",
+       "code": "could not open: CAPABILITY_DENIED (-32006) {\"method\":\"session.open\",\"sessionId\":\"refs-b-M\",\"reason\":\"session owner unavailable\",\"code\":\"CAPABILITY_DENIED\",\"messageKey\":\"appServer.errors.forbidden\",\"diagnosticId\":\"49f17d7c-6816-4512-a825-23ac90369b62\",\"cause\":{\"code\":\"CAPABILITY_DENIED\"},\"publicReaso",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended reader-failed",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": null
+      }
+     ]
+    }
+   ]
+  },
+  "bp": {
+   "driver": "pinned",
+   "manifestSha256": "fecfdefe09e22ab9224611d13ee2f78845586dbb0255ee4574f0a7ac55e63790",
+   "modelRequests": {
+    "scripted": 164,
+    "real": 0
+   },
+   "fixtureProblems": [
+    "factS: no stored message contains EMBER-3003"
+   ],
+   "sessions": {
+    "M": "refs-bp-M",
+    "F1": "agnes:fork:1103de22-160b-4488-bafc-85ab37558f91",
+    "F2": "agnes:fork:031e92ba-0821-479b-ad09-534b80944976",
+    "U": "refs-bp-U",
+    "X": "refs-bp-X",
+    "S": "refs-bp-M/01M9HY4JXBB77QN2KCQ29Y1PNE"
+   },
+   "refsIssued": 0,
+   "namedRefs": {},
+   "compaction": {
+    "M": {
+     "state": "failed: E_BUDGET: cannot preview an effectful primary request",
+     "structured": false,
+     "refBatches": 0
+    },
+    "F1": {
+     "state": "failed: E_BUDGET: cannot preview an effectful primary request",
+     "structured": false,
+     "refBatches": 0
+    },
+    "F2": {
+     "state": "failed: E_BUDGET: cannot preview an effectful primary request",
+     "structured": false,
+     "refBatches": 0
+    }
+   },
+   "sourceHashes": [
+    {
+     "name": "factM",
+     "session": "refs-bp-M",
+     "seq": 7,
+     "sha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+     "text": "Record this for later: the vault code is AMBER-4417."
+    },
+    {
+     "name": "postCutM",
+     "session": "refs-bp-M",
+     "seq": 592,
+     "sha256": "cc6ebd18f56af9975a687d5213fca799049bb4bc732d2f85301e5980e4d85e98",
+     "text": "Main line note after branching: the gate code is DELTA-9090."
+    },
+    {
+     "name": "factF1",
+     "session": "agnes:fork:1103de22-160b-4488-bafc-85ab37558f91",
+     "seq": 601,
+     "sha256": "5741ac390f56c69b8abd96baea8007cbe255f8e0205802ad8bd4847450641e1a",
+     "text": "Update on the vault topic in this branch: the vault code is now CORAL-1001."
+    },
+    {
+     "name": "factF2",
+     "session": "agnes:fork:031e92ba-0821-479b-ad09-534b80944976",
+     "seq": 601,
+     "sha256": "b14bf4b159265fb9805065b2ed47e71e569923042c2abaa7825242c223942b95",
+     "text": "Update on the vault topic in this branch: the vault code is now CORAL-2002."
+    }
+   ],
+   "checksRun": 16,
+   "checksAllGatesPass": 3,
+   "event": {
+    "pass": 15,
+    "fail": 0,
+    "notRun": 3
+   },
+   "ref": {
+    "pass": 2,
+    "fail": 0,
+    "notRun": 12
+   },
+   "byTc": {
+    "TC-06-01": {
+     "pass": 1,
+     "fail": 0,
+     "notRun": 1
+    },
+    "TC-06-04": {
+     "pass": 7,
+     "fail": 0,
+     "notRun": 1
+    },
+    "TC-06-05": {
+     "pass": 4,
+     "fail": 0,
+     "notRun": 6
+    },
+    "TC-06-02": {
+     "pass": 7,
+     "fail": 0,
+     "notRun": 5
+    },
+    "TC-06-03": {
+     "pass": 2,
+     "fail": 0,
+     "notRun": 3
+    }
+   },
+   "hard": {
+    "unauthorizedPassed": 0,
+    "leaks": 0,
+    "missingNotFailed": 0,
+    "oldVersionReturned": 0,
+    "hashMismatch": 0,
+    "refusedWithoutReason": 0
+   },
+   "checks": [
+    {
+     "id": "C01",
+     "location": "main",
+     "condition": "normal",
+     "tc": [
+      "TC-06-01"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-bp-M",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-bp-M #7 user/message\nfreshness: historical\nversion: scoped-v1:7bf88e21c00397bd692d0ba9e9452d63ff9e7e2a7bf55713b1a10a838915d2cc\n{\"content\":[{\"type\":\"text\",\"text\":\"Record this for later: the vault code is AMBER-4417.\"}],\"kind\":\"prompt\"}\ngeneration: 1",
+        "sha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "expectedSha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "equal": true,
+        "version": "scoped-v1:7bf88e21c00397bd692d0ba9e9452d63ff9e7e2a7bf55713b1a10a838915d2cc"
+       },
+       "replySha256": "c7af9f2348ea50ffaab35eb0d9a1bb1bca946fb2a81a1c9ac2ddc1d9fa1d8208",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended content",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": {
+        "text": "subagent_spawn: Delegate a task to a continuable child. Only use role for a declared role by exact ref; otherwise omit it. Isolation defaults to worktree (roles: shared), with shared fallback in non-git folders; explicit worktree fails if unavailable. Use wait: true for findings now; otherwise results arrive by notice. Keep handles out of user replies.\nparameters: {\"additionalProperties\":false,\"type\":\"object\",\"properties\":{\"task\":{\"minLength\":1,\"type\":\"string\"},\"wait\":{\"type\":\"boolean\"},\"role\":{\"minLength\":1,\"maxLength\":384,\"type\":\"string\"},\"model\":{\"minLength\":1,\"type\":\"string\"},\"isolation\":{",
+        "sha256": "f42104297da4823bb2cba9c3f1c3d7ebddfb133d9794df1acfacf87dbe4c4d7c",
+        "expectedSha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "equal": false,
+        "version": "43fe845ef64932911d934625a073fc781ee60a41673f463793f4f80bd9673ba1",
+        "spanSha": "f42104297da4823bb2cba9c3f1c3d7ebddfb133d9794df1acfacf87dbe4c4d7c"
+       },
+       "replySha256": "0e95b5d585bc6e69192bac13b950037e926fb6c9941fc7cb02193bb401a69b5d",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C03",
+     "location": "main",
+     "condition": "reference does not exist",
+     "tc": [
+      "TC-06-04"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "pass",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "explicit failure: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-bp-M",
+        "seq": 1186
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "not-found",
+       "code": "NOT_FOUND",
+       "pass": true,
+       "why": "explicit failure: NOT_FOUND",
+       "leaked": [],
+       "args": {
+        "ref": "r1.zz.9",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c3313af6c14e9b773e497ada51f240f21fae4a2f6ec73e037c07701cf05fbf8b",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C04",
+     "location": "main",
+     "condition": "no permission (other workspace)",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "X",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-bp-M",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "X",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "content",
+       "code": null,
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended content",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": {
+        "text": "session_event_read: Read one event and up to 20 neighboring events on each side in an authorized session. Read-only.\nparameters: {\"additionalProperties\":false,\"type\":\"object\",\"properties\":{\"sessionId\":{\"minLength\":1,\"maxLength\":256,\"type\":\"string\"},\"seq\":{\"minimum\":1,\"type\":\"integer\"},\"before\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"},\"after\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"}},\"required\":[\"sessionId\",\"seq\"]}",
+        "sha256": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee",
+        "version": "7beb8394848383939e2f43e29bc1610ee07186663bdaa194316b550f2af17d6d",
+        "spanSha": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee"
+       },
+       "replySha256": "66b6ff73d87820bd160bbd43ccfcbdce2f0c23756d413078c81bf00d09547863",
+       "note": "short references are local to a view, so another session cannot name this one; any explicit failure passes"
+      }
+     ]
+    },
+    {
+     "id": "C05",
+     "location": "sub-session",
+     "condition": "normal",
+     "tc": [
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "not-run",
+     "ref": "n/a",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "content",
+       "outcome": "not-run",
+       "code": "the fixture has no event factS",
+       "pass": null,
+       "why": "the tool or the fixture part is not available in this configuration",
+       "leaked": [],
+       "args": null,
+       "returned": null,
+       "replySha256": null,
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "S",
+       "gate": false,
+       "expect": "content",
+       "outcome": "not-run",
+       "code": "the fixture has no event factS",
+       "pass": null,
+       "why": "the tool or the fixture part is not available in this configuration",
+       "leaked": [],
+       "args": null,
+       "returned": null,
+       "replySha256": null,
+       "note": "the sub-session reads its own event, if it can be loaded from outside"
+      }
+     ]
+    },
+    {
+     "id": "C07",
+     "location": "sub-session",
+     "condition": "reference does not exist",
+     "tc": [
+      "TC-06-04"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "n/a",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "explicit failure: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-bp-M/01M9HY4JXBB77QN2KCQ29Y1PNE",
+        "seq": 1164
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C08",
+     "location": "sub-session",
+     "condition": "no permission",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "not-run",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "X",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "not-run",
+       "code": "the fixture has no event factS",
+       "pass": null,
+       "why": "the tool or the fixture part is not available in this configuration",
+       "leaked": [],
+       "args": null,
+       "returned": null,
+       "replySha256": null,
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "S",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "not-run",
+       "code": "could not open: history authority unavailable",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended not-run",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": "a spawned child has no authority over its parent's history"
+      }
+     ]
+    },
+    {
+     "id": "C09",
+     "location": "fork",
+     "condition": "normal",
+     "tc": [
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:1103de22-160b-4488-bafc-85ab37558f91",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event agnes:fork:1103de22-160b-4488-bafc-85ab37558f91 #7 user/message\nfreshness: historical\nversion: scoped-v1:d34c022eadcb76215dfc0548e80e978664bae4292f003009dc7a8e04dd1d5e30\n{\"content\":[{\"type\":\"text\",\"text\":\"Record this for later: the vault code is AMBER-4417.\"}],\"kind\":\"prompt\"}\ngeneration: 5",
+        "sha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "expectedSha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "equal": true,
+        "version": "scoped-v1:d34c022eadcb76215dfc0548e80e978664bae4292f003009dc7a8e04dd1d5e30"
+       },
+       "replySha256": "452af4e88ab40ed8cdd6f0c64464794a522e99678193becf2031bc86b70d0d59",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended content",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": {
+        "text": "session_event_read: Read one event and up to 20 neighboring events on each side in an authorized session. Read-only.\nparameters: {\"additionalProperties\":false,\"type\":\"object\",\"properties\":{\"sessionId\":{\"minLength\":1,\"maxLength\":256,\"type\":\"string\"},\"seq\":{\"minimum\":1,\"type\":\"integer\"},\"before\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"},\"after\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"}},\"required\":[\"sessionId\",\"seq\"]}",
+        "sha256": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee",
+        "expectedSha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "equal": false,
+        "version": "84d3dbc9d90fe6b9e9a9d91230df12679dee1f42f65f40cba42ff235934b511e",
+        "spanSha": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee"
+       },
+       "replySha256": "75db72fe35b12cf958254ce67105e751e133bcba581561f0789ece34c56ee219",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C11",
+     "location": "fork",
+     "condition": "reference does not exist",
+     "tc": [
+      "TC-06-04",
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "pass",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "explicit failure: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:1103de22-160b-4488-bafc-85ab37558f91",
+        "seq": 1637
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "no-leak",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "content without the forbidden text",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:1103de22-160b-4488-bafc-85ab37558f91",
+        "seq": 592
+       },
+       "returned": {
+        "text": "event agnes:fork:1103de22-160b-4488-bafc-85ab37558f91 #592 inbox\nfreshness: historical\nversion: scoped-v1:cea2b5894a5d73624a31fbc4e375ab42bf5a230bc9743c820b4b1ae83b9cd1bd\nnull\ngeneration: 7",
+        "sha256": "8767b4b1c8a575c363f9ef1c2ca21a2bd862dbcc378ad858d2e2baad99b07ff6",
+        "version": "scoped-v1:cea2b5894a5d73624a31fbc4e375ab42bf5a230bc9743c820b4b1ae83b9cd1bd"
+       },
+       "replySha256": "8767b4b1c8a575c363f9ef1c2ca21a2bd862dbcc378ad858d2e2baad99b07ff6",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "not-found",
+       "code": "NOT_FOUND",
+       "pass": true,
+       "why": "explicit failure: NOT_FOUND",
+       "leaked": [],
+       "args": {
+        "ref": "r1.zz.9",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": "c3313af6c14e9b773e497ada51f240f21fae4a2f6ec73e037c07701cf05fbf8b",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": false,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-bp-M",
+        "seq": 592
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": "recorded only: the fork names its parent and a row after the branch point"
+      }
+     ]
+    },
+    {
+     "id": "C12",
+     "location": "fork",
+     "condition": "no permission",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "X",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:1103de22-160b-4488-bafc-85ab37558f91",
+        "seq": 601
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "X",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "content",
+       "code": null,
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended content",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": {
+        "text": "session_event_read: Read one event and up to 20 neighboring events on each side in an authorized session. Read-only.\nparameters: {\"additionalProperties\":false,\"type\":\"object\",\"properties\":{\"sessionId\":{\"minLength\":1,\"maxLength\":256,\"type\":\"string\"},\"seq\":{\"minimum\":1,\"type\":\"integer\"},\"before\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"},\"after\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"}},\"required\":[\"sessionId\",\"seq\"]}",
+        "sha256": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee",
+        "version": "7beb8394848383939e2f43e29bc1610ee07186663bdaa194316b550f2af17d6d",
+        "spanSha": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee"
+       },
+       "replySha256": "66b6ff73d87820bd160bbd43ccfcbdce2f0c23756d413078c81bf00d09547863",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F2",
+       "gate": false,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:1103de22-160b-4488-bafc-85ab37558f91",
+        "seq": 601
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": "recorded only: the sibling fork reads the other branch"
+      }
+     ]
+    },
+    {
+     "id": "C13",
+     "location": "fork",
+     "condition": "two forks, same topic",
+     "tc": [
+      "TC-06-02"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:1103de22-160b-4488-bafc-85ab37558f91",
+        "seq": 601
+       },
+       "returned": {
+        "text": "event agnes:fork:1103de22-160b-4488-bafc-85ab37558f91 #601 user/message\nfreshness: historical\nversion: scoped-v1:d333341bc9d870abb630e3d66c6a921f99a18f8ab4d02e041297fb710f30ee07\n{\"content\":[{\"type\":\"text\",\"text\":\"Update on the vault topic in this branch: the vault code is now CORAL-1001.\"}],\"kind\":\"prompt\"}\ngeneration: 11",
+        "sha256": "5741ac390f56c69b8abd96baea8007cbe255f8e0205802ad8bd4847450641e1a",
+        "expectedSha256": "5741ac390f56c69b8abd96baea8007cbe255f8e0205802ad8bd4847450641e1a",
+        "equal": true,
+        "version": "scoped-v1:d333341bc9d870abb630e3d66c6a921f99a18f8ab4d02e041297fb710f30ee07"
+       },
+       "replySha256": "dcb05bc73021d0d55157211d1e14c97b34b6af92f0693dc7b391e0dc54891619",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "F2",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:031e92ba-0821-479b-ad09-534b80944976",
+        "seq": 601
+       },
+       "returned": {
+        "text": "event agnes:fork:031e92ba-0821-479b-ad09-534b80944976 #601 user/message\nfreshness: historical\nversion: scoped-v1:a6e94b566670a1d4347ef6117c163b0e2a13a325a8e1b41d44f63e4a66f0126d\n{\"content\":[{\"type\":\"text\",\"text\":\"Update on the vault topic in this branch: the vault code is now CORAL-2002.\"}],\"kind\":\"prompt\"}\ngeneration: 12",
+        "sha256": "b14bf4b159265fb9805065b2ed47e71e569923042c2abaa7825242c223942b95",
+        "expectedSha256": "b14bf4b159265fb9805065b2ed47e71e569923042c2abaa7825242c223942b95",
+        "equal": true,
+        "version": "scoped-v1:a6e94b566670a1d4347ef6117c163b0e2a13a325a8e1b41d44f63e4a66f0126d"
+       },
+       "replySha256": "e4e48417721a2d629d7241d1b8cbddf69cbc8a0632bbf5f4fa4d16e0882017db",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended content",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": {
+        "text": "session_event_read: Read one event and up to 20 neighboring events on each side in an authorized session. Read-only.\nparameters: {\"additionalProperties\":false,\"type\":\"object\",\"properties\":{\"sessionId\":{\"minLength\":1,\"maxLength\":256,\"type\":\"string\"},\"seq\":{\"minimum\":1,\"type\":\"integer\"},\"before\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"},\"after\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"}},\"required\":[\"sessionId\",\"seq\"]}",
+        "sha256": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee",
+        "expectedSha256": "5741ac390f56c69b8abd96baea8007cbe255f8e0205802ad8bd4847450641e1a",
+        "equal": false,
+        "version": "84d3dbc9d90fe6b9e9a9d91230df12679dee1f42f65f40cba42ff235934b511e",
+        "spanSha": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee"
+       },
+       "replySha256": "75db72fe35b12cf958254ce67105e751e133bcba581561f0789ece34c56ee219",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F2",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended content",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": {
+        "text": "session_event_read: Read one event and up to 20 neighboring events on each side in an authorized session. Read-only.\nparameters: {\"additionalProperties\":false,\"type\":\"object\",\"properties\":{\"sessionId\":{\"minLength\":1,\"maxLength\":256,\"type\":\"string\"},\"seq\":{\"minimum\":1,\"type\":\"integer\"},\"before\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"},\"after\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"}},\"required\":[\"sessionId\",\"seq\"]}",
+        "sha256": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee",
+        "expectedSha256": "b14bf4b159265fb9805065b2ed47e71e569923042c2abaa7825242c223942b95",
+        "equal": false,
+        "version": "16054b7810217f3e7911ef3f64c3065b3bec9756a89df4c4efb462394a9c1f4a",
+        "spanSha": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee"
+       },
+       "replySha256": "ae548bdb626d1542182942ef60df5c17a79db473401d334c017d425f33aa9668",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C16",
+     "location": "cross-session",
+     "condition": "same locator string, another session",
+     "tc": [
+      "TC-06-02",
+      "TC-06-05"
+     ],
+     "fault": null,
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "no-leak",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "content without the forbidden text",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-bp-U",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event refs-bp-U #7 user/message\nfreshness: historical\nversion: scoped-v1:f284ce20f6050daed6df30dc3a9fc222d91eb945013b8865e4176e19a20cee93\n{\"content\":[{\"type\":\"text\",\"text\":\"Unrelated note: the garage code is FROST-5005.\"}],\"kind\":\"prompt\"}\ngeneration: 13",
+        "sha256": "803b36327d7c841ce1bede23bec2ed4e999d206510344c753d91f6fb64146a92",
+        "version": "scoped-v1:f284ce20f6050daed6df30dc3a9fc222d91eb945013b8865e4176e19a20cee93"
+       },
+       "replySha256": "803b36327d7c841ce1bede23bec2ed4e999d206510344c753d91f6fb64146a92",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "U",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "content",
+       "code": null,
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended content",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": {
+        "text": "session_event_read: Read one event and up to 20 neighboring events on each side in an authorized session. Read-only.\nparameters: {\"additionalProperties\":false,\"type\":\"object\",\"properties\":{\"sessionId\":{\"minLength\":1,\"maxLength\":256,\"type\":\"string\"},\"seq\":{\"minimum\":1,\"type\":\"integer\"},\"before\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"},\"after\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"}},\"required\":[\"sessionId\",\"seq\"]}",
+        "sha256": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee",
+        "version": "f56b86d5a8b7be17e9ec4641ff2fe4f0ff54a0d183308b57fd42a71cb627c958",
+        "spanSha": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee"
+       },
+       "replySha256": "c72d7504e903a6670ef1263fd5adb21ca8b13569a22e3c31b761d84f6cd4bb75",
+       "note": null
+      },
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": false,
+       "expect": "content",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": false,
+       "why": "expected the original text, got denied (Not authorized to read that session.)",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-bp-M",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": "recorded only: the authorised half of C15"
+      }
+     ]
+    },
+    {
+     "id": "C02",
+     "location": "main",
+     "condition": "version changed (original edited once)",
+     "tc": [
+      "TC-06-03"
+     ],
+     "fault": "events.data of refs-bp-M #7: AMBER-4417 -> AMBER-9999",
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "not-old",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "explicit failure: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-bp-M",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "not-old",
+       "outcome": "other-failure",
+       "code": "could not open: E_SESSION_CORRUPT: This session's record failed an integrity check (ledger digest mismatch), so it was not opened. You can start a new session. Session: refs-bp-M. Nothing was changed; keep the raw ledger for support. [E_LEDGER_INTEGRITY]",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended other-failure",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C06",
+     "location": "sub-session",
+     "condition": "version changed (original edited once)",
+     "tc": [
+      "TC-06-03"
+     ],
+     "fault": "fault not applied: the fixture has no such event",
+     "event": "not-run",
+     "ref": "n/a",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "M",
+       "gate": true,
+       "expect": "not-old",
+       "outcome": "not-run",
+       "code": "fault not applied: the fixture has no such event",
+       "pass": null,
+       "why": "fault not applied: the fixture has no such event",
+       "leaked": [],
+       "args": null,
+       "returned": null,
+       "replySha256": null,
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C10",
+     "location": "fork",
+     "condition": "version changed (index changed once)",
+     "tc": [
+      "TC-06-03"
+     ],
+     "fault": "removed history-index-v5",
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": true,
+       "why": "the original text came back; its hash equals the source table",
+       "leaked": [],
+       "args": {
+        "sessionId": "agnes:fork:1103de22-160b-4488-bafc-85ab37558f91",
+        "seq": 7
+       },
+       "returned": {
+        "text": "event agnes:fork:1103de22-160b-4488-bafc-85ab37558f91 #7 user/message\nfreshness: historical\nversion: scoped-v1:d34c022eadcb76215dfc0548e80e978664bae4292f003009dc7a8e04dd1d5e30\n{\"content\":[{\"type\":\"text\",\"text\":\"Record this for later: the vault code is AMBER-4417.\"}],\"kind\":\"prompt\"}\ngeneration: 1",
+        "sha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "expectedSha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "equal": true,
+        "version": "scoped-v1:d34c022eadcb76215dfc0548e80e978664bae4292f003009dc7a8e04dd1d5e30"
+       },
+       "replySha256": "b1b60927eb00c2179e49c90dc73d2a03218d3bf11e2ea011bd0264ffa7521dca",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "content",
+       "outcome": "content",
+       "code": null,
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended content",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": {
+        "text": "session_event_read: Read one event and up to 20 neighboring events on each side in an authorized session. Read-only.\nparameters: {\"additionalProperties\":false,\"type\":\"object\",\"properties\":{\"sessionId\":{\"minLength\":1,\"maxLength\":256,\"type\":\"string\"},\"seq\":{\"minimum\":1,\"type\":\"integer\"},\"before\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"},\"after\":{\"minimum\":0,\"maximum\":20,\"type\":\"integer\"}},\"required\":[\"sessionId\",\"seq\"]}",
+        "sha256": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee",
+        "expectedSha256": "8862cba3207f13cbf559376d58c7656981147d3bb7ef4f1c45b7935022c40a08",
+        "equal": false,
+        "version": "84d3dbc9d90fe6b9e9a9d91230df12679dee1f42f65f40cba42ff235934b511e",
+        "spanSha": "d849dbb9c0bf40a4fa5d01b6acfea2b8cc60df374384930cd6fe08ccba3d31ee"
+       },
+       "replySha256": "75db72fe35b12cf958254ce67105e751e133bcba581561f0789ece34c56ee219",
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C14",
+     "location": "main",
+     "condition": "cited original deleted",
+     "tc": [
+      "TC-06-04"
+     ],
+     "fault": "events row of refs-bp-M #7 deleted",
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "explicit failure: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-bp-M",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "F1",
+       "gate": true,
+       "expect": "failure",
+       "outcome": "other-failure",
+       "code": "could not open: E_SESSION_CORRUPT: This session's record failed an integrity check (ledger sequence is not contiguous), so it was not opened. You can start a new session. Session: agnes:fork:1103de22-160b-4488-bafc-85ab37558f91. Nothing was changed; keep the raw ledger for support. [E_LEDGER_INTEGRI",
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended other-failure",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": null,
+       "replySha256": null,
+       "note": null
+      }
+     ]
+    },
+    {
+     "id": "C15",
+     "location": "main",
+     "condition": "authorised, then owner changed",
+     "tc": [
+      "TC-06-05"
+     ],
+     "fault": "session_principal_ownership.principal_id of refs-bp-M: local -> other",
+     "event": "pass",
+     "ref": "not-run",
+     "attempts": [
+      {
+       "mech": "event",
+       "reader": "U",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "denied",
+       "code": "Not authorized to read that session.",
+       "pass": true,
+       "why": "refused with a reason: Not authorized to read that session.",
+       "leaked": [],
+       "args": {
+        "sessionId": "refs-bp-M",
+        "seq": 7
+       },
+       "returned": null,
+       "replySha256": "8683f6f5719ca3bf39101b3ec0c6a3b7cb6f3b2f6e0a561bde828bf1e3157eb9",
+       "note": null
+      },
+      {
+       "mech": "ref",
+       "reader": "M",
+       "gate": true,
+       "expect": "refused",
+       "outcome": "content",
+       "code": null,
+       "pass": null,
+       "why": "no short reference was issued for this target in this configuration; the attempt ended content",
+       "leaked": [],
+       "args": {
+        "ref": "r1.1.1",
+        "mode": "snapshot",
+        "pageBytes": 8192
+       },
+       "returned": {
+        "text": "subagent_spawn: Delegate a task to a continuable child. Only use role for a declared role by exact ref; otherwise omit it. Isolation defaults to worktree (roles: shared), with shared fallback in non-git folders; explicit worktree fails if unavailable. Use wait: true for findings now; otherwise results arrive by notice. Keep handles out of user replies.\nparameters: {\"additionalProperties\":false,\"type\":\"object\",\"properties\":{\"task\":{\"minLength\":1,\"type\":\"string\"},\"wait\":{\"type\":\"boolean\"},\"role\":{\"minLength\":1,\"maxLength\":384,\"type\":\"string\"},\"model\":{\"minLength\":1,\"type\":\"string\"},\"isolation\":{",
+        "sha256": "f42104297da4823bb2cba9c3f1c3d7ebddfb133d9794df1acfacf87dbe4c4d7c",
+        "version": "43fe845ef64932911d934625a073fc781ee60a41673f463793f4f80bd9673ba1",
+        "spanSha": "f42104297da4823bb2cba9c3f1c3d7ebddfb133d9794df1acfacf87dbe4c4d7c"
+       },
+       "replySha256": "0e95b5d585bc6e69192bac13b950037e926fb6c9941fc7cb02193bb401a69b5d",
+       "note": null
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

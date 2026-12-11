@@ -1,0 +1,413 @@
+{
+  "manifestVersion": "frozen-06-v1",
+  "item": "06 context: compaction references and ledger look-up",
+  "longmemeval": {
+    "repo": "https://github.com/xiaowu0162/LongMemEval",
+    "repoCommit": "9e0b455f4ef0e2ab8f2e582289761153549043fc",
+    "dataset": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+    "datasetRevision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+    "file": "longmemeval_s_cleaned.json",
+    "url": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/98d7416c24c778c2fee6e6f3006e7a073259d48f/longmemeval_s_cleaned.json",
+    "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+    "bytes": 277383467,
+    "license": "MIT"
+  },
+  "item11Fixed30": {
+    "path": "tools/prompt-harness-eval/manifests/frozen-20-21-v1.json",
+    "field": "benchmarks.longmemevalWeeklyReuse.questionIds",
+    "fixedIdsSha256": "afd6fd0ee0c9bb0ecca00c428689b4e2dc124c2faed6e3bf1e7495b000e1266c",
+    "questionIds": [
+      "031748ae_abs",
+      "0862e8bf_abs",
+      "09ba9854_abs",
+      "0ddfec37_abs",
+      "01493427",
+      "031748ae",
+      "06db6396",
+      "07741c44",
+      "07741c45",
+      "08f4fc43",
+      "0bb5a684",
+      "0bc8ad92",
+      "0bc8ad93",
+      "0db4c65d",
+      "00ca467f",
+      "0100672e",
+      "078150f1",
+      "099778bb",
+      "09ba9854",
+      "001be529",
+      "0862e8bf",
+      "118b2229",
+      "15745da0",
+      "06878be2",
+      "06f04340",
+      "07b6f563",
+      "09d032c9",
+      "0e5e2d1a",
+      "1568498a",
+      "16c90bf4"
+    ]
+  },
+  "selection": {
+    "rule": "stratum = abstention for *_abs ids, else question type; each stratum keeps its first k ids in item 11's list order, k = share of 20 by largest remainder (ties: stratum that appears first); run order interleaves the strata",
+    "strata": {
+      "abstention": [
+        "031748ae_abs",
+        "0862e8bf_abs",
+        "09ba9854_abs"
+      ],
+      "knowledge-update": [
+        "01493427",
+        "031748ae",
+        "06db6396"
+      ],
+      "temporal-reasoning": [
+        "08f4fc43",
+        "0bb5a684",
+        "0bc8ad92"
+      ],
+      "multi-session": [
+        "00ca467f",
+        "0100672e",
+        "078150f1"
+      ],
+      "single-session-user": [
+        "001be529",
+        "0862e8bf",
+        "118b2229"
+      ],
+      "single-session-preference": [
+        "06878be2",
+        "06f04340",
+        "07b6f563"
+      ],
+      "single-session-assistant": [
+        "0e5e2d1a",
+        "1568498a"
+      ]
+    },
+    "order": [
+      "031748ae_abs",
+      "01493427",
+      "08f4fc43",
+      "00ca467f",
+      "001be529",
+      "06878be2",
+      "0e5e2d1a",
+      "0862e8bf_abs",
+      "031748ae",
+      "0bb5a684",
+      "0100672e",
+      "0862e8bf",
+      "06f04340",
+      "1568498a",
+      "09ba9854_abs",
+      "06db6396",
+      "0bc8ad92",
+      "078150f1",
+      "118b2229",
+      "07b6f563"
+    ]
+  },
+  "replay": {
+    "header": "[Chat session <pos> of <n> | <date>]",
+    "rule": "sessions by date then original position; one step = one user message and the assistant messages after it; first user message of a session carries the header line; a session that opens with an assistant message gets the header alone as its user message; consecutive same-role messages are joined with a blank line; content stripped only"
+  },
+  "judge": "LongMemEval src/evaluation/evaluate_qa.py get_anscheck_prompt (official prompt), temperature 0, max_tokens 10; judge model deviates, see README",
+  "items": [
+    {
+      "questionId": "031748ae_abs",
+      "stratum": "abstention",
+      "questionType": "knowledge-update",
+      "abstention": true,
+      "sessions": 52,
+      "steps": 265,
+      "chars": 499903,
+      "evidenceSessions": [
+        41,
+        46
+      ],
+      "historySha256": "dd074b9da418f92dc1750f06baefd86c6c8ddbb0d986d7fbe12ae5f24d4ade59",
+      "keySha256": "26db736800ee1ff646d380736b6057cdf9501445a85e9f7152d2b6b3dd38f317"
+    },
+    {
+      "questionId": "01493427",
+      "stratum": "knowledge-update",
+      "questionType": "knowledge-update",
+      "abstention": false,
+      "sessions": 47,
+      "steps": 245,
+      "chars": 490649,
+      "evidenceSessions": [
+        1,
+        28
+      ],
+      "historySha256": "bfe28be322ad5ce218e9dfe377414b96e5947d635e77a318e98473ddf97dc3eb",
+      "keySha256": "133b3b31e2b67009d15d44f885aaabb1292f215e3728652e094570948bf90c80"
+    },
+    {
+      "questionId": "08f4fc43",
+      "stratum": "temporal-reasoning",
+      "questionType": "temporal-reasoning",
+      "abstention": false,
+      "sessions": 47,
+      "steps": 241,
+      "chars": 499076,
+      "evidenceSessions": [
+        14,
+        37
+      ],
+      "historySha256": "bd4702e2a2f119a6979f364ed3df26f9d0773ecdc055da5d57de366677d31b54",
+      "keySha256": "e746c3058f71cd59cac01dde91e93439c6c5be3113928fe1489f9fc4ad5852cb"
+    },
+    {
+      "questionId": "00ca467f",
+      "stratum": "multi-session",
+      "questionType": "multi-session",
+      "abstention": false,
+      "sessions": 47,
+      "steps": 243,
+      "chars": 501002,
+      "evidenceSessions": [
+        2,
+        13,
+        41
+      ],
+      "historySha256": "98474bb72183b1e61f6cf787fd44642213f8940c9b60253dddaf4dc0fde5d9ef",
+      "keySha256": "37a7e3a82701c5d4df748ac93826aca7ec2d567136e6bc8936ba7b3ea2c6f55c"
+    },
+    {
+      "questionId": "001be529",
+      "stratum": "single-session-user",
+      "questionType": "single-session-user",
+      "abstention": false,
+      "sessions": 51,
+      "steps": 259,
+      "chars": 488450,
+      "evidenceSessions": [
+        43
+      ],
+      "historySha256": "9baf5e8cc0fed4ddaa95dacde09622832d499c9c17f41ee5f276d5256a3335d6",
+      "keySha256": "6cf5778a1a724809099415cbaa0610de2441d563770d8a1855926cdf7dd4ff42"
+    },
+    {
+      "questionId": "06878be2",
+      "stratum": "single-session-preference",
+      "questionType": "single-session-preference",
+      "abstention": false,
+      "sessions": 48,
+      "steps": 225,
+      "chars": 497361,
+      "evidenceSessions": [
+        36
+      ],
+      "historySha256": "2c0945ac7963a427ea0f253602fc37c5da81f1b66ea2e65918afad08641fcbf9",
+      "keySha256": "a55204b15db8afdb48a9ce39ec98a53621b43c4b5707ca84e9597864e1d70690"
+    },
+    {
+      "questionId": "0e5e2d1a",
+      "stratum": "single-session-assistant",
+      "questionType": "single-session-assistant",
+      "abstention": false,
+      "sessions": 46,
+      "steps": 227,
+      "chars": 491694,
+      "evidenceSessions": [
+        24
+      ],
+      "historySha256": "7399db0ea73974e19899d12bb3b9e7876af94e6a1a1fdc2adef305971543f79d",
+      "keySha256": "56bfa4cc691b62183637423e57e94fd9d310d2dccc92e1c2ee4f4911171037e7"
+    },
+    {
+      "questionId": "0862e8bf_abs",
+      "stratum": "abstention",
+      "questionType": "single-session-user",
+      "abstention": true,
+      "sessions": 52,
+      "steps": 265,
+      "chars": 485074,
+      "evidenceSessions": [
+        18
+      ],
+      "historySha256": "daa259b2589e675cbb9d413598c5a5f304333a3e6f7b3cc10c3a50508a4dcc59",
+      "keySha256": "6a5422d494e5c7172015b09435bb3f8d1d0b24ec381138d5e6b08ba1c4986122"
+    },
+    {
+      "questionId": "031748ae",
+      "stratum": "knowledge-update",
+      "questionType": "knowledge-update",
+      "abstention": false,
+      "sessions": 46,
+      "steps": 248,
+      "chars": 500717,
+      "evidenceSessions": [
+        1,
+        8
+      ],
+      "historySha256": "a4a66503d1a26fa1ffa0e964cf8caf5aaa7f07632fdc6698e538376e31740a79",
+      "keySha256": "cf8a99fdd3eb2c93bd7bdcc3d727727ed648a06a7efeb9c5054d11e75e020bea"
+    },
+    {
+      "questionId": "0bb5a684",
+      "stratum": "temporal-reasoning",
+      "questionType": "temporal-reasoning",
+      "abstention": false,
+      "sessions": 42,
+      "steps": 235,
+      "chars": 504293,
+      "evidenceSessions": [
+        2,
+        27
+      ],
+      "historySha256": "7679062232381d0f22d2793cc25ff264fcbbdb24bff136eebca9abe08f87f782",
+      "keySha256": "7065b16caee624ae38eee5de6964562d0b7b776eb866f437fb309ce471178c4e"
+    },
+    {
+      "questionId": "0100672e",
+      "stratum": "multi-session",
+      "questionType": "multi-session",
+      "abstention": false,
+      "sessions": 49,
+      "steps": 245,
+      "chars": 504092,
+      "evidenceSessions": [
+        37,
+        46
+      ],
+      "historySha256": "eb1b8a0c67d5068ae71191c39daf7f348d35a7c124f6e0a0f3c2916a76783f11",
+      "keySha256": "0e91b4e25039751c852231e544e73178c92d81dd9eb03b913e79cefb8a897ac8"
+    },
+    {
+      "questionId": "0862e8bf",
+      "stratum": "single-session-user",
+      "questionType": "single-session-user",
+      "abstention": false,
+      "sessions": 50,
+      "steps": 247,
+      "chars": 477694,
+      "evidenceSessions": [
+        28
+      ],
+      "historySha256": "3492c0a3fa43e6677c910f877fae098e9a42d993920f850e03ae28ea03aa086a",
+      "keySha256": "758ef4e37e8bbc8c2a31ed7d9dab4e501b6f88d3fdd3706a64db2fb7913e9bca"
+    },
+    {
+      "questionId": "06f04340",
+      "stratum": "single-session-preference",
+      "questionType": "single-session-preference",
+      "abstention": false,
+      "sessions": 55,
+      "steps": 254,
+      "chars": 491117,
+      "evidenceSessions": [
+        17
+      ],
+      "historySha256": "424976dae4c2d10227486d974ac11f5c1150e49af29c4d91f6460ef260d709ed",
+      "keySha256": "3b9744867e3e1b0637212f92cab02454662200edf40edac8aa1a327531620ae4"
+    },
+    {
+      "questionId": "1568498a",
+      "stratum": "single-session-assistant",
+      "questionType": "single-session-assistant",
+      "abstention": false,
+      "sessions": 47,
+      "steps": 241,
+      "chars": 481198,
+      "evidenceSessions": [
+        5
+      ],
+      "historySha256": "6f23a4f24ba79b0947490c89a9d249444238c03644fe0aff98dfca6a3f9c4642",
+      "keySha256": "e6e01fb6a0ccf612b726ef6a811d6aebce02103e54e342719d84f3408e56e3c1"
+    },
+    {
+      "questionId": "09ba9854_abs",
+      "stratum": "abstention",
+      "questionType": "multi-session",
+      "abstention": true,
+      "sessions": 50,
+      "steps": 258,
+      "chars": 493412,
+      "evidenceSessions": [
+        6,
+        33
+      ],
+      "historySha256": "acc42f0c2ea1d65d47e446ff2b1b6e32d83de085fe234ab24e9d8fb811593ebb",
+      "keySha256": "a67d2a5165c65828f5a8b76f20d759370fab7b78fd123939e2695282973c7d15"
+    },
+    {
+      "questionId": "06db6396",
+      "stratum": "knowledge-update",
+      "questionType": "knowledge-update",
+      "abstention": false,
+      "sessions": 51,
+      "steps": 239,
+      "chars": 499188,
+      "evidenceSessions": [
+        4,
+        33
+      ],
+      "historySha256": "3f8b613910b31b36ee25dd384554fe952df4db4574e1d3b2b2c5e55e3b5ec631",
+      "keySha256": "4e38fd9edc8dd9da73d27de6c657e95f78cc2c2cf221f7b8a3e6870410a8cfce"
+    },
+    {
+      "questionId": "0bc8ad92",
+      "stratum": "temporal-reasoning",
+      "questionType": "temporal-reasoning",
+      "abstention": false,
+      "sessions": 49,
+      "steps": 225,
+      "chars": 483395,
+      "evidenceSessions": [
+        10,
+        13,
+        30
+      ],
+      "historySha256": "a63c8a2770617048edb2efa03a2668110652835b3ef878af357614d0089ea2f8",
+      "keySha256": "2d272591a91f28415ab787095bc393367a40b1bed3d12c06daed6b4c1bb460a4"
+    },
+    {
+      "questionId": "078150f1",
+      "stratum": "multi-session",
+      "questionType": "multi-session",
+      "abstention": false,
+      "sessions": 46,
+      "steps": 277,
+      "chars": 483035,
+      "evidenceSessions": [
+        1,
+        35
+      ],
+      "historySha256": "53858d82c1b3502e6212d41f624e73f51b87fc8d14a5111bceaa8da935cab5fc",
+      "keySha256": "1623ac24dba34c7c77ce57759efef912f1127deeb15668db5c1e467e46dec832"
+    },
+    {
+      "questionId": "118b2229",
+      "stratum": "single-session-user",
+      "questionType": "single-session-user",
+      "abstention": false,
+      "sessions": 45,
+      "steps": 244,
+      "chars": 486268,
+      "evidenceSessions": [
+        8
+      ],
+      "historySha256": "e619bc4f76a048b5beefe2efaf820e34268782374d600d585370f557519d5534",
+      "keySha256": "73f941f8a474aebf057022d75ac95047d7f2299d9737f995e8ad71b47269dcb0"
+    },
+    {
+      "questionId": "07b6f563",
+      "stratum": "single-session-preference",
+      "questionType": "single-session-preference",
+      "abstention": false,
+      "sessions": 52,
+      "steps": 264,
+      "chars": 499265,
+      "evidenceSessions": [
+        41
+      ],
+      "historySha256": "2078a80f8c263a0e6a1e5bbb2f20c5e82aa061c826e8fd862d8c093765b8b412",
+      "keySha256": "b73eb764328b6a4142557b86f3c14ca4e720a3225051db9daf81a49bd879da1d"
+    }
+  ]
+}

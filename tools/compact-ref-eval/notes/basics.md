@@ -1,0 +1,11 @@
+- 验收定义：03 详表第 06 项（sheet rows 106–125，2026-12-11 读取）。本报告里凡写「03」都指这段原文。
+- 被测代码：A = develop `94e65de5c`；B = 测试分支 `feat/1212-w3-combined` `1a81884116`。运行机器 mbp，日期 2026-12-11。
+- 三种配置（分别报告，不合并）：
+  - **A**：A 代码，真实入口（`bootLocal --standalone` + SDK 客户端，preset `standard`，permission `full-access`，无人值守）。A 从源码运行，带一处套件侧垫片（见第 6 节第 21 条），否则压缩会因源码方式的假象全部失败。
+  - **B 出厂**：B 代码，同一真实入口，不做任何额外设置。
+  - **B+pins**：B 代码，**用户不可达**。在进程内用产品自己的 `HostedSessions` 类开会话并传入上下文管线 pins（`results: typed, assembly: layered, refs: scoped-v1, summary: structured-sync`），并把会话上的 `contextRecall` 设为真；做法同产品测试，不改产品文件。它回答的是「功能打开后是否正确」，不是「用户现在能不能用到」。
+- 数据：LongMemEval-S cleaned（HF `xiaowu0162/longmemeval-cleaned` 修订 `98d7416c24c778c2fee6e6f3006e7a073259d48f`，`longmemeval_s_cleaned.json`，sha256 `d6f21ea9…c3a442`）固定 20 题，取自第 11 项的 30 题清单（`tools/prompt-harness-eval/manifests/frozen-20-21-v1.json`）。每题约 50 个原始会话、约 250 步、约 50 万字符历史，独立 home（记忆空间、索引、账本都隔离）。答案标签只存在于 `key.json`，不进入 AGH。**本轮实际跑的题数见第 3 节与第 6 节。**
+- 写入方式：每题的全部历史按原始会话顺序写进**一个** AGH 会话，每条用户消息是一次真实回合，助手回复由代理按录制原文返回；写完核对每条消息入账文本的 sha256（源文哈希表）。之后由产品自己压缩（真实模型调用）。
+- 回答：每题在同一次 Host 启动里答两次：先在该会话里答「带回查」，再在压缩后的分叉点做产品分叉、在分叉里答「不带回查」；提示只差最后一句。分叉里不含「带回查」那一回合（逐题核对）。
+- 判分：官方 LongMemEval 判分提示原文；判分模型见第 6 节。
+- 16 条短 ref 检查：真实会话（主会话、两个分叉、模型派生的子会话、同工作区无关会话、另一工作区会话），脚本模型，0 次真实模型调用。两种定位符分别判定：事件定位 `session_event_read {sessionId, seq}`（A、B 都有），短 ref `session_ref_read {ref}`（只有 B 有这个工具）。
