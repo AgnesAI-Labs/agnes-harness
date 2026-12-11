@@ -75,4 +75,4 @@ G11（`memory_recall` 查询长度）的判定看 host 测试，本工具只记�
 
 ## 5. 已有基线数据
 
-`reports/raw-A/`：2026-12-05 arm A 原始结果（校准基线）；`reports/baseline-23.md` 为当时的分项报告。
+`reports/raw-A/`：2026-12-11 arm A 原始结果（校准基线）。历史夹具从这天起给每个会话写入创建行（`session/start`），所以基线重跑过；`scifact-rankings.json` 只留校准用的六个臂（R、A、A-noalias、A-noporter、A-mem、A-hist）。`reports/baseline-23.md` 是 12-05 的分项报告，其中历史路径的数字早于这次夹具修正。

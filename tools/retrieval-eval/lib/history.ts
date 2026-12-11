@@ -58,6 +58,19 @@ export function openLedger(dataDir: string, journal: 'WAL' | 'DELETE' = 'WAL') {
       db.prepare(
         'INSERT OR REPLACE INTO sessions (session_key, parent_key, created_at) VALUES (?, ?, ?)',
       ).run(key, null, ts())
+      // A real ledger opens every session with its creation row; the index takes the session's identity from it.
+      if (next(key) === 1)
+        insert.run(
+          key,
+          1,
+          ts(),
+          `${key}:start:${clock}`,
+          'session/start',
+          'system',
+          'trusted',
+          null,
+          JSON.stringify({ key }),
+        )
       side
         .prepare('INSERT OR REPLACE INTO session_workspaces VALUES (?, ?, ?)')
         .run(key, options.workspace, null)

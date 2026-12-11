@@ -1,8 +1,8 @@
 {
   "arm": "A",
-  "commit": "37994e4ae793cf9cc6dfe7dfaaf1720da580c744",
-  "lastProductCommit": "bb4b55ad652b71089d623a9ca8cc9fe24bc13879",
-  "branch": "eval/23-retrieval-baseline",
+  "commit": "94e65de5c0660fc30224434e91af50b7b700f9b7",
+  "lastProductCommit": "c3ff2cde59ed73214d3667b75f25bd034954bea8",
+  "branch": "HEAD",
   "productTreeClean": true,
   "dirtyProductFiles": [],
   "node": "v24.20.0",
@@ -10,5 +10,5 @@
   "sqlite": "3.53.4",
   "platform": "darwin-arm64",
   "cpu": "Apple M4",
-  "startedAt": "2026-12-05T05:12:49.516Z"
+  "startedAt": "2026-12-11T03:22:38.261Z"
 }

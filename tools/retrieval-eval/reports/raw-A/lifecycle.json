@@ -149,7 +149,7 @@
     "title": "G12：连续\"写入、查询、删除、查询\" 20 次（账本 WAL）",
     "pass": true,
     "expected": "删除后命中 0",
-    "observed": "删除前命中 20/20，删除后仍命中 0/20；删除前后账本大小不变 20/20；用时 167.2 ms"
+    "observed": "删除前命中 20/20，删除后仍命中 0/20；删除前后账本大小不变 20/20；用时 48.5 ms"
   },
   {
     "id": "04-hist-rapid-delete-DELETE",
@@ -157,7 +157,7 @@
     "title": "G12：连续\"写入、查询、删除、查询\" 20 次（账本 DELETE）",
     "pass": true,
     "expected": "删除后命中 0",
-    "observed": "删除前命中 20/20，删除后仍命中 0/20；删除前后账本大小不变 20/20；用时 123.1 ms"
+    "observed": "删除前命中 20/20，删除后仍命中 0/20；删除前后账本大小不变 20/20；用时 72.7 ms"
   },
   {
     "id": "04-hist-rapid-delete-DELETE-coarse-mtime",
@@ -165,7 +165,47 @@
     "title": "G12：连续\"写入、查询、删除、查询\" 20 次（账本 DELETE-coarse-mtime）",
     "pass": false,
     "expected": "删除后命中 0",
-    "observed": "删除前命中 20/20，删除后仍命中 20/20；删除前后账本大小不变 20/20；用时 131.8 ms"
+    "observed": "删除前命中 20/20，删除后仍命中 20/20；删除前后账本大小不变 20/20；用时 60.1 ms"
+  },
+  {
+    "id": "g12-wal-reuse-coarse-mtime",
+    "tc": "freshness",
+    "title": "G12: WAL reuse with coarse mtimes, \"write, recall, checkpoint, delete, recall\" 20 times",
+    "pass": false,
+    "expected": "hits after deletion 0",
+    "observed": "before deletion 20/20, still returned after deletion 20/20; file sizes unchanged by the deletion 20/20; 42.9 ms"
+  },
+  {
+    "id": "g12-side-table-in-place",
+    "tc": "freshness",
+    "title": "G12: owner changed in place in the side table with coarse mtimes, 20 times",
+    "pass": false,
+    "expected": "leaks 0",
+    "observed": "visible to the owner before the change 20/20; returned to the old owner after it 20; file sizes unchanged by the change 20/20"
+  },
+  {
+    "id": "kernel-where-crowding-english",
+    "tc": "kernel",
+    "title": "Kernel where: 300 decoys over the channel limit of 200 (english)",
+    "pass": false,
+    "expected": "the valid chunk ranks 1, 0 decoys",
+    "observed": "first decoy-english-0; 200 hits, 200 decoys"
+  },
+  {
+    "id": "kernel-where-crowding-cjk",
+    "tc": "kernel",
+    "title": "Kernel where: 300 decoys over the channel limit of 200 (cjk)",
+    "pass": false,
+    "expected": "the valid chunk ranks 1, 0 decoys",
+    "observed": "first decoy-cjk-0; 200 hits, 200 decoys"
+  },
+  {
+    "id": "kernel-where-crowding-single",
+    "tc": "kernel",
+    "title": "Kernel where: 300 decoys over the channel limit of 200 (single)",
+    "pass": false,
+    "expected": "the valid chunk ranks 1, 0 decoys",
+    "observed": "first decoy-single-0; 200 hits, 200 decoys"
   },
   {
     "id": "05-mem-g6-readonly",
@@ -181,7 +221,7 @@
     "title": "记忆：分词器版本不符 → 召回时重建",
     "pass": true,
     "expected": "不报错；meta 恢复；前 10 与重建前相同",
-    "observed": "meta.tokenizer_version 已恢复；前 10 一致；15 次召回共 36.5 ms"
+    "observed": "meta.tokenizer_version 已恢复；前 10 一致；15 次召回共 33.1 ms"
   },
   {
     "id": "05-mem-schema",
@@ -189,15 +229,7 @@
     "title": "记忆：schema 版本不符 → 召回时重建",
     "pass": true,
     "expected": "不报错；meta 恢复；前 10 与重建前相同",
-    "observed": "meta.schema 已恢复；前 10 一致；15 次召回共 39.2 ms"
-  },
-  {
-    "id": "05-mem-g10-reason",
-    "tc": "TC-23-05",
-    "title": "G10：重建后能否看到原因、耗时、文档数",
-    "pass": null,
-    "expected": "—（记录现状）",
-    "observed": "记忆索引 meta 只有 schema、tokenizer_version、files 三个键；没有重建原因、时间、耗时或文档数（ensureIndex 只返回布尔值，fts.ts:90-97；search-index.ts:156 丢弃了它）"
+    "observed": "meta.schema 已恢复；前 10 一致；15 次召回共 33 ms"
   },
   {
     "id": "05-mem-locked-rebuild",
@@ -205,7 +237,16 @@
     "title": "记忆：需要重建时索引被另一写者占用",
     "pass": true,
     "expected": "不崩溃；释放后恢复",
-    "observed": "占用期间：报错 MEMORY_RECALL_UNAVAILABLE，用时 4785 ms；释放后前 10 一致"
+    "observed": "占用期间：报错 MEMORY_RECALL_UNAVAILABLE，用时 4848 ms；释放后前 10 一致"
+  },
+  {
+    "id": "g10-memory-rebuild-record",
+    "tc": "rebuild",
+    "title": "G10: memory index rebuild records (new, tokenizer, schema, explicit)",
+    "pass": false,
+    "expected": "new, tokenizer, schema, explicit: reason and time, docs, chunks, ms; schema and tokenizer name \"from\"",
+    "observed": "new: no record; tokenizer: no record; schema: no record; explicit: no record",
+    "evidence": {}
   },
   {
     "id": "05-mem-corrupt",
@@ -229,7 +270,7 @@
     "title": "历史：中文分词器版本不符 → 分批补建",
     "pass": true,
     "expected": "补建期间结果带 partial（工具附提示语），补完后消失；前 10 与之前相同",
-    "observed": "3 次调用带 partial（其中 3 次已能查到中文目标），第 4 次调用起不再 partial，共 109.2 ms；之后前 10 一致"
+    "observed": "3 次调用带 partial（其中 3 次已能查到中文目标），第 4 次调用起不再 partial，共 84.1 ms；之后前 10 一致"
   },
   {
     "id": "05-hist-schema",
@@ -237,7 +278,16 @@
     "title": "历史：库 user_version 改成 3 → 打开时删表重建",
     "pass": true,
     "expected": "不报错；前 10 与之前相同",
-    "observed": "重建、同步并查询 130.5 ms；前 10 一致"
+    "observed": "重建、同步并查询 111 ms；前 10 一致"
+  },
+  {
+    "id": "g10-history-rebuild-record",
+    "tc": "rebuild",
+    "title": "G10: history index rebuild records (new, tokenizer, schema)",
+    "pass": false,
+    "expected": "new, tokenizer, schema: reason and time; schema and tokenizer name \"from\"",
+    "observed": "new: no record; tokenizer: no record; schema: no record",
+    "evidence": {}
   },
   {
     "id": "g11-memory-long-query",
