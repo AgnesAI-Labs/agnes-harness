@@ -2654,3 +2654,30 @@ it('admits a structured summary on estimates when the deployment declares no cre
   const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })
   expect(attempt).toBeDefined()
 })
+
+it('keeps the owner language when an English hook context note follows a long Chinese prompt', async () => {
+  const { s, turn, compact, requests } = await isolatedSummary({ output: '已记录第 0 轮的事实。[1]' })
+  // A prompt this long is stored as material; the time hook's English note lands right after it.
+  await turn(
+    `第 0 轮。事实 F0=1000。请回复"收到"。\n${'第0轮记录：评审意见，结论为继续推进，负责人待定。\n'.repeat(300)}`,
+  )
+  await s.append([
+    s.ev('user/message', {
+      kind: 'runtime_context',
+      content: [
+        { type: 'text', text: '[hook context]\nCurrent time: Friday, December 11, 2026 at 5:00:00 PM UTC' },
+      ],
+    }),
+  ])
+  const planning = (await startPlanning(s))!
+  expect(
+    rangeLanguage(
+      planning,
+      planning.surface.map((n) => n.seq),
+    ),
+  ).toBe('zh')
+  const [summary] = await compact('hook-context-language')
+  expect(summary?.language).toBe('zh')
+  expect(JSON.stringify(summary)).toContain('已记录第 0 轮的事实')
+  expect(requests.filter((r) => r.kind === 'summary')).toHaveLength(1)
+})

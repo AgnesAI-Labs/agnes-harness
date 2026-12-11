@@ -115,6 +115,9 @@ export function summaryLanguage(
   for (const b of blocks.toReversed()) {
     if (inferred) break
     if (b.role !== 'user' || b.purpose !== 'material') continue
+    // Runtime and hook context notes are written by the harness in its own language, not the owner's.
+    const data = history.rows.get(b.origin.seq)?.event.data as UserMessage | undefined
+    if (data?.kind === 'runtime_context' || data?.system) continue
     const text = original(history, b)
     inferred = promptLanguage(text)
     // A long owner prompt is stored as material. Preserve its language veto, without
