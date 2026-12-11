@@ -17,30 +17,35 @@ export function cancelled(): ChannelError {
 /** Track admitted work and keep a replay from replacing a queued message with a retry notice. */
 export function createInboundScheduler(capacity: number) {
   const pending = new Set<Promise<void>>()
-  const ordinaryMessages = new Set<string>()
+  const ordinaryMessages = new Map<string, Promise<void>>()
   return {
     get size() {
       return pending.size
     },
-    schedule(event: ChannelEvent, work: () => Promise<void>, log: { dropped(): void; failed(): void }) {
+    schedule(
+      event: ChannelEvent,
+      work: () => Promise<void>,
+      log: { dropped(): Promise<void>; failed(): void },
+    ): Promise<void> {
       const key =
         event.kind === 'message' && !event.groupQuestion
           ? JSON.stringify([event.accountId, event.eventId])
           : undefined
-      if (key !== undefined && ordinaryMessages.has(key)) return
+      const existing = key === undefined ? undefined : ordinaryMessages.get(key)
+      if (existing) return existing
       if (pending.size >= capacity) {
-        log.dropped()
-        return
+        return log.dropped()
       }
-      if (key !== undefined) ordinaryMessages.add(key)
       const task = Promise.resolve()
         .then(work)
-        .catch(log.failed)
         .finally(() => {
           pending.delete(task)
           if (key !== undefined) ordinaryMessages.delete(key)
         })
       pending.add(task)
+      if (key !== undefined) ordinaryMessages.set(key, task)
+      void task.catch(log.failed)
+      return task
     },
     settle(notices: Iterable<Promise<void>>, timeoutMs: number) {
       return settlePromises([...pending, ...notices], timeoutMs)

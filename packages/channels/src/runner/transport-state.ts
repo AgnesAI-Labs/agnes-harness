@@ -2,9 +2,9 @@ import type {
   ChannelAdapter,
   ChannelAdapterLog,
   ChannelCheckpointPort,
-  ChannelEvent,
   ChannelTransportState,
   ChannelTransportStateUpdate,
+  ConnectOptions,
 } from '../adapter.js'
 import { ChannelError } from '../errors.js'
 import { backoffDelays } from './backoff.js'
@@ -195,7 +195,7 @@ export async function connectAdapterWithRetry(input: {
   maxAttempts: number
   receiveGroupQuestions?: boolean
   transport: ReturnType<typeof createTransportController>
-  onEvent: (event: ChannelEvent) => void
+  onEvent: ConnectOptions['onEvent']
   restore?: () => Promise<void>
   safeWarn: (message: string, meta?: Record<string, unknown>) => void
 }): Promise<void> {
@@ -210,7 +210,12 @@ export async function connectAdapterWithRetry(input: {
       await adapter.connect({
         credentials: secrets,
         signal: handle.signal,
-        onEvent,
+        onEvent(event) {
+          const accepted = Promise.resolve(onEvent(event))
+          // Adapters written for the original void callback may discard the result.
+          void accepted.catch(() => undefined)
+          return accepted
+        },
         log,
         onStateChange: handle.onStateChange,
         ...(handle.checkpoint ? { checkpoint: handle.checkpoint } : {}),

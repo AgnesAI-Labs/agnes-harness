@@ -69,7 +69,6 @@ import {
   SessionSendNowParams,
   SessionUndoParams,
 } from '@agnes/protocol/gen/agnes-v1'
-import { commandAdmissionId, commandBinding } from '../command-binding.js'
 import { runQueued } from '../command-queue.js'
 import { createBlockedComputerUseControlPlane } from '../computer-use-control.js'
 import { authenticatedInputActor } from '../delivered-by.js'
@@ -78,6 +77,7 @@ import { enqueueFollowUp } from '../follow-up-runner.js'
 import { approvalActor, notifyApprovalConnectionAttached, type SourceApprovalVerifier } from '../prompter.js'
 import { resolvePromptReferences } from '../references.js'
 import { registerSessionJobs, type SessionJobServices } from '../session-jobs.js'
+import { submitCommand } from '../submit-command.js'
 import { registerWorkspaceFiles } from '../workspace-files.js'
 import { type Feed, type LocalContext, legacyLedgerRpcError } from './acp.js'
 import { registerIntelligentUi } from './intelligent-ui.js'
@@ -1855,45 +1855,18 @@ export function registerAgnes(
       sessionId,
       commandId,
     }
-    const binding = commandBinding(kind, sessionId, generation, payload)
-    const admissionId = commandAdmissionId(identity, binding)
-    const st = await cx.journal.begin(identity, binding)
-    if (st.state === 'complete') return { ...st.result, replayed: true } as Ack
-    if (st.state === 'uncertain') {
-      guard()
-      const recovered =
-        kind === 'sendNow' || kind === 'removeQueued'
-          ? await runQueued(
-              cx.commandQueue,
-              sessionId,
-              neverAbort(),
-              () => recover(kind, payload, admissionId, c, guard),
-              guard,
-            )
-          : await recover(kind, payload, admissionId, c, guard)
-      if (!recovered) return { replayed: false, status: 'uncertain' }
-      await cx.journal.complete(identity, recovered)
-      return { ...recovered, replayed: true } as Ack
-    }
-    if (st.state === 'conflict') throw rpcError('SEMANTIC_REJECTED', { code: 'ID_CONFLICT' })
-    if (st.state === 'corrupt') throw rpcError('INTERNAL_ERROR', { code: 'JOURNAL_CORRUPT' })
-    let result: JournalResult
-    try {
-      result = await runQueued(
-        cx.commandQueue,
-        sessionId,
-        neverAbort(),
-        () => dispatch(kind, commandId, payload, c, admissionId),
-        guard,
-      )
-    } catch (e) {
-      // The row is released, not left half-open: an un-completed row answers 'uncertain' forever,
-      // so one bad dispatch would burn that commandId for the life of the journal.
-      await cx.journal.abandon(identity)
-      throw e
-    }
-    await cx.journal.complete(identity, result)
-    return { ...result, replayed: false } as Ack
+    return submitCommand({
+      journal: cx.journal,
+      queue: cx.commandQueue,
+      identity,
+      authKind: c.conn.authKind,
+      kind,
+      generation,
+      payload,
+      dispatch: (id) => dispatch(kind, commandId, payload, c, id),
+      recover: (id) => recover(kind, payload, id, c, guard),
+      guard,
+    })
   }
 
   const sugar = async (kind: 'control', params: unknown, c: CallContext): Promise<{ seq: number }> => {

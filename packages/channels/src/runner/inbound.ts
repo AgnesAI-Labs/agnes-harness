@@ -17,6 +17,7 @@ import { parseCommand, runCommand } from './commands.js'
 import type { RunnerConfig } from './config.js'
 import { historyRefusalText, shouldAck } from './notices.js'
 import type { Outbound } from './outbound.js'
+import type { RefStore } from './ref-store.js'
 import type { BoundSession, SessionCache } from './session-cache.js'
 
 export { SessionCache } from './session-cache.js'
@@ -37,6 +38,7 @@ const MAX_CAPACITY_REPLIES = 16
 export type InboundDeps = {
   adapter: ChannelAdapter
   claim: { once(kind: string, value: string, expiresAtMs?: number): Promise<boolean> }
+  receipts?: Pick<RefStore, 'inboundReceipt' | 'beginInbound' | 'completeInbound'>
   joinParticipant?: (sessionId: string, credential: ChannelCredential) => Promise<void>
   cache: CachePort
   queueWhileBusy?: boolean
@@ -247,9 +249,24 @@ export class Inbound {
     const possibleApproval =
       !this.dependencies.adapter.renderPassiveReply && event.kind === 'message' && isApprovalText(event.text)
     if (attention !== 'respond' && !possibleApproval) return
+    const command =
+      intent.kind === 'command' && intent.command !== undefined
+        ? parseCommand(`/${intent.command.name} ${intent.command.args.join(' ')}`)
+        : null
+    const receipts = this.dependencies.receipts
+    const receiptKey =
+      receipts &&
+      event.kind === 'message' &&
+      !possibleApproval &&
+      !command &&
+      !this.refused.has(intent.sessionKey)
+        ? JSON.stringify([event.accountId, event.eventId])
+        : undefined
 
     if (
-      !(await this.claim(intent)) ||
+      (receiptKey === undefined
+        ? !(await this.claim(intent))
+        : receipts?.inboundReceipt(receiptKey)?.complete === 1) ||
       !this.canSendAdapter() ||
       this.paused.has(intent.sessionKey) ||
       !this.canRoute(intent.sessionKey)
@@ -331,35 +348,37 @@ export class Inbound {
     await this.joinParticipant(intent.sessionKey, session.id, credential)
     if (!isRouteLive()) return
 
-    if (intent.kind === 'command' && intent.command !== undefined) {
-      const command = parseCommand(`/${intent.command.name} ${intent.command.args.join(' ')}`)
-      if (command !== null) {
-        if (this.dependencies.adapter.renderPassiveReply) return
-        const openNew = this.dependencies.onNewSession
-        const text = await runCommand(command, {
-          session,
-          ...(openNew ? { newSession: () => openNew(intent.sessionKey) } : {}),
-        })
-        if (
-          !this.canSendAdapter() ||
-          this.paused.has(intent.sessionKey) ||
-          !this.canRoute(intent.sessionKey, command.name === 'new' ? undefined : session)
-        )
-          return
-        const ref = await this.dependencies.adapter.send(
-          {
-            chatId: event.chat.id,
-            accountId: event.accountId,
-            ...(event.chat.threadId === undefined ? {} : { threadId: event.chat.threadId }),
-          },
-          { blocks: [{ kind: 'text', markdown: text }], ephemeral: true },
-        )
-        this.dependencies.onSent?.(ref)
+    if (command !== null) {
+      if (this.dependencies.adapter.renderPassiveReply) return
+      const openNew = this.dependencies.onNewSession
+      const text = await runCommand(command, {
+        session,
+        ...(openNew ? { newSession: () => openNew(intent.sessionKey) } : {}),
+      })
+      if (
+        !this.canSendAdapter() ||
+        this.paused.has(intent.sessionKey) ||
+        !this.canRoute(intent.sessionKey, command.name === 'new' ? undefined : session)
+      )
         return
-      }
+      const ref = await this.dependencies.adapter.send(
+        {
+          chatId: event.chat.id,
+          accountId: event.accountId,
+          ...(event.chat.threadId === undefined ? {} : { threadId: event.chat.threadId }),
+        },
+        { blocks: [{ kind: 'text', markdown: text }], ephemeral: true },
+      )
+      this.dependencies.onSent?.(ref)
+      return
     }
 
-    await this.dispatch(session, intent)
+    if (receiptKey !== undefined) {
+      const receipt = receipts?.beginInbound(receiptKey, session.id)
+      if (receipt && (receipt.complete || receipt.sessionId !== session.id)) return
+    }
+    if ((await this.dispatch(session, intent)) && receiptKey !== undefined)
+      receipts?.completeInbound(receiptKey)
   }
 
   private toSession(event: ChannelEvent): InboundIntent | null {
@@ -379,9 +398,9 @@ export class Inbound {
     }
   }
 
-  private async dispatch(session: BoundSession, intent: InboundIntent): Promise<void> {
+  private async dispatch(session: BoundSession, intent: InboundIntent): Promise<boolean> {
     try {
-      await this.submit(session, intent)
+      return await this.submit(session, intent)
     } catch (error) {
       const reason = attachmentErrorCode(error)
       if (
@@ -392,7 +411,7 @@ export class Inbound {
         throw error
       // A definitive image-admission refusal may degrade to ordinary files. Never retry uncertain
       // submissions, quotas, authorization failures or storage outages under a new command id.
-      await this.submit(session, {
+      return this.submit(session, {
         ...intent,
         messageId: `${intent.messageId}:image-as-file`,
         content: [

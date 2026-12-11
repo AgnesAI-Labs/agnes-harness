@@ -1,8 +1,26 @@
 import type { ConnectionState } from '@agnes/daemon-foundation/local/endpoint'
+import { scanPages } from '@agnes/host'
 import { runQueued } from './command-queue.js'
 import { inputAuthor, withDeliveredBy } from './delivered-by.js'
 import type { LocalContext } from './methods/acp.js'
 import type { SessionEntry } from './sessions.js'
+
+async function cancelledAfterPark(entry: SessionEntry, parkedAt: number): Promise<boolean> {
+  for await (const page of scanPages((query) => entry.session.scan(query), {
+    type: 'x/core/control',
+    lane: 'main',
+    fromSeq: parkedAt + 1,
+  })) {
+    if (
+      page.some(({ data }) => {
+        const fact = data as { action?: string; outcome?: string } | null
+        return fact?.action === 'cancel' && fact.outcome === 'applied'
+      })
+    )
+      return true
+  }
+  return false
+}
 
 /**
  * Preserve late steers at the completed boundary and reuse the existing continuation gates. With the submitting
@@ -75,11 +93,13 @@ export function createFollowUpRunner(
           )?.items
           const first = items?.find((item) => item.target === 'next-turn')
           // An explicitly resumed backend action can deliver another backend receipt after parking.
-          // Ordinary user follow-ups and blocked turns still require a separate resume decision.
+          // A cancel can finish a parked turn without writing another turn/end.
           if (
             !immediate &&
+            end &&
             reason === 'parked' &&
-            (!restart || first?.kind !== 'follow_up' || first.origin !== 'system')
+            (!restart || first?.kind !== 'follow_up' || first.origin !== 'system') &&
+            !(await cancelledAfterPark(entry, end.seq))
           )
             return finish()
           const controls = await entry.session.controls.state()

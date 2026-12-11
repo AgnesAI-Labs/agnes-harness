@@ -41,6 +41,7 @@ export function sameDeliveryTarget(previous: Pick<ChatTarget, 'chatId' | 'accoun
 }
 
 type StoredRef = { content_hash: string; parts_json: string; complete: number; is_update: number }
+type InboundReceipt = { sessionId: string; complete: number }
 
 const darwin = process.platform === 'darwin' // guards-allow-platform: F_FULLFSYNC is darwin-only.
 
@@ -101,6 +102,13 @@ export class RefStore {
         PRIMARY KEY (session_key, session_id)
       )`)
       this.db.exec('CREATE INDEX IF NOT EXISTS refs_v2_updated_at ON refs_v2(updated_at)')
+      this.db.exec(`CREATE TABLE IF NOT EXISTS inbound_receipts (
+        event_key TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        complete INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      )`)
+      this.db.exec('CREATE INDEX IF NOT EXISTS inbound_receipts_updated_at ON inbound_receipts(updated_at)')
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -134,6 +142,26 @@ export class RefStore {
   get(sessionKey: string, nodeId: string, sessionId = sessionKey): RefRow | undefined {
     const state = this.getState(sessionKey, nodeId, sessionId)
     return state === undefined ? undefined : { ref: state.ref, contentHash: state.contentHash }
+  }
+
+  inboundReceipt(key: string): InboundReceipt | undefined {
+    return this.db
+      .prepare('SELECT session_id AS sessionId, complete FROM inbound_receipts WHERE event_key = ?')
+      .get(key) as InboundReceipt | undefined
+  }
+
+  beginInbound(key: string, sessionId: string): InboundReceipt {
+    this.db
+      .prepare(`INSERT INTO inbound_receipts (event_key, session_id, updated_at)
+        VALUES (?, ?, ?) ON CONFLICT(event_key) DO NOTHING`)
+      .run(key, sessionId, this.clock())
+    return this.inboundReceipt(key)!
+  }
+
+  completeInbound(key: string): void {
+    this.db
+      .prepare('UPDATE inbound_receipts SET complete = 1, updated_at = ? WHERE event_key = ?')
+      .run(this.clock(), key)
   }
 
   getState(sessionKey: string, nodeId: string, sessionId = sessionKey): DeliveryRefRow | undefined {
@@ -296,6 +324,7 @@ export class RefStore {
     if (this.closed) return 0
     this.db.exec('BEGIN IMMEDIATE')
     try {
+      this.db.prepare('DELETE FROM inbound_receipts WHERE updated_at < ?').run(cutoffMs)
       const result = this.db
         .prepare(`DELETE FROM refs_v2
         WHERE EXISTS (

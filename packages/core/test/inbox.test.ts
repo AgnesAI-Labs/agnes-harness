@@ -406,6 +406,35 @@ describe('Input admission and delivery', () => {
       expect(session.op()?.meta.turn).toBe(reason === 'completed' ? 3 : 2)
     },
   )
+
+  it('claims an earlier queued channel follow-up before a later channel steer', async () => {
+    const { session, log } = await openSession({ provider: fakeProvider([]) })
+    const send = (text: string, target: 'next-turn' | 'next-step', channel = true) =>
+      session.enqueue(target, {
+        actor,
+        content: [{ type: 'text', text }],
+        kind: target === 'next-step' ? 'steer' : 'follow_up',
+        commandId: channel ? `channel:${text.repeat(64)}` : 'web',
+      })
+    try {
+      await send('3', 'next-turn')
+      await send('web', 'next-turn', false)
+      await send('1', 'next-turn')
+      expect(await session.acceptInput()).toBe(true)
+      await send('2', 'next-step')
+      expect(await session.controls.claim()).toMatchObject({ content: [{ text: '1' }] })
+      expect(await session.controls.claim()).toMatchObject({ content: [{ text: '2' }] })
+      expect(await session.controls.claim()).toBeNull()
+      expect((await session.projectUI()).pendingInputs?.map((item) => item.preview)).toEqual(['web'])
+      expect(
+        (await log.scan({ type: 'user/message', limit: 5 })).map(
+          (row) => (row.data as { content: Array<{ text: string }> }).content[0]?.text,
+        ),
+      ).toEqual(['3', '1', '2'])
+    } finally {
+      await session.close()
+    }
+  })
 })
 
 describe('Inbox transition guards', () => {

@@ -11,6 +11,7 @@ import type { SessionImpl, TurnEndReason } from './session.js'
 import { inboxOverrideEvents, validateTurnOverrides } from './step-cap.js'
 
 const encoder = new TextEncoder()
+const channelCommand = /^channel:[a-f0-9]{64}$/u
 
 export async function admissionHistoryReady(s: SessionImpl) {
   await s.admissionHistoryReady
@@ -118,8 +119,9 @@ export async function enqueueInput(
       throw new CoreError('E_RELATION', 'continuation input competed with pending input')
     // Completion and admission share this lock. A late steer has the same next-turn
     // destination as one carried by endTurn; stopped or failed turns stay untouched.
+    const op = target === 'next-step' ? s.op() : undefined
     const [end] =
-      target === 'next-step' && !s.op()
+      target === 'next-step' && !op
         ? await s.scan({ type: 'turn/end', order: 'desc', limit: 1, lane: s.lane })
         : []
     const completed = (end?.data as { reason?: TurnEndReason } | undefined)?.reason === 'completed'
@@ -138,7 +140,19 @@ export async function enqueueInput(
         trust: msg.origin === 'system' ? 'untrusted' : (msg.trust ?? 'trusted'),
         ...(msg.origin ? { origin: msg.origin } : {}),
       }
-      const nextInbox = inboxEvent(s.lane, s.d.actor, { items: [...cur.items, item] })
+      // Admit a channel steer and any older channel follow-ups at the same checkpoint.
+      // Keep their identities and kinds so delivery, cancellation and retry still refer to the same inputs.
+      const pending =
+        op?.control.status === 'running' && channelCommand.test(msg.commandId ?? '')
+          ? cur.items.map((queued) =>
+              queued.target === 'next-turn' &&
+              queued.kind === 'follow_up' &&
+              channelCommand.test(queued.commandId ?? '')
+                ? { ...queued, target: 'next-step' as const }
+                : queued,
+            )
+          : cur.items
+      const nextInbox = inboxEvent(s.lane, s.d.actor, { items: [...pending, item] })
       if (encoder.encode(JSON.stringify(nextInbox)).byteLength > MAX_FRAME_BYTES - 4096) throw oversized()
       // Queuing input is the one write let through while the history is still being verified.
       const r = await s.d.log.append(

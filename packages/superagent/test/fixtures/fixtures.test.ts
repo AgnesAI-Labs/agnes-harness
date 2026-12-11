@@ -259,7 +259,9 @@ describe('test channel', () => {
     await adapter.connect({
       credentials: {},
       signal: stop.signal,
-      onEvent: (event) => received.push(event),
+      onEvent: (event) => {
+        received.push(event)
+      },
       log: { info() {}, warn() {}, error() {} },
     })
     cleanups.push(() => adapter.disconnect())
