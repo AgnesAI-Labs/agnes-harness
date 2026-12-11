@@ -132,6 +132,7 @@ const CROSS_ORIGIN_STRIPPED_HEADERS = new Set([
   'cookie',
   'mcp-session-id',
 ])
+const toolSendCheck = new AsyncLocalStorage<() => void>()
 
 function aborted(): DOMException {
   return new DOMException('MCP operation aborted', 'AbortError')
@@ -176,6 +177,14 @@ function policedHttpFetch(
     let url = input instanceof URL ? input : new URL(String(input))
     let requestInit = init
     let redirectsFollowed = 0
+    const sendCheck = toolSendCheck.getStore()
+    const checkToolSend =
+      sendCheck &&
+      init?.method === 'POST' &&
+      typeof init.body === 'string' &&
+      (JSON.parse(init.body) as { method?: string }).method === 'tools/call'
+        ? sendCheck
+        : undefined
     for (;;) {
       // Deliberately per-hop, not sticky: `crossOrigin` compares this hop's target against the
       // *original* origin every time, recomputed from the untouched `requestInit`/`init`, rather
@@ -189,6 +198,15 @@ function policedHttpFetch(
       const hopInit: RequestInit = crossOrigin
         ? { ...requestInit, headers: withoutHeaders(requestInit?.headers, strippedOnCrossOrigin) }
         : { ...requestInit }
+      // OAuth and SDK header preparation can yield after the adapter's first check.
+      // Retrying a redirect after sending once must retain an unknown-outcome error.
+      if (checkToolSend && redirectsFollowed) {
+        try {
+          checkToolSend()
+        } catch {
+          throw new Error('MCP tool review changed during redirection')
+        }
+      } else checkToolSend?.()
       if (actionSend.getStore()) {
         if (redirectsFollowed || typeof hopInit.body !== 'string')
           throw new McpCallError('not_sent', 'Unbound MCP action destination')
@@ -723,7 +741,11 @@ export async function connectMcp(
             signal: opts.signal,
             ...(opts.timeoutMs === undefined ? {} : { timeout: opts.timeoutMs }),
           })
-        result = await (actionDispatch ? actionSend.run({ name, permit: actionDispatch }, send) : send())
+        opts.assertCurrent?.()
+        const reviewed = () => (opts.assertCurrent ? toolSendCheck.run(opts.assertCurrent, send) : send())
+        result = await (actionDispatch
+          ? actionSend.run({ name, permit: actionDispatch }, reviewed)
+          : reviewed())
         if (!result.isError) actionDispatch?.received(result.structuredContent)
       } catch (error) {
         // The SDK refuses with this before it writes the request: the transport is already gone.

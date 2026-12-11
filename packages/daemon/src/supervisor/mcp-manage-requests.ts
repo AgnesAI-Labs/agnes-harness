@@ -285,6 +285,7 @@ export function createMcpManageRequests(options: {
         if (!validateResourceControlData('McpServerDefinitionInput', input.definition).ok)
           throw rpcError('INVALID_PARAMS')
         const definition = structuredClone(input.definition) as McpServerDefinitionInput
+        if (definition.toolReviews !== undefined) fail('MCP_TOOL_REVIEW_AUTHORITY_REQUIRED')
         if (definition.secretBinding.kind !== 'none') fail('MCP_CREDENTIALS_USE_AGH_SETTINGS')
         if (definition.transport.kind === 'stdio') {
           const resolvedExecutable = await executablePath(definition.transport.executable)

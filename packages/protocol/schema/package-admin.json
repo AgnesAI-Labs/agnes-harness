@@ -1180,7 +1180,7 @@
           }
         },
         "mcpRequirements": {
-          "description": "Each MCP connection the package's bundles require and whether this profile has it configured, enabled and trusted now. Given only when the Host could read its MCP connections; it never blocks install.",
+          "description": "Each MCP connection the package's bundles require and whether this profile considers it eligible for agent launch. Given only when the Host could read its MCP connections; it never blocks install.",
           "type": "array",
           "maxItems": 64,
           "items": { "$ref": "#/$defs/PackageMcpRequirement" }
@@ -1445,7 +1445,7 @@
           "required": ["state", "reasonCode", "reason", "nextAction"]
         },
         "mcpRequirements": {
-          "description": "Each MCP connection the package's bundles require and whether this profile has it configured, enabled and trusted now. Given only when the Host could read its MCP connections; it never blocks install.",
+          "description": "Each MCP connection the package's bundles require and whether this profile considers it eligible for agent launch. Given only when the Host could read its MCP connections; it never blocks install.",
           "type": "array",
           "maxItems": 64,
           "items": { "$ref": "#/$defs/PackageMcpRequirement" }
@@ -5119,7 +5119,7 @@
           "items": { "type": "string", "minLength": 3, "maxLength": 512 }
         },
         "configured": {
-          "description": "True when a connection with this id is configured, enabled and trusted.",
+          "description": "True when this connection is configured, enabled, trusted, and has no confirmed sign-in or connection failure. Connecting and awaiting observation are eligible for launch.",
           "type": "boolean"
         }
       }
@@ -5134,7 +5134,7 @@
           "enum": ["official", "example", "local", "local-source", "third-party"]
         },
         "requiredMcp": {
-          "description": "MCP connections the package's agents (bundles with `launch`) require (`profile.mcp`, following `extends` within the package and the agent's launch preset), each with the agent bundles that need it. Launching one of those agents is refused until the connection is configured, enabled and trusted.",
+          "description": "MCP connections the package's agents (bundles with `launch`) require (`profile.mcp`, following `extends` within the package and the agent's launch preset), each with the agent bundles that need it. The Agents page refuses launch while a required connection needs setup or repair.",
           "type": "array",
           "maxItems": 64,
           "items": { "$ref": "#/$defs/PackageRequiredMcp" }

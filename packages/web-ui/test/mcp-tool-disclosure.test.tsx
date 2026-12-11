@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 import type { McpServerDescriptor } from '@agnes/protocol'
 import { act, createElement } from 'react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, assert, expect, it } from 'vitest'
 import { McpDetailContent, mountRegion, setAdvancedSettingsShown } from '../src/index.js'
 
 Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true })
@@ -39,6 +39,7 @@ async function mount(
   descriptor: McpServerDescriptor,
   onToolDisclosure?: (mode: string) => void,
   onTools?: Parameters<typeof McpDetailContent>[0]['onTools'],
+  onToolReview?: Parameters<typeof McpDetailContent>[0]['onToolReview'],
 ) {
   const host = document.createElement('div')
   document.body.append(host)
@@ -55,6 +56,7 @@ async function mount(
         onEdit: () => undefined,
         onClose: () => undefined,
         ...(onToolDisclosure ? { onToolDisclosure } : {}),
+        ...(onToolReview ? { onToolReview } : {}),
       }),
     )
   })
@@ -74,6 +76,73 @@ it('offers the tool loading mode in the advanced group and saves only a changed 
   await act(async () => radio('on-demand')?.click())
   await act(async () => radio('auto')?.click())
   expect(saved).toEqual(['on-demand'])
+})
+
+it('submits visible tool versions together with evidence and reloads their review states', async () => {
+  const versions = ['a'.repeat(64), 'b'.repeat(64)]
+  const submitted: unknown[] = []
+  const host = await mount(
+    server(),
+    undefined,
+    async () => ({
+      items: versions.map((digest, index) => ({
+        name: `tool-${index + 1}`,
+        description: 'Returns a synthetic report.',
+        inputSchema: { type: 'object', properties: {} },
+        review: {
+          digest,
+          state: submitted.length ? (index === 0 ? 'approved' : 'rejected') : 'pending',
+          annotations: { readOnlyHint: true },
+        },
+      })),
+      nextCursor: undefined,
+    }),
+    async (decisions) => {
+      submitted.push(...decisions)
+      return true
+    },
+  )
+  const button = (label: string) =>
+    [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+      (node) => node.textContent === label || node.getAttribute('aria-label') === label,
+    )
+  await act(async () => button('View tool catalog')?.click())
+  expect(host.textContent?.match(/Pending review/g)).toHaveLength(2)
+  const evidence = async (index: number, decision: 'approved' | 'rejected', reason: string) => {
+    await act(async () => button(`View tool-${index + 1} details`)?.click())
+    const card = host.querySelectorAll('.mcp-tool-card')[index]
+    assert(card)
+    await act(async () => card.querySelector<HTMLInputElement>(`input[value="${decision}"]`)?.click())
+    expect(button(`Save reviews (${index + 1})`)?.disabled).toBe(true)
+    const input = card.querySelector<HTMLInputElement>('.agnes-settings-input')
+    assert(input)
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, reason)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(button(`Save reviews (${index + 1})`)?.disabled).toBe(false)
+    return card
+  }
+  const first = await evidence(0, 'approved', 'Checked local tool specification.')
+  await act(async () => first.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click())
+  const second = await evidence(1, 'rejected', 'Description disagrees with the published purpose.')
+  await act(async () => button('Save reviews (2)')?.click())
+  expect(submitted).toEqual([
+    {
+      digest: versions[0],
+      decision: 'approved',
+      reason: 'Checked local tool specification.',
+      readOnly: true,
+    },
+    {
+      digest: versions[1],
+      decision: 'rejected',
+      reason: 'Description disagrees with the published purpose.',
+    },
+  ])
+  expect(first.textContent).toContain('Reviewed')
+  expect(second.textContent).toContain('Rejected')
+  expect(second.querySelector('input[type="radio"]')).toBeNull()
 })
 
 it('reads a stored mode, and hides the control without a writer or with advanced settings off', async () => {

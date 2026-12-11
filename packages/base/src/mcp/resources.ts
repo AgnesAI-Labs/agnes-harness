@@ -287,7 +287,12 @@ function lookupServer(server: unknown): BoundMcpResourceServer | ToolResult {
   const entry = boundServers.get(server)
   if (!entry)
     return {
-      content: [{ type: 'text', text: `mcp server ${server} is not connected` }],
+      content: [
+        {
+          type: 'text',
+          text: 'No live MCP resource binding matches that server ID. Use the configured server ID for resources. Use tool_search to find callable tools.',
+        },
+      ],
       isError: true,
     }
   return entry

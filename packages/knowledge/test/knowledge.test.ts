@@ -1020,7 +1020,7 @@ describe('context sections', () => {
         { id: 'knowledge', order: 169, content: RULES },
         {
           id: 'knowledge:index',
-          order: 119,
+          order: 123,
           content: `${HEAD}\n1 untrusted source (web or chat text) is not listed; search results label it.`,
           delivery: 'live-note',
         },

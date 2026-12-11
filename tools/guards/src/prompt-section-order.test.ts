@@ -65,11 +65,12 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'jobs:completed', order: 117, owner: 'base' },
   // The MCP search extension's live note naming configured servers still connecting or failed.
   { id: 'mcp:readiness', order: 118, owner: 'base' },
-  // The knowledge base plugin's live note: titles of the workspace's trusted sources.
-  { id: 'knowledge:index', order: 119, owner: 'knowledge' },
+  { id: 'mcp:tool-review', order: 119, owner: 'base' },
   { id: 'agents-md', order: 120, owner: 'base' },
   { id: 'core:permissions', order: 121, owner: 'core' },
   { id: 'core:session-rules', order: 122, owner: 'core' },
+  // The knowledge base plugin's live note: titles of the workspace's trusted sources.
+  { id: 'knowledge:index', order: 123, owner: 'knowledge' },
   { id: 'memory:index', order: 131, owner: 'core' },
   { id: 'coding-doctrine', order: 130, owner: 'code' },
   { id: 'code-doctrine', order: 140, owner: 'code' },

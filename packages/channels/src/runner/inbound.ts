@@ -16,6 +16,7 @@ import { decideAttention } from './attention.js'
 import { parseCommand, runCommand } from './commands.js'
 import type { RunnerConfig } from './config.js'
 import { historyRefusalText, shouldAck } from './notices.js'
+import type { Outbound } from './outbound.js'
 import type { BoundSession, SessionCache } from './session-cache.js'
 
 export { SessionCache } from './session-cache.js'
@@ -31,6 +32,7 @@ type Log = {
 }
 
 type CachePort = Pick<SessionCache, 'get' | 'busy' | 'current' | 'markParticipant' | 'unmarkParticipant'>
+const MAX_CAPACITY_REPLIES = 16
 
 export type InboundDeps = {
   adapter: ChannelAdapter
@@ -58,6 +60,7 @@ export type InboundDeps = {
   onHistoryRefused?: (key: string) => void
   canRoute?: (key: string, session?: BoundSession) => boolean
   assertSendable?: () => void
+  sendRetry?: Outbound['sendMessage']
   onSent?: (ref: MessageRef) => void
   signal?: AbortSignal
   maxPendingLanes?: number
@@ -109,14 +112,12 @@ export class Inbound {
   private readonly lanes = new Map<string, Promise<void>>()
   // Keep refusals even after cache eviction: queued/new messages must never reopen that history.
   private readonly refused = new Set<string>()
+  private readonly retryNotices = new Set<Promise<void>>()
 
   constructor(private readonly dependencies: InboundDeps) {}
 
-  handle(event: ChannelEvent): Promise<void> {
-    const intent = this.dependencies.adapter.toSession(event, {
-      tenant: this.dependencies.config.tenant,
-      agent: this.dependencies.config.agent,
-    })
+  handle(event: ChannelEvent, routeStillLive?: () => boolean): Promise<void> {
+    const intent = this.toSession(event)
     if (intent === null || this.paused.has(intent.sessionKey)) return Promise.resolve()
     if (this.refused.has(intent.sessionKey) && !isNewSession(intent)) return Promise.resolve()
 
@@ -128,10 +129,7 @@ export class Inbound {
       this.dependencies.cache.current(intent.sessionKey) === undefined &&
       this.lanes.size + this.refused.size >= maxPendingLanes
     ) {
-      this.safeWarn('channel inbound lane capacity reached; dropping event', {
-        sessionKey: intent.sessionKey,
-      })
-      return Promise.resolve()
+      return this.replyAtCapacity(event, routeStillLive, intent)
     }
     const previous = this.lanes.get(intent.sessionKey) ?? Promise.resolve()
     let current: Promise<void>
@@ -146,6 +144,69 @@ export class Inbound {
       })
     this.lanes.set(intent.sessionKey, current)
     return current
+  }
+
+  async replyAtCapacity(event: ChannelEvent, routeStillLive?: () => boolean, admittedIntent?: InboundIntent) {
+    this.safeWarn(
+      admittedIntent
+        ? 'channel inbound lane capacity reached; dropping event'
+        : 'channel inbound task capacity reached; dropping event',
+      { eventId: event.eventId },
+    )
+    const { adapter, config, sendRetry } = this.dependencies
+    if (
+      !sendRetry ||
+      this.retryNotices.size >= MAX_CAPACITY_REPLIES ||
+      event.kind !== 'message' ||
+      event.groupQuestion ||
+      event.sender.kind === 'bot' ||
+      adapter.renderPassiveReply ||
+      isApprovalText(event.text) ||
+      (config.allowFrom.length > 0 && !config.allowFrom.includes(event.sender.userId))
+    )
+      return
+
+    try {
+      const intent = admittedIntent ?? this.toSession(event)
+      if (!intent) return
+      const attention =
+        adapter.attention?.(event) ?? decideAttention(event, config, intent.kind === 'command')
+      const live = () =>
+        !this.isStopped() &&
+        this.canSendAdapter() &&
+        this.ready(intent.sessionKey) &&
+        this.canRoute(intent.sessionKey) &&
+        (routeStillLive?.() ?? true)
+      if (attention !== 'respond' || !live()) return
+      const notice = Promise.resolve().then(async () => {
+        if (!(await this.claim(intent)) || !live()) return
+        const target = chatTarget(event)
+        await sendRetry(
+          target,
+          {
+            blocks: [{ kind: 'text', markdown: '当前消息处理繁忙，请稍后重新发送。' }],
+            replyTo: { chatId: event.chat.id, messageId: event.messageId, accountId: event.accountId },
+          },
+          `inbound-capacity:${event.accountId}:${event.eventId}`,
+          () => {
+            if (!live()) throw new Error('The channel route changed')
+            return target
+          },
+        )
+      })
+      this.retryNotices.add(notice)
+      try {
+        await notice
+      } finally {
+        this.retryNotices.delete(notice)
+      }
+    } catch {
+      this.safeWarn('channel inbound retry notice delivery failed', { eventId: event.eventId })
+    }
+  }
+
+  pendingRetryNotices(): Iterable<Promise<void>> {
+    return this.retryNotices
   }
 
   async refuseHistory(key: string, target: ChatTarget, error: unknown): Promise<boolean> {
@@ -187,15 +248,8 @@ export class Inbound {
       !this.dependencies.adapter.renderPassiveReply && event.kind === 'message' && isApprovalText(event.text)
     if (attention !== 'respond' && !possibleApproval) return
 
-    const claimKey = `${this.dependencies.adapter.manifest.id}:${intent.credential.accountId}:${intent.eventId}`
-    let fresh = false
-    try {
-      fresh = await this.dependencies.claim.once('channel-event', claimKey)
-    } catch {
-      this.safeWarn('channel event claim unavailable; treating event as already processed')
-    }
     if (
-      !fresh ||
+      !(await this.claim(intent)) ||
       !this.canSendAdapter() ||
       this.paused.has(intent.sessionKey) ||
       !this.canRoute(intent.sessionKey)
@@ -306,6 +360,23 @@ export class Inbound {
     }
 
     await this.dispatch(session, intent)
+  }
+
+  private toSession(event: ChannelEvent): InboundIntent | null {
+    return this.dependencies.adapter.toSession(event, {
+      tenant: this.dependencies.config.tenant,
+      agent: this.dependencies.config.agent,
+    })
+  }
+
+  private async claim(intent: InboundIntent): Promise<boolean> {
+    const key = `${this.dependencies.adapter.manifest.id}:${intent.credential.accountId}:${intent.eventId}`
+    try {
+      return await this.dependencies.claim.once('channel-event', key)
+    } catch {
+      this.safeWarn('channel event claim unavailable; treating event as already processed')
+      return false
+    }
   }
 
   private async dispatch(session: BoundSession, intent: InboundIntent): Promise<void> {

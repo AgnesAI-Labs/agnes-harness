@@ -358,9 +358,11 @@ it('runs an update that only changes the source, and finds it done after a crash
   expect(update).toHaveBeenCalledOnce()
   expect(locked).toEqual(target)
   // A crash after the manager wrote the target source: the restarted daemon replays the received
-  // record, finds the lock already naming the target, and does not run the update again.
+  // record, finds the lock holding the source it journaled before the commit, and does not run the
+  // update again.
   const { clientId, commandId, ...payload } = params('source-crash')
-  await new FilePackageOperationStore(join(root, 'operations')).admit({
+  const journal = new FilePackageOperationStore(join(root, 'operations'))
+  await journal.admit({
     operation: {
       operationId: 'op-source-crash',
       profile: 'local-dev',
@@ -378,6 +380,20 @@ it('runs an update that only changes the source, and finds it done after a crash
       .digest('hex'),
     request: { kind: 'update', params: params('source-crash') },
   })
+  await journal.update('op-source-crash', (current) => ({
+    ...current,
+    recovery: {
+      updateTargets: [
+        {
+          id: '@agnes/superagent',
+          source: target,
+          identity: createHash('sha256')
+            .update(jcs([target.type, target.ref, null]))
+            .digest('hex'),
+        },
+      ],
+    },
+  }))
   const restarted = service()
   await restarted.recover()
   expect(await settled(restarted, 'op-source-crash')).toMatchObject({ state: 'completed' })

@@ -65,13 +65,20 @@ function withDisabled(row: Readonly<PluginRow>, disabled: boolean): Readonly<Plu
   return Object.freeze({ ...row, disabled })
 }
 
+function readPackagePlugins(packageId: string, directory: string) {
+  const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as {
+    agnes?: { plugins?: unknown }
+  }
+  // Package declarations own only third-party `ext:` rows. The daemon alone mints other rows.
+  return parseAgnesPluginEntries(packageId, manifest.agnes?.plugins).filter(
+    (entry) => entry.id.startsWith('ext:') && !isResourceOwnedRowId(entry.id),
+  )
+}
+
 function pluginsFromPackage(pkg: InstalledPackage): ReturnType<typeof parseAgnesPluginEntries> {
   if (!pkg.directory) return Object.freeze([])
   try {
-    const manifest = JSON.parse(readFileSync(join(pkg.directory, 'package.json'), 'utf8')) as {
-      agnes?: { plugins?: unknown }
-    }
-    return parseAgnesPluginEntries(pkg.id, manifest.agnes?.plugins)
+    return readPackagePlugins(pkg.id, pkg.directory)
   } catch {
     return Object.freeze([])
   }
@@ -81,9 +88,6 @@ function rowsForPackage(pkg: InstalledPackage, disabled: boolean): readonly Read
   const snapshotId = installedRuntimeSnapshotId(pkg)
   const rows: Readonly<PluginRow>[] = []
   for (const entry of pluginsFromPackage(pkg)) {
-    // Package declarations own only third-party `ext:` rows. The daemon alone mints `web:` rows
-    // from verified client contributions, so a manifest can never forge a browser mount.
-    if (isResourceOwnedRowId(entry.id) || !entry.id.startsWith('ext:')) continue
     rows.push(
       createPluginRow({
         id: entry.id,
@@ -180,6 +184,35 @@ function hasExampleAncestor(
   return false
 }
 
+function packageRowConfig(
+  packageId: string,
+  rows: readonly Readonly<PluginRow>[],
+  configuration: ((rowId: string) => unknown) | undefined,
+) {
+  return (rowId: string, declaration: ReturnType<typeof readPackagePlugins>[number] | undefined) => {
+    const saved = configuration?.(rowId)
+    const prior = rows.find((row) => row.id === rowId && ownsRow(row.plugin, packageId))
+    const config =
+      saved !== undefined ? saved : prior?.config !== undefined ? prior.config : declaration?.config
+    if (declaration && config !== undefined && validatePluginManifestConfig(declaration, config).length)
+      throw new Error('E_PLUGIN_CONFIG_INVALID')
+    return config
+  }
+}
+
+/** Preflight the same values publication will apply, against the verified retained manifest. */
+export function assertRollbackConfiguration(input: {
+  packageId: string
+  directory: string
+  desired: RuntimeTargetArtifact | undefined
+  configuration: (rowId: string) => unknown
+}): void {
+  const rows = input.desired ? decodeRuntimeTargetArtifact(input.desired).tree.rows : []
+  const configured = packageRowConfig(input.packageId, rows, input.configuration)
+  for (const declaration of readPackagePlugins(input.packageId, input.directory))
+    configured(declaration.id, declaration)
+}
+
 /**
  * Rebuild one complete desired artifact after PackageManager commits enable/disable/update/remove.
  * Builtin/seam/resource rows from the previous desired stay; only the named package's ordinary
@@ -216,14 +249,13 @@ export function rebuildDesiredFromInventory(input: {
   if (input.operation === 'enable' || input.operation === 'update' || input.operation === 'rollback') {
     if (!pkg || !isRuntimePackageEligible(pkg)) return encodeComplete(kept, resources, resourceRows)
     const declarations = pluginsFromPackage(pkg)
+    const configured = packageRowConfig(pkg.id, previous?.tree.rows ?? [], input.configuration)
     kept.push(
       ...rowsForPackage(pkg, false).map((row) => {
-        const saved = input.configuration?.(row.id)
-        const prior = previous?.tree.rows.find((old) => old.id === row.id && ownsRow(old.plugin, pkg.id))
-        const config = saved !== undefined ? saved : prior?.config !== undefined ? prior.config : row.config
-        const declaration = declarations.find((entry) => entry.id === row.id)
-        if (declaration && config !== undefined && validatePluginManifestConfig(declaration, config).length)
-          throw new Error('E_PLUGIN_CONFIG_INVALID')
+        const config = configured(
+          row.id,
+          declarations.find((entry) => entry.id === row.id),
+        )
         return config === undefined ? row : Object.freeze({ ...row, config })
       }),
     )

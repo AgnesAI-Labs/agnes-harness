@@ -9,6 +9,7 @@ import {
   createSkillResourceStore,
   RESOURCE_ALL_PERMISSIONS,
   type ResourceAuthority,
+  SkillJournalStore,
 } from '../src/index.js'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -1376,7 +1377,7 @@ it('reinstalls a deleted Skill only with an approved exact refresh, never an ord
   ).toMatchObject({ revision: reinstall.expectedRevision, resolution: { winner: true } })
 })
 
-it('keeps a failed deletion fenced across restart and allows an explicit deletion retry', async () => {
+it.each(['adapter', 'revision'] as const)('keeps a failed deletion fenced (%s)', async (failure) => {
   directory = await mkdtemp(join(tmpdir(), 'agnes-skill-remove-failure-'))
   const item = candidate()
   let refuse = true
@@ -1390,12 +1391,14 @@ it('keeps a failed deletion fenced across restart and allows an explicit deletio
       resources.map((resource) => ({ resourceId: resource.resourceId, actual: 'disabled' as const })),
   }
   let store = createSkillResourceStore({ directory, scope, adapter })
+  store.setDeferredDrive(true)
   let service = testService(createResourceControlService(store))
   const r = await service.call(
     '_agnes/v1/skills.refresh',
     { profile, clientId: 'client', commandId: 'scan' },
     authority,
   )
+  await store.driveOperation(profile, r.operationId)
   await settled(service, r.operationId)
   const params = {
     profile,
@@ -1404,7 +1407,24 @@ it('keeps a failed deletion fenced across restart and allows an explicit deletio
     expectedRevision: item.descriptor.revision,
   }
   const d = await service.call('_agnes/v1/skills.remove', { ...params, commandId: 'delete' }, authority)
-  expect(await settled(service, d.operationId)).toMatchObject({ state: 'failed' })
+  if (failure === 'revision') {
+    await new SkillJournalStore(directory, scope).transact(profile, (journal) => ({
+      next: {
+        ...journal,
+        operations: journal.operations.map((row) =>
+          row.operation.operationId === d.operationId
+            ? { ...row, operation: { ...row.operation, revision: hash('older admitted revision') } }
+            : row,
+        ),
+      },
+      result: undefined,
+    }))
+  }
+  await store.recoverProfile(profile)
+  expect(await settled(service, d.operationId)).toMatchObject({
+    state: 'failed',
+    lastSafeError: { code: failure === 'revision' ? 'REVISION_CONFLICT' : 'RESOURCE_RECONCILE_FAILED' },
+  })
   store = createSkillResourceStore({ directory, scope, adapter })
   service = testService(createResourceControlService(store))
   expect((await store.workerControl(profile)).removed).toContain(item.descriptor.resourceId)

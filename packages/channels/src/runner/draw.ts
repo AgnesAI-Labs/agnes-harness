@@ -88,6 +88,7 @@ export function whatToDraw(
   context: {
     costLine: boolean
     artifactsUrl?: string
+    approvalTextChars?: number
     caps: ChannelCapabilities
     verbosity?: ChannelAttachmentVerbosity
   },
@@ -155,19 +156,22 @@ export function whatToDraw(
     }
     case 'approval':
       if (node.state === 'decided') {
+        const limit = context.approvalTextChars ?? Infinity
         const verdict = node.decision?.verdict === 'rejected' ? '拒绝' : '批准'
+        const label = `已${verdict}`
         const by = node.decision?.byLabel === undefined ? '' : ` by ${node.decision.byLabel}`
-        return { blocks: [{ kind: 'text', markdown: `已${verdict}${by}` }] }
+        const full = `${label}${by}`
+        const markdown = full.length <= limit ? full : label
+        return {
+          blocks: [{ kind: 'text', markdown: markdown.length <= limit ? markdown : verdict.slice(0, limit) }],
+        }
       }
       if (node.state === 'expired') {
-        return {
-          blocks: [
-            {
-              kind: 'text',
-              markdown: node.decision?.reason === 'stopped' ? '任务已停止，审批已撤销' : '审批已超时',
-            },
-          ],
-        }
+        const limit = context.approvalTextChars ?? Infinity
+        const stopped = node.decision?.reason === 'stopped'
+        const full = stopped ? '任务已停止，审批已撤销' : '审批已超时'
+        const markdown = full.length <= limit ? full : (stopped ? '撤销' : '超时').slice(0, limit)
+        return { blocks: [{ kind: 'text', markdown }] }
       }
       return {
         blocks: [

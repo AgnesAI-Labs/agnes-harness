@@ -1177,6 +1177,127 @@ it('projects only the rollback target whose retained bytes were verified by inve
   expect(result.packages[0]?.rollbackTarget).not.toHaveProperty('treeIntegrity')
 })
 
+it.each(['new-ref', 'new-location', 'unchanged'] as const)(
+  'qualifies the installed source when a reviewed candidate has the same content (%s)',
+  async (variant) => {
+    const first = await manager.inspect(profileDir, source)
+    await manager.install(profileDir, source, { expectedIntegrity: first.integrity })
+    await manager.trust(profileDir, first.id, {
+      integrity: first.integrity,
+      capabilityHash: first.capabilityHash ?? '',
+    })
+    await manager.setEnabled(profileDir, first.id, true)
+    const before = (await manager.inventory(profileDir)).packages[0]?.entry
+    if (!before) throw new Error('missing installed package')
+    const checkout = variant === 'new-location' ? join(root, 'other-checkout') : root
+    const forkSource = variant === 'new-ref' ? parseSource('file:./fork') : source
+    if (variant !== 'unchanged') {
+      mkdirSync(checkout, { recursive: true })
+      cpSync(join(root, 'candidate'), join(checkout, variant === 'new-ref' ? 'fork' : 'candidate'), {
+        recursive: true,
+      })
+    }
+    const activeManager = createPackageManager({
+      dataDir: root,
+      cwd: checkout,
+      agnesVersion: '0.1.0',
+      references: async () => [],
+      now: () => now,
+    })
+    const fork = await activeManager.inspect(profileDir, forkSource)
+    expect(fork.integrity).toBe(first.integrity)
+    if (variant !== 'unchanged')
+      expect(fork.provenance.resolvedLocation).not.toBe(before.provenance?.resolvedLocation)
+
+    const admin = service({ manager: activeManager })
+    const { operationId } = (await admin.call(
+      '_agnes/v1/packages.update',
+      {
+        ...command('source-only-update'),
+        id: first.id,
+        source: fork.source,
+        expectedIntegrity: fork.integrity,
+      },
+      authority,
+    )) as { operationId: string }
+
+    expect(await operation(admin, profile, operationId)).toMatchObject({
+      state: 'completed',
+      installed: { source: fork.source, integrity: first.integrity, desired: 'enabled', trusted: true },
+    })
+    const after = (await activeManager.inventory(profileDir)).packages[0]?.entry
+    expect(after?.provenance?.resolvedLocation).toBe(fork.provenance.resolvedLocation)
+    expect(after?.source).toEqual(fork.source)
+    if (variant === 'unchanged') expect(after).toEqual(before)
+  },
+)
+
+it.each(['normal', 'cancelled', 'legacy'] as const)(
+  'recovers a prepared Git update without resolving the tag again (%s)',
+  async (variant) => {
+    const revision = 'a'.repeat(40)
+    const tag = parseSource('git:https://example.test/fork.git#v1')
+    const pinned = parseSource(`git:https://example.test/fork.git#${revision}`)
+    let offline = false
+    manager = createPackageManager({
+      dataDir: root,
+      cwd: root,
+      agnesVersion: '0.1.0',
+      references: async () => [],
+      now: () => now,
+      exec: async (_command, args) => {
+        if (offline) throw new Error('Git is unavailable during recovery')
+        if (args.includes('ls-remote')) return { stdout: `${revision}\trefs/tags/v1\n` }
+        if (args.includes('checkout')) {
+          const directory = args[args.indexOf('-C') + 1]
+          if (!directory) throw new Error('missing Git checkout directory')
+          cpSync(join(root, 'candidate'), directory, { recursive: true })
+        }
+        return { stdout: args.includes('rev-parse') ? revision : '' }
+      },
+    })
+    const first = await manager.inspect(profileDir, source)
+    await manager.install(profileDir, source, { expectedIntegrity: first.integrity })
+
+    const path = join(root, 'daemon', 'package-operations')
+    const operations = new FilePackageOperationStore(path)
+    const update = operations.update.bind(operations)
+    vi.spyOn(operations, 'update').mockImplementation((operationId, mutate) =>
+      update(operationId, (current) => {
+        const next = mutate(current)
+        if (next.operation.state === 'switching' || next.operation.state === 'failed')
+          throw new Error('process stopped before reporting update')
+        return next
+      }),
+    )
+    const admin = service({ operations })
+    const { operationId } = (await admin.call(
+      '_agnes/v1/packages.update',
+      { ...command('crash-update-git-tag'), id: first.id, source: tag, expectedIntegrity: first.integrity },
+      authority,
+    )) as { operationId: string }
+    await expect
+      .poll(async () => (await manager.inventory(profileDir)).packages[0]?.entry.source)
+      .toEqual(pinned)
+
+    offline = true
+    const recoveredOperations = new FilePackageOperationStore(path)
+    if (variant === 'cancelled')
+      await recoveredOperations.update(operationId, (current) => ({ ...current, cancelRequested: true }))
+    if (variant === 'legacy')
+      await recoveredOperations.update(operationId, ({ recovery: _recovery, ...current }) => current)
+    const restarted = service({ operations: recoveredOperations })
+    await restarted.recover()
+    expect(await operation(restarted, profile, operationId)).toMatchObject(
+      variant === 'legacy'
+        ? { state: 'failed', error: { code: 'E_PACKAGE_PREVIEW_STALE' } }
+        : { state: 'completed', installed: { source: pinned, integrity: first.integrity } },
+    )
+    const settled = await new FilePackageOperationStore(path).get(profile, operationId)
+    expect(settled?.recovery?.updateTargets).toBeUndefined()
+  },
+)
+
 it('replays a received install after a process crash without treating desired state as committed before the manager writes it', async () => {
   const preview = await manager.inspect(profileDir, source)
   const params = { ...command('crash-replay'), expectedIntegrity: preview.integrity }

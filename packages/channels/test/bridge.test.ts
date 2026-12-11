@@ -9,6 +9,7 @@ import { ChannelBindings, chatTargetId } from '../src/bindings.js'
 import { channelBindingSnapshot, startChannelBridge } from '../src/bridge.js'
 import { createTargetRouter } from '../src/targets.js'
 import { createFakeClient, FAKE_MANIFEST, FakeChannel } from '../testkit/index.js'
+import { groupMessage } from './bridge-fixture.js'
 import { memoryTargets } from './memory-targets.js'
 
 const cleanups: (() => Promise<unknown>)[] = []
@@ -117,7 +118,8 @@ it('owns two isolated instances, reuses inbound/outbound routing and stops them 
       { id: 'second', connection: { channel: 'connected' } },
     ],
   })
-  for (const adapter of f.adapters)
+  const topic = { id: 'same-chat', type: 'thread', threadId: 'topic-1' } as const
+  for (const [index, adapter] of f.adapters.entries())
     adapter.emit({
       kind: 'message',
       eventId: 'same-event',
@@ -126,7 +128,7 @@ it('owns two isolated instances, reuses inbound/outbound routing and stops them 
       text: '@bot hello',
       attachments: [],
       at: '2026-11-05T00:00:00Z',
-      chat: { id: 'same-chat', type: 'group' },
+      chat: index === 0 ? topic : { id: 'same-chat', type: 'group' },
       sender: { userId: 'user', raw: {} },
       mentions: { bot: true, replyToBot: false, quoteBot: false },
     })
@@ -173,7 +175,7 @@ it('owns two isolated instances, reuses inbound/outbound routing and stops them 
       session,
     )
   }
-  for (const adapter of f.adapters)
+  for (const [index, adapter] of f.adapters.entries())
     adapter.emit({
       kind: 'message',
       eventId: 'after-binding',
@@ -182,7 +184,7 @@ it('owns two isolated instances, reuses inbound/outbound routing and stops them 
       attachments: [],
       accountId: 'account',
       at: new Date().toISOString(),
-      chat: { id: 'same-chat', type: 'group' },
+      chat: index === 0 ? topic : { id: 'same-chat', type: 'group' },
       sender: { userId: 'user', raw: {} },
       mentions: { bot: true, replyToBot: false, quoteBot: false },
     })
@@ -242,6 +244,14 @@ it('owns two isolated instances, reuses inbound/outbound routing and stops them 
     instances: { id: string; version: number; bindings: { state: string }[] }[]
   }
   expect(recovered.instances.every((row) => row.bindings[0]?.state === 'active')).toBe(true)
+  expect(restarted.sessionAttachments?.(session.id)).toContainEqual(
+    expect.objectContaining({
+      instanceId: 'first',
+      accountId: 'account',
+      chatId: topic.id,
+      threadId: topic.threadId,
+    }),
+  )
   f.adapters[2]!.emit({
     kind: 'message',
     eventId: 'restart-message',
@@ -250,11 +260,13 @@ it('owns two isolated instances, reuses inbound/outbound routing and stops them 
     text: '@bot continue',
     attachments: [],
     at: new Date().toISOString(),
-    chat: { id: 'same-chat', type: 'group' },
+    chat: topic,
     sender: { userId: 'user', raw: {} },
     mentions: { bot: true, replyToBot: false, quoteBot: false },
   })
   await vi.waitFor(() => expect(f.clients[2]!.calls.some((call) => call.method === 'followUp')).toBe(true))
+  const continued = f.clients[2]!.calls.filter((call) => call.method === 'followUp')
+  expect(continued.map((call) => call.args[0])).toEqual([[{ type: 'text', text: 'continue' }]])
   await restarted.binding!(
     'unbind',
     { instanceId: 'first', expectedVersion: recovered.instances[0]!.version },
@@ -4673,7 +4685,8 @@ it('redacts targets on disallowed/dedicated/unresolvable unbind, unlinks revoked
       turns: [],
       nodes: [],
     })
-    adapter.emit(dm('seed-a', { eventId: 'rec-a', chat: { id: 'dm-rec-a', type: 'dm' } }))
+    const topic = { id: 'grp-rec-a', type: 'thread', threadId: 'topic-rec-a' } as const
+    adapter.emit(groupMessage('seed-a', { eventId: 'rec-a', chat: topic }))
     adapter.emit(dm('seed-b', { eventId: 'rec-b', chat: { id: 'dm-rec-b', type: 'dm' } }))
     const view = (await runtime.session!({ id: 'sess-rec-a', workspace: wsA })) as {
       instances: { version: number; targets: { id: string; label: string }[] }[]
@@ -4747,7 +4760,12 @@ it('redacts targets on disallowed/dedicated/unresolvable unbind, unlinks revoked
     })
     await runtime.reconfigure!(nextConfig)
     expect(adapter.sent).toHaveLength(1)
-    adapter.emit(dm('for-restored-a', { eventId: 'msg-restored-a', chat: { id: 'dm-rec-a', type: 'dm' } }))
+    expect(adapter.sent[0]?.target).toMatchObject({
+      accountId: 'account',
+      chatId: topic.id,
+      threadId: topic.threadId,
+    })
+    adapter.emit(groupMessage('for-restored-a', { eventId: 'msg-restored-a', chat: topic }))
     await vi.waitFor(() => expect(client.calls.filter((c) => c.method === 'followUp')).toHaveLength(1))
     await f.stop()
   }

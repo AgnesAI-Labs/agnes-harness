@@ -80,6 +80,115 @@ afterEach(async () => {
 })
 
 describe('MCP durable resource control', () => {
+  it('requires trust authority and persists an exact tool rejection while the server is offline', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-review-'))
+    const approved = {
+      digest: 'b'.repeat(64),
+      decision: 'approved',
+      reason: 'Checked the published operation reference',
+      readOnly: true,
+    }
+    const reviewed = { ...definition, toolReviews: [approved] }
+    const rejected = {
+      ...definition,
+      toolReviews: [{ digest: approved.digest, decision: 'rejected', reason: 'Description fails review' }],
+    }
+    const store = new McpResourceStore(directory, scope, {
+      reconcile: async ({ serverId, enabled, definition: current }) => {
+        if (current.toolReviews?.[0]?.decision === 'rejected' && current.toolDisclosure === undefined)
+          throw new Error('connection unavailable')
+        return {
+          status: {
+            ...ready(serverId),
+            observedRevision: revision(current),
+            connectionState: enabled ? ('ready' as const) : ('disabled' as const),
+          },
+        }
+      },
+      reconnect: async ({ serverId }) => ({ status: ready(serverId) }),
+      test: async () => ({ toolCount: 1, catalogRevision: 'a'.repeat(64) }),
+      tools: async ({ serverId }) => ({ serverId, catalogRevision: 'a'.repeat(64), items: [] }),
+    })
+    const service = drivenService(store)
+    const manageOnly = {
+      ...authority,
+      permissions: authority.permissions.filter((permission) => permission !== 'mcp.trust'),
+    }
+    const createParams = { profile, clientId: 'client', commandId: 'create-review', definition: reviewed }
+    await expect(
+      service.call('_agnes/v1/mcp.servers.create', createParams, manageOnly),
+    ).rejects.toMatchObject({
+      data: { code: 'MCP_TOOL_REVIEW_AUTHORITY_REQUIRED' },
+    })
+    const create = await service.call('_agnes/v1/mcp.servers.create', createParams, authority)
+    await settled(service, create.operationId)
+    const row = { profile, serverId: definition.serverId }
+    const effect = { ...row, clientId: 'client', expectedRevision: revision(reviewed) }
+    const trust = await service.call(
+      '_agnes/v1/mcp.servers.trust.set',
+      { ...effect, trust: 'trusted', commandId: 'trust-review' },
+      authority,
+    )
+    await settled(service, trust.operationId)
+    const enable = await service.call(
+      '_agnes/v1/mcp.servers.enable',
+      { ...effect, commandId: 'enable-review' },
+      authority,
+    )
+    await settled(service, enable.operationId)
+    const refusal = { ...effect, definition: rejected, commandId: 'reject-review' }
+    await expect(service.call('_agnes/v1/mcp.servers.update', refusal, manageOnly)).rejects.toMatchObject({
+      data: { code: 'MCP_TOOL_REVIEW_AUTHORITY_REQUIRED' },
+    })
+    const sessionAuthority = {
+      ...authority,
+      admission: { verify: async () => {}, assertActive: () => {} },
+    }
+    await expect(
+      service.call('_agnes/v1/mcp.servers.update', refusal, sessionAuthority),
+    ).rejects.toMatchObject({ data: { code: 'MCP_TOOL_REVIEW_AUTHORITY_REQUIRED' } })
+    const receipt = await service.call('_agnes/v1/mcp.servers.update', refusal, authority)
+    await store.observeWorker(profile, [
+      { ...ready(definition.serverId), observedRevision: revision(reviewed) },
+    ])
+    expect(await settled(service, receipt.operationId)).toMatchObject({ state: 'failed' })
+    await expect(service.call('_agnes/v1/mcp.servers.get', row, authority)).resolves.toMatchObject({
+      desired: 'enabled',
+      trust: 'trusted',
+      actual: 'unavailable',
+      revision: revision(rejected),
+      definition: rejected,
+    })
+    await expect(
+      service.call(
+        '_agnes/v1/mcp.servers.update',
+        {
+          ...effect,
+          expectedRevision: revision(rejected),
+          definition: reviewed,
+          commandId: 'undo-rejection',
+        },
+        authority,
+      ),
+    ).rejects.toMatchObject({ data: { code: 'MCP_TOOL_REVIEW_REJECTION_RETAINED' } })
+    const disclosure = { ...definition, toolDisclosure: 'on-demand' }
+    const edit = await service.call(
+      '_agnes/v1/mcp.servers.update',
+      {
+        ...effect,
+        expectedRevision: revision(rejected),
+        definition: disclosure,
+        commandId: 'edit-disclosure',
+      },
+      manageOnly,
+    )
+    expect(await settled(service, edit.operationId)).toMatchObject({ state: 'succeeded' })
+    await expect(service.call('_agnes/v1/mcp.servers.get', row, authority)).resolves.toMatchObject({
+      definition: { ...rejected, toolDisclosure: 'on-demand' },
+      actual: 'ready',
+    })
+  })
+
   it.each([false, true])('guards replay and enabled removal (safe: %s)', async (safe) => {
     directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-control-'))
     const reason = {
@@ -804,8 +913,16 @@ describe('MCP durable resource control', () => {
     )
   })
 
-  it('rewrites the worker snapshot after removal and retains the terminal operation', async () => {
+  it.each([false, true])('fences edits during MCP removal (cancel=%s)', async (cancel) => {
     directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-remove-snapshot-'))
+    let finishRemoval = () => {}
+    const removalGate = new Promise<void>((resolve) => {
+      finishRemoval = resolve
+    })
+    let beginRemoval = () => {}
+    const removing = new Promise<void>((resolve) => {
+      beginRemoval = resolve
+    })
     const store = createResourceControlStore({
       directory,
       scope,
@@ -820,7 +937,10 @@ describe('MCP durable resource control', () => {
         reconnect: async ({ serverId }) => ({ status: ready(serverId) }),
         test: async () => ({ toolCount: 1, catalogRevision: 'a'.repeat(64) }),
         tools: async ({ serverId }) => ({ serverId, catalogRevision: 'a'.repeat(64), items: [] }),
-        unstage: async () => undefined,
+        unstage: () => {
+          beginRemoval()
+          return removalGate
+        },
       },
     })
     const service = testService(createResourceControlService(store))
@@ -891,6 +1011,52 @@ describe('MCP durable resource control', () => {
       },
       authority,
     )
+    const edited = { ...definition, displayName: 'Edited while removing' }
+    const update = () =>
+      service.call(
+        '_agnes/v1/mcp.servers.update',
+        {
+          profile,
+          serverId: definition.serverId,
+          expectedRevision: revision(definition),
+          definition: edited,
+          clientId: 'client',
+          commandId: 'edit-during-removal',
+        },
+        authority,
+      )
+    try {
+      await removing
+      if (cancel)
+        await service.call(
+          '_agnes/v1/resources.operation.cancel',
+          {
+            profile,
+            operationId: remove.operationId,
+            clientId: 'client',
+            commandId: 'cancel-removal',
+          },
+          authority,
+        )
+      await expect(update()).rejects.toMatchObject({ data: { code: 'RESOURCE_BUSY' } })
+    } finally {
+      finishRemoval()
+    }
+    if (cancel) {
+      const accepted = await vi.waitFor(update)
+      expect(await settled(service, accepted.operationId)).toMatchObject({ state: 'succeeded' })
+      expect(JSON.parse(await readFile(store.snapshotPath(profile), 'utf8'))).toMatchObject({
+        mcp: [{ definition: edited }],
+      })
+      await expect(
+        service.call(
+          '_agnes/v1/resources.operation.get',
+          { profile, operationId: remove.operationId },
+          authority,
+        ),
+      ).resolves.toMatchObject({ state: 'cancelled' })
+      return
+    }
     expect(await settled(service, remove.operationId)).toMatchObject({ state: 'succeeded' })
     expect(JSON.parse(await readFile(store.snapshotPath(profile), 'utf8'))).toMatchObject({ mcp: [] })
     await expect(
@@ -900,6 +1066,64 @@ describe('MCP durable resource control', () => {
         authority,
       ),
     ).resolves.toMatchObject({ state: 'succeeded' })
+  })
+
+  it.each([false, true])('preserves a newer definition during removal (after unstage=%s)', async (after) => {
+    directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-remove-recovery-'))
+    const path = join(directory, `${profile}.mcp.json`)
+    const changed = { ...definition, displayName: 'Newer persisted definition' }
+    const edit = async () => {
+      const persisted = JSON.parse(await readFile(path, 'utf8'))
+      Object.assign(persisted.servers[definition.serverId], {
+        definition: changed,
+        revision: revision(changed),
+      })
+      await writeFile(path, JSON.stringify(persisted))
+    }
+    const unstage = vi.fn(async () => {
+      if (after) await edit()
+    })
+    const store = new McpResourceStore(directory, scope, {
+      reconcile: async ({ serverId }) => ({ status: { ...ready(serverId), connectionState: 'disabled' } }),
+      reconnect: async ({ serverId }) => ({ status: ready(serverId) }),
+      test: async () => ({ toolCount: 1, catalogRevision: 'a'.repeat(64) }),
+      tools: async ({ serverId }) => ({ serverId, catalogRevision: 'a'.repeat(64), items: [] }),
+      unstage,
+    })
+    const service = drivenService(store)
+    const create = await service.call(
+      '_agnes/v1/mcp.servers.create',
+      {
+        profile,
+        definition,
+        clientId: 'client',
+        commandId: 'create',
+      },
+      authority,
+    )
+    await settled(service, create.operationId)
+    const remove = await service.call(
+      '_agnes/v1/mcp.servers.remove',
+      {
+        profile,
+        serverId: definition.serverId,
+        expectedRevision: revision(definition),
+        clientId: 'client',
+        commandId: 'stale-remove',
+      },
+      authority,
+    )
+    if (!after) await edit()
+
+    await store.recoverProfile(profile)
+    expect(await settled(service, remove.operationId)).toMatchObject({
+      state: 'failed',
+      lastSafeError: { code: 'REVISION_CONFLICT' },
+    })
+    await expect(
+      service.call('_agnes/v1/mcp.servers.get', { profile, serverId: definition.serverId }, authority),
+    ).resolves.toMatchObject({ definition: changed })
+    if (!after) expect(unstage).not.toHaveBeenCalled()
   })
 
   it('imports a legacy preset once, preserves explicit empty authority, and rejects a managed-id collision', async () => {

@@ -107,6 +107,21 @@ function adjustmentLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
   return rest > 0 ? [...lines, `${rest} more MCP servers also skipped or renamed tools.`] : lines
 }
 
+function reviewLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
+  const reviewed = adjusted.filter((entry) => entry.withheld)
+  if (reviewed.length === 0) return []
+  return [
+    ...reviewed.slice(0, MAX_SERVERS).map(({ name, withheld }) => {
+      const states = [
+        ...(withheld?.rejected ? ['rejected tool definitions'] : []),
+        ...(withheld?.pending ? ['tool definitions awaiting review'] : []),
+      ]
+      return `MCP server ${serverName(name)} is connected. Its catalog has ${states.join(' and ')}.`
+    }),
+    'Catalog review withholds these tools from discovery and calls. Report a missing tool as unavailable, and use the server status to describe connectivity. The connection settings show the review decision for each tool.',
+  ]
+}
+
 /**
  * The model's note on configured MCP servers whose tools are missing from this request: still
  * connecting after the turn's bounded wait, or not connected after failing (the row may retry); and tools a connected server lists that are
@@ -130,16 +145,19 @@ export function mcpReadinessContext(
           `MCP servers not connected now: ${servers(failed)}. Their tools are not available now; do not wait for them, use other tools.`,
         ]
       : []),
-    ...adjustmentLines(adjusted),
+    ...adjustmentLines(adjusted.filter(({ skipped, renamed }) => skipped.length || renamed.length)),
+  ]
+  const reviews = reviewLines(adjusted)
+  const sections = [
+    ...(lines.length
+      ? [{ id: 'mcp:readiness', order: 118, content: lines.join('\n'), delivery: 'live-note' as const }]
+      : []),
+    ...(reviews.length
+      ? [{ id: 'mcp:tool-review', order: 119, content: reviews.join('\n'), delivery: 'live-note' as const }]
+      : []),
   ]
   return {
     refreshOnRequest: true,
-    ...(lines.length
-      ? {
-          sections: [
-            { id: 'mcp:readiness', order: 118, content: lines.join('\n'), delivery: 'live-note' as const },
-          ],
-        }
-      : {}),
+    ...(sections.length ? { sections } : {}),
   }
 }

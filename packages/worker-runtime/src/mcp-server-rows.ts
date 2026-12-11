@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import {
   type ConnectionStatusEvent,
   type McpServerConfig,
@@ -45,6 +46,55 @@ export type McpServerRowsResult = Readonly<{
 
 function hash8(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 8)
+}
+
+function currentMcpServer(snapshotPath: string, serverId: string): McpServerSnapshotEntry | undefined {
+  // Management commits the snapshot before waiting for running turns to release their Host rows.
+  try {
+    const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8')) as {
+      version: number
+      mcpAuthority: string
+      mcp: McpServerSnapshotEntry[]
+    }
+    if (snapshot.version !== 1 || snapshot.mcpAuthority !== 'resource-control') return undefined
+    const row = snapshot.mcp.find((entry) => entry.definition.serverId === serverId)
+    return row?.desired === 'enabled' && row.trust === 'trusted' ? row : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function withLiveReview(config: McpServerConfig, snapshotPath: string): McpServerConfig {
+  const current = () => currentMcpServer(snapshotPath, config.id)
+  const review = config.toolReview
+  if (!review)
+    return {
+      ...config,
+      allowUnreviewedCall: () => {
+        const row = current()
+        return row !== undefined && row.definition.toolReviews === undefined
+      },
+    }
+  return {
+    ...config,
+    toolReview: {
+      ...review,
+      isCurrent(digest, readOnly) {
+        const row = current()
+        if (!row) return false
+        const decision = mcpServerConfigFromDefinition(row.definition, true).toolReview
+        return (
+          decision?.source === review.source &&
+          decision.decisions.some(
+            (entry) =>
+              entry.digest === digest &&
+              entry.decision === 'approved' &&
+              (entry.readOnly === true) === readOnly,
+          )
+        )
+      },
+    },
+  }
 }
 
 /**
@@ -108,7 +158,12 @@ export function mcpServerRowsFromDefinitions(
       continue
     }
     const extensionId = mcpServerExtensionId(definition.serverId)
-    const cfg = mcpServerConfigFromDefinition(definition)
+    const config = mcpServerConfigFromDefinition(
+      definition,
+      process.env.AGNES_MCP_REQUIRE_TOOL_REVIEW === '1',
+    )
+    const snapshotPath = process.env.AGNES_RESOURCE_SNAPSHOT
+    const cfg = snapshotPath ? withLiveReview(config, snapshotPath) : config
     rows.push(
       Object.freeze({
         generation: { kind: 'mcp-server', data: entry as unknown as import('@agnes/protocol').JsonValue },

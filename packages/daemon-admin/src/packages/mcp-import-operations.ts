@@ -140,47 +140,56 @@ export async function rollbackMcpPlan(
 ) {
   const effect = (method: Parameters<ImportResourcePort>[0], data: Record<string, unknown>) =>
     importResourceEffect(port, method, { ...data, commandId: `${plan.id}-${randomUUID()}` }, signal)
-  for (const row of plan.result.mcp!.skills.filter((skill) => skill.state === 'installed')) {
-    if (!row.resourceId || !row.revision) return mcpImportError('MCP_RESOURCE_CONFLICT')
+  let conflict = false
+  const remove = async (work: () => Promise<void>) => {
+    signal.throwIfAborted()
     try {
-      const current = (await port('_agnes/v1/resources.get', { resourceId: row.resourceId })) as {
+      await work()
+      return true
+    } catch (error) {
+      if (missingResource(error)) return true
+      const refusal = error as { code?: string; safeCode?: string; data?: { code?: string } }
+      if (
+        (refusal.safeCode ?? refusal.data?.code ?? refusal.code) === 'REVISION_CONFLICT' ||
+        refusal.code === 'MCP_RESOURCE_CONFLICT'
+      ) {
+        conflict = true
+        return false
+      }
+      throw error
+    }
+  }
+  for (const row of plan.result.mcp!.skills.filter((skill) => skill.state === 'installed')) {
+    const { resourceId, revision } = row
+    const removed = await remove(async () => {
+      if (!resourceId || !revision) return mcpImportError('MCP_RESOURCE_CONFLICT')
+      const current = (await port('_agnes/v1/resources.get', { resourceId })) as {
         revision: string
       }
-      if (current.revision !== row.revision) return mcpImportError('MCP_RESOURCE_CONFLICT')
-    } catch (error) {
-      if (!missingResource(error)) throw error
-      row.state = 'removed'
-      await save()
-      continue
-    }
-    await effect('_agnes/v1/skills.remove', { resourceId: row.resourceId, expectedRevision: row.revision })
+      if (current.revision !== revision) return mcpImportError('MCP_RESOURCE_CONFLICT')
+      await effect('_agnes/v1/skills.remove', { resourceId, expectedRevision: revision })
+    })
+    if (!removed) continue
     row.state = 'removed'
     await save()
   }
   for (const row of [...plan.result.mcp!.servers].reverse()) {
     if (!row.revision || row.state === 'removed' || row.state === 'planned') continue
-    let current: {
-      revision: string
-      desired: string
-    }
-    try {
-      current = (await port('_agnes/v1/mcp.servers.get', { serverId: row.serverId })) as typeof current
-    } catch (error) {
-      if (!missingResource(error)) throw error
-      row.state = 'removed'
-      await save()
-      continue
-    }
-    if (current.revision !== row.revision) return mcpImportError('MCP_RESOURCE_CONFLICT')
-    if (current.desired === 'enabled')
-      await effect('_agnes/v1/mcp.servers.disable', {
-        serverId: row.serverId,
-        expectedRevision: row.revision,
-      })
-    await effect('_agnes/v1/mcp.servers.remove', { serverId: row.serverId, expectedRevision: row.revision })
+    const spec = { serverId: row.serverId, expectedRevision: row.revision }
+    const removed = await remove(async () => {
+      const current = (await port('_agnes/v1/mcp.servers.get', { serverId: row.serverId })) as {
+        revision: string
+        desired: string
+      }
+      if (current.revision !== spec.expectedRevision) return mcpImportError('MCP_RESOURCE_CONFLICT')
+      if (current.desired === 'enabled') await effect('_agnes/v1/mcp.servers.disable', spec)
+      await effect('_agnes/v1/mcp.servers.remove', spec)
+    })
+    if (!removed) continue
     row.state = 'removed'
     delete row.errorCode
     delete row.toolCount
     await save()
   }
+  if (conflict) mcpImportError('MCP_RESOURCE_CONFLICT')
 }

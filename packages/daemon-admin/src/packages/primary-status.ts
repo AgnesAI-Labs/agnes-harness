@@ -105,8 +105,8 @@ export function projectPluginPrimaryStatus(
       item.actual === 'running' ? 'ready' : 'blocked',
       'mcp-required',
       'configure-mcp',
-      `Needs setup: configure, trust and enable MCP connection ${mcpIdList(missing, ', ')} in Plugins → Connections (MCP).${kept ? ' Existing sessions keep their versions.' : ''}`,
-      `需要配置：请在「插件 → 连接（MCP）」中配置、信任并启用 MCP 连接 ${mcpIdList(missing, '、')}。${kept ? '已有会话继续保留各自版本。' : ''}`,
+      `Needs setup: check MCP connection ${mcpIdList(missing, ', ')} in Plugins → Connections (MCP).${kept ? ' Existing sessions keep their versions.' : ''}`,
+      `需要配置：请在「插件 → 连接（MCP）」中检查 MCP 连接 ${mcpIdList(missing, '、')}。${kept ? '已有会话继续保留各自版本。' : ''}`,
     )
   }
   if (item.actual === 'running')

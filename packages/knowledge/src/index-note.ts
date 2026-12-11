@@ -90,7 +90,7 @@ export function registerContext(plugin: Pick<PluginContextFacets, 'hooks'>, runt
     const sections: PromptSection[] = [{ id: 'knowledge', order: 169, content: RULES }]
     const directory = renderDirectory(catalog)
     if (directory !== undefined)
-      sections.push({ id: 'knowledge:index', order: 119, content: directory, delivery: 'live-note' })
+      sections.push({ id: 'knowledge:index', order: 123, content: directory, delivery: 'live-note' })
     return { sections }
   })
 }

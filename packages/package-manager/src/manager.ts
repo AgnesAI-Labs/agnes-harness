@@ -98,7 +98,7 @@ import {
 } from './store.js'
 import { transactionJournalAbandoned } from './transaction-journal.js'
 import { runTrustGate, verifyInstalledIntegrity } from './trust-gate.js'
-import { dependentUpdateBlockers, updatePackages } from './update.js'
+import { dependentUpdateBlockers, type PackageUpdateCandidate, updatePackages } from './update.js'
 import { withoutPackageVerification, withPackageVerification } from './verification-operation.js'
 import { hashWorkspace, readDeployManifest, supportsHarness } from './workspace.js'
 import { contained, workspacePath } from './workspace-path.js'
@@ -184,6 +184,7 @@ export interface PackageManager {
     opts: OperationOptions & {
       expectedIntegrity: string
       expectedInstalledIntegrity?: string
+      beforeCommit?: (targets: readonly PackageUpdateCandidate[]) => Promise<void>
       installer?: 'agent' | 'user'
       authoring?: import('@agnes/protocol').AuthoringProvenance
       activation?: PackageLifecycleActivation
@@ -208,6 +209,7 @@ export interface PackageManager {
     opts?: Readonly<{
       expectedTargetIntegrity?: string
       activation?: PackageLifecycleActivation
+      validateActivation?: (directory: string) => void
     }>,
   ): Promise<LockEntry>
   trustWorkspace(profileDir: string, deployDir: string, expectedHash?: string): Promise<{ hash: string }>
@@ -1196,6 +1198,8 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
         const lock = load(profileDir)
         writable(lock)
         const current = entryOf(lock, id)
+        const activationMatchesTarget =
+          opts.expectedTargetIntegrity && opts.activation?.trust.integrity === opts.expectedTargetIntegrity
         if (opts.activation && current.integrity !== opts.activation.expectedInstalledIntegrity)
           throw new PackageError('E_LOCK_MISMATCH', 'installed package preview is stale', {
             code: 'E_PACKAGE_PREVIEW_STALE',
@@ -1210,11 +1214,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
             throw new PackageError('E_LOCK_MISMATCH', 'rollback target preview is stale', {
               code: 'E_PACKAGE_PREVIEW_STALE',
             })
-          if (
-            opts.activation &&
-            (!opts.expectedTargetIntegrity ||
-              opts.activation.trust.integrity !== opts.expectedTargetIntegrity)
-          )
+          if (opts.activation && !activationMatchesTarget)
             throw new PackageError('E_LOCK_MISMATCH', 'rollback activation target differs', {
               code: 'E_PACKAGE_PREVIEW_STALE',
             })
@@ -1275,6 +1275,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
               Object.assign(next, trusted)
             }
             await assertNoReferences(store, lock, id, 'rollback', options.references)
+            if (opts.activation) opts.validateActivation?.(stage)
             await commitPackage(store, lock, id, next, 'rollback', stage)
             return next
           } finally {
@@ -1292,10 +1293,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
           throw new PackageError('E_LOCK_MISMATCH', 'rollback target preview is stale', {
             code: 'E_PACKAGE_PREVIEW_STALE',
           })
-        if (
-          opts.activation &&
-          (!opts.expectedTargetIntegrity || opts.activation.trust.integrity !== opts.expectedTargetIntegrity)
-        )
+        if (opts.activation && !activationMatchesTarget)
           throw new PackageError('E_LOCK_MISMATCH', 'rollback activation target differs', {
             code: 'E_PACKAGE_PREVIEW_STALE',
           })
@@ -1344,6 +1342,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
             )
             activated.state.enabled = true
             Object.assign(entry, activated)
+            opts.validateActivation?.(stage)
           }
           await commitLegacyStage(profileDir, lock, id, entry, stage, 'rollback')
           return entry

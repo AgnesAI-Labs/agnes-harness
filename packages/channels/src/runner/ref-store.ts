@@ -10,6 +10,7 @@ export type RefPart = {
   contentHash: string
   accountId?: string
   subject?: InteractionSubject
+  closedApproval?: string
 }
 export type RefRow = { ref: MessageRef; contentHash: string }
 export type DeliveryRefRow = RefRow & {

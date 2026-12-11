@@ -458,7 +458,7 @@ describe('concurrent reconcile publication', () => {
     } as InstalledPackage
   }
 
-  function reconcileFixture() {
+  function reconcileFixture(confirmTargets = false) {
     const store = new CompositeTargetStore(sqliteTables().table('composite'), 'default')
     const alphaDirectory = packageDirectory(alpha)
     const quillDirectory = packageDirectory(quill)
@@ -520,6 +520,19 @@ describe('concurrent reconcile publication', () => {
     const activation = createCompositeTargetActivation({
       store,
       probe,
+      ...(confirmTargets
+        ? {
+            workerGeneration: () => 1,
+            async deliver(artifact: RuntimeTargetArtifact) {
+              const rows = store.target(artifact).tree.rows
+              store.qualifyConverged(1, artifact, {
+                hash: artifact.identity.treeHash,
+                ok: true,
+                rows: rows.map((row) => ({ id: row.id, state: row.disabled ? 'disabled' : 'active' })),
+              })
+            },
+          }
+        : {}),
       // The same wiring as the supervisor's activation, counting calls.
       publish: (artifact, check, derivedFrom) => {
         publishCalls++
@@ -537,7 +550,7 @@ describe('concurrent reconcile publication', () => {
           configuration: (rowId) => store.configAudit.value(packageId, rowId),
         }),
     })
-    const reconcile = (id: string, operation: 'enable' | 'disable' | 'update') =>
+    const reconcile = (id: string, operation: 'enable' | 'disable' | 'update' | 'rollback') =>
       activation.reconcile({
         profile: 'default',
         packageId: id,
@@ -557,6 +570,15 @@ describe('concurrent reconcile publication', () => {
             installed(alpha, alphaDirectory, 'a', false),
             installed(quill, quillDirectory, 'e', true),
           ],
+        }
+      },
+      setAlphaSnapshot(fill: string, enabled: boolean) {
+        inventory = {
+          ...inventory,
+          hash: `${fill}:${enabled}`,
+          packages: inventory.packages.map((pkg) =>
+            pkg.id === alpha ? { ...installed(alpha, alphaDirectory, fill, enabled), trusted: enabled } : pkg,
+          ),
         }
       },
       armGate() {
@@ -586,6 +608,36 @@ describe('concurrent reconcile publication', () => {
     }
     throw new Error('condition did not become true')
   }
+
+  it.each([true, false])(
+    'keeps a later enable when rolling back one package (enabled=%s)',
+    async (enabled) => {
+      const f = reconcileFixture(true)
+      expect((await f.reconcile(alpha, 'enable')).error).toBeUndefined()
+      f.disableAlphaAndApproveQuill()
+      f.setAlphaSnapshot('d', true)
+      expect((await f.reconcile(alpha, 'update')).error).toBeUndefined()
+      expect((await f.reconcile(quill, 'enable')).error).toBeUndefined()
+      const before = f.store.desired()
+      if (!before) throw new Error('expected a target before rollback')
+      const quillRow = f.store.target(before).tree.rows.find((row) => ownsRow(row.plugin, quill))
+      expect(quillRow).toBeDefined()
+
+      f.setAlphaSnapshot('a', enabled)
+      expect((await f.reconcile(alpha, 'rollback')).error).toBeUndefined()
+
+      const after = f.store.desired()
+      if (!after) throw new Error('expected a target after rollback')
+      const active = f.store.lastGood()
+      expect(active?.digest).toBe(after.digest)
+      if (!active) throw new Error('expected a confirmed target after rollback')
+      const rows = f.store.target(active).tree.rows
+      expect(rows.filter((row) => ownsRow(row.plugin, alpha))).toEqual(
+        enabled ? [expect.objectContaining({ entryRevision: integrity, disabled: false })] : [],
+      )
+      expect(rows.find((row) => ownsRow(row.plugin, quill))).toEqual(quillRow)
+    },
+  )
 
   it.each(['sequential', 'target', 'inventory'] as const)(
     'keeps a disable and a concurrent enable both in the desired target (change=%s)',

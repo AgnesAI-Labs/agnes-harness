@@ -708,9 +708,10 @@ it.each([
   expect(s.servers.size).toBe(scenario === 'default' ? 1 : 0)
 })
 
-it.each([false, true])(
-  'imports MCP definitions and selected companion Skills without adopting existing resources (changed=%s)',
-  async (changed) => {
+it.each(['missing-server', 'changed-server', 'changed-skill'] as const)(
+  'imports MCP definitions and selected companion Skills without adopting existing resources (%s)',
+  async (scenario) => {
+    const changed = scenario !== 'missing-server'
     const s = fixture(['sample'])
     const path = '.agents/skills/companion'
     for (const name of ['companion-a', 'companion-b']) {
@@ -792,17 +793,20 @@ it.each([false, true])(
       })
     const conflict = await s.request({ action: 'prepare', source })
     expect(conflict.mcp?.issues).toContain('MCP_SERVER_CONFLICT')
-    if (changed) s.servers.get('sample')!.revision = 'b'.repeat(64)
+    const receipt = join(s.root, 'operations/mcp/receipts', `${id}.json`)
+    const managedSource = join(s.root, 'operations/mcp/sources', id)
+    if (scenario === 'changed-server') s.servers.get('sample')!.revision = 'b'.repeat(64)
+    else if (scenario === 'changed-skill') s.revision('b'.repeat(64))
     else {
       // Old receipts remain discoverable without newly added package metadata.
-      const receipt = join(s.root, 'operations/mcp/receipts', `${id}.json`)
       const stored = JSON.parse(readFileSync(receipt, 'utf8'))
       delete stored.metadata
       writeFileSync(receipt, JSON.stringify(stored))
       s.servers.delete('sample')
     }
     await s.restart()
-    expect((await s.list())[0]?.resources[0]?.state).toBe(changed ? 'changed' : 'missing')
+    const resources = (await s.list())[0]?.resources
+    expect(resources?.[scenario === 'changed-skill' ? 1 : 0]?.state).toBe(changed ? 'changed' : 'missing')
     for (const action of ['uninstall', 'rollback'] as const)
       await expect(s.request({ action, proposalId: id, expectedDigest: digest })).rejects.toMatchObject({
         code: rpcError('CAPABILITY_DENIED').code,
@@ -814,10 +818,31 @@ it.each([false, true])(
     await expect
       .poll(async () => (await s.request({ action: 'status', proposalId: id })).state)
       .toBe(changed ? 'failed' : 'cancelled')
-    expect(s.servers.has('sample')).toBe(changed)
+    expect(s.servers.has('sample')).toBe(scenario === 'changed-server')
+    expect(existsSync(join(s.home, 'skills/companion/SKILL.md'))).toBe(scenario === 'changed-skill')
     expect((await s.list()).length).toBe(changed ? 1 : 0)
-    if (changed)
-      expect((await s.request({ action: 'status', proposalId: id })).message).toBe('MCP_RESOURCE_CONFLICT')
+    if (changed) {
+      const failed = await s.request({ action: 'status', proposalId: id })
+      expect(failed.message).toBe('MCP_RESOURCE_CONFLICT')
+      expect(existsSync(managedSource)).toBe(true)
+      expect(existsSync(receipt)).toBe(true)
+      if (scenario === 'changed-skill') s.revision(revision)
+      else s.servers.delete('sample')
+      await s.restart()
+      if (scenario === 'changed-skill')
+        expect((await s.request({ action: 'status', proposalId: id })).mcp?.servers[0]?.state).toBe('removed')
+      await s.request(
+        { action: 'uninstall', proposalId: id, expectedDigest: digest },
+        { permissions: ['packages.read', 'packages.install', 'packages.remove'] },
+      )
+      await expect
+        .poll(async () => (await s.request({ action: 'status', proposalId: id })).state)
+        .toBe('cancelled')
+      expect(s.servers.has('sample')).toBe(false)
+      expect(existsSync(join(s.home, 'skills/companion/SKILL.md'))).toBe(false)
+      expect(existsSync(managedSource)).toBe(false)
+      expect(await s.list()).toEqual([])
+    }
   },
 )
 
