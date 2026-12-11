@@ -83,8 +83,7 @@ export function recallEvents(
     const sql = `SELECT ${columns}
       FROM ${table} JOIN docs e ON e.rowid=${table}.rowid JOIN sessions s ON s.session_id=e.session_id
       WHERE ${table} MATCH ? AND e.seq>=1 AND ${where}
-      ORDER BY e.derived,(length(highlight(${table},0,'[',']'))-length(${table === 'docs_en' ? 'e.text' : 'docs_cjk.tokens'})) DESC,
-      length(e.text),e.session_id,e.seq LIMIT ?`
+      ORDER BY e.derived,rank,e.session_id,e.seq LIMIT ?`
     return db.prepare(sql).all(match, ...params, HISTORY_FETCH_CAP + 1) as Row[]
   }
   // Han characters that form no bigram match the raw text. The LIKE group is parenthesised so its ORs
