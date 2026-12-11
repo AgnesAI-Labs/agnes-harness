@@ -35,7 +35,8 @@ beforeAll(() => {
   )
 })
 afterEach(() => vi.unstubAllEnvs())
-afterAll(() => rmSync(dir, { recursive: true, force: true }))
+// Windows keeps the copied docker.exe locked for a moment after its last run exits.
+afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
 
 function cli(os: string, code = 0) {
   writeFileSync(calls, '')
