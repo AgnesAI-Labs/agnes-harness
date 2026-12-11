@@ -12,7 +12,11 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const check = process.argv.includes('--check')
 const W = 1200
-const H = 1400
+// The core modules made the runtime panel RT taller and the plugins panel AP taller; everything
+// below each panel moves down by the same amount.
+const RT = 268
+const AP = 76
+const H = 1400 + RT + AP
 const c = {
   text: '#eef1ff',
   muted: '#9aa6d8',
@@ -25,6 +29,7 @@ const c = {
   green: '#34d399',
   amber: '#fbbf24',
 }
+const tint = { blue: '124,140,255', cyan: '56,214,255', green: '52,211,153', violet: '180,155,255' }
 
 const translations = {
   en: {
@@ -44,18 +49,43 @@ const translations = {
     llm: ['Model reasoning', 'LLM via AI providers'],
     loop: ['AGENT LOOP', 'until the task is done'],
     steps: ['Reason', 'Act', 'Call tool', 'Result', 'Continue'],
-    judgment: 'Sys1 judgment',
+    judgment: ['Sys1 judgment', 'Advises, never authorizes'],
+    improve: ['Improvement loop', 'RSI: review & learn'],
     memory: 'HARNESS MEMORY',
     memoryLayers: ['Sessions', 'Task state', 'Event records', 'Skills'],
-    governance: ['CONTROLLED EXECUTION', 'Tool approvals · command sandbox · execution policy · recovery'],
+    turn: ['EVERY TURN', 'Acts on each turn of the loop: shapes the model request, splits large work'],
+    turnModules: [
+      ['Context assembly', 'Rules, tools and messages per request', 'A stable prefix keeps the cache hot'],
+      ['Context compaction', 'Older turns become a summary', 'Recent turns and records stay intact'],
+      ['Subagents', 'fork · spawn · role delegation', 'Own context; results return to parent'],
+    ],
+    learn: ['ACROSS SESSIONS', 'What is learned settles into Harness memory and returns later'],
+    learnModules: [
+      ['Memory', 'Markdown files people read and edit', 'Loaded each turn; writes can ask first'],
+      [
+        'Retrieval & knowledge',
+        'Keyword-first search, optional vectors',
+        'Claims carry evidence and corrections',
+      ],
+      ['Task lessons · RSI', 'Background review distils lessons', 'Validated lessons reach later sessions'],
+    ],
+    governance: ['CONTROLLED EXECUTION', 'Tool approvals · command sandbox', 'Execution policy · recovery'],
+    observability: [
+      'OBSERVABILITY',
+      'One event record feeds three separate channels',
+      'Export · usage · trace sharing; sending out is opt-in',
+    ],
     plugins: 'PLUGINS · CORDIS',
-    pluginsDetail: 'Everything as plug-ins: package trust, dependencies and lifecycle',
+    pluginsDetail:
+      'Everything as plug-ins: package trust, dependencies and lifecycle; an update reloads only what changed',
     modules: [
       ['Tools & services', 'Backend plugins'],
       ['Data & knowledge', 'MCP connections'],
       ['Methods & workflows', 'Skills · hooks'],
       ['Role workbenches', 'Web panels'],
     ],
+    app: ['APPLICATIONS · ROUTER-WORKER', 'The Superagent plugin: chat in, one session per task'],
+    appChain: ['Feishu message', 'Router', 'Worker session'],
     fde: ['FDE · ENTERPRISE DELIVERY', 'Compose plugins into a customer-specific agent'],
     fdeItems: ['Knowledge base', 'Database', 'Business systems', 'Domain software'],
     fdeNote: 'Connectors are built and validated per site',
@@ -66,7 +96,7 @@ const translations = {
     footer:
       'FDE delivers at enterprise sites. MHS connects the physical world. Both run on the same foundation.',
     description:
-      'Animated AGH architecture with LLM reasoning, Agnes Sys1 judgment, Harness memory and MHS devices connected through AgnesHub. Clients reach the App Server. The Agent Runtime runs the agent loop with controlled execution and extends it through plugins. The same foundation supports enterprise FDE delivery and device integration.',
+      'Animated AGH architecture with LLM reasoning, Agnes Sys1 judgment, Harness memory and MHS devices connected through AgnesHub. Clients reach the App Server. The Agent Runtime runs the agent loop, with Sys1 judgment and the RSI improvement loop beside it. Context assembly, context compaction and subagents act on every turn. Memory, retrieval and knowledge, and task lessons carry what was learned into later sessions. Controlled execution and observability apply throughout. Plugins extend the runtime, and the Router-Worker application is built from them. The same foundation supports enterprise FDE delivery and device integration.',
   },
   'zh-CN': {
     title: 'Agnes Harness',
@@ -85,18 +115,38 @@ const translations = {
     llm: ['模型推理', '经 AI Provider 接入 LLM'],
     loop: ['AGENT LOOP', '循环推进，直到完成'],
     steps: ['推理', '决定动作', '调用工具', '返回结果', '继续 / 完成'],
-    judgment: 'Sys1 判断',
+    judgment: ['Sys1 判断', '旁路判断，只提醒不授权'],
+    improve: ['RSI 改进循环', '后台复盘，写回经验'],
     memory: 'HARNESS 记忆',
     memoryLayers: ['会话', '任务状态', '事件记录', 'Skills'],
-    governance: ['受控执行', '工具审批 · 命令沙箱 · 执行策略 · 中断恢复'],
+    turn: ['EVERY TURN · 一轮任务', '作用于循环的每一轮：管住发给模型的内容，拆开大任务'],
+    turnModules: [
+      ['上下文组装', '每次请求前重新拼装：规则、工具、消息', '前缀保持稳定，提示缓存持续命中'],
+      ['上下文压缩', '窗口将满时，较早对话换成摘要', '近期原文保留，原始记录不丢'],
+      ['子智能体', 'fork · spawn · 角色，三种方式派出', '独立上下文，结果由系统带回'],
+    ],
+    learn: ['ACROSS SESSIONS · 越用越懂', '学到的沉淀进 Harness 记忆，带进之后的会话'],
+    learnModules: [
+      ['记忆', '用户能读能改的 Markdown 文件', '每轮带入上下文，写入可设审批'],
+      ['检索与知识', '关键词为主、向量可选的检索内核', '知识库的论断带证据、可更正'],
+      ['任务经验 · RSI', '后台复盘会话，提炼经验条目', '校验通过后带进之后的会话'],
+    ],
+    governance: ['受控执行', '工具审批 · 命令沙箱', '执行策略 · 中断恢复'],
+    observability: [
+      '可观测',
+      '一份事件记录，三条互不借道的通道',
+      '导出 · 用量汇总 · 轨迹分享，外发须明确同意',
+    ],
     plugins: 'PLUGINS · 插件体系',
-    pluginsDetail: '一切皆插件：包信任、依赖与生命周期',
+    pluginsDetail: '一切皆插件：包信任、依赖与生命周期；更新只重载变化的插件，进行中的会话不中断',
     modules: [
       ['工具与业务服务', '后端插件'],
       ['数据与知识', 'MCP 连接'],
       ['方法与流程', 'Skills · hooks'],
       ['岗位工作台', 'Web 面板'],
     ],
+    app: ['上层应用 · ROUTER-WORKER', 'Superagent 插件：飞书一句话派活，一个任务一个会话'],
+    appChain: ['飞书消息', 'Router 分派', 'Worker 会话'],
     fde: ['FDE · 企业现场交付', '组合插件，构建客户专属 Agent'],
     fdeItems: ['知识库', '数据库', '业务系统', '领域软件'],
     fdeNote: '具体连接器按现场开发与验证',
@@ -106,7 +156,7 @@ const translations = {
     mhsNote: '设备仅为示意 · 互锁与急停由设备负责',
     footer: 'FDE 服务企业现场，MHS 连接物理世界；两者运行在同一套底座上。',
     description:
-      'AGH 架构动画展示 LLM 推理、Agnes Sys1 判断、Harness 记忆与通过 AgnesHub 接入的 MHS 设备。客户端经 App Server 接入，运行时负责受控执行 Agent 循环，并通过插件扩展。同一套底座支撑企业 FDE 交付与设备接入。',
+      'AGH 架构动画展示 LLM 推理、Agnes Sys1 判断、Harness 记忆与通过 AgnesHub 接入的 MHS 设备。客户端经 App Server 接入，运行时负责推进 Agent 循环，Sys1 判断与 RSI 改进循环在一旁运行。上下文组装、上下文压缩与子智能体作用于每一轮；记忆、检索与知识、任务经验把学到的内容带进之后的会话；受控执行与可观测贯穿全程。插件扩展运行时，Router-Worker 应用由插件构成。同一套底座支撑企业 FDE 交付与设备接入。',
   },
 }
 
@@ -151,6 +201,23 @@ const icons = {
     '<path d="M10 4v3M14 4v3M10 17v3M14 17v3M4 10h3M4 14h3M17 10h3M17 14h3"/>',
   gauge: '<path d="M4.5 16a7.5 7.5 0 1 1 15 0"/><path d="M12 16l3.5-4.5"/><circle cx="12" cy="16" r="1.2"/>',
   microscope: '<path d="M9.5 3.5h4l-1 8h-2zM11.5 11.5v3M5 20h14M15.5 17.5a5 5 0 0 0-3-6"/>',
+  assemble:
+    '<rect x="4" y="4" width="16" height="4" rx="1.2"/><rect x="4" y="10" width="16" height="4" rx="1.2"/>' +
+    '<rect x="4" y="16" width="10" height="4" rx="1.2"/>',
+  compress: '<path d="M12 3v6M9.5 6.5L12 9l2.5-2.5M12 21v-6M9.5 17.5L12 15l2.5 2.5M5 12h14"/>',
+  branch:
+    '<circle cx="12" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="19" r="2.2"/>' +
+    '<path d="M12 7.2V10M12 10c0 3.4-6 2.6-6 6.8M12 10c0 3.4 6 2.6 6 6.8"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5M8 10.5h5M10.5 8v5"/>',
+  cycle:
+    '<path d="M5 9.5a7.5 7.5 0 0 1 13.4-2.7M19 14.5a7.5 7.5 0 0 1-13.4 2.7"/>' +
+    '<path d="M18.8 3v3.8H15M5.2 21v-3.8H9"/>',
+  activity: '<path d="M3 12h4l2.5-6.5 4 13L16 12h5"/>',
+  apps:
+    '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/>' +
+    '<rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
+  chat: '<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>',
+  split: '<path d="M3.5 12H9M9 12c4 0 3-6 7-6h4.5M9 12c4 0 3 6 7 6h4.5M18.5 4l2 2-2 2M18.5 16l2 2-2 2"/>',
   flask:
     '<path d="M9.5 3.5h5M10.5 3.5v6l-5 8.8a1.6 1.6 0 0 0 1.4 2.2h10.2a1.6 1.6 0 0 0 1.4-2.2l-5-8.8v-6"/>' +
     '<path d="M7.6 15h8.8"/>',
@@ -230,6 +297,32 @@ function render(t, lang) {
     } else text(x + 48, y + h / 2 + 5, label, { size: o.size ?? 14.5, weight: 600 })
   }
 
+  // A core module: icon, name and two lines saying what it does.
+  const moduleCard = (x, y, w, name, [title, ...lines], rgb, color, caps = false) => {
+    panel(x, y, w, 80, { r: 14, fill: `rgba(${rgb},0.07)`, stroke: `rgba(${rgb},0.45)` })
+    push(
+      `<circle cx="${x + 36}" cy="${y + 40}" r="20" fill="url(#core)" stroke="${color}" stroke-width="1.4"/>`,
+    )
+    icon(name, x + 36, y + 40, 22, color)
+    text(
+      x + 68,
+      y + 30,
+      title,
+      caps ? { size: 13.5, weight: 800, fill: color, ls: 1.2 } : { size: 15.5, weight: 700 },
+    )
+    lines.forEach((line, i) => {
+      text(x + 68, y + 50 + i * 17, line, { size: 12.5, fill: c.muted })
+    })
+  }
+  // The name of a row of modules and what the row is for, led by the icon of the part it serves.
+  const caption = (y, name, [label, detail], color) => {
+    icon(name, 93, y - 4, 16, color)
+    push(
+      `<text x="110" y="${y}" font-size="12"><tspan font-weight="800" fill="${color}" letter-spacing="1.4">` +
+        `${esc(label)}</tspan><tspan dx="12" fill="${c.muted}">${esc(detail)}</tspan></text>`,
+    )
+  }
+
   push(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img"` +
       ` aria-labelledby="title description" xml:lang="${lang}">`,
@@ -302,7 +395,7 @@ function render(t, lang) {
 
   // Agent runtime: brain, loop, memory and controlled execution.
   {
-    panel(60, 470, 1080, 440, { fill: 'rgba(124,140,255,0.05)', stroke: 'rgba(124,140,255,0.5)' })
+    panel(60, 470, 1080, 440 + RT, { fill: 'rgba(124,140,255,0.05)', stroke: 'rgba(124,140,255,0.5)' })
     text(84, 502, t.runtime, { size: 14, weight: 800, fill: c.blue, ls: 1.6 })
     text(84, 524, t.runtimeDetail, { size: 13, fill: c.muted })
 
@@ -365,11 +458,28 @@ function render(t, lang) {
         ' stroke-dasharray="4 5" class="spin"/>',
     )
     icon('nodes', 806, 590, 24, c.amber)
-    text(806, 550, t.judgment, { size: 12, weight: 600, fill: c.amber, anchor: 'middle' })
+    text(806, 528, t.judgment[0], { size: 12, weight: 600, fill: c.amber, anchor: 'middle' })
+    text(806, 544, t.judgment[1], { size: 11.5, fill: c.muted, anchor: 'middle' })
     push(
       `<path d="M 784 606 L 716 636" stroke="${c.amber}" stroke-width="1.6" stroke-dasharray="4 5" class="march"` +
         ' fill="none"/>',
     )
+
+    // RSI reviews finished turns in the background and writes lessons back into Harness memory.
+    push(
+      `<circle cx="806" cy="776" r="27" fill="rgba(56,214,255,0.08)" stroke="${c.cyan}" stroke-width="1.6"` +
+        ' stroke-dasharray="4 5" class="spin"/>',
+    )
+    icon('cycle', 806, 776, 24, c.cyan)
+    text(806, 722, t.improve[0], { size: 12, weight: 600, fill: c.cyan, anchor: 'middle' })
+    text(806, 738, t.improve[1], { size: 11.5, fill: c.muted, anchor: 'middle' })
+    push(
+      `<path d="M 694 743 L 780 768" stroke="${c.cyan}" stroke-width="1.6" stroke-dasharray="4 5" class="march"` +
+        ' fill="none"/>',
+      `<path d="M 833 772 L 868 764" stroke="${c.cyan}" stroke-width="1.6" stroke-dasharray="4 5" class="march"` +
+        ' fill="none"/>',
+    )
+    particle('M 694 743 L 806 776 L 868 764', 2.8, 1.2, c.cyan, 3.2)
 
     // Harness memory stack.
     panel(868, 556, 248, 236, { r: 16, fill: 'rgba(56,214,255,0.06)', stroke: 'rgba(56,214,255,0.45)' })
@@ -389,87 +499,125 @@ function render(t, lang) {
       '<path d="M 712 680 H 868" stroke="rgba(56,214,255,0.5)" stroke-width="2" stroke-dasharray="3 5"/>',
     )
 
-    // Controlled execution strip.
-    panel(84, 820, 1032, 66, { r: 14, fill: 'rgba(52,211,153,0.07)', stroke: 'rgba(52,211,153,0.45)' })
-    icon('shield', 116, 853, 26, c.green)
-    text(144, 848, t.governance[0], { size: 13.5, weight: 800, fill: c.green, ls: 1.2 })
-    text(144, 870, t.governance[1], { size: 13, fill: c.muted })
+    // Core modules that act on every turn of the loop.
+    caption(836, 'loop', t.turn, c.blue)
+    const turnIcons = ['assemble', 'compress', 'branch']
+    t.turnModules.forEach((lines, i) => {
+      moduleCard(84 + i * 348, 848, 336, turnIcons[i], lines, tint.blue, c.blue)
+    })
+
+    // Core modules that carry what was learned into later sessions.
+    caption(958, 'stack', t.learn, c.cyan)
+    const learnIcons = ['doc', 'search', 'cycle']
+    t.learnModules.forEach((lines, i) => {
+      moduleCard(84 + i * 348, 970, 336, learnIcons[i], lines, tint.cyan, c.cyan)
+    })
+
+    // Controlled execution and observability apply on every path.
+    moduleCard(84, 1074, 510, 'shield', t.governance, tint.green, c.green, true)
+    moduleCard(606, 1074, 510, 'activity', t.observability, tint.violet, c.violet, true)
   }
-  beat(84, 556, 240, 236, c.violet, 2.4, 16)
-  beat(868, 556, 248, 236, c.cyan, 3.4, 16)
-  beat(84, 820, 1032, 66, c.green, 4.4, 14)
+  beat(84, 556, 240, 236, c.violet, 2.2, 16)
+  beat(868, 556, 248, 236, c.cyan, 3, 16)
+  beat(84, 848, 1032, 80, c.blue, 3.8, 14)
+  beat(84, 970, 1032, 80, c.cyan, 4.6, 14)
+  beat(84, 1074, 510, 80, c.green, 5.4, 14)
+  beat(606, 1074, 510, 80, c.violet, 5.4, 14)
 
   // Plugins plug into the runtime from below.
+  const py = 940 + RT
   for (const [i, x] of [206, 470, 734, 998].entries()) {
     push(
-      `<path d="M ${x} 940 V 910" stroke="rgba(124,140,255,0.4)" stroke-width="2" stroke-dasharray="3 5"/>`,
+      `<path d="M ${x} ${py} V ${py - 30}" stroke="rgba(124,140,255,0.4)" stroke-width="2" stroke-dasharray="3 5"/>`,
     )
-    particle(`M ${x} 960 V 910`, 1.4, 6 + i * 0.3, c.blue, 3.4)
+    particle(`M ${x} ${py + 20} V ${py - 30}`, 1.4, 6 + i * 0.3, c.blue, 3.4)
   }
   {
-    panel(60, 940, 1080, 164)
-    text(84, 972, t.plugins, { size: 14, weight: 800, fill: c.blue, ls: 1.6 })
-    text(84, 994, t.pluginsDetail, { size: 13, fill: c.muted })
+    panel(60, py, 1080, 164 + AP)
+    text(84, py + 32, t.plugins, { size: 14, weight: 800, fill: c.blue, ls: 1.6 })
+    text(84, py + 54, t.pluginsDetail, { size: 13, fill: c.muted })
     const moduleIcons = ['briefcase', 'book', 'flow', 'layout']
     t.modules.forEach(([label, sub], i) => {
       const x = 84 + i * 264
       for (const px of [x + 70, x + 120, x + 170]) {
         push(
-          `<rect x="${px - 5}" y="1008" width="10" height="8" rx="2" fill="${c.blue}" class="pin"` +
+          `<rect x="${px - 5}" y="${py + 68}" width="10" height="8" rx="2" fill="${c.blue}" class="pin"` +
             ` style="animation-delay:${i * 0.15}s"/>`,
         )
       }
-      chip(x, 1016, 240, 66, moduleIcons[i], label, { sub })
+      chip(x, py + 76, 240, 66, moduleIcons[i], label, { sub })
+    })
+
+    // An application built from plugins: a router hands each task to its own worker session.
+    const ay = py + 156
+    const cyan = { color: c.cyan, fill: 'rgba(56,214,255,0.08)', stroke: 'rgba(56,214,255,0.4)' }
+    panel(84, ay, 1032, 62, { r: 14, fill: 'rgba(56,214,255,0.05)', stroke: 'rgba(56,214,255,0.42)' })
+    icon('apps', 116, ay + 31, 26, c.cyan)
+    text(144, ay + 26, t.app[0], { size: 13.5, weight: 800, fill: c.cyan, ls: 1.2 })
+    text(144, ay + 47, t.app[1], { size: 13, fill: c.muted })
+    const chainIcons = ['chat', 'split', 'terminal']
+    t.appChain.forEach((label, i) => {
+      const x = 544 + i * 194
+      chip(x, ay + 10, 172, 42, chainIcons[i], label, { ...cyan, size: 13.5 })
+      if (i)
+        push(
+          `<path d="M ${x - 19} ${ay + 31} H ${x - 3}" stroke="${c.cyan}" stroke-width="2" stroke-dasharray="4 4"` +
+            ' class="march"/>',
+        )
     })
   }
-  beat(84, 1016, 1032, 66, c.blue, 6, 12)
+  beat(84, py + 76, 1032, 66, c.blue, 6.2, 12)
+  beat(84, py + 156, 1032, 62, c.cyan, 7, 14)
 
   // Two value directions on the same foundation.
-  push('<path d="M 324 1104 V 1150" stroke="rgba(52,211,153,0.5)" stroke-width="2" stroke-dasharray="3 5"/>')
-  particle('M 324 1104 V 1150', 1.4, 7.6, c.green, 3.6)
+  const vy = 1150 + RT + AP
   push(
-    `<path d="M 876 1104 V 1150" stroke="${c.amber}" stroke-width="2" stroke-dasharray="5 5" class="march"/>`,
+    `<path d="M 324 ${vy - 46} V ${vy}" stroke="rgba(52,211,153,0.5)" stroke-width="2" stroke-dasharray="3 5"/>`,
   )
-  particle('M 876 1104 V 1150', 1.4, 8.2, c.amber, 3.6)
+  particle(`M 324 ${vy - 46} V ${vy}`, 1.4, 7.6, c.green, 3.6)
+  push(
+    `<path d="M 876 ${vy - 46} V ${vy}" stroke="${c.amber}" stroke-width="2" stroke-dasharray="5 5" class="march"/>`,
+  )
+  particle(`M 876 ${vy - 46} V ${vy}`, 1.4, 8.2, c.amber, 3.6)
   {
-    panel(60, 1150, 528, 196, { fill: 'rgba(52,211,153,0.06)', stroke: 'rgba(52,211,153,0.55)' })
-    text(84, 1182, t.fde[0], { size: 14, weight: 800, fill: c.green, ls: 1.4 })
-    text(84, 1204, t.fde[1], { size: 13, fill: c.muted })
+    panel(60, vy, 528, 196, { fill: 'rgba(52,211,153,0.06)', stroke: 'rgba(52,211,153,0.55)' })
+    text(84, vy + 32, t.fde[0], { size: 14, weight: 800, fill: c.green, ls: 1.4 })
+    text(84, vy + 54, t.fde[1], { size: 13, fill: c.muted })
     const fdeIcons = ['book', 'database', 'building', 'code']
     t.fdeItems.forEach((label, i) => {
       const x = 84 + (i % 2) * 244
-      const y = 1222 + Math.floor(i / 2) * 54
+      const y = vy + 72 + Math.floor(i / 2) * 54
       chip(x, y, 232, 44, fdeIcons[i], label, {
         color: c.green,
         fill: 'rgba(52,211,153,0.08)',
         stroke: 'rgba(52,211,153,0.4)',
       })
     })
-    text(84, 1336, t.fdeNote, { size: 12, fill: c.faint })
+    text(84, vy + 186, t.fdeNote, { size: 12, fill: c.faint })
 
-    panel(612, 1150, 528, 196, { fill: 'rgba(251,191,36,0.05)', stroke: 'rgba(251,191,36,0.6)' })
-    text(636, 1182, t.mhs[0], { size: 14, weight: 800, fill: c.amber, ls: 1.4 })
-    text(636, 1204, t.mhs[1], { size: 13, fill: c.muted })
+    panel(612, vy, 528, 196, { fill: 'rgba(251,191,36,0.05)', stroke: 'rgba(251,191,36,0.6)' })
+    text(636, vy + 32, t.mhs[0], { size: 14, weight: 800, fill: c.amber, ls: 1.4 })
+    text(636, vy + 54, t.mhs[1], { size: 13, fill: c.muted })
     const amber = {
       color: c.amber,
       fill: 'rgba(251,191,36,0.07)',
       stroke: 'rgba(251,191,36,0.45)',
     }
-    chip(636, 1222, 220, 44, 'chip', t.mhsChain[0], amber)
-    chip(896, 1222, 220, 44, 'gauge', t.mhsChain[1], amber)
+    chip(636, vy + 72, 220, 44, 'chip', t.mhsChain[0], amber)
+    chip(896, vy + 72, 220, 44, 'gauge', t.mhsChain[1], amber)
     push(
-      `<path d="M 856 1244 H 892" stroke="${c.amber}" stroke-width="2" stroke-dasharray="4 4" class="march"/>`,
+      `<path d="M 856 ${vy + 94} H 892" stroke="${c.amber}" stroke-width="2" stroke-dasharray="4 4" class="march"/>`,
     )
     const deviceIcons = ['microscope', 'arm', 'flask']
     t.devices.forEach((label, i) => {
-      chip(636 + i * 164, 1276, 152, 44, deviceIcons[i], label, { ...amber, size: 13.5 })
+      chip(636 + i * 164, vy + 126, 152, 44, deviceIcons[i], label, { ...amber, size: 13.5 })
     })
-    text(636, 1336, t.mhsNote, { size: 12, fill: c.faint })
+    text(636, vy + 186, t.mhsNote, { size: 12, fill: c.faint })
   }
-  beat(60, 1150, 528, 196, c.green, 8, 18)
-  beat(612, 1150, 528, 196, c.amber, 8.6, 18)
+  beat(60, vy, 528, 196, c.green, 8, 18)
+  beat(612, vy, 528, 196, c.amber, 8.6, 18)
 
-  text(W / 2, 1380, t.footer, { size: 13.5, fill: c.muted, anchor: 'middle' })
+  text(W / 2, H - 20, t.footer, { size: 13.5, fill: c.muted, anchor: 'middle' })
   push('</g>', '</svg>')
   return `${out.join('\n')}\n`
 }
