@@ -37,6 +37,7 @@ import { resolvedModelRecord } from '../../step/model-tools.js'
 import { identityContext, identityRequest, type SessionImpl } from '../../step/session.js'
 import { activeSessionRules, prepareSessionRules } from '../../step/session-rules.js'
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
+import { turnView } from '../../step/turn-view.js'
 import {
   assembleRequestPrefix,
   estimateTokens,
@@ -70,7 +71,7 @@ export function readOnlyAssembly(s: SessionImpl): SessionImpl {
   const view = Object.create(s) as SessionImpl
   Object.defineProperties(view, {
     d: { value: { ...s.d, log } },
-    turn: { value: s.turn && { ...s.turn } },
+    turn: { value: s.turn && turnView(s.turn) },
     append: { value: refuse },
     transition: { value: refuse },
     endTurn: { value: refuse },

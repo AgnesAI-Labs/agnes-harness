@@ -21,6 +21,7 @@ import {
   timeLimitEvent,
   validTimeLimit,
 } from './time-limit.js'
+import { liveTurn } from './turn-view.js'
 
 /**
  * A prompt's own cap on model steps. It travels as two rows of its own, never as a field on the
@@ -38,7 +39,7 @@ export const validStepCap = (n: unknown): n is number =>
 type StepCap = { maxSteps: number; wrapUpOnMaxSteps?: boolean }
 const wrapUpCaps = new WeakMap<TurnMemory, boolean>()
 export const wrapUpEnabled = (s: SessionImpl) =>
-  (s.turn && wrapUpCaps.get(s.turn)) ?? s.preset.budget.wrapUpOnMaxSteps ?? false
+  (s.turn && wrapUpCaps.get(liveTurn(s.turn))) ?? s.preset.budget.wrapUpOnMaxSteps ?? false
 
 export function stepCapEvent(
   type: typeof INBOX_STEP_CAP_EVENT | typeof TURN_STEP_CAP_EVENT,
