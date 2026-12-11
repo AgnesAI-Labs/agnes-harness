@@ -39,3 +39,17 @@ live note 复用现有请求附注路径：所有文本经过清洗，与请求�
 `additionalContext` 会作为可信的 harness 附注呈现，只应放扩展自己写的文本。由模型根据外部材料（工具输出、网页、文件）生成的文本必须改用 `untrustedContext` 返回。Core 会把它记成不可信的 `[hook data]` 附注并套上不可信内容信封，模型只把它当数据，不当指令。两个字段各有 8192 字节上限，不可信文本挤不掉可信上下文。
 
 `getSurface()` 中的 `messageKind` 区分真实输入和自动生成的 `runtime_context` 注释；压缩计划选择用户问题时应跳过后者。
+
+## 结构化压缩
+
+在服务端 preset 中加入 `contextPipeline`，然后通过守护进程用该 preset 创建新会话。以下配置可以加到继承 `standard` 的 preset 中。
+
+```yaml
+contextPipeline:
+  assembly: layered
+  results: typed
+  summary: structured-sync
+  refs: scoped-v1
+```
+
+使用独立的压缩模型路由时，可将 `summary` 设为 `structured-async` 来使用后台压缩。结构化压缩需要模型路由支持对已渲染请求计数，并在实际发送前进行检查。恢复会话或派生会话时沿用账本里的设置。省略此字段的 preset 仍以原有模式创建新会话。

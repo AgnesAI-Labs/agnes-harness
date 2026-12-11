@@ -6,8 +6,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { PARSER_VERSION } from '@agnes/ai'
 import { createComputerUseTool } from '@agnes/base/computer-use'
+import { operations as codeOperations } from '@agnes/code'
 import { CompactionRunner, sanitize, ToolRegistry } from '@agnes/core'
-import { fakeProvider, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
+import { fakeProvider, offlineBounds, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
 import { createAppServerAdmin } from '@agnes/daemon-admin/app-server'
 import { localPackageAdminAuthority } from '@agnes/daemon-admin/packages/index'
 import { bundledAppProof } from '@agnes/daemon-foundation/local/bundled-app'
@@ -50,7 +51,7 @@ const partialText = 'partial object '.repeat(700),
 const text = sanitize(raw),
   sha = sha256Hex(text)
 
-function fixture(historyTools = false, computerUse = false) {
+function fixture(historyTools = false, computerUse = false, usePresetPins = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agh-w3-slice-')))
   function openStores() {
     const storage = createSqliteStorage({ file: join(root, 'sessions.db') })
@@ -63,12 +64,17 @@ function fixture(historyTools = false, computerUse = false) {
   configureContextQuota(root, 2)
   const workspaceId = sha256Hex(root)
   const fake = fakeProvider(
-    [
-      toolTurn(historyTools ? 'read_evidence' : 'read', {}),
-      textTurn('Complete. ' + 'Long earlier text. '.repeat(450)),
-      textTurn('The source description. '.repeat(420)),
-      textTurn('Tail.'),
-    ],
+    usePresetPins
+      ? [
+          textTurn('The inspection is complete. '.repeat(550)),
+          textTurn('The earlier inspection is complete [1].'),
+        ]
+      : [
+          toolTurn(historyTools ? 'read_evidence' : 'read', {}),
+          textTurn('Complete. ' + 'Long earlier text. '.repeat(450)),
+          textTurn('The source description. '.repeat(420)),
+          textTurn('Tail.'),
+        ],
     PARSER_VERSION,
   )
   let selected: ReturnType<typeof fakeProvider> | undefined
@@ -105,6 +111,17 @@ function fixture(historyTools = false, computerUse = false) {
         contentTokens: { input: content, output: content },
       }
     },
+    ...(usePresetPins
+      ? {
+          localBounds: offlineBounds,
+          catalogPricing: () => ({
+            unit: 'USD/1M tokens' as const,
+            rounding: 'nearest-microcredit' as const,
+            creditsPerUsd: 1,
+            rates: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          }),
+        }
+      : {}),
     physicalSendGate: true,
     async *infer(wire, opts) {
       let done!: () => void
@@ -118,6 +135,12 @@ function fixture(historyTools = false, computerUse = false) {
             model: wire.model,
             route: wire.route,
             sentHash: wire.derivedHash,
+            ...(usePresetPins
+              ? {
+                  outputTokens: wire.sampling?.maxTokens ?? null,
+                  pricing: provider.catalogPricing!(wire.route, wire.model)!,
+                }
+              : {}),
           },
           { drained },
         )
@@ -126,7 +149,19 @@ function fixture(historyTools = false, computerUse = false) {
         recheck?.()
         sends++
         opts.onPhysicalDispatch?.()
-        yield* (selected ?? fake).infer(wire, opts)
+        for await (const event of (selected ?? fake).infer(wire, opts)) {
+          if (usePresetPins && event.type === 'done')
+            opts.observeTerminal?.({
+              attemptId: 'attempt-' + (sends - 1),
+              provider: 'fixture',
+              account: 'isolated',
+              finishReasons: [event.reason],
+              inputTotal: 10,
+              output: 5,
+              buckets: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+            })
+          yield event
+        }
       } finally {
         done()
       }
@@ -135,6 +170,13 @@ function fixture(historyTools = false, computerUse = false) {
   const build = () =>
     createTestHost({
       dataDir: root,
+      ...(usePresetPins
+        ? {
+            allowed: ['standard', 'structured'],
+            presets: { structured: { name: 'structured', extends: 'standard', contextPipeline: pins } },
+            packages: { '@agnes/code': { operations: codeOperations } },
+          }
+        : {}),
       profileInputs: {
         user: {
           name: 'local-dev',
@@ -160,7 +202,7 @@ function fixture(historyTools = false, computerUse = false) {
     host = h
     worker = new HostedSessions({
       host: h,
-      contextPipeline: pins,
+      ...(!usePresetPins ? { contextPipeline: pins } : {}),
       workerGeneration: 1,
       workspaceRoot: root,
       send: () => undefined,
@@ -171,13 +213,13 @@ function fixture(historyTools = false, computerUse = false) {
     const row = stores.workspaces.putIfAbsent({ sessionKey, workspaceId, revision: 1, canonicalRoot: root })
     return { ...row, version: 1 as const }
   }
-  const open = async (id: string, parent?: { key: string; boundarySeq: number }) => {
+  const open = async (id: string, parent?: { key: string; boundarySeq: number }, preset?: string) => {
     const binding = bind(id)
     await worker!.open({
       kind: 'session.open',
       requestId: 'open-' + id,
       sessionKey: id,
-      params: { binding, ...(parent ? { parent } : {}) },
+      params: { binding, ...(parent ? { parent } : {}), ...(preset ? { preset } : {}) },
     })
     return host!.kernel.get(id)!
   }
@@ -228,6 +270,59 @@ function fixture(historyTools = false, computerUse = false) {
     },
   }
 }
+
+it('opens a structured preset through the worker and resumes both ledger formats', async () => {
+  const f = fixture(true, false, true)
+  try {
+    await f.boot()
+    for (const id of ['legacy', key]) {
+      expect(f.owners.bindNew(id, principal) && f.owners.activateNew(id, principal)).toBe(true)
+    }
+    const existing = await f.open('legacy')
+    const selected = await f.open(key, undefined, 'structured')
+    expect(existing.d.log.contextIdentity).toBeUndefined()
+    expect(selected.d.log.contextIdentity?.metadata.contextPipeline).toEqual(pins)
+    expect(selected.d.operations.map((operation) => operation.name)).toContain('code:prompts')
+    expect(selected.hooks.hasContextHooks?.()).toBe(true)
+    expect(selected.hooks.hasCompactionInterceptor?.()).toBe(false)
+    await selected.enqueue('next-turn', {
+      actor: selected.d.actor,
+      content: [{ type: 'text', text: 'Record the earlier inspection.' }],
+    })
+    const turn = await selected.run({ until: 'turn-end', signal: new AbortController().signal })
+    expect(turn.reason, JSON.stringify(turn)).toBe('completed')
+    selected.compaction = new CompactionRunner({
+      plan: async (payload) => {
+        const nodes = payload.getSurface()
+        const first = nodes.find((node) => node.messageKind === 'prompt')!
+        const answer = nodes.find((node) => node.seq > first.seq && node.type === 'assistant/message')!
+        return {
+          summarizeRange: [first.seq, answer.seq],
+          keepFromSeq: nodes.find((node) => node.seq > answer.seq)!.seq,
+          maxTokens: 400,
+          prompts: { system: 'Summarize with evidence.', history: 'Summarize the earlier inspection.' },
+          details: { readFiles: [], modifiedFiles: [] },
+        }
+      },
+      onCompact: async () => undefined,
+    })
+    await selected.requestCompaction({ actor: selected.d.actor, admissionId: 'preset-compact' })
+    await selected.runCompaction()
+    const [summary] = await selected.scan({ type: 'x/core/context-summary', limit: 1 })
+    const failures = await selected.scan({
+      type: ['x/core/compaction-failed', 'x/core/diag'],
+      limit: 20,
+      order: 'desc',
+    })
+    expect(summary, JSON.stringify(failures.map(({ data }) => data))).toBeDefined()
+
+    await f.restart()
+    expect((await f.open('legacy', undefined, 'structured')).d.log.contextIdentity).toBeUndefined()
+    expect((await f.open(key)).d.log.contextIdentity?.metadata.contextPipeline).toEqual(pins)
+  } finally {
+    await f.close()
+  }
+})
 
 it.each(['allowed', 'host entry', 'before builtin'])(
   'dispatches a bundled capture on the v2 worker at %s',

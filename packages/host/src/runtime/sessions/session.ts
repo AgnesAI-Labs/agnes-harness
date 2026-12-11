@@ -536,10 +536,25 @@ export async function createSession(
 
   await workspace?.runtime.verifySession?.(key)
 
+  // The resolved preset has already passed schema validation. Pins select a new root ledger
+  // only; reopen and fork take their format and pins from the existing ledger.
+  let context = opts.context
+  const pins = preset.doc.contextPipeline as SessionStart['contextPipeline']
+  if (!opts.parent && !context?.pins && pins && Object.values(pins).some((value) => value !== 'legacy')) {
+    const [start] = await a.adapters.storage.scan(key, { type: 'session/start', limit: 1 })
+    if (!start) {
+      if (!context)
+        throw new HostError('E_PRESET_UNSUPPORTED', 'contextPipeline requires a worker history context', {
+          detail: { capability: 'contextPipeline', source: name },
+        })
+      context = { ...context, pins }
+    }
+  }
+
   // 5 open: core takes the writer lease and writes session/start. `writerRunId` is required and
   // nothing upstream mints it, so it is minted here when the caller did not bring one.
   const session = await a.kernel.session(key, {
-    ...(opts.context ? { context: opts.context } : {}),
+    ...(context ? { context } : {}),
     ...(opts.roleDelegation
       ? {
           roleDelegation: { ...opts.roleDelegation, filesystem: structuredClone(sandbox.fsPolicy()) },

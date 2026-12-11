@@ -27,9 +27,10 @@ import {
   reserveTreeBudgetHandle,
 } from '../src/child/runtime-budget.js'
 import { freezeStructuredPlan } from '../src/execution/turn/compaction-producer.js'
+import { prepareProjectionContext } from '../src/execution/turn/compaction-projection.js'
 import { rangeLanguage, startPlanning } from '../src/execution/turn/structured-compaction.js'
 import { classifySource } from '../src/execution/turn/summary-origin.js'
-import { HookEngine } from '../src/hooks/engine.js'
+import { HOOK_UNHANDLED, HookEngine } from '../src/hooks/engine.js'
 import { SessionHookPort } from '../src/hooks/port.js'
 import { backgroundCompaction } from '../src/loop/background-compaction.js'
 import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
@@ -308,7 +309,7 @@ async function setup(
   cleanup.push(() => s.close())
   s.compaction = new CompactionRunner({
     plan: async (payload) => {
-      const surface = payload.getSurface()
+      const surface = payload.getSurface().filter((node) => node.messageKind !== 'runtime_context')
       const last = surface.at(-1)!
       return {
         keepFromSeq: last.seq,
@@ -1776,6 +1777,23 @@ it.each([true, false])('freezes discovered resources on a cold primary with room
     source: 'agnes/test',
     trust: 'trusted',
   })
+  const port = installContextPort(s, engine)
+  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: '请继续审查。' }] })
+  await s.run({ until: 'turn-end', signal })
+  expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(fits ? 1 : 0)
+  const rows = await log.scan({ type: 'x/core/context-summary', limit: 1 })
+  expect(rows).toHaveLength(fits ? 1 : 0)
+  if (fits) {
+    const wire = requests.at(-1)!
+    expect(JSON.stringify(wire.messages)).toContain(note)
+    expect(rows[0]!.data).toMatchObject({
+      primaryProjection: { wireStamp: projectionStamp(wire), input: offlineCount(wire) },
+    })
+  }
+})
+
+function installContextPort(s: Awaited<ReturnType<typeof setup>>['s'], engine: HookEngine) {
   const port = new SessionHookPort(engine, {
     context: () => ({
       session: { key: s.key, lane: s.lane, workspaceRoot: '/w' },
@@ -1793,20 +1811,58 @@ it.each([true, false])('freezes discovered resources on a cold primary with room
     compactPlanIgnored() {},
   })
   s.hooks = port
-  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
-  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: '请继续审查。' }] })
-  await s.run({ until: 'turn-end', signal })
-  expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(fits ? 1 : 0)
-  const rows = await log.scan({ type: 'x/core/context-summary', limit: 1 })
-  expect(rows).toHaveLength(fits ? 1 : 0)
-  if (fits) {
-    const wire = requests.at(-1)!
-    expect(JSON.stringify(wire.messages)).toContain(note)
-    expect(rows[0]!.data).toMatchObject({
-      primaryProjection: { wireStamp: projectionStamp(wire), input: offlineCount(wire) },
+  return port
+}
+
+it.each(['structured-sync', 'structured-async'] as const)(
+  'compacts a cold %s request with installed context hooks and prompt contributions',
+  async (summary) => {
+    const { s, turn, log, requests } = await isolatedSummary({
+      summary,
+      previousInput: 3900,
+      repeats: 1250,
     })
-  }
-})
+    await turn('请保留旧记录。')
+    s.preset.compaction.reserveTokens = 512
+    s.preset.model.contextWindow = { primary: 4096 }
+    const preload = vi.fn(() => ({ key: 'skill:review', note: 'REVIEW SKILL' }))
+    s.d.runtimePromptPreloader = preload
+    const engine = new HookEngine({
+      platform: platformFacts(fakeSeams().platform),
+      diag() {},
+      onFailure() {},
+    })
+    const context = vi.fn(() => ({
+      additionalContext: 'CURRENT WORKSPACE RULE',
+      untrustedContext: 'PENDING REMINDER',
+      refreshOnRequest: true,
+    }))
+    engine.on('context', context, { source: 'agnes/test', trust: 'trusted' })
+    const port = installContextPort(s, engine)
+    await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+    s.d.operations.push({
+      name: 'test:prompts',
+      slot: 'core',
+      replay: 'safe',
+      applicable: async () => 'applied',
+      run: async () => ({}),
+      contribute: ({ session }) => ({
+        runtimeContext: { workspace: session.d.cwd },
+      }),
+    })
+
+    await turn('请继续审查。')
+
+    expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toHaveLength(1)
+    expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
+    const wire = requests.at(-1)!
+    expect(JSON.stringify(wire.messages)).toContain('CURRENT WORKSPACE RULE')
+    expect(JSON.stringify(wire.messages)).toContain('PENDING REMINDER')
+    expect(JSON.stringify(wire.messages)).toContain('REVIEW SKILL')
+    expect(context).toHaveBeenCalledTimes(1)
+    expect(preload).toHaveBeenCalledTimes(1)
+  },
+)
 
 it.each(['threshold', 'requested'] as const)(
   'preloads the skill once for cold %s compaction',
@@ -2044,13 +2100,35 @@ it.each(['allowed', 'count refused', 'stale intent'])(
     const { ensureRuntimePreload } = await import('../src/execution/turn/inference.js')
     await ensureRuntimePreload(s, s.op()!.meta.triggerSeq)
     expect(preload).toHaveBeenCalledTimes(1)
+    const engine = new HookEngine({
+      platform: platformFacts(fakeSeams().platform),
+      diag() {},
+      onFailure() {},
+    })
+    const context = vi.fn(() => ({
+      additionalContext: 'AUTHORIZED WORKSPACE CONTEXT',
+      refreshOnRequest: true,
+    }))
+    engine.on('context', context, { source: 'agnes/test', trust: 'trusted' })
+    const observer = vi.fn(() => HOOK_UNHANDLED as never)
+    engine.on('before_compact', observer, {
+      source: 'agnes/hooks-runner',
+      pluginRowId: 'ext:agnes/hooks-runner',
+      trust: 'builtin',
+    })
+    const port = installContextPort(s, engine)
+    await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+    await prepareProjectionContext(s)
     expect(scheduler.producer?.compatible(s)).toBe(true)
     scheduler.start({ input: 930, window: 1000, reserve: 60 }, true)
     await scheduler.wait()
+    expect(context).toHaveBeenCalledTimes(1)
+    expect(observer).not.toHaveBeenCalled()
     if (!refused) {
       expect(scheduler.jobState).toBe('ready')
       expect(await log.scan({ type: 'x/core/context-summary', limit: 2 })).toHaveLength(0)
       expect(await scheduler.apply()).toMatchObject({ kind: 'applied' })
+      expect(observer).toHaveBeenCalledOnce()
     }
     while (scheduler.pending.size) await Promise.all([...scheduler.pending])
     expect(counted).toHaveLength(1)
@@ -2068,6 +2146,7 @@ it.each(['allowed', 'count refused', 'stale intent'])(
       const primary = requests.at(-1)!
       expect(JSON.stringify(primary.messages)).toContain('The historical read is complete')
       expect(JSON.stringify(primary.messages)).toContain('Context permissions changed')
+      expect(JSON.stringify(primary.messages)).toContain('AUTHORIZED WORKSPACE CONTEXT')
       expect(primary.tools.map((t) => t.name)).not.toContain('extra_history')
       expect(replacement!.data).toMatchObject({ primaryProjection: { wireStamp: projectionStamp(primary) } })
     }

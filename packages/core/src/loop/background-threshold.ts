@@ -2,6 +2,7 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type CheckpointPhase, type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
 import { checkpointPrimaryWire } from '../execution/turn/compaction-producer.js'
+import { prepareProjectionContext } from '../execution/turn/compaction-projection.js'
 import {
   compactionSettingsFor,
   compactionTriggerTokens,
@@ -85,6 +86,15 @@ export async function thresholdCheckpoint(
   const strict = policy?.producer?.strictThreshold || policy?.takeoverUnresolved(ph.triggerSeq)
   if (policy?.producer && s.turn?.preload === undefined && s.currentRuntimePromptPreloader()) {
     await ensureRuntimePreload(s, op.meta.triggerSeq)
+    if (stamp !== s.admittedInputStamp || cancelled()) return reclaimCheckpoint(s)
+  }
+  const pin = s.d.log.contextIdentity?.metadata.contextPipeline.summary
+  if (pin && pin !== 'legacy' && ph.continuation === 'need_assistant') {
+    try {
+      await prepareProjectionContext(s)
+    } catch (error) {
+      if (!(error instanceof CoreError && error.code === 'E_BUDGET')) throw error
+    }
     if (stamp !== s.admittedInputStamp || cancelled()) return reclaimCheckpoint(s)
   }
   if (policy?.producer?.strictThreshold) {

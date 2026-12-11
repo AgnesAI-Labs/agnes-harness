@@ -223,6 +223,16 @@ export async function ensureRuntimePreload(s: SessionImpl, triggerSeq: number) {
   }
 }
 
+// A foreground checkpoint can prepare the next primary's hooks before any compaction reads them.
+const preparedHookPrefixes = new WeakSet<NonNullable<TurnMemory['prefix']>>()
+
+export async function preparePrimaryHookContext(s: SessionImpl, ctx: OpContext, history?: ContextHistory) {
+  const turn = s.turn!
+  const prefix = await assembleRequestPrefix(s, ctx, ctx.state!.meta.triggerSeq, history)
+  await appendHookData(s, prefix.untrustedContext)
+  preparedHookPrefixes.add(turn.prefix!)
+}
+
 /** Shared prompt assembly for a primary request and a cold compaction before its first send. */
 export async function assembleRequestPrefix(
   s: SessionImpl,
@@ -316,22 +326,23 @@ export async function assembleRequestPrefix(
     s.preset.name,
     s.preset.disclosure,
     t.snapshot.hash,
-    ...(layered && history
+    ...(history
       ? [history.incarnation, history.lane, history.rendererPolicyHash, history.authEpoch, t.nonce]
       : []),
     sha256Hex(canonicalJson(merged.sections)),
   ])
+  const hooks = s.hooks
   const hookContext =
-    t.prefix?.key === prefixKey
-      ? s.hooks.refreshContext
-        ? await s.hooks.refreshContext(merged.sections)
+    t.prefix?.key === prefixKey && t.prefix.hooks === hooks
+      ? hooks.refreshContext && !preparedHookPrefixes.delete(t.prefix)
+        ? await hooks.refreshContext(merged.sections)
         : structuredClone({
             sections: t.prefix.sections,
             additionalContext: t.prefix.additionalContext,
             untrustedContext: t.prefix.untrustedContext,
           })
-      : await s.hooks.context(merged.sections)
-  t.prefix = { key: prefixKey, ...structuredClone(hookContext) }
+      : await hooks.context(merged.sections)
+  t.prefix = { key: prefixKey, hooks, ...structuredClone(hookContext) }
   merged.sections = hookContext.sections
   if (
     !s.computerUseAllowed({ route: ctx.model.route, model: ctx.model.model }) &&

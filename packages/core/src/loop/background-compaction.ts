@@ -58,6 +58,7 @@ type Boundary = Pick<SideCallExecutionSource, 'turn' | 'startSeq' | 'endSeq' | '
 export type PreparedSummary = {
   basis: FrozenBasis
   plan: Omit<FrozenPlan, 'mode' | 'ticket'>
+  beforeAdopt?(): Promise<boolean>
   /** Render the same C5 segments, then bind the foreground validation on the issued ticket. */
   render(plan: FrozenPlan): Promise<{
     history: ContextHistory
@@ -157,6 +158,7 @@ type Job = {
   trigger: number
   plan?: FrozenPlan
   candidate?: Candidate
+  beforeAdopt?: PreparedSummary['beforeAdopt']
   receipts: Receipt[]
   disposition?: TicketDisposition
   miss?: MissReason
@@ -668,6 +670,7 @@ export class BackgroundCompaction {
         canonicalJson(ids) !== canonicalJson(candidate.attemptIds)
       )
         throw new CoreError('E_ENVELOPE', 'invalid background candidate')
+      job.beforeAdopt = draft.beforeAdopt
       job.candidate = structuredClone(candidate)
       this.state = 'ready'
       clearTimeout(job.timer)
@@ -737,6 +740,10 @@ export class BackgroundCompaction {
   }
   private async commit(job: Job, candidate: Candidate): Promise<CommitResult> {
     try {
+      if (job.beforeAdopt && !(await job.beforeAdopt())) {
+        this.finish(job, 'revoked', 'unsafe', 'skipped-hook')
+        return { kind: 'discarded', reason: 'unsafe' }
+      }
       const result = await this.s.contextWriter.tryCommit(candidate)
       if (result.kind === 'applied') this.finish(job, 'applied', 'adopted', 'adopted')
       else this.finish(job, 'revoked', job.revoked ?? result.reason, 'stale')

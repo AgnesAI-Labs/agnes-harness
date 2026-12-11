@@ -39,3 +39,17 @@ Live notes use the existing request-note path: all text is sanitized and committ
 `additionalContext` is presented as a trusted harness note, so it must only carry text the extension itself wrote. Text a model produced from outside material (tool output, web pages, files) must be returned as `untrustedContext` instead. Core records it as an untrusted `[hook data]` note and wraps it in the untrusted-content envelope, so the model reads it as data and never as an instruction. Both fields have their own 8192-byte limit, so untrusted text cannot crowd out trusted context.
 
 `getSurface()` exposes `messageKind` to distinguish actual input from automatic `runtime_context` notes. Compaction plans selecting user questions should skip those notes.
+
+## Structured compaction
+
+To opt in, add `contextPipeline` to a server-side preset and select it when starting a new session through the daemon. For example, add this field to a preset that extends `standard`.
+
+```yaml
+contextPipeline:
+  assembly: layered
+  results: typed
+  summary: structured-sync
+  refs: scoped-v1
+```
+
+Use `structured-async` for background compaction with a separate compaction model route. Structured compaction uses model routes that can count the rendered request and check the physical send. Sessions keep the settings recorded when they were created, including on resume and fork. Presets that omit this field keep the legacy defaults for new sessions.

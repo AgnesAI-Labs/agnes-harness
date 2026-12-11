@@ -21,7 +21,7 @@ import {
 } from './compaction-commit.js'
 import { engineInput, plannerPayload } from './compaction-input.js'
 import { renderStructured } from './compaction-producer.js'
-import { primaryProjection } from './compaction-projection.js'
+import { prepareProjectionContext, primaryProjection } from './compaction-projection.js'
 import {
   acceptedThreshold,
   compactionSettingsFor,
@@ -158,8 +158,9 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     s.compaction.transientTurn = op.meta.turn
     s.compaction.transientFailures = 0
   }
-  const planning = await startPlanning(s, s.lastSeq, signal)
-  const surface = planning?.surface ?? s.surface()
+  const pin = s.d.log.contextIdentity?.metadata.contextPipeline.summary
+  const structured = pin !== undefined && pin !== 'legacy'
+  let planning: Planning | undefined
   const tokensBefore = contextTokens(s)
   const primary = resolveModel(s, 'primary')
   const contextWindow = contextWindowFor(s, primary.route, primary.model)
@@ -169,15 +170,20 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
   try {
     // Even an empty plan must check the fixed prompt cost before quoting a budget exception.
     // When a primary request already ran, this just returns its saved prefix.
-    if (planning) await ensureRuntimePreload(s, op.meta.triggerSeq)
-    currentPrefix = await primaryPrefix(s, !!planning)
+    if (structured) {
+      await ensureRuntimePreload(s, op.meta.triggerSeq)
+      await prepareProjectionContext(s)
+      planning = await startPlanning(s, s.lastSeq, signal)
+    }
+    currentPrefix = await primaryPrefix(s, planning?.history)
   } catch (error) {
-    if (planning && error instanceof CoreError && error.code === 'E_BUDGET')
+    if (structured && error instanceof CoreError && error.code === 'E_BUDGET')
       return leaveWithoutEffect(s, op, error.message)
     if (!(error instanceof HookBlockedError)) throw error
     await s.endTurn('blocked', { error: { code: 'HOOK_BLOCKED', message: error.reason } })
     return { phase: 'terminal', reason: 'blocked' }
   }
+  const surface = planning?.surface ?? s.surface()
   const fixedInstructions = {
     system: currentPrefix.sections.map((section) => section.text).join('\n\n'),
     tools: currentPrefix.tools,
@@ -231,8 +237,9 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
   )
   let plan: CompactionPlan | null
   try {
+    const { summaryLanguageFor: _language, ...hookPayload } = payload
     const selected = s.hooks.beforeCompact
-      ? await s.hooks.beforeCompact(payload)
+      ? await s.hooks.beforeCompact(hookPayload)
       : ({ kind: 'unhandled' } as const)
     const input = await engineInput(
       s,
