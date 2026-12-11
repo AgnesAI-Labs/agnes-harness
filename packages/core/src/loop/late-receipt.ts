@@ -1,5 +1,5 @@
 import { chargeToMicrocredits } from '@agnes/core-child-control/child/credits'
-import type { CompactionTicket, MissReason } from '@agnes/core-common/context-pipeline'
+import type { CompactionTicket, DiscardReason, MissReason } from '@agnes/core-common/context-pipeline'
 import { isDiscardReason, parseTicketId, ticketId } from '@agnes/core-common/context-pipeline'
 import type { EventInput } from '@agnes/core-common/types'
 import { CoreError, type Event } from '@agnes/core-common/types'
@@ -296,6 +296,8 @@ async function recoverAtCut(s: SessionImpl, rows: Event[], cut: number, groups: 
   type Settled = { reason: TicketDisposition; credits: number; completed: number }
   const settled = new Map<string, Settled>()
   const final = new Map<string, { reason: TicketDisposition; completed: number }>()
+  // A foreground ticket's own reason; it does not count toward the background history.
+  const syncEnd = new Map<string, TicketDisposition>()
   const disposition = new Map<
     string,
     { reason: TicketDisposition; completed: number; credits: number | null }
@@ -386,7 +388,8 @@ async function recoverAtCut(s: SessionImpl, rows: Event[], cut: number, groups: 
         d.completed > completed
       )
         throw new CoreError('E_RELATION', 'invalid summary ticket audit')
-      final.set(d.ticketId, { reason: d.reason, completed: d.completed })
+      if ((d as { sync?: unknown }).sync === true) syncEnd.set(d.ticketId, d.reason)
+      else final.set(d.ticketId, { reason: d.reason, completed: d.completed })
     }
     if (row.type !== DISPOSITION) continue
     const d = row.data as {
@@ -422,7 +425,7 @@ async function recoverAtCut(s: SessionImpl, rows: Event[], cut: number, groups: 
     const prior = disposition.get(segment.effectId)
     const reason =
       s.d.log.contextReplaceSeq(incarnation, s.lane, id) === undefined
-        ? (final.get(id)?.reason ?? prior?.reason ?? 'stale')
+        ? (final.get(id)?.reason ?? syncEnd.get(id) ?? prior?.reason ?? 'stale')
         : 'adopted'
     const group = groups.get(segment.effectId)!
     if (!group.some((r) => r.seq === intentSeq && r.type === 'effect/intent'))
@@ -451,7 +454,8 @@ async function recoverAtCut(s: SessionImpl, rows: Event[], cut: number, groups: 
     }
     if (!complete || version !== group.length) {
       const raw = saved.map((data) => s.ev(USAGE, JSON.parse(data), { ignorable: true }))
-      credits = (await reconcileCompactionReceipt(s, ticket, segment, reason, raw, undefined, false, group))
+      const miss = syncEnd.has(id) && reason !== 'adopted' ? 'failed' : undefined
+      credits = (await reconcileCompactionReceipt(s, ticket, segment, reason, raw, miss, false, group))
         .credits
     }
     if (sync) continue
@@ -513,6 +517,21 @@ function supplementalUsage(rows: Event[], attempts: Event[], raw: readonly Event
     if (add) supplemental.push({ ...add, sourceEventSeqs: [attempt.seq] })
   }
   return supplemental
+}
+
+/** Why a foreground ticket that spent a paid attempt was not adopted, for its later disposition. */
+export async function recordSyncTicketEnd(
+  s: SessionImpl,
+  ticket: Pick<CompactionTicket, 'incarnation'> & Parameters<typeof ticketId>[0],
+  reason: DiscardReason,
+) {
+  await s.append([
+    s.ev(
+      TICKET_AUDIT,
+      { incarnation: ticket.incarnation, ticketId: ticketId(ticket), reason, completed: 0, sync: true },
+      { ignorable: true },
+    ),
+  ])
 }
 
 /** May run after the source turn ended. The raw terminal can arrive after logical revocation.

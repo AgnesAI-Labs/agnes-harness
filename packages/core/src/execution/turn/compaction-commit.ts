@@ -3,6 +3,7 @@ import { type OpStateObj, type OpStatePhase, withPhase } from '@agnes/core-commo
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionOutput } from '@agnes/extension-api'
+import { recordSyncTicketEnd } from '../../loop/late-receipt.js'
 import { onCompactionCommitted, replaceMode } from '../../refinement/triggers.js'
 import { renderDurableSections } from '../../request/durable-context.js'
 import { requirePrimaryRecount } from '../../request/projected-primary.js'
@@ -227,6 +228,8 @@ async function commitReplace(
         if (issued.excerpt && result.reason === 'invalid-output')
           throw new CoreError('E_ENVELOPE', 'deterministic excerpt fails the text contract')
         const settle = events.find((e) => e.type === 'effect/settled')
+        if (!issued.excerpt && issued.attemptIds.length)
+          await recordSyncTicketEnd(s, issued.plan.ticket, result.reason)
         if (!issued.excerpt && 'recoverable' in result && result.recoverable && settle)
           return recoverExcerpt(s, a, result.reason, settle, call)
         if (settle)

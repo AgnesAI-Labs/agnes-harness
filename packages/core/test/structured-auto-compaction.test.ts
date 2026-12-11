@@ -2747,3 +2747,31 @@ it.each(['priced', 'unpriced'] as const)(
     expect(session.lastSeq).toBe(head)
   },
 )
+
+it('records why a paid summary was replaced by the deterministic excerpt', async () => {
+  const { s, turn, compact, log } = await isolatedSummary({
+    output: '进展：保留委托原文。',
+    receiptSpool: true,
+  })
+  await turn('保留旧记录。')
+  const [summary] = await compact('format')
+  console.log(
+    'DBGF',
+    JSON.stringify(
+      (await log.scan({ fromSeq: 1, limit: 200 }))
+        .filter((r) => r.type.startsWith('x/core/compaction') || r.type === 'x/core/context-summary')
+        .map((r) => [r.type, JSON.stringify(r.data).slice(0, 200)]),
+    ),
+  )
+  expect(JSON.stringify(summary)).toContain('[... truncated]')
+  await s.catchUpSummaryReceipts!(true)
+  const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })
+  const dispositions = await log.scan({ type: 'x/core/compaction-disposition', limit: 4 })
+  expect(dispositions.map((r) => r.data)).toEqual([
+    expect.objectContaining({
+      effectId: (attempt!.data as { effectId: string }).effectId,
+      reason: 'invalid-output',
+      miss: 'failed',
+    }),
+  ])
+})
