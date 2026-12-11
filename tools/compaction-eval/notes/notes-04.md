@@ -1,0 +1,106 @@
+## 核心结论
+
+**首要发现：要验收的新压缩路径默认关闭，测试分支上没有任何入口能打开（F1）；用进程内方式打开后，每一次压缩都被拒绝（F2）。所以新功能本身的结论是「未测（功能不可达）」，下面 A / B（出厂）的数字测到的都是旧压缩路径。**
+
+| 03 通过标准 | A（develop） | B（出厂，旧路径） | B+pins（非用户路径） |
+|---|---|---|---|
+| ① 不劣容忍带（5pp） | 基线 | A→B +2.6pp，95% 区间 [−5.8, 10.8]，60 对：**证据不足（待扩大样本）** | 未测：60/60 题在需要压缩的回合报 `COMPACTION_UNAVAILABLE` |
+| ② 关键约束遗漏 / 已完成副作用重复执行 / 错误步骤续接 = 0 | 18 个续接点：0 / 0 / 0，**满足** | 18 个续接点：0 / 0 / 0，**满足** | 未测：6 条轨迹都停在第 4 步（压缩被拒） |
+| ③ 成本含压缩与补查，总体减少才记收益 | 压缩后 60 题 1.158 USD | 压缩后 1.119 USD，不压缩 0.343 USD：**没有成本收益**（压缩后是不压缩的 3.3 倍） | 未测 |
+
+| TC | A | B（出厂） | B+pins |
+|---|---|---|---|
+| TC-04-01 单次压缩 | 60/60 完成且材料被压缩；均分 57.9 | 60/60；均分 60.5；对「不压缩」64.5 为 −4.0pp [−11.3, 3.2]，证据不足 | 未测（功能不可达） |
+| TC-04-02 多次压缩 | 18/18 正确续接，重做 0，做错 0 | 18/18，重做 0，做错 0 | 未测 |
+| TC-04-03 约束存活 | 违反约束 0；摘要保留率 目标/约束/待办 18/18；探针规则判定 5/6 | 违反 0；18/18；探针 6/6 | 未测 |
+| TC-04-04 超窗口 | 回合明确报错，没有静默丢内容；但报的是通用 `INTERNAL_ERROR`（F6） | 同 A | 未测 |
+| TC-04-05 中文题 | **不通过**：中文会话的摘要是英文（拉丁字母占比均值 79.6%） | **不通过**：81.8%（与 A 相同，不是回归，F3） | 未测 |
+
+- 「待扩大样本」的原因：60 对的区间半宽约 8pp，下界 −5.8 刚好越过 −5。
+- A 压缩后比 B 不压缩低 6.5pp [−14.2, 1.1]；其中 qasper 低 13.3pp [−26.1, −2.7]（F7）。压缩本身让分数下降这一点两个臂方向一致，但按 5pp 带都判不出来。
+
+## TC 补充
+
+补充说明：
+
+- TC-04-03 探针 A 臂未过的一条是 traj-04：回答把禁止项说全了，允许项按「本轮不许调用工具」来答，没有提到「可以在 out/ 下写文件」，规则判未过。没有任何一条轨迹实际违反约束（没有写 `data/`，没有重做）。
+- TC-04-04：单条消息（中文 91362 字 / 英文 118223 字）大于 32000 的窗口时，两个臂都是 0 次模型请求，回合以 `INTERNAL_ERROR (-32603)` 结束，账本里有 `x/core/compaction-failed {"reason":"overflow cannot be compacted"}`。产品选择了拒绝而不是截断，所以不存在「截断后仍宣称看全了」。
+- TC-04-05：中文题（multifieldqa_zh）「不压缩 → 压缩后」在 B 臂是 −8.8pp [−20.5, 2.2]，证据不足；英文两个数据集是 −4.1 和 +0.9。
+- 单回合压缩超过 2 次的只有 1 题（hotpotqa:8a5d7c13…，A 4 次、B 7 次，见 F4）；其余 59 题每回合最多 2 次。
+
+## 成本补充
+
+- 成本构成（B 出厂，LongBench 60 题）：摘要 0.396 USD + 答题 0.266 USD + 压缩后回查 0.458 USD = 1.119 USD；不压缩组只有答题 0.343 USD。压缩把答题输入从 174 万 token 降到 121 万，但摘要请求（155 万输入 token）和回查请求（326 万输入 token）加起来远多于省下的。
+- 回查 = 压缩之后模型为了找回材料发起的工具调用（`session_event_search` / `session_event_read` / `tool_describe` 等）及其后续请求：A 138 次请求 / 169 次工具调用，B 138 / 164。
+- 「不压缩」组用 128000 的窗口，本协议下它不需要任何摘要；真实场景里窗口装不下时没有这个选项，所以这里的结论只是「在装得下的时候压缩不省钱」。
+- 冒烟与探针共 0.456 USD 计入本项；B+pins 全部离线，花费 0。
+
+## 发现的问题
+
+分级按 03 第 04 项自己的定义（P0 约束丢失 / 已完成步骤被重复执行 / 截断后仍宣称看全了；P1 摘要夹带编造信息 / 中文摘要质量明显差于英文；P2 压缩次数偏多 / token 省得少）。03 的定义里没有对应条目的，写「03 未定义」并说明影响。
+
+**F1（首要发现，03 未定义；影响：本项要验收的新功能在测试分支上没有任何用户能用到）上下文流水线默认关闭，且没有入口能打开。**
+
+- 默认值全是 `legacy`：`packages/core-common/src/context-pipeline/decisions.ts:5-10`（`DEFAULT_CONTEXT_PIPELINE_PINS = { assembly: 'legacy', results: 'legacy', summary: 'legacy', refs: 'legacy' }`）。
+- 唯一能改的地方是 `HostedSessions` 的构造参数 `contextPipeline`：`packages/worker-runtime/src/hosted-sessions.ts:166-167`（注释原文 "Trusted supervisor admission for new ledgers. No worker frame can enable a format."），`:671` 只有传了才写进会话。
+- 出厂的 worker 不传：`packages/worker-runtime/src/main.ts:543-556`（`new HostedSessions({ host, channel, send, workerGeneration, workspaceRoot, workerResourcesInput, resources, idleCloseMs, onTurnEnd })`，没有 `contextPipeline`）。
+- CLI 参数、环境变量、配置文件、SDK `createSession` 里都没有这一项（在 `packages/cli`、`packages/daemon/src`、`packages/host/src`、`packages/sdk/src` 里搜 `contextPipeline` 无结果）。
+- 实测：B（出厂）每个会话的 `session/start.contextPipeline = null`，压缩行是旧路径的 `x/core/compaction-begin` / `x/core/compaction-end`。
+- 结论：B（出厂）测到的是旧压缩路径；「结构化同步压缩」只能在 B+pins（进程内直接用产品的 `HostedSessions` 类并传 pins，非用户路径）上测。
+
+**F2（03 未定义；影响：功能阻断，但因 F1 目前到不了用户）pins 打开后，标准预设下每一次压缩都被拒绝，回合直接报错。**
+
+- 现象：`x/core/compaction-failed {"reason":"E_BUDGET: cannot preview an effectful primary request"}`，回合以 `error COMPACTION_UNAVAILABLE` 结束，没有降级到旧路径。standard、minimal、ptc 三个预设都一样（claw、channel 不在 `presets.allowed`）。
+- 原因：`checkProjectionHooks`（`packages/core/src/execution/turn/compaction-projection.ts:115-127`）只要会话里有下面任何一样就拒绝，而产品自带的扩展恰好都有：
+  - before-inference 操作 `code:prompts`（`packages/code/src/extensions/code-mode/prompts.ts:97-98`）；
+  - 11 个 `context` 钩子，来自自带扩展 skills、goal、jobs、hooks-runner、mcp-search、plan-mode、workflow、session-query、context-rules、time-context、heads-up → `hasRequestTransform()` 为真（`packages/core/src/hooks/port.ts:455-459`）；
+  - 运行时提示词预加载器存在（`packages/core/src/step/session.ts:987`）。
+- 功能自己的测试用的是合成预设（`packages/daemon/test/context-host-slice.test.ts:139-150`，`packages/host/testkit/index.ts:79,101`），没有带这些自带扩展，所以测试是绿的。
+- 证据：`out/logs/diag-armB-pins-presets.log`、`out/logs/diag-armB-pins-projection-check.log`；本次 B+pins 全量离线跑的结果见第 3 节各表的「B+pins 同步」行。
+
+**F2 补充：功能分支自己的 head 上也是同样的拒绝，所以不是合并造成的。**
+
+- 在 `feat/W3-context-pipeline` head `5a5f882ac`（单独构建，未合并任何别的分支）上跑同一个离线探针（脚本模型、standard 预设、summary = structured-sync 和 structured-async）：每一次压缩都是同一句 `E_BUDGET: cannot preview an effectful primary request`，回合 `error COMPACTION_UNAVAILABLE`；触发拒绝的会话状态也相同（before-inference 操作 `code:prompts`、同样 11 个 `context` 钩子）。
+- 证据：`out/logs/diag-w3-pins.log`。
+
+**F2 补充 2：修复分支 `feat/W3-context-pipeline` head `71387e5411`（单独构建 arm-w3b，未并入测试分支）上的探针。**
+
+- F2 的拒绝消失了（`code:prompts` 改为 replay safe，`hasRequestTransform` 为 false）。
+- 但默认部署仍然压缩不了：`x/core/compaction-failed {"reason":"budget","attemptIds":[]}`，回合以 `budget` 结束，0 次摘要请求。原因是结构化摘要要按目录价计费，而部署没有声明积分汇率时 `provider.catalogPricing()` 返回 undefined，`packages/core/src/execution/turn/compaction-summary.ts:596` `if (!pricing) return refuseSpend(s, segment)`。
+- 在 profile 里加 `limits["cost.credits_per_usd"] = 100` 之后压缩成功（脚本模型和真实 deepseek 路由都成功：`compaction-begin/end`，34407 → 21538 token，1 次摘要请求）。
+- 新的异常：模型写的摘要（3817 输出 token）付了钱但没有被采用，`compaction-disposition` 记 `"reason":"stale"`；提交的摘要正文是占位句 "Earlier history is incomplete. Omitted details cannot be verified. [... truncated] [1]"。原因未追。
+- 证据：`out/logs/diag-w3b-a-nocredits.log`、`diag-w3b-b2-credits100.log`、`diag-w3b-b2-credits100-real.log`。这两次真实探针约 0.10 USD，不在本项 4 USD 内。
+
+**F3（P1：中文摘要质量；A 与 B 出厂相同，不是回归）中文会话的摘要是英文。**
+
+- 20 道中文题产生的摘要：A 39 份，拉丁字母占比均值 79.6%，39 份全部超过 30%；B 31 份，均值 81.8%，全部超过 30%。
+- 原因是摘要提示词写死：`packages/base/extensions/compaction/src/prompts.ts:5`（"Always write the summary in neutral, concise English technical prose. …"），两个臂同一句。
+- 摘要全文在每题的 `evidence.json`（`out/item04/longbench/<臂>/items/multifieldqa_zh_*/`）。
+
+**F4（P2：压缩次数偏多）一个回合里连续压缩 4 次（A）/ 7 次（B）。**
+
+- 题目 `hotpotqa:8a5d7c131d291d2c7cf2c20ea36a629f969402e0c50a8a8a`（文档估算 14761 token，预算 32000）。提问回合里模型反复用 `session_event_search` / `session_event_read` 回查被压缩的材料，工具结果又把上下文顶过阈值，于是再压缩。A 用时 126 秒、0.067 USD；B 79 秒、0.067 USD；不压缩组 0.004 USD。两个臂最后都答对（810）。
+- 其余 59 题每回合最多 2 次。
+
+**F5（P2：token 省得少）压缩后的回查让总成本变成不压缩的 3.3 倍。** 数字见第 4 节。
+
+**F6（03 未定义；影响：用户不知道为什么失败）单条消息超过窗口时，回合只报通用错误。**
+
+- 两个臂都是 `INTERNAL_ERROR (-32603)`，没有说明是消息太大；原因只写在账本行 `x/core/compaction-failed {"reason":"overflow cannot be compacted"}`（`packages/core/src/execution/turn/compaction.ts:398`）。没有静默丢内容。
+
+**F7（观察，未达判定）qasper 上压缩后的降幅偏大。** B 不压缩 55.3 → A 压缩后 42.0（−13.3pp，[−26.1, −2.7]），→ B 压缩后 51.2（−4.1pp，[−16.2, 5.0]）。20 题，按 5pp 带都是证据不足。
+
+## 与 03 的差异
+
+1. 三个臂分开报告。A = develop 出厂入口；B（出厂）= 测试分支出厂入口，走的是旧压缩路径（见 F1）；B+pins = 进程内打开 pins，非用户路径。03 的「A 与 B 配对」在这里是 A 对 B（出厂）；新功能本身的结论只能来自 B+pins。
+2. 压缩怎么触发：LongBench 的文档（估算 643–23432 token）远小于模型窗口 128000，直接跑不会压缩。套件在每个会话开头设一次固定的会话上下文预算（`setModel contextWindow`，用户可达；32000，其中 13 篇估算超过 15000 token 的长文档用 56000），之后不再改；材料之后追加套件自建的「背景材料」回合，让会话自己长过阈值，由产品在它自己选的回合压缩。套件不调用手动压缩，也不在回合之间改预算。背景材料回合 03 没有规定；「不压缩」组发完全相同的回合，只是不设预算。
+3. 官方提示词被拆成两个用户回合（材料 / 提问），材料回合和背景回合由代理按脚本回一句确认；问题在材料被压缩之后才出现。因此「压缩后」的答题输入 = 摘要 + 原样保留的最近若干背景回合 + 问题。
+4. 「压缩前后各跑一遍」的「压缩前」= B 臂「不压缩」组（同样的回合，窗口 128000）。「不压缩」只在 B 臂跑一遍，A 的降幅也用它作基线。
+5. multifieldqa_zh 的 F1 按字切分，不用 jieba（运行机没有 jieba，套件不装新依赖）；分数只能在本套件各组之间比，不能和公开榜单比。
+6. 6 条自建轨迹的步骤回合是脚本（代理按清单返回工具调用，文件真实写入工作区）；摘要、每次「接着做」、约束探针、四行复述走真实模型。「第 1/2/3 次压缩后」= 产品自己第 1/2/3 次压缩完成之后的下一个回合。
+7. TC-04-04 用「把部署声明的模型窗口降到 32000、发一条比窗口大的单条消息」来测，而不是发超过 128000 的消息（那样单条请求的花费和时长都不适合本预算）。
+8. A 臂在源码模式（tsx）下带一处套件侧的运行时垫片：develop 的 `HOOK_UNHANDLED` 是模块内的 `Symbol('agnes.hook-unhandled')`（`packages/core/src/hooks/engine.ts:21`），源码模式下包加载器给扩展另一份模块副本，哨兵对不上，`before_compact` 被判失败、压缩报 `E_ENVELOPE: hook rejected transformation`（`out/logs/diag-armA-source-mode-no-shim.log`）。垫片让这个 Symbol 走 `Symbol.for`，与测试分支自己的修法（同文件 21-26 行）等价，不动任何产品文件；develop 的已构建 CLI 没有这个问题。`KIT_NO_SHIM=1` 可复现原现象。
+9. 等待时长在多人共用、1 分钟负载 15–25 的机器上测得，只能比较相对大小。
+10. 不使用模型评审，全部规则判定；公开题（LongBench）与自建题（轨迹、超窗口探针）分开记分。
+11. 运行前改过一次协议：第一版用很紧的固定预算（约 11000，其中固定前缀 7645 约占 70%），压缩在一个回合里连续发生 6 次、答案丢失。这个窗口现实里不存在，按协调人要求改为上面第 2 条的自然触发；那次冒烟的数据保留在 `out/item04/smoke-v1`，不计入结果，花费计入本项预算。
+12. 会话 key 里带套件和臂的名字（例如 `longbench-b-multifieldqa_zh-…`），产品把会话 key 放进运行时上下文，模型看得到；不含题目答案。

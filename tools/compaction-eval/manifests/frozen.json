@@ -1,0 +1,76 @@
+{
+ "schema": "compaction-eval/frozen/v1",
+ "frozenAt": "2026-12-11",
+ "note": "Everything a run depends on, by sha256. Material files are generated on the run machine from the manifests and checked against materialSha256.",
+ "model": {
+  "id": "deepseek-v4.1-flash-1017",
+  "contextWindow": 128000,
+  "runConfig": "run-config.tokenhub.json (kept outside the repository)"
+ },
+ "arms": {
+  "a": "develop 94e65de5c",
+  "b": "feat/1212-w3-combined 1a81884116",
+  "bpins": "same checkout as b, in-process HostedSessions with contextPipeline pins"
+ },
+ "budgets": {
+  "session": 32000,
+  "longbenchLongDocument": {
+   "overEstTokens": 15000,
+   "budget": 56000
+  },
+  "ruler": {
+   "16k": 36000,
+   "32k": 56000,
+   "64k": 90000,
+   "128k": 100000,
+   "128kParts": 4
+  },
+  "windowProbeProfileWindow": 32000,
+  "maxBackgroundTurns": 30,
+  "backgroundTurnsPerTrajectoryStep": 2
+ },
+ "statistics": {
+  "marginPp": 5,
+  "bootstrap": {
+   "resamples": 10000,
+   "seed": 20261211,
+   "interval": 0.95
+  },
+  "rulerDecayLimitPp": 10,
+  "zhLatinShareMixed": 0.3
+ },
+ "manifests": {
+  "failure-15.json": "90889464ea2d29fab54c2c3945d0ef53a57afec8e25edb5a4910af4e860c366a",
+  "longbench-60.json": "4c2a3af8f082ddfc11b714ceffd801c71248ac60ed03edf963e9c48ef83928f4",
+  "longbench-prompts.json": "beca31464cf62bfb535a7c28224e4bef26dcfd024eb1e23c8f4990690b03829f",
+  "ruler-40.json": "49e464162f8b5fc337d33771350c12a1527d747986b94296dd57b0505ca594ad",
+  "trajectories-6.json": "c12501b2fbcbea465e75cb89f0e21898daee8ccd57e4c37668658266a0459c41"
+ },
+ "material": {
+  "longbench-60.jsonl": "75aa97189d3723f93fd5141ef3a2cfe2c05147466a45050f8d59d2601d4e64b8",
+  "ruler-40.jsonl": "182194a459e910d644d52c8ab8696f1b1523324aaeef4a403a4486ed0aaecb97"
+ },
+ "upstream": {
+  "LongBench": {
+   "repo": "https://github.com/THUDM/LongBench",
+   "commit": "2e00731f8d0bff23dc4325161044d0ed8af94c1e",
+   "hfRevision": "5e628be450b7e67fb7ae6e201bd6d8f7056f7672",
+   "dataZipSha256": "cb45b11a4133c6bc1d6a44b0f8e701335ff1e543195db1103472e575857f7f64",
+   "promptFileSha256": "56d22ad4f382169c2b8a11ff4c982a4a1bea096c8152b0f0b85b64686b157c30"
+  },
+  "RULER": {
+   "repo": "https://github.com/NVIDIA/RULER",
+   "commit": "db43f92ff634bbce1c33d1fb15858aec4bba509a",
+   "license": "Apache-2.0"
+  }
+ },
+ "scorers": {
+  "score_longbench.py": "ac85737bb3842ab19fa6db1d7a2287b7794d8c7fb8710754c6dcd034fc7cdf25",
+  "score_ruler.py": "c38fa3aa02eb99366c67419a1bc4a6b6b2f77104ed56084cb0637627d6a98044"
+ },
+ "generators": {
+  "prepare_longbench.py": "f0e838171da730ea49a3c9feba0477f5965f0acbf06c9af0704d874b3c075399",
+  "gen_ruler.py": "4fcb5ca9310bcc9775f7ff2c5959e9d90ad536b47f55c064ef0f604b8057bb96",
+  "build_selfbuilt.py": "9e08c352284870cd14590ec10f2b5ec0ae6e71de0d389ea479a94690311a7060"
+ }
+}

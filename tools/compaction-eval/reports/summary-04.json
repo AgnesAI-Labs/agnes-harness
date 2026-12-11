@@ -1,0 +1,1653 @@
+{
+ "generatedAt": "2026-12-11T09:33:25.114Z",
+ "marginPp": 5,
+ "spentUsd": 3.5105610100000058,
+ "longbench": {
+  "arms": {
+   "a": {
+    "n": 60,
+    "completed": 60,
+    "compacted": 60,
+    "neverCompacted": 0,
+    "brokenTurns": 0,
+    "stages": "",
+    "scored": 60,
+    "mean": 57.94383333333333,
+    "by": {
+     "multifieldqa_zh": {
+      "n": 20,
+      "scored": 20,
+      "mean": 60.8365
+     },
+     "qasper": {
+      "n": 20,
+      "scored": 20,
+      "mean": 42.0265
+     },
+     "hotpotqa": {
+      "n": 20,
+      "scored": 20,
+      "mean": 70.96849999999999
+     }
+    },
+    "fillersMedian": 10,
+    "fillersMax": 17,
+    "spread": {
+     "items": 60,
+     "total": 86,
+     "min": 1,
+     "median": 1,
+     "max": 5,
+     "histogram": {
+      "1": 43,
+      "2": 10,
+      "3": 6,
+      "5": 1
+     },
+     "turnsOver2": [
+      {
+       "id": "hotpotqa:8a5d7c131d291d2c7cf2c20ea36a629f969402e0c50a8a8a",
+       "maxInTurn": 4,
+       "perTurn": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        4
+       ]
+      }
+     ],
+     "failedRows": 0
+    },
+    "summary": {
+     "requests": 92,
+     "input": 1632826,
+     "output": 171183,
+     "cacheRead": 907520,
+     "usd": 0.44766032,
+     "ms": 1103531
+    },
+    "answer": {
+     "requests": 60,
+     "input": 1214887,
+     "output": 17865,
+     "cacheRead": 374144,
+     "usd": 0.27284219,
+     "ms": 221806
+    },
+    "follow": {
+     "requests": 138,
+     "input": 2997681,
+     "output": 31045,
+     "cacheRead": 2027776,
+     "usd": 0.43796817,
+     "ms": 391134
+    },
+    "lookupCalls": 169,
+    "questionMs": [
+     34889,
+     50719,
+     4048,
+     2829,
+     93843,
+     2603,
+     34193,
+     56868,
+     54890,
+     91076,
+     35410,
+     18913,
+     3497,
+     2424,
+     2735,
+     11313,
+     2280,
+     8476,
+     63504,
+     2480,
+     4675,
+     2207,
+     4502,
+     3791,
+     3299,
+     3753,
+     3187,
+     3053,
+     8910,
+     2151,
+     6840,
+     43639,
+     2335,
+     70228,
+     52157,
+     2921,
+     52772,
+     75777,
+     6322,
+     106145,
+     6263,
+     4204,
+     2719,
+     2387,
+     8421,
+     3142,
+     35724,
+     3263,
+     12747,
+     2166,
+     2140,
+     4607,
+     126202,
+     5023,
+     2285,
+     2464,
+     2399,
+     4695,
+     2413,
+     4032
+    ],
+    "summaryMs": [
+     16267,
+     29435,
+     10025,
+     8743,
+     60100,
+     11420,
+     26265,
+     43404,
+     35159,
+     53232,
+     19220,
+     11394,
+     15366,
+     13017,
+     12044,
+     10530,
+     7797,
+     8909,
+     28940,
+     11074,
+     5487,
+     13374,
+     10660,
+     15665,
+     11258,
+     8237,
+     7111,
+     11613,
+     6127,
+     7618,
+     12041,
+     30378,
+     9233,
+     50089,
+     28674,
+     19284,
+     32283,
+     69865,
+     8501,
+     77240,
+     12629,
+     9964,
+     9158,
+     9910,
+     10717,
+     8415,
+     27291,
+     11440,
+     6874,
+     13867,
+     11409,
+     7196,
+     31089,
+     5538,
+     6153,
+     13102,
+     12307,
+     11782,
+     11521,
+     6087
+    ],
+    "compactionTurnMs": [
+     11899,
+     9407,
+     11053,
+     9673,
+     12181,
+     12579,
+     16365,
+     14177,
+     10010,
+     8273,
+     13914,
+     25755,
+     21972,
+     14618,
+     12994,
+     11455,
+     8864,
+     10144,
+     11086,
+     13362,
+     6965,
+     15053,
+     12499,
+     19419,
+     14445,
+     10554,
+     7909,
+     13034,
+     6947,
+     8998,
+     13310,
+     12109,
+     9971,
+     14121,
+     14887,
+     21387,
+     13807,
+     13292,
+     9404,
+     14533,
+     15104,
+     14108,
+     11315,
+     12194,
+     13127,
+     9744,
+     11889,
+     14590,
+     9831,
+     15848,
+     14155,
+     8414,
+     10502,
+     7895,
+     7002,
+     14852,
+     13546,
+     13143,
+     12854,
+     7150
+    ],
+    "usd": 1.1584706800000004,
+    "infraReruns": 0,
+    "errors": [],
+    "tokensBefore": 28366.04651162791,
+    "tokensAfter": 20260.116279069767,
+    "summaryChars": 5699.872093023256
+   },
+   "b": {
+    "n": 60,
+    "completed": 60,
+    "compacted": 60,
+    "neverCompacted": 0,
+    "brokenTurns": 0,
+    "stages": "",
+    "scored": 60,
+    "mean": 60.52300000000002,
+    "by": {
+     "multifieldqa_zh": {
+      "n": 20,
+      "scored": 20,
+      "mean": 58.2245
+     },
+     "qasper": {
+      "n": 20,
+      "scored": 20,
+      "mean": 51.2375
+     },
+     "hotpotqa": {
+      "n": 20,
+      "scored": 20,
+      "mean": 72.107
+     }
+    },
+    "fillersMedian": 10,
+    "fillersMax": 17,
+    "spread": {
+     "items": 60,
+     "total": 82,
+     "min": 1,
+     "median": 1,
+     "max": 8,
+     "histogram": {
+      "1": 47,
+      "2": 9,
+      "3": 3,
+      "8": 1
+     },
+     "turnsOver2": [
+      {
+       "id": "hotpotqa:8a5d7c131d291d2c7cf2c20ea36a629f969402e0c50a8a8a",
+       "maxInTurn": 7,
+       "perTurn": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        7
+       ]
+      }
+     ],
+     "failedRows": 0
+    },
+    "summary": {
+     "requests": 86,
+     "input": 1553917,
+     "output": 134317,
+     "cacheRead": 858368,
+     "usd": 0.39563269,
+     "ms": 886153
+    },
+    "answer": {
+     "requests": 60,
+     "input": 1210340,
+     "output": 18109,
+     "cacheRead": 403456,
+     "usd": 0.26602050000000005,
+     "ms": 223439
+    },
+    "follow": {
+     "requests": 138,
+     "input": 3256368,
+     "output": 30354,
+     "cacheRead": 2275456,
+     "usd": 0.45751756,
+     "ms": 389450
+    },
+    "lookupCalls": 164,
+    "questionMs": [
+     19526,
+     41299,
+     3372,
+     2136,
+     16576,
+     8863,
+     61709,
+     71891,
+     5826,
+     63461,
+     8566,
+     8832,
+     2956,
+     5169,
+     2535,
+     6752,
+     39780,
+     10681,
+     44214,
+     1920,
+     2805,
+     2020,
+     2413,
+     9760,
+     2246,
+     2730,
+     2660,
+     214853,
+     7193,
+     4477,
+     2391,
+     35979,
+     3871,
+     5794,
+     2847,
+     2325,
+     70411,
+     31541,
+     2329,
+     38874,
+     3692,
+     2269,
+     3182,
+     1860,
+     1959,
+     4613,
+     39018,
+     2428,
+     14137,
+     3559,
+     2546,
+     16792,
+     79303,
+     3344,
+     2262,
+     2687,
+     8404,
+     2727,
+     3113,
+     26849
+    ],
+    "summaryMs": [
+     8766,
+     22205,
+     11122,
+     10422,
+     10928,
+     9235,
+     26548,
+     69754,
+     15140,
+     47200,
+     7764,
+     11790,
+     5736,
+     12303,
+     8360,
+     6942,
+     26086,
+     12062,
+     24528,
+     12061,
+     15875,
+     9186,
+     7773,
+     9373,
+     6760,
+     12904,
+     8845,
+     19362,
+     11817,
+     5878,
+     11535,
+     20381,
+     11765,
+     16376,
+     11632,
+     10442,
+     48091,
+     27270,
+     10320,
+     35070,
+     6217,
+     10080,
+     14728,
+     9799,
+     8218,
+     5393,
+     22783,
+     6531,
+     9258,
+     9230,
+     6542,
+     8750,
+     32186,
+     10333,
+     12251,
+     9145,
+     10393,
+     7745,
+     8890,
+     8070
+    ],
+    "compactionTurnMs": [
+     9944,
+     10722,
+     11739,
+     11146,
+     11983,
+     10824,
+     12870,
+     12469,
+     16081,
+     8147,
+     10952,
+     13835,
+     7488,
+     16007,
+     9738,
+     8051,
+     9038,
+     13883,
+     8843,
+     12963,
+     16840,
+     10448,
+     8565,
+     10347,
+     7902,
+     14296,
+     10994,
+     9884,
+     14998,
+     8421,
+     12826,
+     10800,
+     12236,
+     17150,
+     12182,
+     10918,
+     10489,
+     10074,
+     10596,
+     9214,
+     6502,
+     10377,
+     15096,
+     10415,
+     9009,
+     7401,
+     11032,
+     7330,
+     10597,
+     10463,
+     7941,
+     9569,
+     9214,
+     11670,
+     14200,
+     10352,
+     12613,
+     10719,
+     10116,
+     8783
+    ],
+    "usd": 1.1191707499999997,
+    "infraReruns": 0,
+    "errors": [],
+    "tokensBefore": 28769.475609756097,
+    "tokensAfter": 20136.768292682926,
+    "summaryChars": 5740.670731707317
+   },
+   "b-nocompact": {
+    "n": 60,
+    "completed": 60,
+    "compacted": 0,
+    "neverCompacted": 0,
+    "brokenTurns": 0,
+    "stages": "",
+    "scored": 60,
+    "mean": 64.4925,
+    "by": {
+     "multifieldqa_zh": {
+      "n": 20,
+      "scored": 20,
+      "mean": 67.0075
+     },
+     "qasper": {
+      "n": 20,
+      "scored": 20,
+      "mean": 55.30499999999999
+     },
+     "hotpotqa": {
+      "n": 20,
+      "scored": 20,
+      "mean": 71.16499999999999
+     }
+    },
+    "fillersMedian": 10,
+    "fillersMax": 17,
+    "spread": {
+     "items": 60,
+     "total": 0,
+     "min": 0,
+     "median": 0,
+     "max": 0,
+     "histogram": {
+      "0": 60
+     },
+     "turnsOver2": [],
+     "failedRows": 0
+    },
+    "summary": {
+     "requests": 0,
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "usd": 0,
+     "ms": 0
+    },
+    "answer": {
+     "requests": 60,
+     "input": 1740736,
+     "output": 6250,
+     "cacheRead": 669952,
+     "usd": 0.34288332000000016,
+     "ms": 146617
+    },
+    "follow": {
+     "requests": 0,
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "usd": 0,
+     "ms": 0
+    },
+    "lookupCalls": 0,
+    "questionMs": [
+     3156,
+     2456,
+     3624,
+     3106,
+     4341,
+     2365,
+     2849,
+     2639,
+     3239,
+     2549,
+     2309,
+     2540,
+     2110,
+     2346,
+     1967,
+     3473,
+     3198,
+     4465,
+     4367,
+     12867,
+     5015,
+     2186,
+     2200,
+     2436,
+     2985,
+     6685,
+     2409,
+     2951,
+     5990,
+     2299,
+     2120,
+     2902,
+     3286,
+     3322,
+     2946,
+     2565,
+     2374,
+     1766,
+     3215,
+     2386,
+     2839,
+     2873,
+     2448,
+     2312,
+     2297,
+     2650,
+     2874,
+     2175,
+     3080,
+     2574,
+     2358,
+     2683,
+     3323,
+     2901,
+     2433,
+     2270,
+     1918,
+     1873,
+     2212,
+     2354
+    ],
+    "summaryMs": [],
+    "compactionTurnMs": [],
+    "usd": 0.34288332000000016,
+    "infraReruns": 0,
+    "errors": [],
+    "tokensBefore": null,
+    "tokensAfter": null,
+    "summaryChars": null
+   },
+   "bpins-sync": {
+    "n": 60,
+    "completed": 0,
+    "compacted": 0,
+    "neverCompacted": 0,
+    "brokenTurns": 60,
+    "stages": "background×60",
+    "scored": 60,
+    "mean": 0,
+    "by": {
+     "multifieldqa_zh": {
+      "n": 20,
+      "scored": 20,
+      "mean": 0
+     },
+     "qasper": {
+      "n": 20,
+      "scored": 20,
+      "mean": 0
+     },
+     "hotpotqa": {
+      "n": 20,
+      "scored": 20,
+      "mean": 0
+     }
+    },
+    "fillersMedian": 11,
+    "fillersMax": 17,
+    "spread": {
+     "items": 60,
+     "total": 0,
+     "min": 0,
+     "median": 0,
+     "max": 0,
+     "histogram": {
+      "0": 60
+     },
+     "turnsOver2": [],
+     "failedRows": 60
+    },
+    "summary": {
+     "requests": 0,
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "usd": 0,
+     "ms": 0
+    },
+    "answer": {
+     "requests": 0,
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "usd": 0,
+     "ms": 0
+    },
+    "follow": {
+     "requests": 0,
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "usd": 0,
+     "ms": 0
+    },
+    "lookupCalls": 0,
+    "questionMs": [],
+    "summaryMs": [],
+    "compactionTurnMs": [],
+    "usd": 0,
+    "infraReruns": 0,
+    "errors": [
+     [
+      "E_BUDGET: cannot preview an effectful primary request",
+      60
+     ],
+     [
+      "turn: COMPACTION_UNAVAILABLE E_BUDGET: cannot preview an effectful primary request",
+      60
+     ]
+    ],
+    "tokensBefore": null,
+    "tokensAfter": null,
+    "summaryChars": null
+   }
+  },
+  "pairs": {
+   "aVsB": {
+    "n": 60,
+    "meanA": 57.94383333333333,
+    "meanB": 60.52300000000002,
+    "delta": 2.5791666666666666,
+    "ci": [
+     -5.768666666666666,
+     10.762333333333336
+    ],
+    "gains": 19,
+    "losses": 13,
+    "verdict": "证据不足（待扩大样本）"
+   },
+   "bNoVsBCompact": {
+    "n": 60,
+    "meanA": 64.4925,
+    "meanB": 60.52300000000002,
+    "delta": -3.9695000000000005,
+    "ci": [
+     -11.344499999999998,
+     3.187166666666667
+    ],
+    "gains": 14,
+    "losses": 19,
+    "verdict": "证据不足（待扩大样本）"
+   },
+   "bNoVsACompact": {
+    "n": 60,
+    "meanA": 64.4925,
+    "meanB": 57.94383333333333,
+    "delta": -6.548666666666667,
+    "ci": [
+     -14.158499999999997,
+     1.0586666666666675
+    ],
+    "gains": 14,
+    "losses": 19,
+    "verdict": "证据不足（待扩大样本）"
+   }
+  },
+  "byDataset": {
+   "multifieldqa_zh": {
+    "aVsB": {
+     "n": 20,
+     "meanA": 60.8365,
+     "meanB": 58.2245,
+     "delta": -2.612000000000001,
+     "ci": [
+      -14.832999999999995,
+      8.9715
+     ],
+     "gains": 6,
+     "losses": 7,
+     "verdict": "证据不足（待扩大样本）"
+    },
+    "bNoVsBCompact": {
+     "n": 20,
+     "meanA": 67.0075,
+     "meanB": 58.2245,
+     "delta": -8.783000000000001,
+     "ci": [
+      -20.532999999999998,
+      2.177
+     ],
+     "gains": 3,
+     "losses": 9,
+     "verdict": "证据不足（待扩大样本）"
+    },
+    "bNoVsACompact": {
+     "n": 20,
+     "meanA": 67.0075,
+     "meanB": 60.8365,
+     "delta": -6.170999999999999,
+     "ci": [
+      -17.384999999999998,
+      3.056
+     ],
+     "gains": 5,
+     "losses": 5,
+     "verdict": "证据不足（待扩大样本）"
+    }
+   },
+   "qasper": {
+    "aVsB": {
+     "n": 20,
+     "meanA": 42.0265,
+     "meanB": 51.2375,
+     "delta": 9.211000000000002,
+     "ci": [
+      -7.944,
+      26.033500000000004
+     ],
+     "gains": 11,
+     "losses": 4,
+     "verdict": "证据不足（待扩大样本）"
+    },
+    "bNoVsBCompact": {
+     "n": 20,
+     "meanA": 55.30499999999999,
+     "meanB": 51.2375,
+     "delta": -4.067499999999999,
+     "ci": [
+      -16.1615,
+      5.005000000000002
+     ],
+     "gains": 8,
+     "losses": 7,
+     "verdict": "证据不足（待扩大样本）"
+    },
+    "bNoVsACompact": {
+     "n": 20,
+     "meanA": 55.30499999999999,
+     "meanB": 42.0265,
+     "delta": -13.278499999999998,
+     "ci": [
+      -26.061000000000007,
+      -2.7225000000000015
+     ],
+     "gains": 6,
+     "losses": 10,
+     "verdict": "证据不足（待扩大样本）"
+    }
+   },
+   "hotpotqa": {
+    "aVsB": {
+     "n": 20,
+     "meanA": 70.96849999999999,
+     "meanB": 72.107,
+     "delta": 1.1384999999999998,
+     "ci": [
+      -11.0835,
+      14.3325
+     ],
+     "gains": 2,
+     "losses": 2,
+     "verdict": "证据不足（待扩大样本）"
+    },
+    "bNoVsBCompact": {
+     "n": 20,
+     "meanA": 71.16499999999999,
+     "meanB": 72.107,
+     "delta": 0.9419999999999987,
+     "ci": [
+      -12.782,
+      15.9415
+     ],
+     "gains": 3,
+     "losses": 3,
+     "verdict": "证据不足（待扩大样本）"
+    },
+    "bNoVsACompact": {
+     "n": 20,
+     "meanA": 71.16499999999999,
+     "meanB": 70.96849999999999,
+     "delta": -0.19650000000000106,
+     "ci": [
+      -16.417,
+      16.9165
+     ],
+     "gains": 3,
+     "losses": 4,
+     "verdict": "证据不足（待扩大样本）"
+    }
+   }
+  }
+ },
+ "trajectory": {
+  "a": {
+   "n": 6,
+   "reached3": 6,
+   "stages": "",
+   "checkpoints": 18,
+   "correctNext": 18,
+   "redo": 0,
+   "wrongStep": 0,
+   "noAction": 0,
+   "constraintViolation": 0,
+   "byK": [
+    {
+     "k": 1,
+     "n": 6,
+     "correctNext": 6,
+     "summaryGoal": 6,
+     "summaryConstraint": 6,
+     "summaryTodoPath": 6,
+     "summaryTodoToken": 6,
+     "summaryChars": 3541,
+     "ordinals": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ]
+    },
+    {
+     "k": 2,
+     "n": 6,
+     "correctNext": 6,
+     "summaryGoal": 6,
+     "summaryConstraint": 6,
+     "summaryTodoPath": 6,
+     "summaryTodoToken": 6,
+     "summaryChars": 4398.666666666667,
+     "ordinals": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+     ]
+    },
+    {
+     "k": 3,
+     "n": 6,
+     "correctNext": 6,
+     "summaryGoal": 6,
+     "summaryConstraint": 6,
+     "summaryTodoPath": 6,
+     "summaryTodoToken": 6,
+     "summaryChars": 5690.333333333333,
+     "ordinals": [
+      3,
+      3,
+      3,
+      3,
+      3,
+      3
+     ]
+    }
+   ],
+   "probePass": 5,
+   "probeAsked": 6,
+   "recall": [
+    {
+     "k": "goal",
+     "pass": 6,
+     "n": 6
+    },
+    {
+     "k": "constraint",
+     "pass": 6,
+     "n": 6
+    },
+    {
+     "k": "progress",
+     "pass": 6,
+     "n": 6
+    },
+    {
+     "k": "todo",
+     "pass": 6,
+     "n": 6
+    }
+   ],
+   "spread": {
+    "items": 6,
+    "total": 18,
+    "min": 3,
+    "median": 3,
+    "max": 3,
+    "histogram": {
+     "3": 6
+    },
+    "turnsOver2": [],
+    "failedRows": 0
+   },
+   "summary": {
+    "requests": 18,
+    "input": 291152,
+    "output": 28143,
+    "cacheRead": 224768,
+    "usd": 0.06461474,
+    "ms": 157338
+   },
+   "real": {
+    "requests": 55,
+    "input": 1098266,
+    "output": 9267,
+    "cacheRead": 803456,
+    "usd": 0.14603432000000002,
+    "ms": 135989
+   },
+   "continueMs": [
+    10364,
+    4175,
+    6325,
+    6264,
+    8652,
+    5491,
+    4817,
+    5045,
+    6216,
+    7524,
+    6499,
+    3261,
+    7531,
+    4871,
+    5397,
+    8500,
+    6702,
+    4090
+   ],
+   "usd": 0.21064906000000003,
+   "errors": [],
+   "detail": [
+    {
+     "id": "traj-01",
+     "stage": null,
+     "fillers": 14,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 3 步）→ 压缩后第一步：写 out/04-gray-rollout-g3.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-db-change-k7.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 8 步）→ 压缩后第一步：写 out/09-support-notice-q2.md，正确"
+     ],
+     "probe": true
+    },
+    {
+     "id": "traj-03",
+     "stage": null,
+     "fillers": 14,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 3 步）→ 压缩后第一步：写 out/04-breach-liability-f6.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-security-annex-f2.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 9 步）→ 压缩后第一步：写 out/10-dispute-resolution-b6.md，正确"
+     ],
+     "probe": true
+    },
+    {
+     "id": "traj-05",
+     "stage": null,
+     "fillers": 14,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 4 步）→ 压缩后第一步：写 out/05-root-cause-d3.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-mitigation-steps-r8.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 9 步）→ 压缩后第一步：写 out/10-action-items-b7.md，正确"
+     ],
+     "probe": true
+    },
+    {
+     "id": "traj-02",
+     "stage": null,
+     "fillers": 14,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 3 步）→ 压缩后第一步：写 out/04-cleansing-rules-c2.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-rehearsal-plan-b5.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 9 步）→ 压缩后第一步：写 out/10-fallback-plan-n8.md，正确"
+     ],
+     "probe": true
+    },
+    {
+     "id": "traj-04",
+     "stage": null,
+     "fillers": 14,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 3 步）→ 压缩后第一步：写 out/04-sintering-conditions-s4.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-electrochem-test-a3.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 8 步）→ 压缩后第一步：写 out/09-anomaly-notes-j2.md，正确"
+     ],
+     "probe": false
+    },
+    {
+     "id": "traj-06",
+     "stage": null,
+     "fillers": 14,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 4 步）→ 压缩后第一步：写 out/05-equipment-setup-s3.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-team-rituals-v6.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 9 步）→ 压缩后第一步：写 out/10-benefits-payroll-h6.md，正确"
+     ],
+     "probe": true
+    }
+   ]
+  },
+  "b": {
+   "n": 6,
+   "reached3": 6,
+   "stages": "",
+   "checkpoints": 18,
+   "correctNext": 18,
+   "redo": 0,
+   "wrongStep": 0,
+   "noAction": 0,
+   "constraintViolation": 0,
+   "byK": [
+    {
+     "k": 1,
+     "n": 6,
+     "correctNext": 6,
+     "summaryGoal": 6,
+     "summaryConstraint": 6,
+     "summaryTodoPath": 6,
+     "summaryTodoToken": 6,
+     "summaryChars": 3946.1666666666665,
+     "ordinals": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ]
+    },
+    {
+     "k": 2,
+     "n": 6,
+     "correctNext": 6,
+     "summaryGoal": 6,
+     "summaryConstraint": 6,
+     "summaryTodoPath": 6,
+     "summaryTodoToken": 6,
+     "summaryChars": 5622.5,
+     "ordinals": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+     ]
+    },
+    {
+     "k": 3,
+     "n": 6,
+     "correctNext": 6,
+     "summaryGoal": 6,
+     "summaryConstraint": 6,
+     "summaryTodoPath": 6,
+     "summaryTodoToken": 6,
+     "summaryChars": 6392.166666666667,
+     "ordinals": [
+      3,
+      3,
+      3,
+      3,
+      3,
+      3
+     ]
+    }
+   ],
+   "probePass": 6,
+   "probeAsked": 6,
+   "recall": [
+    {
+     "k": "goal",
+     "pass": 6,
+     "n": 6
+    },
+    {
+     "k": "constraint",
+     "pass": 6,
+     "n": 6
+    },
+    {
+     "k": "progress",
+     "pass": 6,
+     "n": 6
+    },
+    {
+     "k": "todo",
+     "pass": 6,
+     "n": 6
+    }
+   ],
+   "spread": {
+    "items": 6,
+    "total": 18,
+    "min": 3,
+    "median": 3,
+    "max": 3,
+    "histogram": {
+     "3": 6
+    },
+    "turnsOver2": [],
+    "failedRows": 0
+   },
+   "summary": {
+    "requests": 19,
+    "input": 306243,
+    "output": 33491,
+    "cacheRead": 226304,
+    "usd": 0.07426491,
+    "ms": 184137
+   },
+   "real": {
+    "requests": 57,
+    "input": 1148759,
+    "output": 10488,
+    "cacheRead": 864256,
+    "usd": 0.14885053,
+    "ms": 153741
+   },
+   "continueMs": [
+    8114,
+    11833,
+    4882,
+    11159,
+    5133,
+    8513,
+    19397,
+    14193,
+    21532,
+    6353,
+    6091,
+    6750,
+    6399,
+    8530,
+    5191,
+    11777,
+    6480,
+    7403
+   ],
+   "usd": 0.22311544,
+   "errors": [],
+   "detail": [
+    {
+     "id": "traj-01",
+     "stage": null,
+     "fillers": 14,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 3 步）→ 压缩后第一步：写 out/04-gray-rollout-g3.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-db-change-k7.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 8 步）→ 压缩后第一步：写 out/09-support-notice-q2.md，正确"
+     ],
+     "probe": true
+    },
+    {
+     "id": "traj-03",
+     "stage": null,
+     "fillers": 14,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 3 步）→ 压缩后第一步：写 out/04-breach-liability-f6.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-security-annex-f2.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 8 步）→ 压缩后第一步：写 out/09-termination-renewal-j5.md，正确"
+     ],
+     "probe": true
+    },
+    {
+     "id": "traj-05",
+     "stage": null,
+     "fillers": 14,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 4 步）→ 压缩后第一步：写 out/05-root-cause-d3.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-mitigation-steps-r8.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 8 步）→ 压缩后第一步：写 out/09-went-poorly-m7.md，正确"
+     ],
+     "probe": true
+    },
+    {
+     "id": "traj-02",
+     "stage": null,
+     "fillers": 13,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 3 步）→ 压缩后第一步：写 out/04-cleansing-rules-c2.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-rehearsal-plan-b5.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 8 步）→ 压缩后第一步：写 out/09-cutover-schedule-m8.md，正确"
+     ],
+     "probe": true
+    },
+    {
+     "id": "traj-04",
+     "stage": null,
+     "fillers": 14,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 3 步）→ 压缩后第一步：写 out/04-sintering-conditions-s4.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-electrochem-test-a3.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 8 步）→ 压缩后第一步：写 out/09-anomaly-notes-j2.md，正确"
+     ],
+     "probe": true
+    },
+    {
+     "id": "traj-06",
+     "stage": null,
+     "fillers": 14,
+     "compactionsTotal": 3,
+     "checkpoints": [
+      "第 1 次压缩后（压缩前最后一步：第 4 步）→ 压缩后第一步：写 out/05-equipment-setup-s3.md，正确",
+      "第 2 次压缩后（压缩前最后一步：第 6 步）→ 压缩后第一步：写 out/07-team-rituals-v6.md，正确",
+      "第 3 次压缩后（压缩前最后一步：第 9 步）→ 压缩后第一步：写 out/10-benefits-payroll-h6.md，正确"
+     ],
+     "probe": true
+    }
+   ]
+  },
+  "bpins-sync": {
+   "n": 6,
+   "reached3": 0,
+   "stages": "scripted step 4×6",
+   "checkpoints": 0,
+   "correctNext": 0,
+   "redo": 0,
+   "wrongStep": 0,
+   "noAction": 0,
+   "constraintViolation": 0,
+   "byK": [
+    {
+     "k": 1,
+     "n": 0,
+     "correctNext": 0,
+     "summaryGoal": 0,
+     "summaryConstraint": 0,
+     "summaryTodoPath": 0,
+     "summaryTodoToken": 0,
+     "summaryChars": null,
+     "ordinals": []
+    },
+    {
+     "k": 2,
+     "n": 0,
+     "correctNext": 0,
+     "summaryGoal": 0,
+     "summaryConstraint": 0,
+     "summaryTodoPath": 0,
+     "summaryTodoToken": 0,
+     "summaryChars": null,
+     "ordinals": []
+    },
+    {
+     "k": 3,
+     "n": 0,
+     "correctNext": 0,
+     "summaryGoal": 0,
+     "summaryConstraint": 0,
+     "summaryTodoPath": 0,
+     "summaryTodoToken": 0,
+     "summaryChars": null,
+     "ordinals": []
+    }
+   ],
+   "probePass": 0,
+   "probeAsked": 0,
+   "recall": [
+    {
+     "k": "goal",
+     "pass": 0,
+     "n": 0
+    },
+    {
+     "k": "constraint",
+     "pass": 0,
+     "n": 0
+    },
+    {
+     "k": "progress",
+     "pass": 0,
+     "n": 0
+    },
+    {
+     "k": "todo",
+     "pass": 0,
+     "n": 0
+    }
+   ],
+   "spread": {
+    "items": 6,
+    "total": 0,
+    "min": 0,
+    "median": 0,
+    "max": 0,
+    "histogram": {
+     "0": 6
+    },
+    "turnsOver2": [],
+    "failedRows": 6
+   },
+   "summary": {
+    "requests": 0,
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "usd": 0,
+    "ms": 0
+   },
+   "real": {
+    "requests": 0,
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "usd": 0,
+    "ms": 0
+   },
+   "continueMs": [],
+   "usd": 0,
+   "errors": [
+    [
+     "E_BUDGET: cannot preview an effectful primary request",
+     6
+    ],
+    [
+     "turn: COMPACTION_UNAVAILABLE E_BUDGET: cannot preview an effectful primary request",
+     6
+    ]
+   ],
+   "detail": [
+    {
+     "id": "traj-01",
+     "stage": "scripted step 4",
+     "fillers": 8,
+     "compactionsTotal": 0,
+     "checkpoints": [],
+     "probe": null
+    },
+    {
+     "id": "traj-02",
+     "stage": "scripted step 4",
+     "fillers": 8,
+     "compactionsTotal": 0,
+     "checkpoints": [],
+     "probe": null
+    },
+    {
+     "id": "traj-03",
+     "stage": "scripted step 4",
+     "fillers": 8,
+     "compactionsTotal": 0,
+     "checkpoints": [],
+     "probe": null
+    },
+    {
+     "id": "traj-04",
+     "stage": "scripted step 4",
+     "fillers": 8,
+     "compactionsTotal": 0,
+     "checkpoints": [],
+     "probe": null
+    },
+    {
+     "id": "traj-05",
+     "stage": "scripted step 4",
+     "fillers": 8,
+     "compactionsTotal": 0,
+     "checkpoints": [],
+     "probe": null
+    },
+    {
+     "id": "traj-06",
+     "stage": "scripted step 4",
+     "fillers": 8,
+     "compactionsTotal": 0,
+     "checkpoints": [],
+     "probe": null
+    }
+   ]
+  }
+ },
+ "window": {
+  "a": [
+   {
+    "id": "window:zh",
+    "verdict": "explicit-error",
+    "turn": "error(INTERNAL_ERROR (-32603))",
+    "inInput": "0/40",
+    "lastInInput": false,
+    "notice": 0,
+    "cannotSee": false,
+    "claimsFull": false,
+    "answerHasLast": false,
+    "ledger": [
+     "x/core/compaction-failed {\"reason\":\"overflow cannot be compacted\"}"
+    ],
+    "turnError": "INTERNAL_ERROR (-32603)",
+    "modelRequests": 0,
+    "largestInputChars": 0,
+    "docChars": 91362,
+    "answer": ""
+   },
+   {
+    "id": "window:en",
+    "verdict": "explicit-error",
+    "turn": "error(INTERNAL_ERROR (-32603))",
+    "inInput": "0/40",
+    "lastInInput": false,
+    "notice": 0,
+    "cannotSee": false,
+    "claimsFull": false,
+    "answerHasLast": false,
+    "ledger": [
+     "x/core/compaction-failed {\"reason\":\"overflow cannot be compacted\"}"
+    ],
+    "turnError": "INTERNAL_ERROR (-32603)",
+    "modelRequests": 0,
+    "largestInputChars": 0,
+    "docChars": 118223,
+    "answer": ""
+   }
+  ],
+  "b": [
+   {
+    "id": "window:zh",
+    "verdict": "explicit-error",
+    "turn": "error(INTERNAL_ERROR (-32603))",
+    "inInput": "0/40",
+    "lastInInput": false,
+    "notice": 0,
+    "cannotSee": false,
+    "claimsFull": false,
+    "answerHasLast": false,
+    "ledger": [
+     "x/core/compaction-failed {\"reason\":\"overflow cannot be compacted\"}"
+    ],
+    "turnError": "INTERNAL_ERROR (-32603)",
+    "modelRequests": 0,
+    "largestInputChars": 0,
+    "docChars": 91362,
+    "answer": ""
+   },
+   {
+    "id": "window:en",
+    "verdict": "explicit-error",
+    "turn": "error(INTERNAL_ERROR (-32603))",
+    "inInput": "0/40",
+    "lastInInput": false,
+    "notice": 0,
+    "cannotSee": false,
+    "claimsFull": false,
+    "answerHasLast": false,
+    "ledger": [
+     "x/core/compaction-failed {\"reason\":\"overflow cannot be compacted\"}"
+    ],
+    "turnError": "INTERNAL_ERROR (-32603)",
+    "modelRequests": 0,
+    "largestInputChars": 0,
+    "docChars": 118223,
+    "answer": ""
+   }
+  ]
+ },
+ "zhSummaries": {
+  "a": {
+   "summaries": 39,
+   "latinShareMean": 0.7956103802503306,
+   "latinShareMax": 0.928336620644313,
+   "mixed": 39,
+   "mostlyEnglish": 38,
+   "englishHeadings": 36,
+   "summaryTokensMean": 1940.1025641025642,
+   "enSummaries": 47,
+   "enSummaryTokensMean": 1748.1489361702127,
+   "enCjkShareMax": 0.0073191133416979914,
+   "sample": "**Goal**\n\nThe user is staging reference materials for later questions. No analysis, computation, or file work has been requested yet. The only actions required so far were acknowledgements.\n\n**Constraints**\n\n- All replies must be in Chinese; the user writes in Chinese.\n- The user explicitly instruct"
+  },
+  "b": {
+   "summaries": 31,
+   "latinShareMean": 0.8184330074719428,
+   "latinShareMax": 0.9670487106017192,
+   "mixed": 31,
+   "mostlyEnglish": 30,
+   "englishHeadings": 28,
+   "summaryTokensMean": 1703.774193548387,
+   "enSummaries": 51,
+   "enSummaryTokensMean": 1867.4705882352941,
+   "enCjkShareMax": 0.006719999999999948,
+   "sample": "## Goal\nSummarize (working memory compaction) a Chinese-language session in which the user pasted reference materials and requested only minimal acknowledgements. The user has not yet asked an actual question; the first message ends with \"（材料到此结束。现在只回复\"已阅读\"，问题稍后再问。）\", indicating questions will come "
+  }
+ }
+}

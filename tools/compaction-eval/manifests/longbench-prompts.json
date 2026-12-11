@@ -1,0 +1,34 @@
+{
+  "schema": "compaction-eval/longbench-prompts/v1",
+  "upstream": {
+    "repo": "https://github.com/THUDM/LongBench",
+    "repoCommit": "2e00731f8d0bff23dc4325161044d0ed8af94c1e",
+    "promptFile": "LongBench/config/dataset2prompt.json",
+    "promptFileUrl": "https://raw.githubusercontent.com/THUDM/LongBench/2e00731f8d0bff23dc4325161044d0ed8af94c1e/LongBench/config/dataset2prompt.json",
+    "promptFileSha256": "56d22ad4f382169c2b8a11ff4c982a4a1bea096c8152b0f0b85b64686b157c30",
+    "maxlenFile": "LongBench/config/dataset2maxlen.json",
+    "maxlenFileUrl": "https://raw.githubusercontent.com/THUDM/LongBench/2e00731f8d0bff23dc4325161044d0ed8af94c1e/LongBench/config/dataset2maxlen.json",
+    "maxlenFileSha256": "72966b3c0933e214591637fb085798c5e687ebff4ddaab5d99bbc31120532022"
+  },
+  "rule": "template = the upstream prompt, verbatim. docTurn = the template up to and including {context}; questionTurn = the rest (holds {input}); docTurn + questionTurn == template. Each template has exactly one {context}, one {input} and no other braces, so a literal replace of the two placeholders gives the same text as upstream pred.py (prompt_format.format(**json_obj)). upstreamMaxNewTokens = upstream generation cap (max_new_tokens) for the dataset, for reference.",
+  "prompts": {
+    "multifieldqa_zh": {
+      "template": "阅读以下文字并用中文简短回答：\n\n{context}\n\n现在请基于上面的文章回答下面的问题，只告诉我答案，不要输出任何其他字词。\n\n问题：{input}\n回答：",
+      "docTurn": "阅读以下文字并用中文简短回答：\n\n{context}",
+      "questionTurn": "\n\n现在请基于上面的文章回答下面的问题，只告诉我答案，不要输出任何其他字词。\n\n问题：{input}\n回答：",
+      "upstreamMaxNewTokens": 64
+    },
+    "qasper": {
+      "template": "You are given a scientific article and a question. Answer the question as concisely as you can, using a single phrase or sentence if possible. If the question cannot be answered based on the information in the article, write \"unanswerable\". If the question is a yes/no question, answer \"yes\", \"no\", or \"unanswerable\". Do not provide any explanation.\n\nArticle: {context}\n\n Answer the question based on the above article as concisely as you can, using a single phrase or sentence if possible. If the question cannot be answered based on the information in the article, write \"unanswerable\". If the question is a yes/no question, answer \"yes\", \"no\", or \"unanswerable\". Do not provide any explanation.\n\nQuestion: {input}\n\nAnswer:",
+      "docTurn": "You are given a scientific article and a question. Answer the question as concisely as you can, using a single phrase or sentence if possible. If the question cannot be answered based on the information in the article, write \"unanswerable\". If the question is a yes/no question, answer \"yes\", \"no\", or \"unanswerable\". Do not provide any explanation.\n\nArticle: {context}",
+      "questionTurn": "\n\n Answer the question based on the above article as concisely as you can, using a single phrase or sentence if possible. If the question cannot be answered based on the information in the article, write \"unanswerable\". If the question is a yes/no question, answer \"yes\", \"no\", or \"unanswerable\". Do not provide any explanation.\n\nQuestion: {input}\n\nAnswer:",
+      "upstreamMaxNewTokens": 128
+    },
+    "hotpotqa": {
+      "template": "Answer the question based on the given passages. Only give me the answer and do not output any other words.\n\nThe following are given passages.\n{context}\n\nAnswer the question based on the given passages. Only give me the answer and do not output any other words.\n\nQuestion: {input}\nAnswer:",
+      "docTurn": "Answer the question based on the given passages. Only give me the answer and do not output any other words.\n\nThe following are given passages.\n{context}",
+      "questionTurn": "\n\nAnswer the question based on the given passages. Only give me the answer and do not output any other words.\n\nQuestion: {input}\nAnswer:",
+      "upstreamMaxNewTokens": 32
+    }
+  }
+}

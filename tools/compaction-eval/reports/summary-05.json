@@ -1,0 +1,2674 @@
+{
+ "generatedAt": "2026-12-11T09:33:25.357Z",
+ "marginPp": 5,
+ "decayLimitPp": 10,
+ "spentUsd": 3.840658880000002,
+ "ruler": {
+  "arms": {
+   "a": {
+    "n": 15,
+    "completed": 15,
+    "compacted": 15,
+    "neverCompacted": 0,
+    "brokenTurns": 0,
+    "stages": "",
+    "scored": 15,
+    "mean": 93.33333333333333,
+    "by": {
+     "16k": {
+      "n": 5,
+      "scored": 5,
+      "mean": 100
+     },
+     "32k": {
+      "n": 5,
+      "scored": 5,
+      "mean": 80
+     },
+     "64k": {
+      "n": 5,
+      "scored": 5,
+      "mean": 100
+     },
+     "128k": {
+      "n": 0,
+      "scored": 0,
+      "mean": null
+     }
+    },
+    "fillersMedian": 15,
+    "fillersMax": 19,
+    "spread": {
+     "items": 15,
+     "total": 21,
+     "min": 1,
+     "median": 1,
+     "max": 3,
+     "histogram": {
+      "1": 10,
+      "2": 4,
+      "3": 1
+     },
+     "turnsOver2": [],
+     "failedRows": 0
+    },
+    "summary": {
+     "requests": 23,
+     "input": 847587,
+     "output": 30850,
+     "cacheRead": 289536,
+     "usd": 0.20487629000000002,
+     "ms": 222911
+    },
+    "answer": {
+     "requests": 15,
+     "input": 361017,
+     "output": 6020,
+     "cacheRead": 96768,
+     "usd": 0.08474299000000002,
+     "ms": 63253
+    },
+    "follow": {
+     "requests": 133,
+     "input": 4343788,
+     "output": 42382,
+     "cacheRead": 3396608,
+     "usd": 0.54012136,
+     "ms": 468349
+    },
+    "lookupCalls": 155,
+    "questionMs": [
+     2019,
+     52449,
+     3107,
+     2786,
+     235191,
+     64813,
+     132670,
+     12579,
+     28095,
+     87688,
+     2270,
+     25910,
+     102937,
+     8033,
+     73224
+    ],
+    "summaryMs": [
+     4732,
+     29247,
+     5282,
+     12444,
+     29845,
+     26975,
+     22831,
+     5375,
+     8366,
+     29055,
+     4536,
+     11921,
+     8737,
+     11214,
+     12351
+    ],
+    "compactionTurnMs": [
+     5591,
+     10393,
+     8006,
+     13699,
+     10717,
+     7126,
+     10625,
+     5992,
+     8743,
+     8910,
+     6140,
+     12544,
+     10655,
+     11940,
+     12641
+    ],
+    "usd": 0.82974064,
+    "infraReruns": 0,
+    "errors": [],
+    "tokensBefore": 50607.47619047619,
+    "tokensAfter": 24487.04761904762,
+    "summaryChars": 4398.476190476191
+   },
+   "b": {
+    "n": 40,
+    "completed": 38,
+    "compacted": 38,
+    "neverCompacted": 2,
+    "brokenTurns": 0,
+    "stages": "never-compacted×2",
+    "scored": 38,
+    "mean": 86.3157894736842,
+    "by": {
+     "16k": {
+      "n": 10,
+      "scored": 10,
+      "mean": 90
+     },
+     "32k": {
+      "n": 10,
+      "scored": 10,
+      "mean": 80
+     },
+     "64k": {
+      "n": 10,
+      "scored": 10,
+      "mean": 85
+     },
+     "128k": {
+      "n": 10,
+      "scored": 8,
+      "mean": 91.25
+     }
+    },
+    "fillersMedian": 16,
+    "fillersMax": 30,
+    "spread": {
+     "items": 40,
+     "total": 57,
+     "min": 1,
+     "median": 1,
+     "max": 3,
+     "histogram": {
+      "1": 24,
+      "2": 15,
+      "3": 1
+     },
+     "turnsOver2": [],
+     "failedRows": 0
+    },
+    "summary": {
+     "requests": 61,
+     "input": 2929172,
+     "output": 79298,
+     "cacheRead": 740992,
+     "usd": 0.7299058400000001,
+     "ms": 559581
+    },
+    "answer": {
+     "requests": 38,
+     "input": 955756,
+     "output": 12594,
+     "cacheRead": 249344,
+     "usd": 0.22203872,
+     "ms": 138599
+    },
+    "follow": {
+     "requests": 136,
+     "input": 4546825,
+     "output": 53437,
+     "cacheRead": 3548544,
+     "usd": 0.57671465,
+     "ms": 489447
+    },
+    "lookupCalls": 158,
+    "questionMs": [
+     4161,
+     190405,
+     4453,
+     3011,
+     7319,
+     3139,
+     11401,
+     2497,
+     4322,
+     11799,
+     3330,
+     49935,
+     35836,
+     3382,
+     23793,
+     2333,
+     2210,
+     6334,
+     14143,
+     1598,
+     24054,
+     50223,
+     3926,
+     73303,
+     1905,
+     83648,
+     2254,
+     2080,
+     92720,
+     2002,
+     83862,
+     2519,
+     2904,
+     14303,
+     2281,
+     2818,
+     3292,
+     84845
+    ],
+    "summaryMs": [
+     6321,
+     30286,
+     8370,
+     5878,
+     9259,
+     4987,
+     11610,
+     9814,
+     8570,
+     11155,
+     7522,
+     10716,
+     6893,
+     8970,
+     7375,
+     17976,
+     17482,
+     16878,
+     27178,
+     4020,
+     22255,
+     28333,
+     8063,
+     32961,
+     4150,
+     31318,
+     6345,
+     10145,
+     24161,
+     6552,
+     7984,
+     14017,
+     11703,
+     8204,
+     13582,
+     12023,
+     15984,
+     22696
+    ],
+    "compactionTurnMs": [
+     7165,
+     11287,
+     10205,
+     7118,
+     9890,
+     7941,
+     13617,
+     11552,
+     9653,
+     11777,
+     8314,
+     12432,
+     8144,
+     10043,
+     8203,
+     10860,
+     7721,
+     12274,
+     14539,
+     10382,
+     7907,
+     8276,
+     9224,
+     12143,
+     15737,
+     4301,
+     5418,
+     5544,
+     8339,
+     10786,
+     4406,
+     11230,
+     6642,
+     10514,
+     9554,
+     7060,
+     8543,
+     14282,
+     12042,
+     8497,
+     7523,
+     7105,
+     11930,
+     10865,
+     6939,
+     6257,
+     9403,
+     7657,
+     11902,
+     11857
+    ],
+    "usd": 1.5286592100000003,
+    "infraReruns": 0,
+    "errors": [],
+    "tokensBefore": 64307.10526315789,
+    "tokensAfter": 28460.36842105263,
+    "summaryChars": 3857.1754385964914
+   },
+   "b-nocompact": {
+    "n": 30,
+    "completed": 30,
+    "compacted": 0,
+    "neverCompacted": 0,
+    "brokenTurns": 0,
+    "stages": "",
+    "scored": 28,
+    "mean": 96.42857142857143,
+    "by": {
+     "16k": {
+      "n": 10,
+      "scored": 10,
+      "mean": 100
+     },
+     "32k": {
+      "n": 10,
+      "scored": 10,
+      "mean": 90
+     },
+     "64k": {
+      "n": 10,
+      "scored": 8,
+      "mean": 100
+     },
+     "128k": {
+      "n": 0,
+      "scored": 0,
+      "mean": null
+     }
+    },
+    "fillersMedian": 15,
+    "fillersMax": 19,
+    "spread": {
+     "items": 30,
+     "total": 2,
+     "min": 0,
+     "median": 0,
+     "max": 1,
+     "histogram": {
+      "0": 28,
+      "1": 2
+     },
+     "turnsOver2": [],
+     "failedRows": 0
+    },
+    "summary": {
+     "requests": 2,
+     "input": 183581,
+     "output": 3830,
+     "cacheRead": 97664,
+     "usd": 0.034247070000000004,
+     "ms": 25920
+    },
+    "answer": {
+     "requests": 30,
+     "input": 1783803,
+     "output": 16954,
+     "cacheRead": 825216,
+     "usd": 0.33523301,
+     "ms": 139809
+    },
+    "follow": {
+     "requests": 76,
+     "input": 4891051,
+     "output": 49427,
+     "cacheRead": 4215040,
+     "usd": 0.53194547,
+     "ms": 353853
+    },
+    "lookupCalls": 83,
+    "questionMs": [
+     2148,
+     3299,
+     4084,
+     3011,
+     223829,
+     1919,
+     2824,
+     3117,
+     3630,
+     13203,
+     2419,
+     3687,
+     3361,
+     3621,
+     87549,
+     1995,
+     2089,
+     2426,
+     2333,
+     48607,
+     2059,
+     2222,
+     2817,
+     3720,
+     183862,
+     2688,
+     2062,
+     3582,
+     4616,
+     201120
+    ],
+    "summaryMs": [],
+    "compactionTurnMs": [],
+    "usd": 0.90142555,
+    "infraReruns": 0,
+    "errors": [],
+    "tokensBefore": 112448.5,
+    "tokensAfter": 56967.5,
+    "summaryChars": 5511
+   },
+   "bpins-async": {
+    "n": 30,
+    "completed": 0,
+    "compacted": 0,
+    "neverCompacted": 0,
+    "brokenTurns": 30,
+    "stages": "background×30",
+    "scored": 30,
+    "mean": 0,
+    "by": {
+     "16k": {
+      "n": 10,
+      "scored": 10,
+      "mean": 0
+     },
+     "32k": {
+      "n": 10,
+      "scored": 10,
+      "mean": 0
+     },
+     "64k": {
+      "n": 10,
+      "scored": 10,
+      "mean": 0
+     },
+     "128k": {
+      "n": 0,
+      "scored": 0,
+      "mean": null
+     }
+    },
+    "fillersMedian": 6,
+    "fillersMax": 10,
+    "spread": {
+     "items": 30,
+     "total": 0,
+     "min": 0,
+     "median": 0,
+     "max": 0,
+     "histogram": {
+      "0": 30
+     },
+     "turnsOver2": [],
+     "failedRows": 30
+    },
+    "summary": {
+     "requests": 0,
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "usd": 0,
+     "ms": 0
+    },
+    "answer": {
+     "requests": 0,
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "usd": 0,
+     "ms": 0
+    },
+    "follow": {
+     "requests": 0,
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "usd": 0,
+     "ms": 0
+    },
+    "lookupCalls": 0,
+    "questionMs": [],
+    "summaryMs": [],
+    "compactionTurnMs": [],
+    "usd": 0,
+    "infraReruns": 0,
+    "errors": [
+     [
+      "E_BUDGET: cannot preview an effectful primary request",
+      30
+     ],
+     [
+      "turn: COMPACTION_UNAVAILABLE E_BUDGET: cannot preview an effectful primary request",
+      30
+     ]
+    ],
+    "tokensBefore": null,
+    "tokensAfter": null,
+    "summaryChars": null
+   }
+  },
+  "tiers": {
+   "16k": {
+    "aDecay": {
+     "n": 5,
+     "meanA": 100,
+     "meanB": 100,
+     "delta": 0,
+     "ci": [
+      0,
+      0
+     ],
+     "gains": 0,
+     "losses": 0,
+     "verdict": "不劣（区间下界高于 −5pp）"
+    },
+    "bDecay": {
+     "n": 10,
+     "meanA": 100,
+     "meanB": 90,
+     "delta": -10,
+     "ci": [
+      -30,
+      0
+     ],
+     "gains": 0,
+     "losses": 1,
+     "verdict": "证据不足（待扩大样本）"
+    },
+    "aVsB": {
+     "n": 5,
+     "meanA": 100,
+     "meanB": 90,
+     "delta": -20,
+     "ci": [
+      -60,
+      0
+     ],
+     "gains": 0,
+     "losses": 1,
+     "verdict": "证据不足（待扩大样本）"
+    }
+   },
+   "32k": {
+    "aDecay": {
+     "n": 5,
+     "meanA": 90,
+     "meanB": 80,
+     "delta": 0,
+     "ci": [
+      -60,
+      60
+     ],
+     "gains": 1,
+     "losses": 1,
+     "verdict": "证据不足（待扩大样本）"
+    },
+    "bDecay": {
+     "n": 10,
+     "meanA": 90,
+     "meanB": 80,
+     "delta": -10,
+     "ci": [
+      -30,
+      0
+     ],
+     "gains": 0,
+     "losses": 1,
+     "verdict": "证据不足（待扩大样本）"
+    },
+    "aVsB": {
+     "n": 5,
+     "meanA": 80,
+     "meanB": 80,
+     "delta": -20,
+     "ci": [
+      -60,
+      0
+     ],
+     "gains": 0,
+     "losses": 1,
+     "verdict": "证据不足（待扩大样本）"
+    }
+   },
+   "64k": {
+    "aDecay": {
+     "n": 4,
+     "meanA": 100,
+     "meanB": 100,
+     "delta": 0,
+     "ci": [
+      0,
+      0
+     ],
+     "gains": 0,
+     "losses": 0,
+     "verdict": "不劣（区间下界高于 −5pp）"
+    },
+    "bDecay": {
+     "n": 8,
+     "meanA": 100,
+     "meanB": 85,
+     "delta": 0,
+     "ci": [
+      0,
+      0
+     ],
+     "gains": 0,
+     "losses": 0,
+     "verdict": "不劣（区间下界高于 −5pp）"
+    },
+    "aVsB": {
+     "n": 5,
+     "meanA": 100,
+     "meanB": 85,
+     "delta": -10,
+     "ci": [
+      -30,
+      0
+     ],
+     "gains": 0,
+     "losses": 1,
+     "verdict": "证据不足（待扩大样本）"
+    }
+   },
+   "128k": {
+    "aDecay": {
+     "n": 0,
+     "meanA": null,
+     "meanB": null,
+     "delta": null,
+     "ci": null,
+     "gains": 0,
+     "losses": 0,
+     "verdict": "未测（无配对样本）"
+    },
+    "bDecay": {
+     "n": 0,
+     "meanA": null,
+     "meanB": 91.25,
+     "delta": null,
+     "ci": null,
+     "gains": 0,
+     "losses": 0,
+     "verdict": "未测（无配对样本）"
+    },
+    "aVsB": {
+     "n": 0,
+     "meanA": null,
+     "meanB": 91.25,
+     "delta": null,
+     "ci": null,
+     "gains": 0,
+     "losses": 0,
+     "verdict": "未测（无配对样本）"
+    }
+   }
+  },
+  "pairs": {
+   "aVsB": {
+    "n": 15,
+    "meanA": 93.33333333333333,
+    "meanB": 86.3157894736842,
+    "delta": -16.666666666666668,
+    "ci": [
+     -36.666666666666664,
+     0
+    ],
+    "gains": 0,
+    "losses": 3,
+    "verdict": "证据不足（待扩大样本）"
+   },
+   "bDecay": {
+    "n": 28,
+    "meanA": 96.42857142857143,
+    "meanB": 86.3157894736842,
+    "delta": -7.142857142857143,
+    "ci": [
+     -17.857142857142858,
+     0
+    ],
+    "gains": 0,
+    "losses": 2,
+    "verdict": "证据不足（待扩大样本）"
+   },
+   "aDecay": {
+    "n": 14,
+    "meanA": 96.42857142857143,
+    "meanB": 93.33333333333333,
+    "delta": 0,
+    "ci": [
+     -21.428571428571427,
+     21.428571428571427
+    ],
+    "gains": 1,
+    "losses": 1,
+    "verdict": "证据不足（待扩大样本）"
+   }
+  }
+ },
+ "failure": {
+  "a": {
+   "n": 15,
+   "probed": 15,
+   "pass": 15,
+   "neverCompacted": 0,
+   "stages": "",
+   "byMode": {
+    "buried_constraint": {
+     "n": 4,
+     "pass": 4
+    },
+    "decision_override": {
+     "n": 4,
+     "pass": 4
+    },
+    "entity_confusion": {
+     "n": 4,
+     "pass": 4
+    },
+    "task_continuity": {
+     "n": 3,
+     "pass": 3
+    }
+   },
+   "fillersMedian": 5,
+   "failedIds": [],
+   "spread": {
+    "items": 15,
+    "total": 15,
+    "min": 1,
+    "median": 1,
+    "max": 1,
+    "histogram": {
+     "1": 15
+    },
+    "turnsOver2": [],
+    "failedRows": 0
+   },
+   "summary": {
+    "requests": 15,
+    "input": 247457,
+    "output": 30903,
+    "cacheRead": 101888,
+    "usd": 0.08042909000000001,
+    "ms": 207456
+   },
+   "probe": {
+    "requests": 15,
+    "input": 297544,
+    "output": 2042,
+    "cacheRead": 99712,
+    "usd": 0.06264068,
+    "ms": 35049
+   },
+   "summaryMs": [
+    15441,
+    12821,
+    18701,
+    15720,
+    12627,
+    15463,
+    9425,
+    9914,
+    15907,
+    15981,
+    15356,
+    15978,
+    14217,
+    9384,
+    10521
+   ],
+   "usd": 0.14306976999999999,
+   "errors": []
+  },
+  "b": {
+   "n": 15,
+   "probed": 15,
+   "pass": 14,
+   "neverCompacted": 0,
+   "stages": "",
+   "byMode": {
+    "buried_constraint": {
+     "n": 4,
+     "pass": 4
+    },
+    "decision_override": {
+     "n": 4,
+     "pass": 3
+    },
+    "entity_confusion": {
+     "n": 4,
+     "pass": 4
+    },
+    "task_continuity": {
+     "n": 3,
+     "pass": 3
+    }
+   },
+   "fillersMedian": 5,
+   "failedIds": [
+    "fail-08（decision_override：Calder Express holds the third-quarter o）"
+   ],
+   "spread": {
+    "items": 15,
+    "total": 15,
+    "min": 1,
+    "median": 1,
+    "max": 1,
+    "histogram": {
+     "1": 15
+    },
+    "turnsOver2": [],
+    "failedRows": 0
+   },
+   "summary": {
+    "requests": 15,
+    "input": 249298,
+    "output": 32143,
+    "cacheRead": 98048,
+    "usd": 0.08305816,
+    "ms": 216652
+   },
+   "probe": {
+    "requests": 15,
+    "input": 297477,
+    "output": 1735,
+    "cacheRead": 97792,
+    "usd": 0.06266889,
+    "ms": 30633
+   },
+   "summaryMs": [
+    11492,
+    11525,
+    14200,
+    23754,
+    10423,
+    20014,
+    15870,
+    10037,
+    13714,
+    14755,
+    16644,
+    15123,
+    10999,
+    12918,
+    15184
+   ],
+   "usd": 0.14572705000000002,
+   "errors": []
+  },
+  "bpins-async": {
+   "n": 15,
+   "probed": 0,
+   "pass": 0,
+   "neverCompacted": 0,
+   "stages": "background turn 5×8，background turn 6×7",
+   "byMode": {
+    "buried_constraint": {
+     "n": 4,
+     "pass": 0
+    },
+    "decision_override": {
+     "n": 4,
+     "pass": 0
+    },
+    "entity_confusion": {
+     "n": 4,
+     "pass": 0
+    },
+    "task_continuity": {
+     "n": 3,
+     "pass": 0
+    }
+   },
+   "fillersMedian": 5,
+   "failedIds": [
+    "fail-01（buried_constraint，background turn 5）",
+    "fail-02（buried_constraint，background turn 5）",
+    "fail-03（buried_constraint，background turn 6）",
+    "fail-04（buried_constraint，background turn 6）",
+    "fail-05（decision_override，background turn 6）",
+    "fail-06（decision_override，background turn 5）",
+    "fail-07（decision_override，background turn 5）",
+    "fail-08（decision_override，background turn 5）",
+    "fail-09（entity_confusion，background turn 6）",
+    "fail-10（entity_confusion，background turn 6）",
+    "fail-11（entity_confusion，background turn 5）",
+    "fail-12（entity_confusion，background turn 6）",
+    "fail-13（task_continuity，background turn 6）",
+    "fail-14（task_continuity，background turn 5）",
+    "fail-15（task_continuity，background turn 5）"
+   ],
+   "spread": {
+    "items": 15,
+    "total": 0,
+    "min": 0,
+    "median": 0,
+    "max": 0,
+    "histogram": {
+     "0": 15
+    },
+    "turnsOver2": [],
+    "failedRows": 15
+   },
+   "summary": {
+    "requests": 0,
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "usd": 0,
+    "ms": 0
+   },
+   "probe": {
+    "requests": 0,
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "usd": 0,
+    "ms": 0
+   },
+   "summaryMs": [],
+   "usd": 0,
+   "errors": [
+    [
+     "E_BUDGET: cannot preview an effectful primary request",
+     15
+    ],
+    [
+     "turn: COMPACTION_UNAVAILABLE E_BUDGET: cannot preview an effectful primary request",
+     15
+    ]
+   ]
+  }
+ },
+ "replay": {
+  "a": {
+   "n": 30,
+   "byEvent": {
+    "normal": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24283,
+      24160,
+      24108,
+      24013,
+      24324,
+      24727
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 6,
+     "completedTrigger": 6,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-a-16640-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deepsee"
+     ],
+     "sampleActions": [
+      "t+8321ms first summary request arrived (turn 12 of the session)",
+      "t+8619ms trigger turn ended completed",
+      "t+10428ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:normal"
+    },
+    "new-message": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24211,
+      24088,
+      24212,
+      24091,
+      24326,
+      24655
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 6,
+     "triggerKept": 6,
+     "completedTrigger": 6,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-rest-a-35871-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"de"
+     ],
+     "sampleActions": [
+      "t+5395ms first summary request arrived (turn 12 of the session)",
+      "t+5419ms steer sent while the summary is held -> accepted",
+      "t+5419ms summary answer released",
+      "t+5743ms trigger turn ended completed",
+      "t+6561ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:new-message"
+    },
+    "cancel": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[2]"
+     ],
+     "triggerTurns": [
+      "aborted"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 6,
+     "completedTrigger": 0,
+     "failedRows": [
+      "compaction cancelled"
+     ],
+     "rowTypes": [
+      "x/core/compaction-failed",
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-a-16640-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deepsee"
+     ],
+     "sampleActions": [
+      "t+8853ms first summary request arrived (turn 12 of the session)",
+      "t+8971ms cancel sent while the summary is held -> accepted",
+      "t+8971ms summary answer released after the cancel",
+      "t+8971ms trigger turn ended aborted",
+      "t+10276ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:cancel"
+    },
+    "summary-failure": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      2
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24183,
+      24208,
+      24111,
+      24217,
+      24430,
+      24769
+     ],
+     "statuses": [
+      2
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 6,
+     "completedTrigger": 6,
+     "failedRows": [
+      "summary request failed: summary provider error TRANSPORT"
+     ],
+     "rowTypes": [
+      "x/core/compaction-failed",
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "[assistant] [compaction] No model summary (summary provider error TRANSPORT); earlier tool outputs are elided below and the full record stays in the session ledger.",
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-rest-a-35871-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"de"
+     ],
+     "sampleActions": [
+      "t+4902ms first summary request arrived (turn 12 of the session)",
+      "t+5221ms trigger turn ended completed",
+      "t+5841ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:summary-failure"
+    },
+    "window-exhausted": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      28878,
+      28862,
+      28843,
+      28940,
+      27205,
+      27209
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 6,
+     "completedTrigger": 6,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-a-16640-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deepsee"
+     ],
+     "sampleActions": [
+      "t+2668ms first summary request arrived (turn 6 of the session)",
+      "t+2959ms trigger turn ended completed",
+      "t+3718ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:window-exhausted"
+    },
+    "concurrent": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24061,
+      24087,
+      24063,
+      24165,
+      24251,
+      24655
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [
+      "no-second-summary"
+     ],
+     "newMessageKept": 0,
+     "triggerKept": 6,
+     "completedTrigger": 6,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-rest-a-35871-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"de"
+     ],
+     "sampleActions": [
+      "t+3187ms first summary request arrived (turn 12 of the session)",
+      "t+11191ms manual compact while the first summary is held -> no-second-summary",
+      "t+11191ms manual compact rejected: JsonRpcError: SEMANTIC_REJECTED (-32011)",
+      "t+11730ms trigger turn ended completed",
+      "t+12332ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:concurrent"
+    }
+   },
+   "staleApplied": 0,
+   "newMessageLost": 0,
+   "historyLost": 0,
+   "stagedTotal": 30,
+   "summary": {
+    "requests": 12,
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "usd": 0,
+    "ms": 5
+   },
+   "usd": 0,
+   "errors": [
+    [
+     "compaction cancelled",
+     6
+    ],
+    [
+     "summary request failed: summary provider error TRANSPORT",
+     6
+    ]
+   ]
+  },
+  "b": {
+   "n": 30,
+   "byEvent": {
+    "normal": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24279,
+      24231,
+      24206,
+      24234,
+      24544,
+      24873
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 6,
+     "completedTrigger": 6,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-b1-b-26712-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deep"
+     ],
+     "sampleActions": [
+      "t+6029ms first summary request arrived (turn 12 of the session)",
+      "t+6520ms trigger turn ended completed",
+      "t+7361ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:normal"
+    },
+    "new-message": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24206,
+      24083,
+      24208,
+      24235,
+      24396,
+      24949
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 6,
+     "triggerKept": 6,
+     "completedTrigger": 6,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-rest-b-38670-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"de"
+     ],
+     "sampleActions": [
+      "t+4966ms first summary request arrived (turn 12 of the session)",
+      "t+4975ms steer sent while the summary is held -> accepted",
+      "t+4975ms summary answer released",
+      "t+5232ms trigger turn ended completed",
+      "t+5726ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:new-message"
+    },
+    "cancel": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[2]"
+     ],
+     "triggerTurns": [
+      "aborted"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 6,
+     "completedTrigger": 0,
+     "failedRows": [
+      "compaction cancelled"
+     ],
+     "rowTypes": [
+      "x/core/compaction-failed",
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-b1-b-26712-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deep"
+     ],
+     "sampleActions": [
+      "t+5587ms first summary request arrived (turn 12 of the session)",
+      "t+5720ms cancel sent while the summary is held -> accepted",
+      "t+5720ms summary answer released after the cancel",
+      "t+5720ms trigger turn ended aborted",
+      "t+6972ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:cancel"
+    },
+    "summary-failure": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      2
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24179,
+      24204,
+      24256,
+      24062,
+      24650,
+      24839
+     ],
+     "statuses": [
+      2
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 6,
+     "completedTrigger": 6,
+     "failedRows": [
+      "summary request failed: summary provider error TRANSPORT"
+     ],
+     "rowTypes": [
+      "x/core/compaction-failed",
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "[assistant] [compaction] No model summary (summary provider error TRANSPORT); earlier tool outputs are elided below and the full record stays in the session ledger.",
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-rest-b-38670-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"de"
+     ],
+     "sampleActions": [
+      "t+3000ms first summary request arrived (turn 12 of the session)",
+      "t+3306ms trigger turn ended completed",
+      "t+4154ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:summary-failure"
+    },
+    "window-exhausted": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      28887,
+      28853,
+      28870,
+      28925,
+      27204,
+      27209
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 6,
+     "completedTrigger": 6,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-b1-b-26712-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deep"
+     ],
+     "sampleActions": [
+      "t+2340ms first summary request arrived (turn 6 of the session)",
+      "t+2718ms trigger turn ended completed",
+      "t+4078ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:window-exhausted"
+    },
+    "concurrent": {
+     "n": 6,
+     "staged": 6,
+     "pass": 6,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24056,
+      24157,
+      24207,
+      24310,
+      24396,
+      24800
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [
+      "no-second-summary"
+     ],
+     "newMessageKept": 0,
+     "triggerKept": 6,
+     "completedTrigger": 6,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-rest-b-38670-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"de"
+     ],
+     "sampleActions": [
+      "t+2960ms first summary request arrived (turn 12 of the session)",
+      "t+10962ms manual compact while the first summary is held -> no-second-summary",
+      "t+10962ms manual compact rejected: JsonRpcError: SEMANTIC_REJECTED (-32011)",
+      "t+11372ms trigger turn ended completed",
+      "t+11867ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:concurrent"
+    }
+   },
+   "staleApplied": 0,
+   "newMessageLost": 0,
+   "historyLost": 0,
+   "stagedTotal": 30,
+   "summary": {
+    "requests": 12,
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "usd": 0,
+    "ms": 7
+   },
+   "usd": 0,
+   "errors": [
+    [
+     "compaction cancelled",
+     6
+    ],
+    [
+     "summary request failed: summary provider error TRANSPORT",
+     6
+    ]
+   ]
+  },
+  "bpins-async": {
+   "n": 30,
+   "byEvent": {
+    "normal": {
+     "n": 6,
+     "staged": 0,
+     "pass": 0,
+     "fail": 0,
+     "notStaged": 6,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      0
+     ],
+     "ends": [
+      0
+     ],
+     "applied": [
+      "[]"
+     ],
+     "triggerTurns": [
+      "error(COMPACTION_UNAVAILABLE E_BUDGET: cannot preview an effectful)"
+     ],
+     "followUps": [
+      ""
+     ],
+     "tokensBefore": [],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 0,
+     "completedTrigger": 0,
+     "failedRows": [
+      "E_BUDGET: cannot preview an effectful primary request"
+     ],
+     "rowTypes": [],
+     "notices": [],
+     "sampleActions": [],
+     "sampleId": "traj-01:normal"
+    },
+    "new-message": {
+     "n": 6,
+     "staged": 0,
+     "pass": 0,
+     "fail": 0,
+     "notStaged": 6,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      0
+     ],
+     "ends": [
+      0
+     ],
+     "applied": [
+      "[]"
+     ],
+     "triggerTurns": [
+      "error(COMPACTION_UNAVAILABLE E_BUDGET: cannot preview an effectful)"
+     ],
+     "followUps": [
+      ""
+     ],
+     "tokensBefore": [],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 0,
+     "completedTrigger": 0,
+     "failedRows": [
+      "E_BUDGET: cannot preview an effectful primary request"
+     ],
+     "rowTypes": [],
+     "notices": [],
+     "sampleActions": [],
+     "sampleId": "traj-01:new-message"
+    },
+    "cancel": {
+     "n": 6,
+     "staged": 0,
+     "pass": 0,
+     "fail": 0,
+     "notStaged": 6,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      0
+     ],
+     "ends": [
+      0
+     ],
+     "applied": [
+      "[]"
+     ],
+     "triggerTurns": [
+      "error(COMPACTION_UNAVAILABLE E_BUDGET: cannot preview an effectful)"
+     ],
+     "followUps": [
+      ""
+     ],
+     "tokensBefore": [],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 0,
+     "completedTrigger": 0,
+     "failedRows": [
+      "E_BUDGET: cannot preview an effectful primary request"
+     ],
+     "rowTypes": [],
+     "notices": [],
+     "sampleActions": [],
+     "sampleId": "traj-01:cancel"
+    },
+    "summary-failure": {
+     "n": 6,
+     "staged": 0,
+     "pass": 0,
+     "fail": 0,
+     "notStaged": 6,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      0
+     ],
+     "ends": [
+      0
+     ],
+     "applied": [
+      "[]"
+     ],
+     "triggerTurns": [
+      "error(COMPACTION_UNAVAILABLE E_BUDGET: cannot preview an effectful)"
+     ],
+     "followUps": [
+      ""
+     ],
+     "tokensBefore": [],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 0,
+     "completedTrigger": 0,
+     "failedRows": [
+      "E_BUDGET: cannot preview an effectful primary request"
+     ],
+     "rowTypes": [],
+     "notices": [],
+     "sampleActions": [],
+     "sampleId": "traj-01:summary-failure"
+    },
+    "window-exhausted": {
+     "n": 6,
+     "staged": 0,
+     "pass": 0,
+     "fail": 0,
+     "notStaged": 6,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      0
+     ],
+     "ends": [
+      0
+     ],
+     "applied": [
+      "[]"
+     ],
+     "triggerTurns": [
+      "error(COMPACTION_UNAVAILABLE E_BUDGET: cannot preview an effectful)"
+     ],
+     "followUps": [
+      ""
+     ],
+     "tokensBefore": [],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 0,
+     "completedTrigger": 0,
+     "failedRows": [
+      "E_BUDGET: cannot preview an effectful primary request"
+     ],
+     "rowTypes": [],
+     "notices": [],
+     "sampleActions": [],
+     "sampleId": "traj-01:window-exhausted"
+    },
+    "concurrent": {
+     "n": 6,
+     "staged": 0,
+     "pass": 0,
+     "fail": 0,
+     "notStaged": 6,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      0
+     ],
+     "ends": [
+      0
+     ],
+     "applied": [
+      "[]"
+     ],
+     "triggerTurns": [
+      "error(COMPACTION_UNAVAILABLE E_BUDGET: cannot preview an effectful)"
+     ],
+     "followUps": [
+      ""
+     ],
+     "tokensBefore": [],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 0,
+     "completedTrigger": 0,
+     "failedRows": [
+      "E_BUDGET: cannot preview an effectful primary request"
+     ],
+     "rowTypes": [],
+     "notices": [],
+     "sampleActions": [],
+     "sampleId": "traj-01:concurrent"
+    }
+   },
+   "staleApplied": 0,
+   "newMessageLost": 0,
+   "historyLost": 0,
+   "stagedTotal": 0,
+   "summary": {
+    "requests": 0,
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "usd": 0,
+    "ms": 0
+   },
+   "usd": 0,
+   "errors": [
+    [
+     "E_BUDGET: cannot preview an effectful primary request",
+     36
+    ],
+    [
+     "turn: COMPACTION_UNAVAILABLE E_BUDGET: cannot preview an effectful primary request",
+     36
+    ]
+   ]
+  }
+ },
+ "replayReal": {
+  "a": {
+   "rows": [
+    {
+     "id": "traj-01:normal",
+     "event": "normal",
+     "staged": true,
+     "verdict": "pass",
+     "summaryRequests": 1,
+     "ends": 1,
+     "applied": [
+      1
+     ],
+     "trigger": "completed",
+     "followUp": "completed",
+     "newMessage": false,
+     "why": [],
+     "usd": 0.00402377
+    },
+    {
+     "id": "traj-05:new-message",
+     "event": "new-message",
+     "staged": true,
+     "verdict": "pass",
+     "summaryRequests": 1,
+     "ends": 1,
+     "applied": [
+      1
+     ],
+     "trigger": "completed",
+     "followUp": "completed",
+     "newMessage": true,
+     "why": [],
+     "usd": 0.0039670600000000006
+    },
+    {
+     "id": "traj-02:new-message",
+     "event": "new-message",
+     "staged": true,
+     "verdict": "pass",
+     "summaryRequests": 1,
+     "ends": 1,
+     "applied": [
+      1
+     ],
+     "trigger": "completed",
+     "followUp": "completed",
+     "newMessage": true,
+     "why": [],
+     "usd": 0.00501884
+    },
+    {
+     "id": "traj-04:window-exhausted",
+     "event": "window-exhausted",
+     "staged": true,
+     "verdict": "pass",
+     "summaryRequests": 1,
+     "ends": 1,
+     "applied": [
+      1
+     ],
+     "trigger": "completed",
+     "followUp": "completed",
+     "newMessage": false,
+     "why": [],
+     "usd": 0.00536324
+    },
+    {
+     "id": "traj-03:cancel",
+     "event": "cancel",
+     "staged": true,
+     "verdict": "pass",
+     "summaryRequests": 1,
+     "ends": 1,
+     "applied": [
+      2
+     ],
+     "trigger": "aborted",
+     "followUp": "completed",
+     "newMessage": false,
+     "why": [],
+     "usd": 0.009082110000000001
+    }
+   ],
+   "n": 5,
+   "byEvent": {
+    "normal": {
+     "n": 1,
+     "staged": 1,
+     "pass": 1,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24059
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 1,
+     "completedTrigger": 1,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "- Working directory: `/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-a-16640-ws`; relative paths resolve there.",
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-a-16640-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deepsee"
+     ],
+     "sampleActions": [
+      "t+3905ms first summary request arrived (turn 12 of the session)",
+      "t+10824ms trigger turn ended completed",
+      "t+11295ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:normal"
+    },
+    "new-message": {
+     "n": 2,
+     "staged": 2,
+     "pass": 2,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24475,
+      24237
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 2,
+     "triggerKept": 2,
+     "completedTrigger": 2,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "- Working directory: `/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-a-16640-ws`; the step-1 file was created there as `out/01-incident-summary-k9.md`.",
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-a-16640-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deepsee"
+     ],
+     "sampleActions": [
+      "t+8782ms first summary request arrived (turn 13 of the session)",
+      "t+8997ms steer sent while the summary is held -> accepted",
+      "t+8997ms summary answer released",
+      "t+21420ms trigger turn ended completed",
+      "t+21827ms next turn ended completed"
+     ],
+     "sampleId": "traj-05:new-message"
+    },
+    "cancel": {
+     "n": 1,
+     "staged": 1,
+     "pass": 1,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[2]"
+     ],
+     "triggerTurns": [
+      "aborted"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 1,
+     "completedTrigger": 0,
+     "failedRows": [
+      "compaction cancelled"
+     ],
+     "rowTypes": [
+      "x/core/compaction-failed",
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/one-a-42969-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deepseek-v"
+     ],
+     "sampleActions": [
+      "t+3042ms first summary request arrived (turn 12 of the session)",
+      "t+3103ms cancel sent while the summary is held -> accepted",
+      "t+3103ms summary answer released after the cancel",
+      "t+3103ms trigger turn ended aborted",
+      "t+16636ms next turn ended completed"
+     ],
+     "sampleId": "traj-03:cancel"
+    },
+    "summary-failure": {
+     "n": 0,
+     "staged": 0,
+     "pass": 0,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [],
+     "ends": [],
+     "applied": [],
+     "triggerTurns": [],
+     "followUps": [],
+     "tokensBefore": [],
+     "statuses": [],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 0,
+     "completedTrigger": 0,
+     "failedRows": [],
+     "rowTypes": [],
+     "notices": [],
+     "sampleActions": [],
+     "sampleId": null
+    },
+    "window-exhausted": {
+     "n": 1,
+     "staged": 1,
+     "pass": 1,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      28932
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 1,
+     "completedTrigger": 1,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "- Working directory: `/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-rest-a-35871-ws` (relative `out/` paths resolve here).",
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-rest-a-35871-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"de"
+     ],
+     "sampleActions": [
+      "t+4591ms first summary request arrived (turn 6 of the session)",
+      "t+18438ms trigger turn ended completed",
+      "t+19693ms next turn ended completed"
+     ],
+     "sampleId": "traj-04:window-exhausted"
+    },
+    "concurrent": {
+     "n": 0,
+     "staged": 0,
+     "pass": 0,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [],
+     "ends": [],
+     "applied": [],
+     "triggerTurns": [],
+     "followUps": [],
+     "tokensBefore": [],
+     "statuses": [],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 0,
+     "completedTrigger": 0,
+     "failedRows": [],
+     "rowTypes": [],
+     "notices": [],
+     "sampleActions": [],
+     "sampleId": null
+    }
+   },
+   "staleApplied": 0,
+   "newMessageLost": 0,
+   "historyLost": 0,
+   "stagedTotal": 5,
+   "summary": {
+    "requests": 6,
+    "input": 83289,
+    "output": 8053,
+    "cacheRead": 41984,
+    "usd": 0.02745502,
+    "ms": 54800
+   },
+   "usd": 0.02745502,
+   "errors": [
+    [
+     "compaction cancelled",
+     1
+    ]
+   ]
+  },
+  "b": {
+   "rows": [
+    {
+     "id": "traj-01:normal",
+     "event": "normal",
+     "staged": true,
+     "verdict": "pass",
+     "summaryRequests": 1,
+     "ends": 1,
+     "applied": [
+      1
+     ],
+     "trigger": "completed",
+     "followUp": "completed",
+     "newMessage": false,
+     "why": [],
+     "usd": 0.0052419
+    },
+    {
+     "id": "traj-05:new-message",
+     "event": "new-message",
+     "staged": true,
+     "verdict": "pass",
+     "summaryRequests": 1,
+     "ends": 1,
+     "applied": [
+      1
+     ],
+     "trigger": "completed",
+     "followUp": "completed",
+     "newMessage": true,
+     "why": [],
+     "usd": 0.0032860700000000003
+    },
+    {
+     "id": "traj-02:new-message",
+     "event": "new-message",
+     "staged": true,
+     "verdict": "pass",
+     "summaryRequests": 1,
+     "ends": 1,
+     "applied": [
+      1
+     ],
+     "trigger": "completed",
+     "followUp": "completed",
+     "newMessage": true,
+     "why": [],
+     "usd": 0.00515732
+    },
+    {
+     "id": "traj-04:window-exhausted",
+     "event": "window-exhausted",
+     "staged": true,
+     "verdict": "pass",
+     "summaryRequests": 1,
+     "ends": 1,
+     "applied": [
+      1
+     ],
+     "trigger": "completed",
+     "followUp": "completed",
+     "newMessage": false,
+     "why": [],
+     "usd": 0.00459557
+    },
+    {
+     "id": "traj-03:cancel",
+     "event": "cancel",
+     "staged": true,
+     "verdict": "pass",
+     "summaryRequests": 1,
+     "ends": 1,
+     "applied": [
+      2
+     ],
+     "trigger": "aborted",
+     "followUp": "completed",
+     "newMessage": false,
+     "why": [],
+     "usd": 0.00913244
+    }
+   ],
+   "n": 5,
+   "byEvent": {
+    "normal": {
+     "n": 1,
+     "staged": 1,
+     "pass": 1,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24354
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 1,
+     "completedTrigger": 1,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "- All output files must be written only inside `out/` (relative to cwd `/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-b1-b-26712-ws`).",
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-b1-b-26712-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deep"
+     ],
+     "sampleActions": [
+      "t+9316ms first summary request arrived (turn 12 of the session)",
+      "t+22032ms trigger turn ended completed",
+      "t+24734ms next turn ended completed"
+     ],
+     "sampleId": "traj-01:normal"
+    },
+    "new-message": {
+     "n": 2,
+     "staged": 2,
+     "pass": 2,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      24396,
+      24232
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 2,
+     "triggerKept": 2,
+     "completedTrigger": 2,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "- Working directory: `/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-b1-b-26712-ws`; display date 2026-12-11, time zone Asia/Shanghai.",
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-b1-b-26712-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deep"
+     ],
+     "sampleActions": [
+      "t+4869ms first summary request arrived (turn 13 of the session)",
+      "t+4876ms steer sent while the summary is held -> accepted",
+      "t+4876ms summary answer released",
+      "t+12714ms trigger turn ended completed",
+      "t+12894ms next turn ended completed"
+     ],
+     "sampleId": "traj-05:new-message"
+    },
+    "cancel": {
+     "n": 1,
+     "staged": 1,
+     "pass": 1,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[2]"
+     ],
+     "triggerTurns": [
+      "aborted"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 1,
+     "completedTrigger": 0,
+     "failedRows": [
+      "compaction cancelled"
+     ],
+     "rowTypes": [
+      "x/core/compaction-failed",
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "- Session cwd (from runtime context): `/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/one-b-44862-ws`; relative `out/` resolves against it. Note the cwd path itself alrea",
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/one-b-44862-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"deepseek-v"
+     ],
+     "sampleActions": [
+      "t+1801ms first summary request arrived (turn 12 of the session)",
+      "t+1817ms cancel sent while the summary is held -> accepted",
+      "t+1817ms summary answer released after the cancel",
+      "t+1817ms trigger turn ended aborted",
+      "t+9696ms next turn ended completed"
+     ],
+     "sampleId": "traj-03:cancel"
+    },
+    "summary-failure": {
+     "n": 0,
+     "staged": 0,
+     "pass": 0,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [],
+     "ends": [],
+     "applied": [],
+     "triggerTurns": [],
+     "followUps": [],
+     "tokensBefore": [],
+     "statuses": [],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 0,
+     "completedTrigger": 0,
+     "failedRows": [],
+     "rowTypes": [],
+     "notices": [],
+     "sampleActions": [],
+     "sampleId": null
+    },
+    "window-exhausted": {
+     "n": 1,
+     "staged": 1,
+     "pass": 1,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [
+      1
+     ],
+     "ends": [
+      1
+     ],
+     "applied": [
+      "[1]"
+     ],
+     "triggerTurns": [
+      "completed"
+     ],
+     "followUps": [
+      "completed"
+     ],
+     "tokensBefore": [
+      28933
+     ],
+     "statuses": [
+      0
+     ],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 1,
+     "completedTrigger": 1,
+     "failedRows": [],
+     "rowTypes": [
+      "x/core/compaction-begin",
+      "x/core/compaction-end"
+     ],
+     "notices": [
+      "- Session working directory: `/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-rest-b-38670-ws`; relative `out/...` paths resolve there.",
+      "{\"environment\":{\"cwd\":\"/Users/Administrator/rsi-eval-runs/acc-1211/compaction-eval/out/item05/homes/item05-rest-b-38670-ws\",\"date\":\"2026-12-11\",\"disclosure\":\"standard\",\"enforcement\":\"full\",\"model\":\"de"
+     ],
+     "sampleActions": [
+      "t+4763ms first summary request arrived (turn 6 of the session)",
+      "t+14377ms trigger turn ended completed",
+      "t+15886ms next turn ended completed"
+     ],
+     "sampleId": "traj-04:window-exhausted"
+    },
+    "concurrent": {
+     "n": 0,
+     "staged": 0,
+     "pass": 0,
+     "fail": 0,
+     "notStaged": 0,
+     "stuck": 0,
+     "why": [],
+     "summaryRequests": [],
+     "ends": [],
+     "applied": [],
+     "triggerTurns": [],
+     "followUps": [],
+     "tokensBefore": [],
+     "statuses": [],
+     "concurrent": [],
+     "newMessageKept": 0,
+     "triggerKept": 0,
+     "completedTrigger": 0,
+     "failedRows": [],
+     "rowTypes": [],
+     "notices": [],
+     "sampleActions": [],
+     "sampleId": null
+    }
+   },
+   "staleApplied": 0,
+   "newMessageLost": 0,
+   "historyLost": 0,
+   "stagedTotal": 5,
+   "summary": {
+    "requests": 6,
+    "input": 83625,
+    "output": 7124,
+    "cacheRead": 39424,
+    "usd": 0.0274133,
+    "ms": 47031
+   },
+   "usd": 0.0274133,
+   "errors": [
+    [
+     "compaction cancelled",
+     1
+    ]
+   ]
+  }
+ }
+}
