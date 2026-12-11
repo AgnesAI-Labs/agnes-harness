@@ -279,7 +279,8 @@ export function inHistoryView<T>(
     for (const r of shown.filter((r) => r.last >= r.first))
       put.run(r.key, target || r.key, r.parent, r.first, r.last, Buffer.from(view.lane), view.workspace)
     db.exec(`CREATE TEMP VIEW docs AS
-      SELECT e.rowid AS rowid, h.shown AS session_id, e.seq, e.ts, e.type, e.text, e.body, e.sources, e.truncated, e.trusted_title, e.derived
+      SELECT e.rowid AS rowid, h.shown AS session_id, e.seq, e.ts, e.type, e.text, e.body, e.sources,
+        e.truncated, e.trusted_title, e.derived, h.lane
       FROM main.docs e JOIN history_scope h ON h.origin=e.session_id AND h.lane=e.lane AND e.seq BETWEEN h.lo AND h.hi
       WHERE ${allowed}=1`)
     if (

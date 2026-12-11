@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PARSER_VERSION } from '@agnes/ai'
 import { operations as codeOperations } from '@agnes/code'
-import { fakeProvider, offlineBounds, textTurn } from '@agnes/core/testkit'
+import { fakeProvider, offlineBounds, textTurn, toolTurn } from '@agnes/core/testkit'
 import type { CallContext } from '@agnes/daemon-foundation/local/endpoint'
 import { MemorySessionWorkspaces } from '@agnes/daemon-foundation/storage/lister'
 import { SessionPrincipalOwnershipIndex } from '@agnes/daemon-foundation/storage/session-ownership'
@@ -39,6 +39,7 @@ async function fixture(summary: 'structured-sync' | 'structured-async') {
   await workspaces.add(root)
   configureContextQuota(root, 2)
   const requests: RequestBody[] = []
+  let scripted: ReturnType<typeof fakeProvider> | undefined
   const provider: Provider = {
     models: () => [
       {
@@ -101,7 +102,8 @@ async function fixture(summary: 'structured-sync' | 'structured-async') {
         const reply = summary
           ? 'Progress: the earlier inspections are recorded. [1]'
           : 'Inspected. '.repeat(700)
-        for await (const event of fakeProvider([textTurn(reply)], PARSER_VERSION).infer(wire, opts)) {
+        const response = (!summary && scripted) || fakeProvider([textTurn(reply)], PARSER_VERSION)
+        for await (const event of response.infer(wire, opts)) {
           if (event.type === 'done')
             opts.observeTerminal?.({
               attemptId,
@@ -175,6 +177,17 @@ async function fixture(summary: 'structured-sync' | 'structured-async') {
   return {
     session,
     requests,
+    search(name: string) {
+      scripted = fakeProvider(
+        [
+          toolTurn('tool_describe', { name }),
+          toolTurn(name, { query: 'whitethorn' }),
+          toolTurn(name, { query: 'blackthorn' }),
+          textTurn('Done.'),
+        ],
+        PARSER_VERSION,
+      )
+    },
     async close() {
       await worker.closeAll()
       await host.close()
@@ -185,7 +198,7 @@ async function fixture(summary: 'structured-sync' | 'structured-async') {
 }
 
 it.each(['structured-sync', 'structured-async'] as const)(
-  'compacts a %s session whose preset registers context hooks',
+  'compacts and searches original history in a %s session with context hooks',
   async (summary) => {
     const f = await fixture(summary)
     try {
@@ -205,7 +218,15 @@ it.each(['structured-sync', 'structured-async'] as const)(
         await s.enqueue('next-turn', {
           // As `agnes -p` sends it: nobody attends the turn.
           actor: { ...s.d.actor, attrs: { ...s.d.actor.attrs, interaction: 'unattended' } },
-          content: [{ type: 'text', text: `Inspect part ${i} of the workspace.` }],
+          content: [
+            {
+              type: 'text',
+              text:
+                i === 0
+                  ? 'The whitethorn specimen is beside the river.'
+                  : `Inspect part ${i} of the workspace.`,
+            },
+          ],
         })
         const outcome = await s.run({ until: 'turn-end', signal })
         reasons.push(outcome.reason === 'completed' ? outcome.reason : JSON.stringify(outcome))
@@ -216,6 +237,27 @@ it.each(['structured-sync', 'structured-async'] as const)(
       expect((await s.scan({ type: 'x/core/compaction-end', limit: 1 })).length).toBe(1)
       expect((await s.scan({ type: 'x/core/context-summary', limit: 1 })).length).toBe(1)
       expect(f.requests.some((wire) => wire.kind === 'summary' || !!wire.timeoutMs)).toBe(true)
+      expect(s.surface().some(({ event }) => JSON.stringify(event.data).includes('whitethorn'))).toBe(false)
+
+      for (const name of ['session_search', 'session_recall']) {
+        f.search(name)
+        const fromSeq = s.lastSeq + 1
+        await s.enqueue('next-turn', {
+          actor: s.d.actor,
+          content: [
+            { type: 'text', text: 'Look up the earlier specimen. The current specimen is blackthorn.' },
+          ],
+        })
+        expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+        const results = (await s.scan({ fromSeq, toSeq: s.lastSeq, type: 'tool/result' })).filter(
+          ({ origin }) => origin === `tool:${name}`,
+        )
+        expect(results).toHaveLength(2)
+        expect
+          .soft(JSON.stringify(results[0]?.data))
+          .toContain('match: The [whitethorn] specimen is beside the river.')
+        expect(JSON.stringify(results[1]?.data)).toContain('No matching history.')
+      }
     } finally {
       await f.close()
     }

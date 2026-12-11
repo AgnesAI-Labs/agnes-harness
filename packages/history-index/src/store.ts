@@ -48,6 +48,8 @@ export type HistoryQuery = {
   workspace: string
   sessionId: string
   omitSelf: boolean
+  /** When omitting the caller, still match original events replaced by compaction on this lane. */
+  compactedSelfLane?: string
   beforeSeq?: number
   cursor?: string
   limit?: number
@@ -523,7 +525,7 @@ export class HistoryIndex {
   }
 
   private eventFilters(request: HistoryQuery, params: Array<string | number>): string {
-    let sql = this.filters(request, params)
+    let sql = this.filters(request, params, request.compactedSelfLane)
     if (request.beforeSeq !== undefined && request.access.kind === 'caller') {
       sql += ' AND NOT (e.session_id = ? AND e.seq >= ?)'
       params.push(request.access.self, request.beforeSeq)
@@ -531,7 +533,7 @@ export class HistoryIndex {
     return sql
   }
 
-  private filters(request: HistoryQuery, params: Array<string | number>): string {
+  private filters(request: HistoryQuery, params: Array<string | number>, compactedSelfLane?: string): string {
     let sql = ''
     if (request.workspace) {
       // Local administration exposes a path-contains filter; caller tools keep exact workspace selection.
@@ -550,8 +552,13 @@ export class HistoryIndex {
       params.push(request.sessionId)
     }
     if (request.omitSelf && request.access.kind === 'caller') {
-      sql += ' AND s.session_id <> ?'
-      params.push(request.access.self)
+      const { self } = request.access
+      params.push(self)
+      sql +=
+        compactedSelfLane === undefined
+          ? ' AND s.session_id <> ?'
+          : ` AND (s.session_id <> ? OR (${compactedOriginals}))`
+      if (compactedSelfLane !== undefined) params.push(compactedSelfLane, self, compactedSelfLane)
     }
     return sql
   }
@@ -726,6 +733,21 @@ function toItem(row: HitRow): HistoryItem {
   }
   return item
 }
+
+// Core writes the replacement immediately after the opening marker. Its source list names the
+// removed surface nodes even for a replacement in the middle of the conversation.
+const compactedOriginals = `e.lane = CAST(? AS BLOB) AND e.seq IN (
+  SELECT source.value FROM docs opening
+  JOIN docs replacement ON replacement.session_id = opening.session_id
+    AND replacement.lane = opening.lane AND replacement.seq = opening.seq + 1
+  CROSS JOIN json_each(replacement.sources) source
+  WHERE opening.session_id = ? AND opening.lane = CAST(? AS BLOB)
+    AND opening.type = 'x/core/compaction-begin' AND replacement.type = 'assistant/message'
+    AND replacement.derived = 1
+) AND NOT EXISTS (
+  SELECT 1 FROM docs opening WHERE opening.session_id = e.session_id AND opening.lane = e.lane
+    AND opening.seq = e.seq - 1 AND opening.type = 'x/core/compaction-begin'
+)`
 
 function parseSources(raw: string): number[] {
   try {

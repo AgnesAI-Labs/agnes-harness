@@ -154,7 +154,7 @@ function windowCount(value: number | undefined): number {
   return Math.min(value, 20)
 }
 
-function findEarlier(
+function findHistory(
   kind: 'search' | 'recall',
   query: string,
   limit: number,
@@ -170,6 +170,7 @@ function findEarlier(
       workspace: '',
       sessionId: '',
       omitSelf: true,
+      compactedSelfLane: ctx.session.lane,
       limit,
     })
     const body = renderPage(page, kind === 'recall')
@@ -178,7 +179,7 @@ function findEarlier(
 }
 
 export function runSessionSearch(query: string, ctx: ToolContext, mount = defaultMount): Promise<ToolResult> {
-  return findEarlier('search', query, 20, ctx, mount)
+  return findHistory('search', query, 20, ctx, mount)
 }
 
 export function runSessionRecall(
@@ -187,7 +188,7 @@ export function runSessionRecall(
   ctx: ToolContext,
   mount = defaultMount,
 ): Promise<ToolResult> {
-  return findEarlier('recall', query, limit ?? 8, ctx, mount)
+  return findHistory('recall', query, limit ?? 8, ctx, mount)
 }
 
 export function runSessionEventSearch(

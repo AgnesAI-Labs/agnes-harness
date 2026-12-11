@@ -98,7 +98,7 @@ function text(result: ToolResult): string {
 }
 
 describe('session query tools', () => {
-  it('searches the caller workspace and omits the caller session', async () => {
+  it('searches the caller workspace and includes only compacted history from the caller', async () => {
     const dir = tempDir()
     seed(dir)
     mountSessionQuery(dir)
@@ -117,6 +117,28 @@ describe('session query tools', () => {
     expect(text(nested)).toBe(text(found))
     const missingRoot = await sessionSearchTool.execute({ query: 'alpha bridge' }, caller('', '/work/a'))
     expect(text(missingRoot)).toBe('No matching history.')
+
+    using ledger = new DatabaseSync(join(dir, 'sessions.db'))
+    ledger.exec(`
+      ALTER TABLE events ADD COLUMN lane TEXT NOT NULL DEFAULT 'main';
+      INSERT INTO events VALUES
+        ('self',3,'t','self:3','user/message','user','untrusted',NULL,'{"text":"retained blackthorn"}','main'),
+        ('self',4,'t','self:4','user/message','user','untrusted',NULL,'{"text":"archived foxglove"}','other'),
+        ('self',5,'t','self:5','x/core/compaction-begin','system','trusted',NULL,'{"range":[4,4]}','other'),
+        ('self',6,'t','self:6','assistant/message','model','trusted','[4]','{"text":"Summary"}','other'),
+        ('self',7,'t','self:7','x/core/compaction-end','system','trusted',NULL,'{}','other'),
+        ('self',8,'t','self:8','x/core/compaction-begin','system','trusted',NULL,'{"range":[2,2]}','main'),
+        ('self',9,'t','self:9','assistant/message','model','trusted','[2]','{"text":"Summary"}','main'),
+        ('self',10,'t','self:10','x/core/compaction-end','system','trusted',NULL,'{}','main');
+    `)
+    const compacted = text(await sessionSearchTool.execute({ query: 'alpha bridge' }, caller('/work/a')))
+    expect(compacted).toMatch(
+      /session self\ntitle: [^\n]*\nworkspace: [^\n]*\nmatch: \[alpha bridge\] repair/,
+    )
+    for (const query of ['blackthorn', 'foxglove']) {
+      const result = await sessionSearchTool.execute({ query }, caller('/work/a'))
+      expect(text(result)).toBe('No matching history.')
+    }
   })
 
   it('uses one denial for a hidden session and a missing session', async () => {

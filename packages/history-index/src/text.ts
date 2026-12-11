@@ -119,6 +119,7 @@ export function cursorFilters(request: HistoryQuery, epoch?: string): Omit<Histo
             : request.access,
           request.omitSelf,
           request.beforeSeq,
+          ...(request.compactedSelfLane === undefined ? [] : [request.compactedSelfLane]),
         ]),
       )
       .digest('hex'),

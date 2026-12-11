@@ -60,6 +60,8 @@ For a v2 snapshot reference, each page checks the caller, the original issuance 
 
 Search sessions matches literal substrings in session titles (including Chinese) and phrases in message text, filters by literal workspace path fragments (ignoring ASCII case), and pages the results. Windows backslashes, `%` and `_` are literal characters. CLI workspace filters remain exact. The index is a separate SQLite file rebuilt from the ledger. It does not modify the ledger. The read-only tools `session_search`, `session_event_search`, `session_trace`, `session_event_trace`, and `session_event_read` stay inside the caller's workspace and recorded owner.
 
+`session_search` and `session_recall` also match original events compacted out of the current session on the calling lane. Messages still in context are excluded from these current-session results. Use `session_event_read` with a recall hit's session ID and event sequence to read the full event.
+
 <a id="导出与导入"></a>
 
 Independent sessions with scoped history can search and recall each other’s records when the recorded principal and workspace match. A spawned child can read its own records. A fork can also read its inherited prefix through its recorded cut. Event reads report a historical version and the index generation.
