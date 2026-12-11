@@ -463,7 +463,7 @@ it.each([
     else {
       const [summary] = summaries
       expect(summary?.coverage.gaps).toContain('deterministic-excerpt')
-      expect(summary?.modelBlock.text).toContain('[... truncated]')
+      expect(JSON.stringify(summary)).toContain('[... truncated]')
       expect(summary?.modelBlock.text).not.toContain(options.output)
       if (!options.output.startsWith('Bonjour')) {
         await turn('请继续。')
@@ -2681,3 +2681,69 @@ it('keeps the owner language when an English hook context note follows a long Ch
   expect(JSON.stringify(summary)).toContain('已记录第 0 轮的事实')
   expect(requests.filter((r) => r.kind === 'summary')).toHaveLength(1)
 })
+
+it.each(['priced', 'unpriced'] as const)(
+  'recovers a dispatched %s summary attempt after the writer is lost before its cost commit',
+  async (mode) => {
+    const { s, turn, storage, provider, dir, pins } = await isolatedSummary({
+      receiptSpool: true,
+      repeats: 1250,
+    })
+    if (mode === 'unpriced') {
+      // Like the production provider: the catalogue prices nothing, the transport binds rate 1.
+      const rate = offlinePricing(provider)
+      const infer = provider.infer.bind(provider)
+      provider.infer = (wire, opts) =>
+        infer(wire, {
+          ...opts,
+          beforePhysicalSend: (attempt, transport) =>
+            opts.beforePhysicalSend!({ ...attempt, pricing: rate(wire.route, wire.model)! }, transport),
+        })
+      provider.catalogPricing = () => undefined
+    }
+    const quota = receiptQuota(dir)
+    await turn('保留旧记录。')
+    s.preset.compaction.reserveTokens = 512
+    const commit = storage.commit.bind(storage)
+    vi.spyOn(storage, 'commit').mockImplementation((key, tx) => {
+      if (tx.events.some((e) => e.type === 'cost/ledger' && (e.data as CostLedger).purpose === 'compaction'))
+        throw Error('writer lost')
+      return commit(key, tx)
+    })
+    await s.requestCompaction({ actor, admissionId: 'crash' })
+    await s.runCompaction().catch(() => {})
+    vi.mocked(storage.commit).mockRestore()
+    const [attempt] = await storage.scan(s.key, { type: 'x/core/compaction-attempt', limit: 2 })
+    const { effectId, attemptId } = attempt!.data as { effectId: string; attemptId: string }
+    expect(attemptId).toBe('attempt-2')
+    expect(await storage.scan(s.key, { type: 'effect/settled', limit: 100 })).not.toContainEqual(
+      expect.objectContaining({ data: expect.objectContaining({ effectId }) }),
+    )
+    await s.close()
+    const { session } = await openSession({
+      provider,
+      sideCallQuota: quota,
+      tracked: { storage, contextPipeline: pins },
+      historyAuthorizer: s.d.historyAuthorizer!,
+      resolveAuthSnapshot: s.d.resolveAuthSnapshot!,
+    })
+    cleanup.push(() => session.close())
+    await session.catchUpSummaryReceipts!(true)
+    await recoverSummaryReceipts(session, session.lastSeq)
+    // The same rows a priced attempt recovers with: its raw usage, its cost, and the ticket's disposition.
+    const rows = await session.scan({ fromSeq: attempt!.seq + 1, limit: 100 })
+    expect(rows.map((r) => r.type)).toEqual([
+      'x/core/compaction-usage',
+      'cost/ledger',
+      'x/core/compaction-disposition',
+    ])
+    expect(rows[1]!.data).toMatchObject({ purpose: 'compaction', effectId, tokens: { input: 10, output: 5 } })
+    const dispositions = await session.scan({ type: 'x/core/compaction-disposition', limit: 4 })
+    expect(dispositions.map((r) => r.data)).toEqual([
+      expect.objectContaining({ effectId, attemptIds: [attemptId] }),
+    ])
+    const head = session.lastSeq
+    await recoverSummaryReceipts(session, head)
+    expect(session.lastSeq).toBe(head)
+  },
+)

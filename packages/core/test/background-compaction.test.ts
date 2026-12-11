@@ -477,29 +477,57 @@ it('revokes the outstanding ticket on the committed provider overflow before syn
   expect(await f.summaries()).toEqual([])
 })
 
-it('recovers a committed replacement before its disposition and settles the original effect exactly once', async () => {
-  const f = await fixture()
-  f.startJob()
-  await f.started.promise
-  f.reply.release()
-  await f.policy.wait()
-  const write = f.s.d.log.append.bind(f.s.d.log)
-  const fault = vi.spyOn(f.s.d.log, 'append').mockImplementation((rows, opts) => {
-    if (rows.some((row) => row.type === 'x/core/compaction-disposition')) throw Error('power loss')
-    return write(rows, opts)
-  })
-  expect((await f.policy.apply()).kind).toBe('applied')
-  while (f.policy.pending.size) await Promise.allSettled([...f.policy.pending])
-  fault.mockRestore()
-  expect(await f.s.scan({ type: 'x/core/compaction-disposition', limit: 2 })).toEqual([])
-  await f.s.close()
-  const { session } = await f.open()
-  cleanup.push(() => session.close())
-  const first = await recoverSummaryReceipts(session, session.lastSeq)
-  expect(first.settled).toMatchObject([{ reason: 'adopted' }])
-  const seq = session.lastSeq
-  expect(await recoverSummaryReceipts(session, seq)).toEqual(first)
-  expect(session.lastSeq).toBe(seq)
-  expect(await session.scan({ type: 'x/core/compaction-disposition', limit: 2 })).toHaveLength(1)
-  expect(await session.scan({ type: 'x/core/compaction-attempt', limit: 2 })).toHaveLength(1)
+it.each([
+  ['priced', false],
+  ['unpriced', true],
+] as const)(
+  'recovers a committed %s replacement before its disposition and settles the original effect exactly once',
+  async (_mode, unpriced) => {
+    const f = await fixture({ unpriced })
+    f.startJob()
+    await f.started.promise
+    f.reply.release()
+    await f.policy.wait()
+    const write = f.s.d.log.append.bind(f.s.d.log)
+    const fault = vi.spyOn(f.s.d.log, 'append').mockImplementation((rows, opts) => {
+      if (rows.some((row) => row.type === 'x/core/compaction-disposition')) throw Error('power loss')
+      return write(rows, opts)
+    })
+    expect((await f.policy.apply()).kind).toBe('applied')
+    while (f.policy.pending.size) await Promise.allSettled([...f.policy.pending])
+    fault.mockRestore()
+    expect(await f.s.scan({ type: 'x/core/compaction-disposition', limit: 2 })).toEqual([])
+    await f.s.close()
+    const { session } = await f.open()
+    cleanup.push(() => session.close())
+    const first = await recoverSummaryReceipts(session, session.lastSeq)
+    expect(first.settled).toMatchObject([{ reason: 'adopted' }])
+    const seq = session.lastSeq
+    expect(await recoverSummaryReceipts(session, seq)).toEqual(first)
+    expect(session.lastSeq).toBe(seq)
+    expect(await session.scan({ type: 'x/core/compaction-disposition', limit: 2 })).toHaveLength(1)
+    expect(await session.scan({ type: 'x/core/compaction-attempt', limit: 2 })).toHaveLength(1)
+  },
+)
+
+it('adopts a background summary when the deployment declares no credits rate', async () => {
+  const { s, startJob, policy, reply, started, drain, summaries, wires } = await fixture({ unpriced: true })
+  startJob()
+  await Promise.race([
+    started.promise,
+    policy.wait().then(() => {
+      throw Error(`summary did not dispatch: ${policy.jobState}`)
+    }),
+  ])
+  const waiting = policy.wait()
+  reply.release()
+  await waiting
+  expect(policy.jobState).toBe('ready')
+  expect((await policy.apply()).kind).toBe('applied')
+  await drain()
+  expect(await summaries()).toHaveLength(1)
+  expect(wires.filter((w) => w.route === SIDE.route)).toHaveLength(1)
+  expect(await s.scan({ type: 'x/core/compaction-attempt', limit: 2 })).toHaveLength(1)
+  const [disposition] = await s.scan({ type: 'x/core/compaction-disposition', limit: 2 })
+  expect(disposition?.data).toMatchObject({ reason: 'adopted' })
 })

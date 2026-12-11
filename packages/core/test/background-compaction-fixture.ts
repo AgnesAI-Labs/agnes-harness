@@ -200,6 +200,8 @@ type FixtureOptions = {
   originalCredits?: number
   resendNetworkError?: boolean
   creditsPerUsd?: number
+  /** A deployment without a credits rate: the catalogue prices nothing, the transport binds rate 1. */
+  unpriced?: boolean
   noSource?: boolean
   busy?: boolean
   tool?: boolean
@@ -267,6 +269,7 @@ function fixtureTransport(opts: FixtureOptions) {
     },
     catalogPricing(route, model) {
       const record = provider.models().find((m) => m.route === route && m.id === model)
+      if (opts.unpriced) return undefined
       return (
         record && {
           unit: 'USD/1M tokens',
@@ -287,7 +290,12 @@ function fixtureTransport(opts: FixtureOptions) {
         model: wire.model,
         sentHash: wire.derivedHash,
         outputTokens: wire.sampling?.maxTokens ?? null,
-        pricing: provider.catalogPricing!(wire.route, wire.model)!,
+        pricing: {
+          unit: 'USD/1M tokens',
+          rounding: 'nearest-microcredit',
+          rates: model.cost,
+          creditsPerUsd: opts.unpriced ? 1 : (opts.creditsPerUsd ?? 1),
+        },
         attemptId,
       })
       if (side) opts.beforeSideFetch?.(model)

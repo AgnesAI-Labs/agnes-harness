@@ -1,7 +1,7 @@
 import { conservativeModelCredits } from '@agnes/core-child-control/child/credits'
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
-import type { ModelRecord } from '@agnes/protocol'
+import type { CatalogPricing, ModelRecord } from '@agnes/protocol'
 import type { SessionImpl } from '../step/session.js'
 import type { TreeBudgetTarget, TreeRootOptions } from './runtime-budget.js'
 
@@ -91,4 +91,36 @@ function ratedCredits(model: ModelRecord, input: number, opts: TreeRootOptions) 
     model.cost,
     opts.creditsPerUsd ?? 1,
   )
+}
+
+/**
+ * The credits a ticketed summary, foreground or background, is admitted at, and the price every physical attempt must still
+ * carry. With a deployment credits rate the summary is quoted from that exact price, as before.
+ * Without one it is admitted on the estimate primary inference uses, and a send stays allowed only
+ * while no rate has appeared; a hard cap still needs the exact price. Undefined means refuse.
+ */
+export function summaryPrice(
+  s: SessionImpl,
+  target: { route: string; model: string },
+  projected: number,
+  input: number,
+  output: number,
+): { quote: number; sendable(attempt: { pricing?: CatalogPricing }): boolean } | undefined {
+  const live = () => s.d.provider.catalogPricing?.(target.route, target.model)
+  const pricing = structuredClone(live())
+  if (!pricing)
+    return s.turn?.hardBudgetCap === undefined
+      ? { quote: projected, sendable: () => live() == null }
+      : undefined
+  try {
+    const quote = Math.max(projected, summaryQuote(s, target, input, output, pricing))
+    const frozen = canonicalJson(pricing)
+    return {
+      quote,
+      sendable: (attempt) =>
+        canonicalJson(attempt.pricing ?? null) === frozen && canonicalJson(live() ?? null) === frozen,
+    }
+  } catch {
+    return undefined
+  }
 }

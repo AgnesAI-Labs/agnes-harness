@@ -1,9 +1,7 @@
 import { ticketId } from '@agnes/core-common/context-pipeline'
-import { canonicalJson } from '@agnes/core-common/request/hash'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
-import type { CatalogPricing, RequestBody } from '@agnes/protocol'
-import { summaryQuote } from '../../child/runtime-budget-quote.js'
+import type { RequestBody } from '@agnes/protocol'
 import type { SessionImpl } from '../../step/session.js'
 import type { SummaryFailure, SummarySegment } from './compaction-summary.js'
 
@@ -82,36 +80,4 @@ export async function recordSummaryIntent(
       effectIds: [...(current.phase.effectIds ?? []), effect.effectId],
     })
   })
-}
-
-/**
- * The credits a ticketed summary is admitted at, and the price every physical attempt must still
- * carry. With a deployment credits rate the summary is quoted from that exact price, as before.
- * Without one it is admitted on the estimate primary inference uses, and a send stays allowed only
- * while no rate has appeared; a hard cap still needs the exact price. Undefined means refuse.
- */
-export function summaryPrice(
-  s: SessionImpl,
-  target: { route: string; model: string },
-  projected: number,
-  input: number,
-  output: number,
-): { quote: number; sendable(attempt: { pricing?: CatalogPricing }): boolean } | undefined {
-  const live = () => s.d.provider.catalogPricing?.(target.route, target.model)
-  const pricing = structuredClone(live())
-  if (!pricing)
-    return s.turn?.hardBudgetCap === undefined
-      ? { quote: projected, sendable: () => live() == null }
-      : undefined
-  try {
-    const quote = Math.max(projected, summaryQuote(s, target, input, output, pricing))
-    const frozen = canonicalJson(pricing)
-    return {
-      quote,
-      sendable: (attempt) =>
-        canonicalJson(attempt.pricing ?? null) === frozen && canonicalJson(live() ?? null) === frozen,
-    }
-  } catch {
-    return undefined
-  }
 }

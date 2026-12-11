@@ -4,7 +4,13 @@ import type { EffectHandle } from '@agnes/core-effects/effects/effect'
 import { armTimeout, withTimeout } from '@agnes/core-effects/effects/wrap'
 import type { PreparedSideCall, SideCallResult } from '@agnes/extension-api'
 import type { CostLedger } from '@agnes/extension-api/seams'
-import { type AiErrorCode, type InferenceEvent, type RequestBody, validateEvent } from '@agnes/protocol'
+import {
+  type AiErrorCode,
+  type CatalogPricing,
+  type InferenceEvent,
+  type RequestBody,
+  validateEvent,
+} from '@agnes/protocol'
 import {
   reconcileTreeReservationHandle,
   releaseTreeReservationHandle,
@@ -13,7 +19,7 @@ import {
   type TreeReservationHandle,
   treeBudgetApplies,
 } from '../child/runtime-budget.js'
-import { summaryQuote } from '../child/runtime-budget-quote.js'
+import { summaryPrice } from '../child/runtime-budget-quote.js'
 import { ModelExecution } from '../execution/model-execution.js'
 import { type PhysicalAdmission, physicalPermit } from '../execution/turn/compaction-admission.js'
 import { speculativeSpend } from '../loop/late-receipt.js'
@@ -360,7 +366,10 @@ export async function executeSideCall(
       tokensEstimate: verifiedInput,
       model: wire.model,
     })
-    projected = Math.max(projectedAtCount.credits, summaryQuote(s, prepared.target, reservation, reserve))
+    const price = summaryPrice(s, prepared.target, projectedAtCount.credits, reservation, reserve)
+    if (!price) throw new CoreError('E_BUDGET', 'summary has no authoritative price bound')
+    sendable.set(independent.compaction, price.sendable)
+    projected = price.quote
     if (!Number.isFinite(projected)) throw new CoreError('E_BUDGET', 'invalid summary credit quote')
   }
   const { invocationId } = prepared
@@ -448,6 +457,9 @@ export async function executeSideCall(
   return dispatch(s, effects, plan, signal, intentSeq, hold, permit, independent)
 }
 
+/** The price rule each background summary was quoted under, checked again at every physical send. */
+const sendable = new WeakMap<object, (attempt: { pricing?: CatalogPricing }) => boolean>()
+
 async function guardSummarySpend(
   s: SessionImpl,
   binding: SideCallEffectBinding,
@@ -483,8 +495,7 @@ function paidTransport(
       try {
         const permitCheck = permit?.(attempt.attemptId)
         if (context && independent) {
-          const prices = s.d.provider.catalogPricing?.(attempt.route, attempt.model)
-          if (!prices || canonicalJson(attempt.pricing) !== canonicalJson(prices))
+          if (!sendable.get(context)?.(attempt))
             throw new CoreError('E_BUDGET', 'physical attempt price changed')
           guard = await guardSummarySpend(s, binding, independent, quote)
         }

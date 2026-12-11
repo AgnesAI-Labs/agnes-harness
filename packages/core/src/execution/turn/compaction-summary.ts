@@ -8,6 +8,7 @@ import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import type { Billing, InferenceEvent, RequestBody, ThinkingLevel } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
 import { reserveTreeBudgetHandle, type TreeReservationHandle } from '../../child/runtime-budget.js'
+import { summaryPrice } from '../../child/runtime-budget-quote.js'
 import {
   type PaidBinding,
   reservePaidAttempt,
@@ -27,7 +28,7 @@ import { resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl, TurnEndReason } from '../../step/session.js'
 import { checkProjectionHooks, countStructuredWire, inferenceAssembly } from './compaction-projection.js'
 import { recordSummaryUsage, summaryEvidence } from './compaction-receipt.js'
-import { classify, recordSummaryIntent, summaryPrice, thrownFailure } from './compaction-summary-attempt.js'
+import { classify, recordSummaryIntent, thrownFailure } from './compaction-summary-attempt.js'
 import { contextWindowFor } from './gate.js'
 import {
   assembleRequestPrefix,
