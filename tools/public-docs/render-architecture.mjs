@@ -50,6 +50,7 @@ const translations = {
     loop: ['AGENT LOOP', 'until the task is done'],
     steps: ['Reason', 'Act', 'Call tool', 'Result', 'Continue'],
     judgment: ['Sys1 judgment', 'Advises, never authorizes'],
+    improve: ['Improvement loop', 'RSI: review & learn'],
     memory: 'HARNESS MEMORY',
     memoryLayers: ['Sessions', 'Task state', 'Event records', 'Skills'],
     turn: ['EVERY TURN', 'Acts on each turn of the loop: shapes the model request, splits large work'],
@@ -95,7 +96,7 @@ const translations = {
     footer:
       'FDE delivers at enterprise sites. MHS connects the physical world. Both run on the same foundation.',
     description:
-      'Animated AGH architecture with LLM reasoning, Agnes Sys1 judgment, Harness memory and MHS devices connected through AgnesHub. Clients reach the App Server. The Agent Runtime runs the agent loop. Context assembly, context compaction and subagents act on every turn. File memory, retrieval and knowledge, and task lessons carry what was learned into later sessions. Controlled execution and observability apply throughout. Plugins extend the runtime, and the Router-Worker application is built from them. The same foundation supports enterprise FDE delivery and device integration.',
+      'Animated AGH architecture with LLM reasoning, Agnes Sys1 judgment, Harness memory and MHS devices connected through AgnesHub. Clients reach the App Server. The Agent Runtime runs the agent loop, with Sys1 judgment and the RSI improvement loop beside it. Context assembly, context compaction and subagents act on every turn. File memory, retrieval and knowledge, and task lessons carry what was learned into later sessions. Controlled execution and observability apply throughout. Plugins extend the runtime, and the Router-Worker application is built from them. The same foundation supports enterprise FDE delivery and device integration.',
   },
   'zh-CN': {
     title: 'Agnes Harness',
@@ -115,6 +116,7 @@ const translations = {
     loop: ['AGENT LOOP', '循环推进，直到完成'],
     steps: ['推理', '决定动作', '调用工具', '返回结果', '继续 / 完成'],
     judgment: ['Sys1 判断', '旁路判断，只提醒不授权'],
+    improve: ['RSI 改进循环', '后台复盘，写回经验'],
     memory: 'HARNESS 记忆',
     memoryLayers: ['会话', '任务状态', '事件记录', 'Skills'],
     turn: ['EVERY TURN · 一轮任务', '作用于循环的每一轮：管住发给模型的内容，拆开大任务'],
@@ -154,7 +156,7 @@ const translations = {
     mhsNote: '设备仅为示意 · 互锁与急停由设备负责',
     footer: 'FDE 服务企业现场，MHS 连接物理世界；两者运行在同一套底座上。',
     description:
-      'AGH 架构动画展示 LLM 推理、Agnes Sys1 判断、Harness 记忆与通过 AgnesHub 接入的 MHS 设备。客户端经 App Server 接入，运行时负责推进 Agent 循环。上下文组装、上下文压缩与子智能体作用于每一轮；文件记忆、检索与知识、任务经验把学到的内容带进之后的会话；受控执行与可观测贯穿全程。插件扩展运行时，Router-Worker 应用由插件构成。同一套底座支撑企业 FDE 交付与设备接入。',
+      'AGH 架构动画展示 LLM 推理、Agnes Sys1 判断、Harness 记忆与通过 AgnesHub 接入的 MHS 设备。客户端经 App Server 接入，运行时负责推进 Agent 循环，Sys1 判断与 RSI 改进循环在一旁运行。上下文组装、上下文压缩与子智能体作用于每一轮；文件记忆、检索与知识、任务经验把学到的内容带进之后的会话；受控执行与可观测贯穿全程。插件扩展运行时，Router-Worker 应用由插件构成。同一套底座支撑企业 FDE 交付与设备接入。',
   },
 }
 
@@ -462,6 +464,22 @@ function render(t, lang) {
       `<path d="M 784 606 L 716 636" stroke="${c.amber}" stroke-width="1.6" stroke-dasharray="4 5" class="march"` +
         ' fill="none"/>',
     )
+
+    // RSI reviews finished turns in the background and writes lessons back into Harness memory.
+    push(
+      `<circle cx="806" cy="776" r="27" fill="rgba(56,214,255,0.08)" stroke="${c.cyan}" stroke-width="1.6"` +
+        ' stroke-dasharray="4 5" class="spin"/>',
+    )
+    icon('cycle', 806, 776, 24, c.cyan)
+    text(806, 722, t.improve[0], { size: 12, weight: 600, fill: c.cyan, anchor: 'middle' })
+    text(806, 738, t.improve[1], { size: 11.5, fill: c.muted, anchor: 'middle' })
+    push(
+      `<path d="M 694 743 L 780 768" stroke="${c.cyan}" stroke-width="1.6" stroke-dasharray="4 5" class="march"` +
+        ' fill="none"/>',
+      `<path d="M 833 772 L 868 764" stroke="${c.cyan}" stroke-width="1.6" stroke-dasharray="4 5" class="march"` +
+        ' fill="none"/>',
+    )
+    particle('M 694 743 L 806 776 L 868 764', 2.8, 1.2, c.cyan, 3.2)
 
     // Harness memory stack.
     panel(868, 556, 248, 236, { r: 16, fill: 'rgba(56,214,255,0.06)', stroke: 'rgba(56,214,255,0.45)' })
