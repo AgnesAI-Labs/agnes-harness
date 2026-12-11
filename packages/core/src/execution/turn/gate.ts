@@ -30,6 +30,7 @@ import type {
   StepOutcome,
   StopGateReplacementOutput,
   TurnEndReason,
+  TurnMemory,
 } from '../../step/session.js'
 import { turnMaxSteps, wrapUpEnabled } from '../../step/step-cap.js'
 import { isDeadlineExceeded, requestTimeout, turnTimeLimit } from '../../step/time-limit.js'
@@ -309,6 +310,26 @@ export async function beforeStepGate(s: SessionImpl, step: number): Promise<'ok'
   }
   await s.endTurn('parked')
   return { phase: 'terminal', reason: 'parked' }
+}
+
+type PreparedStepGate = {
+  hooks: SessionImpl['hooks']
+  step: number
+  trigger: number
+}
+const preparedStepGates = new WeakMap<TurnMemory, PreparedStepGate>()
+
+/** A checkpoint may open the hook gate before preparing the primary for compaction. Its
+ * approval belongs to that one step and accepted input, even across the compaction transition. */
+export async function beforePrimaryStep(s: SessionImpl, step: number, prepare = false) {
+  const turn = s.turn!
+  const current = { hooks: s.hooks, step, trigger: s.op()!.meta.triggerSeq }
+  const prior = preparedStepGates.get(turn)
+  if (prior?.step === step && prior.hooks === current.hooks && prior.trigger === current.trigger) return 'ok'
+
+  const result = await beforeStepGate(s, step)
+  if (prepare && result === 'ok') preparedStepGates.set(turn, current)
+  return result
 }
 
 /** A loop may stop at its completion edge or request another model round. */
@@ -660,17 +681,20 @@ async function runCheckpoint(s: SessionImpl): Promise<StepOutcome> {
     t.compactionRequested = false
     return { phase: 'compaction' }
   }
+  // Reuse an admitted original-request preflight if threshold preparation needed it.
+  let preflight: ReturnType<typeof budgetPreflight> | undefined
+  const admit = () => (preflight ??= budgetPreflight(s))
   if (
     s.preset.compaction.enabled &&
     (ph.thresholdCheckedSeq !== ph.triggerSeq ||
       installedCompaction(s)?.producer?.strictThreshold ||
       installedCompaction(s)?.takeoverUnresolved(ph.triggerSeq))
   ) {
-    const outcome = await thresholdCheckpoint(s, op, ph, stamp)
+    const outcome = await thresholdCheckpoint(s, op, ph, stamp, admit)
     if (outcome) return outcome
   }
   if (ph.continuation === 'need_assistant') {
-    const pre = await budgetPreflight(s)
+    const pre = await admit()
     if (pre !== 'ok') return { phase: 'terminal', reason: pre.reason }
     // Write the phase, do not merely report it: step() dispatches on op().phase.kind, so a
     // checkpoint that only returned { phase: 'inference' } would be re-entered forever and the

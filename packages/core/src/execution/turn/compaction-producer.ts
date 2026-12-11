@@ -31,6 +31,7 @@ import {
 export type PreparedBackgroundSummary = {
   basis: FrozenBasis
   plan: Omit<FrozenPlan, 'ticket' | 'mode'>
+  beforeAdopt(): Promise<boolean>
   render(ticket: FrozenPlan): Promise<{
     history: ContextHistory
     segments: readonly [RequestBody]
@@ -89,7 +90,7 @@ export async function freezeStructuredPlan(
     (end.data as { reason?: string }).reason !== 'completed'
   )
     throw new CoreError('E_ENVELOPE', 'missing completed turn boundary')
-  const prefix = await primaryPrefix(s, true)
+  const prefix = await primaryPrefix(s, p.history)
   const primary = resolveModel(s, 'primary')
   const record = s.d.provider.models().find((m) => m.route === primary.route && m.id === primary.model)
   const window = Math.min(
@@ -113,13 +114,13 @@ export async function freezeStructuredPlan(
     reserveTokens,
     calls,
   )
+  const args = callArgsTokens(calls)
+  const budget = { contextTokens: contextTokens(s), contextWindow: window, reserveTokens, keepRecentTokens }
+  const payload = plannerPayload(p.surface, args, { ...budget, reason: 'threshold' }, p)
   if (!requested) {
     if (!(s.compaction instanceof CompactionRunner))
       throw new CoreError('E_ENVELOPE', 'missing structured planner')
-    const args = callArgsTokens(calls)
     const system = prefix.sections.map((sec) => sec.text).join('\n\n')
-    const budget = { contextTokens: contextTokens(s), contextWindow: window, reserveTokens, keepRecentTokens }
-    const payload = plannerPayload(p.surface, args, { ...budget, reason: 'threshold' }, p)
     const input = await engineInput(s, p.surface, args, payload, system, budget, p)
     const result = await s.compaction.compact(input, {
       signal,
@@ -156,6 +157,11 @@ export async function freezeStructuredPlan(
   return {
     basis: draft.basis,
     plan: draft.spec,
+    async beforeAdopt() {
+      p.history.check()
+      const { summaryLanguageFor: _language, ...hookPayload } = payload
+      return !s.hooks.beforeCompact || (await s.hooks.beforeCompact(hookPayload)).kind === 'unhandled'
+    },
     async render(ticket: FrozenPlan) {
       const issued = await prepareIssued(s, draft, ticket)
       const segment = await renderStructured(s, issued, { replace, plan })
@@ -182,7 +188,7 @@ export async function checkpointPrimaryWire(s: SessionImpl) {
   await s.ensureEnvelopeEpochs()
   const calls = [...(await surfaceToolCalls(s, p.surface, p.history.cut))]
   // The wire renderer uses the calls; summary planning and the budget gates run separately.
-  const prefix = await primaryPrefix(s, true)
+  const prefix = await primaryPrefix(s, p.history)
   budgetPlanning(p, Infinity, prefix, 0, 0, calls)
   const { wire, check } = await renderPrimaryProjection(s, p, p.surface)
   check()

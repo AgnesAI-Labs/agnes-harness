@@ -58,6 +58,7 @@ type Boundary = Pick<SideCallExecutionSource, 'turn' | 'startSeq' | 'endSeq' | '
 export type PreparedSummary = {
   basis: FrozenBasis
   plan: Omit<FrozenPlan, 'mode' | 'ticket'>
+  beforeAdopt?(): Promise<boolean>
   /** Render the same C5 segments, then bind the foreground validation on the issued ticket. */
   render(plan: FrozenPlan): Promise<{
     history: ContextHistory
@@ -149,7 +150,7 @@ type Job = {
   foreground: AbortSignal
   unlink(): void
   applying?: Promise<CommitResult>
-  revoked?: DiscardReason
+  revoked?: { reason: DiscardReason; miss: MissReason }
   controller: AbortController
   cut: number
   stamp: number
@@ -157,6 +158,7 @@ type Job = {
   trigger: number
   plan?: FrozenPlan
   candidate?: Candidate
+  beforeAdopt?: PreparedSummary['beforeAdopt']
   receipts: Receipt[]
   disposition?: TicketDisposition
   miss?: MissReason
@@ -437,7 +439,7 @@ export class BackgroundCompaction {
     const job = this.job
     if (job && !job.disposition) {
       if (job.applying) {
-        job.revoked ??= reason
+        job.revoked ??= { reason, miss: miss ?? 'stale' }
         if (job.plan) {
           try {
             this.s.contextWriter.assertCurrent(job.plan.ticket)
@@ -668,6 +670,7 @@ export class BackgroundCompaction {
         canonicalJson(ids) !== canonicalJson(candidate.attemptIds)
       )
         throw new CoreError('E_ENVELOPE', 'invalid background candidate')
+      job.beforeAdopt = draft.beforeAdopt
       job.candidate = structuredClone(candidate)
       this.state = 'ready'
       clearTimeout(job.timer)
@@ -737,9 +740,18 @@ export class BackgroundCompaction {
   }
   private async commit(job: Job, candidate: Candidate): Promise<CommitResult> {
     try {
-      const result = await this.s.contextWriter.tryCommit(candidate)
-      if (result.kind === 'applied') this.finish(job, 'applied', 'adopted', 'adopted')
-      else this.finish(job, 'revoked', job.revoked ?? result.reason, 'stale')
+      const observe = job.beforeAdopt
+      const result = await this.s.contextWriter.tryCommit(
+        candidate,
+        observe &&
+          (async () => {
+            const allowed = await observe()
+            if (!allowed) job.revoked ??= { reason: 'unsafe', miss: 'skipped-hook' }
+            return allowed
+          }),
+      )
+      if (result.kind === 'discarded') return this.discardAdoption(job, result.reason)
+      this.finish(job, 'applied', 'adopted', 'adopted')
       return result
     } catch (error) {
       const ticket = candidate.ticket
@@ -750,6 +762,7 @@ export class BackgroundCompaction {
         this.finish(job, 'applied', 'adopted', 'adopted')
         return { kind: 'applied', replaceSeq: seq }
       }
+      if (job.revoked) return this.discardAdoption(job, job.revoked.reason)
       const reason = discardReason(error)
       this.finish(job, 'failed', reason, 'failed')
       if (
@@ -759,6 +772,11 @@ export class BackgroundCompaction {
         return { kind: 'discarded', reason }
       throw error
     }
+  }
+  private discardAdoption(job: Job, discard: DiscardReason): CommitResult {
+    const { reason, miss } = job.revoked ?? { reason: discard, miss: 'stale' }
+    this.finish(job, 'revoked', reason, miss)
+    return { kind: 'discarded', reason }
   }
   takeoverUnresolved(trigger: number) {
     return (

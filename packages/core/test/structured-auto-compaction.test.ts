@@ -26,10 +26,12 @@ import {
   reserveTakeoverBudget,
   reserveTreeBudgetHandle,
 } from '../src/child/runtime-budget.js'
-import { freezeStructuredPlan } from '../src/execution/turn/compaction-producer.js'
+import { checkpointPrimaryWire, freezeStructuredPlan } from '../src/execution/turn/compaction-producer.js'
+import { prepareProjectionContext } from '../src/execution/turn/compaction-projection.js'
 import { rangeLanguage, startPlanning } from '../src/execution/turn/structured-compaction.js'
 import { classifySource } from '../src/execution/turn/summary-origin.js'
-import { HookEngine } from '../src/hooks/engine.js'
+import { HookBlockedError } from '../src/hooks/block.js'
+import { HOOK_UNHANDLED, HookEngine } from '../src/hooks/engine.js'
 import { SessionHookPort } from '../src/hooks/port.js'
 import { backgroundCompaction } from '../src/loop/background-compaction.js'
 import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
@@ -42,6 +44,7 @@ import { freezeContextHistory } from '../src/request/context-history.js'
 import { checkRequestBytes } from '../src/request/model-limits.js'
 import { projectionStamp } from '../src/request/projected-primary.js'
 import { structuredBlocks } from '../src/request/structured-history.js'
+import { calibrationFingerprint } from '../src/step/calibrate.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import { activeSessionRules } from '../src/step/session-rules.js'
 import { fakeProvider, offlineBounds, offlinePricing, textTurn, toolTurn } from './helpers/fake-provider.js'
@@ -103,7 +106,7 @@ function receiptQuota(dir: string) {
 async function setup(
   options: {
     assembly?: 'legacy' | 'layered'
-    summary?: 'structured-sync' | 'structured-async'
+    summary?: 'legacy' | 'structured-sync' | 'structured-async'
     recall?: boolean
     output?: string
     summaryError?: () => void
@@ -309,7 +312,7 @@ async function setup(
   cleanup.push(() => s.close())
   s.compaction = new CompactionRunner({
     plan: async (payload) => {
-      const surface = payload.getSurface()
+      const surface = payload.getSurface().filter((node) => node.messageKind !== 'runtime_context')
       const last = surface.at(-1)!
       return {
         keepFromSeq: last.seq,
@@ -1777,6 +1780,23 @@ it.each([true, false])('freezes discovered resources on a cold primary with room
     source: 'agnes/test',
     trust: 'trusted',
   })
+  const port = installContextPort(s, engine)
+  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: '请继续审查。' }] })
+  await s.run({ until: 'turn-end', signal })
+  expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(fits ? 1 : 0)
+  const rows = await log.scan({ type: 'x/core/context-summary', limit: 1 })
+  expect(rows).toHaveLength(fits ? 1 : 0)
+  if (fits) {
+    const wire = requests.at(-1)!
+    expect(JSON.stringify(wire.messages)).toContain(note)
+    expect(rows[0]!.data).toMatchObject({
+      primaryProjection: { wireStamp: projectionStamp(wire), input: offlineCount(wire) },
+    })
+  }
+})
+
+function installContextPort(s: Awaited<ReturnType<typeof setup>>['s'], engine: HookEngine) {
   const port = new SessionHookPort(engine, {
     context: () => ({
       session: { key: s.key, lane: s.lane, workspaceRoot: '/w' },
@@ -1794,19 +1814,166 @@ it.each([true, false])('freezes discovered resources on a cold primary with room
     compactPlanIgnored() {},
   })
   s.hooks = port
-  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
-  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: '请继续审查。' }] })
-  await s.run({ until: 'turn-end', signal })
-  expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(fits ? 1 : 0)
-  const rows = await log.scan({ type: 'x/core/context-summary', limit: 1 })
-  expect(rows).toHaveLength(fits ? 1 : 0)
-  if (fits) {
+  return port
+}
+
+it.each([
+  ['structured-sync', false],
+  ['structured-sync', true],
+  ['structured-async', false],
+  ['structured-async', true],
+] as const)(
+  'compacts a cold %s request with installed context hooks, repeated untrusted data=%s',
+  async (summary, repeated) => {
+    const { s, turn, log, requests } = await isolatedSummary({
+      summary,
+      previousInput: 3900,
+      repeats: 1250,
+    })
+    if (!repeated) await turn('请保留旧记录。')
+    const engine = new HookEngine({
+      platform: platformFacts(fakeSeams().platform),
+      diag() {},
+      onFailure() {},
+    })
+    const context = vi.fn(() => ({
+      additionalContext: 'CURRENT WORKSPACE RULE',
+      untrustedContext: 'PENDING REMINDER',
+      refreshOnRequest: true,
+    }))
+    engine.on('context', context, { source: 'agnes/test', trust: 'trusted' })
+    const port = installContextPort(s, engine)
+    await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+    s.d.operations.push({
+      name: 'test:prompts',
+      slot: 'core',
+      replay: 'safe',
+      applicable: async () => 'applied',
+      run: async () => ({}),
+      contribute: ({ session }) => ({
+        runtimeContext: { workspace: session.d.cwd },
+      }),
+    })
+
+    if (repeated) {
+      await turn('请保留旧记录。')
+      expect(JSON.stringify(requests.at(-1)?.messages)).toContain('PENDING REMINDER')
+      context.mockClear()
+    }
+    s.preset.compaction.reserveTokens = 512
+    s.preset.model.contextWindow = { primary: 4096 }
+    const preload = vi.fn(() => ({ key: 'skill:review', note: 'REVIEW SKILL' }))
+    s.d.runtimePromptPreloader = preload
+    await turn('请继续审查。')
+
+    expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
     const wire = requests.at(-1)!
-    expect(JSON.stringify(wire.messages)).toContain(note)
-    expect(rows[0]!.data).toMatchObject({
+    const [row] = await log.scan({ type: 'x/core/context-summary', limit: 1 })
+    expect(row?.data).toMatchObject({
       primaryProjection: { wireStamp: projectionStamp(wire), input: offlineCount(wire) },
     })
-  }
+    expect(JSON.stringify(wire.messages)).toContain('CURRENT WORKSPACE RULE')
+    const hookData = wire.messages
+      .flatMap((message) => (message.role === 'user' ? message.content : []))
+      .filter((part) => part.type === 'text' && part.text.includes('PENDING REMINDER'))
+    expect(hookData).toEqual([
+      { type: 'text', text: expect.stringMatching(/<untrusted [^>]+>PENDING REMINDER<\/untrusted [^>]+>/) },
+    ])
+    const persisted = (await log.scan({ type: 'user/message', limit: 20 })).filter((event) =>
+      JSON.stringify(event.data).includes('PENDING REMINDER'),
+    )
+    expect(persisted.map((event) => event.trust)).toEqual(
+      repeated ? ['untrusted', 'untrusted'] : ['untrusted'],
+    )
+    expect(JSON.stringify(wire.messages)).toContain('REVIEW SKILL')
+    expect(context).toHaveBeenCalledTimes(1)
+    expect(preload).toHaveBeenCalledTimes(1)
+  },
+)
+
+it.each(['completed', 'aborted'] as const)(
+  'records changed external memory once when the structured turn is %s',
+  async (reason) => {
+    const { s, turn, log, requests, provider } = await isolatedSummary({ previousInput: 3900, repeats: 1250 })
+    await turn('请保留旧记录。')
+    s.preset.compaction.reserveTokens = 512
+    s.preset.model.contextWindow = { primary: 4096 }
+    const unused = () => {
+      throw new Error('unused memory operation')
+    }
+    s.d.memory = {
+      root: '/w',
+      snapshot: async () => ({
+        revision: 'a'.repeat(64),
+        content: 'UPDATED WORKSPACE MEMORY',
+        omitted: false,
+        externalChanges: ['MEMORY.md'],
+      }),
+      files: unused,
+      configure: unused,
+      inspect: unused,
+      readFile: unused,
+      editFile: unused,
+    }
+
+    if (reason === 'aborted') {
+      const barrier = new EventEmitter()
+      const entered = once(barrier, 'count')
+      const released = once(barrier, 'released')
+      const count = provider.count!
+      provider.count = async (wire, opts) => {
+        barrier.emit('count')
+        await released
+        return count(wire, opts)
+      }
+      await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: '请继续审查。' }] })
+      const running = s.run({ until: 'turn-end', signal })
+      try {
+        await entered
+        await s.abort()
+      } finally {
+        barrier.emit('released')
+      }
+      expect((await running).reason).toBe('aborted')
+      expect(requests.filter((wire) => wire.kind === 'summary')).toHaveLength(0)
+    } else {
+      await turn('请继续审查。')
+      expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toHaveLength(1)
+      expect(JSON.stringify(requests.at(-1)?.messages)).toContain('UPDATED WORKSPACE MEMORY')
+    }
+
+    expect(await log.scan({ type: 'x/core/memory-private', limit: 1 })).toHaveLength(1)
+    expect(await log.scan({ type: 'x/core/memory-external-change', limit: 10 })).toEqual([
+      expect.objectContaining({ data: { paths: ['MEMORY.md'] } }),
+    ])
+  },
+)
+
+it('delivers and reuses untrusted hook data with scoped history and legacy summaries', async () => {
+  const { s, turn, log, requests } = await isolatedSummary({ summary: 'legacy' })
+  const engine = new HookEngine({ platform: platformFacts(fakeSeams().platform), diag() {}, onFailure() {} })
+  engine.on('context', () => ({ untrustedContext: 'SCOPED HOOK DATA', refreshOnRequest: true }), {
+    source: 'agnes/test',
+    trust: 'trusted',
+  })
+  const port = installContextPort(s, engine)
+  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+  await turn('保留这条记录。')
+  await turn('继续。')
+
+  const notes = (await log.scan({ type: 'user/message', limit: 20 })).filter((event) =>
+    JSON.stringify(event.data).includes('SCOPED HOOK DATA'),
+  )
+  expect(notes.map((event) => event.trust)).toEqual(['untrusted'])
+  const delivered = requests.map((wire) =>
+    wire.messages
+      .flatMap((message) => (message.role === 'user' ? message.content : []))
+      .filter((part) => part.type === 'text' && part.text.includes('SCOPED HOOK DATA')),
+  )
+  expect(delivered[0]).toEqual([
+    { type: 'text', text: expect.stringMatching(/<untrusted [^>]+>SCOPED HOOK DATA<\/untrusted [^>]+>/) },
+  ])
+  expect(delivered[1]).toEqual(delivered[0])
 })
 
 it.each(['threshold', 'requested'] as const)(
@@ -2045,13 +2212,35 @@ it.each(['allowed', 'count refused', 'stale intent'])(
     const { ensureRuntimePreload } = await import('../src/execution/turn/inference.js')
     await ensureRuntimePreload(s, s.op()!.meta.triggerSeq)
     expect(preload).toHaveBeenCalledTimes(1)
+    const engine = new HookEngine({
+      platform: platformFacts(fakeSeams().platform),
+      diag() {},
+      onFailure() {},
+    })
+    const context = vi.fn(() => ({
+      additionalContext: 'AUTHORIZED WORKSPACE CONTEXT',
+      refreshOnRequest: true,
+    }))
+    engine.on('context', context, { source: 'agnes/test', trust: 'trusted' })
+    const observer = vi.fn(() => HOOK_UNHANDLED as never)
+    engine.on('before_compact', observer, {
+      source: 'agnes/hooks-runner',
+      pluginRowId: 'ext:agnes/hooks-runner',
+      trust: 'builtin',
+    })
+    const port = installContextPort(s, engine)
+    await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+    await prepareProjectionContext(s)
     expect(scheduler.producer?.compatible(s)).toBe(true)
     scheduler.start({ input: 930, window: 1000, reserve: 60 }, true)
     await scheduler.wait()
+    expect(context).toHaveBeenCalledTimes(1)
+    expect(observer).not.toHaveBeenCalled()
     if (!refused) {
       expect(scheduler.jobState).toBe('ready')
       expect(await log.scan({ type: 'x/core/context-summary', limit: 2 })).toHaveLength(0)
       expect(await scheduler.apply()).toMatchObject({ kind: 'applied' })
+      expect(observer).toHaveBeenCalledOnce()
     }
     while (scheduler.pending.size) await Promise.all([...scheduler.pending])
     expect(counted).toHaveLength(1)
@@ -2069,6 +2258,7 @@ it.each(['allowed', 'count refused', 'stale intent'])(
       const primary = requests.at(-1)!
       expect(JSON.stringify(primary.messages)).toContain('The historical read is complete')
       expect(JSON.stringify(primary.messages)).toContain('Context permissions changed')
+      expect(JSON.stringify(primary.messages)).toContain('AUTHORIZED WORKSPACE CONTEXT')
       expect(primary.tools.map((t) => t.name)).not.toContain('extra_history')
       expect(replacement!.data).toMatchObject({ primaryProjection: { wireStamp: projectionStamp(primary) } })
     }
@@ -2244,4 +2434,203 @@ it('checkpoints session rules when the foreground adopts a background summary', 
   })
   cleanup.push(() => reopened.close())
   expect((await activeSessionRules(reopened)).map((rule) => rule.text)).toEqual([directive])
+})
+
+it('uses the context refreshed after the primary before_step gate', async () => {
+  const { s, turn, requests } = await isolatedSummary()
+  let policy = 'OLD_POLICY_MARKER'
+  const engine = new HookEngine({ platform: platformFacts(fakeSeams().platform), diag() {}, onFailure() {} })
+  const gate = vi.fn(() => {
+    policy = 'CURRENT_POLICY_MARKER'
+    return {}
+  })
+  engine.on('before_step', gate, { source: 'agnes/review-gate', trust: 'builtin' })
+  engine.on('context', () => ({ additionalContext: policy, refreshOnRequest: true }), {
+    source: 'agnes/review-context',
+    trust: 'builtin',
+  })
+  const port = installContextPort(s, engine)
+  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+
+  await turn('Describe the current policy.')
+  expect(JSON.stringify(requests[0]?.messages)).toContain('CURRENT_POLICY_MARKER')
+  expect(gate).toHaveBeenCalledOnce()
+})
+
+it('does not consume hook data when the primary before_step gate parks', async () => {
+  const { s, requests, log } = await isolatedSummary()
+  const engine = new HookEngine({ platform: platformFacts(fakeSeams().platform), diag() {}, onFailure() {} })
+  engine.on('before_step', () => ({ park: true }), { source: 'agnes/review-gate', trust: 'builtin' })
+  engine.on('context', () => ({ untrustedContext: 'REVIEW_PENDING_MARKER', refreshOnRequest: true }), {
+    source: 'agnes/review-context',
+    trust: 'builtin',
+  })
+  const port = installContextPort(s, engine)
+  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Review this.' }] })
+  expect((await s.run({ until: 'turn-end', signal })).reason).toBe('parked')
+  expect(requests).toHaveLength(0)
+  const userRows = await log.scan({ type: 'user/message', limit: 20 })
+  expect(JSON.stringify(userRows)).not.toContain('REVIEW_PENDING_MARKER')
+})
+
+it.each(['structured-sync', 'structured-async'] as const)(
+  'records declined prompt admission as blocked in %s',
+  async (summary) => {
+    const { s, requests, log } = await isolatedSummary({ summary })
+    const engine = new HookEngine({
+      platform: platformFacts(fakeSeams().platform),
+      diag() {},
+      onFailure() {},
+    })
+    engine.on('before_step', () => ({ block: true, reason: 'operator refusal' }), {
+      source: 'agnes/hooks-runner',
+      trust: 'builtin',
+    })
+    engine.on(
+      'context',
+      () => {
+        throw new HookBlockedError('operator refusal')
+      },
+      {
+        source: 'agnes/hooks-runner',
+        trust: 'builtin',
+        contextBlocking: true,
+      },
+    )
+    const port = installContextPort(s, engine)
+    await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Review this.' }] })
+
+    expect(await s.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'blocked' })
+    expect((await log.scan({ type: 'turn/end', limit: 1 }))[0]?.data).toMatchObject({
+      error: { code: 'HOOK_BLOCKED' },
+    })
+    expect(requests).toHaveLength(0)
+  },
+)
+
+it.each(['untrustedContext', 'additionalContext'] as const)(
+  'counts newly prepared %s when the previous anchor is usage only',
+  async (field) => {
+    const { s, turn, requests, log } = await isolatedSummary({ previousInput: 3000, repeats: 1250 })
+    await turn('请记录旧任务。')
+    s.preset.compaction.reserveTokens = 512
+    s.preset.model.contextWindow = { primary: 4096 }
+    const engine = new HookEngine({
+      platform: platformFacts(fakeSeams().platform),
+      diag() {},
+      onFailure() {},
+    })
+    engine.on('context', () => ({ [field]: 'x'.repeat(5400), refreshOnRequest: true }), {
+      source: 'agnes/test',
+      trust: 'trusted',
+    })
+    const port = installContextPort(s, engine)
+    await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+
+    await turn('请继续审查。')
+
+    expect(requests.filter((wire) => wire.kind === 'summary')).toHaveLength(1)
+    expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toHaveLength(1)
+  },
+)
+
+it('does not call context hooks when primary budget admission denies a short request', async () => {
+  const { s, requests } = await isolatedSummary({ summary: 'structured-async' })
+  s.preset.budget.perRequestCap = 0.01
+  s.preset.budget.onExceed = 'deny'
+  const engine = new HookEngine({
+    platform: platformFacts(fakeSeams().platform),
+    diag() {},
+    onFailure() {},
+  })
+  const context = vi.fn(() => ({ untrustedContext: 'PENDING REMINDER' }))
+  engine.on('context', context, { source: 'agnes/test', trust: 'trusted' })
+  const port = installContextPort(s, engine)
+  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Review this.' }] })
+
+  expect(await s.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'budget' })
+  expect(context).not.toHaveBeenCalled()
+  expect(requests).toHaveLength(0)
+})
+
+it('uses a matching exact count after foreground preflight writes a new estimate', async () => {
+  const { s, turn, log } = await isolatedSummary({ previousInput: 3900, repeats: 15 })
+  await turn('请保留旧记录。')
+  s.preset.compaction.reserveTokens = 512
+  s.preset.model.contextWindow = { primary: 4096 }
+  const engine = new HookEngine({
+    platform: platformFacts(fakeSeams().platform),
+    diag() {},
+    onFailure() {},
+  })
+  engine.on('context', () => ({ additionalContext: 'WORKSPACE RULE' }), {
+    source: 'agnes/test',
+    trust: 'trusted',
+  })
+  const port = installContextPort(s, engine)
+  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: '请继续审查。' }] })
+  await s.acceptInput()
+  await prepareProjectionContext(s)
+  const { wire } = await checkpointPrimaryWire(s)
+  const exact = offlineCount(wire)
+  await log.append([
+    s.ev(
+      'budget.state',
+      {
+        slot: 'primary',
+        escalate: false,
+        creditsUsed: s.state.creditsUsed,
+        creditsCap: s.turnBudgetCap(),
+        lastPreflight: {
+          tokens: exact,
+          source: 'count',
+          seq: s.lastSeq + 1,
+          boundHash: calibrationFingerprint(s, wire),
+        },
+      },
+      { register: 'budget.state' },
+    ),
+  ])
+  const threshold = vi.spyOn(s.compaction, 'shouldCompact')
+
+  expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+  expect(threshold.mock.calls[0]?.[0].contextTokens).toBe(exact)
+})
+
+it('runs the primary step hook once when a later turn is queued during its checkpoint', async () => {
+  const { s, requests } = await isolatedSummary()
+  const barrier = new EventEmitter()
+  const entered = once(barrier, 'entered')
+  const released = once(barrier, 'released')
+  const engine = new HookEngine({
+    platform: platformFacts(fakeSeams().platform),
+    diag() {},
+    onFailure() {},
+  })
+  const step = vi.fn(async () => {
+    barrier.emit('entered')
+    await released
+    return {}
+  })
+  engine.on('before_step', step, { source: 'agnes/test', trust: 'trusted' })
+  engine.on('context', () => ({}), { source: 'agnes/test', trust: 'trusted' })
+  const port = installContextPort(s, engine)
+  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'First input.' }] })
+  const running = s.run({ until: 'turn-end', signal })
+  try {
+    await entered
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Later input.' }] })
+  } finally {
+    barrier.emit('released')
+  }
+
+  expect((await running).reason).toBe('completed')
+  expect(step).toHaveBeenCalledOnce()
+  expect(requests).toHaveLength(1)
 })

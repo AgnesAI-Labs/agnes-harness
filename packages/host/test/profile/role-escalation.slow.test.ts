@@ -63,6 +63,39 @@ it.each(['allow', 'deny', 'agent', 'system', 'absent', 'deadline'] as const)(
   30000,
 )
 
+it('keeps an adopted role’s fresh ledger separate from a structured parent', async () => {
+  const contextPipeline = {
+    assembly: 'layered',
+    results: 'typed',
+    summary: 'structured-sync',
+    refs: 'scoped-v1',
+  } as const
+  const f = await setupRoleEscalation(
+    async () => {
+      throw new Error('An admitted role write must not ask')
+    },
+    { contextPipeline },
+  )
+  try {
+    expect(f.parent.d.log.contextIdentity?.metadata.contextPipeline).toEqual(contextPipeline)
+    const task = 'Produce requirements'
+    const handle = await f.parent.d.children.createWithKind!('spawn', {
+      parent: f.parent.key,
+      cwd: f.workspaceRoot,
+      role: f.refs[0],
+      input: task,
+      resident: true,
+    })
+    expect((await handle.run(task)).text).toBe('Done')
+    const child = f.host.kernel.get(handle.key)!
+    expect(child.d.log.contextIdentity).toBeUndefined()
+    expect(child.d.log.parent).toBeUndefined()
+    expect(child.d.roleDelegation?.role.ref).toBe(f.refs[0])
+  } finally {
+    await f.host.close()
+  }
+}, 30000)
+
 it('requires separate human approvals for clean role writes to instruction files', async () => {
   const questions: ApprovalRequest[] = []
   const fixture = await setupRoleEscalation(

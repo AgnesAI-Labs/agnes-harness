@@ -43,3 +43,19 @@ Live notes use the existing request-note path: all text is sanitized and committ
 When compaction replaces conversation history, Core records bounded, verbatim spans for recognized recurring instructions in the user's own messages. It verifies the source before presenting a session constraint again. Quoted blocks, code fences, external references and tool results are excluded. A later direct revocation can withdraw a constraint before the next compaction. A direct update such as “Rule update: for this session reply in English” supersedes an earlier reply-language rule. Other constraints remain active. Recurring Chinese scopes such as “本会话” and “之后每次都” are also recognized. Recognized rules are limited to 32 entries of up to 400 characters each and share a prompt budget.
 
 A separate read-only note lists reusable session approval scopes that still match the actor, lane, tool definition and policy. Core checks each call before execution. An unlisted or revoked scope can still require a new human decision. Older notes remain visible until their history is compacted.
+
+## Structured compaction
+
+To opt in, add `contextPipeline` to a server-side preset and select it when starting a new session through the daemon. For example, add this field to a preset that extends `standard`.
+
+```yaml
+contextPipeline:
+  assembly: layered
+  results: typed
+  summary: structured-sync
+  refs: scoped-v1
+```
+
+Use `structured-async` for background compaction with a separate compaction model route. Structured compaction uses model routes that can count the rendered request and check the physical send. Sessions keep the settings recorded when they were created, including on resume and fork. Presets that omit this field keep the legacy defaults for new sessions.
+
+An in-process fork inherits history through its recorded fork point. An in-process spawn starts with its own history. Imported sessions and named application roles open fresh legacy ledgers.

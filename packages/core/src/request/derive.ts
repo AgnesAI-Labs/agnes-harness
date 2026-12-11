@@ -23,6 +23,8 @@ import {
   blocksOf,
   HOOK_DATA_PREFIX,
   NESTED_RESULT_PREFIX,
+  pendingHookData,
+  REQUEST_HOOK_DATA_HEADER,
   textOf,
   toMessage,
   validatePreparedMedia,
@@ -76,6 +78,8 @@ export type DeriveInput = {
    * Pure performance memo; historical identity comes from envelopeNonceFor, not this map.
    */
   envelopeCache: EnvelopeCache
+  /** Untrusted context-hook output to stage with this request when it is missing from the surface. */
+  hookData?: string
   /**
    * Tail notes, persisted with the request and deduplicated against visible history. `text` is the
    * harness's own words and is trusted. `data`, allowed only on a task-experience note, is text from
@@ -598,6 +602,12 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   const changed = Object.keys(rc).length > 0 && runtimeContextText !== lastRuntimeContextText(input.surface)
   let event: EventInput | undefined
   const notes: EventInput[] = []
+  const hookData = input.kind === 'turn' && pendingHookData(input.surface, input.hookData)
+  if (hookData) {
+    const hookNote = noteEvent(REQUEST_HOOK_DATA_HEADER, hookData)
+    notes.push(hookNote)
+    messages.push(toMessage(pendingUserNode(hookNote), input.nonce, input.envelopeCache))
+  }
   if (changed) {
     event = noteEvent(runtimeContextText)
     notes.push(event)

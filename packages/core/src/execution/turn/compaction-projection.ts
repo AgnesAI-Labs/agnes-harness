@@ -7,6 +7,7 @@ import type { RequestBody } from '@agnes/protocol'
 import type { ContextSummaryData } from '@agnes/protocol/gen/context-pipeline'
 import { planDisclosure } from '../../request/assembly-snapshot.js'
 import { attachmentSurface } from '../../request/attachment-surface.js'
+import { freezeContextHistory } from '../../request/context-history.js'
 import { bindWire } from '../../request/context-send.js'
 import type { Merged, PromptSection } from '../../request/contribute.js'
 import {
@@ -18,10 +19,12 @@ import {
   TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { renderDurableSections } from '../../request/durable-context.js'
+import { wrapNoteData } from '../../request/envelope.js'
 import { experienceNotes, experienceStamp, messageText, stampChanged } from '../../request/experience.js'
 import { checkRequestBytes, fundedOutputLimit, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { projectionStamp, projectionSurfaceStamp } from '../../request/projected-primary.js'
+import { pendingHookData, REQUEST_HOOK_DATA_HEADER } from '../../request/render-history.js'
 import { structuredBlocks } from '../../request/structured-history.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { approvalGrantView } from '../../step/approval-grant-view.js'
@@ -34,7 +37,13 @@ import { resolvedModelRecord } from '../../step/model-tools.js'
 import { identityContext, identityRequest, type SessionImpl } from '../../step/session.js'
 import { activeSessionRules, prepareSessionRules } from '../../step/session-rules.js'
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
-import { assembleRequestPrefix, resolveModel, turnLanguage } from './inference.js'
+import {
+  assembleRequestPrefix,
+  estimateTokens,
+  preparePrimaryHookContext,
+  resolveModel,
+  turnLanguage,
+} from './inference.js'
 import { surfaceProducers } from './message-producers.js'
 import { progressCheckNote } from './progress-check.js'
 import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
@@ -144,12 +153,28 @@ export function inferenceAssembly(s: SessionImpl, surface: readonly SurfaceNode[
     if (s.hooks !== hooks) return budgetError('primary hooks changed')
     frozen?.check()
   }
+  const projectionHooks = { context: frozen?.context ?? identityContext }
+  const prefix = view.turn?.prefix
+  if (prefix && view.turn) {
+    delete view.turn.prefix
+    if (prefix.hooks === hooks) view.turn.prefix = { ...prefix, hooks: projectionHooks }
+  }
   Object.defineProperties(view, {
-    hooks: { value: { context: frozen?.context ?? identityContext, refreshContext: frozen?.context } },
+    hooks: { value: projectionHooks },
     op: { value: () => state },
     surface: { value: () => surface },
   })
   const { decisions: _decisions, ...ctx } = view.operationContext()
+  const thinking = s.preset.model.thinking.primary
+  const model = { ...ctx.model, ...(thinking === undefined ? {} : { thinking }) }
+  const { agnesVersion, clock, cwd, extraDirectories, runtime } = s.d
+  const facts = {
+    agnesVersion,
+    clock,
+    cwd,
+    extraDirectories: extraDirectories && [...extraDirectories],
+    runtime: Object.freeze({ enforcement: () => runtime.enforcement() }),
+  }
   // Contributions receive a snapshot of the same visible conversation. A contribution
   // needing another live session capability must wait for foreground inference.
   const snapshot = new Proxy({} as SessionImpl, {
@@ -169,6 +194,7 @@ export function inferenceAssembly(s: SessionImpl, surface: readonly SurfaceNode[
                 }),
           )
       if (key === 'key' || key === 'lane') return view[key]
+      if (key === 'd') return structuredPromptFacts(facts)
       return budgetError('operation contribution requires live session state')
     },
     set: () => budgetError('operation contribution requires a session write'),
@@ -176,8 +202,38 @@ export function inferenceAssembly(s: SessionImpl, surface: readonly SurfaceNode[
   return {
     view,
     checkContext,
-    ctx: { ...ctx, preset: structuredClone(ctx.preset), state, session: snapshot },
+    ctx: {
+      ...ctx,
+      ...selectRequestTools(s, s.computerUseAllowed(model)),
+      model,
+      preset: structuredClone(ctx.preset),
+      state,
+      session: snapshot,
+    },
   }
+}
+
+// Contribution-only operations may render request facts, without the live dependency bundle.
+function structuredPromptFacts<T extends object>(facts: T): T {
+  return new Proxy(Object.freeze(facts), {
+    get(target, key) {
+      if (!Object.hasOwn(target, key))
+        return budgetError('operation contribution requires live session state')
+      return Reflect.get(target, key)
+    },
+  })
+}
+
+export async function prepareProjectionContext(s: SessionImpl) {
+  if (!s.hooks.hasContextHooks?.() && !s.d.memory) return 0
+  const { nonce } = s.turn!
+  const history = await freezeContextHistory(s)
+  await restoreToolDisclosure(s, history)
+  await restoreToolArgumentRecovery(s)
+  const { ctx } = inferenceAssembly(s, s.surface())
+  const text = await preparePrimaryHookContext(s, { ...ctx, session: s }, history)
+  const data = pendingHookData(s.surface(), text)
+  return data ? estimateTokens(REQUEST_HOOK_DATA_HEADER) + estimateTokens(wrapNoteData(nonce, data, 0)) : 0
 }
 
 export async function freezePrimary(
@@ -191,26 +247,25 @@ export async function freezePrimary(
   await restoreToolDisclosure(s)
   await restoreToolArgumentRecovery(s)
   const { view, ctx, checkContext } = inferenceAssembly(s, candidate)
-  const thinking = s.preset.model.thinking.primary
-  const model = { ...ctx.model, ...(thinking === undefined ? {} : { thinking }) }
+  const { model } = ctx
   const routeStamp = calibrationRouteFingerprint(s, model)
-  const { inlineImageModel, contract, modelInput, computerUseAllowed } = freezeRequestModel(s, model)
-  const primaryContext = { ...ctx, model, ...selectRequestTools(s, computerUseAllowed) }
+  const { inlineImageModel, contract, modelInput } = freezeRequestModel(s, model)
   const noteLanguage = await turnLanguage(view, view.turn!, op.meta.triggerSeq)
-  const grants = await approvalGrantView(view, primaryContext.disclosed)
+  const grants = await approvalGrantView(view, ctx.disclosed)
   const durable = (rules: SessionRules, visible: readonly SurfaceNode[]) =>
     renderDurableSections(grants, rules, visible, noteLanguage)
   const prefix = await assembleRequestPrefix(
     view,
-    primaryContext,
+    ctx,
     op.meta.triggerSeq,
     p.history,
+    'projection',
     durable(await activeSessionRules(s), candidate),
   )
   const disclosure = (visible: readonly SurfaceNode[], history = p.history, merged = prefix.merged) =>
     planDisclosure(
       view,
-      primaryContext,
+      ctx,
       history,
       merged,
       inlineImageModel,
@@ -220,9 +275,8 @@ export async function freezePrimary(
     )
   const assembly = disclosure(candidate)
   const offered = assembly
-    ? assembly.plan.offered.map((name) => primaryContext.snapshot.byName.get(name)!)
+    ? assembly.plan.offered.map((name) => ctx.snapshot.byName.get(name)!)
     : prefix.disclosed
-  if (prefix.untrustedContext) return budgetError('new untrusted hook data needs a committed surface')
   const { surface, imageIndices, requiredImageSeqs } = await attachmentSurface(s, p.surface)
   const runtime = s.d.requestMedia
   if (
@@ -262,6 +316,7 @@ export async function freezePrimary(
     surface,
     merged: structuredClone(prefix.merged),
     disclosed: [...offered],
+    hookData: prefix.untrustedContext,
     model,
     contract,
     nonce: t.nonce,

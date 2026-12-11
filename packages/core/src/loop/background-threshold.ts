@@ -2,7 +2,11 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type CheckpointPhase, type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
 import { checkpointPrimaryWire } from '../execution/turn/compaction-producer.js'
+import { prepareProjectionContext } from '../execution/turn/compaction-projection.js'
 import {
+  admittedStep,
+  beforePrimaryStep,
+  type budgetPreflight,
   compactionSettingsFor,
   compactionTriggerTokens,
   contextTokens,
@@ -11,11 +15,13 @@ import {
   lastCacheHint,
 } from '../execution/turn/gate.js'
 import { ensureRuntimePreload, resolveModel } from '../execution/turn/inference.js'
+import { HookBlockedError } from '../hooks/block.js'
 import { bindWire } from '../request/context-send.js'
 import { attemptProviderCount, matchesCalibration } from '../step/calibrate.js'
 import { contextConfigHash } from '../step/context-writer.js'
 import { finishAborted } from '../step/control.js'
 import type { SessionImpl, StepOutcome } from '../step/session.js'
+import { turnMaxSteps } from '../step/step-cap.js'
 import {
   backgroundCompaction,
   compactionGate,
@@ -53,6 +59,7 @@ export async function thresholdCheckpoint(
   op: OpStateObj,
   ph: CheckpointPhase,
   stamp: number,
+  admitOriginal: () => ReturnType<typeof budgetPreflight>,
 ): Promise<StepOutcome | undefined> {
   const { route, model } = resolveModel(s, 'primary')
   const policy =
@@ -71,6 +78,8 @@ export async function thresholdCheckpoint(
       : settings.reserveTokens
   const cache = lastCacheHint(s)
   let primaryFits = true
+  let pendingHookTokens = 0
+  let prepared = false
   let pressure: Pressure = {
     input: compactionTriggerTokens(s),
     window: contextWindow,
@@ -83,7 +92,45 @@ export async function thresholdCheckpoint(
     !!policy?.cancelled(op.meta.triggerSeq)
   if (cancelled()) return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
   const strict = policy?.producer?.strictThreshold || policy?.takeoverUnresolved(ph.triggerSeq)
-  if (policy?.producer && s.turn?.preload === undefined && s.currentRuntimePromptPreloader()) {
+  const anchor = currentCountAnchor(s)
+  const pin = s.d.log.contextIdentity?.metadata.contextPipeline.summary
+  if (
+    pin &&
+    pin !== 'legacy' &&
+    ph.continuation === 'need_assistant' &&
+    !s.turn?.ledgerFailed &&
+    (s.hooks.hasContextHooks?.() || s.d.memory || s.currentRuntimePromptPreloader())
+  ) {
+    // Compaction can make an oversized primary affordable. Its own spend gate covers that case.
+    if (pressure.input <= contextWindow - reserveTokens || !s.compaction.runnable || !compactionBudget(s)) {
+      const admission = await admitOriginal()
+      if (admission !== 'ok') return { phase: 'terminal', reason: admission.reason }
+    } else {
+      const maxSteps = turnMaxSteps(s)
+      if (maxSteps !== null && admittedStep(s) > maxSteps) {
+        await s.endTurn('max_steps')
+        return { phase: 'terminal', reason: 'max_steps' }
+      }
+    }
+    if (stamp !== s.admittedInputStamp || cancelled()) return reclaimCheckpoint(s)
+    const hook = await beforePrimaryStep(s, op.step + 1, true)
+    if (hook !== 'ok') return hook
+    if (stamp !== s.admittedInputStamp || cancelled()) return reclaimCheckpoint(s)
+    try {
+      await ensureRuntimePreload(s, op.meta.triggerSeq)
+      pendingHookTokens = await prepareProjectionContext(s)
+      pressure.input = compactionTriggerTokens(s) + pendingHookTokens
+      prepared = true
+    } catch (error) {
+      if (cancelled()) return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
+      if (error instanceof HookBlockedError) {
+        await s.endTurn('blocked', { error: { code: 'HOOK_BLOCKED', message: error.reason } })
+        return { phase: 'terminal', reason: 'blocked' }
+      }
+      if (!(error instanceof CoreError && error.code === 'E_BUDGET')) throw error
+    }
+    if (stamp !== s.admittedInputStamp || cancelled()) return reclaimCheckpoint(s)
+  } else if (policy?.producer && s.turn?.preload === undefined && s.currentRuntimePromptPreloader()) {
     await ensureRuntimePreload(s, op.meta.triggerSeq)
     if (stamp !== s.admittedInputStamp || cancelled()) return reclaimCheckpoint(s)
   }
@@ -107,17 +154,13 @@ export async function thresholdCheckpoint(
       end()
     }
   }
-  const anchor = currentCountAnchor(s)
-  if (
-    !strict &&
-    anchor &&
-    s.d.log.contextIdentity &&
-    s.d.log.contextIdentity.metadata.contextPipeline.summary !== 'legacy'
-  ) {
+  if (!strict && (anchor || prepared) && pin && pin !== 'legacy') {
     try {
       const projection = await checkpointPrimaryWire(s)
-      pressure.input = compactionTriggerTokens(s, projection.wire)
-      if (!matchesCalibration(s, projection.wire, anchor)) {
+      if (anchor && matchesCalibration(s, projection.wire, anchor)) {
+        pressure.input = anchor.tokens
+      } else {
+        pressure.input = contextTokens(s) + pendingHookTokens
         bindWire(projection.wire, projection.history, projection.check)
         const count = await attemptProviderCount(s, projection.wire, pressure.input, s.ac.signal, false)
         projection.check()
@@ -125,7 +168,7 @@ export async function thresholdCheckpoint(
       }
     } catch (error) {
       if (!(error instanceof CoreError && error.code === 'E_BUDGET')) throw error
-      pressure.input = contextTokens(s)
+      pressure.input = contextTokens(s) + pendingHookTokens
     }
     if (stamp !== s.admittedInputStamp) return reclaimCheckpoint(s)
   }

@@ -365,7 +365,9 @@ export type HookPort = {
     sections: PromptSection[],
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }>
   freezeContext?(): { context: HookPort['context']; check(): void }
-  /** Whether a projection can use the unchanged request without dispatching a hook. */
+  /** Whether foreground assembly must capture context results before projection. */
+  hasContextHooks?(): boolean
+  /** Whether a request transform must run before the request can be counted. */
   hasRequestTransform?(): boolean
   beforeRequest(out: DeriveOutput, slot: string, attempt: number): Promise<DeriveOutput>
   requestPatch?(payload: HookPayloadMap['before_request']): Promise<HookReturnMap['before_request']>
@@ -588,7 +590,19 @@ export type TurnMemory = {
   budgetAdmission?: { step: number; cap: number | null; creditsUsed: number }
   snapshot: RegistrySnapshot
   /** Context-hook output is frozen for identical assembly inputs within this turn. */
-  prefix?: { key: string; sections: PromptSection[]; additionalContext: string; untrustedContext: string }
+  prefix?: {
+    key: string
+    hooks: Pick<HookPort, 'context'>
+    sections: PromptSection[]
+    additionalContext: string
+    untrustedContext: string
+  }
+  /** Memory providers may acknowledge file changes when taking this snapshot. */
+  memoryPrompt?: {
+    provider: NonNullable<SessionMemoryDeps['memory']>
+    value: import('@agnes/extension-api').MemorySnapshot | undefined
+    diagnosedRevision?: string
+  }
   /** A null result means this turn already tried the Host-owned Skill preloader. */
   preload?: RuntimePromptPreload | null
   nonce: string

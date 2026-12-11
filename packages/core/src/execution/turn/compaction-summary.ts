@@ -15,7 +15,7 @@ import {
   type SummaryEvidence,
 } from '../../orchestrator/context-paid-attempt.js'
 import { attachmentSurface } from '../../request/attachment-surface.js'
-import { freezeContextHistory } from '../../request/context-history.js'
+import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
 import { bindWire } from '../../request/context-send.js'
 import { deriveRequest, requestMemoryRevision } from '../../request/derive.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
@@ -217,15 +217,21 @@ export function summaryRange(
     : { start, end, seqs, nodes, prefixNodes: span.slice(nodes.length) }
 }
 
-export async function primaryPrefix(s: SessionImpl, readOnly = false): Promise<Prefix> {
+export async function primaryPrefix(s: SessionImpl, history?: ContextHistory): Promise<Prefix> {
   const t = s.turn
   const op = s.op()
   if (!t || !op) throw new CoreError('E_RELATION', 'compaction outside an active turn')
   if (t.lastPrefix) return t.lastPrefix
   // A recovery may compact before this process sends a primary request. Build its sections and
   // disclosure without invoking a per-request patch hook for a request that is never sent.
-  const { view, ctx } = readOnly ? inferenceAssembly(s, s.surface()) : { view: s, ctx: s.operationContext() }
-  const { merged, disclosed, memoryRevision } = await assembleRequestPrefix(view, ctx, op.meta.triggerSeq)
+  const { view, ctx } = history ? inferenceAssembly(s, s.surface()) : { view: s, ctx: s.operationContext() }
+  const { merged, disclosed, memoryRevision } = await assembleRequestPrefix(
+    view,
+    ctx,
+    op.meta.triggerSeq,
+    history,
+    history ? 'projection' : 'request',
+  )
   const target = resolveModel(s, 'primary')
   const out = deriveRequest({
     ...(memoryRevision === undefined ? {} : { memoryRevision }),

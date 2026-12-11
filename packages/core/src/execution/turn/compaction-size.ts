@@ -8,7 +8,7 @@ import { toProviderRequest } from '../../request/to-provider.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import type { summaryRange, ToolCallForSummary } from './compaction-summary.js'
-import { pendingHookData } from './hook-data-note.js'
+import { pendingHookDataRow } from './hook-data-note.js'
 import { assembleRequestPrefix, estimateTokens, resolveModel } from './inference.js'
 import { surfaceProducers } from './message-producers.js'
 
@@ -30,6 +30,7 @@ export async function replacementSavings(
     ctx,
     s.op()!.meta.triggerSeq,
     undefined,
+    'request',
     beforeSections,
   )
   // Freeze the contributors for both surfaces. Rebuild the two Core projections for
@@ -43,7 +44,7 @@ export async function replacementSavings(
   const { id, ts } = range.nodes[0]!.event
   const envelopeCache = createEnvelopeCache() // Prospective sequence numbers are not committed identities.
   const measure = (nodes: readonly SurfaceNode[], sections: PromptSection[], nextSeq: number) => {
-    const pending = pendingHookData(s, nodes, untrustedContext)
+    const pending = pendingHookDataRow(s, nodes, untrustedContext)
     const hookNode: SurfaceNode | undefined = pending && {
       seq: nextSeq,
       kind: 'user',

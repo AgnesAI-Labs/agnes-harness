@@ -430,9 +430,11 @@ export class SessionHookPort implements HookPort {
 
   freezeContext() {
     const discovery = this.discovered
+    const snapshot = this.snapshot()
     const check = () => {
       if (
         this.hasRequestTransform() ||
+        this.snapshot() !== snapshot ||
         this.discovered !== discovery ||
         (this.inputs.discovery && !discovery)
       )
@@ -443,19 +445,26 @@ export class SessionHookPort implements HookPort {
       check,
       context: async (base: PromptSection[]) => {
         check()
+        if (this.hasContextHooks())
+          throw new CoreError('E_BUDGET', 'primary context needs a matching foreground assembly')
         return applyContextResults(base, discovery?.contributions ?? [])
       },
     }
   }
 
   hasCompactionInterceptor(): boolean {
-    return this.snapshot().entries('before_compact').length > 0
+    // The bundled hooks runner observes PreCompact and always returns HOOK_UNHANDLED.
+    return this.snapshot()
+      .entries('before_compact')
+      .some(({ meta }) => meta.trust !== 'builtin' || meta.pluginRowId !== 'ext:agnes/hooks-runner')
+  }
+
+  hasContextHooks(): boolean {
+    return this.snapshot().entries('context').length > 0
   }
 
   hasRequestTransform(): boolean {
-    return (
-      this.snapshot().entries('before_request').length > 0 || this.snapshot().entries('context').length > 0
-    )
+    return this.snapshot().entries('before_request').length > 0
   }
 
   async beforeRequest(base: DeriveOutput, slot: string, attempt: number): Promise<DeriveOutput> {

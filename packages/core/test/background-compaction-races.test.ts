@@ -1,5 +1,6 @@
 import { withPhase } from '@agnes/core-common/step/op-state'
-import { expect, it, vi } from 'vitest'
+import { CoreError } from '@agnes/core-common/types'
+import { assert, expect, it, vi } from 'vitest'
 import { acceptedThreshold, checkpointRoutine } from '../src/execution/turn/gate.js'
 import { backgroundCompaction } from '../src/loop/background-compaction.js'
 import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
@@ -34,6 +35,70 @@ it('direct foreground abort synchronously stops a frozen job and wakes every wai
   await f.drain()
   expect(await f.s.scan({ type: 'x/core/compaction-attempt', limit: 2 })).toEqual([])
 })
+
+it.each(['budget', 'cancelled', 'closed', 'stale'] as const)(
+  'preserves the %s discard when considering a candidate with a PreCompact observer',
+  async (reason) => {
+    const f = await fixture()
+    const entered = barrier()
+    const release = barrier()
+    const beforeAdopt = vi.fn(async () => {
+      entered.release()
+      if (reason === 'budget') return true
+      await release.promise
+      throw new CoreError('E_ENVELOPE', 'hook rejected transformation')
+    })
+    const freeze = f.producer.freeze.bind(f.producer)
+    f.producer.freeze = async (...args) => {
+      const prepared = await freeze(...args)
+      assert(prepared)
+      return {
+        ...prepared,
+        beforeAdopt,
+        async render(plan) {
+          const rendered = await prepared.render(plan)
+          return {
+            ...rendered,
+            async candidate(...args) {
+              const candidate = await rendered.candidate(...args)
+              if (reason === 'budget') f.s.contextWriter.bind(candidate.ticket, async () => 'budget')
+              return candidate
+            },
+          }
+        },
+      }
+    }
+    f.startJob()
+    await f.started.promise
+    f.reply.release()
+    await f.policy.wait()
+    const result = f.policy.apply()
+    let closing: Promise<void> | undefined
+    try {
+      if (reason !== 'budget') {
+        await entered.promise
+        if (reason === 'cancelled') await f.s.abort()
+        else if (reason === 'closed') closing = f.s.close()
+        else await f.s.enqueue('next-step', prompt('steer while the observer is running'))
+      }
+    } finally {
+      release.release()
+    }
+    expect(await result).toMatchObject({ kind: 'discarded', reason })
+    await f.drain()
+    if (reason === 'budget') expect(beforeAdopt).not.toHaveBeenCalled()
+    let session = f.s
+    if (closing) {
+      await closing
+      session = (await f.open()).session
+      cleanup.push(() => session.close())
+    }
+    expect(await session.scan({ type: 'x/core/context-summary', limit: 1 })).toEqual([])
+    for (const type of ['x/core/compaction-ticket-end', 'x/core/compaction-disposition']) {
+      expect(await session.scan({ type, limit: 5 })).toMatchObject([{ data: { reason } }])
+    }
+  },
+)
 
 it('accounts for the committed replacement when abort occurs after the storage commit check', async () => {
   const f = await fixture()
