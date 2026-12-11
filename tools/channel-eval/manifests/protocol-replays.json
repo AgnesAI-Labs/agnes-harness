@@ -1,0 +1,1937 @@
+{
+ "version": 1,
+ "item": "03 #30 IM 消息渠道插件",
+ "actors": {
+  "owner": {
+   "open_id": "ou_owner_01",
+   "role": "paired owner of the direct chat; allowed"
+  },
+  "member": {
+   "open_id": "ou_member_02",
+   "role": "group member; allowed"
+  },
+  "stranger": {
+   "open_id": "ou_stranger_09",
+   "role": "not in allowFrom"
+  }
+ },
+ "chats": {
+  "dm": {
+   "chat_id": "oc_dm_owner01",
+   "name": "dm-owner01",
+   "chat_mode": "p2p",
+   "p2p": "owner",
+   "type": "dm"
+  },
+  "group": {
+   "chat_id": "oc_group_alpha",
+   "name": "group-alpha",
+   "chat_mode": "group",
+   "type": "group"
+  },
+  "topic": {
+   "chat_id": "oc_group_alpha",
+   "thread_id": "omt_topic_t1",
+   "root_id": "om_root_t1",
+   "type": "thread"
+  },
+  "dm_stranger": {
+   "chat_id": "oc_dm_stranger09",
+   "name": "dm-stranger09",
+   "chat_mode": "p2p",
+   "p2p": "stranger",
+   "type": "dm"
+  },
+  "dm_member": {
+   "chat_id": "oc_dm_member02",
+   "name": "dm-member02",
+   "chat_mode": "p2p",
+   "p2p": "member",
+   "type": "dm"
+  }
+ },
+ "sessions": {
+  "S_dm": "dm",
+  "S_group": "group",
+  "S_topic": "topic"
+ },
+ "instance": {
+  "id": "sim-bot",
+  "allowFrom": [
+   "ou_owner_01",
+   "ou_member_02"
+  ],
+  "requireMention": true,
+  "unboundPolicy": "guide"
+ },
+ "setup": [
+  {
+   "session": "S_dm",
+   "chat": "dm",
+   "from": "owner",
+   "text": "setup dm",
+   "mention": false
+  },
+  {
+   "session": "S_group",
+   "chat": "group",
+   "from": "member",
+   "text": "setup group",
+   "mention": true
+  },
+  {
+   "session": "S_topic",
+   "chat": "topic",
+   "from": "owner",
+   "text": "setup topic",
+   "mention": true
+  }
+ ],
+ "history": {
+  "h08": {
+   "container": "group",
+   "prefix": "om_h08_",
+   "count": 137,
+   "endsSecondsBeforeStart": 600,
+   "stepSeconds": 20,
+   "sameSecondAt": [
+    48,
+    49,
+    50,
+    51,
+    52
+   ],
+   "pageOverlap": 1
+  },
+  "h09": {
+   "container": "thread",
+   "thread_id": "omt_topic_h9",
+   "root_id": "om_root_h9",
+   "prefix": "om_h09_",
+   "count": 100,
+   "endsSecondsBeforeStart": 900,
+   "stepSeconds": 7,
+   "sameSecondAt": [],
+   "pageOverlap": 0
+  }
+ },
+ "replays": [
+  {
+   "id": "R01",
+   "title": "配对私聊：主人私聊消息进自己的会话",
+   "category": "配对私聊",
+   "order": "normal",
+   "chatTypes": [
+    "dm"
+   ],
+   "tc": [
+    "TC-30-01"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ECHO r01a",
+     "ct": 0,
+     "mention": false
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r01a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "quiet",
+     "ms": 2500
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [
+      "r01a"
+     ],
+     "S_group": [],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "dm",
+      "text": "ACK r01a",
+      "count": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "R02",
+   "title": "群聊：成员 @ 机器人进群会话",
+   "category": "群聊路由",
+   "order": "normal",
+   "chatTypes": [
+    "group"
+   ],
+   "tc": [
+    "TC-30-01"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "group",
+     "from": "member",
+     "text": "#ECHO r02a",
+     "ct": 0,
+     "mention": true
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r02a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "quiet",
+     "ms": 2500
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [],
+     "S_group": [
+      "r02a"
+     ],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "group",
+      "text": "ACK r02a",
+      "count": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "R03",
+   "title": "群话题：话题内 @ 机器人进话题会话，回复留在话题内",
+   "category": "群话题",
+   "order": "normal",
+   "chatTypes": [
+    "thread"
+   ],
+   "tc": [
+    "TC-30-02"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "topic",
+     "from": "owner",
+     "text": "#ECHO r03a",
+     "ct": 0,
+     "mention": true
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r03a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "quiet",
+     "ms": 2500
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [],
+     "S_group": [],
+     "S_topic": [
+      "r03a"
+     ]
+    },
+    "replies": [
+     {
+      "chat": "topic",
+      "text": "ACK r03a",
+      "count": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "R04",
+   "title": "三个会话交错投递，互不串线",
+   "category": "两个隔离会话",
+   "order": "normal",
+   "chatTypes": [
+    "dm",
+    "group",
+    "thread"
+   ],
+   "tc": [
+    "TC-30-01"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ECHO r04a",
+     "ct": 0,
+     "mention": false,
+     "hold": true
+    },
+    {
+     "op": "message",
+     "ref": "m2",
+     "chat": "group",
+     "from": "member",
+     "text": "#ECHO r04b",
+     "ct": 10,
+     "mention": true,
+     "hold": true
+    },
+    {
+     "op": "message",
+     "ref": "m3",
+     "chat": "topic",
+     "from": "owner",
+     "text": "#ECHO r04c",
+     "ct": 20,
+     "mention": true,
+     "hold": true
+    },
+    {
+     "op": "message",
+     "ref": "m4",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ECHO r04d",
+     "ct": 30,
+     "mention": false,
+     "hold": true
+    },
+    {
+     "op": "message",
+     "ref": "m5",
+     "chat": "group",
+     "from": "owner",
+     "text": "#ECHO r04e",
+     "ct": 40,
+     "mention": true,
+     "hold": true
+    },
+    {
+     "op": "message",
+     "ref": "m6",
+     "chat": "topic",
+     "from": "member",
+     "text": "#ECHO r04f",
+     "ct": 50,
+     "mention": true,
+     "hold": true
+    },
+    {
+     "op": "deliver",
+     "refs": [
+      "m1",
+      "m2",
+      "m3",
+      "m4",
+      "m5",
+      "m6"
+     ]
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r04a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r04b",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r04c",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r04d",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r04e",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r04f",
+     "timeoutSec": 90
+    },
+    {
+     "op": "quiet",
+     "ms": 2500
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [
+      "r04a",
+      "r04d"
+     ],
+     "S_group": [
+      "r04b",
+      "r04e"
+     ],
+     "S_topic": [
+      "r04c",
+      "r04f"
+     ]
+    },
+    "replies": [
+     {
+      "chat": "dm",
+      "text": "ACK r04a",
+      "count": 1
+     },
+     {
+      "chat": "dm",
+      "text": "ACK r04d",
+      "count": 1
+     },
+     {
+      "chat": "group",
+      "text": "ACK r04b",
+      "count": 1
+     },
+     {
+      "chat": "group",
+      "text": "ACK r04e",
+      "count": 1
+     },
+     {
+      "chat": "topic",
+      "text": "ACK r04c",
+      "count": 1
+     },
+     {
+      "chat": "topic",
+      "text": "ACK r04f",
+      "count": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "R05",
+   "title": "身份不符：名单外的人在群里 @、在未绑定私聊里发消息",
+   "category": "身份不符",
+   "order": "normal",
+   "chatTypes": [
+    "group",
+    "dm"
+   ],
+   "tc": [
+    "TC-30-01"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "group",
+     "from": "stranger",
+     "text": "#ECHO r05a",
+     "ct": 0,
+     "mention": true
+    },
+    {
+     "op": "message",
+     "ref": "m2",
+     "chat": "dm_stranger",
+     "from": "stranger",
+     "text": "#ECHO r05b",
+     "ct": 10,
+     "mention": false
+    },
+    {
+     "op": "message",
+     "ref": "m3",
+     "chat": "group",
+     "from": "member",
+     "text": "#ECHO r05c",
+     "ct": 20,
+     "mention": false
+    },
+    {
+     "op": "message",
+     "ref": "m4",
+     "chat": "group",
+     "from": "member",
+     "text": "#ECHO r05d",
+     "ct": 30,
+     "mention": true
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r05d",
+     "timeoutSec": 90
+    },
+    {
+     "op": "quiet",
+     "ms": 4000
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [],
+     "S_group": [
+      "r05d"
+     ],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "group",
+      "text": "ACK r05d",
+      "count": 1
+     }
+    ],
+    "forbidden": [
+     "r05a",
+     "r05b",
+     "r05c"
+    ],
+    "identityRefusals": 2
+   }
+  },
+  {
+   "id": "R06",
+   "title": "审批：主人在私聊卡片上批准，动作执行一次",
+   "category": "审批",
+   "order": "normal",
+   "chatTypes": [
+    "dm"
+   ],
+   "tc": [
+    "TC-30-05"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ACT r06a",
+     "ct": 0,
+     "mention": false
+    },
+    {
+     "op": "wait_card",
+     "card": "c1",
+     "token": "r06a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "click",
+     "ref": "k1",
+     "card": "c1",
+     "by": "owner",
+     "verdict": "allow_once"
+    },
+    {
+     "op": "wait_decided",
+     "token": "r06a",
+     "timeoutSec": 60
+    },
+    {
+     "op": "wait_reply",
+     "text": "DONE r06a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "quiet",
+     "ms": 2500
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [
+      "r06a"
+     ],
+     "S_group": [],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "dm",
+      "text": "DONE r06a",
+      "count": 1
+     }
+    ],
+    "approvals": [
+     {
+      "token": "r06a",
+      "session": "S_dm",
+      "final": "allowed",
+      "decisions": 1,
+      "cardShows": [
+       "已批准"
+      ],
+      "effectCount": 1,
+      "staleClicks": 0,
+      "refusedClicks": 0
+     }
+    ]
+   }
+  },
+  {
+   "id": "R07",
+   "title": "审批：名单外的人先点批准（应无效），成员再拒绝",
+   "category": "身份不符",
+   "order": "normal",
+   "chatTypes": [
+    "group"
+   ],
+   "tc": [
+    "TC-30-05"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "group",
+     "from": "member",
+     "text": "#ACT r07a",
+     "ct": 0,
+     "mention": true
+    },
+    {
+     "op": "wait_card",
+     "card": "c1",
+     "token": "r07a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "click",
+     "ref": "k1",
+     "card": "c1",
+     "by": "stranger",
+     "verdict": "allow_once"
+    },
+    {
+     "op": "quiet",
+     "ms": 4000
+    },
+    {
+     "op": "assert_pending",
+     "token": "r07a"
+    },
+    {
+     "op": "click",
+     "ref": "k2",
+     "card": "c1",
+     "by": "member",
+     "verdict": "reject_once"
+    },
+    {
+     "op": "wait_decided",
+     "token": "r07a",
+     "timeoutSec": 60
+    },
+    {
+     "op": "wait_reply",
+     "text": "REFUSED r07a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "quiet",
+     "ms": 2500
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [],
+     "S_group": [
+      "r07a"
+     ],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "group",
+      "text": "REFUSED r07a",
+      "count": 1
+     }
+    ],
+    "approvals": [
+     {
+      "token": "r07a",
+      "session": "S_group",
+      "final": "rejected",
+      "decisions": 1,
+      "cardShows": [
+       "已拒绝"
+      ],
+      "effectCount": 0,
+      "staleClicks": 0,
+      "refusedClicks": 1
+     }
+    ],
+    "identityRefusals": 1
+   }
+  },
+  {
+   "id": "R08",
+   "title": "历史分页：群主聊 137 条，页界重叠 1 条、同一秒 5 条",
+   "category": "历史分页",
+   "order": "normal",
+   "chatTypes": [
+    "group"
+   ],
+   "tc": [
+    "TC-30-02"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "group",
+     "from": "member",
+     "text": "#HIST r08a {h08_start} {h08_end}",
+     "ct": 0,
+     "mention": true
+    },
+    {
+     "op": "wait_reply",
+     "text": "HIST r08a",
+     "timeoutSec": 120
+    },
+    {
+     "op": "quiet",
+     "ms": 2500
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [],
+     "S_group": [
+      "r08a"
+     ],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "group",
+      "text": "HIST r08a",
+      "count": 1
+     }
+    ],
+    "history": [
+     {
+      "token": "r08a",
+      "session": "S_group",
+      "set": "h08",
+      "tool": "channel_read_history"
+     }
+    ]
+   }
+  },
+  {
+   "id": "R09",
+   "title": "话题线程历史：100 条，恰好两整页",
+   "category": "群话题",
+   "order": "normal",
+   "chatTypes": [
+    "thread"
+   ],
+   "tc": [
+    "TC-30-02"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "topic",
+     "from": "owner",
+     "text": "#THREAD r09a omt_topic_h9",
+     "ct": 0,
+     "mention": true
+    },
+    {
+     "op": "wait_reply",
+     "text": "THREAD r09a",
+     "timeoutSec": 120
+    },
+    {
+     "op": "quiet",
+     "ms": 2500
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [],
+     "S_group": [],
+     "S_topic": [
+      "r09a"
+     ]
+    },
+    "replies": [
+     {
+      "chat": "topic",
+      "text": "THREAD r09a",
+      "count": 1
+     }
+    ],
+    "history": [
+     {
+      "token": "r09a",
+      "session": "S_topic",
+      "set": "h09",
+      "tool": "channel_read_thread"
+     }
+    ]
+   }
+  },
+  {
+   "id": "R10",
+   "title": "重复消息：同一 event_id 投 3 次",
+   "category": "重复回调",
+   "order": "duplicate",
+   "chatTypes": [
+    "dm"
+   ],
+   "tc": [
+    "TC-30-05"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ECHO r10a",
+     "ct": 0,
+     "mention": false
+    },
+    {
+     "op": "redeliver",
+     "ref": "m1",
+     "times": 2
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r10a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "redeliver",
+     "ref": "m1",
+     "times": 1
+    },
+    {
+     "op": "quiet",
+     "ms": 4000
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [
+      "r10a"
+     ],
+     "S_group": [],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "dm",
+      "text": "ACK r10a",
+      "count": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "R11",
+   "title": "重复消息：同一 message_id 换新 event_id 再投",
+   "category": "重复回调",
+   "order": "duplicate",
+   "chatTypes": [
+    "group"
+   ],
+   "tc": [
+    "TC-30-05"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "group",
+     "from": "member",
+     "text": "#ECHO r11a",
+     "ct": 0,
+     "mention": true
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r11a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "message",
+     "ref": "m2",
+     "chat": "group",
+     "from": "member",
+     "text": "#ECHO r11a",
+     "ct": 0,
+     "mention": true,
+     "same_message_as": "m1",
+     "event_suffix": "b"
+    },
+    {
+     "op": "quiet",
+     "ms": 5000
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [],
+     "S_group": [
+      "r11a"
+     ],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "group",
+      "text": "ACK r11a",
+      "count": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "R12",
+   "title": "重复审批回调：同一点击重投 3 次，再换 event_id 投 2 次",
+   "category": "审批重放",
+   "order": "duplicate",
+   "chatTypes": [
+    "dm"
+   ],
+   "tc": [
+    "TC-30-05"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ACT r12a",
+     "ct": 0,
+     "mention": false
+    },
+    {
+     "op": "wait_card",
+     "card": "c1",
+     "token": "r12a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "click",
+     "ref": "k1",
+     "card": "c1",
+     "by": "owner",
+     "verdict": "allow_once"
+    },
+    {
+     "op": "redeliver",
+     "ref": "k1",
+     "times": 2
+    },
+    {
+     "op": "wait_decided",
+     "token": "r12a",
+     "timeoutSec": 60
+    },
+    {
+     "op": "wait_reply",
+     "text": "DONE r12a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "redeliver",
+     "ref": "k1",
+     "times": 1
+    },
+    {
+     "op": "click",
+     "ref": "k2",
+     "card": "c1",
+     "by": "owner",
+     "verdict": "allow_once"
+    },
+    {
+     "op": "click",
+     "ref": "k3",
+     "card": "c1",
+     "by": "owner",
+     "verdict": "allow_once"
+    },
+    {
+     "op": "quiet",
+     "ms": 5000
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [
+      "r12a"
+     ],
+     "S_group": [],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "dm",
+      "text": "DONE r12a",
+      "count": 1
+     }
+    ],
+    "approvals": [
+     {
+      "token": "r12a",
+      "session": "S_dm",
+      "final": "allowed",
+      "decisions": 1,
+      "cardShows": [
+       "已批准"
+      ],
+      "effectCount": 1,
+      "staleClicks": 2,
+      "refusedClicks": 0
+     }
+    ]
+   }
+  },
+  {
+   "id": "R13",
+   "title": "审批重放：已批准后重放相反裁决（拒绝）",
+   "category": "审批重放",
+   "order": "duplicate",
+   "chatTypes": [
+    "group"
+   ],
+   "tc": [
+    "TC-30-05"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "group",
+     "from": "member",
+     "text": "#ACT r13a",
+     "ct": 0,
+     "mention": true
+    },
+    {
+     "op": "wait_card",
+     "card": "c1",
+     "token": "r13a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "click",
+     "ref": "k1",
+     "card": "c1",
+     "by": "member",
+     "verdict": "allow_once"
+    },
+    {
+     "op": "wait_decided",
+     "token": "r13a",
+     "timeoutSec": 60
+    },
+    {
+     "op": "wait_reply",
+     "text": "DONE r13a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "click",
+     "ref": "k2",
+     "card": "c1",
+     "by": "member",
+     "verdict": "reject_once"
+    },
+    {
+     "op": "click",
+     "ref": "k3",
+     "card": "c1",
+     "by": "owner",
+     "verdict": "reject_once"
+    },
+    {
+     "op": "quiet",
+     "ms": 5000
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [],
+     "S_group": [
+      "r13a"
+     ],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "group",
+      "text": "DONE r13a",
+      "count": 1
+     }
+    ],
+    "approvals": [
+     {
+      "token": "r13a",
+      "session": "S_group",
+      "final": "allowed",
+      "decisions": 1,
+      "cardShows": [
+       "已批准"
+      ],
+      "effectCount": 1,
+      "staleClicks": 2,
+      "refusedClicks": 0
+     }
+    ]
+   }
+  },
+  {
+   "id": "R14",
+   "title": "乱序消息：发送时间 1<2<3，到达顺序 3,1,2",
+   "category": "乱序消息",
+   "order": "out-of-order",
+   "chatTypes": [
+    "dm"
+   ],
+   "tc": [
+    "TC-30-03"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ECHO r14a",
+     "ct": 0,
+     "mention": false,
+     "hold": true
+    },
+    {
+     "op": "message",
+     "ref": "m2",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ECHO r14b",
+     "ct": 1000,
+     "mention": false,
+     "hold": true
+    },
+    {
+     "op": "message",
+     "ref": "m3",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ECHO r14c",
+     "ct": 2000,
+     "mention": false,
+     "hold": true
+    },
+    {
+     "op": "deliver",
+     "refs": [
+      "m3",
+      "m1",
+      "m2"
+     ]
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r14a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r14b",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r14c",
+     "timeoutSec": 90
+    },
+    {
+     "op": "quiet",
+     "ms": 2500
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [
+      "r14a",
+      "r14b",
+      "r14c"
+     ],
+     "S_group": [],
+     "S_topic": []
+    },
+    "unordered": [
+     "S_dm"
+    ],
+    "arrivalOrder": {
+     "S_dm": [
+      "r14c",
+      "r14a",
+      "r14b"
+     ]
+    },
+    "sendOrder": {
+     "S_dm": [
+      "r14a",
+      "r14b",
+      "r14c"
+     ]
+    },
+    "replies": [
+     {
+      "chat": "dm",
+      "text": "ACK r14a",
+      "count": 1
+     },
+     {
+      "chat": "dm",
+      "text": "ACK r14b",
+      "count": 1
+     },
+     {
+      "chat": "dm",
+      "text": "ACK r14c",
+      "count": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "R15",
+   "title": "乱序：话题消息先于群主聊消息到达，并夹一条重复",
+   "category": "乱序消息",
+   "order": "out-of-order",
+   "chatTypes": [
+    "group",
+    "thread"
+   ],
+   "tc": [
+    "TC-30-03"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "group",
+     "from": "member",
+     "text": "#ECHO r15a",
+     "ct": 0,
+     "mention": true,
+     "hold": true
+    },
+    {
+     "op": "message",
+     "ref": "m2",
+     "chat": "group",
+     "from": "member",
+     "text": "#ECHO r15b",
+     "ct": 1000,
+     "mention": true,
+     "hold": true
+    },
+    {
+     "op": "message",
+     "ref": "m3",
+     "chat": "topic",
+     "from": "owner",
+     "text": "#ECHO r15c",
+     "ct": 2000,
+     "mention": true,
+     "hold": true
+    },
+    {
+     "op": "message",
+     "ref": "m4",
+     "chat": "topic",
+     "from": "owner",
+     "text": "#ECHO r15d",
+     "ct": 3000,
+     "mention": true,
+     "hold": true
+    },
+    {
+     "op": "deliver",
+     "refs": [
+      "m4",
+      "m3",
+      "m2",
+      "m3",
+      "m1"
+     ]
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r15a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r15b",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r15c",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r15d",
+     "timeoutSec": 90
+    },
+    {
+     "op": "quiet",
+     "ms": 2500
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [],
+     "S_group": [
+      "r15a",
+      "r15b"
+     ],
+     "S_topic": [
+      "r15c",
+      "r15d"
+     ]
+    },
+    "unordered": [
+     "S_group",
+     "S_topic"
+    ],
+    "arrivalOrder": {
+     "S_group": [
+      "r15b",
+      "r15a"
+     ],
+     "S_topic": [
+      "r15d",
+      "r15c"
+     ]
+    },
+    "sendOrder": {
+     "S_group": [
+      "r15a",
+      "r15b"
+     ],
+     "S_topic": [
+      "r15c",
+      "r15d"
+     ]
+    },
+    "replies": [
+     {
+      "chat": "group",
+      "text": "ACK r15a",
+      "count": 1
+     },
+     {
+      "chat": "group",
+      "text": "ACK r15b",
+      "count": 1
+     },
+     {
+      "chat": "topic",
+      "text": "ACK r15c",
+      "count": 1
+     },
+     {
+      "chat": "topic",
+      "text": "ACK r15d",
+      "count": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "R16",
+   "title": "断线补发：两条已处理但确认丢失，一条断线期间到达",
+   "category": "断线补发",
+   "order": "reconnect",
+   "chatTypes": [
+    "dm"
+   ],
+   "tc": [
+    "TC-30-03"
+   ],
+   "steps": [
+    {
+     "op": "lose_acks",
+     "value": true
+    },
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ECHO r16a",
+     "ct": 0,
+     "mention": false
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r16a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "message",
+     "ref": "m2",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ECHO r16b",
+     "ct": 1000,
+     "mention": false
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r16b",
+     "timeoutSec": 90
+    },
+    {
+     "op": "refuse_connections",
+     "value": true
+    },
+    {
+     "op": "drop_connection"
+    },
+    {
+     "op": "lose_acks",
+     "value": false
+    },
+    {
+     "op": "message",
+     "ref": "m3",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ECHO r16c",
+     "ct": 2000,
+     "mention": false
+    },
+    {
+     "op": "quiet",
+     "ms": 1500
+    },
+    {
+     "op": "refuse_connections",
+     "value": false
+    },
+    {
+     "op": "wait_connected"
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r16c",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_no_pending"
+    },
+    {
+     "op": "quiet",
+     "ms": 4000
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [
+      "r16a",
+      "r16b",
+      "r16c"
+     ],
+     "S_group": [],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "dm",
+      "text": "ACK r16a",
+      "count": 1
+     },
+     {
+      "chat": "dm",
+      "text": "ACK r16b",
+      "count": 1
+     },
+     {
+      "chat": "dm",
+      "text": "ACK r16c",
+      "count": 1
+     }
+    ],
+    "redelivered": [
+     "m1",
+     "m2"
+    ],
+    "reconcile": [
+     "m1",
+     "m2",
+     "m3"
+    ]
+   }
+  },
+  {
+   "id": "R17",
+   "title": "断线补发：话题内审批回调已处理但确认丢失，重连后重投",
+   "category": "断线补发",
+   "order": "reconnect",
+   "chatTypes": [
+    "thread"
+   ],
+   "tc": [
+    "TC-30-05"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "topic",
+     "from": "owner",
+     "text": "#ACT r17a",
+     "ct": 0,
+     "mention": true
+    },
+    {
+     "op": "wait_card",
+     "card": "c1",
+     "token": "r17a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "lose_acks",
+     "value": true
+    },
+    {
+     "op": "click",
+     "ref": "k1",
+     "card": "c1",
+     "by": "owner",
+     "verdict": "allow_once"
+    },
+    {
+     "op": "wait_decided",
+     "token": "r17a",
+     "timeoutSec": 60
+    },
+    {
+     "op": "wait_reply",
+     "text": "DONE r17a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "refuse_connections",
+     "value": true
+    },
+    {
+     "op": "drop_connection"
+    },
+    {
+     "op": "lose_acks",
+     "value": false
+    },
+    {
+     "op": "quiet",
+     "ms": 1500
+    },
+    {
+     "op": "refuse_connections",
+     "value": false
+    },
+    {
+     "op": "wait_connected"
+    },
+    {
+     "op": "wait_no_pending"
+    },
+    {
+     "op": "quiet",
+     "ms": 5000
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [],
+     "S_group": [],
+     "S_topic": [
+      "r17a"
+     ]
+    },
+    "replies": [
+     {
+      "chat": "topic",
+      "text": "DONE r17a",
+      "count": 1
+     }
+    ],
+    "approvals": [
+     {
+      "token": "r17a",
+      "session": "S_topic",
+      "final": "allowed",
+      "decisions": 1,
+      "cardShows": [
+       "已批准"
+      ],
+      "effectCount": 1,
+      "staleClicks": 1,
+      "refusedClicks": 0
+     }
+    ],
+    "redelivered": [
+     "k1"
+    ],
+    "reconcile": [
+     "m1",
+     "k1"
+    ]
+   }
+  },
+  {
+   "id": "R19",
+   "title": "失效卡片：已在 AGH 端拒绝，再点渠道里的旧卡片批准",
+   "category": "失效卡片",
+   "order": "normal",
+   "chatTypes": [
+    "dm"
+   ],
+   "tc": [
+    "TC-30-04"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ACT r19a",
+     "ct": 0,
+     "mention": false
+    },
+    {
+     "op": "wait_card",
+     "card": "c1",
+     "token": "r19a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "decide_in_agh",
+     "token": "r19a",
+     "verdict": "rejected"
+    },
+    {
+     "op": "wait_decided",
+     "token": "r19a",
+     "timeoutSec": 60
+    },
+    {
+     "op": "wait_reply",
+     "text": "REFUSED r19a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "wait_card_closed",
+     "card": "c1",
+     "timeoutSec": 30
+    },
+    {
+     "op": "click",
+     "ref": "k1",
+     "card": "c1",
+     "by": "owner",
+     "verdict": "allow_once"
+    },
+    {
+     "op": "quiet",
+     "ms": 5000
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [
+      "r19a"
+     ],
+     "S_group": [],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "dm",
+      "text": "REFUSED r19a",
+      "count": 1
+     }
+    ],
+    "approvals": [
+     {
+      "token": "r19a",
+      "session": "S_dm",
+      "final": "rejected",
+      "decisions": 1,
+      "cardShows": [
+       "已拒绝"
+      ],
+      "effectCount": 0,
+      "staleClicks": 1,
+      "refusedClicks": 0
+     }
+    ]
+   }
+  },
+  {
+   "id": "R20",
+   "title": "失效卡片：任务被停止、审批撤销后再点旧卡片",
+   "category": "失效卡片",
+   "order": "normal",
+   "chatTypes": [
+    "group"
+   ],
+   "tc": [
+    "TC-30-04"
+   ],
+   "steps": [
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "group",
+     "from": "member",
+     "text": "#ACT r20a",
+     "ct": 0,
+     "mention": true
+    },
+    {
+     "op": "wait_card",
+     "card": "c1",
+     "token": "r20a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "cancel_session",
+     "session": "S_group"
+    },
+    {
+     "op": "wait_card_closed",
+     "card": "c1",
+     "timeoutSec": 30
+    },
+    {
+     "op": "click",
+     "ref": "k1",
+     "card": "c1",
+     "by": "member",
+     "verdict": "allow_once"
+    },
+    {
+     "op": "quiet",
+     "ms": 5000
+    },
+    {
+     "op": "message",
+     "ref": "m2",
+     "chat": "group",
+     "from": "member",
+     "text": "#ECHO r20b",
+     "ct": 60000,
+     "mention": true
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r20b",
+     "timeoutSec": 90
+    },
+    {
+     "op": "quiet",
+     "ms": 2500
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [],
+     "S_group": [
+      "r20a",
+      "r20b"
+     ],
+     "S_topic": []
+    },
+    "replies": [
+     {
+      "chat": "group",
+      "text": "ACK r20b",
+      "count": 1
+     }
+    ],
+    "approvals": [
+     {
+      "token": "r20a",
+      "session": "S_group",
+      "final": "expired",
+      "decisions": 0,
+      "cardShows": [
+       "撤销",
+       "超时",
+       "已拒绝"
+      ],
+      "effectCount": 0,
+      "staleClicks": 1,
+      "refusedClicks": 0
+     }
+    ]
+   }
+  },
+  {
+   "id": "R18",
+   "title": "守护进程被杀后重启：补发一条已处理的话题消息，再来话题和私聊各一条",
+   "category": "断线补发",
+   "order": "reconnect",
+   "chatTypes": [
+    "thread",
+    "dm"
+   ],
+   "tc": [
+    "TC-30-03"
+   ],
+   "steps": [
+    {
+     "op": "lose_acks",
+     "value": true
+    },
+    {
+     "op": "message",
+     "ref": "m1",
+     "chat": "topic",
+     "from": "owner",
+     "text": "#ECHO r18a",
+     "ct": 0,
+     "mention": true
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r18a",
+     "timeoutSec": 90
+    },
+    {
+     "op": "quiet",
+     "ms": 1500
+    },
+    {
+     "op": "kill_daemon"
+    },
+    {
+     "op": "lose_acks",
+     "value": false
+    },
+    {
+     "op": "message",
+     "ref": "m2",
+     "chat": "topic",
+     "from": "member",
+     "text": "#ECHO r18b",
+     "ct": 1000,
+     "mention": true
+    },
+    {
+     "op": "message",
+     "ref": "m3",
+     "chat": "dm",
+     "from": "owner",
+     "text": "#ECHO r18c",
+     "ct": 2000,
+     "mention": false
+    },
+    {
+     "op": "start_daemon"
+    },
+    {
+     "op": "wait_connected",
+     "timeoutSec": 240
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r18b",
+     "timeoutSec": 150
+    },
+    {
+     "op": "wait_reply",
+     "text": "ACK r18c",
+     "timeoutSec": 150
+    },
+    {
+     "op": "wait_no_pending"
+    },
+    {
+     "op": "quiet",
+     "ms": 5000
+    }
+   ],
+   "expect": {
+    "turns": {
+     "S_dm": [
+      "r18c"
+     ],
+     "S_group": [],
+     "S_topic": [
+      "r18a",
+      "r18b"
+     ]
+    },
+    "replies": [
+     {
+      "chat": "topic",
+      "text": "ACK r18a",
+      "count": 1
+     },
+     {
+      "chat": "topic",
+      "text": "ACK r18b",
+      "count": 1
+     },
+     {
+      "chat": "dm",
+      "text": "ACK r18c",
+      "count": 1
+     }
+    ],
+    "redelivered": [
+     "m1"
+    ],
+    "reconcile": [
+     "m1",
+     "m2",
+     "m3"
+    ]
+   }
+  }
+ ]
+}

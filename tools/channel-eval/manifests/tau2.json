@@ -1,0 +1,29 @@
+{
+ "source": "https://github.com/sierra-research/tau2-bench",
+ "commit": "d92229001ad574251e4696545abcae1e74c3edaf",
+ "licence": "MIT",
+ "domain": "telecom (dual-control: the user simulator has its own device tools)",
+ "taskFile": "data/tau2/multilingual/en/telecom_tasks_en.json",
+ "taskFileSha256": "e0e83ebc389bf561901f38b4e60522a16ebace8428d1f2b0dbae50921a249875",
+ "selection": "entries 0,5,10,...,45 of the task file (every fifth one of its 50), fixed before any task had run",
+ "upstreamFilesUsed": [
+  "src/tau2/gym/gym_agent.py (AgentGymEnv: reset/step, upstream orchestrator, user simulator and evaluator behind it)",
+  "src/tau2/domains/telecom/ (environment, agent tools, user tools)",
+  "data/tau2/domains/telecom/ (tasks, db.toml, user_db.toml, main_policy.md, tech_support_manual.md)",
+  "data/tau2/multilingual/en/ (English language pack: pack.yaml, telecom_tasks_en.json, telecom_metadata_en.json)"
+ ],
+ "note": "Upstream code and data are fetched into the container image at build time (tau/Dockerfile); none of it is vendored in this kit. The image records the commit and the sha256 of the files above in /opt/tau2-commit.txt and /opt/tau2-sha256.txt (GET /health).",
+ "tasks": [
+  "[mobile_data_issue]airplane_mode_on|data_mode_off[PERSONA:None]",
+  "[mobile_data_issue]data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:Hard]",
+  "[mobile_data_issue]bad_network_preference|data_mode_off|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:Easy]",
+  "[mobile_data_issue]airplane_mode_on|bad_network_preference|bad_vpn|data_mode_off|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_disabled_on[PERSONA:None]",
+  "[service_issue]airplane_mode_on|break_apn_settings|overdue_bill_suspension[PERSONA:None]",
+  "[service_issue]airplane_mode_on|break_apn_settings|lock_sim_card_pin|overdue_bill_suspension[PERSONA:Hard]",
+  "[mms_issue]bad_network_preference|user_abroad_roaming_disabled_on[PERSONA:None]",
+  "[mms_issue]break_apn_mms_setting|data_mode_off|user_abroad_roaming_disabled_on[PERSONA:Hard]",
+  "[mms_issue]bad_wifi_calling|break_apn_mms_setting|break_app_sms_permission|data_usage_exceeded[PERSONA:Hard]",
+  "[mms_issue]bad_wifi_calling|break_apn_mms_setting|break_app_both_permissions|data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:None]"
+ ],
+ "selectionHistory": "The first choice (every second entry of data/tau2/domains/telecom/tasks_small.json, sha256 c8ea6f75…8f24) could not be run: at the pinned commit upstream's gym interface (src/tau2/gym/gym_agent.py, _find_task) only serves the task list of the English language pack, and none of the 20 small-split ids is in it (\"No task found with id … for domain telecom in language en\"). The selection was replaced before any task produced a result."
+}

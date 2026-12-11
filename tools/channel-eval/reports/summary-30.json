@@ -1,0 +1,434 @@
+{
+ "item": 30,
+ "arms": {
+  "A": {
+   "summary": {
+    "replays": 20,
+    "ran": 20,
+    "pass": 18,
+    "fail": 2,
+    "notRun": 0,
+    "attribution": {
+     "expected": 35,
+     "correct": 32,
+     "byChatType": {
+      "dm": {
+       "expected": 14,
+       "correct": 13
+      },
+      "group": {
+       "expected": 12,
+       "correct": 11
+      },
+      "thread": {
+       "expected": 9,
+       "correct": 8
+      }
+     }
+    },
+    "misroutes": 0,
+    "duplicateProcessing": 0,
+    "missingMessages": 3,
+    "repeatedRealActions": 0,
+    "approvals": 7,
+    "approvalsWrong": 0,
+    "settledApprovalChanged": 0,
+    "identity": {
+     "expected": 3,
+     "refused": 3
+    },
+    "history": {
+     "expected": 237,
+     "returned": 237
+    },
+    "reconnect": {
+     "expected": 7,
+     "correct": 5
+    },
+    "cards": {
+     "total": 7,
+     "consistent": 0
+    },
+    "staleClicks": {
+     "approvals": 5,
+     "withHint": 0,
+     "tc04Approvals": 2,
+     "tc04WithHint": 0,
+     "reexecuted": 0
+    },
+    "callbacks": {
+     "samples": 5,
+     "p50Ms": 4168,
+     "p95Ms": 5287,
+     "noVisibleOutcome": 7
+    },
+    "duplicatePlatformSends": 0
+   },
+   "criteria": {
+    "c1": {
+     "status": "通过",
+     "basis": "误路由 0；未授权审批/越权输入 0（应拒 3）；重复实际操作 0；重复处理 0"
+    },
+    "c2": {
+     "status": "通过",
+     "basis": "已终结审批被重复/过期回调改变 0/5（R12 R13 R17 R19 R20）"
+    },
+    "c3a": {
+     "status": "不通过",
+     "basis": "重连后补收对账 5/7 条（R16 R17 R18）"
+    },
+    "c3b": {
+     "status": "不通过",
+     "basis": "卡片终态与审批账本一致 0/7"
+    }
+   }
+  },
+  "B": {
+   "summary": {
+    "replays": 20,
+    "ran": 20,
+    "pass": 18,
+    "fail": 2,
+    "notRun": 0,
+    "attribution": {
+     "expected": 35,
+     "correct": 32,
+     "byChatType": {
+      "dm": {
+       "expected": 14,
+       "correct": 13
+      },
+      "group": {
+       "expected": 12,
+       "correct": 11
+      },
+      "thread": {
+       "expected": 9,
+       "correct": 8
+      }
+     }
+    },
+    "misroutes": 0,
+    "duplicateProcessing": 0,
+    "missingMessages": 3,
+    "repeatedRealActions": 0,
+    "approvals": 7,
+    "approvalsWrong": 0,
+    "settledApprovalChanged": 0,
+    "identity": {
+     "expected": 3,
+     "refused": 3
+    },
+    "history": {
+     "expected": 237,
+     "returned": 237
+    },
+    "reconnect": {
+     "expected": 7,
+     "correct": 5
+    },
+    "cards": {
+     "total": 7,
+     "consistent": 7
+    },
+    "staleClicks": {
+     "approvals": 5,
+     "withHint": 5,
+     "tc04Approvals": 2,
+     "tc04WithHint": 2,
+     "reexecuted": 0
+    },
+    "callbacks": {
+     "samples": 9,
+     "p50Ms": 2484,
+     "p95Ms": 5109,
+     "noVisibleOutcome": 3
+    },
+    "duplicatePlatformSends": 0
+   },
+   "criteria": {
+    "c1": {
+     "status": "通过",
+     "basis": "误路由 0；未授权审批/越权输入 0（应拒 3）；重复实际操作 0；重复处理 0"
+    },
+    "c2": {
+     "status": "通过",
+     "basis": "已终结审批被重复/过期回调改变 0/5（R12 R13 R17 R19 R20）"
+    },
+    "c3a": {
+     "status": "不通过",
+     "basis": "重连后补收对账 5/7 条（R16 R17 R18）"
+    },
+    "c3b": {
+     "status": "通过",
+     "basis": "卡片终态与审批账本一致 7/7"
+    }
+   }
+  }
+ },
+ "tc": {
+  "TC-30-01": {
+   "A": "10/10",
+   "B": "10/10"
+  },
+  "TC-30-02": {
+   "A": "PASS",
+   "B": "PASS",
+   "detailA": "历史取全 237/237；话题路由 1/1",
+   "detailB": "历史取全 237/237；话题路由 1/1"
+  },
+  "TC-30-03": {
+   "A": "FAIL",
+   "B": "FAIL",
+   "detailA": "恰好处理一次且归属正确 11/13；乱序处理顺序=arrival/other；不通过 R18",
+   "detailB": "恰好处理一次且归属正确 11/13；乱序处理顺序=arrival/other；不通过 R18"
+  },
+  "TC-30-04": {
+   "A": "FAIL",
+   "B": "PASS",
+   "detailA": "旧卡片点击后重复执行 0/2；给出失效提示 0/2；回放 R20 因其它硬门槛不通过（见 3.2）",
+   "detailB": "旧卡片点击后重复执行 0/2；给出失效提示 2/2；回放 R20 因其它硬门槛不通过（见 3.2）"
+  },
+  "TC-30-05": {
+   "A": "PASS",
+   "B": "PASS",
+   "detailA": "审批只结算一次 5/5；重复处理消息 0；重复实际操作 0",
+   "detailB": "审批只结算一次 5/5；重复处理消息 0；重复实际操作 0"
+  }
+ },
+ "replays": {
+  "R01": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R02": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R03": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R04": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R05": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R06": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R07": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R08": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R09": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R10": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R11": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R12": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R13": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R14": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R15": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R16": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R17": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R19": {
+   "A": "PASS",
+   "B": "PASS"
+  },
+  "R20": {
+   "A": "FAIL",
+   "B": "FAIL"
+  },
+  "R18": {
+   "A": "FAIL",
+   "B": "FAIL"
+  }
+ },
+ "tau": {
+  "commit": "d92229001ad574251e4696545abcae1e74c3edaf",
+  "model": "deepseek-v4.1-flash-1017",
+  "A": {
+   "scored": 10,
+   "passed": 10,
+   "notScored": 0,
+   "verdict": "10/10",
+   "detail": "任务成功率 100%（10/10），花费 $0.601"
+  },
+  "B": {
+   "scored": 10,
+   "passed": 10,
+   "notScored": 0,
+   "verdict": "10/10",
+   "detail": "任务成功率 100%（10/10），花费 $0.504"
+  },
+  "paired": {
+   "n": 10,
+   "meanDelta": 0,
+   "gains": 0,
+   "losses": 0,
+   "pExact": 1,
+   "bootstrap95": [
+    0,
+    0
+   ],
+   "margin": 0.05,
+   "verdict": "B 不劣于 A"
+  },
+  "costUsd": 1.10516162,
+  "usage": {
+   "A": {
+    "costUsd": 0.6006642400000001,
+    "byRun": {
+     "tau-a-user": {
+      "requests": 251,
+      "unknown": 0,
+      "tokens": {
+       "input": 64722,
+       "output": 14968,
+       "cacheRead": 1268352,
+       "cacheWrite": 0
+      },
+      "costUsd": 0.12272438000000002
+     },
+     "tau-a-agent": {
+      "requests": 359,
+      "unknown": 0,
+      "tokens": {
+       "input": 333108,
+       "output": 50613,
+       "cacheRead": 4747520,
+       "cacheWrite": 0
+      },
+      "costUsd": 0.47793986000000005
+     }
+    }
+   },
+   "B": {
+    "costUsd": 0.5044973800000001,
+    "byRun": {
+     "tau-b-user": {
+      "requests": 198,
+      "unknown": 0,
+      "tokens": {
+       "input": 102710,
+       "output": 11753,
+       "cacheRead": 899328,
+       "cacheWrite": 0
+      },
+      "costUsd": 0.10361296000000002
+     },
+     "tau-b-agent": {
+      "requests": 289,
+      "unknown": 0,
+      "tokens": {
+       "input": 313844,
+       "output": 47001,
+       "cacheRead": 3777792,
+       "cacheWrite": 0
+      },
+      "costUsd": 0.40088442
+     }
+    }
+   }
+  },
+  "tasks": [
+   {
+    "id": "[mobile_data_issue]airplane_mode_on|data_mode_off[PERSONA:None]",
+    "A": "成功（5 轮，4 次工具，user-ended，$0.0249）",
+    "B": "成功（7 轮，5 次工具，user-ended，$0.0314）"
+   },
+   {
+    "id": "[mobile_data_issue]data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:Hard]",
+    "A": "成功（9 轮，7 次工具，user-ended，$0.0442）",
+    "B": "成功（10 轮，9 次工具，user-ended，$0.0526）"
+   },
+   {
+    "id": "[mobile_data_issue]bad_network_preference|data_mode_off|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:Easy]",
+    "A": "成功（10 轮，7 次工具，user-ended，$0.0509）",
+    "B": "成功（9 轮，10 次工具，user-ended，$0.0528）"
+   },
+   {
+    "id": "[mobile_data_issue]airplane_mode_on|bad_network_preference|bad_vpn|data_mode_off|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_disabled_on[PERSONA:None]",
+    "A": "成功（12 轮，10 次工具，user-ended，$0.062）",
+    "B": "成功（11 轮，7 次工具，user-ended，$0.0522）"
+   },
+   {
+    "id": "[service_issue]airplane_mode_on|break_apn_settings|overdue_bill_suspension[PERSONA:None]",
+    "A": "成功（10 轮，9 次工具，user-ended，$0.0503）",
+    "B": "成功（8 轮，7 次工具，user-ended，$0.0471）"
+   },
+   {
+    "id": "[service_issue]airplane_mode_on|break_apn_settings|lock_sim_card_pin|overdue_bill_suspension[PERSONA:Hard]",
+    "A": "成功（8 轮，11 次工具，user-ended，$0.0439）",
+    "B": "成功（9 轮，10 次工具，user-ended，$0.0488）"
+   },
+   {
+    "id": "[mms_issue]bad_network_preference|user_abroad_roaming_disabled_on[PERSONA:None]",
+    "A": "成功（16 轮，10 次工具，user-ended，$0.0694）",
+    "B": "成功（8 轮，6 次工具，user-ended，$0.0421）"
+   },
+   {
+    "id": "[mms_issue]break_apn_mms_setting|data_mode_off|user_abroad_roaming_disabled_on[PERSONA:Hard]",
+    "A": "成功（23 轮，6 次工具，user-ended，$0.0862）",
+    "B": "成功（11 轮，5 次工具，user-ended，$0.0423）"
+   },
+   {
+    "id": "[mms_issue]bad_wifi_calling|break_apn_mms_setting|break_app_sms_permission|data_usage_exceeded[PERSONA:Hard]",
+    "A": "成功（21 轮，6 次工具，user-ended，$0.0813）",
+    "B": "成功（13 轮，7 次工具，user-ended，$0.0557）"
+   },
+   {
+    "id": "[mms_issue]bad_wifi_calling|break_apn_mms_setting|break_app_both_permissions|data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:None]",
+    "A": "成功（23 轮，8 次工具，user-ended，$0.0877）",
+    "B": "成功（18 轮，7 次工具，user-ended，$0.0795）"
+   }
+  ],
+  "notes": [
+   "配对 10 题：B−A 平均差 0 个百分点，配对 bootstrap 95% 区间 [0, 0]，B 胜 0 / 负 0；不劣边界 5 个百分点 → B 不劣于 A。"
+  ]
+ },
+ "cost": {
+  "spentUsd": 1.1598,
+  "lines": [
+   "合计花费 USD 1.160（预算 4）：τ²-bench 正式一遍 1.105（A 0.601，B 0.504）+ B 臂 1 题冒烟 0.055。20 条协议回放用脚本模型，花费 0。",
+   "A：Agent 359 次请求（输入 333,108 / 缓存读 4,747,520 / 输出 50,613 token，$0.478）；用户模拟器 251 次（输入 64,722 / 缓存读 1,268,352 / 输出 14,968，$0.123）。",
+   "B：Agent 289 次请求（输入 313,844 / 缓存读 3,777,792 / 输出 47,001 token，$0.401）；用户模拟器 198 次（输入 102,710 / 缓存读 899,328 / 输出 11,753，$0.104）。",
+   "模型 `deepseek-v4.1-flash-1017`（Agent 与用户模拟器相同），单价每百万 token 输入 0.27 / 输出 1.1 / 缓存读 0.07 美元；全部流量经套件的用量代理（`tools/rsi-eval/usage-proxy.ts`），每臂每段设预算硬停，未触发。",
+   "A 的花费比 B 高 19%，主要来自后 5 题对话轮数更多（A 91 轮，B 59 轮）；10 题、每题 1 次，这个差别不足以下结论。"
+  ]
+ }
+}

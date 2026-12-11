@@ -1,0 +1,9 @@
+{
+ "protocol-replays.json": {
+  "sha256": "b38c33dd7cef5e3e90ef66b7d6079010d220dc26be48e2121ea73314b7d759bc",
+  "replays": 20
+ },
+ "protocol-samples.json": {
+  "sha256": "79d48cc184e5b87ed68a6b3c9a52535a5373c343b101bbf2b420a3e94ed3874b"
+ }
+}

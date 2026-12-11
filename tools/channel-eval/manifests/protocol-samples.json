@@ -1,0 +1,142 @@
+{
+ "note": "Synthetic samples in the documented wire shape. No field comes from a real tenant.",
+ "im.message.receive_v1": {
+  "schema": "2.0",
+  "header": {
+   "event_id": "ev_r03_m1",
+   "event_type": "im.message.receive_v1",
+   "create_time": "1765425600000",
+   "token": "v_sim_token",
+   "app_id": "cli_sim_a1",
+   "tenant_key": "tk_sim"
+  },
+  "event": {
+   "sender": {
+    "sender_id": {
+     "open_id": "ou_owner_01",
+     "union_id": "on_owner_01",
+     "user_id": ""
+    },
+    "sender_type": "user",
+    "tenant_key": "tk_sim"
+   },
+   "message": {
+    "message_id": "om_r03_m1",
+    "root_id": "om_root_t1",
+    "parent_id": "om_root_t1",
+    "create_time": "1765425600000",
+    "update_time": "1765425600000",
+    "chat_id": "oc_group_alpha",
+    "thread_id": "omt_topic_t1",
+    "chat_type": "group",
+    "message_type": "text",
+    "content": "{\"text\":\"@_user_1 #ECHO r03a\"}",
+    "mentions": [
+     {
+      "key": "@_user_1",
+      "id": {
+       "open_id": "ou_bot_sim"
+      },
+      "name": "sim-bot",
+      "tenant_key": "tk_sim"
+     }
+    ]
+   }
+  }
+ },
+ "card.action.trigger": {
+  "schema": "2.0",
+  "header": {
+   "event_id": "ev_r06_k1",
+   "event_type": "card.action.trigger",
+   "create_time": "1765425601000",
+   "token": "v_sim_token",
+   "app_id": "cli_sim_a1",
+   "tenant_key": "tk_sim"
+  },
+  "event": {
+   "operator": {
+    "tenant_key": "tk_sim",
+    "open_id": "ou_owner_01",
+    "union_id": "on_owner_01"
+   },
+   "token": "c-sim-ev_r06_k1",
+   "action": {
+    "value": {
+     "k": "appr",
+     "d": "<sessionId>/<decisionId>/<revision>",
+     "v": "allow_once"
+    },
+    "tag": "button"
+   },
+   "host": "im_message",
+   "context": {
+    "open_message_id": "om_sim_000012",
+    "open_chat_id": "oc_dm_owner01"
+   }
+  }
+ },
+ "im.v1.messages.list": {
+  "request": "GET /open-apis/im/v1/messages?container_id_type=chat&container_id=oc_group_alpha&start_time=1765422000&end_time=1765425000&sort_type=ByCreateTimeAsc&page_size=50&page_token=pt_50_1a2b3c4d",
+  "response": {
+   "code": 0,
+   "msg": "success",
+   "data": {
+    "has_more": true,
+    "page_token": "pt_100_1a2b3c4d",
+    "items": [
+     {
+      "message_id": "om_h08_050",
+      "root_id": "",
+      "parent_id": "",
+      "thread_id": "",
+      "msg_type": "text",
+      "create_time": "1765422980000",
+      "update_time": "1765422980000",
+      "deleted": false,
+      "updated": false,
+      "chat_id": "oc_group_alpha",
+      "sender": {
+       "id": "ou_member_02",
+       "id_type": "open_id",
+       "sender_type": "user",
+       "tenant_key": "tk_sim"
+      },
+      "body": {
+       "content": "{\"text\":\"history h08 #050\"}"
+      }
+     }
+    ]
+   }
+  }
+ },
+ "im.v1.messages.create": {
+  "request": "POST /open-apis/im/v1/messages?receive_id_type=chat_id",
+  "body": {
+   "receive_id": "oc_dm_owner01",
+   "msg_type": "text",
+   "content": "{\"text\":\"ACK r01a\"}",
+   "uuid": "<delivery key>"
+  },
+  "response": {
+   "code": 0,
+   "msg": "success",
+   "data": {
+    "message_id": "om_sim_000010",
+    "chat_id": "oc_dm_owner01"
+   }
+  }
+ },
+ "im.v1.messages.patch": {
+  "request": "PATCH /open-apis/im/v1/messages/om_sim_000012",
+  "body": {
+   "msg_type": "text",
+   "content": "{\"text\":\"已批准\"}"
+  },
+  "response": {
+   "code": 0,
+   "msg": "success",
+   "data": {}
+  }
+ }
+}
