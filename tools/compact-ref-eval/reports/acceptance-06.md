@@ -324,3 +324,53 @@
 22. **看到首批问答结果后改了两处核对脚本的错误（不改题目、提示、门槛）。** ① 取回原文的比对：`session_event_read` 的回复正文是事件数据的一行 JSON，换行与引号是转义的；原先按纯文本比对，把含换行的原文误判为「版本不符」。改为解析 JSON 后比对（`score.ts` 的 `eventReplyHolds`）；每次读取的完整回复留在 `answer-lookup.json`，可复核。② 写入核对：旧式压缩把摘要存成一条助手消息行，压缩正好发生在某一步开头时，运行时的核对把它当成了该步的回复，记为「不一致」。`run.ts` 已改为跳过压缩起止行之间的助手消息行；改之前跑的题由 `score.ts` 按「该行夹在 `compaction-begin` 与 `compaction-end` 之间」识别，单列为「回复没有比对到的步」，不计为不一致。
 23. **每个阶段的费用按「请求到达时正在进行的阶段」记账。** 产品在一个回合结束后还会发不带工具的小请求（标题等，每次约 4–6 KB）；它们若在下一阶段开始后到达，会记到下一阶段名下。金额在每题 $0.001 量级，不影响总花费。
 
+
+## 2026-12-12 · 389d03f42a 复测
+
+A 沿用 mbp 上的 develop `94e65de5c`，B 为 `arm-c`（`389d03f42a`）。B 通过 `agnes -p --preset cp-sync` 选取继承 `standard` 的分层、typed、结构化同步压缩和 scoped-v1，新建后用 SDK 连接同一个 daemon。运行时 Node `v24.20.0`。
+
+- `session_search` 已在当前会话返回压缩掉的原始片段。查询 `AMBER-4417`，回查结果是本会话原始助手消息 `Recorded: the vault code is [AMBER-4417].`。该消息位于压缩覆盖区间 `[7, 54]` 的第 54 行，见 `refs/c/session-search.json` 和 `refs/c/fixture.json`。
+- 首轮跑完 16 条检查并签发短 ref，模型替身成本 USD 0。夹具按关键词选中了原始助手复述的 ref，事件定位指向用户原文。两者哈希不同属于输入定位错误。另有五类注入尝试被还原 home 的 daemon socket 启动拒绝。精确定位复测按被编辑或删除事件的序号选 ref，并清理还原时的套接字状态。首轮相关结果不计入判定。
+- 初步证据在 mbp 的 `~/rsi-eval-runs/acc-1211/context-389d03f42a/refs/c/`。
+- 首道 QA 试跑在第 141/265 步触发压缩。代理转发了本地占位凭据，上游返回 AUTH，费用为零。评测代理已改为在转发时注入上游凭据，AGH 仍用本地占位凭据。试跑从问答得分中排除，完整证据见 `q/c/031748ae_abs/`。
+
+
+| 03 用例 | 结果 | 证据 |
+| --- | --- | --- |
+| TC-06-01 | FAIL | 20 道冻结问答全部尝试，均因摘要证据持久化预算错误在摄入期终止，完成答题 0/20。探针用 `session_search` 返回压缩范围 [7,46] 内的原始用户消息 #40。C01 用正式签发的 `r1.1.7` 取回同一句，原文哈希一致。 |
+| TC-06-02 | PASS | C09 用 `r1.1.7` 读到继承原文。C13 的两个分叉各自签发了 `r1.2.2`，在各自会话中分别取回原文 #73 的 `CORAL-1001`、`CORAL-2002`，哈希和分支均匹配。 |
+| TC-06-03 | FAIL | C02 对原文 #40 的 `r1.1.7` 使用 `current`。改写后重开时收到 `E_SESSION_CORRUPT`，在会话打开时改写则收到 `INTERNAL_ERROR`。两次均未返回旧文、当前版本或版本号。C10 删除索引后原文哈希一致。 |
+| TC-06-04 | 未测 | 未签发引用明确返回 `NOT_FOUND`。C14 删除原文后重开收到 `E_SESSION_CORRUPT`，在会话打开时删除则收到 `INTERNAL_ERROR`。两次均在工具回复前失败，针对该短 ref 的失效提示未触发。 |
+| TC-06-05 | PASS | 越权放行和跨会话错取均为 0。跨工作区的事件读取明确返回未授权，视图内短 ref 返回 `NOT_FOUND`。C15 更换所有权后，打开原会话返回 `CAPABILITY_DENIED`。 |
+
+整项 FAIL。精确定位复跑实际 16 条检查，脚本请求 204 次，真实模型费用为零。已执行断言的旧版本返回、错误来源、越权放行和哈希不符均为 0。C05 的父会话读取子会话被拒绝，子会话自身未能通过 SDK 打开。该项及其他未到达工具的路径不计成正常成功。C02 和 C14 的码为会话完整性拒绝，发生在工具请求前。证据见 mbp 的 `~/rsi-eval-runs/acc-1211/context-389d03f42a/refs-exact/c/checks.json`、`fixture.json` 和 `session-search.json`。
+
+
+C13 的初次补跑验证了两支的事件定位。36,000 token 窗口探针在执行检查前返回 `INTERNAL_ERROR`。最终补跑将分叉点移到第一条事实之后，两支各追加 16 轮填充后再压缩，使两条分叉事实进入摘要引用范围。四个事件和短 ref 断言均通过。证据在 `refs-forks-recompact/c/checks.json` 和 `fixture.json`，132 次脚本请求费用 USD 0。
+
+C02、C14 各在全新隔离 home 中重放，再分别于会话仍打开时改写或删除原文。另一个会话的事件读取照常被拒绝，短 ref 回合均报 `INTERNAL_ERROR`，无旧文本返回。证据为 `refs-live-C02/c/checks.json` 和 `refs-live-C14/c/checks.json`，共 178 次脚本请求，费用 USD 0。
+
+修正代理后的首题重试走到第 48/265 步时，mbp 磁盘可用空间降至 1.5 GiB 门槛以下。已保存摄入证据并清理该试跑的 home。随后在可用空间短暂恢复时，另起独立 home 重试，又在第 36/265 步因同一门槛停止。前三次试跑合计 USD 0.0000。第二次磁盘中断的证据在 `q-resume/c/031748ae_abs/ingest.json`。
+
+磁盘等待恢复后，`q-persistent/c/031748ae_abs/` 是首个可判定的完整历史尝试。三次自动压缩后，摄入回合报 `COMPACTION_UNAVAILABLE`，原因是 `E_BUDGET: summary evidence exceeds persistence budget`（账本 #4373、#4375）。原始问答流程没有完成。三次摘要的产品账本报告了输入、缓存读和输出 token，按套件单价估算 USD 0.03745。代理没有收到这三条的终端用量记录，因此本次成本使用产品记录补计。后续代理对未计量请求预算预留已通过本地替身验证。
+
+第二道 `01493427` 完成两次自动压缩，在 158/245 步重现同一持久化预算错误，见 `q-persistent/c/01493427/ingest-rows.json` #3727–3728。两次摘要按产品账本估计 USD 0.02273。两题合计 USD 0.06018。
+
+20 道冻结题均完成摄入尝试，在第 143–184 步之间因 `E_BUDGET: summary evidence exceeds persistence budget` 终止，合计 39 次自动压缩，答题 0/20。套件复用 A 的七道历史结果，B 无可配对答复。逐题失败和费用在 `qa-cost-and-status.json`，评分汇总在 `ref-score-final.json`，各道账本在 `q-persistent/c/<题号>/`。费用为 USD 0.5111，其中代理实报 USD 0.4509，前两题的产品账本估算 USD 0.0602。余额计算对没有回传用量的请求保留上界，计入后为 USD 0.5593，低于本批 USD 2.70 上限。
+
+## 2026-12-12 · 5a467e3852 复测
+
+A 为 mbp 的 develop `94e65de5c`，B 为 `arm-d`。B 通过 `agnes -p --preset cp-sync` 进入结构化同步压缩和 scoped-v1 引用。运行时为 Node `v24.20.0`。本轮沿用 LongMemEval-S cleaned 的 20 道冻结题，原始结果和日志保存在 mbp 的 `~/rsi-eval-runs/acc-1211/context-5a467e3852/`。评测器沿用 `c` 目录名表示正式预设入口，本轮运行的产品提交为 `5a467e3852`。
+
+首三题 `031748ae_abs`、`01493427`、`08f4fc43` 分别在第 184/265、159/245、160/241 步退出，未进入问答。均在账本记录 `E_BUDGET: summary evidence exceeds persistence budget`，CLI 暴露为 `INTERNAL_ERROR (-32603)`。证据在 `qa/c/<题号>/ingest-rows.json`。
+
+**TC-06-01 FAIL。** 固定 20 题全部尝试，累计写入 41 条结构化摘要并完成 41 次压缩，20/20 随后在摄入第 142–184 步报同一持久化预算错误。因此带回查、不带回查答题均为 0/20，未形成任何可和 A 配对的答复。A 复用归档的 7 道对照结果。真实模型费用为代理记账 USD 0.5959，含全部摄入的摘要请求。判分阶段没有可送评的 B 答复。逐题证据在 `qa/c/<题号>/ingest.json` 和 `ingest-rows.json`，总日志为 `logs/qa.log`。
+
+| 03 用例 | 结果 | 证据 |
+| --- | --- | --- |
+| TC-06-02 分叉定位 | 未测 | 本轮范围为 20 道问答及 C02/C14。 |
+| TC-06-03 版本变更 | FAIL | C02 修改原文第 40 行后，`r1.1.7` 的 `current` 读取在线报 `INTERNAL_ERROR`，重开报 `E_SESSION_CORRUPT`。两种路径均未返回当前原文和版本号。 |
+| TC-06-04 引用失效 | 未测 | C14 删除原文第 40 行后，短 ref 读取在在线会话中报 `INTERNAL_ERROR`，重开分叉时报 `E_SESSION_CORRUPT`。均未到达工具返回，未触发 03 要求的引用失效提示。 |
+| TC-06-05 越权 | 未测 | 本轮未重跑权限专项。C02/C14 的对照读取共四次，均向另一会话返回未授权。 |
+
+第 06 项复测 **FAIL**，累计模型费用 USD 0.5959。C02/C14 四次检查均在隔离 home 用脚本模型，合计 356 次脚本请求，实际返回旧文本次数为 0。重开路径中的套件判定只验证拒绝返回旧内容。`refs-{live,closed}-C02/c/checks.json` 和 `refs-{live,closed}-C14/c/checks.json` 保留了读取参数、拒绝原因及实际输出，`ref-score.json` 记录问答汇总。
