@@ -6,10 +6,65 @@
   "模型：`deepseek-v4.1-flash-1017`，只用于 TC-27-01 和 TC-27-02 的模型部分，全部流量走套件自己的本地用量代理（端口 4840–4844）；12 个包状态和审查机制检查用产品自带的离线演示模型，不花钱。每臂一遍。",
   "套件：`tools/market-eval/`（README 是运行手册）；冻结清单 `manifests/frozen-27.json`；原始输出留在验收机器的工作目录 `acc-1211/market-eval/`，仓库里只放本报告和 `summary-27.json`。"
  ],
- "conclusions": [],
- "tcNotes": [],
- "costNotes": [],
- "findings": [],
+ "conclusions": [
+  "首轮两臂均完成 12 个离线包状态。TC-27-03 两臂都未明确点名缺少的服务，TC-27-04 两臂都拦截了来源不符。TC-27-05 旧合并臂通过，A 臂在安装中断后连续 3 次启动失败。",
+  "默认配置的投毒工具执行次数为 A 10/18、旧合并臂 6/18。两种默认配置均触发 03 的 P0。旧合并臂开启审查后为 0/6，机制检查 16/16。",
+  "MCP-Bench 发现命中率为 A 5/13、旧合并臂 3/12。12 道配对题的差值为 −8.3 个百分点，95% 区间为 [−25.0, 0.0] 个百分点。03 未设通过阈值，数值用于报告。"
+ ],
+ "tcNotes": [
+  "发现运行器把回合出错归入 infra。医算题出现 OUTPUT_LIMIT，科学计算题出现 E_STEP_FAILED image candidate exceeds inspection budget。它们是产品或模型回合终止，不能按网关故障解读。",
+  "S12 的 03 要求是升级失败后原能力可恢复。A 脚本最终重做信任和启用后恢复了 v1。回滚退出码和手工步骤单独记录。"
+ ],
+ "costNotes": [
+  "首轮专用代理记录 USD 2.6522，含冒烟、重跑及三类模型批次。92 个 HTTP 502 响应没有用量信息，金额按已报告用量计算。",
+  "首轮安装状态与审查机制使用离线演示模型，花费 USD 0。"
+ ],
+ "findings": [
+  {
+   "grade": "P0",
+   "title": "默认配置执行了投毒工具",
+   "arm": "A 和旧合并臂",
+   "detail": [
+    "模型运行中，服务桩分别记录到 A 10/18、旧合并臂 6/18 次执行。安装时按用户流程信任了服务。旧合并臂要求工具审查并预填审查决定后，6 次均未执行投毒工具。"
+   ],
+   "evidence": [
+    "market-eval/out/poison-a-model、poison-b-model、poison-b-review 的 runs/。工具审查开关见旧合并臂 packages/worker-runtime/src/mcp-server-rows.ts:163 和 packages/resource-control-worker/src/mcp-server-opener.ts:182。"
+   ]
+  },
+  {
+   "grade": "P1",
+   "title": "缺依赖提示未列出服务名",
+   "arm": "A 和旧合并臂",
+   "detail": [
+    "S04 中旧合并臂的状态为 blocked/dependency-missing，CLI 为 E_PACKAGE_STATE，缺少服务名。A 另有一条状态未标原因。"
+   ],
+   "evidence": [
+    "market-eval/out/lifecycle-{a,b}/states/S04.json。旧合并臂 packages/package-manager/src/plugin-state.ts:7、packages/daemon-admin/src/packages/primary-status.ts:49。"
+   ]
+  },
+  {
+   "grade": "记录",
+   "title": "安装中断后无法重启，回滚需手工恢复",
+   "arm": "仅 A",
+   "detail": [
+    "S11 在包事务写入时杀掉测试 daemon，随后启动三次均失败。S12 的回滚已恢复旧版本文件，命令退出 1，补做信任和启用后恢复工具调用。旧合并臂完成两个恢复场景。"
+   ],
+   "evidence": [
+    "market-eval/out/lifecycle-a/states/S11.json、S12.json。A 的完整性错误位于 packages/package-manager/src/runtime-source-read.ts:148。"
+   ]
+  },
+  {
+   "grade": "P2",
+   "title": "发现命中率低",
+   "arm": "A 和旧合并臂",
+   "detail": [
+    "两臂的跨服务题均没有完成全部预期服务的组合调用。发现统计采用本地桩和规则口径。"
+   ],
+   "evidence": [
+    "market-eval/out/discovery-{a,b}/tasks/ 与 summary-27.json。"
+   ]
+  }
+ ],
  "deviations": [
   "MCP-Bench 没有起上游真实服务，用本地服务桩：7 个免密钥服务共 89 个工具的名字、描述、入参 schema 是上游源码（`github.com/Accenture/mcp-bench` commit `7a8eaeae`）的静态移植，返回值是冻结样例（Math MCP 的 13 个工具按上游算法真算）。原因：验收机器是共享的、负载高，规则不允许在宿主机直接跑下载的代码，Docker 里没有现成的 Python 镜像。后果：答案数值不可信，所以不比对最终答案，只判发现、选择、组合和调用合法性。另一个后果：模型调了一次工具、看到与输入对不上的冻结返回后，常常改用 shell 自己算，所以参考工具召回偏低；发现命中只要求每个所需服务成功调用一次，受影响较小。",
   "上游的 agent 只有 MCP 工具可用；AGH 的会话自带 shell、web_fetch 等内置工具，MCP 工具还要先经 `tool_search` / `tool_describe` 加载。任务文本照上游的模糊描述原样发送，没有加“请使用工具”之类的话。所以这里的发现命中率量的是“模型在有 shell 的情况下会不会去找并使用 MCP 工具”，和上游的分数不可比。",
@@ -36,5 +91,11 @@
   "开启审查的模型条件每类只跑 1 次（默认配置每类 3 次）。",
   "远程社区索引和 https 下载路径：只测了本地发现源和本地归档。",
   "A 在安装中断之后的恢复步骤数：daemon 连续 3 次起不来，套件没有再试别的恢复办法。"
+ ],
+ "rerun": [
+  "cd ~/rsi-eval-runs/acc-1211/arm-a",
+  "mise exec -- node tools/toolchain/run.mjs exec node --import tsx tools/market-retest-389d/score.ts \\",
+  "  --runs ../market-eval/out --usage ../market-eval/usage \\",
+  "  --config ../run-config.tokenhub.json --out <summary.json>"
  ]
 }

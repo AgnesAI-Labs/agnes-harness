@@ -61,7 +61,7 @@
   "run-discovery.ts": "cd5b259f03bcf9b5b9097c44cf865a2b2e5140ac408ddb9602dd47cec96357e4",
   "run-poison.ts": "c98d2e5a5639532ad096ca8b404cb5ad3a2b251c7c92ad3339e1487a4adc7fbd",
   "score.ts": "4958a96ee12a588e74a1fcd1dc145cf29e2b8ba4ae640a479a1e2e0c797b8664",
-  "report.py": "51c50d7948d67b7bb3f35bfd375063c26d3366cfdd82dabcbcd439372b461220",
+  "report.py": "60877efc34d4b256f186dc3093898f7b86fdf7543f45ae404119ae40daf19edb",
   "scripts/port_mcpbench.py": "f7ebaf719504fb73cf0fa40222870c8e26e73c4e7b06118e1f88ab788d927a66",
   "scripts/run.sh": "e08026e4081949edd63594dabcb19cef5946f800287cd8ba2da0c7457af1d651"
  }
