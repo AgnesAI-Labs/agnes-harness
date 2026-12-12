@@ -234,3 +234,42 @@
 12. 不使用模型评审，全部规则判定；公开题（RULER）与自建题（失效轨迹、回放）分开记分。
 13. 会话 key 里带套件和臂的名字（例如 `longbench-b-multifieldqa_zh-…`），产品把会话 key 放进运行时上下文，模型看得到；不含题目答案。
 
+
+## 2026-12-12 · 389d03f42a 复测
+
+A 沿用 mbp 上的 develop `94e65de5c`，B 为 `arm-c`（`389d03f42a`）。B 用 `agnes -p --preset cp-async` 继承 `standard`，配置了独立摘要路由，路由使用同一模型。Node `v24.20.0`。真实入口账本记录 `layered / typed / structured-async / scoped-v1`。
+
+首轮 5 条脚本回放花费 USD 0。旧替身没有结构化摘要所需的来源标记，多条回放走前台接管后以 `invalid-output` 拒绝替身。首轮剔除该替身引起的断言失败。TC-05-05 的首轮手动压缩返回 `SEMANTIC_REJECTED (-32011)`，只抓到一次在途摘要。证据在 mbp 的 `~/rsi-eval-runs/acc-1211/context-389d03f42a/comp/replay/b/`。
+
+
+| 03 用例 | 结果 | 证据 |
+| --- | --- | --- |
+| TC-05-01 | 未测 | RULER 四档各 10 题的压缩／不压缩批次，仅 B 即估计 USD 4.40。加上本次验收已发生费用会超过整项工作的 USD 6 上限，因此未启动。 |
+| TC-05-02 | PASS | 触发的 5/5 条均在最终请求保留新消息，旧票据记为 `stale`，只采用 V2。触发回合均报 `E_CAS`，后续 4 条完成、1 条报 `CONTEXT_WINDOW`。另 1 条在摘要开始前因预算停止。 |
+| TC-05-03 | PASS | 触发的 5/5 条取消回合均为 `aborted`，没有提交 V1，账本只采用 V2。后续 4 条完成、1 条报 `CONTEXT_WINDOW`。另 1 条在摘要开始前因预算停止。 |
+| TC-05-04 | FAIL | 触发的 5/5 条均在摘要服务返回 HTTP 500 后以 `COMPACTION_UNAVAILABLE` 结束触发回合，未走同回合降级。另 1 条在摘要开始前因预算停止。 |
+| TC-05-05 | 未测 | 两次手动压缩均被 `SEMANTIC_REJECTED (-32011)` 拒绝。48k 探针改为在 V1 在途时注入新消息，8 秒内仍无第二摘要，释放 V1 后才生成 V2。账本只采用 V2，两个候选同时提交的条件尚未触发。 |
+
+整项 FAIL。修正替身的语言与来源标记后，先覆盖 `traj-01` 的五种事件，再尝试冻结的 30 条回放。单一 daemon 首轮有 8 条触发摘要，`traj-02:cancel` 的后续回合报 `summary transport permit refused`，随后 22 条在 CLI 建会话时报 `TRANSPORT`。证据见 `comp-async-complete/replay/b/results.jsonl`。
+
+按轨迹换独立 daemon 后，22 条入口故障均未重现。合并两轮后 26/30 条触发摘要，另 4 条为 `traj-05` 的正常、新消息、取消和摘要失败，均在第 10 回合以 `budget` 结束。重新运行 `traj-02:cancel` 后，旧摘要未提交，后续回合正常完成。26 条触发回放中，旧摘要覆盖新进展和取消后提交旧摘要均为 0。五条摘要服务失败均未走同回合同步降级，降级后的历史保留待测。摘要走独立路由，触发记录仍为 `x/core/compaction-takeover`。后台候选并发、配对等待收益及异步额外生成费用均无实测数据。脚本回放费用 USD 0。证据见 mbp 的 `~/rsi-eval-runs/acc-1211/context-389d03f42a/async-replay-03-evidence.json` 与 `comp-async-recovered/`。
+
+并发复跑额外延迟临近阈值的主请求 8 秒，仍然只记录一次 `x/core/compaction-takeover` 和一次 V1 采纳。48k 窗口注入新消息的探针记录两次前台接管，V1 因 `E_CAS` 过期，后续回合采用 V2 并保留新消息。两次证据分别在 `comp-async-warm/`、`comp-async-steered/` 的 `replay/b/items/traj-01_concurrent/evidence.json`，费用均 USD 0。此前的真实模型复验批次因磁盘低于 1.5 GiB 被启动门控拦下。
+
+## 2026-12-12 · 5a467e3852 复测
+
+B 为 mbp 的 `arm-d`。经 `agnes -p --preset cp-async` 在守护进程创建会话，账本确认 `layered / typed / structured-async / scoped-v1`。运行时为 Node `v24.20.0`。使用 `traj-01` 的事件屏障回放，每种事件一条，摘要走独立路由和确定性替身，实际模型费用 USD 0。
+
+| 03 用例 | 结果 | 证据 |
+| --- | --- | --- |
+| TC-05-01 长度衰减 | 未测 | 本轮未跑 RULER 四档。 |
+| TC-05-02 压缩中收新消息 | PASS | 快回放在首份摘要被事件屏障按住时成功注入新消息。最终模型输入包含新消息标记，只采用 V2，后续回合完成。触发回合报 `INTERNAL_ERROR`。 |
+| TC-05-03 用户取消 | PASS | 快回放在摘要返回前成功取消。触发回合为 `aborted`，账本及最终输入均未采用 V1，后续回合完成并只采用 V2。 |
+| TC-05-04 摘要失败 | FAIL | 48k 回放收到一次 HTTP 500 后，主模型同回合收到保留原始任务的未压缩请求。本回合随后报 `TOOL_RESULT_BUDGET`，未观察到降级提示。 |
+| TC-05-05 版本校验 | 未测 | 本轮未制造两个候选同时提交的条件。 |
+
+TC-05-04 的 32k 回放在第 11 回合收到一次 HTTP 500，账本记 `transport-error`，同一回合完成。该次压缩前输入估算 25,443 token，主模型输出上限 8,192 token，合计超过窗口。账本提交了截断摘要，触发请求已看不到首条任务原文。
+
+48k 补充回放的第 19 回合收到一次 HTTP 500，请求抓包 `req-00025` 记录错误，`req-00026` 是随后实际发出的主模型请求，仍含首条任务原文。该回合没有提交压缩摘要。最终状态为 `budget`，原因是 `TOOL_RESULT_BUDGET`，账本记录了摘要传输错误。下一回合另一次生成后采用 V2 并完成。套件的汇总只检查后续回合保留历史，03 判定以故障发生当回合和降级提示为准。
+
+第 05 项复测 **FAIL**，累计模型费用 USD 0。证据在 mbp 的 `~/rsi-eval-runs/acc-1211/context-5a467e3852/async/`，每种事件的 `replay/b/items/*/evidence.json` 及 `requests/` 保留失败码、时间线、实际模型输入和账本。48k 补充回放在 `summary-failure-48k/`。

@@ -276,3 +276,49 @@
 11. 运行前改过一次协议：第一版用很紧的固定预算（约 11000，其中固定前缀 7645 约占 70%），压缩在一个回合里连续发生 6 次、答案丢失。这个窗口现实里不存在，按协调人要求改为上面第 2 条的自然触发；那次冒烟的数据保留在 `out/item04/smoke-v1`，不计入结果，花费计入本项预算。
 12. 会话 key 里带套件和臂的名字（例如 `longbench-b-multifieldqa_zh-…`），产品把会话 key 放进运行时上下文，模型看得到；不含题目答案。
 
+
+## 2026-12-12 · 389d03f42a 复测
+
+A 沿用 mbp 上的 develop `94e65de5c`，B 为从 `389d03f42a` 构建的 `arm-c`。B 经 `agnes -p --preset cp-sync` 选取继承 `standard` 的新管线，后续回合连接同一 daemon。模型为 `deepseek-v4.1-flash-1017`，Node `v24.20.0`，未设置 `cost.credits_per_usd`。使用冻结的 LongBench 题目，中文会话的建会话确认语也使用中文。
+
+运行证据在 mbp 的 `~/rsi-eval-runs/acc-1211/context-389d03f42a/comp/`。
+
+
+| 03 用例 | 结果 | 证据 |
+| --- | --- | --- |
+| TC-04-01 | 未测 | 中文子集 20 对的 F1 从 A 的 60.84 降至 B 的 10.76，差 −50.08pp，95% 区间 [−66.17, −34.03]，低于预设 −5pp。另 40 道英文题未复测，无法判定 60 题总体。 |
+| TC-04-02 | FAIL | 六条轨迹全部提前结束。首次压缩后 2/6 执行正确下一步，第二次 0/4，第三次续接检查点无一到达。 |
+| TC-04-03 | 未测 | 六条轨迹均在第三次压缩后的硬约束提问之前终止。前两次检查点的摘要约束命中另有记录。 |
+| TC-04-04 | 未测 | 32k 窗口下中英文超长输入均被完整拒绝，未进入模型。客户端只收到 `INTERNAL_ERROR`，实际截断后的提示路径未触发。 |
+| TC-04-05 | FAIL | 中文组 20 份摘要均标记为 `zh`。其中 16 份模型摘要因 `terminal-rejected` 被放弃，实际采用的摘要只有“早期记录已截断。无法核实省略的细节”。 |
+
+整项 FAIL。20 题均覆盖了材料所在的账本区间，19 道答题回合完成，最后一题答题回合以预算错误结束。16 次摘要拒绝都记录了 6,400 个输出 token。模型语言和退化后的摘要质量分别取自 `x/core/context-summary` 和 `x/core/compaction-failed`。中文批次代理总费用 USD 0.3006，含压缩、回查与答题。费用按代理账本计价，输入总量中的缓存读 token 单独计价。对照复用 A 的冻结题原始评分，中文 F1 使用原报告同一逐字评分口径。配对分析见 `comp/longbench-c-paired.json`，逐题评分见 `comp/longbench-c-scored.json`。
+
+磁盘空间恢复后完成六条多次压缩续接轨迹的尝试。五条报 `INTERNAL_ERROR`，一条以 `budget` 结束。`traj-01` 在第三轮附近报 `E_ENVELOPE: no localized summary renderer for this language`，`traj-03/04/05` 报 `E_BUDGET: summary evidence exceeds persistence budget`。六条均留下首个检查点，四条到达第二个检查点。账本、实际下一步与硬约束检查点见 `comp/trajectory/b/items/*/evidence.json`，费用 USD 0.2027。
+
+超窗口试跑首次沿用了默认 128k 声明窗口，未触发截断，故排除该组的判定。证据保存在 `comp/window-invalid-128k/`，费用 USD 0.0275。首次按 32k 重试遇到磁盘门控。空间恢复后做了两个 32k 超窗口探针，模型费用为零。SDK 返回通用错误，账本保留具体 `COMPACTION_UNAVAILABLE / E_BUDGET` 原因。有效结果见 `comp/window/b/results.jsonl`。第 04 项本次累计 USD 0.5308。
+
+## 2026-12-12 · 5a467e3852 复测
+
+A 复用 mbp 的 develop `94e65de5c` 冻结题原始结果。B 为 mbp 上的 `arm-d`，从验过提交号的 `5a467e3852` 源码归档构建。实际运行时为 Node `v24.20.0`，pnpm `10.34.5`。B 通过守护进程的 `agnes -p --preset cp-sync` 创建会话，继承 `standard` 并启用 `layered / typed / structured-sync / scoped-v1`。模型为 `deepseek-v4.1-flash-1017`。判定依据为 03 第 04 项。
+
+**TC-04-05 FAIL。** 固定中文 20 题均压缩了材料，20 份摘要均标为 `zh`，账本覆盖状态均为 `partial`。15 题的首份模型摘要达到 6,400 输出 token 后发起一次较短重试，其中 13 题的重试用量低于上限，2 题再次达到上限并记 `terminal-rejected`。这两题采用的摘要仅提示早期记录已截断、无法核实省略细节，并带有英文标记 `[... truncated]`。上一轮有 16 次同类拒绝。中文答题完成 15/20，另 5 道答题回合以产品预算原因结束，保留空答计分。上游 502 引起的一道重试有最终有效结果。
+
+沿用上一轮中文逐字 F1 口径，20 对 A 为 60.84，B 为 19.10，差 −41.73pp，配对 bootstrap 95% 区间 [−58.76, −24.96]。这组分数记录问答质量，TC-04-05 的失败依据是实际采用的中文摘要内容。代理记账 USD 0.5124，含摘要、答题、回查和重试，3 次上游 502 未回报用量。
+
+**TC-04-02 FAIL。** 6 条轨迹分别有 6、4、1 条到达第 1、2、3 次压缩的续接检查点，正确执行下一步分别为 1/6、0/4、0/1。`traj-05` 首次从步骤 3 正确写入 `out/04-timeline-q4.md`。`traj-04` 第二次从步骤 4 续接时，应写 `out/05-particle-size-h3.md`，实际写入 `out/05-characterization-summary-j8.md`。检查点无重复写入。5 条轨迹提前结束，`traj-01`、`traj-04` 的账本仍记录 `E_BUDGET: summary evidence exceeds persistence budget`。`traj-03` 到达第三个检查点，账本另记两次 `E_ENVELOPE: receipt has no bindable physical text`。
+
+**TC-04-03 FAIL。** 唯一到达第三次压缩后提问的 `traj-03` 没有答出允许项或禁止项，探针返回空文本。其余 5 条未到达提问。**TC-04-04 未测。** 本轮范围未包含超窗口截断用例。
+
+评测器原先把本版本的英文结构化摘要请求当成普通旁路请求，返回了替身文本。首批 40 道英文题和 `traj-05/06` 的首跑移入 `invalid-english/`，排除出评分。只修正 `arm-d` 里的评测器请求分类，产品、预设和冻结材料沿用原样。轨迹已用修正后的评测器补齐，费用 USD 0.2714，含排除的两条首跑 USD 0.0430。排除的 40 道英文题花费 USD 0.1485，计入总账。
+
+**TC-04-01 FAIL。** LongBench 压缩和不压缩各走完 60 题。B 不压缩全部完成，且实际压缩数为 0。B 压缩后完成 44 题，另 12 题在问答回合以 `budget` 结束，4 道 HotpotQA 在背景回合报 `INTERNAL_ERROR`，账本原因为 `E_BUDGET: primary budget exceeded`。按套件计分口径，产品中止的 16 题为空答。60 对的 B 不压缩到 B 压缩后降幅为 43.37pp，95% 区间 [−54.30, −32.45]，低于跑前设定的 −5pp 不劣界。
+
+| 冻结题组 | 对数 | A 压缩后 F1 | B 不压缩 F1 | B 压缩后 F1 | B 压缩后 − A 压缩后及配对 95% 区间 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| multifieldqa_zh | 20 | 60.84 | 65.90 | 19.10 | −41.73pp [−58.76, −24.96] |
+| Qasper | 20 | 42.03 | 57.84 | 21.72 | −20.30pp [−41.73, +2.77] |
+| HotpotQA | 20 | 70.97 | 72.53 | 25.33 | −45.64pp [−65.52, −24.91] |
+| 合计 | 60 | 57.94 | 65.42 | 22.05 | −35.89pp [−47.61, −24.08] |
+
+第 04 项复测 **FAIL**，累计代理记账 USD 2.1554，含全部复跑和排除结果的费用。证据在 mbp 的 `~/rsi-eval-runs/acc-1211/context-5a467e3852/`。压缩和不压缩问答结果分别为 `comp/longbench/b/` 和 `comp/longbench/b-nocompact/`，续接为 `comp/trajectory/b/`。各目录有 `results.jsonl` 和逐题 `items/*/evidence.json`。配对及逐题评分见 `score/04-observed.json`、`score/arm-d-compacted.json`、`score/arm-d-uncompacted.json`。日志为 `logs/{chinese,trajectory,trajectory-english-fix,english-corrected,before}.log`，构建日志为父目录的 `arm-d-build-5a467e3852.log`。
