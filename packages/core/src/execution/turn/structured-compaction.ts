@@ -291,6 +291,7 @@ export async function measureMinimum(s: SessionImpl, issued: Issued, id: number)
   if (new TextEncoder().encode(canonicalJson(summary)).length + 4096 > DEFAULT_JSON_DATA_MAX_BYTES)
     throw new CoreError('E_BUDGET', 'summary evidence exceeds persistence budget', {
       recovery: 'persistence',
+      cut: 'shorter',
     })
   const reading = await measureProjection(s, issued, summary, true)
   const output = await countContent(s, issued.p, 'compaction', [{ type: 'text', text: minText }])

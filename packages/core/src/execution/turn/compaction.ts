@@ -644,12 +644,38 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
       if (!(error instanceof CoreError && error.code === 'E_SURFACE_RANGE')) throw error
     }
   }
+  const shorten = async (start: number, limit: number) => {
+    const cuts = []
+    for (let i = start; i <= limit; i++) {
+      const kept = p.surface[i + 1]?.kind
+      if (kept === 'user' || kept === 'assistant') cuts.push(i)
+    }
+    if (!cuts.length) return
+    const intervals: [number, number][] = [[0, cuts.length - 1]]
+    for (let probes = 1; intervals.length && probes < 32; probes++) {
+      const [lo, hi] = intervals.shift()!
+      const mid = Math.floor((lo + hi) / 2)
+      const attempt = subrange(start, cuts[mid]!)
+      let direction: string | undefined
+      if (attempt) {
+        try {
+          return await prepare(attempt)
+        } catch (error) {
+          if (!expected(error)) throw error
+          direction = (error.detail as { cut?: string } | undefined)?.cut
+        }
+      }
+      if (lo < mid && direction !== 'longer') intervals.push([lo, mid - 1])
+      if (mid < hi && direction !== 'shorter') intervals.push([mid + 1, hi])
+    }
+  }
   if (failure.detail?.recovery === 'persistence') {
-    // Keep the prior summaries and their evidence visible. Shortening only the right
-    // boundary cannot help once the already-compacted evidence approaches the row limit.
+    // The fresh history can also exceed the row limit. Keep the prior summaries
+    // on the surface while searching for a smaller range within the fresh history.
     const lastSummary = p.surface.findLastIndex((node, i) => i >= from && i <= end && node.kind === 'summary')
     if (lastSummary >= from && lastSummary < end) {
-      const suffix = subrange(lastSummary + 1, end)
+      const start = lastSummary + 1
+      const suffix = subrange(start, end)
       if (suffix) {
         try {
           return await prepare(suffix)
@@ -657,30 +683,11 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
           if (!expected(error)) throw error
         }
       }
+      const segment = await shorten(start, end - 1)
+      if (segment) return segment
     }
   }
-  const cuts = []
-  for (let i = from; i <= upper; i++) {
-    const kept = p.surface[i + 1]?.kind
-    if (kept === 'user' || kept === 'assistant') cuts.push(i)
-  }
-  if (!cuts.length) throw failure
-  const intervals: [number, number][] = [[0, cuts.length - 1]]
-  for (let probes = 1; intervals.length && probes < 32; probes++) {
-    const [lo, hi] = intervals.shift()!
-    const mid = Math.floor((lo + hi) / 2)
-    const attempt = subrange(from, cuts[mid]!)
-    let direction: string | undefined
-    if (attempt) {
-      try {
-        return await prepare(attempt)
-      } catch (error) {
-        if (!expected(error)) throw error
-        direction = (error.detail as { cut?: string } | undefined)?.cut
-      }
-    }
-    if (lo < mid && direction !== 'longer') intervals.push([lo, mid - 1])
-    if (mid < hi && direction !== 'shorter') intervals.push([mid + 1, hi])
-  }
+  const segment = await shorten(from, upper)
+  if (segment) return segment
   throw failure
 }

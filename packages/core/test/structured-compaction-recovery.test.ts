@@ -1,9 +1,10 @@
 import { type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { type CompactionPlan, CompactionRunner } from '../src/step/compaction.js'
 import { fixture } from './helpers/context-pipeline.js'
 import { type Script, sent, textTurn, usage } from './helpers/fake-provider.js'
 import { actor } from './helpers/open-session.js'
+import { record } from './helpers/side-call-session.js'
 
 const signal = new AbortController().signal
 const oldReply = '已整理这批记录，等待进一步核对。'.repeat(280)
@@ -96,6 +97,54 @@ it('compacts newer Chinese records when merging protected evidence exceeds the r
   const primary = JSON.stringify(fake.requests.at(-1)?.messages)
   expect(primary).toContain('第1笔款项已经登记。')
   expect(primary).toContain('第180笔款项已经登记。')
+})
+
+it('shortens oversized fresh CJK history', async () => {
+  const scripts: Script[] = []
+  const { session, log, fake, provider } = await fixture(scripts)
+  provider.models = () => [record({ contextWindow: 128_000 })]
+  usePlanner(session)
+  const addTurns = async (batch: number, turns: number, sentences: number) => {
+    for (let i = 1; i <= turns; i++) {
+      scripts.push(textTurn(oldReply))
+      const input = Array.from(
+        { length: sentences },
+        (_, j) => `第${batch}批第${i}轮第${j + 1}笔款项确认登记，仍需逐笔检查。`,
+      ).join('')
+      await turn(session, input)
+    }
+  }
+  for (const batch of [1, 2]) {
+    await addTurns(batch, 6, 9)
+    scripts.push(textTurn('此前的付款记录等待核对。[1]'))
+    await compact(session, `batch-${batch}`)
+  }
+  const prior = session.surface().filter((node) => node.kind === 'summary')
+  expect(prior).toHaveLength(1)
+  expect(await log.scan({ type: 'x/core/context-summary', limit: 5 })).toHaveLength(2)
+
+  await addTurns(3, 15, 24)
+  const count = provider.count!
+  const previous = await count(fake.requests.at(-1)!, { signal })
+  if (previous.source === 'unsupported') throw new Error('fixture must support counting')
+  session.preset.model.contextWindow = { primary: previous.tokens - 500 }
+  session.preset.compaction.reserveTokens = 1000
+  vi.spyOn(session.compaction, 'shouldCompact').mockReturnValueOnce(true)
+  scripts.push(textTurn('新收到的付款记录等待核对。[1]'), textTurn('已继续核对。'))
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: '请继续核对登记的款项。' }] })
+  const outcome = await session.run({ until: 'turn-end', signal })
+  const failures = await log.scan({ type: 'x/core/compaction-failed', limit: 5 })
+  expect(failures.map((r) => r.data)).toEqual([])
+  expect(outcome.reason).toBe('completed')
+  expect(await log.scan({ type: 'x/core/context-summary', limit: 5 })).toHaveLength(3)
+  const summaries = session.surface().filter((node) => node.kind === 'summary')
+  expect(summaries).toHaveLength(2)
+  expect(summaries[0]?.seq).toBe(prior[0]?.seq)
+
+  const primary = JSON.stringify(fake.requests.at(-1)?.messages)
+  expect(primary).toContain('第1批第1轮第1笔款项确认登记')
+  expect(primary).toContain('第3批第1轮第1笔款项确认登记')
+  expect(primary).toContain('第3批第15轮第24笔款项确认登记')
 })
 
 it.each([3450, 3900])(
