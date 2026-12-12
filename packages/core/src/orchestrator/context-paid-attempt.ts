@@ -327,6 +327,15 @@ export class SummaryEvidence {
       ? last
       : undefined
   }
+  endedAtLength() {
+    const raw = this.associated()
+    return (
+      raw !== undefined &&
+      completeUsage(raw) &&
+      raw.finishReasons.length === 1 &&
+      raw.finishReasons[0] === 'length'
+    )
+  }
   accepted(
     text: string,
     toolCall: boolean,

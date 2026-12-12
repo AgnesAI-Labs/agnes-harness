@@ -522,11 +522,11 @@ export async function finishCompaction(
     if (attempt.planning && failure === 'retryable' && phase.reason === 'threshold') {
       const p = attempt.planning
       if (s.surface() === p.surface) {
-        let fits = false
+        let fits: boolean
         try {
           const reading = await primaryProjection(s, { ...p, primary: undefined }, p.surface)
-          fits = reading.tokens <= reading.room
-          if (fits) requirePrimaryRecount(s)
+          // A failed threshold attempt can use the otherwise unneeded reserve for history.
+          fits = reading.tokens <= reading.room + Math.max(0, reserveTokens - reading.output)
         } catch (error) {
           return settleFailed(
             s,
@@ -536,7 +536,11 @@ export async function finishCompaction(
             error instanceof Error ? error.message : 'original request could not be verified',
           )
         }
-        return settleFailed(s, phase, call, 'error', message, undefined, fits)
+        if (fits) {
+          requirePrimaryRecount(s, true)
+          return settleFailed(s, phase, call, 'error', message, undefined, true)
+        }
+        return recoverExcerpt(s, attempt, cause ?? failure, call.effect.settle('error'), call)
       }
     }
     if (elides(s, phase, failure, contextWindow, reserveTokens))

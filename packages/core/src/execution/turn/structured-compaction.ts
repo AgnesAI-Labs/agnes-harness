@@ -289,7 +289,9 @@ export async function measureMinimum(s: SessionImpl, issued: Issued, id: number)
   const refTable = [...refs].map(([source, ref], i) => ({ source, ref, provisionalId: i + 1 }))
   const summary = { ...minimum, modelBlock, refTable }
   if (new TextEncoder().encode(canonicalJson(summary)).length + 4096 > DEFAULT_JSON_DATA_MAX_BYTES)
-    throw new CoreError('E_BUDGET', 'summary evidence exceeds persistence budget')
+    throw new CoreError('E_BUDGET', 'summary evidence exceeds persistence budget', {
+      recovery: 'persistence',
+    })
   const reading = await measureProjection(s, issued, summary, true)
   const output = await countContent(s, issued.p, 'compaction', [{ type: 'text', text: minText }])
   if (output.tokens > plan.maxSummaryTokens)

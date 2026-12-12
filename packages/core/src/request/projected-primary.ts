@@ -16,7 +16,7 @@ import { preparedHistory } from './context-send.js'
 import type { DeriveOutput } from './derive.js'
 import { checkRequestBytes, fundedOutputLimit, inputBound } from './model-limits.js'
 
-const expected = new WeakMap<TurnMemory, { step: number; trigger: number }>()
+const expected = new WeakMap<TurnMemory, { step: number; trigger: number; useCompactionReserve: boolean }>()
 
 // The replacement gets its real ledger seq at append. Compare all model-facing fields.
 export function projectionStamp({ derivedHash: _hash, ...body }: RequestBody) {
@@ -29,9 +29,9 @@ export function projectionSurfaceStamp(surface: readonly SurfaceNode[], replaceS
   )
 }
 
-export function requirePrimaryRecount(s: SessionImpl) {
+export function requirePrimaryRecount(s: SessionImpl, useCompactionReserve = false) {
   const op = s.op()
-  if (s.turn && op) expected.set(s.turn, { step: op.step, trigger: op.meta.triggerSeq })
+  if (s.turn && op) expected.set(s.turn, { step: op.step, trigger: op.meta.triggerSeq, useCompactionReserve })
 }
 
 function pendingReplacement(history?: ContextHistory) {
@@ -74,7 +74,8 @@ export async function verifyProjectedPrimary(
   if (wire.slot !== 'primary') return
   const op = s.op()
   const basis = s.turn && expected.get(s.turn)
-  const original = basis && op?.step === basis.step && op.meta.triggerSeq === basis.trigger
+  const original =
+    basis && op?.step === basis.step && op.meta.triggerSeq === basis.trigger ? basis : undefined
   const history = preparedHistory(prepared)
   const pins = s.d.log.contextIdentity?.metadata.contextPipeline
   if (pins && pins.summary !== 'legacy' && !history)
@@ -126,7 +127,7 @@ export async function verifyProjectedPrimary(
     if (!Number.isSafeInteger(window) || window <= 0) return fail()
     return (
       window -
-      (pending || original
+      (pending || (original && !original.useCompactionReserve)
         ? Math.max(output, proof?.reserve ?? 0, compactionSettingsFor(s, window).reserveTokens)
         : output)
     )

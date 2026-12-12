@@ -55,11 +55,10 @@ import {
   SUMMARY_NO_TOOLS_PREAMBLE,
   type SummarySegment,
   summarizeWithRetry,
-  summaryInputTokens,
   summaryRange,
-  summaryRequest,
   type ToolCallForSummary,
 } from './compaction-summary.js'
+import { summaryInputTokens, summaryRequest } from './compaction-summary-request.js'
 
 /** Model access for independent engines shares safe derivation, tree budget and durable spend. */
 function engineModel(
@@ -92,7 +91,6 @@ function engineModel(
       if (planning) {
         const issued = await issueStructured(s, planning, { replace, plan })
         segment.issued = issued
-        remember?.(issued)
         segment.paid = { logicalId: issued.plan.ticket.logicalId, segment: 0 }
       }
       const prepared = await summaryRequest(s, plan, segment, selectedCalls, target, prefix)
@@ -118,6 +116,7 @@ function engineModel(
       let settled = false
       try {
         const result = await summarizeWithRetry(s, plan, segment, selectedCalls, target, prefix, callSignal)
+        if (segment.issued) remember?.(segment.issued)
         const recorded = !s.turn?.ledgerFailed
         await s.d.log.append([effect.settle(callSignal.aborted ? 'aborted' : result.failed ? 'error' : 'ok')])
         settled = true
@@ -598,6 +597,7 @@ async function executePlan(
   const attempts = await Promise.allSettled(
     segments.map((segment) => summarizeWithRetry(s, selected, segment, calls, target, prefix, signal)),
   )
+  if (segments[0]?.issued) attempt.issued = segments[0].issued
   return finishCompaction(s, attempt, effect, attempts, signal, op.meta.turn, contextWindow, reserveTokens)
 }
 
@@ -623,19 +623,34 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
     const keep = (error.detail as { keepFromSeq?: number } | undefined)?.keepFromSeq
     if (keep !== undefined) upper = p.surface.findIndex((n) => n.seq === keep) - 1
   }
-  const shorter = (i: number) => {
+  const subrange = (start: number, i: number) => {
     const keep = p.surface[i + 1]!
-    const { turnPrefixRange: _split, ...original } = initial.plan
+    const { turnPrefixRange: _split, previousSummarySeq: _previous, ...original } = initial.plan
     const plan: CompactionPlan = {
       ...original,
       keepFromSeq: keep.seq,
-      summarizeRange: [initial.replace.start, p.surface[i]!.seq],
+      summarizeRange: [p.surface[start]!.seq, p.surface[i]!.seq],
       details: { readFiles: [], modifiedFiles: [] },
     }
     try {
       return { ...initial, plan, replace: summaryRange(plan, p.surface) }
     } catch (error) {
       if (!(error instanceof CoreError && error.code === 'E_SURFACE_RANGE')) throw error
+    }
+  }
+  if (failure.detail?.recovery === 'persistence') {
+    // Keep the prior summaries and their evidence visible. Shortening only the right
+    // boundary cannot help once the already-compacted evidence approaches the row limit.
+    const lastSummary = p.surface.findLastIndex((node, i) => i >= from && i <= end && node.kind === 'summary')
+    if (lastSummary >= from && lastSummary < end) {
+      const suffix = subrange(lastSummary + 1, end)
+      if (suffix) {
+        try {
+          return await prepare(suffix)
+        } catch (error) {
+          if (!expected(error)) throw error
+        }
+      }
     }
   }
   const cuts = []
@@ -648,7 +663,7 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
   for (let probes = 1; intervals.length && probes < 32; probes++) {
     const [lo, hi] = intervals.shift()!
     const mid = Math.floor((lo + hi) / 2)
-    const attempt = shorter(cuts[mid]!)
+    const attempt = subrange(from, cuts[mid]!)
     let direction: string | undefined
     if (attempt) {
       try {

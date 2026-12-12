@@ -15,8 +15,8 @@ import {
   primaryPrefix,
   type SummarySegment,
   summaryRange,
-  summaryRequest,
 } from './compaction-summary.js'
+import { summaryRequest } from './compaction-summary-request.js'
 import { compactionSettingsFor, contextTokens, contextWindowFor, fixedPrefixTokens } from './gate.js'
 import { resolveModel, surfaceToolCalls } from './inference.js'
 import {

@@ -154,5 +154,6 @@ export async function fixture(
       epoch = 'b'.repeat(64)
     },
     fake,
+    provider,
   }
 }
