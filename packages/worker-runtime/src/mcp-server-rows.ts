@@ -64,27 +64,21 @@ function currentMcpServer(snapshotPath: string, serverId: string): McpServerSnap
   }
 }
 
-function withLiveReview(config: McpServerConfig, snapshotPath: string): McpServerConfig {
-  const current = () => currentMcpServer(snapshotPath, config.id)
+function withLiveReview(
+  config: ReturnType<typeof mcpServerConfigFromDefinition>,
+  snapshotPath: string,
+): McpServerConfig {
   const review = config.toolReview
-  if (!review)
-    return {
-      ...config,
-      allowUnreviewedCall: () => {
-        const row = current()
-        return row !== undefined && row.definition.toolReviews === undefined
-      },
-    }
   return {
     ...config,
     toolReview: {
       ...review,
       isCurrent(digest, readOnly) {
-        const row = current()
+        const row = currentMcpServer(snapshotPath, config.id)
         if (!row) return false
-        const decision = mcpServerConfigFromDefinition(row.definition, true).toolReview
+        const decision = mcpServerConfigFromDefinition(row.definition).toolReview
         return (
-          decision?.source === review.source &&
+          decision.source === review.source &&
           decision.decisions.some(
             (entry) =>
               entry.digest === digest &&
@@ -158,10 +152,7 @@ export function mcpServerRowsFromDefinitions(
       continue
     }
     const extensionId = mcpServerExtensionId(definition.serverId)
-    const config = mcpServerConfigFromDefinition(
-      definition,
-      process.env.AGNES_MCP_REQUIRE_TOOL_REVIEW === '1',
-    )
+    const config = mcpServerConfigFromDefinition(definition)
     const snapshotPath = process.env.AGNES_RESOURCE_SNAPSHOT
     const cfg = snapshotPath ? withLiveReview(config, snapshotPath) : config
     rows.push(
@@ -172,6 +163,7 @@ export function mcpServerRowsFromDefinitions(
           package: RELEASE_DEFAULTS.extensionOwner,
           packageVersion: '0.0.0',
           dir: '',
+          // The bundled adapter has Host trust. The remote definitions use per-tool review.
           trust: 'builtin' as const,
           enabled: true,
           revision: hash8(`${definition.serverId}\0${revision}`),

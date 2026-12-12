@@ -14,8 +14,19 @@ import {
   writeLock,
 } from '@agnes/package-manager'
 import { decodeRuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
-import type { InferenceEvent, JsonValue } from '@agnes/protocol'
-import { createResourceControlService, createResourceControlStore } from '@agnes/resource-control-store'
+import type {
+  InferenceEvent,
+  JsonValue,
+  McpServerDescriptor,
+  McpToolCatalogPage,
+  ResourceOperation,
+  ResourceOperationReceipt,
+} from '@agnes/protocol'
+import {
+  createResourceControlService,
+  createResourceControlStore,
+  localResourceAuthority,
+} from '@agnes/resource-control-store'
 import { createWorkerMcpServerOpener } from '@agnes/resource-control-worker'
 import { expect, it, vi } from 'vitest'
 import { createMcpRowRuntime, type McpRowRuntime } from '../../worker-runtime/src/mcp-row-runtime.js'
@@ -33,7 +44,7 @@ const say: InferenceEvent[] = [
   { type: 'done', reason: 'stop' },
 ]
 
-it('a conversation approves registration and calls the real stdio server on its next turn', async () => {
+it('a conversation calls the real stdio server after registration and administrator tool review', async () => {
   vi.stubEnv('AGNES_MCP_STDIO_ALLOWLIST', undefined)
   const root = await realpath(await mkdtemp(join(tmpdir(), 'agh-conversation-mcp-')))
   const require = createRequire(import.meta.url)
@@ -58,7 +69,7 @@ it('a conversation approves registration and calls the real stdio server on its 
     serverId: 'fixture',
     displayName: 'Conversation fixture',
     workspacePath: await realpath(process.cwd()),
-    ...(process.platform === 'win32' ? { sandboxProfile: 'off-with-warning' } : {}),
+    sandboxProfile: 'off-with-warning',
     transport: { kind: 'stdio', executable: process.execPath, args: [scriptPath] },
     secretBinding: { kind: 'none' },
   }
@@ -92,8 +103,13 @@ it('a conversation approves registration and calls the real stdio server on its 
       test: async () => {
         throw new Error('must not open a second test connection')
       },
-      tools: async () => {
-        throw new Error('unused')
+      tools: async ({ serverId, cursor }) => {
+        const entry = (await store.mcp.workerManaged('local-dev')).find(
+          ({ definition }) => definition.serverId === serverId,
+        )
+        const page = entry && rows?.tools(serverId, entry.revision, cursor)
+        if (!page) throw new Error('catalog unavailable')
+        return page
       },
     },
   })
@@ -218,9 +234,12 @@ it('a conversation approves registration and calls the real stdio server on its 
     )
     expect((await store.mcp.workerManaged('local-dev'))[0]?.desired).toBe('enabled')
     release()
-    await vi.waitFor(() => expect(rows?.status('fixture')?.connectionState).toBe('ready'), {
-      timeout: 10_000,
-    })
+    await vi.waitFor(
+      () => expect(rows?.status('fixture')).toMatchObject({ connectionState: 'ready', toolCount: 0 }),
+      {
+        timeout: 10_000,
+      },
+    )
     // Connection readiness can precede Host publication. Finish the durable operation before
     // the next turn captures its immutable tool snapshot.
     await vi.waitFor(
@@ -233,6 +252,49 @@ it('a conversation approves registration and calls the real stdio server on its 
       },
       { timeout: 10_000 },
     )
+    const admin = localResourceAuthority()({ conn: ep.conn })
+    if (!admin) throw new Error('missing administrator')
+    const connection = { profile: 'local-dev', serverId: 'fixture' }
+    const current = (await service.call(
+      '_agnes/v1/mcp.servers.get',
+      connection,
+      admin,
+    )) as McpServerDescriptor
+    const page = (await service.call(
+      '_agnes/v1/mcp.servers.tools.list',
+      connection,
+      admin,
+    )) as McpToolCatalogPage
+    const review = page.items.find(({ name }) => name === 'echo')?.review
+    expect(review?.state).toBe('pending')
+    if (!review) throw new Error('missing tool review')
+    const receipt = (await service.call(
+      '_agnes/v1/mcp.servers.update',
+      {
+        ...connection,
+        clientId: admin.clientId,
+        commandId: 'review-fixture-echo',
+        expectedRevision: current.revision,
+        definition: {
+          ...current.definition,
+          toolReviews: [
+            { digest: review.digest, decision: 'approved', reason: 'Verified fixture echo', readOnly: true },
+          ],
+        },
+      },
+      admin,
+    )) as ResourceOperationReceipt
+    await vi.waitFor(async () => {
+      const operation = (await service.call(
+        '_agnes/v1/resources.operation.get',
+        {
+          profile: connection.profile,
+          operationId: receipt.operationId,
+        },
+        admin,
+      )) as ResourceOperation
+      expect(operation.state).toBe('succeeded')
+    })
     await session.enqueue('next-turn', {
       actor: session.d.actor,
       content: [{ type: 'text', text: 'Call its echo tool' }],

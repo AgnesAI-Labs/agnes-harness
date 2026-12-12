@@ -48,16 +48,13 @@ export type McpServerOpener = Readonly<{
  */
 export function mcpServerConfigFromDefinition(
   definition: McpServerDefinitionInput,
-  requireToolReview = false,
-): McpServerConfig {
+): McpServerConfig & Required<Pick<McpServerConfig, 'toolReview'>> {
   const allowedTools = definition.toolPolicy?.allow
   const { displayName: _displayName, toolDisclosure: _disclosure, toolReviews, ...source } = definition
   const base = {
     id: definition.serverId,
     ...(allowedTools ? { allowedTools: Object.freeze([...allowedTools]) } : {}),
-    ...(requireToolReview || toolReviews
-      ? { toolReview: { source: jcs(source), decisions: toolReviews ?? [] } }
-      : {}),
+    toolReview: { source: jcs(source), decisions: toolReviews ?? [] },
     ...mcpToolDisclosure(definition),
   }
   if (definition.transport.kind === 'stdio')

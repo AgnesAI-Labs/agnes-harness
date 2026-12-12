@@ -733,6 +733,33 @@ test('CLI MCP stdio fixture runs through the SDK and workspace skills are discov
   await runtime.cli(['mcp', 'trust', 'e2e', '--expected-revision', await revision(), '--yes'])
   await runtime.cli(['mcp', 'enable', 'e2e', '--expected-revision', await revision(), '--yes'])
   const client = await runtime.connect()
+  const connection = { profile: 'local-dev', serverId: 'e2e' }
+  const descriptor = await client.mcp.servers.get(connection)
+  const catalog = await client.mcp.servers.tools.list(connection)
+  const review = catalog.items.find(({ name }) => name === 'echo')?.review
+  if (review?.state !== 'pending') throw new Error('Expected pending review for the fixture tool')
+  const receipt = await client.mcp.servers.update({
+    ...(await command(client)),
+    serverId: connection.serverId,
+    expectedRevision: descriptor.revision,
+    definition: {
+      ...descriptor.definition,
+      toolReviews: [
+        { digest: review.digest, decision: 'approved', reason: 'Verified fixture echo', readOnly: true },
+      ],
+    },
+  })
+  await expect
+    .poll(
+      async () =>
+        (
+          await client.resources.operation.get({
+            profile: connection.profile,
+            operationId: receipt.operationId,
+          })
+        ).state,
+    )
+    .toBe('succeeded')
   const session = await client.session.new({
     sessionKey: randomUUID(),
     cwd: runtime.workspace,

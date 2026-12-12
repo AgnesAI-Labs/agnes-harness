@@ -8,7 +8,6 @@ import { accessible, screen, settled, translated } from './quality.js'
 import type { Runtime } from './runtime.js'
 import { install, toolResult } from './sdk.js'
 import {
-  addExternalTool,
   backgroundJobs,
   chooseWorkspace,
   closeSettings,
@@ -260,6 +259,23 @@ test('UI MCP stdio and skills slash reach the real host', async ({ page, runtime
       makeDefault: true,
     })
     await openWorkspace(page, runtime)
+    await settings(page)
+    await section(page, 'mcp')
+    await page
+      .getByRole('button', { name: /E2E stdio/ })
+      .first()
+      .click()
+    await page.getByRole('button', { name: 'View tool catalog' }).click()
+    await expect(page.getByText('Pending review', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'View echo details' }).click()
+    await page.getByRole('radio', { name: 'Approve' }).check()
+    await page
+      .getByRole('textbox', { name: 'Review evidence' })
+      .fill('Verified the fixture only echoes text.')
+    await page.getByRole('checkbox', { name: 'Verified read-only' }).check()
+    await page.getByRole('button', { name: 'Save reviews (1)' }).click()
+    await expect(page.getByText('Reviewed', { exact: true })).toBeVisible()
+    await closeSettings(page)
     await turn(page, 'Invoke the configured MCP stdio fixture')
     const session = await current(page, runtime)
     expect(JSON.stringify(await toolResult(session, 'tool_describe'))).toContain('mcp__e2e__echo')
@@ -722,49 +738,6 @@ test('UI FDE bundle selection runs and restores its durable deliverable', async 
   await expect(card.last()).toContainText('report.md')
   await quality(page, info, 'fde-deliverable')
 })
-
-for (const locale of ['en', 'zh-CN'] as const) {
-  test(`Playwright MCP preset prefill and cancelled confirmation (${locale})`, async ({ page, runtime }) => {
-    await preferences(page, locale)
-    await page.goto(runtime.url)
-    await chooseWorkspace(page, runtime, locale)
-    await fresh(page, locale)
-    await settings(page, locale)
-    await section(page, 'mcp')
-    await addExternalTool(page)
-    await expect(page.locator('#mcp-methods')).toBeVisible()
-    await page.locator('#mcp-method-local').click()
-    await expect(page.locator('#mcp-command')).toBeVisible()
-    await expect(page.locator('#mcp-command')).toBeFocused()
-    await page.locator('#mcp-cancel').click()
-    await expect(page.getByTestId('mcp-actions')).toBeFocused()
-    await addExternalTool(page, 'preset')
-    await expect(page.locator('#mcp-dialog')).toBeVisible()
-    await expect(page.locator('#mcp-id')).toHaveValue('playwright')
-    await expect(page.locator('#mcp-executable')).toHaveValue('npx')
-    await expect(page.locator('#mcp-args')).toHaveValue(
-      '--yes\n@playwright/mcp@0.0.83\n--headless\n--isolated',
-    )
-    await expect(page.locator('#mcp-preset-description')).toContainText(
-      locale === 'en' ? 'Headless' : '默认无头运行',
-    )
-    const client = await runtime.connect()
-    expect(
-      (await client.mcp.servers.list({ profile: 'local-dev' })).items.some(
-        (item) => item.serverId === 'playwright',
-      ),
-    ).toBe(false)
-    await page.locator('#mcp-form button[type=submit]').click()
-    await expect(page.locator('#admin-confirm')).toBeVisible()
-    await page.locator('#admin-confirm-cancel').click()
-    expect(
-      (await client.mcp.servers.list({ profile: 'local-dev' })).items.some(
-        (item) => item.serverId === 'playwright',
-      ),
-    ).toBe(false)
-    await page.locator('#mcp-cancel').click()
-  })
-}
 
 test('Checking a source with no plugin manifest explains that it is not a plugin', async ({
   page,

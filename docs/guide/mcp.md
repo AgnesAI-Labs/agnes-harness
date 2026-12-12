@@ -66,10 +66,11 @@ For SDK group enable/disable operations, inspect activation.outcomes and phase: 
 
 ## Review individual tool definitions
 
-To try per-tool review for managed connections, start the daemon with
-`AGNES_MCP_REQUIRE_TOOL_REVIEW=1`. A managed definition with a `toolReviews` array also
-enables this review for that connection. A connected server may have zero callable tools
-while its definitions await review.
+Every managed MCP connection requires administrator review of each tool definition before the
+model can discover or call it. This applies to new and existing connections, including presets
+and connections added from a session. A server can be connected while its tools await review.
+Trusted tools shipped in built-in packages do not require this review. Managed HTTP and SSE
+connections and connection tests only follow same-origin redirects.
 
 Open **Plugins → Connections (MCP)**, select the connection and choose **View tool catalog**.
 An administrator with MCP management and trust permissions can inspect the tool description,
@@ -84,6 +85,17 @@ server has tools withheld by review. Check the connection's tool catalog for eac
 AGH reuses a review for the same source and exact definition. The review covers the advertised
 definition and capabilities.
 
+From the CLI, use `agh api mcp.servers.tools.list --params - --json` with a JSON object
+containing `profile` and `serverId` to inspect the definitions and their review digests.
+With the same fields, `agh api mcp.servers.get --params - --json` returns the connection
+definition and revision. Send `agh api mcp.servers.update --params - --json` the same
+`profile` and `serverId`, the revision as `expectedRevision`, a `clientId`, a unique
+`commandId`, and the complete `definition` with only its `toolReviews` changed.
+Keep the other review decisions and record the inspected tool's `digest`,
+`decision` (`approved` or `rejected`), and evidence in `reason`. Set `readOnly: true` only
+for an approved tool independently verified as read-only. Use `agh resources operation` with
+the returned operation ID to check the result.
+
 ## Add a service in a session
 
 Under full access, helper requests to register, trust, enable and start MCP servers are allowed automatically without approval prompts. Evidence retains the exact configuration and reason `full-access`. Human management-page edits still require administration authority; hard deployment refusals and connection failures remain effective.
@@ -92,7 +104,7 @@ Automatic registration/start authority is bound to the exact configuration, sess
 
 `tool_search` searches all session-visible tools, including tools already provided to the model, by name, description and parameter keywords. Search matches common identifier spellings, English plurals and Chinese text fragments. Parameter matches use declared property names and descriptions. Deferred and eager tools share ranking and appear once; ready Skills retain their discovery slots. Use `tool_describe` to load a deferred schema. It also accepts an MCP tool's name without its `mcp__<server>__` prefix when exactly one server offers that tool; when several do, it lists their exact names. Search-provider names such as Tavily refer to the configured provider behind `web_search`, not a separate tool. Discovery is not a connectivity test; invoke the tool or use the settings test to verify readiness. Provider examples in the description are static, so configuration changes do not rewrite tool schemas.
 
-In a local AGH session, ask to connect an MCP service and provide its project URL or connection details. The helper targets the current AGH instance by default. After confirming the configuration, inspect registration and connection state under **Plugins → Connections (MCP)**. Connections and tool lists update at turn boundaries; you can use the service in the next turn of the same session.
+In a local AGH session, ask to connect an MCP service and provide its project URL or connection details. The helper targets the current AGH instance by default. After confirming the configuration, inspect registration and connection state under **Plugins → Connections (MCP)** and have an administrator review the tool definitions. The approved tools are available on a subsequent turn in the same session.
 
 An agent can require MCP connections by id through its bundle. Launching it from the **Agents** page is refused while a required connection is missing, disabled, untrusted, needs sign-in, or has a confirmed connection failure. The error names the affected IDs and points to **Plugins → Connections (MCP)**. A connection that is still connecting or awaiting a runtime observation can pass this launch check. To confirm availability, check the connection status and make a real tool call. Only that launch is checked: other conversations, schedules, an example package's install-and-launch and sessions started directly with a preset start as before, without that connection's tools. Before that, the plugin's install review already lists the connections its agents need and whether each needs setup or repair. The installed plugin shows **Needs setup** in **Plugins** while a required connection needs attention; installing is never blocked by it.
 

@@ -214,7 +214,7 @@ describe('createMcpServerOpener', () => {
     expect(connectMcp).not.toHaveBeenCalled()
   })
 
-  it('wires validateRedirectUrl to the same httpPolicy, refusing what validateManagedHttpUrl refuses', async () => {
+  it('allows only same-origin redirects under the default managed HTTP policy', async () => {
     connectMcp.mockClear()
     const opener = createMcpServerOpener({
       resolver: async () => 'bearer-xyz',
@@ -233,6 +233,9 @@ describe('createMcpServerOpener', () => {
     expect(options.validateRedirectUrl).toBeInstanceOf(Function)
     expect(() => options.validateRedirectUrl?.(new URL('http://127.0.0.1:9/hook'))).toThrow()
     expect(() => options.validateRedirectUrl?.(new URL('https://mcp.example.com/redirected'))).not.toThrow()
+    expect(() => options.validateRedirectUrl?.(new URL('https://other.example.com/redirected'))).toThrow(
+      'Reviewed MCP connections require same-origin redirects',
+    )
   })
 
   it('passes connectTimeoutMs through when configured', async () => {
@@ -394,7 +397,10 @@ describe('createWorkerMcpServerOpener', () => {
       unknown,
       { validateRedirectUrl?: (url: URL) => void },
     ]
-    expect(() => options.validateRedirectUrl?.(new URL('http://127.0.0.1:9/hook'))).not.toThrow()
+    expect(() => options.validateRedirectUrl?.(new URL('http://127.0.0.1:7777/hook'))).not.toThrow()
+    expect(() => options.validateRedirectUrl?.(new URL('http://127.0.0.1:9/hook'))).toThrow(
+      'Reviewed MCP connections require same-origin redirects',
+    )
   })
 
   it('builds the secret resolver lazily, once per worker, and resolves on every connect', async () => {

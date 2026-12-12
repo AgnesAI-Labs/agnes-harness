@@ -27,7 +27,6 @@ export type McpServerConfig = {
     decisions: NonNullable<McpServerDefinitionInput['toolReviews']>
     isCurrent?(digest: string, readOnly: boolean): boolean
   }>
-  allowUnreviewedCall?(): boolean
   /** Tool disclosure: false always visible, true found through tool_search, 'auto' decided per turn
    *  by core from how many auto tools the catalog holds (see `ToolMeta.deferLoading`). */
   defer: boolean | 'auto'

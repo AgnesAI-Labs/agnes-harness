@@ -398,7 +398,7 @@ describe('built CLI managed MCP lifecycle', () => {
       const status = await invoke(['mcp', 'status', 'pager'], workspace, env)
       expect(status.code, status.output).toBe(0)
       expect(status.output).toContain('connection=ready')
-      expect(status.output).toContain('tools=120')
+      expect(status.output).toContain('tools=0')
 
       const first = await invoke(['mcp', 'tools', 'pager'], workspace, env)
       expect(first.code, first.output).toBe(0)
@@ -433,6 +433,35 @@ describe('built CLI managed MCP lifecycle', () => {
       }
       let client = await connect()
       await client.workspace.add(workspace)
+      const connection = { profile: 'local-dev', serverId: 'pager' }
+      const descriptor = await client.mcp.servers.get(connection)
+      const catalog = await client.mcp.servers.tools.list({ ...connection, cursor: '100' })
+      const review = catalog.items.find(({ name }) => name === 'tool120')?.review
+      expect(review?.state).toBe('pending')
+      if (!review) throw new Error('missing fixture tool review')
+      const receipt = await client.mcp.servers.update({
+        ...connection,
+        expectedRevision: descriptor.revision,
+        clientId: await client.clientId(),
+        commandId: 'approve-pager-fixture',
+        definition: {
+          ...descriptor.definition,
+          toolReviews: [{ digest: review.digest, decision: 'approved', reason: 'Verified fixture tool' }],
+        },
+      })
+      await expect
+        .poll(
+          async () =>
+            (
+              await client.resources.operation.get({
+                profile: connection.profile,
+                operationId: receipt.operationId,
+              })
+            ).state,
+          { timeout: 15_000 },
+        )
+        .toBe('succeeded')
+      expectedRevision = (await client.mcp.servers.get(connection)).revision
       const calls = async (): Promise<
         Array<{ pid: number; parentPid: number; name: string; marker: string; behavior: string }>
       > =>

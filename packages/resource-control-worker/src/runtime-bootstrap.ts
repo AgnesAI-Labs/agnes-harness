@@ -17,10 +17,9 @@ import {
   type McpManagedInput,
   type McpOAuthStore,
   type ResourceActivationBarrier,
-  validateManagedHttpUrl,
 } from '@agnes/resource-control-runtime'
 import { mcpConnectionBudget, mcpSandboxProfile, sandboxMcpConfig } from './mcp-sandbox.js'
-import { syncManagedMcpExecutableAllowlist } from './mcp-server-opener.js'
+import { managedMcpRedirectPolicy, syncManagedMcpExecutableAllowlist } from './mcp-server-opener.js'
 import { deploymentMcpPolicy, scanSkills } from './skill-bootstrap.js'
 import { removeFilesystemSkill } from './skill-remove.js'
 import type { SkillScanCache } from './skill-scan-cache.js'
@@ -154,6 +153,7 @@ export async function bootstrapWorkerResources(
   const oauth = createMcpOAuthStore && (() => (oauthStore ??= createMcpOAuthStore(input.profile)))
   let reportMcpStatus: ((status: McpStatus) => void) | undefined
   const mcpPolicy = deploymentMcpPolicy(input.env)
+  const httpPolicy = { allowLoopbackHttp: mcpPolicy.allowLoopbackHttp, localDaemon: mcpPolicy.localDaemon }
   // A Windows test worker is a separate process: rebuild the enabled server's native grant from
   // the daemon snapshot rather than assuming the session worker's process-local env reaches it.
   const selectedServer = input.env.AGNES_RESOURCE_TEST_SERVER ?? input.env.AGNES_RESOURCE_MCP_SERVER
@@ -200,7 +200,7 @@ export async function bootstrapWorkerResources(
             : {}),
         }),
     },
-    httpPolicy: { allowLoopbackHttp: mcpPolicy.allowLoopbackHttp, localDaemon: mcpPolicy.localDaemon },
+    httpPolicy,
     connect: async (config, options) => {
       const budget =
         config.transport === 'stdio' && config.sandboxProfile !== 'off-with-warning'
@@ -225,13 +225,7 @@ export async function bootstrapWorkerResources(
         signal: options.signal,
         connectTimeoutMs: budget?.remaining() ?? options.timeoutMs,
         ...(options.authorize ? { authorize: options.authorize } : {}),
-        // An HTTP redirect target gets the same HTTPS/loopback policy check the configured URL
-        // already passed, so a compromised server cannot bounce the connection past it (SSRF).
-        validateRedirectUrl: (url) =>
-          validateManagedHttpUrl(url, {
-            allowLoopbackHttp: mcpPolicy.allowLoopbackHttp,
-            localDaemon: mcpPolicy.localDaemon,
-          }),
+        validateRedirectUrl: managedMcpRedirectPolicy(config.url, httpPolicy),
       })
     },
     inspectCatalog: inspectRemoteCatalog,

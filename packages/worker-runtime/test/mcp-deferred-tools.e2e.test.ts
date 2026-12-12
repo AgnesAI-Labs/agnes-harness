@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectMcp, type McpServerOpener, mcpPublicToolName } from '@agnes/base'
 import { createTestHost } from '@agnes/host/testkit'
-import type { InferenceEvent, JsonValue, McpServerDefinitionInput } from '@agnes/protocol'
+import type { InferenceEvent, JsonValue } from '@agnes/protocol'
 import { expect, it } from 'vitest'
 import { createMcpRowRuntime } from '../src/mcp-row-runtime.js'
+import type { McpServerSnapshotEntry } from '../src/mcp-server-rows.js'
 
 const baseDir = fileURLToPath(new URL('../../base', import.meta.url))
 const baseRequire = createRequire(join(baseDir, 'package.json'))
@@ -95,18 +96,31 @@ it('defers a large real MCP catalog, and a turn finds, loads and calls one of it
   })
   try {
     const rows = createMcpRowRuntime({ host, opener })
-    const result = await rows.apply([
-      {
-        definition: {
-          serverId: 'ledger',
-          displayName: 'Ledger Desk',
-          transport: { kind: 'stdio', executable: process.execPath, args: [script] },
-          secretBinding: { kind: 'none' },
-        } as McpServerDefinitionInput,
-        revision: 'r1',
-        desired: 'enabled',
-        trust: 'trusted',
+    const initial: McpServerSnapshotEntry = {
+      definition: {
+        serverId: 'ledger',
+        displayName: 'Ledger Desk',
+        transport: { kind: 'stdio', executable: process.execPath, args: [script] },
+        secretBinding: { kind: 'none' },
       },
+      revision: 'r1',
+      desired: 'enabled',
+      trust: 'trusted',
+    }
+    await rows.apply([initial])
+    const pending = rows.tools('ledger', initial.revision)
+    if (!pending) throw new Error('Missing tool catalog')
+    const toolReviews = pending.items.map(({ review }) => {
+      if (!review) throw new Error('Missing tool review')
+      return {
+        digest: review.digest,
+        decision: 'approved' as const,
+        reason: 'Verified fixture definition',
+        readOnly: true,
+      }
+    })
+    const result = await rows.apply([
+      { ...initial, revision: 'r2', definition: { ...initial.definition, toolReviews } },
     ])
     expect(result.statuses.get('ledger')).toMatchObject({ connectionState: 'ready', toolCount: TOOL_COUNT })
     const session = await host.createSession({ key: 'deferred-mcp', cwd: dataDir })

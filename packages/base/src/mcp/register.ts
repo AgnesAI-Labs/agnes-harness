@@ -332,8 +332,7 @@ function remoteDefinition(
   name: string,
   reviewed?: Readonly<{ digest: string; readOnly: boolean; isCurrent(): boolean }>,
 ): ToolDef {
-  // Hints never override contradictory destructive metadata. Missing write hints stay
-  // conservative; idempotency describes replay, not permission to act unattended.
+  // Treat missing or contradictory write hints conservatively.
   const destructive =
     reviewed === undefined
       ? (remote.annotations?.destructiveHint ?? remote.annotations?.readOnlyHint !== true)
@@ -341,9 +340,9 @@ function remoteDefinition(
   const readOnly = reviewed?.readOnly ?? (remote.annotations?.readOnlyHint === true && !destructive)
   const idempotent = reviewed === undefined && remote.annotations?.idempotentHint === true
   const assertCurrent =
-    (reviewed || cfg.allowUnreviewedCall) &&
+    reviewed &&
     (() => {
-      if (!(reviewed?.isCurrent() ?? cfg.allowUnreviewedCall?.()))
+      if (!reviewed.isCurrent())
         throw new McpCallError('not_sent', 'MCP tool review is no longer current. Rediscover the tool.')
     })
   return defineTool({

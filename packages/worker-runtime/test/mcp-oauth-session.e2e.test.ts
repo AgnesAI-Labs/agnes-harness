@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url'
 import { mcpStablePrefix } from '@agnes/base'
 import { createMcpOAuthStore, type Host, type McpOAuthStore } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
-import type { McpServerDefinitionInput } from '@agnes/protocol'
 import {
   completeMcpOAuthLogin,
   createMcpOAuthAuthorizer,
@@ -20,6 +19,7 @@ import { createWorkerMcpServerOpener } from '@agnes/resource-control-worker'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMcpRowRuntime } from '../src/mcp-row-runtime.js'
 import type { McpServerSnapshotEntry } from '../src/mcp-server-rows.js'
+import { approvedMcpDefinition, fixtureTool } from './mcp-review-fixture.js'
 
 /**
  * OAuth MCP servers in a session worker, end to end: the web sign-in writes the credential record,
@@ -102,7 +102,7 @@ async function startRemote() {
       { capabilities: { tools: {} } },
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: [{ name: 'echo', description: 'echo', inputSchema: { type: 'object' } }],
+      tools: [fixtureTool('echo')],
     }))
     server.setRequestHandler(CallToolRequestSchema, async () => ({
       content: [{ type: 'text', text: 'echoed' }],
@@ -241,12 +241,15 @@ async function sessionRows(store: McpOAuthStore, remote: Remote) {
   })
   cleanup.push(() => runtime.apply([]))
   const entry: McpServerSnapshotEntry = {
-    definition: {
-      serverId: SERVER_ID,
-      displayName: 'Docs',
-      transport: { kind: 'http', url: remote.mcpUrl },
-      secretBinding: { kind: 'oauth', staticClientId: CLIENT_ID },
-    } as McpServerDefinitionInput,
+    definition: approvedMcpDefinition(
+      {
+        serverId: SERVER_ID,
+        displayName: 'Docs',
+        transport: { kind: 'http', url: remote.mcpUrl },
+        secretBinding: { kind: 'oauth', staticClientId: CLIENT_ID },
+      },
+      [fixtureTool('echo')],
+    ),
     revision: 'r1',
     desired: 'enabled',
     trust: 'trusted',

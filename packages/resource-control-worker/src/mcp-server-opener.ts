@@ -21,6 +21,14 @@ import {
 import type { WorkerResourceBootstrapInput } from './runtime-bootstrap.js'
 import { deploymentMcpPolicy } from './skill-bootstrap.js'
 
+export function managedMcpRedirectPolicy(endpoint: string | undefined, policy: McpHttpPolicy) {
+  const origin = endpoint === undefined ? undefined : new URL(endpoint).origin
+  return (url: URL): void => {
+    validateManagedHttpUrl(url, policy)
+    if (url.origin !== origin) throw new Error('Reviewed MCP connections require same-origin redirects')
+  }
+}
+
 export function managedMcpExecutableShape(executable: string, platform: NodeJS.Platform): boolean {
   if (platform !== 'win32' || !win32.isAbsolute(executable)) return false
   const name = win32
@@ -176,15 +184,7 @@ export function createMcpServerOpener(deps: McpServerOpenerDeps): McpServerOpene
             : deps.connectTimeoutMs !== undefined
               ? { connectTimeoutMs: deps.connectTimeoutMs }
               : {}),
-          validateRedirectUrl: (url) => {
-            validateManagedHttpUrl(url, deps.httpPolicy)
-            if (
-              (definition.toolReviews !== undefined || process.env.AGNES_MCP_REQUIRE_TOOL_REVIEW === '1') &&
-              definition.transport.kind !== 'stdio' &&
-              url.origin !== new URL(definition.transport.url).origin
-            )
-              throw new Error('Reviewed MCP connections require same-origin redirects')
-          },
+          validateRedirectUrl: managedMcpRedirectPolicy(config.url, deps.httpPolicy),
           ...(authorize ? { authorize } : {}),
         })
       },
