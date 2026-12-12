@@ -2,6 +2,7 @@ import { withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
 import { assert, expect, it, vi } from 'vitest'
 import { acceptedThreshold, checkpointRoutine } from '../src/execution/turn/gate.js'
+import { rangeLanguage, startPlanning } from '../src/execution/turn/structured-compaction.js'
 import { backgroundCompaction } from '../src/loop/background-compaction.js'
 import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
 import { ToolRegistry } from '../src/registry/tools.js'
@@ -10,6 +11,87 @@ import { admissionHistoryReady } from '../src/step/input-admission.js'
 import { barrier, cleanup, fixture, pressure, prompt, run } from './background-compaction-fixture.js'
 import { fakeProvider, type Script, sent, toolTurn } from './helpers/fake-provider.js'
 import { openSession, readTool } from './helpers/open-session.js'
+
+it('infers Chinese across a task and its trailing technical log line', async () => {
+  const { s, material } = await fixture({
+    material:
+      '请检查接口延迟并继续下一步。\n2026-03-05 08:53:07.948 INFO [gateway] 接口 /v6/order/submit p95=555ms',
+  })
+  const planning = await startPlanning(s)
+  assert(planning)
+  const node = planning.surface.find(
+    (n) =>
+      n.kind === 'user' && (n.event.data as { content: { text?: string }[] }).content[0]?.text === material,
+  )
+  assert(node)
+  expect(rangeLanguage(planning, [node.seq])).toBe('zh')
+})
+
+it.each([
+  ['English', 'Please review all of this. '.repeat(6_000)],
+  ['Chinese', '请检查这条超长输入。'.repeat(5_000)],
+])('reports an oversized %s turn at 32k without sending a partial prompt', async (_language, text) => {
+  const f = await fixture()
+  const { s } = f
+  expect((await run(s)).reason).toBe('completed')
+  s.preset.model.contextWindow = { primary: 32_000 }
+  f.policy.revoke('closed')
+  delete f.policy.producer
+  f.count.mockImplementation(async (wire) => {
+    const tokens = Math.ceil(Buffer.byteLength(JSON.stringify(wire.messages)) / 4)
+    return {
+      source: 'provider',
+      tokens,
+      boundHash: wire.derivedHash,
+      modelSnapshot: 'fixture',
+      contentTokens: {
+        input: tokens,
+        output: tokens,
+      },
+    }
+  })
+  // Project the earliest completed input as a summary, keeping the active prompt in full.
+  s.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => true,
+      compact: async ({ conversation }) => {
+        const first = conversation[0]
+        assert(first)
+        return {
+          kind: 'replacement',
+          mode: 'summary',
+          text: '只读检查已经记录。[1]',
+          range: [first.seq, first.seq],
+        }
+      },
+    },
+    onCompact: async () => {},
+  })
+  const calls = f.wires.length
+  await s.enqueue('next-turn', prompt(text))
+  const outcome = await run(s)
+  expect(outcome.error).toMatchObject({ code: 'OVERFLOW', message: expect.stringMatching(/split/i) })
+  expect(f.wires).toHaveLength(calls)
+  expect(s.surface().at(-1)?.event.data).toMatchObject({ content: [{ type: 'text', text }] })
+})
+
+it('commits only the in-flight structured summary when manual compaction is requested', async () => {
+  const f = await fixture()
+  f.startJob()
+  await f.started.promise
+  try {
+    await expect(
+      f.s.requestCompaction({ actor: f.s.d.actor, admissionId: 'competing-manual' }),
+    ).rejects.toMatchObject({ code: 'E_LANE_BUSY' })
+  } finally {
+    f.reply.release()
+  }
+  await f.policy.wait()
+  expect(await f.policy.apply()).toMatchObject({ kind: 'applied' })
+  await f.drain()
+  expect(await f.summaries()).toHaveLength(1)
+  expect(await f.s.scan({ type: 'x/core/manual-compaction', limit: 1 })).toEqual([])
+})
 
 it('direct foreground abort synchronously stops a frozen job and wakes every waiter', async () => {
   const f = await fixture()

@@ -68,6 +68,8 @@ Independent sessions with scoped history can search and recall each other’s re
 
 Structured compaction stores citations as verified byte ranges. If a summary reaches its output limit or the summary request exceeds the compaction window, Core can substitute a measured excerpt marked `[... truncated]`. The excerpt retains protected evidence and identifies missing history. A later turn that needs a current value can request a fresh observation from the original read tool.
 
+If the current input still exceeds the model window after considering safe history reductions, the turn reports `OVERFLOW` and keeps the original input in the ledger. Split an oversized message into smaller parts before retrying. Manual compaction reports `SESSION_BUSY` when the session is already processing a turn. Editing or deleting original ledger events can seal a session with `E_SESSION_CORRUPT`, including during a turn that would read a citation.
+
 ## Export and import
 
 ```sh

@@ -1,5 +1,5 @@
 import { newOpState, withPhase } from '@agnes/core-common/step/op-state'
-import type { Seq } from '@agnes/core-common/types'
+import { CoreError, type Seq } from '@agnes/core-common/types'
 import type { Actor } from '@agnes/protocol'
 import type { SessionImpl } from './session.js'
 import { linkedTurnStart } from './trace-sources.js'
@@ -27,7 +27,9 @@ export async function openCompactionTurn(
         { ignorable: true },
       ),
     ],
-    (_cur, nextSeq) => {
+    (cur, nextSeq) => {
+      if (cur || turn !== s.lastTurnNumber() + 1)
+        throw new CoreError('E_LANE_BUSY', 'another turn won manual compaction admission')
       const checkpoint = {
         kind: 'checkpoint' as const,
         continuation: 'may_finish' as const,

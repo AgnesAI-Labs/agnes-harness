@@ -1674,7 +1674,7 @@ export class SessionImpl {
    * CompactionRunner path used by requested Tool calls, threshold checks and overflow recovery.
    */
   async requestCompaction(input: { actor: Actor; admissionId: string; instructions?: string }): Promise<Seq> {
-    if (this.op()) throw new CoreError('E_RELATION', 'manual compaction requires an idle session')
+    if (this.op()) throw new CoreError('E_LANE_BUSY', 'manual compaction requires an idle session')
     if (!input.admissionId) throw new CoreError('E_ENVELOPE', 'manual compaction admissionId is required')
     if (input.instructions !== undefined && input.instructions.length > 4096)
       throw new CoreError('E_ENVELOPE', 'manual compaction instructions are too long')

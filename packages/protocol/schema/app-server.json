@@ -2139,9 +2139,9 @@
             {
               "const": "OVERFLOW",
               "x-public-error": {
-                "rpc": "INTERNAL_ERROR",
+                "rpc": "SEMANTIC_REJECTED",
                 "messageKey": "appServer.errors.rejected",
-                "copy": "budget"
+                "copy": "contextOverflow"
               }
             },
             {
@@ -5040,6 +5040,16 @@
       "zh-CN": {
         "reason": "操作因预算限制被拒绝。",
         "action": "请检查剩余预算和上限后再重试。"
+      }
+    },
+    "contextOverflow": {
+      "en": {
+        "reason": "The input is too large for the model context window.",
+        "action": "Split the message and try again."
+      },
+      "zh-CN": {
+        "reason": "输入超出了模型的上下文窗口。",
+        "action": "请拆分消息后重试。"
       }
     },
     "providerQuota": {

@@ -38,7 +38,17 @@ function failedPhase(
   s: SessionImpl,
   phase: Extract<OpStatePhase, { kind: 'compaction' }>,
   message: string,
+  primaryWindow = false,
 ): OpStatePhase {
+  if (phase.reason === 'overflow' || (phase.reason === 'threshold' && primaryWindow))
+    return {
+      kind: 'failure_drain',
+      error: {
+        code: 'OVERFLOW',
+        message: 'The input is too large for the model context window. Split the message and try again.',
+      },
+      provenance: { kind: 'inference' },
+    }
   const pins = s.d.log.contextIdentity?.metadata.contextPipeline
   if (phase.reason === 'threshold' && pins && pins.summary !== 'legacy')
     return {
@@ -46,9 +56,7 @@ function failedPhase(
       error: { code: 'COMPACTION_UNAVAILABLE', message },
       provenance: { kind: 'inference' },
     }
-  return phase.reason === 'overflow'
-    ? { kind: 'failure_drain', error: { code: 'OVERFLOW', message }, provenance: { kind: 'inference' } }
-    : (phase.resumeAfter as OpStatePhase)
+  return phase.resumeAfter as OpStatePhase
 }
 
 export function currentCompaction(
@@ -78,10 +86,18 @@ export function currentCompaction(
 export async function leaveWithoutEffect(
   s: SessionImpl,
   op: OpStateObj,
-  message: string,
+  failure: string | Error,
 ): Promise<StepOutcome> {
   if (op?.phase.kind !== 'compaction') return { phase: 'checkpoint' }
-  const next = failedPhase(s, op.phase, message)
+  const message = typeof failure === 'string' ? failure : failure.message
+  const next = failedPhase(
+    s,
+    op.phase,
+    message,
+    failure instanceof CoreError &&
+      failure.code === 'E_BUDGET' &&
+      failure.detail?.recovery === 'primary-window',
+  )
   await s.transition(
     [s.ev('x/core/compaction-failed', { reason: message }, { ignorable: true })],
     currentCompaction(s, op, next),

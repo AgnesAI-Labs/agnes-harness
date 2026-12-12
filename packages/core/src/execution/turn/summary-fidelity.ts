@@ -105,13 +105,23 @@ export function summaryLanguage(
   const excluded = new Set<string>()
   let explicit = requestedLanguage(instructions ?? '', excluded)
   let inferred: string | undefined
+  let ownerSeq: number | undefined
+  let ownerText = ''
   for (const b of blocks.toReversed()) {
     if (b.purpose !== 'owner-task') continue
     const text = original(history, b)
     if (!text.trim()) continue
     explicit ??= requestedLanguage(text, excluded)
-    inferred ??= promptLanguage(text) ?? dataLanguage(text)
+    // Sentence spans locate citations. Infer language from the owner's prose in the
+    // whole message so a final fragment of a log or identifier cannot decide it.
+    if (ownerSeq !== b.origin.seq) {
+      if (ownerSeq !== undefined) inferred ??= promptLanguage(ownerText) ?? dataLanguage(ownerText)
+      ownerText = ''
+      ownerSeq = b.origin.seq
+    }
+    if (!inferred) ownerText = `${text}\n${ownerText}`
   }
+  inferred ??= promptLanguage(ownerText) ?? dataLanguage(ownerText)
   for (const b of blocks.toReversed()) {
     if (inferred) break
     if (b.role !== 'user' || b.purpose !== 'material') continue

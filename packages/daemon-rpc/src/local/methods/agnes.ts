@@ -1644,11 +1644,17 @@ export function registerAgnes(
         try {
           const invocation = await queued.start()
           return await invocation.run(async () => {
-            const markerSeq = await entry.session.requestCompaction({
-              actor: connActor(c.conn),
-              admissionId,
-              ...(typeof payload.instructions === 'string' ? { instructions: payload.instructions } : {}),
-            })
+            const markerSeq = await entry.session
+              .requestCompaction({
+                actor: connActor(c.conn),
+                admissionId,
+                ...(typeof payload.instructions === 'string' ? { instructions: payload.instructions } : {}),
+              })
+              .catch((error: unknown) => {
+                if ((error as { code?: unknown } | null)?.code === 'E_LANE_BUSY')
+                  throw rpcError('SESSION_BUSY', { sessionId })
+                throw error
+              })
             const outcome = await entry.session.run({
               until: 'turn-end',
               signal: new AbortController().signal,

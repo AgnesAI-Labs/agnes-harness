@@ -569,7 +569,7 @@ export async function measureProjection(
     rules,
   )
   if (after.tokens > after.room)
-    throw new CoreError('E_BUDGET', 'primary budget exceeded', { recovery: 'projection' })
+    throw new CoreError('E_BUDGET', 'primary budget exceeded', { recovery: 'primary-window' })
   if (visible.modelSnapshot !== before.modelSnapshot || before.modelSnapshot !== after.modelSnapshot)
     return budgetError('primary token counts lack a common model snapshot')
   if (after.tokens >= before.tokens)

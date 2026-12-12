@@ -961,10 +961,10 @@ describe('local endpoint: ACP round trip', () => {
               expect(log.faulted).toBe(true)
               expect(await storage.readVerifiedHead?.(session.key)).toBeUndefined()
               await expect(pending).resolves.toMatchObject({
-                error: { data: { code: 'TURN_ERROR', error: { code: 'E_LEDGER_INTEGRITY' } } },
+                error: { data: { code: 'E_SESSION_CORRUPT' } },
               })
               await expect(prompt()).resolves.toMatchObject({
-                error: { data: { code: 'E_LEDGER_INTEGRITY' } },
+                error: { data: { code: 'E_SESSION_CORRUPT' } },
               })
               await expect(
                 ep.handle({

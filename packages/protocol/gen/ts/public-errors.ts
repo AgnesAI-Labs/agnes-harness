@@ -160,6 +160,16 @@ const PUBLIC_ERROR_COPY = {
       "action": "请检查剩余预算和上限后再重试。"
     }
   },
+  "contextOverflow": {
+    "en": {
+      "reason": "The input is too large for the model context window.",
+      "action": "Split the message and try again."
+    },
+    "zh-CN": {
+      "reason": "输入超出了模型的上下文窗口。",
+      "action": "请拆分消息后重试。"
+    }
+  },
   "providerQuota": {
     "en": {
       "reason": "The model provider account has run out of quota.",
@@ -773,7 +783,7 @@ export const PUBLIC_ERROR_CONTRACT = {
   "PLUGIN_REQUEST_LIMIT": { rpc: "OVERLOADED", messageKey: "appServer.errors.busy", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["busy"], reasons: {  } },
   "HELPER_MANAGEMENT_FAILED": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["unavailable"], reasons: {  } },
   "QUOTA": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.rejected", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["providerQuota"], reasons: {  } },
-  "OVERFLOW": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.rejected", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["budget"], reasons: {  } },
+  "OVERFLOW": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.rejected", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["contextOverflow"], reasons: {  } },
   "TIMEOUT": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.timeout", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["timeout"], reasons: {  } },
   "NO_MODEL": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["unavailable"], reasons: {  } },
   "NO_ADAPTER": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.provider", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["provider"], reasons: {  } },

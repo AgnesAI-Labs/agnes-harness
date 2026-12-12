@@ -65,6 +65,7 @@ export function submitCommand({
     let result: JournalResult
     try {
       if (channelInput) guard()
+      if (kind === 'compact' && queue.busy(sessionId)) throw rpcError('SESSION_BUSY', { sessionId })
       result = channelInput ? await dispatch(admissionId) : await inQueue(() => dispatch(admissionId))
     } catch (error) {
       // Channel input only commits to the inbox. After an ambiguous worker failure, keep the receipt

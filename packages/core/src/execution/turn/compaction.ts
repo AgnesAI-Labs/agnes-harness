@@ -285,7 +285,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
           (error.detail as { ended?: import('../../step/session.js').TurnEndReason } | undefined)?.ended ??
           'budget',
       }
-    return leaveWithoutEffect(s, op, error instanceof Error ? error.message : String(error))
+    return leaveWithoutEffect(s, op, error instanceof Error ? error : String(error))
   }
   if (!plan) return finishWithoutPlan(s, op, phase, planning, contextWindow, reserveTokens)
 
@@ -383,7 +383,13 @@ async function finishWithoutPlan(
     })
   if (stillOver) {
     if (structuredWindowExceeded)
-      return leaveWithoutEffect(s, op, 'no safe structured replacement fits the primary window')
+      return leaveWithoutEffect(
+        s,
+        op,
+        new CoreError('E_BUDGET', 'no safe structured replacement fits the primary window', {
+          recovery: 'primary-window',
+        }),
+      )
     const quoted = await quoteBudget(
       s,
       `${
@@ -475,7 +481,7 @@ async function executePlan(
           reason: error.code === 'E_BUDGET' ? 'budget' : 'unsafe',
           attemptIds: [],
         })
-        return leaveWithoutEffect(s, op, error.message)
+        return leaveWithoutEffect(s, op, error)
       }
       throw error
     }

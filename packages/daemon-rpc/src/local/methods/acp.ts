@@ -24,6 +24,7 @@ import {
   fromAcpPrompt,
   type HarnessMeta,
   type Inbox,
+  publicErrorCode,
   type RpcError,
   rpcError,
   SESSION_VERSION_CODES,
@@ -780,6 +781,12 @@ export function registerAcp(
       await feedFor(entry).pushed(out.lastSeq, { timeoutMs: cx.quiescenceWaitMs })
       if (out.reason === 'error' && out.error?.code === 'AUTH')
         throw authPromptError(out.error, entry.session.preset?.model.route.primary)
+      if (out.error?.code === 'OVERFLOW')
+        throw rpcError('SEMANTIC_REJECTED', {
+          code: 'OVERFLOW',
+          turnEnd: { reason: out.reason },
+          error: out.error,
+        })
       if (out.reason === 'error')
         throw rpcError('INTERNAL_ERROR', {
           code: 'TURN_ERROR',
@@ -795,6 +802,10 @@ export function registerAcp(
             : {}),
         },
       }
+    } catch (error) {
+      if (publicErrorCode(error) === 'E_LEDGER_INTEGRITY')
+        throwSessionOpenRpcError({ code: 'E_LEDGER_INTEGRITY' }, p.sessionId)
+      throw error
     } finally {
       queued.cancel()
       const followUps =
