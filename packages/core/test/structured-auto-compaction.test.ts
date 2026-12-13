@@ -2665,6 +2665,69 @@ it.each([
   },
 )
 
+it.each(['efficient', 'expensive', 'within cap', 'over cap', 'oversized', 'near window'] as const)(
+  'allows space for the finished summary before selecting a shorter automatic cut (%s)',
+  async (mode) => {
+    const { s, turn, requests, log } = await setup({
+      response: '已复核。'.repeat(240),
+      count: async (wire) => {
+        const originals = wire.messages.filter(
+          (m) => m.role === 'assistant' && JSON.stringify(m.content).includes('已复核。'),
+        ).length
+        let tokens = offlineCount(wire)
+        if (wire.slot === 'primary' && wire.system)
+          tokens =
+            (mode === 'near window' ? 31500 : 28600) -
+            (8 - originals) * (mode === 'oversized' || mode === 'near window' ? 2400 : 1100)
+        if (wire.slot === 'compaction' && wire.system) {
+          tokens = originals >= 8 ? 128000 : 500 + 1000 * originals
+          if (originals > 4 && mode === 'expensive') tokens += 4000
+        }
+        return { source: 'local-tokenizer', modelSnapshot: 'pressure', boundHash: wire.derivedHash, tokens }
+      },
+    })
+    const instructions = Array.from({ length: 8 }, (_, i) => `核实第 ${i + 1} 页，禁止外发。`)
+    for (const text of instructions) await turn(text)
+    const nodes = s.surface()
+    const current = '检查最新进度。'
+    s.compaction = new CompactionRunner({
+      engine: {
+        shouldCompact: () => !s.surface().some((n) => n.kind === 'summary'),
+        compact: async () => ({
+          kind: 'plan',
+          plan: {
+            summarizeRange: [nodes[0]!.seq, nodes.at(-1)!.seq],
+            keepFromSeq: s.surface().at(-1)!.seq,
+            maxTokens: 1000,
+            prompts: { system: '总结。', history: '保留原文。' },
+            details: { readFiles: [], modifiedFiles: [] },
+          },
+        }),
+      },
+      onCompact: async () => {},
+    })
+    s.preset.model.contextWindow = { primary: 32000 }
+    s.preset.compaction.reserveTokens = 4000
+    if (mode === 'within cap' || mode === 'over cap') {
+      s.preset.budget.perRequestCap = 4000
+      s.preset.budget.onExceed = 'quote'
+      vi.spyOn(s.d.runtime, 'billingProjected').mockImplementation(async ({ tokensEstimate }) => ({
+        credits: mode === 'over cap' && tokensEstimate === 7500 ? 4001 : 1,
+        creditSource: 'estimated',
+      }))
+    }
+    await turn(current)
+    const paid = requests.filter((w) => w.kind === 'summary')
+    expect(paid).toHaveLength(1)
+    const through = mode === 'efficient' || mode === 'within cap' ? 6 : mode === 'oversized' ? 3 : 4
+    expect(await log.scan({ type: 'decision/state', limit: 1 })).toEqual([])
+    const [begin] = await log.scan({ type: 'x/core/compaction-begin', limit: 1 })
+    expect(begin?.data).toMatchObject({ range: [nodes[0]!.seq, nodes[through * 2 - 1]!.seq] })
+    const visible = JSON.stringify(requests.at(-1)!.messages)
+    for (const text of [...instructions, current]) expect(visible.includes(text)).toBe(true)
+  },
+)
+
 it('selects a profitable interior cut when both the shortest exchange and the full proposal fail', async () => {
   const { s, turn, compact, requests } = await setup({
     response: '旧'.repeat(150),

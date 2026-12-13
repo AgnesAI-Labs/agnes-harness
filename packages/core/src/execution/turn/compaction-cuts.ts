@@ -33,7 +33,7 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
         .filter(([seq, t]) => t.lane === s.lane && seq <= p.stamps.baseUpto)
         .map(([, t]) => t.lastAssistantSeq),
     ))
-  function larger(
+  function nextCut(
     issued: Issued,
     capacity: number,
     cuts: readonly [number, number][],
@@ -41,8 +41,37 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
     hi: number,
   ) {
     const { projectedSavings } = issued
-    if (!projectedSavings || !p.budget || projectedSavings >= p.budget.reserve || mid >= hi) return
-    const limit = Math.min(Math.ceil((mid + hi) / 2), Math.floor((mid + 1) * capacity) - 1)
+    // The projection substitutes only a one-citation minimum. A finished draft
+    // can consume its output allowance and leave less than one reserve free.
+    if (!projectedSavings || !p.budget) return
+    const goal = p.budget.reserve + issued.plan.maxSummaryTokens
+    if (projectedSavings > goal && !issued.originals.size && !p.retained.size) {
+      const ends = completedEnds()
+      // Interleaved runtime notes vary in length and count. Estimate by complete
+      // exchanges, then require a measured saving and a cheaper request.
+      const boundaries = cuts
+        .slice(0, mid + 1)
+        .filter(
+          ([start, i]) =>
+            start === cuts[mid]![0] && ends.has(p.surface[i]!.seq) && p.surface[i + 1]?.kind === 'user',
+        )
+      const next = boundaries[Math.ceil((boundaries.length * goal) / projectedSavings) - 1]
+      if (next && next[1] < cuts[mid]![1]) return subrange(...next)
+      return
+    }
+    if (
+      mid >= hi ||
+      projectedSavings >= goal ||
+      (projectedSavings >= p.budget.reserve && s.turn?.hardBudgetCap !== undefined)
+    )
+      return
+    const room = Math.floor((mid + 1) * capacity) - 1
+    // Candidate positions include runtime notes, but only physical citations
+    // consume evidence. Probe inside the forecast instead of its uncertain edge.
+    const limit =
+      projectedSavings >= p.budget.reserve
+        ? Math.ceil((mid + Math.min(hi, room)) / 2)
+        : Math.min(Math.ceil((mid + hi) / 2), room)
     if (limit <= mid) return
     const ends = completedEnds()
     for (let i = limit; i > mid; i--) {
@@ -66,7 +95,7 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
     }
     const mid = cuts.findIndex(([, i]) => i === at)
     if (mid < 0) return
-    return larger(issued, capacity, cuts, mid, cuts.length - 1)
+    return nextCut(issued, capacity, cuts, mid, cuts.length - 1)
   }
-  return { from, end, through, subrange, completedEnds, larger, expand }
+  return { from, end, through, subrange, completedEnds, nextCut, expand }
 }

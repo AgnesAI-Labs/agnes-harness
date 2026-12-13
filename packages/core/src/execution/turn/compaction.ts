@@ -60,6 +60,7 @@ import {
   summaryRange,
   type ToolCallForSummary,
   takeInterruptedSummary,
+  withinSummaryCap,
 } from './compaction-summary.js'
 import { summaryInputTokens, summaryRequest } from './compaction-summary-request.js'
 
@@ -604,7 +605,7 @@ async function selectStructuredPlan(
   initial: Attempt,
   completedThrough?: number,
 ) {
-  const { from, end, through, subrange, completedEnds, larger, expand } = compactionCuts(
+  const { from, end, through, subrange, completedEnds, nextCut, expand } = compactionCuts(
     s,
     p,
     initial,
@@ -677,17 +678,30 @@ async function selectStructuredPlan(
   // steer can reuse. A losing probe needs a fresh ticket for the first range.
   const compare = async (
     attempt: Attempt,
-    larger: (issued: Issued, capacity: number) => Attempt | undefined,
+    nextCut: (issued: Issued, capacity: number) => Attempt | undefined,
   ) => {
     const first = await prepare(attempt)
     if ('phase' in first || !prior || prior.paidInTurn) return first
     const { issued } = first.attempt
-    const next = larger(issued, first.capacity)
+    const next = nextCut(issued, first.capacity)
     if (!next) return first
     try {
       const trial = await prepare(next)
-      if ('phase' in trial || (trial.attempt.issued.projectedSavings ?? 0) > (issued.projectedSavings ?? 0))
-        return trial
+      if ('phase' in trial) return trial
+      const savings = issued.projectedSavings ?? 0
+      const gain = trial.attempt.issued.projectedSavings ?? 0
+      const input = first.segment.frozen?.inputTokens
+      const nextInput = trial.segment.frozen?.inputTokens
+      const goal = p.budget!.reserve + issued.plan.maxSummaryTokens
+      // A large saving can still leave little room when the current request
+      // already exceeds threshold. Check headroom after allowing for that excess.
+      const cheaper = (trial.attempt.issued.proseRoom ?? 0) >= goal && input && nextInput && nextInput < input
+      // When the minimum already frees a reserve, require at least as much
+      // measured room per summary input token before paying for a larger cut.
+      const efficient =
+        gain > savings &&
+        (savings < p.budget!.reserve || (input && nextInput && gain / nextInput >= savings / input))
+      if ((cheaper || efficient) && (await withinSummaryCap(s, trial.segment))) return trial
     } catch (error) {
       if (!expected(error)) throw error
     }
@@ -737,7 +751,7 @@ async function selectStructuredPlan(
       if (attempt) {
         try {
           if (probes + 2 > limit) return await prepare(attempt)
-          return await compare(attempt, (issued, capacity) => larger(issued, capacity, cuts, mid, hi))
+          return await compare(attempt, (issued, capacity) => nextCut(issued, capacity, cuts, mid, hi))
         } catch (error) {
           if (!expected(error)) throw error
           direction = (error.detail as { cut?: string } | undefined)?.cut

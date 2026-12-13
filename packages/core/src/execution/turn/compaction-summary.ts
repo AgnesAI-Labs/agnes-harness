@@ -364,8 +364,38 @@ export async function primaryPrefix(s: SessionImpl, history?: ContextHistory): P
   }
 }
 
-// Derivation can reorder tool results around a runtime note. Number positions after it
-// has formed the message sequence, including an earlier summary's original marker mapping.
+async function estimateSpend(
+  s: SessionImpl,
+  target: { route: string; model: string },
+  segment: SummarySegment,
+  input: number,
+  output: number,
+  boundPrice = false,
+) {
+  const projected = await s.d.runtime.billingProjected({
+    tokensEstimate: boundPrice ? input : input + output,
+    model: target.model,
+  })
+  const price = segment.paid && summaryPrice(s, target, projected.credits, input, output)
+  if (segment.paid && !price) return
+  return { price, quote: price?.quote ?? projected.credits }
+}
+
+/** A speculative cut must not introduce a new budget approval. Reserve and
+ * recheck the selected request at dispatch, even when this estimate fits. */
+export async function withinSummaryCap(s: SessionImpl, segment: SummarySegment) {
+  const cap = s.turnBudgetCap()
+  if (cap === null) return true
+  // A hard cap requires a bound price and a physical count at dispatch.
+  if (s.turn?.hardBudgetCap !== undefined || !segment.frozen || !segment.issued) return false
+  const { wire, reservationTokens, inputTokens } = segment.frozen
+  const input = reservationTokens ?? inputTokens
+  const output = fundedOutputLimit(s.d.provider, wire, segment.issued.plan.maxSummaryTokens)
+  if (!input || !Number.isSafeInteger(output)) return false
+  const price = await estimateSpend(s, wire, segment, input, output)
+  return !!price && price.quote >= 0 && price.quote <= cap && cap === s.turnBudgetCap()
+}
+
 async function summarySpendPermission(s: SessionImpl, credits: number) {
   const cap = s.turnBudgetCap()
   const owner = s.op()?.meta
@@ -499,13 +529,9 @@ async function summarize(
   )
     return retryAfterLength
   const forHold = reservationTokens ?? inputTokens
-  const projected = await s.d.runtime.billingProjected({
-    tokensEstimate: priced ? forHold : forHold + output,
-    model: target.model,
-  })
-  const price = segment.paid && summaryPrice(s, target, projected.credits, forHold, output)
-  if (segment.paid && !price) return refuseSpend(s, segment)
-  const quote = price ? price.quote : projected.credits
+  const estimate = await estimateSpend(s, target, segment, forHold, output, !!priced)
+  if (!estimate) return refuseSpend(s, segment)
+  const { price, quote } = estimate
   const cap = s.turnBudgetCap()
   if (retryAfterLength && cap !== null && quote > cap) return retryAfterLength
   const { allowed: spendAllowed, ended } = await summarySpendPermission(s, quote)
