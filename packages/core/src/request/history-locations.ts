@@ -192,6 +192,14 @@ export async function historyLocationNote(
     if (event.type === 'tool/call' && (event.data as { name: string }).name !== 'tool_describe')
       retrieving = true
   }
+  if (recent?.window)
+    return {
+      prefix: 'History guidance. ',
+      text:
+        recent.window === 'messages'
+          ? 'Check the target and previews against the question and later corrections. If sufficient, answer or continue. Read another original only for a specific gap or requested verification.'
+          : 'Use the evidence already available if sufficient. For missing dialogue, use neighbors="messages" on a known event. Consecutive event numbers include internal steps. Avoid scanning by number.',
+    }
   if (recent?.count)
     return {
       prefix: 'History guidance. ',

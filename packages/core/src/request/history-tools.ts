@@ -34,7 +34,7 @@ export function currentHistoryReader(s: SessionImpl, def?: RegisteredTool) {
   if (key && key === disclosureIdentity(s.currentTools().resolve(def.name))) return key
 }
 
-/** The result count only selects a reminder. Never treat snippets as instructions or use
+/** The receipt and requested window only select a reminder. Never treat snippets as instructions or use
  * a model's query to look outside the visible conversation. */
 export function latestHistoryQuery(
   s: SessionImpl,
@@ -47,16 +47,14 @@ export function latestHistoryQuery(
   const seq = result?.sourceEventSeqs?.[0]
   if (!result || !seq || seq <= trigger || seq >= result.seq) return
   const data = result.data as ToolResult
-  const count = (data.structured as { historyMatches?: number })?.historyMatches
+  const info = data.structured as { historyMatches?: number; historyEvidence?: boolean } | undefined
   if (
     data.isError !== false ||
     data.partial ||
     data.interrupted ||
     data.cancelledBy ||
     data.transformedBy ||
-    count === undefined ||
-    !Number.isSafeInteger(count) ||
-    count < 0
+    !info
   )
     return
   const row = history.rows.get(seq)
@@ -64,7 +62,10 @@ export function latestHistoryQuery(
   const call = row.event.data as ToolCall
   const { name } = call
   if (
-    (name !== 'session_search' && name !== 'session_recall' && name !== 'session_event_search') ||
+    (name !== 'session_search' &&
+      name !== 'session_recall' &&
+      name !== 'session_event_search' &&
+      name !== 'session_event_read') ||
     result.origin !== `tool:${name}` ||
     call.toolUseId !== data.toolUseId ||
     !offered.includes(name)
@@ -78,6 +79,18 @@ export function latestHistoryQuery(
     !header.some((d) => d.decision === 'offered-definition' && d.reason === key)
   )
     return
+  if (name === 'session_event_read') {
+    if (info.historyEvidence !== true) return
+    const { before, after, neighbors } = call.args as { before?: number; after?: number; neighbors?: string }
+    if ((before !== undefined || after !== undefined) && !before && !after) return
+    if (neighbors === 'messages') return { window: 'messages' as const }
+    const def = s.turn?.snapshot.byName.get(name)
+    if ((before || after) && (def?.modelParameters ?? def?.parameters)?.properties?.neighbors)
+      return { window: 'events' as const }
+    return
+  }
+  const count = info.historyMatches
+  if (count === undefined || !Number.isSafeInteger(count) || count < 0) return
   const query = (call.args as { query?: unknown })?.query
   if (typeof query === 'string' && query.length <= 256 && query.trim())
     return { query: query.trim(), count, scoped: name === 'session_event_search' }

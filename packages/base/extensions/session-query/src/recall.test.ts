@@ -212,6 +212,7 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
       textTurn('Checked.'),
       toolTurn('session_search', { query: 'Amber invoice' }),
       toolTurn('session_event_search', { sessionId: 'peer', query: 'Amber invoice' }),
+      toolTurn('session_event_read', { sessionId: 'peer', seq: 3, before: 1 }),
       toolTurn('session_event_read', { sessionId: 'peer', seq: 4, neighbors: 'messages' }),
       toolTurn('save_note', {}),
       textTurn('Done.'),
@@ -233,6 +234,12 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
       text: expect.stringMatching(/^No matching history/),
     })
     const answer = await ask('Check the old invoice and save a local note.')
+    const navigation = active.fake.requests.map((r) =>
+      JSON.stringify(r.messages.slice(r.messages.length - (r.requestOnlyMessages ?? 0))),
+    )
+    expect(navigation.at(-3)).toMatch(/neighbors.*messages.*event numbers/i)
+    expect(navigation.at(-2)).toMatch(/previews.*specific.*gap/i)
+    expect(navigation.at(-1)).not.toMatch(/History guidance/)
     const hits = answer
       .filter((m) => m.role === 'tool_result')
       .flatMap((m) => m.content)
