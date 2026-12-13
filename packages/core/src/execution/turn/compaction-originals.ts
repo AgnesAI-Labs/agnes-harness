@@ -5,7 +5,7 @@ import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surfa
 import type { ContextHistory } from '../../request/context-history.js'
 import { originalBlockBytes } from '../../request/structured-history.js'
 import type { Planning } from './structured-compaction.js'
-import { independentProse, sourceParts, sourceSpans } from './summary-fidelity.js'
+import { independentProse, independentSentence, sourceParts, sourceSpans } from './summary-fidelity.js'
 
 const hash = (obj: unknown) => sha256Hex(canonicalJson(obj))
 
@@ -147,7 +147,10 @@ export function dialogueBlocks(history: ContextHistory, blocks: SourceBlock[]) {
   for (let i = 0; i < blocks.length; ) {
     const first = blocks[i]!
     let end = i + 1
-    while (first.purpose === 'owner-task' && end < blocks.length) {
+    // A constraint or correction keeps its own identity without preventing
+    // the independent prose on either side from sharing a citation.
+    let paragraph = first.purpose === 'owner-task' && independentSentence(history, first)
+    while (paragraph && end < blocks.length) {
       const next = blocks[end]!
       if (
         next.purpose !== first.purpose ||
@@ -156,16 +159,17 @@ export function dialogueBlocks(history: ContextHistory, blocks: SourceBlock[]) {
         next.bytes[0] !== blocks[end - 1]!.bytes[1]
       )
         break
+      const piece = independentSentence(history, next)
+      if (!piece) break
+      paragraph += piece
       end++
     }
     const bytes = [first.bytes[0], blocks[end - 1]!.bytes[1]] as const
-    if (end > i + 1 && bytes[1] - bytes[0] <= 1024) {
-      const paragraph = independentProse(history, blocks.slice(i, end))
-      if (paragraph) {
-        add({ ...first, bytes, spanSha: sha256Hex(paragraph) })
-        i = end
-        continue
-      }
+    // A byte limit must not manufacture a break in a long checklist.
+    if (paragraph && end > i + 1 && bytes[1] - bytes[0] <= 1024 && independentProse(paragraph)) {
+      add({ ...first, bytes, spanSha: sha256Hex(paragraph) })
+      i = end
+      continue
     }
     while (i < end) add(blocks[i++]!)
   }

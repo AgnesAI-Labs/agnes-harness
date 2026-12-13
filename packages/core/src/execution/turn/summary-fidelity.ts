@@ -263,19 +263,19 @@ const constraint = /(?:不得|禁止|不可|must not|never|do not)/iu
 
 // The paragraph and its individual sentences must agree on statement
 // semantics. A merged citation must never hide or invent a correction.
-export function independentProse(history: ContextHistory, blocks: SourceBlock[]) {
-  const independent = (text: string) => {
-    const active = new Map<string, Declaration | null>()
-    return (
-      !constraint.test(text) &&
-      correction({ source: 1, text: text.trim() }, active) === undefined &&
-      !active.size
-    )
-  }
-  const parts = blocks.map((b) => original(history, b))
-  const paragraph = parts.join('')
-  if (!/[\r\n]/u.test(paragraph.trim()) && parts.every(independent) && independent(paragraph))
-    return paragraph
+export function independentProse(text: string) {
+  const active = new Map<string, Declaration | null>()
+  return (
+    !/[\r\n]/u.test(text.trim()) &&
+    !constraint.test(text) &&
+    correction({ source: 1, text: text.trim() }, active) === undefined &&
+    !active.size
+  )
+}
+
+export function independentSentence(history: ContextHistory, b: SourceBlock) {
+  const text = original(history, b)
+  return independentProse(text) ? text : undefined
 }
 
 export function disposableReceipt(r?: ContextToolRetention) {
