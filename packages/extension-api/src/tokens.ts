@@ -23,7 +23,8 @@ function countText(text: string, cjkPerToken: number) {
   let cjk = 0
   let other = 0
   for (const ch of text) {
-    if (CJK_CHAR.test(ch)) cjk++
+    // JSON framing and most Latin text are below the first character in the range.
+    if (ch.charCodeAt(0) >= 0x3000 && CJK_CHAR.test(ch)) cjk++
     else other++
   }
   return Math.ceil(cjk / cjkPerToken + other / 4)
