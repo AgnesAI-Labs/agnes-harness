@@ -1,4 +1,4 @@
-import { canonicalJson } from '@agnes/core-common/request/hash'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { ThinkingLevel } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
@@ -38,18 +38,26 @@ function sourceLabels(issued: Issued, messages: MintedRequestBody['messages']) {
     list.push(b)
     direct.set(b.origin.seq, list)
   }
+  const zh = issued.plan.language === 'zh'
   for (const [at, message] of messages.entries()) {
-    const add = (b: (typeof issued.blocks)[number]) => {
-      const role =
-        issued.plan.language === 'zh'
-          ? { user: '用户', tool: '工具', assistant: '助手', system: '系统' }[b.role]
-          : b.role
-      labels.push(
-        `[${b.id}] ${issued.plan.language === 'zh' ? '消息' : 'message'} ${at + 1}, ${role}, ${b.block}, UTF-8 [${b.bytes[0]},${b.bytes[1]})`,
-      )
+    const sources = direct.get(message.seq)
+    if (!sources) continue
+    const [part] = message.content
+    for (const b of sources) {
+      const role = zh ? { user: '用户', tool: '工具', assistant: '助手', system: '系统' }[b.role] : b.role
+      // Only omit coordinates when the entire displayed text is this exact selection.
+      const whole =
+        sources.length === 1 &&
+        b.block === 0 &&
+        b.bytes[0] === 0 &&
+        message.content.length === 1 &&
+        !message.toolCalls?.length &&
+        part?.type === 'text' &&
+        sha256Hex(part.text) === b.spanSha
+      const span = whole ? (zh ? '全文' : 'whole') : `${b.block}, UTF-8 [${b.bytes[0]},${b.bytes[1]})`
+      labels.push(`[${b.id}] ${zh ? '消息' : 'message'} ${at + 1}, ${role}, ${span}`)
       citable.add(b.id)
     }
-    for (const b of direct.get(message.seq) ?? []) add(b)
   }
   issued.citable = citable
   return labels

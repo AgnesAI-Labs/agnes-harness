@@ -838,11 +838,13 @@ it.each(['automatic', 'hook', 'oversized active'])(
 )
 
 it('binds an English correction to the original sentence and field within a single user block', async () => {
-  const { turn, compact } = await isolatedSummary({ output: 'The count changed [2].' })
+  const { turn, compact, requests } = await isolatedSummary({ output: 'The count changed [2].' })
   await turn(
     'The approved sample size is 361 units. correction: change the approved sample size from 361 units to 248 units. correction: change the approved sample size from 248 units to 100 units.',
   )
   const [summary] = await compact('english-correction')
+  const labels = JSON.stringify(requests.find((r) => r.kind === 'summary')?.messages)
+  expect(labels).toContain('[2] message 1, user, 0, UTF-8 [')
   expect(summary?.language).toBe('en')
   const [old, next, last] = summary!.coreQuotes
   expect(last?.supersedes).toBe(next?.source)
@@ -1176,6 +1178,8 @@ it.each([93, 185])(
     await turn(source)
     await turn('Keep the original report for later questions.')
     const [summary] = await compact('document')
+    const labels = JSON.stringify(requests.find((r) => r.kind === 'summary')?.messages)
+    expect(labels).toContain('[1] message 1, user, whole')
     const sourceBlock = summary?.sourceBlocks.find((b) => b.id === 1)
     expect(sourceBlock?.purpose).toBe('material')
     expect(summary?.coreQuotes).toContainEqual({
