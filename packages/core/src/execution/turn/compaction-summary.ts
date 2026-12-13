@@ -178,11 +178,18 @@ export function rememberInterruptedSummary(s: SessionImpl, issued: Issued) {
   })
 }
 
-export function takeInterruptedSummary(s: SessionImpl, segment: SummarySegment) {
+// Before probing a different range, give a settled response one chance to
+// prove itself on the next ticket. A range hint confers no read or spend.
+export function interruptedRange(s: SessionImpl) {
+  const prior = s.turn && interrupted.get(s.turn)
+  if (!s.turn?.ledgerFailed && prior?.currentEpoch()) return prior.terminal.ticket.range
+}
+
+function matchingDraft(s: SessionImpl, segment: SummarySegment, consume: boolean) {
   const turn = s.turn
   const prior = turn && interrupted.get(turn)
   if (!turn || !prior) return
-  interrupted.delete(turn)
+  if (consume) interrupted.delete(turn)
   const { issued, frozen } = segment
   if (turn.ledgerFailed || !issued || !frozen || !prior.currentEpoch()) return
   const { terminal } = prior
@@ -202,6 +209,17 @@ export function takeInterruptedSummary(s: SessionImpl, segment: SummarySegment) 
     sha256Hex(canonicalJson(frozen.wire)) !== generation.wireHash
   )
     return
+  return { issued, terminal, ticket, generation }
+}
+
+export function reusableDraft(s: SessionImpl, segment: SummarySegment) {
+  return matchingDraft(s, segment, false) !== undefined
+}
+
+export function takeInterruptedSummary(s: SessionImpl, segment: SummarySegment) {
+  const match = matchingDraft(s, segment, true)
+  if (!match) return
+  const { issued, terminal, ticket, generation } = match
   // Only the raw response and original payment proof cross the checkpoint.
   // Citation selection, coverage and the primary wire are rebuilt by structuredReplace.
   s.contextWriter.assertCurrent(ticket)

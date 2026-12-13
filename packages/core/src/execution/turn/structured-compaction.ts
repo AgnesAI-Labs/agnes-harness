@@ -122,14 +122,23 @@ export function rangeLanguage(p: Planning, seqs: readonly number[], instructions
 }
 
 const projectionReserveBytes = 4096
-const fitsEvidence = (evidence: unknown) =>
-  Buffer.byteLength(canonicalJson(evidence)) + projectionReserveBytes <= DEFAULT_JSON_DATA_MAX_BYTES
+const evidenceCapacity = (evidence: unknown) =>
+  (DEFAULT_JSON_DATA_MAX_BYTES - projectionReserveBytes) / Buffer.byteLength(canonicalJson(evidence))
+const fitsEvidence = (evidence: unknown) => evidenceCapacity(evidence) >= 1
 
-function checkEvidenceSize(evidence: unknown) {
-  if (!fitsEvidence(evidence))
+// The measured size only suggests a boundary. The regenerated summary
+// and its complete citation table must pass admission on a fresh ticket.
+export function evidenceBoundary(blocks: readonly SourceBlock[], capacity: number) {
+  return blocks[Math.floor(blocks.length * capacity)]?.origin.seq
+}
+
+function checkEvidenceSize(evidence: unknown, sources?: readonly SourceBlock[]) {
+  const capacity = evidenceCapacity(evidence)
+  if (capacity < 1)
     throw new CoreError('E_BUDGET', 'summary evidence exceeds persistence budget', {
       recovery: 'persistence',
       cut: 'shorter',
+      ...(sources && { evidenceStop: evidenceBoundary(sources, capacity) }),
     })
 }
 
@@ -147,7 +156,7 @@ export function citationCapacity(issued: Issued) {
     modelBlock: { ...minimum.modelBlock, markers },
     refTable: markers.map((source, i) => ({ source, provisionalId: i + 1, ref: null })),
   }
-  return (DEFAULT_JSON_DATA_MAX_BYTES - projectionReserveBytes) / Buffer.byteLength(canonicalJson(evidence))
+  return evidenceCapacity(evidence)
 }
 
 export function planStructured(
@@ -260,7 +269,7 @@ export async function measureMinimum(
   const { refs } = summaryRefs(s, issued, [id])
   const refTable = [...refs].map(([source, ref], i) => ({ source, ref, provisionalId: i + 1 }))
   const summary = { ...minimum, modelBlock, refTable }
-  checkEvidenceSize(summary)
+  checkEvidenceSize(summary, summary.sourceBlocks)
   let reading: Awaited<ReturnType<typeof measureProjection>>
   try {
     reading = await measureProjection(s, issued, summary, true)

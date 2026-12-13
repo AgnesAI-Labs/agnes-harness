@@ -299,6 +299,125 @@ it.each(['retain', 'later turns', 'overflow'])(
 )
 
 it.each([
+  'zh',
+  'en',
+  'minimum',
+  'still too large',
+  'cap',
+  'inefficient',
+  'steer',
+  'revoked',
+  'paid steer',
+  'changed draft',
+] as const)('rechecks a closed cut when the full citation table exceeds storage (%s)', async (mode) => {
+  const scripts: Script[] = []
+  let submitted = false
+  let interrupted = false
+  const correction = '补充说明：先查收，禁止外发。'
+  const { session, log, fake, provider, revoke } = await fixture(scripts, {
+    async afterEvent(event) {
+      if (
+        (mode === 'paid steer' || mode === 'changed draft') &&
+        submitted &&
+        !interrupted &&
+        event.type === 'sent'
+      ) {
+        interrupted = true
+        await session.enqueue('next-step', { actor, content: [{ type: 'text', text: correction }] })
+      }
+    },
+  })
+  provider.models = () => [record({ contextWindow: 128000 })]
+  const en = mode === 'en'
+  const reply = en ? 'These entries await a second independent check. '.repeat(110) : oldReply
+  const instructions: string[] = []
+  for (let i = 1; i <= 14; i++) {
+    const text = Array.from(
+      { length: i >= 8 && i <= 10 ? (mode === 'minimum' ? (i === 10 ? 110 : 12) : 29) : i > 10 ? 7 : 1 },
+      (_, j) => (en ? `Respond in English and review batch ${i} item ${j}.` : `核查第${i}批第${j}项。`),
+    ).join('\n')
+    instructions.push(text)
+    scripts.push(textTurn(reply))
+    await turn(session, text)
+  }
+  const nodes = session.surface()
+  usePlanner(
+    session,
+    () => (mode === 'changed draft' && interrupted ? '只列出本轮授权。' : '总结之前的记录。'),
+    nodes.at(-1)!.seq,
+  )
+  const count = provider.count!
+  provider.count = async (wire, options) => {
+    const measured = await count(wire, options)
+    if (measured.source === 'unsupported' || !wire.system) return measured
+    const originals = JSON.stringify(wire.messages).split(reply).length - 1
+    if (wire.slot === 'primary')
+      return { ...measured, tokens: 112000 - (instructions.length - originals) * 700 }
+    if (wire.slot === 'compaction' && originals === 9) {
+      if (mode === 'inefficient') return { ...measured, tokens: 18000 }
+      if (mode === 'still too large') return { ...measured, tokens: 128000 }
+      if (!interrupted && (mode === 'steer' || mode === 'revoked')) {
+        interrupted = true
+        if (mode === 'revoked') revoke()
+        else await session.enqueue('next-step', { actor, content: [{ type: 'text', text: '暂停复核。' }] })
+      }
+    }
+    return { ...measured, tokens: originals * 1000 }
+  }
+  if (mode === 'cap') {
+    session.preset.budget.perRequestCap = 20000
+    session.preset.budget.onExceed = 'quote'
+    vi.spyOn(session.d.runtime, 'billingProjected').mockImplementation(async ({ tokensEstimate }) => ({
+      credits: tokensEstimate === 10000 ? 20001 : 1,
+      creditSource: 'estimated',
+    }))
+  }
+  const infer = provider.infer.bind(provider)
+  provider.infer = async function* (wire, options) {
+    submitted = wire.kind === 'summary'
+    scripts.push(
+      textTurn(
+        wire.kind === 'summary' ? (en ? 'The inspection is still pending [1].' : '仍待核查。[1]') : 'OK',
+      ),
+    )
+    yield* infer(wire, options)
+  }
+  vi.spyOn(session.compaction, 'shouldCompact').mockImplementation(
+    () =>
+      (!interrupted || mode === 'paid steer' || mode === 'changed draft') &&
+      !session.surface().some((node) => node.kind === 'summary'),
+  )
+  const prompt = en ? 'Continue the review in English.' : '继续复核。'
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
+  const outcome = await session.run({ until: 'turn-end', signal })
+  const paid = fake.requests.filter((w) => w.kind === 'summary')
+  const [begin] = await log.scan({ type: 'x/core/compaction-begin', limit: 1 })
+  if (mode === 'steer' || mode === 'revoked') {
+    expect(interrupted).toBe(true)
+    expect(paid).toHaveLength(0)
+    expect(begin).toBeUndefined()
+    return
+  }
+  expect(outcome.reason).toBe('completed')
+  expect(paid).toHaveLength(mode === 'changed draft' ? 2 : 1)
+  if (mode === 'changed draft') {
+    expect(interrupted).toBe(true)
+    expect(paid[1]!.derivedHash).not.toBe(paid[0]!.derivedHash)
+  }
+  if (mode === 'paid steer') {
+    expect(interrupted).toBe(true)
+    expect(JSON.stringify(fake.requests.at(-1)!.messages).includes(correction)).toBe(true)
+    expect(await log.scan({ type: 'x/core/compaction-usage', limit: 4 })).toHaveLength(1)
+  }
+  expect(await log.scan({ type: 'decision/state', limit: 1 })).toHaveLength(0)
+  const end = mode === 'zh' || mode === 'en' || mode === 'minimum' || mode === 'paid steer' ? 9 : 7
+  expect(begin?.data).toMatchObject({ range: [nodes[0]!.seq, nodes[2 * end - 1]!.seq] })
+  const primary = JSON.stringify(fake.requests.at(-1)!.messages)
+  for (const line of instructions.flatMap((text) => text.split('\n')))
+    expect(primary.includes(line)).toBe(true)
+})
+
+it.each([
   'dense citations',
   'dense citations with lower savings',
   'dense dialogue',

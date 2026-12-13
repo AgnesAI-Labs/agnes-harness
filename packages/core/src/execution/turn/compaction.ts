@@ -20,7 +20,7 @@ import {
   rangePlan,
   resumeAfterInput,
 } from './compaction-commit.js'
-import { compactionCuts } from './compaction-cuts.js'
+import { compactionCuts, priorSummaryAttempts } from './compaction-cuts.js'
 import { engineInput, plannerPayload } from './compaction-input.js'
 import { renderStructured } from './compaction-producer.js'
 import { prepareProjectionContext } from './compaction-projection.js'
@@ -38,6 +38,7 @@ import { closedTable } from './record-excerpt.js'
 import {
   budgetPlanning,
   citationCapacity,
+  evidenceBoundary,
   type Issued,
   issueStructured,
   type Planning,
@@ -52,9 +53,11 @@ import {
   type CompactionPlan,
   callArgsTokens,
   containsString,
+  interruptedRange,
   nodeTokens,
   type Prefix,
   primaryPrefix,
+  reusableDraft,
   SUMMARY_NO_TOOLS_PREAMBLE,
   type SummarySegment,
   summarizeWithRetry,
@@ -562,51 +565,13 @@ async function executePlan(
   return finishCompaction(s, attempt, effect, attempts, signal, op.meta.turn, contextWindow, reserveTokens)
 }
 
-// Only a paid foreground failure in this lane and session can influence the
-// next automatic choice. An adopted summary starts a new history.
-function priorSummaryAttempts(p: Planning) {
-  type Intent = { ticketId: string; requestHash: string; effectId: string }
-  let intent: Intent | undefined
-  let paid = false
-  let rejected: string | undefined
-  let paidInTurn = false
-  for (const { event, origin } of p.history.rows.values()) {
-    if (
-      origin.session !== p.history.session ||
-      origin.incarnation !== p.history.incarnation ||
-      origin.lane !== p.history.lane ||
-      event.origin !== 'system' ||
-      event.trust !== 'trusted'
-    )
-      continue
-    if (event.type === 'x/core/compaction-attempt' && event.seq > (p.trigger ?? 0)) paidInTurn = true
-    if (event.type === 'x/core/context-summary' || event.type === 'x/core/compaction-intent') {
-      intent = event.type === 'x/core/compaction-intent' ? (event.data as Intent) : undefined
-      paid = false
-      rejected = undefined
-    }
-    if (!intent) continue
-    if (event.type === 'x/core/compaction-attempt' && (event.data as Intent).effectId === intent.effectId)
-      paid = true
-    if (event.type !== 'x/core/compaction-ticket-end' || !paid) continue
-    const end = event.data as { ticketId: string; sync?: boolean; reason: string }
-    if (
-      end.sync &&
-      end.ticketId === intent.ticketId &&
-      (end.reason === 'budget' || end.reason === 'invalid-output')
-    )
-      rejected = intent.requestHash
-  }
-  return { rejected, paidInTurn }
-}
-
 async function selectStructuredPlan(
   s: SessionImpl,
   p: Planning,
   initial: Attempt,
   completedThrough?: number,
 ) {
-  const { from, end, through, subrange, completedEnds, nextCut, expand } = compactionCuts(
+  const { from, end, through, subrange, completedEnds, nextCut, smallerCut, expand } = compactionCuts(
     s,
     p,
     initial,
@@ -657,6 +622,12 @@ async function selectStructuredPlan(
         throw new CoreError('E_BUDGET', 'looking for room for cited evidence', {
           recovery: 'persistence',
           cut: 'shorter',
+          ...(!duplicate && {
+            evidenceStop: evidenceBoundary(
+              issued.blocks.filter((b) => issued.citable.has(b.id)),
+              capacity,
+            ),
+          }),
         })
       }
       return { attempt: proposal, segment, capacity }
@@ -680,6 +651,7 @@ async function selectStructuredPlan(
   const compare = async (
     attempt: Attempt,
     nextCut: (issued: Issued, capacity: number) => Attempt | undefined,
+    canRefine = false,
   ) => {
     const first = await prepare(attempt)
     if ('phase' in first || !prior || prior.paidInTurn) return first
@@ -687,7 +659,11 @@ async function selectStructuredPlan(
     const next = nextCut(issued, first.capacity)
     if (!next) return first
     try {
-      const trial = await prepare(next)
+      const trial = await prepare(next).catch((error: unknown) => {
+        const smaller = canRefine && smallerCut(first.attempt, next, error)
+        if (!smaller) throw error
+        return prepare(smaller)
+      })
       if ('phase' in trial) return trial
       const savings = issued.projectedSavings ?? 0
       const gain = trial.attempt.issued.projectedSavings ?? 0
@@ -712,7 +688,11 @@ async function selectStructuredPlan(
             nextInput &&
             gain / nextInput >= savings / input
           : cheaper || efficient
-      if (worthwhile && (await withinSummaryCap(s, trial.segment, first.segment))) return trial
+      // Refinement must not trade away room per token of paid input.
+      const economical =
+        trial.attempt.replace.end === next.replace.end ||
+        (input && nextInput && gain / nextInput >= savings / input)
+      if (worthwhile && economical && (await withinSummaryCap(s, trial.segment, first.segment))) return trial
     } catch (error) {
       if (!expected(error)) throw error
     }
@@ -720,6 +700,22 @@ async function selectStructuredPlan(
   }
   const withinOffer = (attempt: Attempt, at: number) =>
     compare(attempt, (issued, capacity) => expand(at, issued, capacity))
+  const held = prior?.paidInTurn && interruptedRange(s)
+  if (held && (held.startSeq !== initial.replace.start || held.endSeq !== initial.replace.end)) {
+    // A steer can invalidate a draft after it was paid for a shorter cut.
+    // Rebuild that cut only inside the new offer, before issuing any other ticket.
+    const start = p.surface.findIndex((n) => n.seq === held.startSeq)
+    const last = p.surface.findIndex((n) => n.seq === held.endSeq)
+    const replay = start >= from && last >= start && last <= end && subrange(start, last)
+    if (replay) {
+      try {
+        const restored = await prepare(replay, true)
+        if ('phase' in restored || reusableDraft(s, restored.segment)) return restored
+      } catch (error) {
+        if (!expected(error)) throw error
+      }
+    }
+  }
   let upper = end - 1
   let failure: CoreError
   try {
@@ -762,7 +758,11 @@ async function selectStructuredPlan(
       if (attempt) {
         try {
           if (probes + 2 > limit) return await prepare(attempt)
-          return await compare(attempt, (issued, capacity) => nextCut(issued, capacity, cuts, mid, hi))
+          return await compare(
+            attempt,
+            (issued, capacity) => nextCut(issued, capacity, cuts, mid, hi),
+            probes + 3 <= limit,
+          )
         } catch (error) {
           if (!expected(error)) throw error
           direction = (error.detail as { cut?: string } | undefined)?.cut

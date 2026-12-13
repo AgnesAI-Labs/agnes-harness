@@ -6,6 +6,44 @@ import type { Attempt } from './compaction-commit.js'
 import { type CompactionPlan, nodeTokens, summaryRange } from './compaction-summary.js'
 import type { Issued, Planning } from './structured-compaction.js'
 
+// Only a paid foreground failure in this lane and session can influence the
+// next automatic choice. An adopted summary starts a new history.
+export function priorSummaryAttempts(p: Planning) {
+  type Intent = { ticketId: string; requestHash: string; effectId: string }
+  let intent: Intent | undefined
+  let paid = false
+  let rejected: string | undefined
+  let paidInTurn = false
+  for (const { event, origin } of p.history.rows.values()) {
+    if (
+      origin.session !== p.history.session ||
+      origin.incarnation !== p.history.incarnation ||
+      origin.lane !== p.history.lane ||
+      event.origin !== 'system' ||
+      event.trust !== 'trusted'
+    )
+      continue
+    if (event.type === 'x/core/compaction-attempt' && event.seq > (p.trigger ?? 0)) paidInTurn = true
+    if (event.type === 'x/core/context-summary' || event.type === 'x/core/compaction-intent') {
+      intent = event.type === 'x/core/compaction-intent' ? (event.data as Intent) : undefined
+      paid = false
+      rejected = undefined
+    }
+    if (!intent) continue
+    if (event.type === 'x/core/compaction-attempt' && (event.data as Intent).effectId === intent.effectId)
+      paid = true
+    if (event.type !== 'x/core/compaction-ticket-end' || !paid) continue
+    const end = event.data as { ticketId: string; sync?: boolean; reason: string }
+    if (
+      end.sync &&
+      end.ticketId === intent.ticketId &&
+      (end.reason === 'budget' || end.reason === 'invalid-output')
+    )
+      rejected = intent.requestHash
+  }
+  return { rejected, paidInTurn }
+}
+
 /** Candidate ranges never cross a pinned node or the active turn. The engine
  * can offer a later complete boundary for automatic compaction only. */
 export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, completedThrough?: number) {
@@ -35,6 +73,35 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
         .filter(([seq, t]) => t.lane === s.lane && seq <= p.stamps.baseUpto)
         .map(([, t]) => [t.lastAssistantSeq, t.startSeq]),
     ))
+  // Documents and tool exchanges keep their original evidence treatment.
+  function plain(node: Attempt['replace']['nodes'][number]) {
+    const data = node.event.data as {
+      content?: ContentBlock[]
+      stopReason?: string
+      system?: boolean
+      kind?: string
+    }
+    const block = data.content?.[0]
+    if (
+      data.content?.length !== 1 ||
+      block?.type !== 'text' ||
+      block.reference ||
+      data.system ||
+      data.kind === 'runtime_context' ||
+      node.event.trust !== 'trusted' ||
+      initial.argsTokens.has(node.seq) ||
+      p.history.rows.get(node.seq)?.origin.incarnation !== p.history.incarnation
+    )
+      return false
+    if (node.kind === 'user')
+      return (
+        node.event.origin === 'principal' &&
+        node.event.actor.role === 'owner' &&
+        Buffer.byteLength(block.text) <= 2048
+      )
+    return node.kind === 'assistant' && node.event.origin === 'model' && data.stopReason === 'end_turn'
+  }
+
   // An evidence-heavy opening can make even an affordable cut release too
   // little room. Try a later run of completed text exchanges in this offer.
   // Runtime notes are rebuilt, so only estimate the two dialogue messages.
@@ -58,42 +125,17 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
       const node = p.surface[i]!
       if (node.pinned) break
       if (isRebuiltContextNote(node)) continue
-      const data = node.event.data as {
-        content?: ContentBlock[]
-        stopReason?: string
-        system?: boolean
-        kind?: string
-      }
-      const block = data.content?.[0]
-      // A large document may require excerpts. Leave it and any tool
-      // exchange to the normal planner, which owns their evidence.
-      if (
-        data.content?.length !== 1 ||
-        block?.type !== 'text' ||
-        block.reference ||
-        data.system ||
-        data.kind === 'runtime_context' ||
-        node.event.trust !== 'trusted' ||
-        initial.argsTokens.has(node.seq) ||
-        (node.kind === 'user' && Buffer.byteLength(block.text) > 2048) ||
-        p.history.rows.get(node.seq)?.origin.incarnation !== p.history.incarnation
-      ) {
+      if (!plain(node)) {
         reset()
         continue
       }
-      if (node.kind === 'user' && node.event.origin === 'principal' && node.event.actor.role === 'owner') {
+      if (node.kind === 'user') {
         if (opening !== -1) reset()
         opening = i
         continue
       }
       const user = p.surface[opening]
-      if (
-        node.kind !== 'assistant' ||
-        node.event.origin !== 'model' ||
-        data.stopReason !== 'end_turn' ||
-        !user ||
-        turns.get(node.seq) !== user.seq + 1
-      ) {
+      if (!user || turns.get(node.seq) !== user.seq + 1) {
         reset()
         continue
       }
@@ -130,6 +172,54 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
       tokens += nodeTokens(node, initial.argsTokens)
     }
     return { count, tokens }
+  }
+
+  // Try one earlier closed turn of the same unpaid offer. An alternative
+  // start must still cover more actual replies and more estimated reply text.
+  function smallerCut(first: Attempt, offer: Attempt, error: unknown) {
+    if (
+      !p.budget ||
+      (first.issued?.proseRoom ?? Infinity) >= p.budget.reserve ||
+      !(error instanceof CoreError) ||
+      error.code !== 'E_BUDGET' ||
+      error.detail?.recovery !== 'persistence' ||
+      typeof error.detail.evidenceStop !== 'number'
+    )
+      return
+    const stopBefore = error.detail.evidenceStop
+    const { nodes, prefixNodes } = offer.replace
+    const index = nodes.findIndex((node) => node.seq === stopBefore)
+    if (
+      index <= 0 ||
+      prefixNodes ||
+      s.turn?.hardBudgetCap !== undefined ||
+      nodes.some(
+        (node) =>
+          node.pinned ||
+          node.kind === 'summary' ||
+          node.kind === 'tool_result' ||
+          initial.argsTokens.has(node.seq),
+      )
+    )
+      return
+    const start = p.surface.findIndex((node) => node.seq === offer.replace.start)
+    if (start < from || start + index > end) return
+    const ends = completedEnds()
+    for (let i = start + index - 1; i >= start; i--) {
+      if (!ends.has(p.surface[i]!.seq) || p.surface[i + 1]?.kind !== 'user') continue
+      const next = subrange(start, i)
+      if (!next) return
+      // A shorter forecast may still absorb a document that would otherwise
+      // stay visible. Only add the same ordinary text allowed for dialogue.
+      const keep = first.replace.start === next.replace.start ? first.replace.nodes.length : 0
+      if (next.replace.nodes.slice(keep).some((node) => !isRebuiltContextNote(node) && !plain(node))) return
+      if (first.replace.start === next.replace.start)
+        return next.replace.nodes.length > first.replace.nodes.length ? next : undefined
+      const before = replyVolume(first.replace.nodes)
+      const after = replyVolume(next.replace.nodes)
+      if (after.count > before.count && after.tokens > before.tokens) return next
+      return
+    }
   }
 
   function nextCut(
@@ -211,5 +301,5 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
     if (mid < 0) return
     return nextCut(issued, capacity, cuts, mid, cuts.length - 1)
   }
-  return { from, end, through, subrange, completedEnds, nextCut, expand }
+  return { from, end, through, subrange, completedEnds, nextCut, smallerCut, expand }
 }
