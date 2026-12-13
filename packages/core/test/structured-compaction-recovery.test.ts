@@ -422,9 +422,11 @@ it.each([
   'dense citations with lower savings',
   'dense dialogue',
   'rejected request',
+  'rejected alternatives',
   'only range',
   'only range over window',
 ])('finds room for a usable foreground summary before dispatch (%s)', async (pressure) => {
+  const repeat = pressure === 'rejected alternatives'
   const dialogue = pressure === 'dense dialogue'
   const dense = pressure.startsWith('dense ')
   const single = pressure.startsWith('only range')
@@ -467,7 +469,7 @@ it.each([
           malformed ? '未提供可核对的来源。' : '款项还需核对。' + ids.map((m) => `[${m[1]}]`).join(''),
         ),
       )
-      malformed = false
+      malformed = repeat
     } else scripts.push(textTurn('正在核对。'))
     yield* infer(wire, options)
   }
@@ -476,6 +478,25 @@ it.each([
     await turn(session, text)
   }
   if (!dense) await ask('请继续核对之前的款项。')
+  if (repeat) {
+    await ask('修改：继续核查，不要付款。')
+    await ask('禁止外发核对结果。')
+    await ask('请继续。')
+    const paid = fake.requests.filter((w) => w.kind === 'summary')
+    expect(paid).toHaveLength(2)
+    expect(new Set(paid.map((w) => w.derivedHash)).size).toBe(2)
+    expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toEqual([])
+    const visible = JSON.stringify(fake.requests.at(-1)?.messages)
+    for (const note of notes) expect(visible.includes(note)).toBe(true)
+    expect(visible.includes('禁止外发核对结果。')).toBe(true)
+    // If the original and the next answer can no longer fit together, retry becomes necessary.
+    fullInput = 128_000
+    malformed = false
+    await ask('原文仍要保留，请继续核对。')
+    expect(fake.requests.filter((w) => w.kind === 'summary')).toHaveLength(3)
+    expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toHaveLength(1)
+    return
+  }
   if (pressure === 'only range over window') fullInput = 128_000
   await ask('更正：仓库1的第1笔款项不再需要核对。')
   const requests = fake.requests.filter((r) => r.kind === 'summary')

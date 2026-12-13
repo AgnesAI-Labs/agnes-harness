@@ -20,11 +20,17 @@ import {
   rangePlan,
   resumeAfterInput,
 } from './compaction-commit.js'
-import { compactionCuts, priorSummaryAttempts } from './compaction-cuts.js'
+import { compactionCuts, cutRefusal, priorSummaryAttempts } from './compaction-cuts.js'
 import { engineInput, plannerPayload } from './compaction-input.js'
 import { renderStructured } from './compaction-producer.js'
 import { prepareProjectionContext } from './compaction-projection.js'
-import { checkThreshold, finishWithoutPlan, noFittingCut, retainOriginal } from './compaction-threshold.js'
+import {
+  checkThreshold,
+  finishWithoutPlan,
+  noFittingCut,
+  retainOriginal,
+  retainRejectedOriginal,
+} from './compaction-threshold.js'
 import {
   acceptedThreshold,
   compactionSettingsFor,
@@ -38,7 +44,6 @@ import { closedTable } from './record-excerpt.js'
 import {
   budgetPlanning,
   citationCapacity,
-  evidenceBoundary,
   type Issued,
   issueStructured,
   type Planning,
@@ -577,6 +582,7 @@ function structuredCandidates(s: SessionImpl, p: Planning, initial: Attempt) {
     !pendingReplacement(p.history)
   let fallback: Attempt | undefined
   let repeated: Attempt | undefined
+  let declined: string | undefined
   let unchangedSummary: CoreError | undefined
   const prepare = async (attempt: Attempt, final = false) => {
     const opSeq = s.opSeq()
@@ -600,7 +606,7 @@ function structuredCandidates(s: SessionImpl, p: Planning, initial: Attempt) {
     const proposal = { ...attempt, issued }
     try {
       const segment = await renderStructured(s, issued, attempt)
-      const duplicate = !!prior?.rejected && issued.requestHash === prior.rejected
+      const duplicate = !!issued.requestHash && prior?.rejected.has(issued.requestHash)
       const capacity = automatic && !final && !duplicate ? citationCapacity(issued) : 1
       if (automatic && !final && (duplicate || capacity < 1)) {
         // Look for a smaller eligible cut before spending. If none fits, reissue
@@ -609,17 +615,17 @@ function structuredCandidates(s: SessionImpl, p: Planning, initial: Attempt) {
           // Never suppress the only viable attempt if the original may overflow.
           // noFittingCut measures again before retaining it and releasing the reserve.
           if (!issued.originalFits || !canRetain) repeated ??= attempt
+          else if (!prior?.paidInTurn) {
+            // Both the offer and an alternative have failed on these exact inputs.
+            // Keep the original if safe instead of buying successively smaller cuts.
+            if (declined && declined !== issued.requestHash) {
+              const kept = await retainRejectedOriginal(s, p, issued.minimumOutput?.routeFingerprint)
+              if (kept) return kept
+            }
+            declined = issued.requestHash
+          }
         } else fallback ??= attempt
-        throw new CoreError('E_BUDGET', 'looking for room for cited evidence', {
-          recovery: 'persistence',
-          cut: 'shorter',
-          ...(!duplicate && {
-            evidenceStop: evidenceBoundary(
-              issued.blocks.filter((b) => issued.citable.has(b.id)),
-              capacity,
-            ),
-          }),
-        })
+        throw cutRefusal(issued, duplicate ? { rejected: !!declined } : { capacity })
       }
       return { attempt: proposal, segment, capacity }
     } catch (error) {

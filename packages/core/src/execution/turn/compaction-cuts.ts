@@ -4,7 +4,7 @@ import { isRebuiltContextNote } from '../../request/derive.js'
 import type { SessionImpl } from '../../step/session.js'
 import type { Attempt } from './compaction-commit.js'
 import { type CompactionPlan, nodeTokens, summaryRange } from './compaction-summary.js'
-import type { Issued, Planning } from './structured-compaction.js'
+import { evidenceBoundary, type Issued, type Planning } from './structured-compaction.js'
 
 // Only a paid foreground failure in this lane and session can influence the
 // next automatic choice. An adopted summary starts a new history.
@@ -12,7 +12,7 @@ export function priorSummaryAttempts(p: Planning) {
   type Intent = { ticketId: string; requestHash: string; effectId: string }
   let intent: Intent | undefined
   let paid = false
-  let rejected: string | undefined
+  const rejected = new Set<string>()
   let paidInTurn = false
   for (const { event, origin } of p.history.rows.values()) {
     if (
@@ -27,7 +27,7 @@ export function priorSummaryAttempts(p: Planning) {
     if (event.type === 'x/core/context-summary' || event.type === 'x/core/compaction-intent') {
       intent = event.type === 'x/core/compaction-intent' ? (event.data as Intent) : undefined
       paid = false
-      rejected = undefined
+      if (!intent) rejected.clear()
     }
     if (!intent) continue
     if (event.type === 'x/core/compaction-attempt' && (event.data as Intent).effectId === intent.effectId)
@@ -39,9 +39,27 @@ export function priorSummaryAttempts(p: Planning) {
       end.ticketId === intent.ticketId &&
       (end.reason === 'budget' || end.reason === 'invalid-output')
     )
-      rejected = intent.requestHash
+      rejected.add(intent.requestHash)
   }
   return { rejected, paidInTurn }
+}
+
+/** Evidence capacity and an already rejected request both require a different cut. */
+export function cutRefusal(issued: Issued, reason: { capacity: number } | { rejected: boolean }) {
+  const detail =
+    'capacity' in reason
+      ? {
+          evidenceStop: evidenceBoundary(
+            issued.blocks.filter((b) => issued.citable.has(b.id)),
+            reason.capacity,
+          ),
+        }
+      : reason
+  return new CoreError('E_BUDGET', 'looking for room for cited evidence', {
+    recovery: 'persistence',
+    cut: 'shorter',
+    ...detail,
+  })
 }
 
 // Documents and tool exchanges keep their original evidence treatment.
@@ -182,11 +200,16 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
       (first.issued?.proseRoom ?? Infinity) >= p.budget.reserve ||
       !(error instanceof CoreError) ||
       error.code !== 'E_BUDGET' ||
-      error.detail?.recovery !== 'persistence' ||
-      typeof error.detail.evidenceStop !== 'number'
+      error.detail?.recovery !== 'persistence'
     )
       return
-    const stopBefore = error.detail.evidenceStop
+    // A rejected later run may still yield a useful, different request.
+    // Compare only its preceding closed turn. Do not shorten the cheap prefix.
+    const stopBefore =
+      error.detail.rejected && first.replace.start !== offer.replace.start
+        ? offer.replace.end
+        : error.detail.evidenceStop
+    if (typeof stopBefore !== 'number') return
     const { nodes, prefixNodes } = offer.replace
     const index = nodes.findIndex((node) => node.seq === stopBefore)
     if (

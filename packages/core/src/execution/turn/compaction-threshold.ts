@@ -9,7 +9,7 @@ import { contextConfigHash } from '../../step/context-writer.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import { type Attempt, currentCompaction, leaveWithoutEffect } from './compaction-commit.js'
 import { primaryProjection } from './compaction-projection.js'
-import { deferRetry } from './compaction-retry.js'
+import { deferRetry, fitsAfterFailure, rememberRetainedFailure } from './compaction-retry.js'
 import { acceptedThreshold, compactionTriggerTokens, contextTokens, lastCacheHint } from './gate.js'
 import { turnLanguage } from './inference.js'
 import type { Planning } from './structured-compaction.js'
@@ -32,6 +32,29 @@ export async function retainOriginal(
   } catch (error) {
     return thresholdFailure(s, op, planning, error)
   }
+}
+
+/** No new failure occurred. Recheck the full input, tool exchange and actual output
+ * before releasing just the planning reserve for the original request. */
+export async function retainRejectedOriginal(s: SessionImpl, p: Planning, route: string | undefined) {
+  const op = s.op()
+  if (!route || op?.phase.kind !== 'compaction' || op.phase.effectIds?.length) return
+  const seq = s.opSeq()
+  const reading = await primaryProjection(s, p, p.surface)
+  if (
+    s.opSeq() !== seq ||
+    !acceptedThreshold(s, op.phase) ||
+    s.admittedInputStamp !== p.stamps.admittedInputStamp ||
+    s.surface() !== p.surface ||
+    !fitsAfterFailure(s, p, op.phase, reading)
+  )
+    return
+  const step = await retainOriginal(s, op, op.phase, p, true)
+  // The closing checkpoint shares the same failed proposals. Recheck its
+  // output and tools before deferring, just as after an unusable draft.
+  if (s.op()?.phase.kind === 'checkpoint' && s.op()?.meta.triggerSeq === p.trigger)
+    rememberRetainedFailure(s, p, reading, route, undefined)
+  return step
 }
 
 export async function checkThreshold(

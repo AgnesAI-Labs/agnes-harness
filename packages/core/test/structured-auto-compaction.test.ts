@@ -2922,13 +2922,28 @@ it.each([
   },
 )
 
-it.each(['benefit', 'insufficient', 'cap', 'steer', 'during quote', 'authority'] as const)(
+it.each([
+  'benefit',
+  'retry',
+  'retry declined',
+  'insufficient',
+  'cap',
+  'steer',
+  'during quote',
+  'authority',
+] as const)(
   'compares a later completed range when the oldest valid range releases little room (%s)',
   async (mode) => {
     const tasks = Array.from({ length: 16 }, (_, i) => `复核批次 ${i + 1}，禁止外发。`)
     const steer = '停止压缩，保留工作记录。'
     let moved = false
+    const retry = mode === 'retry' || mode === 'retry declined'
+    let completed = tasks.length
+    let refuse = retry
     const { s, turn, requests, log, changeAuthority } = await setup({
+      get output() {
+        return refuse ? '引用无效。[9999]' : '进展：保留委托原文。[1]'
+      },
       response: '状态已校对。'.repeat(88),
       count: async (wire) => {
         const originals = wire.messages.filter(
@@ -2936,7 +2951,7 @@ it.each(['benefit', 'insufficient', 'cap', 'steer', 'during quote', 'authority']
         ).length
         let tokens = offlineCount(wire)
         if (wire.slot === 'primary' && wire.system) {
-          const removed = tasks.length - originals
+          const removed = completed - originals
           tokens = 28600 - (removed <= 4 ? removed * 180 : 5000)
         }
         if (wire.slot === 'compaction' && wire.system) {
@@ -2994,8 +3009,29 @@ it.each(['benefit', 'insufficient', 'cap', 'steer', 'during quote', 'authority']
       expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toEqual([])
       return
     }
+    if (retry) {
+      await turn('保留检查记录。')
+      completed++
+      expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
+      refuse = mode === 'retry declined'
+    }
     await turn(current)
+    completed++
+    if (mode === 'retry declined') await turn('禁止操作，继续核对。')
     const paid = requests.filter((w) => w.kind === 'summary')
+    if (retry) {
+      expect(paid).toHaveLength(2)
+      const [first, second] = paid
+      if (!first || !second) throw new Error('missing paid summary')
+      expect(second.derivedHash).not.toBe(first.derivedHash)
+      const replies = (request: typeof first) => request.messages.filter((m) => m.role === 'assistant').length
+      expect(replies(second)).toBe(replies(first) - 1)
+      expect(JSON.stringify(second.messages)).not.toContain(tasks.at(0))
+      expect(await log.scan({ type: 'x/core/context-summary', limit: 2 })).toHaveLength(refuse ? 0 : 1)
+      const visible = JSON.stringify(requests.at(-1)?.messages)
+      for (const text of [...tasks, current]) expect(visible.includes(text)).toBe(true)
+      return
+    }
     const interrupted = mode === 'steer' || mode === 'during quote'
     expect(paid).toHaveLength(interrupted ? 0 : 1)
     expect(await log.scan({ type: 'decision/state', limit: 1 })).toEqual([])
