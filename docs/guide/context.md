@@ -100,6 +100,8 @@ After a summary service failure within a tool turn, Core can reuse the last repo
 
 If automatic compaction cannot find a safe split, the summary service fails, or its answer lacks valid sources, Core checks whether the full conversation and the next output still fit. When they fit, it keeps the original history. Otherwise it checks a cited excerpt, including the notice about missing details, against the available space. A notice tells you which version was kept. After a temporary service failure, foreground automatic compaction can pause retries for up to eight turns while the original still fits. A manual request or renewed window pressure can trigger another attempt sooner. If the active input itself cannot fit, split the material into smaller messages and include the instructions with the first part.
 
+Repeated rows of IDs and numbers count once per consecutive layout when inferring the language of an ambiguous report. The text and citation ranges stay intact. If Core has no suitable summary language at an automatic checkpoint, it checks whether the original conversation and next reply still fit. If the window is too small, split the material or use a larger context window.
+
 ### Checking a source
 
 A citation identifies a source in the current session view. Document section numbers are separate. Unknown citations and entries beyond the citation limit can be omitted, and coverage is marked partial. When `scoped-v1` and the built-in history reader are available, use `session_ref_read` with `snapshot` to verify the cited passage and version. A snapshot establishes what was recorded then. An unverified current version cannot establish the live state.

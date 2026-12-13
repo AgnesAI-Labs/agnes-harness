@@ -426,6 +426,7 @@ async function executePlan(
       if (error instanceof CoreError && (error.code === 'E_BUDGET' || error.code === 'E_ENVELOPE')) {
         if (
           error.detail?.keepRefusal !== undefined ||
+          error.detail?.recovery === 'summary-language' ||
           (error.code === 'E_BUDGET' &&
             (error.detail?.recovery === 'primary-window' ||
               error.detail?.recovery === 'visible-minimum' ||

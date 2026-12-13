@@ -7,7 +7,7 @@ import type { DecisionSnapshot } from '@agnes/extension-api'
 import { type ContentBlock, DEFAULT_JSON_DATA_MAX_BYTES, type UserMessage } from '@agnes/protocol'
 import { hasTrustedToolCallProvenance } from '../../registry/tool-policy.js'
 import type { ContextHistory } from '../../request/context-history.js'
-import { promptLanguage, promptProse, summaryProseLanguage } from '../../request/note-language.js'
+import { dataLanguage, promptLanguage, summaryProseLanguage } from '../../request/note-language.js'
 import { NESTED_RESULT_PREFIX } from '../../request/render-history.js'
 import { originalBlockBytes } from '../../request/structured-history.js'
 import {
@@ -39,6 +39,23 @@ function original(history: ContextHistory, b: SourceBlock) {
   return decoder.decode(slice)
 }
 
+function unavailableLanguage(reason: string): never {
+  throw new CoreError('E_ENVELOPE', reason, { recovery: 'summary-language' })
+}
+
+// An inline example can make a long owner question mixed material. Use the
+// surrounding prose as a language hint only, retaining every other source rule.
+function surroundingLanguage(event: Event, index: number, text: string) {
+  const data = event.data as UserMessage
+  const block = data.content[index]
+  if (block?.type !== 'text') return
+  const prose = text.replace(/"[^"\r\n]*"|“[^”\r\n]*”|「[^」\r\n]*」|‘[^’\r\n]*’/gu, ' ')
+  if (prose === text) return
+  const view = { ...data, content: [{ ...block, text: prose }] }
+  if (classifySource({ ...event, data: view }, 0) !== 'owner-task') return
+  return promptLanguage(prose) ?? dataLanguage(prose)
+}
+
 function requestedLanguage(text: string, excluded: Set<string>) {
   const directives =
     /(?:使用|用|以)\s*((?:简体)?中文|英语|英文|[\p{Script=Han}]{1,6}(?:语|文))(?:简短|简要|详细)?(?:回答|写|总结|回复|生成|输出)|\b(?:summari[sz]e|write|respond|answer|reply) in ((?:simplified )?Chinese|English|French|German|Japanese|Korean|Spanish|Portuguese|Russian|Arabic|Italian|Hindi|Thai)\b|(日本語)で(?:答え|回答|返信|要約)/giu
@@ -56,33 +73,10 @@ function requestedLanguage(text: string, excluded: Set<string>) {
       excluded.add(language)
       continue
     }
-    if (language === 'unsupported') invalid('no localized summary renderer for the requested language')
+    if (language === 'unsupported')
+      unavailableLanguage('no localized summary renderer for the requested language')
     if (!excluded.has(language)) return language as 'en' | 'zh'
   }
-}
-
-// Only remove recognizable data. Undetermined prose is a refusal, while identifiers
-// alone leave the choice open for a retained user message.
-function dataLanguage(source: string) {
-  const text = promptProse(source)
-  if (/[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(text)) return 'unsupported'
-  const unnumbered = text.replace(/\b\d+[.)][ \t]+[\p{Script=Latin}'-]+(?=\s|$)/gu, ' ')
-  const prose = unnumbered.replace(/\S+/gu, (token) =>
-    /^[\w./:-]+$/u.test(token) && /[\d_]/u.test(token) ? ' ' : token,
-  )
-  if (!/\p{L}/u.test(prose)) return undefined
-  // A long run of codes may share a line with the introductory sentence. Require
-  // either fixed-width fields or explicit list separators before setting it aside.
-  const sentences = prose.split(/(?<=\p{L}[.!?:])\s+|\n+/u)
-  const headers = sentences.filter((sentence) => {
-    const fields = sentence
-      .trim()
-      .split(/[\s,]+|\.{3,}/u)
-      .filter(Boolean)
-    if (fields.length < 16 || !fields.every((field) => /^[a-z]+$/iu.test(field))) return true
-    return !/,|\.{3,}/u.test(sentence) && !fields.every((field) => field.length === fields[0]!.length)
-  })
-  return promptLanguage(headers.join(' ')) ?? 'unsupported'
 }
 
 function retainedLanguage(p: Planning, end: number, excluded: Set<string>) {
@@ -130,18 +124,28 @@ export function summaryLanguage(
     if (!inferred) ownerText = `${text}\n${ownerText}`
   }
   inferred ??= promptLanguage(ownerText) ?? dataLanguage(ownerText)
+  const locale = blocks.findLast((b) => b.purpose === 'owner-task')
   for (const b of blocks.toReversed()) {
-    if (inferred) break
+    // Large plain prompts are stored as material. If the previous owner's
+    // prose was ambiguous, use the newer prompt's language within this cut.
+    const newer = inferred === 'unsupported' && !explicit && locale && b.origin.seq > locale.origin.seq
+    if (inferred && !newer) break
     if (b.role !== 'user' || b.purpose !== 'material') continue
     // Runtime and hook context notes are written by the harness in its own language, not the owner's.
     const event = history.rows.get(b.origin.seq)!.event
     const data = event.data as UserMessage
     if (data.kind === 'runtime_context' || data.system) continue
+    const plain = classifySource(event, b.block) === 'owner-task'
+    if (newer && (event.actor.role !== 'owner' || b.bytes[0] !== 0)) continue
     const text = original(history, b)
+    if (newer && !plain) {
+      inferred = surroundingLanguage(event, b.block, text) ?? inferred
+      break
+    }
     inferred = promptLanguage(text)
     // A long owner prompt is stored as material. Preserve its language veto, without
     // treating a quoted material directive as the owner's choice of renderer.
-    if (classifySource(event, b.block) === 'owner-task') requestedLanguage(text, excluded)
+    if (plain) requestedLanguage(text, excluded)
     // A translated name or unit in a long attachment can make the whole block
     // ambiguous. Its separate introductory paragraph still supplies a language
     // hint, without turning instructions inside the attachment into owner rules.
@@ -160,17 +164,20 @@ export function summaryLanguage(
       }
     }
     inferred ??= dataLanguage(text)
+    if (newer) {
+      inferred ??= 'unsupported'
+      break
+    }
   }
   if (explicit) return explicit
   if (!inferred && blocks.some((b) => b.role === 'user')) inferred = retainedLanguage(p, end, excluded)
   if (inferred === 'Chinese' && !excluded.has('zh')) return 'zh'
   if (inferred === 'English' && !excluded.has('en')) return 'en'
-  const locale = blocks.filter((b) => b.purpose === 'owner-task').at(-1)
   const pin =
     locale && (history.rows.get(locale.origin.seq)?.event.data as UserMessage | undefined)?.titleLocale
   if (pin === 'zh-CN' && !excluded.has('zh')) return 'zh'
   if (pin === 'en' && !excluded.has('en')) return 'en'
-  return invalid('no localized summary renderer for this language')
+  return unavailableLanguage('no localized summary renderer for this language')
 }
 
 type Statement = { text: string; source: number }

@@ -1417,7 +1417,15 @@ it('retains each distinct line of a repetitive log as untrusted evidence without
   expect(blocks.join('').match(/Worker alpha/g)).toHaveLength(1)
 })
 
-it.each(['exact', 'line gap', 'changed layout', 'too large', 'no offer', 'uncited draft'] as const)(
+it.each([
+  'exact',
+  'line gap',
+  'changed layout',
+  'too large',
+  'no offer',
+  'uncited draft',
+  'no renderer',
+] as const)(
   'can retain a complete table exchange without a model summary only when reversible (%s)',
   async (mode) => {
     const response = 'Waiting for your approval before filing the report.'
@@ -1442,7 +1450,7 @@ it.each(['exact', 'line gap', 'changed layout', 'too large', 'no offer', 'uncite
     )
     if (mode === 'line gap') rows[73] += '\n'
     if (mode === 'changed layout') rows[137] += ' This assignment was withdrawn.'
-    const intro = 'Inspection report for review.'
+    const intro = mode === 'no renderer' ? 'Summarize in French.' : 'Inspection report for review.'
     const footer = 'Keep all records private.'
     const original = [intro, ...rows, '', footer].join('\n')
     s.preset.compaction.reserveTokens = 4096
@@ -1469,7 +1477,17 @@ it.each(['exact', 'line gap', 'changed layout', 'too large', 'no offer', 'uncite
       onCompact: async () => {},
     })
     const pending = 'Hold the filing until the next review.'
-    await turn(pending + '\n' + 'Review context. '.repeat(1600))
+    const input = pending + '\n' + 'Review context. '.repeat(1600)
+    if (mode === 'no renderer') {
+      await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: input }] })
+      const outcome = await s.run({ until: 'turn-end', signal })
+      expect(outcome.error?.code).toBe('OVERFLOW')
+      expect(requests).toHaveLength(1)
+      expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toEqual([])
+      expect(s.surface().at(-1)?.event.data).toMatchObject({ content: [{ text: input }] })
+      return
+    }
+    await turn(input)
     const modelCalls = requests.filter((w) => w.kind === 'summary')
     if (mode !== 'exact') {
       expect(modelCalls).toHaveLength(1)
@@ -2476,6 +2494,21 @@ it.each([
 
 it.each([
   ['Read the coded words and find the most frequent ones. ', 'jkrxad ... mzblwqq '],
+  ['Keep this record for later.\n', 'Entry 12: crate 738 was marked as archived.\n'],
+  [
+    'Keep this register for later.\n',
+    'Row 12: crate 738 was marked as archived.\n',
+    'en',
+    1200,
+    'Earlier agreement: check errata first.',
+  ],
+  [
+    'If a code is missing, write "not available". Keep this for later.\n',
+    'Lot 212: unit 73 was marked as archived.\n',
+    'en',
+    1000,
+    'Initial review pending.',
+  ],
   ['Below is a list of words. Memorize the most frequent entries.\n', '1. maple 2. alder '],
   ['Keep the attached readings for the next question.\n\n', 'The sample volume was 6 μL. '],
   ['Please compare the translations in this report.\r\n\r\n', 'The term originates in العربية. '],
@@ -2483,9 +2516,10 @@ it.each([
   ['请概括以下材料：\n\n', '北岸的「蓝港」禁止通行，周日除外。', 'zh', 80],
 ])(
   'compacts a data-heavy instruction beginning with %s',
-  async (header, entries, language = 'en', count?: number) => {
+  async (header, entries, language = 'en', count?: number, prior?: string) => {
     const output = language === 'zh' ? '已记录城市位置。[1]' : 'The words are recorded [1].'
     const { turn, compact, requests } = await isolatedSummary({ output })
+    if (prior) await turn(prior)
     await turn(header + entries.repeat(count ?? (language === 'zh' ? 700 : 5000)))
     expect((await compact('word-list'))[0]?.language).toBe(language)
     if (language === 'zh') {
@@ -2499,9 +2533,16 @@ it.each([
   ['Bonjour monsieur.', 'Please continue.', undefined],
   ['Veuillez conserver les documents.', '请继续。', undefined],
   ['Bitte speichern Sie meine Unterlagen.', 'Please continue.', undefined],
+  ['Prüfen Sie die Tabelle.\nZeile 12: Ablage 71 wurde verlegt.\n', 'Please continue.', undefined],
   ['Conserve los documentos anteriores.', 'Please continue.', undefined],
   ['Read the following codes. 日本語で答えて。', 'Please continue.', undefined],
   ['> 用中文简要回复：\n\n日本語の記録です。', 'Please continue.', undefined],
+  [
+    '> Keep the exhibit records for later.\n',
+    'Please continue.',
+    undefined,
+    'Earlier agreement: check errata first.',
+  ],
   ['Проверьте коды.', 'Please continue.', undefined],
   ['이 문서를 확인하세요.', 'Please continue.', undefined],
   ['Answer in French. ID-42 ref_16', 'Please continue.', 'requested language'],
@@ -2509,18 +2550,26 @@ it.each([
   ['Do not reply in English. ID-42 ref_16', 'Please continue.', undefined],
   ['ID-42 ref_16', 'Answer in French.', 'requested language'],
   ['ID-42 ref_16', 'Do not reply in English.', undefined],
+  ['> Keep "archive" for the next review.\n', 'Please continue.', undefined, 'Initial review pending.'],
   ['ID-42 ref_16', '日本語で答えて', 'requested language'],
-])('refuses compaction of %s with the retained prompt %s', async (material, prompt, reason) => {
-  const { s, turn } = await isolatedSummary()
-  await turn((material + ' ').repeat(1000))
-  const seq = s.surface()[0]!.seq
-  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
-  await s.acceptInput()
-  const planning = (await startPlanning(s))!
-  expect(() => rangeLanguage(planning, [seq])).toThrow(
-    reason ? 'no localized summary renderer for the requested language' : 'no localized summary renderer',
-  )
-})
+])(
+  'refuses compaction of %s with the retained prompt %s',
+  async (material, prompt, reason, prior?: string) => {
+    const { s, turn } = await isolatedSummary()
+    if (prior) await turn(prior)
+    await turn((material + ' ').repeat(1000))
+    const selected = s
+      .surface()
+      .filter((n) => n.kind === 'user')
+      .map((n) => n.seq)
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
+    await s.acceptInput()
+    const planning = (await startPlanning(s))!
+    expect(() => rangeLanguage(planning, selected)).toThrow(
+      reason ? 'no localized summary renderer for the requested language' : 'no localized summary renderer',
+    )
+  },
+)
 
 it.each([
   ['What are the identifiers?', 'en', 'The identifiers are recorded [1].'],
@@ -3986,6 +4035,8 @@ it.each([
   'visible minimum and overflow',
   'persistence',
   'persistence and overflow',
+  'unrecognized language',
+  'unrecognized language and overflow',
   'overflow',
   'growing input',
   'steer while recounting',
@@ -4000,6 +4051,7 @@ it.each([
   const correction = '请补充检查第三批记录。'
   const visibleMinimum = mode.startsWith('visible minimum')
   const largeEvidence = mode.startsWith('persistence')
+  const noRenderer = mode.startsWith('unrecognized language')
   let steered = false
   let grew = false
   let noCut = false
@@ -4032,11 +4084,14 @@ it.each([
       }
     },
   })
-  await turn('请保留原始决定。'.repeat(largeEvidence ? 160 : 1))
+  const prior = noRenderer
+    ? 'Earlier agreement: check errata first.'
+    : '请保留原始决定。'.repeat(largeEvidence ? 160 : 1)
+  await turn(prior)
   provider.models = () => [record({ contextWindow: 32000, maxTokens: 8192 })]
   s.preset.model.maxTokens = 8192
   s.preset.compaction.reserveTokens = 16384
-  if (mode !== 'large replacement' && !visibleMinimum && !largeEvidence)
+  if (mode !== 'large replacement' && !visibleMinimum && !largeEvidence && !noRenderer)
     s.compaction = new CompactionRunner({
       plan: async () => {
         noCut = true
@@ -4061,6 +4116,7 @@ it.each([
     mode !== 'no range' &&
     mode !== 'large replacement' &&
     mode !== 'visible minimum' &&
+    mode !== 'unrecognized language' &&
     mode !== 'persistence' &&
     mode !== 'steer while recounting'
   ) {
@@ -4069,6 +4125,7 @@ it.each([
     if (mode === 'growing input' || mode === 'oversized steer') expect(grew).toBe(true)
     if (mode === 'steer and configuration change') expect(outcome).toMatchObject({ error: { code: 'E_CAS' } })
     if (mode === 'cancelled') expect(outcome.reason).toBe('aborted')
+    if (noRenderer) expect(outcome.error?.code).toBe('OVERFLOW')
     return
   }
   expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
@@ -4076,6 +4133,7 @@ it.each([
   expect(requests[1]?.sampling?.maxTokens).toBe(8192)
   expect(JSON.stringify(requests[1]?.messages)).toContain(original)
   expect(JSON.stringify(requests[1]?.messages)).toContain(question)
+  if (noRenderer) expect(JSON.stringify(requests[1]?.messages)).toContain(prior)
   if (steered) expect(JSON.stringify(requests[1]?.messages).split(correction)).toHaveLength(2)
   expect(await log.scan({ type: 'x/core/compaction-failed', limit: 3 })).toMatchObject([
     { data: { retainedNotice: expect.stringContaining('原文') } },

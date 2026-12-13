@@ -158,9 +158,9 @@ export async function noFittingCut(
       // The refusal stays visible. If that leaves no safe room, tell the
       // owner how to reduce the input instead of reporting an approval error.
       const reason =
-        failure.detail?.keepRefusal === undefined
+        failure.detail?.keepRefusal === undefined && failure.detail?.recovery !== 'summary-language'
           ? failure
-          : new CoreError('E_BUDGET', 'retained exchange exceeds the primary window', {
+          : new CoreError('E_BUDGET', 'original input exceeds the primary window', {
               recovery: 'primary-window',
             })
       return leaveWithoutEffect(s, op, reason)

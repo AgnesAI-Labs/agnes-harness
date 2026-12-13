@@ -31,10 +31,11 @@ export async function closedTable(
   try {
     return await tableExchange(s, output.plan, base, p)
   } catch (error) {
-    // A size refusal before publication can fall back to the original plan.
+    // A table that does not fit or has no renderer can still use the ordinary plan.
     if (
       error instanceof CoreError &&
-      error.code === 'E_BUDGET' &&
+      (error.code === 'E_BUDGET' ||
+        (error.code === 'E_ENVELOPE' && error.detail?.recovery === 'summary-language')) &&
       s.surface() === p.surface &&
       s.op()?.phase.kind === 'compaction'
     )

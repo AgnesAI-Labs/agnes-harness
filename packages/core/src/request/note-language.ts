@@ -90,3 +90,40 @@ export function summaryProseLanguage(text: string) {
   const latin = count ? prose.replace(other, ' ') : prose
   return (count ? promptLanguage(latin) : undefined) ?? (hasEnglishEntries(latin) ? 'English' : undefined)
 }
+
+// Only remove recognizable data. Undetermined prose is a refusal, while identifiers
+// alone leave the choice open for a retained user message.
+export function dataLanguage(source: string) {
+  const text = promptProse(source)
+  if (/[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(text)) return 'unsupported'
+  // Repeated numeric rows should not drown out the surrounding request.
+  // Count their wording once per run for detection only. Never alter the source.
+  let previous: string | undefined
+  const proseRows = text.split('\n').filter((line) => {
+    let fields = 0
+    const shape = line.replace(/\d+/gu, () => {
+      fields++
+      return '#'
+    })
+    if (fields > 1 && previous === shape) return false
+    previous = fields > 1 ? shape : undefined
+    return true
+  })
+  const unnumbered = proseRows.join('\n').replace(/\b\d+[.)][ \t]+[\p{Script=Latin}'-]+(?=\s|$)/gu, ' ')
+  const prose = unnumbered.replace(/\S+/gu, (token) =>
+    /^[\w./:-]+$/u.test(token) && /[\d_]/u.test(token) ? ' ' : token,
+  )
+  if (!/\p{L}/u.test(prose)) return undefined
+  // A long run of codes may share a line with the introductory sentence. Require
+  // either fixed-width fields or explicit list separators before setting it aside.
+  const sentences = prose.split(/(?<=\p{L}[.!?:])\s+|\n+/u)
+  const headers = sentences.filter((sentence) => {
+    const fields = sentence
+      .trim()
+      .split(/[\s,]+|\.{3,}/u)
+      .filter(Boolean)
+    if (fields.length < 16 || !fields.every((field) => /^[a-z]+$/iu.test(field))) return true
+    return !/,|\.{3,}/u.test(sentence) && !fields.every((field) => field.length === fields[0]!.length)
+  })
+  return promptLanguage(headers.join(' ')) ?? 'unsupported'
+}
