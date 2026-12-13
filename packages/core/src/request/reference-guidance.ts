@@ -187,17 +187,23 @@ export function referenceGuidance(
   const match = matchingReferences(history, surface, block.text, verify ? trigger : 0, opened)
   if (!match) return
   const matches = match.groups
-  if (match.inView)
+  const progress = repeated
+    ? 'The same snapshot was requested again.'
+    : requested.size > 1
+      ? `${requested.size} distinct citations requested in this turn.`
+      : ''
+  if (first && !match.inView && !matches.length) return
+  if (match.inView || (!matches.length && match.visible)) {
+    const source = match.inView
+      ? 'A visible user message contains matching wording.'
+      : 'The wording matches an original user passage already quoted here.'
     return {
       prefix,
-      text: 'A visible user message contains matching wording. Check it and later corrections first. The message may not have a citation. Do not substitute an unrelated reference.',
+      text: progress
+        ? `${progress} ${source} Check later corrections and stop scanning for a citation number. If the visible text answers the question, use it and say if it has no reference. Open another snapshot only for a specific unresolved detail.`
+        : `${source} Check it and later corrections first. The message may not have a citation. Do not substitute an unrelated reference.`,
     }
-  if (first && !matches.length) return
-  if (!matches.length && match.visible)
-    return {
-      prefix,
-      text: 'The wording matches an original user passage already quoted here. Check that passage and later corrections. Do not substitute an unrelated citation for missing evidence.',
-    }
+  }
   if (!matches.length && (afterMiss || (loaded && requested.size === 1 && !repeated))) return
   const limit = matches.length === 1 ? 8 : 4
   const remaining = repeated
@@ -226,10 +232,7 @@ export function referenceGuidance(
         remaining.join(' ') +
         '. Check later corrections. For verification, load session_ref_read with tool_describe and open the relevant snapshot.',
     }
-  if (!remaining.length && (repeated || requested.size > 1)) {
-    const progress = repeated
-      ? 'The same snapshot was requested again.'
-      : `${requested.size} distinct citations requested in this turn.`
+  if (!remaining.length && progress) {
     return {
       prefix,
       text: `${progress} Continue for a specific verification or a new lead. If recent reads added no relevant evidence, stop scanning, answer from supported facts and state the gap.`,

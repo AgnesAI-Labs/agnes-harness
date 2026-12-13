@@ -581,8 +581,19 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   await ask('Which red maple estimates did we discuss?')
   expect(hint()).toContain('No clear wording match')
   await ask('The blue cedar renewal kit needs a waterproof yellow satchel.')
+  const visibleStart = fake.calls
+  scripts[visibleStart] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
+  scripts[visibleStart + 1] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot', pageBytes: 13 })
+  scripts[visibleStart + 2] = toolTurn(name, { cursor: 'next-page' })
+  scripts[visibleStart + 3] = textTurn('done')
   await ask('Please cite the original. What colour should the waterproof blue cedar renewal satchel be?')
-  expect(hint()).toContain('visible user message')
+  const visibleHints = fake.requests
+    .slice(visibleStart)
+    .map((r) => JSON.stringify(r.messages).split('History guidance. ')[1] ?? '')
+  expect(visibleHints[0]).toContain('visible user message')
+  expect(visibleHints[2]).toContain('returned cursor')
+  expect(visibleHints[2]).not.toContain('stop scanning')
+  expect(hint()).toMatch(/2 distinct.*visible user message.*stop scanning/i)
   expect(hint()).not.toMatch(/yellow|r1\./)
   scripts[fake.calls] = miss
   scripts[fake.calls + 1] = textTurn('done')
