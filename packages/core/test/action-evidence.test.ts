@@ -163,14 +163,20 @@ it.each([
   expect(deltas).toEqual(['visible'])
 })
 
-it('keeps a draft local even if the model attempts delivery, then accepts an explicit post', async () => {
+it('keeps drafts local before and after a confirmed post, even across reopen', async () => {
   const received: unknown[] = []
   const draft = { target: 'thread-7', body: 'Thanks for the update.' }
   const post = toolTurn('comment', draft)
-  const { session, fake } = await fixture([post, textTurn(draft.body), post, textTurn(marker)], {
-    tool: writer(received),
-    action: roles,
-  })
+  const nextDraft = 'A new draft for the review.'
+  // Attempt the same post on every turn, including the drafts and the confirmation.
+  const replies = [draft.body, marker, marker, nextDraft, marker]
+  const { session, fake, open } = await fixture(
+    replies.flatMap((reply) => [post, textTurn(reply)]),
+    {
+      tool: writer(received),
+      action: roles,
+    },
+  )
   await send(session, 'Draft a response for thread-7 thanking them for the update. Wait for confirmation.')
   expect(received).toEqual([])
   expect(await lastText(session)).toContain(draft.body)
@@ -178,6 +184,18 @@ it('keeps a draft local even if the model attempts delivery, then accepts an exp
   expect(JSON.stringify(fake.requests[1]!.messages)).not.toContain('[tool selection]')
   await send(session, 'post ' + JSON.stringify(draft))
   expect(received).toEqual([draft])
+  expect(await lastText(session)).toContain('receipt confirms')
+  await send(session, 'yes')
+  expect(received).toEqual([draft])
+  expect(await lastText(session)).toContain('receipt confirms')
+  await session.close()
+  const { session: resumed } = await open()
+  cleanup.push(() => resumed.close())
+  await send(resumed, 'Draft a separate reply for the next review.')
+  expect(received).toEqual([draft])
+  expect(await lastText(resumed)).toContain(nextDraft)
+  await send(resumed, 'post ' + JSON.stringify(draft))
+  expect(received).toEqual([draft, draft])
 })
 
 it.each(['visible', 'hidden', 'failed'] as const)(

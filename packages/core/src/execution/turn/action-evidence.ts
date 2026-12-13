@@ -1,5 +1,5 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
-import { CoreError } from '@agnes/core-common/types'
+import { CoreError, type Event } from '@agnes/core-common/types'
 import type { AssistantMessage } from '@agnes/protocol'
 import type { RegisteredTool } from '../../registry/tools.js'
 import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
@@ -35,6 +35,90 @@ const prepared = new WeakMap<object, ActionRequirement>()
 const publication = new WeakMap<object, () => void>()
 export function publicationCheck(output: object) {
   return publication.get(output)
+}
+
+// A terminal answer for a verified receipt closes this delegation for a
+// separate owner task. An approval or a tool's own success text is not a receipt.
+function reportedAction(history: ContextHistory, row: Event, mandate: Mandate) {
+  if (!mandate.tool || mandate.conflict || row.origin !== 'model' || row.trust !== 'trusted') return false
+  const { requestSeq, stopReason } = row.data as AssistantMessage
+  if (stopReason !== 'end_turn' || !requestSeq || requestSeq <= mandate.event.seq || requestSeq >= row.seq)
+    return false
+  const header = headerEvidence(history, requestSeq)
+  return (
+    header?.some((d) => d.decision === 'action-outcome' && d.reason === 'verified') &&
+    header.some((d) => d.decision === 'action-owner' && d.reason === mandate.event.id) &&
+    header.some((d) => d.decision === 'action-definition' && d.reason === disclosureIdentity(mandate.tool))
+  )
+}
+
+function replayMandate(
+  history: ContextHistory,
+  rows: readonly Event[],
+  tools: readonly RegisteredTool[],
+  resume: boolean,
+  anchor: string | undefined,
+) {
+  let mandate: Mandate | undefined
+  let reported: string | undefined
+  for (const row of rows) {
+    if (row.type === 'assistant/message') {
+      if (!resume && mandate && mandate.event.id !== reported && reportedAction(history, row, mandate))
+        reported = mandate.event.id
+      continue
+    }
+    if (
+      row.type !== 'user/message' ||
+      row.origin !== 'principal' ||
+      row.trust !== 'trusted' ||
+      !object(row.data) ||
+      row.data.kind === 'runtime_context'
+    )
+      continue
+    const closed = mandate && mandate.event.id === reported && row.data.kind !== 'steer'
+    const block = Array.isArray(row.data.content) && row.data.content.length === 1 && row.data.content[0]
+    if (
+      row.actor.role !== 'owner' ||
+      !object(block) ||
+      block.type !== 'text' ||
+      typeof block.text !== 'string'
+    ) {
+      const ordinaryOwnerInput =
+        (!mandate || closed) &&
+        row.actor.role === 'owner' &&
+        Array.isArray(row.data.content) &&
+        row.data.content.every(
+          (b) =>
+            object(b) &&
+            (b.type !== 'text' || (typeof b.text === 'string' && !requestsAction(b.text, tools))),
+        )
+      mandate =
+        (ordinaryOwnerInput || readOnlyInput(row)) && !resume
+          ? undefined
+          : { event: row, tool: undefined, needsOwner: true, fields: {} }
+      continue
+    }
+    if (resume && anchor && row.id !== anchor && !mandate) continue
+    const readOnly = explicitReadOnly(block.text)
+    const next = readOnly ? undefined : instruction(row, block.text, tools)
+    if (next) {
+      const role = next.tool?.source.action
+      mandate = { ...next, originalTarget: role ? next.fields[role.target] : null }
+    } else if (
+      mandate &&
+      row.actor.id === mandate.event.actor.id &&
+      row.actor.org === mandate.event.actor.org &&
+      clarification(mandate, block.text)
+    ) {
+      mandate.ownerUpdate = row.id
+    } else if (readOnly && !resume) mandate = undefined
+    else if (mandate && !closed && (mandate.tool || resume)) {
+      mandate.conflict = true
+      mandate.ownerUpdate = row.id
+    } else
+      mandate = requestsAction(block.text, tools) ? { event: row, tool: undefined, fields: {} } : undefined
+  }
+  return mandate
 }
 
 /** Replay only owner messages in this physical view. A new imperative starts a new delegation,
@@ -109,58 +193,7 @@ function deriveAction(
     )
   )
     return
-  let mandate: Mandate | undefined
-  for (const row of ownerInput || resume ? rows : []) {
-    if (
-      row.type !== 'user/message' ||
-      row.origin !== 'principal' ||
-      row.trust !== 'trusted' ||
-      !object(row.data) ||
-      row.data.kind === 'runtime_context'
-    )
-      continue
-    const block = Array.isArray(row.data.content) && row.data.content.length === 1 && row.data.content[0]
-    if (
-      row.actor.role !== 'owner' ||
-      !object(block) ||
-      block.type !== 'text' ||
-      typeof block.text !== 'string'
-    ) {
-      const ordinaryOwnerInput =
-        !mandate &&
-        row.actor.role === 'owner' &&
-        Array.isArray(row.data.content) &&
-        row.data.content.every(
-          (b) =>
-            object(b) &&
-            (b.type !== 'text' || (typeof b.text === 'string' && !requestsAction(b.text, tools))),
-        )
-      mandate =
-        (ordinaryOwnerInput || readOnlyInput(row)) && !resume
-          ? undefined
-          : { event: row, tool: undefined, needsOwner: true, fields: {} }
-      continue
-    }
-    if (resume && anchor && row.id !== anchor && !mandate) continue
-    const readOnly = explicitReadOnly(block.text)
-    const next = readOnly ? undefined : instruction(row, block.text, tools)
-    if (next) {
-      const role = next.tool?.source.action
-      mandate = { ...next, originalTarget: role ? next.fields[role.target] : null }
-    } else if (
-      mandate &&
-      row.actor.id === mandate.event.actor.id &&
-      row.actor.org === mandate.event.actor.org &&
-      clarification(mandate, block.text)
-    ) {
-      mandate.ownerUpdate = row.id
-    } else if (readOnly && !resume) mandate = undefined
-    else if (mandate?.tool || (mandate && resume)) {
-      mandate.conflict = true
-      mandate.ownerUpdate = row.id
-    } else
-      mandate = requestsAction(block.text, tools) ? { event: row, tool: undefined, fields: {} } : undefined
-  }
+  let mandate = ownerInput || resume ? replayMandate(history, rows, tools, resume, anchor) : undefined
   if (resume && (!anchor || mandate?.event.id !== anchor))
     mandate = { event: trigger.event, tool: undefined, conflict: true, fields: {} }
   if (!resume && !ownerInput && !readOnlyInput(trigger.event))
