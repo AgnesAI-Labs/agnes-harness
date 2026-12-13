@@ -130,7 +130,16 @@ export type Attempt = {
 }
 
 /** The orchestration effect brackets replacement; each model attempt settles its own cost. */
-type SummaryCall = { effect: ReturnType<SessionImpl['effects']['start']> }
+type SummaryCall = {
+  effect: ReturnType<SessionImpl['effects']['start']>
+  cancelled?: EventInput | undefined
+}
+
+// End only the paid attempt that was running when Stop interrupted it. A later
+// excerpt has its own ticket and must not change an earlier rejection.
+function cancelledReceipt(s: SessionImpl, { issued }: Attempt) {
+  if (issued?.attemptIds.length && !issued.excerpt) return syncTicketEnd(s, issued.plan.ticket, 'cancelled')
+}
 
 // Consecutive transient threshold failures before the elided compaction replaces another retry.
 const MAX_TRANSIENT_FAILURES = 2
@@ -389,6 +398,7 @@ async function commitReplace(
     })
   } catch (error) {
     if (!a.signal.aborted) throw error
+    const cancelled = cancelledReceipt(s, a)
     if (s.opSeq() !== opSeq) {
       if (call && s.state.pendingEffects.has(call.effect.effectId)) {
         const id = call.effect.effectId
@@ -397,6 +407,7 @@ async function commitReplace(
             s.state.pendingEffects.has(id)
               ? [
                   call.effect.settle('aborted'),
+                  ...(cancelled ? [cancelled] : []),
                   s.ev(
                     'x/core/compaction-failed',
                     { effectId: id, reason: 'compaction cancelled' },
@@ -410,7 +421,7 @@ async function commitReplace(
       return { phase: 'checkpoint' }
     }
     return call
-      ? settleFailed(s, a.phase, call, 'aborted', 'compaction cancelled')
+      ? settleFailed(s, a.phase, { ...call, cancelled }, 'aborted', 'compaction cancelled')
       : leaveWithoutEffect(s, current, 'compaction cancelled')
   }
   await published(seqs[replaceIndex]!)
@@ -594,6 +605,7 @@ async function settleFailed(
   await s.transition(
     [
       call.effect.settle(outcome),
+      ...(call.cancelled ? [call.cancelled] : []),
       s.ev(
         'x/core/compaction-failed',
         {
@@ -723,7 +735,8 @@ export async function finishCompaction(
   const { phase } = attempt
   const rejected = attempts.find((attempt) => attempt.status === 'rejected')
   if (rejected?.status === 'rejected') {
-    await s.append([effect.settle(signal.aborted ? 'aborted' : 'error')])
+    const cancelled = signal.aborted && cancelledReceipt(s, attempt)
+    await s.append([effect.settle(signal.aborted ? 'aborted' : 'error'), ...(cancelled ? [cancelled] : [])])
     throw rejected.reason
   }
   const results = attempts.flatMap((attempt) => (attempt.status === 'fulfilled' ? [attempt.value] : []))
@@ -778,7 +791,8 @@ export async function finishCompaction(
             message: `${message}; the context window is nearly full, so the turn stopped. Fix the compaction model or its credentials, or raise or reset the context budget.`,
           }
         : undefined
-    return settleFailed(s, phase, call, signal.aborted ? 'aborted' : 'error', message, stop)
+    const cancelled = failure === 'cancelled' ? cancelledReceipt(s, attempt) : undefined
+    return settleFailed(s, phase, { effect, cancelled }, signal.aborted ? 'aborted' : 'error', message, stop)
   }
 
   const [mainResult, prefixResult] = results

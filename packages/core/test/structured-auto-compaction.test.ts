@@ -1884,6 +1884,7 @@ it.each([
   'absent cost',
   'absent credits',
   'same writer',
+  'pending replacement',
   'after reserve',
   'proof before cost',
   'proof with cost',
@@ -2081,11 +2082,28 @@ it.each([
       ),
     )
   }
+  const buckets = { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 }
+  if (mode === 'pending replacement') {
+    const append = s.append.bind(s)
+    vi.spyOn(s, 'append').mockImplementation(async (rows) => {
+      const result = await append(rows)
+      if (rows.some((row) => row.type === 'x/core/compaction-usage')) {
+        late?.(buckets)
+        await s.catchUpSummaryReceipts?.(true)
+        const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 1 })
+        if (!attempt) throw new Error('missing paid summary attempt')
+        const { tree } = attempt.data as { tree: { permitId: string } }
+        expect(await storage.peekReservation?.(tree.permitId)).toMatchObject({ status: 'settled' })
+        expect(await log.scan({ type: 'x/core/compaction-disposition', limit: 1 })).toEqual([])
+      }
+      return result
+    })
+  }
   expect(await compact('raw')).toHaveLength(1)
   const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 1 })
   const { tree } = attempt!.data as { tree: { permitId: string; rootTaskId: string } }
   expect((await storage.peekReservation!(tree.permitId))?.status).toBe(
-    ['flat', 'measured', 'gateway'].includes(mode) ? 'settled' : 'held',
+    ['flat', 'measured', 'gateway', 'pending replacement'].includes(mode) ? 'settled' : 'held',
   )
   const cost = (await log.scan({ type: 'cost/ledger', toSeq: s.lastSeq })).find(
     (r) => (r.data as { purpose: string }).purpose === 'compaction',
@@ -2102,12 +2120,17 @@ it.each([
   if (mode === 'measured' || mode === 'gateway')
     expect((cost.data as CostLedger).billing?.usdMicros).toBe(mode === 'measured' ? 2500 : 1100)
   if (['flat', 'measured', 'gateway'].includes(mode)) return
-  const session = mode === 'same writer' ? s : await reopen()
+  const session = mode === 'same writer' || mode === 'pending replacement' ? s : await reopen()
   await session.catchUpSummaryReceipts!(true)
-  expect((await storage.peekReservation!(tree.permitId))?.status).toBe('held')
-  const buckets = { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 }
-  late!(buckets)
-  expect(quota.pendingReceiptEffects(owner)).toContain((attempt!.data as { effectId: string }).effectId)
+  if (mode === 'pending replacement') {
+    expect(await log.scan({ type: 'x/core/compaction-disposition', limit: 2 })).toMatchObject([
+      { data: { reason: 'adopted', credits: 0.25 } },
+    ])
+  } else {
+    expect((await storage.peekReservation!(tree.permitId))?.status).toBe('held')
+    late!(buckets)
+    expect(quota.pendingReceiptEffects(owner)).toContain((attempt!.data as { effectId: string }).effectId)
+  }
   await vi.waitFor(() => expect(quota.pendingReceiptEffects(owner)).toEqual([]), { timeout: 5000 })
   expect((await storage.peekReservation!(tree.permitId))?.status).toBe('settled')
   expect(await storage.ensureRootScope(tree.rootTaskId, 100000000n)).toMatchObject({
@@ -3595,6 +3618,7 @@ it('counts the session-rules note in the adopted threshold projection', async ()
 
 it('settles the structured compaction intent when Stop interrupts the rules checkpoint', async () => {
   const { s, turn, requests, log } = await isolatedSummary({
+    receiptSpool: true,
     output: 'The standing rule is recorded [1].',
     response: 'The observation is recorded. '.repeat(300),
   })
@@ -3624,6 +3648,10 @@ it('settles the structured compaction intent when Stop interrupts the rules chec
   expect((await log.scan({ type: 'x/core/compaction-failed', limit: 5 })).at(-1)?.data).toMatchObject({
     reason: 'compaction cancelled',
   })
+  await s.catchUpSummaryReceipts?.(true)
+  expect(await log.scan({ type: 'x/core/compaction-disposition', limit: 2 })).toMatchObject([
+    { data: { reason: 'cancelled', miss: 'failed' } },
+  ])
   expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
   expect(s.surface().some((n) => JSON.stringify(n.event.data).includes('queued follow-up'))).toBe(true)
 })
@@ -4249,22 +4277,56 @@ it.each(['priced', 'unpriced'] as const)(
   },
 )
 
-it('records why a paid summary was replaced by the deterministic excerpt', async () => {
-  const { s, turn, compact, log } = await isolatedSummary({
-    output: '进展：保留委托原文。',
-    receiptSpool: true,
-  })
-  await turn('保留旧记录。')
-  const [summary] = await compact('format')
-  expect(summary?.modelBlock.text).toContain('已截断')
-  await s.catchUpSummaryReceipts!(true)
-  const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })
-  const dispositions = await log.scan({ type: 'x/core/compaction-disposition', limit: 4 })
-  expect(dispositions.map((r) => r.data)).toEqual([
-    expect.objectContaining({
-      effectId: (attempt!.data as { effectId: string }).effectId,
-      reason: 'invalid-output',
-      miss: 'failed',
-    }),
-  ])
-})
+it.each(['adopted', 'invalid-output', 'cancelled'] as const)(
+  'replays a paid foreground summary while its replacement is still pending (%s)',
+  async (mode) => {
+    const { s, turn, compact, log, provider, storage, pins, dir } = await isolatedSummary({
+      ...(mode === 'invalid-output' ? { output: '进展：保留委托原文。' } : {}),
+      receiptSpool: true,
+    })
+    await turn('保留旧记录。')
+    const append = s.append.bind(s)
+    let premature: number | undefined
+    vi.spyOn(s, 'append').mockImplementation(async (rows) => {
+      const result = await append(rows)
+      if (rows.some((row) => row.type === 'x/core/compaction-usage')) {
+        await s.catchUpSummaryReceipts?.(true)
+        premature = (await log.scan({ type: 'x/core/compaction-disposition', limit: 1 })).length
+        if (mode === 'cancelled') await s.abort()
+      }
+      return result
+    })
+    const [summary] = await compact('format')
+    expect(premature).toBe(0)
+    if (mode === 'invalid-output') expect(summary?.modelBlock.text).toContain('已截断')
+    if (mode === 'adopted') expect(summary?.modelBlock.text).toContain('[1]')
+    if (mode === 'cancelled') expect(summary).toBeUndefined()
+    await s.catchUpSummaryReceipts?.(true)
+    const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })
+    if (!attempt) throw new Error('missing paid summary attempt')
+    const dispositions = await log.scan({ type: 'x/core/compaction-disposition', limit: 4 })
+    expect(dispositions.map((r) => r.data)).toEqual([
+      expect.objectContaining({
+        effectId: (attempt.data as { effectId: string }).effectId,
+        reason: mode,
+        miss: mode === 'adopted' ? 'adopted' : 'failed',
+      }),
+    ])
+    const costs = await log.scan({ type: 'cost/ledger', limit: 10 })
+    const { historyAuthorizer, resolveAuthSnapshot } = s.d
+    if (!historyAuthorizer || !resolveAuthSnapshot) throw new Error('missing history authority')
+    await s.close()
+    const { session } = await openSession({
+      provider,
+      sideCallQuota: receiptQuota(dir),
+      tracked: { storage, contextPipeline: pins },
+      historyAuthorizer,
+      resolveAuthSnapshot,
+    })
+    cleanup.push(() => session.close())
+    await session.catchUpSummaryReceipts?.(true)
+    await recoverSummaryReceipts(session, session.lastSeq)
+    expect(await session.scan({ type: 'x/core/compaction-disposition', limit: 4 })).toEqual(dispositions)
+    expect(await session.scan({ type: 'cost/ledger', limit: 10 })).toEqual(costs)
+  },
+)

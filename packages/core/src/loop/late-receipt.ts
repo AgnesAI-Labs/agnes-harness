@@ -182,9 +182,19 @@ export function scheduleReceiptReplay(s: SessionImpl) {
   let processed = -1
   let evidenceRevision = 0
   let reconciledEvidence = 0
-  const detach = s.d.log.observeCommitted(['effect/settled', 'cost/ledger', TICKET_AUDIT], (rows) => {
-    if (rows.some((r) => r.lane === s.lane)) evidenceRevision++
-  })
+  const detach = s.d.log.observeCommitted(
+    [
+      'effect/settled',
+      'cost/ledger',
+      TICKET_AUDIT,
+      'x/core/context-summary',
+      'x/core/compaction-failed',
+      'turn/end',
+    ],
+    (rows) => {
+      if (rows.some((r) => r.lane === s.lane)) evidenceRevision++
+    },
+  )
   s.onClosed(detach)
   let work: Promise<void> | undefined
   const watermark = () => store.receiptWatermark?.(owner) ?? 0
@@ -199,10 +209,11 @@ export function scheduleReceiptReplay(s: SessionImpl) {
       }
       if (!work) {
         const cut = s.lastSeq
+        const active = activeSegments(s)
         work = s.d.log
           .fullVerified()
           .then(async () => {
-            if (!s.closingOrClosed) await recoverSummaryReceipts(s, cut)
+            if (!s.closingOrClosed) await recoverSummaryReceipts(s, cut, active)
             processed = revision
             reconciledEvidence = evidence
           })
@@ -267,8 +278,19 @@ function receiptIndex() {
   return { groups, add }
 }
 
+// A paid segment can settle while the foreground phase still validates the replacement.
+// Snapshot its durable effect IDs at the cut, before verification can yield to a new phase.
+function activeSegments(s: SessionImpl) {
+  const phase = s.op()?.phase
+  return phase?.kind === 'compaction' ? (phase.effectIds ?? []) : []
+}
+
 /** Recover original-effect accounting. Adoption authority stays with its issuing writer. */
-export async function recoverSummaryReceipts(s: SessionImpl, cut: number) {
+export async function recoverSummaryReceipts(
+  s: SessionImpl,
+  cut: number,
+  active = cut < s.lastSeq ? undefined : activeSegments(s),
+) {
   const index = receiptIndex()
   const end = s.lastSeq
   let buffered: Event[] | undefined = []
@@ -284,13 +306,19 @@ export async function recoverSummaryReceipts(s: SessionImpl, cut: number) {
     for (const row of rows) index.add(row)
     for (const row of buffered) index.add(row)
     buffered = undefined
-    return await recoverAtCut(s, rows, cut, index.groups)
+    return await recoverAtCut(s, rows, cut, index.groups, active)
   } finally {
     off()
   }
 }
 
-async function recoverAtCut(s: SessionImpl, rows: Event[], cut: number, groups: Map<string, Event[]>) {
+async function recoverAtCut(
+  s: SessionImpl,
+  rows: Event[],
+  cut: number,
+  groups: Map<string, Event[]>,
+  active: readonly string[] | undefined,
+) {
   const incarnation = s.d.log.contextIdentity!.incarnation
   const owner = spoolOwner({ session: s.key, incarnation, lane: s.lane })
   const pendingEffects = spool(s)?.pendingReceiptEffects?.(owner)
@@ -458,8 +486,18 @@ async function recoverAtCut(s: SessionImpl, rows: Event[], cut: number, groups: 
     if (!complete || version !== group.length) {
       const raw = saved.map((data) => s.ev(USAGE, JSON.parse(data), { ignorable: true }))
       const miss = syncEnd.has(id) && reason !== 'adopted' ? 'failed' : undefined
-      credits = (await reconcileCompactionReceipt(s, ticket, segment, reason, raw, miss, false, group))
-        .credits
+      const pendingOutcome =
+        !!sync &&
+        ticket.writerEpoch === s.contextWriter.writerEpoch &&
+        !syncEnd.has(id) &&
+        reason !== 'adopted' &&
+        (!active || active.includes(segment.effectId))
+      credits = (
+        await reconcileCompactionReceipt(s, ticket, segment, reason, raw, miss, false, {
+          rows: group,
+          pending: pendingOutcome,
+        })
+      ).credits
     }
     if (sync) continue
     settle(id, reason, credits)
@@ -554,12 +592,12 @@ export async function reconcileCompactionReceipt(
   raw: readonly EventInput[] = [],
   miss: MissReason = reason === 'adopted' ? 'adopted' : 'stale',
   usageOnly = false,
-  indexed?: readonly Event[],
+  indexed?: { rows: readonly Event[]; pending: boolean },
 ) {
   const invocationId = namespacedInvocationId(summaryCaller, ticketId(ticket) + ':' + seg.segment)
   if (
     (seg.effectId !== 'side:' + invocationId &&
-      !indexed?.some(
+      !indexed?.rows.some(
         (r) => r.type === 'x/core/compaction-intent' && (r.data as PaidRow).effectId === seg.effectId,
       )) ||
     s.d.log.contextIdentity?.incarnation !== ticket.incarnation ||
@@ -585,7 +623,7 @@ export async function reconcileCompactionReceipt(
     })
     try {
       const rows = indexed
-        ? [...indexed]
+        ? [...indexed.rows]
         : await paidRows(
             s,
             types,
@@ -665,7 +703,10 @@ export async function reconcileCompactionReceipt(
         reason = 'adopted'
         miss = 'adopted'
       }
-      if (!usageOnly && (!recorded || recorded.reason !== reason || recorded.credits !== credits))
+      // Account for late usage and settle the tree as usual. Keep the durable spool entry
+      // until a later replay can record the ticket outcome alongside its final accounting.
+      const finalize = !usageOnly && (!indexed?.pending || replace !== undefined)
+      if (finalize && (!recorded || recorded.reason !== reason || recorded.credits !== credits))
         extra.push(
           s.ev(
             DISPOSITION,
@@ -717,7 +758,7 @@ export async function reconcileCompactionReceipt(
       for (const row of raw) {
         const d = row.data as PaidRow & RawUsage
         if (
-          !usageOnly &&
+          finalize &&
           originSeq &&
           credits !== null &&
           ids.includes(d.attemptId) &&
