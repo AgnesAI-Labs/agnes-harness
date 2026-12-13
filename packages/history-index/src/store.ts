@@ -474,9 +474,12 @@ export class HistoryIndex {
         WHERE s.title LIKE ? ESCAPE '\\' AND ${visible.sql}${this.filters(request, params)}`
     }
     const order = 'priority, score, width, ts, sessionId, seq'
+    // The inbox often duplicates the accepted message a few events earlier.
+    // Prefer a usable event on equal matches, without hiding pending messages.
+    const perSession = "priority, score, width, (type = 'inbox'), ts, seq"
     const grouped = request.sessionId
       ? 'SELECT * FROM hits'
-      : `SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY sessionId ORDER BY ${order}) AS n FROM hits) WHERE n=1`
+      : `SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY sessionId ORDER BY ${perSession}) AS n FROM hits) WHERE n=1`
     try {
       const rows = this.db
         .prepare(`WITH hits AS MATERIALIZED (${candidates})

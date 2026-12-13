@@ -58,7 +58,10 @@ it('uses a single physical document for nested forks, bounds all event reads and
     )
     event('root', 7, 'user/message', { text: 'replacement' }, '�')
     start('independent', null, 0)
-    event('independent', 2, 'user/message', { text: 'peerneedle historical observation' })
+    event('independent', 2, 'user/message', { text: 'Earlier notes' })
+    const message = { text: 'peerneedle historical observation' }
+    event('independent', 3, 'inbox', { items: [message] })
+    event('independent', 4, 'user/message', message)
     mkdirSync(join(dir, 'tables'))
     using ownership = new DatabaseSync(join(dir, 'tables', 'owners.db'))
     ownership.exec(
@@ -125,7 +128,7 @@ it('uses a single physical document for nested forks, bounds all event reads and
       const access: HistoryAccess = { kind: 'caller', self: 'fork-64', workspace: dir, principal: '' }
       const view = scope(access.self, 67)
       const caller = scope('root', 1)
-      const peer = { ...scope('independent', 2), incarnation: id('independent', 1) }
+      const peer = { ...scope('independent', 4), incarnation: id('independent', 1) }
       const proof: HistoryView = {
         ...caller,
         independent: async (key, incarnation, cut) =>
@@ -143,7 +146,10 @@ it('uses a single physical document for nested forks, bounds all event reads and
             omitSelf: true,
           })
         expect((await idx.withView(caller, '', read)).items).toEqual([])
-        expect((await idx.withView(proof, '', read)).items).toMatchObject([{ sessionId: 'independent' }])
+        const hits = (await idx.withView(proof, '', read)).items
+        if (kind === 'search')
+          expect(hits).toMatchObject([{ sessionId: 'independent', seq: 4, type: 'user/message' }])
+        else expect(hits.map((row) => row.seq).sort()).toEqual([3, 4])
       }
       for (const kind of ['search', 'recall'] as const) {
         const query = () =>
