@@ -35,6 +35,7 @@ describe('cold historical MCP catalogs', () => {
     const catalogs = createMcpInitialCatalogs()
     const ping = mcpPublicToolName('lookup', 'ping')
     let lookupAsked = false
+    let discovery = ''
     const opened = await coldHost({
       dataDir,
       opener: gate.opener,
@@ -51,6 +52,7 @@ describe('cold historical MCP catalogs', () => {
         },
         (request) => {
           if (!request.tools.some((tool) => tool.name === ping)) throw new Error(`missing ${ping}`)
+          discovery = JSON.stringify(request.messages.findLast((m) => m.role === 'tool_result'))
           return toolCall(ping, {})
         },
         () => textDone(),
@@ -99,6 +101,9 @@ describe('cold historical MCP catalogs', () => {
       reason: 'completed',
     })
     const results = JSON.stringify(await session.scan({ type: 'tool/result', toSeq: session.lastSeq }))
+    expect(discovery).toContain(ping)
+    expect(discovery).toContain('next request')
+    expect(discovery).not.toContain('new turn')
     expect(results).toContain('pong')
     expect(results).toContain(ping)
     const admitted = await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })

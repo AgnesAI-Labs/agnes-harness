@@ -228,6 +228,8 @@ Every tool schema the model can call is sent with every request, so a large MCP 
 
 You do not have to choose anything. Each server's tool loading mode is **Automatic** by default: while the session holds at most 15 automatic tools whose schemas stay under about 4,000 tokens, they are sent as usual. Past either limit, all automatic tools move behind `tool_search`, and the model sees one line per server instead: its name, how many tools it has and a few of their names. The model searches by task or server name, loads a tool with `tool_describe`, and that tool stays loaded for the rest of the session, including after compaction and reopening. Loading grants nothing: argument validation, policy and approvals are the same as for any other call.
 
+When `tool_search` reports that a tool joined the current turn, the next model request in that turn may include its schema or list it for on-demand loading. You can continue without sending another message to refresh the catalog.
+
 With advanced settings shown, the server's detail page has a **Tool loading** control: Automatic, Always visible (the schemas are always sent) or On demand (always behind `tool_search`). It is the definition's `toolDisclosure` field (`auto`, `always` or `on-demand`; omitted means `auto`), saved through the normal `mcp update` path. Changing only this mode keeps the server trusted and enabled, because nothing that runs or connects changes; any other edit still asks for review again. The session runtime dialog marks the tools that load on demand.
 
 <a id="调试变更与清理"></a>

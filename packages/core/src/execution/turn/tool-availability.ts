@@ -166,7 +166,9 @@ export function toolAvailability(
     (view
       ? unavailable(
           'catalog',
-          'this name is outside the frozen turn catalog; use offered tools or refresh discovery in a new turn.',
+          s.turn?.snapshot.byName.has(name)
+            ? 'added to this turn after selection. Check the next request for its schema or deferred listing.'
+            : 'this name is outside the frozen turn catalog; use offered tools or refresh discovery in a new turn.',
         )
       : unavailable(
           'unknown',
