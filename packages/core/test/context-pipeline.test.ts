@@ -261,7 +261,10 @@ it('suggests only a visible, relevant citation after discovery and retires it af
       name,
       meta: { ...base.meta, deferLoading: true, requiresApproval: 'never' },
       parameters: Type.Object({ ref: Type.String(), mode: Type.String() }),
-      execute: async () => ({ content: [{ type: 'text', text: 'Observed earlier.' }] }),
+      execute: async (args) =>
+        (args as { ref: string }).ref === 'r1.1.2'
+          ? { content: [{ type: 'text', text: 'DENIED' }], isError: true }
+          : { content: [{ type: 'text', text: 'Observed earlier.' }] },
     },
     owner,
   )
@@ -294,12 +297,15 @@ it('suggests only a visible, relevant citation after discovery and retires it af
     log,
   } = await fixture(scripts, { deps: { registry, bindHistoryTool: () => ({}) } })
   const signal = new AbortController().signal
-  async function ask(text: string) {
-    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
+  async function ask(...blocks: string[]) {
+    await s.enqueue('next-turn', { actor, content: blocks.map((text) => ({ type: 'text' as const, text })) })
     const outcome = await s.run({ until: 'turn-end', signal })
     expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
   }
-  await ask('Check the renewal.')
+  // The citation order will differ from the physical order. The uncited sentence
+  // stays between the delivery date and the exception in the original block.
+  const order = ['Collect the café order. ', 'Delivery is Friday. ', 'Take notes. ', 'Hold for approval.']
+  await ask('Check the renewal.', order.join(''))
   const end = s.surface().find((n) => n.kind === 'assistant')!.seq
   await ask('Keep the follow-up.')
   s.compaction = new CompactionRunner({
@@ -310,7 +316,12 @@ it('suggests only a visible, relevant citation after discovery and retires it af
           kind: 'replacement',
           mode: 'summary',
           range: [input.conversation[0]!.seq, end],
-          text: 'This is the request for the blue cedar renewal [1].',
+          text: [
+            'This is the request for the blue cedar renewal [1].',
+            'The café order delivery has an exception [5][2][3].',
+            'The café order delivery date was discussed [3].',
+            'There are competing red maple estimates [1][2][6].',
+          ].join('\n'),
         }
       },
     },
@@ -354,6 +365,35 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   expect(leads[1]).toContain('Possible citation by wording [r1.1.1]')
   expect(leads[2]).not.toContain('Possible citation')
   expect(leads[3]).not.toContain('Possible citation')
+  const grouped = fake.calls
+  scripts[grouped] = toolTurn('session_recall', { query: 'delivery exception' })
+  scripts[grouped + 1] = textTurn('done')
+  await ask('Verify the original café order delivery exception.')
+  const lastWire = () => JSON.stringify(fake.requests.at(-1)?.messages ?? [])
+  const hint = () => lastWire().split('History guidance. ')[1] ?? ''
+  const offset = (n: number) => Buffer.byteLength(order.slice(0, n).join(''))
+  expect(hint()).toContain(
+    `[r1.1.3] 0..${offset(1)} [r1.1.4] ${offset(1)}..${offset(2)} (gap) [r1.1.2] ${offset(3)}..${offset(4)}`,
+  )
+  expect(hint()).not.toContain('r1.1.1')
+  expect(hint().match(/\[r1\./g)).toHaveLength(3)
+  scripts[fake.calls] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot' })
+  scripts[fake.calls + 1] = textTurn('done')
+  await ask('What was the exact café order delivery exception?')
+  expect(hint()).not.toContain('[r1.1.3]')
+  expect(hint()).toContain('[r1.1.4]')
+  expect(hint()).toContain('[r1.1.2]')
+  scripts[fake.calls] = toolTurn(name, { ref: 'r1.1.2', mode: 'snapshot' })
+  scripts[fake.calls + 1] = textTurn('done')
+  await ask('Verify the original café order delivery exception.')
+  expect(lastWire()).toContain('DENIED')
+  expect(hint()).toBe('')
+  // Two different blocks on one event and a different event are three
+  // competing originals, even when the summary cites them in one sentence.
+  scripts[fake.calls] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
+  scripts[fake.calls + 1] = textTurn('done')
+  await ask('Which red maple estimates did we discuss?')
+  expect(hint()).toContain('No clear wording match')
   scripts[fake.calls] = miss
   scripts[fake.calls + 1] = textTurn('done')
   await ask('Verify the blue cedar renewal using r1.1.1 from another session.')
