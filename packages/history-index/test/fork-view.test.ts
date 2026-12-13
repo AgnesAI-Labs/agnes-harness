@@ -335,6 +335,8 @@ it('uses a single physical document for nested forks, bounds all event reads and
           (e) => e.seq,
         ),
       ).toEqual([4])
+      const messages = () => idx.readEvent(access, 'root', 2, 0, 20, 'messages')
+      expect((await idx.withView(view, 'root', messages)).after.map((e) => e.seq)).toEqual([4])
       await expect(idx.withView(view, 'root', () => true, 5)).rejects.toThrow(
         expect.objectContaining({ code: 'DENIED' }),
       )
@@ -352,6 +354,8 @@ it('uses a single physical document for nested forks, bounds all event reads and
         idx.withView({ ...view, authorize: (o) => o.session !== 'root' }, '', () => true),
       ).rejects.toThrow(expect.objectContaining({ code: 'DENIED' }))
       const redacted = { ...view, authorize: (_: unknown, seq: number) => seq !== 2 }
+      const earlier = () => idx.readEvent(access, 'root', 4, 4, 0, 'messages')
+      expect((await idx.withView(redacted, 'root', earlier)).before).toEqual([])
       expect(
         (await idx.withView(redacted, 'root', () => idx.readEvent(access, 'root', 4, 4, 0))).before.map(
           (e) => e.seq,

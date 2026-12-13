@@ -70,6 +70,8 @@ To find a name or identifier in a specific message, pass its `sessionId`, `seq` 
 
 An empty result applies only to the stated scope. The answer may already be visible. For an explicit source check, use `session_event_read` with a known session ID and event number, or open the relevant citation from this branch. A title match alone has no event number. Use `session_event_search` to compare updates within one authorized session. If evidence is still missing, follow a new lead such as a date or ID, or explain what remains unknown.
 
+By default, `before` and `after` on `session_event_read` count individual events, including internal steps. For nearby dialogue, set `neighbors` to `"messages"`. This keeps the target and its version unchanged and adds previews of original user messages and completed text replies. It looks up to 400 event positions in each direction and skips runtime notes, summaries and incomplete records. Without either count you get up to two messages per side. If you specify one count, the other side defaults to zero. Both modes allow up to 20 per side and respect the same history permissions and fork boundary.
+
 A short reference such as `r1.1.1` belongs to its session view. Another branch may have assigned the same number to a different passage. Use `session_ref_read` with `mode: "snapshot"` for a citation from this view. To reopen a previously read passage, pass its returned `version` as `expectedVersion` on the first call. A mismatch returns `VERSION_MISMATCH` without the passage. For the next page pass only the returned `cursor`. A bare number from another view cannot establish the source. A snapshot proves what was recorded then. Use a fresh authorized observation to verify a current value.
 
 <a id="导出与导入"></a>

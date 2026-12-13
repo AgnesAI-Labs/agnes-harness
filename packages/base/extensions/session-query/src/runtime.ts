@@ -171,8 +171,8 @@ function renderNode(node: LineageNode): string {
     : `${node.session.sessionId} ${node.session.title}`.trim()
 }
 
-function brief(event: StoredEvent): string {
-  const text = event.text.length > 160 ? `${event.text.slice(0, 159)}…` : event.text
+function brief(event: StoredEvent, limit = 160): string {
+  const text = event.text.length > limit ? `${event.text.slice(0, limit - 1)}…` : event.text
   return `#${event.seq} ${event.type} ${text}`.trim()
 }
 
@@ -292,9 +292,19 @@ export function runSessionEventRead(
   after: number | undefined,
   ctx: ToolContext,
   mount = defaultMount,
+  neighbors: 'events' | 'messages' = 'events',
 ): Promise<ToolResult> {
   return queryHistory(mount, ctx, sessionId, seq, (index, access) => {
-    const read = index.readEvent(access, sessionId, seq, windowCount(before), windowCount(after))
+    const messages = neighbors === 'messages'
+    const around = messages && before === undefined && after === undefined ? 2 : 0
+    const read = index.readEvent(
+      access,
+      sessionId,
+      seq,
+      windowCount(before ?? around),
+      windowCount(after ?? around),
+      neighbors,
+    )
     const identity = mount?.dataDir && historyIdentity(mount.dataDir, sessionId)
     const scoped = identity && identity.format === 2
     const version =
@@ -316,8 +326,19 @@ export function runSessionEventRead(
       ...(scoped ? ['generation: ' + index.generation()] : []),
     ]
     if (read.event.truncated) lines.push('[truncated]')
-    if (read.before.length) lines.push('before:', ...read.before.map((event) => brief(event)))
-    if (read.after.length) lines.push('after:', ...read.after.map((event) => brief(event)))
+    // Spend at most the existing 20 x 160 character allowance per side on
+    // fewer, more useful message previews. A preview never changes the target.
+    for (const side of ['before', 'after'] as const) {
+      const rows = read[side]
+      if (!rows.length) continue
+      const limit = messages ? Math.min(1024, Math.floor(3200 / rows.length)) : 160
+      lines.push(side + ':', ...rows.map((event) => brief(event, limit)))
+    }
+    if (messages) lines.push('Nearby message previews only. Check a specific event by its number if needed.')
+    else if (read.event.type !== 'user/message' && read.event.type !== 'assistant/message')
+      lines.push(
+        'For surrounding dialogue use neighbors="messages". Consecutive event numbers include internal steps.',
+      )
     return textResult(lines.join('\n'))
   })
 }

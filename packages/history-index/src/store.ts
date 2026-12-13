@@ -14,6 +14,7 @@ import {
   decodeCursor,
   encodeCursor,
   ftsPhrase,
+  HISTORY_FETCH_CAP,
   HISTORY_PAGE_MAX,
   likeContains,
 } from './text.js'
@@ -398,17 +399,18 @@ export class HistoryIndex {
     seq: number,
     before: number,
     after: number,
+    neighbors: 'events' | 'messages' = 'events',
   ): { event: StoredEvent; before: StoredEvent[]; after: StoredEvent[] } {
     this.live()
     if (!this.db.isTransaction)
-      return this.readSnapshot(() => this.readEvent(access, sessionId, seq, before, after))
+      return this.readSnapshot(() => this.readEvent(access, sessionId, seq, before, after, neighbors))
     this.requireSession(access, sessionId)
     const event = this.event(sessionId, seq)
     if (!event) throw new HistoryIndexError('NOT_FOUND')
     return {
       event,
-      before: this.neighbors(sessionId, seq, before, 'before'),
-      after: this.neighbors(sessionId, seq, after, 'after'),
+      before: this.neighbors(sessionId, seq, before, 'before', neighbors),
+      after: this.neighbors(sessionId, seq, after, 'after', neighbors),
     }
   }
 
@@ -737,15 +739,42 @@ export class HistoryIndex {
     return rows.map((row) => ({ ...row, truncated: row.truncated === 1, sources: parseSources(row.sources) }))
   }
 
-  private neighbors(sessionId: string, seq: number, count: number, side: 'before' | 'after'): StoredEvent[] {
+  private neighbors(
+    sessionId: string,
+    seq: number,
+    count: number,
+    side: 'before' | 'after',
+    kind: 'events' | 'messages',
+  ): StoredEvent[] {
     if (count <= 0) return []
-    const sql =
-      side === 'before'
-        ? `SELECT session_id AS sessionId, seq, ts, type, text, body, truncated, sources
-           FROM docs WHERE session_id = ? AND seq >= 1 AND seq < ? ORDER BY seq DESC LIMIT ?`
-        : `SELECT session_id AS sessionId, seq, ts, type, text, body, truncated, sources
-           FROM docs WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`
-    const rows = this.db.prepare(sql).all(sessionId, seq, count) as Array<{
+    // Query the caller's authorized view. Keep event coordinates, even when
+    // skipping internal rows. A truncated body cannot establish its message kind.
+    const earlier = side === 'before'
+    const messages = kind === 'messages'
+    const filter = messages
+      ? `AND seq ${earlier ? '>=' : '<='} ? AND type IN ('user/message','assistant/message')
+         AND derived = 0 AND truncated = 0 AND text <> ''
+         AND CASE WHEN json_valid(body) THEN
+           coalesce(json_extract(body,'$.kind'),'') <> 'runtime_context'
+           AND coalesce(json_extract(body,'$.system'),0) = 0
+           AND coalesce(json_extract(body,'$.stopReason'),'end_turn') = 'end_turn'
+           AND CASE json_type(body,'$.content')
+             WHEN 'array' THEN NOT EXISTS (
+               SELECT 1 FROM json_each(body,'$.content') part
+               WHERE CASE WHEN part.type = 'object' THEN
+                 json_extract(part.value,'$.type') IS NOT 'text'
+                 OR json_type(part.value,'$.reference') IS NOT NULL
+               ELSE 1 END
+             )
+             ELSE json_type(body,'$.content') IS NULL AND json_type(body,'$.text') = 'text'
+           END
+         ELSE 0 END`
+      : ''
+    const sql = `SELECT session_id AS sessionId, seq, ts, type, text, body, truncated, sources
+      FROM docs WHERE session_id = ? AND seq >= 1 AND seq ${earlier ? '<' : '>'} ? ${filter}
+      ORDER BY seq ${earlier ? 'DESC' : 'ASC'} LIMIT ?`
+    const bound = messages ? [seq + (earlier ? -HISTORY_FETCH_CAP : HISTORY_FETCH_CAP)] : []
+    const rows = this.db.prepare(sql).all(sessionId, seq, ...bound, count) as Array<{
       sessionId: string
       seq: number
       ts: string

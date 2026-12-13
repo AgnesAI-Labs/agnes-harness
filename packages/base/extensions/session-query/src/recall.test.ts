@@ -108,6 +108,48 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
     for (const phrase of ['植被', '#2 user/message Site visit', '#4 user/message Follow-up visit'])
       expect(evidence).toContain(phrase)
 
+    ledger.exec(`
+      INSERT INTO events VALUES
+        ('caller',5,'t','p:5','step/start','system','trusted',NULL,'{"text":"start step"}'),
+        ('caller',6,'t','p:6','user/message','system','trusted',NULL,'{"kind":"runtime_context","text":"runtime note"}'),
+        ('caller',7,'t','p:7','assistant/message','model','trusted','[2,3]','{"text":"compacted overview"}'),
+        ('caller',8,'t','p:8','assistant/message','model','trusted',NULL,'{"text":"Trail reopened."}'),
+        ('caller',9,'t','p:9','request/header','system','trusted',NULL,'{"text":"transition"}'),
+        ('caller',10,'t','p:10','user/message','system','trusted',NULL,'{"system":true,"text":"system note"}'),
+        ('caller',11,'t','p:11','user/message','user','trusted',NULL,'{"text":"Trail closed again."}'),
+        ('caller',12,'t','p:12','assistant/message','model','trusted',NULL,'{"stopReason":"end_turn","content":[{"type":"thinking","text":"internal analysis"}]}'),
+        ('caller',13,'t','p:13','user/message','user','trusted',NULL,'{"content":[{"type":"text","text":"Attachment summary","reference":"ref"}]}'),
+        ('caller',14,'t','p:14','assistant/message','model','trusted',NULL,'{"stopReason":"end_turn","content":[{"type":"text","text":"Dates corrected."}]}')
+    `)
+    const previous = { sessionId: 'caller', seq: 8, before: 1, after: 1 }
+    const physical = text(await sessionEventReadTool.execute(previous, ctx))
+    expect(physical).toMatch(/#7 assistant\/message compacted overview[\s\S]*#9 request\/header transition/)
+    const messages = text(await sessionEventReadTool.execute({ ...previous, neighbors: 'messages' }, ctx))
+    expect(messages).toMatch(/#4 user\/message Follow-up visit[\s\S]*#11 user\/message Trail closed again/)
+    expect(messages).not.toMatch(/start step|overview|transition|note|#3 user/)
+    expect(messages.match(/version: \S+/)?.[0]).toBe(physical.match(/version: \S+/)?.[0])
+    const defaults = text(
+      await sessionEventReadTool.execute({ sessionId: 'caller', seq: 8, neighbors: 'messages' }, ctx),
+    )
+    expect(defaults).toContain('#3 user/message Mountain vegetation')
+    expect(defaults).not.toContain('#2 user/message')
+    expect(defaults).toContain('#14 assistant/message Dates corrected.')
+    expect(defaults).not.toMatch(/internal analysis|Attachment summary/)
+    const oneSide = text(
+      await sessionEventReadTool.execute(
+        { sessionId: 'caller', seq: 8, before: 1, neighbors: 'messages' },
+        ctx,
+      ),
+    )
+    expect(oneSide).toContain('#4 user/message')
+    expect(oneSide).not.toContain('#11 user/message')
+    const blocked = await sessionEventReadTool.execute(
+      { sessionId: 'private', seq: 3, neighbors: 'messages' },
+      ctx,
+    )
+    expect(blocked.isError).toBe(true)
+    expect(blocked.content).toEqual([{ type: 'text', text: 'Not authorized to read that session.' }])
+
     const registry = new ToolRegistry()
     // Make the installed tool available on the first turn of this fixture.
     registry.add(

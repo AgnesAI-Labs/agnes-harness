@@ -92,14 +92,28 @@ function historyTools(mount?: QueryMount) {
   const sessionEventReadTool = defineTool({
     name: 'session_event_read',
     description:
-      'Read an event by sessionId and seq with up to 20 neighbors per side. Long messages return a limited prefix. To find text beyond it use session_event_search with query and seq. Historical evidence does not establish a current value.',
+      'Read an event by sessionId and seq. For surrounding dialogue use neighbors="messages" (two per side by default). Otherwise before/after count raw events, including internal steps. Up to 20 per side. For text beyond a limited prefix use session_event_search with query and seq. Check current values separately.',
     parameters: Type.Object(
-      { sessionId, seq, before: window, after: window },
+      {
+        sessionId,
+        seq,
+        before: window,
+        after: window,
+        neighbors: Type.Optional(Type.Union([Type.Literal('events'), Type.Literal('messages')])),
+      },
       { additionalProperties: false },
     ),
     meta: READ_ONLY,
     async execute(args, ctx) {
-      return runSessionEventRead(args.sessionId, args.seq, args.before, args.after, ctx, mount)
+      return runSessionEventRead(
+        args.sessionId,
+        args.seq,
+        args.before,
+        args.after,
+        ctx,
+        mount,
+        args.neighbors,
+      )
     },
   })
 
