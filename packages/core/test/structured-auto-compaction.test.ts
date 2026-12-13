@@ -1245,7 +1245,7 @@ it('keeps the brief and groups pasted reports without turning every row into an 
   expect(quotes).not.toContain('负责人已检查温度')
 })
 
-it('keeps headings with complete lead sentences as untrusted evidence in a long reference manual', async () => {
+it.each([12, 48])('keeps complete, untrusted leads across a %i-chapter manual', async (count) => {
   const { s, turn, compact, requests, provider } = await isolatedSummary({
     output: 'The document covers field equipment [1].',
     response: 'Recorded.',
@@ -1255,13 +1255,15 @@ it('keeps headings with complete lead sentences as untrusted evidence in a long 
   s.preset.compaction.reserveTokens = 8000
   // A single document is small enough to try verbatim, but retaining the entire manual
   // plus summary framing would save no space. Fall back to the chapter leads.
-  const chapters = Array.from({ length: 12 }, (_, i) =>
+  const chapters = Array.from({ length: count }, (_, i) =>
     [
       'Field station ' + i,
       'A portable spectrometer at station ' +
         i +
         ' reports to the Alder Lake laboratory. ' +
-        'The team records the calibration offset and notes any changes before the next reading. '.repeat(20),
+        'The team records the calibration offset and notes any changes before the next reading. '.repeat(
+          240 / count,
+        ),
     ].join('\r\n'),
   )
   await turn(['Keep these reports for consultation.', ...chapters].join('\r\n\r\n'))
@@ -1275,8 +1277,13 @@ it('keeps headings with complete lead sentences as untrusted evidence in a long 
         b.type === 'text' && b.text.includes('Quoted material: <untrusted') ? [b.text] : [],
       ),
     )
-  for (const chapter of chapters)
-    expect(sections.some((s) => s.includes(chapter.split('. ')[0] + '.'))).toBe(true)
+  const covered = chapters.map((chapter) => sections.some((s) => s.includes(chapter.split('. ')[0] + '.')))
+  if (count === 12) expect(covered.every(Boolean)).toBe(true)
+  else {
+    expect(covered.at(-1)).toBe(true)
+    expect(covered.slice(count / 3, (2 * count) / 3).some(Boolean)).toBe(true)
+    expect(covered.includes(false)).toBe(true)
+  }
   expect(sections.join('')).not.toContain(chapters.at(-1)!)
 })
 

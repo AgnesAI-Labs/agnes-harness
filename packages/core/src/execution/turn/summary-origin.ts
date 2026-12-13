@@ -136,7 +136,8 @@ export function distinctRecords(text: string, startByte: number, budgetBytes: nu
 // budget includes space for framing. Admission measures the actual rendered
 // passages, and a large single paragraph still follows the usual summary path.
 export function sectionLeads(text: string, startByte: number, room: number) {
-  const spans: [number, number][] = []
+  const framing = 192
+  const candidates: [number, number][] = []
   let prior = 0
   let offset = startByte
   for (const heading of text.matchAll(/^[^\s|][^\r\n|]{0,94}[^.!?;:。！？；：,\s|][ \t]*\r?\n/gmu)) {
@@ -144,13 +145,33 @@ export function sectionLeads(text: string, startByte: number, room: number) {
     const sentence = /^[^\r\n]{24,384}?(?:[.!?](?=\s|$)|[。！？])/u.exec(text.slice(next, next + 388))
     if (!sentence) continue
     const length = Buffer.byteLength(heading[0]) + Buffer.byteLength(sentence[0])
-    if (length + 192 > room) break
+    if (length + framing > room) continue
     offset += Buffer.byteLength(text.slice(prior, heading.index))
-    spans.push([offset, offset + length])
-    room -= length + 192
+    candidates.push([offset, offset + length])
     prior = heading.index
   }
-  return spans.length >= 3 ? spans : undefined
+  if (candidates.length < 3) return
+  // Start at the ends and bisect the remaining intervals breadth first. An
+  // expensive early chapter must not crowd out every later correction.
+  const spans: [number, number][] = []
+  const take = (index: number) => {
+    const span = candidates[index]!
+    const cost = span[1] - span[0] + framing
+    if (cost > room) return
+    spans.push(span)
+    room -= cost
+  }
+  take(0)
+  take(candidates.length - 1)
+  const ranges: [number, number][] = [[1, candidates.length - 2]]
+  for (const [lo, hi] of ranges) {
+    if (room <= framing) break
+    const mid = Math.floor((lo + hi) / 2)
+    take(mid)
+    if (lo < mid) ranges.push([lo, mid - 1])
+    if (mid < hi) ranges.push([mid + 1, hi])
+  }
+  return spans.length >= 3 ? spans.sort(([a], [b]) => a - b) : undefined
 }
 
 // A short aside between (or after) dense reports often disambiguates two
