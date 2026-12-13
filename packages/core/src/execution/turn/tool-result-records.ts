@@ -72,6 +72,7 @@ export function resultMetadata(result: ToolResult) {
 
 type CallRetention = RetentionAttempt & {
   declared: boolean
+  lookup?: boolean
   refresh: RefreshDescriptor | null
   sourceKey: string
   archiveDigest?: string
@@ -487,6 +488,16 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
   const attempt: CallRetention = {
     policy,
     trustedSource,
+    lookup:
+      def?.source.trust === 'builtin' &&
+      def.definitionFingerprint === call.definitionFingerprint &&
+      def.meta.isReadOnly &&
+      !def.meta.isDestructive &&
+      !def.source.action &&
+      (bundledHistoryTool(def.source.source, def.source.trust, def.packageIdentity, call.name) ||
+        (call.name === 'tool_describe' &&
+          def.source.source === 'agnes/mcp-search' &&
+          def.packageIdentity === '@agnes/base')),
     wireCost: receiptWireCost(s, call.toolUseId, call.name, call.resolvedPolicy.isOpenWorld !== false),
     archiveDisplay: !!s.d.contextArtifactApproval?.withSettlement,
     sourceKey,

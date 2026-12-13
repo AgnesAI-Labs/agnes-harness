@@ -74,6 +74,8 @@ By default, `before` and `after` on `session_event_read` count individual events
 
 When an event, citation or trace returns historical text, the model receives it as quoted data, including after compaction. Reading a past instruction grants no new permission. This framing leaves the original record and its version unchanged.
 
+With typed results and scoped references, a complete inline response from a built-in history reader or `tool_describe` stays in the ledger. A summary can issue a citation for that response when it uses it. Opening an existing citation does not automatically issue another number for the copy. Artifact references and explicitly declared evidence keep their usual behavior. Earlier citations remain valid in their own view.
+
 When searching assistant replies and reading events through the model's history tools, you get the displayable text. Private output and signatures stay out of search results and message previews. A shortened or unreadable event is labeled. The event version continues to identify the recorded body. The original ledger and authorized audit reads stay unchanged.
 
 The first sync after upgrading refreshes a session's cached search text. Switching between application versions on the same index can trigger another refresh.

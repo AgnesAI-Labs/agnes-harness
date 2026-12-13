@@ -237,6 +237,7 @@ it('offers bounded positions only for authorized, compacted messages in an expli
   const visible = 'earlier visible user message'
   const afterMiss = await inspect('BLUE CEDAR')
   expect(afterMiss).toContain(visible)
+  expect(log.contextRefHighWater('main')).toBe(0)
   expect(afterMiss).toMatch(/later corrections.*explicit/i)
   expect(afterMiss.match(/Private original/g)).toHaveLength(1)
   // The query in the current question and a hit containing the empty-result wording are not leads.
@@ -411,7 +412,7 @@ async function citedConversation() {
         return { content: [{ type: 'text', text: 'Loaded.' }] }
       },
     },
-    { source: 'agnes/mcp-search', trust: 'builtin' },
+    { source: 'agnes/mcp-search', trust: 'builtin', packageIdentity: '@agnes/base' },
   )
   const shared = 'The eastern garden yields were uncertain.'
   const reply =
@@ -541,11 +542,15 @@ it('prioritizes visible corrections and suggests an omitted reply only with sear
 
 it('keeps legacy receipts framed across reopening and stops at the snapshot page limit', async () => {
   const { s, fake, open, name, scripts, ask, hint, signal } = await citedConversation()
+  const issued = s.d.log.contextRefHighWater('main')
   const first = fake.calls
   scripts[first] = toolTurn('tool_describe', { name })
   scripts[first + 1] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
   scripts[first + 2] = textTurn('done')
   await ask('When was the blue cedar renewal requested?')
+  // Discovery and opening an existing citation don't create new citations
+  // for a schema or a copy of that same observation.
+  expect(s.d.log.contextRefHighWater('main')).toBe(issued)
   // Older readers returned only the content without a structured evidence flag.
   const plain = fake.requests[first + 2]!.messages.findLast((m) => m.role === 'tool_result')
   expect(plain?.content[0]).toMatchObject({
@@ -560,6 +565,7 @@ it('keeps legacy receipts framed across reopening and stops at the snapshot page
   await s.close()
   const { session: reopened } = await open()
   cleanup.push(() => reopened.close())
+  expect(reopened.d.log.contextRefHighWater('main')).toBe(issued)
   await reopened.enqueue('next-turn', {
     actor,
     content: [{ type: 'text', text: 'Review the delivery again.' }],
@@ -798,6 +804,50 @@ it('suggests verified citations and retires an opened lead', async () => {
   expect(JSON.stringify(await log.scan({ type: 'user/message', limit: 100 }))).not.toMatch(
     /Possible citation|No clear wording match/,
   )
+})
+
+it('publishes an inline history receipt only when a summary cites it', async () => {
+  const args = { sessionId: 'past', seq: 9 }
+  const { session: s, log } = await fixture(
+    [
+      toolTurn('session_event_read', args),
+      textTurn('Checked the earlier conversation. '.repeat(200)),
+      textTurn('ok'),
+    ],
+    { deps: { registry: historyReaders(), bindHistoryTool: () => ({}) } },
+  )
+  const signal = new AbortController().signal
+  for (const text of ['Review the earlier decision.', 'Keep this question separate.']) {
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
+    expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+  }
+  const [receipt] = await log.scan({ type: 'tool/result', limit: 1 })
+  expect(receipt?.origin).toBe('tool:session_event_read')
+  const text = (receipt!.data as { content: { text: string }[] }).content[0]!.text
+  expect(text).toMatch(/^read:/)
+  expect(JSON.parse(text.slice(5))).toEqual(args)
+  const end = s.surface().find((node) => node.kind === 'assistant' && node.seq > receipt!.seq)!
+  expect(log.contextRefHighWater('main')).toBe(0)
+  s.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => false,
+      async compact({ conversation }) {
+        return {
+          kind: 'replacement',
+          mode: 'summary',
+          range: [conversation[0]!.seq, end.seq],
+          text: 'The previous event was read [2].',
+        }
+      },
+    },
+    onCompact: async () => {},
+  })
+  await s.requestCompaction({ actor, admissionId: 'cite-read' })
+  await s.runCompaction()
+  expect(log.contextRef('main', 'r1.1.1')).toMatchObject({
+    origin: { seq: receipt!.seq },
+    spanSha: sha256Hex(text),
+  })
 })
 
 it('keeps an approved receipt and its ref in one commit while verification is pending', async () => {

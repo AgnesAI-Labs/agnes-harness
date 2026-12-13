@@ -74,7 +74,18 @@ export async function contextReceipt(
   if (record) events.push(record.event)
   const log = (sessionIdentity(s) as SessionImpl).d.log
   const authority = createContextAppendAuthority(log, new Map([[row.id, { effectId, evidence }]]))
-  if (pins.refs === 'scoped-v1' && evidence.length) {
+  // A schema or an inline history lookup is not another primary observation.
+  // Retain the approved bytes so a later summary can cite the exact receipt.
+  // Artifacts, partial results and declared evidence need their own references now.
+  const inlineLookup =
+    record &&
+    attempt?.lookup &&
+    attempt.sourceViewComplete &&
+    !attempt.cut &&
+    !attempt.policy.evidenceFields?.length &&
+    !staged.evidence.length &&
+    inline.length === 1
+  if (pins.refs === 'scoped-v1' && evidence.length && !inlineLookup) {
     const entries = evidence.map(({ block, byteBounds, spanSha }, source) => ({
       source,
       block,
