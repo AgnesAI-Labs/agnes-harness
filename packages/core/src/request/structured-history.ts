@@ -5,11 +5,27 @@ import {
   type StructuredSummaryV1,
 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import type { Event } from '@agnes/core-common/types'
 import type * as Wire from '@agnes/protocol/gen/context-pipeline'
 import { sourceParts } from '../execution/turn/summary-origin.js'
 import { type ContextHistory, denied } from './context-history.js'
 import { sanitize, wrapNoteData } from './envelope.js'
 import { listFrequencies } from './list-frequencies.js'
+
+// Searches are local reads, but their hits contain text from another context.
+// This receipt shape can only add a rendering boundary. It grants no capability
+// and does not change the call policy, ledger trust or approval state.
+export function historySearchHit(event: Pick<Event, 'type' | 'origin' | 'data'>) {
+  if (
+    event.type !== 'tool/result' ||
+    (event.origin !== 'tool:session_search' && event.origin !== 'tool:session_event_search')
+  )
+    return false
+  const data = event.data as { partial?: boolean; structured?: { historyMatches?: number } }
+  // A reduced text selection deliberately loses its structured payload.
+  const matches = data.structured?.historyMatches
+  return data.partial === true || (typeof matches === 'number' && matches > 0)
+}
 
 const encode = new TextEncoder()
 const encoded = new WeakMap<object, { text: string; bytes: Uint8Array }>()
@@ -111,7 +127,7 @@ export function* verifiedQuotes(
       source.trust === 'trusted' &&
       quote.bytes[0] === source.bytes[0] &&
       quote.bytes[1] === source.bytes[1]
-    yield { source, quote, text, role, material, exactOwner }
+    yield { source, quote, text, role, material, exactOwner, searchHit: historySearchHit(row.event) }
   }
 }
 
@@ -130,7 +146,7 @@ export function structuredBlocks(
   const refBySource = new Map(summary.refTable.map((m) => [m.source, m.ref]))
   const marked = new Set(summary.modelBlock.markers)
   const links = new Map<string, { index: number; ref: string }[]>()
-  for (const { source, quote, text, role, material, exactOwner } of verifiedQuotes(
+  for (const { source, quote, text, role, material, exactOwner, searchHit } of verifiedQuotes(
     history,
     throughSeq,
     summary.coreQuotes,
@@ -138,7 +154,7 @@ export function structuredBlocks(
   )) {
     if (!material && quote.supersedes !== undefined)
       output.push((zh ? '更正来源 ' : 'Correction to source ') + quote.supersedes)
-    const rendered = wrap(text, material || source.trust !== 'trusted')
+    const rendered = wrap(text, material || searchHit || source.trust !== 'trusted')
     const ref = refBySource.get(source.id)
     if (history.recall && exactOwner && rendered === text && marked.has(source.id) && isShortRef(ref)) {
       const key = citationBlock(source)

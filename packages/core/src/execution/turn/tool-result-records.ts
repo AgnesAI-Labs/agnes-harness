@@ -19,11 +19,13 @@ import {
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolResult } from '@agnes/extension-api'
 import type { ContentBlock, DispatchPhase, RequestBody } from '@agnes/protocol'
+import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
 import { requestMediaRoute } from '../../orchestrator/request-media.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { sanitize, wrapNoteData } from '../../request/envelope.js'
 import { primaryOutputLimit } from '../../request/model-limits.js'
 import { textOf } from '../../request/render-history.js'
+import { historySearchHit } from '../../request/structured-history.js'
 import { resolvedModelInput, resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import {
@@ -104,12 +106,14 @@ function deliveredCost(s: SessionImpl, event: Event) {
     | { deliveredBytes?: number; retainedBytes?: number }
     | undefined
   const stored = data.deliveredBytes ?? record?.deliveredBytes
+  const hit = historySearchHit(event)
+  const wrapped = event.trust === 'untrusted' || hit
   const bytes =
     typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0
-      ? data.content.some((b) => b.type === 'resource_link' && isImageResource(b))
-        ? Math.max(stored, historicalCost(s, event.origin, event.trust === 'untrusted', data))
+      ? hit || data.content.some((b) => b.type === 'resource_link' && isImageResource(b))
+        ? Math.max(stored, historicalCost(s, event.origin, wrapped, data))
         : stored
-      : historicalCost(s, event.origin, event.trust === 'untrusted', data)
+      : historicalCost(s, event.origin, wrapped, data)
   const retained = record?.retainedBytes
   return {
     bytes,
@@ -291,6 +295,12 @@ function retentionBudget(s: SessionImpl, toolUseId: string, measured?: ReceiptWi
 // bounds the width of any safe-integer sequence+block id. Measure JSON escaping as it goes on
 // the provider wire, including the frame and the selected images' base64 representation.
 export function receiptWireCost(s: SessionImpl, toolUseId: string, name: string, untrusted: boolean) {
+  // Reserve the frame before knowing whether the search will produce hits.
+  if (!untrusted && (name === 'session_search' || name === 'session_event_search')) {
+    const def = s.turn?.snapshot.byName.get(name)
+    if (def && bundledHistoryTool(def.source.source, def.source.trust, def.packageIdentity, name))
+      untrusted = true
+  }
   const target = s.turn?.lastPrefix?.model ?? resolveModel(s, 'primary')
   let native: boolean | undefined
   const maySendImage = () =>

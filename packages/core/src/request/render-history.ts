@@ -15,7 +15,7 @@ import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
 import { inheritRenderedImage } from './legacy-image-surface.js'
 import type { RequestMessage } from './mint.js'
-import { structuredBlocks } from './structured-history.js'
+import { historySearchHit, structuredBlocks } from './structured-history.js'
 
 type Block = Record<string, unknown>
 export const blocksOf = (v: unknown): Block[] => (Array.isArray(v) ? (v as Block[]) : [])
@@ -92,7 +92,7 @@ export function toMessage(
   history?: ContextHistory,
 ): RequestMessage {
   const d = node.event.data as Record<string, unknown>
-  const untrusted = node.event.trust === 'untrusted'
+  const untrusted = node.event.trust === 'untrusted' || historySearchHit(node.event)
   // A hit means this node was wrapped once already, by whichever turn's derivation first rendered
   // it. Reusing those exact strings — id and all — is what keeps already-wrapped history byte
   // identical turn over turn: the node's underlying event is immutable once appended, so nothing
