@@ -8,7 +8,7 @@ import { createLoopContext } from '../src/loop/ports.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { cleanup, fixture } from './helpers/context-pipeline.js'
 import { offlineBounds, sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
-import { actor, readTool } from './helpers/open-session.js'
+import { actor, readTool, writeTool } from './helpers/open-session.js'
 import { record } from './helpers/side-call-session.js'
 
 it('serializes two prebuilt schemas at the commit head, including a stable retry after reopen', async () => {
@@ -340,7 +340,15 @@ it.each([4000, 4001])('uses the admitted model schema at %i estimated auto token
   const registry = new ToolRegistry()
   const base = readTool() as ToolDef
   const owner = { source: 'fixture', trust: 'builtin' as const }
-  registry.add({ ...base, name: 'tool_search', parameters: Type.Object({ query: Type.String() }) }, owner)
+  registry.add(
+    {
+      ...base,
+      name: 'tool_search',
+      parameters: Type.Object({ query: Type.String() }),
+      meta: { ...base.meta, isConcurrencySafe: false },
+    },
+    owner,
+  )
   registry.add(
     {
       ...base,
@@ -365,10 +373,13 @@ it.each([4000, 4001])('uses the admitted model schema at %i estimated auto token
   const overhead = (tool.name + tool.description + JSON.stringify(modelParameters)).length
   modelParameters.properties.id.description = 'x'.repeat(4 * tokens - overhead)
   registry.add(tool, owner)
-  const { session, fake } = await fixture(
-    [toolTurn('tool_describe', { name: tool.name }), toolTurn(tool.name, { id: 'case-7' }), textTurn('ok')],
-    { deps: { registry } },
-  )
+  // A sibling search settles last. It must neither hide a newly disclosed schema nor
+  // trigger another reminder when the schema was already in the original request.
+  const batch = toolTurn('tool_describe', { name: tool.name })
+  batch.splice(2, 0, toolTurn('tool_search', { query: 'status' }, 1)[1]!)
+  const { session, fake } = await fixture([batch, toolTurn(tool.name, { id: 'case-7' }), textTurn('ok')], {
+    deps: { registry },
+  })
   await session.enqueue('next-turn', {
     actor,
     content: [{ type: 'text', text: 'Read the status of case-7' }],
@@ -392,6 +403,42 @@ it.each([4000, 4001])('uses the admitted model schema at %i estimated auto token
   expect(notes[1]!.includes('[tool selection]')).toBe(!eager)
   expect(notes[2]).not.toContain('[tool selection]')
 })
+
+it.each(['read', 'write'] as const)(
+  'rechecks a newly offered %s with no required arguments only if it can change state',
+  async (kind) => {
+    const base = (kind === 'write' ? writeTool() : readTool()) as ToolDef
+    const describe = toolTurn('tool_describe', { name: base.name })
+    const { session, fake } = await fixture([describe, describe, textTurn('ready')], {
+      tool: { ...base, meta: { ...base.meta, deferLoading: true } },
+      readSource: {
+        ...(readTool() as ToolDef),
+        name: 'tool_describe',
+        parameters: Type.Object({ name: Type.String() }),
+        async execute(_, ctx) {
+          await ctx.tools.disclose?.(base.name)
+          return { content: [{ type: 'text', text: 'Pick the first target.' }] }
+        },
+      },
+    })
+    await session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'Check available actions' }],
+    })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    expect(fake.requests.map((r) => r.tools.some((t) => t.name === base.name))).toEqual([false, true, true])
+    const notes = fake.requests.map((r) =>
+      JSON.stringify(r.messages.slice(r.messages.length - (r.requestOnlyMessages ?? 0))),
+    )
+    expect(notes.map((n) => n.includes('[tool selection]'))).toEqual([true, kind === 'write', false])
+    expect(notes[1]).not.toContain('Pick the first target')
+    if (kind === 'write') {
+      expect(notes[1]).toContain('near matches')
+      expect(notes[1]).toContain('before dependent calls')
+      expect(fake.requests[2]!.system).toContain('completed or uncertain')
+    }
+  },
+)
 
 it.each(['bundled', 'impostor', 'oversize'] as const)(
   'offers only verified, affordable history companions after one describe (%s)',

@@ -1,4 +1,3 @@
-import type { Event } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ToolDef } from '@agnes/extension-api'
 import type { ToolCall, ToolResult, UserMessage } from '@agnes/protocol'
@@ -29,28 +28,46 @@ function needsInputs(tool: ToolDef) {
   return (Array.isArray(required) && required.length > 0) || literalInput(tool)
 }
 
-// A describe can reveal required inputs for the first time. Compare the actual offers
+function canChangeState(tool: ToolDef) {
+  return !tool.meta.isReadOnly && !tool.meta.isPresentational
+}
+
+// Siblings can settle in any order. Stay within the trailing results of one request.
+function batchDescribe(history: ContextHistory, surface: readonly SurfaceNode[], end: number) {
+  let header: number | undefined
+  for (let i = end; i >= 0; i--) {
+    const { event } = surface[i]!
+    if (event.type !== 'tool/result') break
+    const seq = event.sourceEventSeqs?.[0]
+    const row = seq && history.rows.get(seq)
+    if (!row || row.origin.incarnation !== history.incarnation || !hasTrustedToolCallProvenance(row.event))
+      return
+    const sources = row.event.sourceEventSeqs
+    if (sources?.length !== 1 || (header !== undefined && header !== sources[0])) return
+    header = sources[0]
+    const call = row.event.data as ToolCall
+    const result = event.data as ToolResult
+    if (call.toolUseId !== result.toolUseId || event.origin !== `tool:${call.name}`) return
+    if (call.name === 'tool_describe' && result.isError === false) return row.event
+  }
+}
+
+// A describe can reveal a choice even for a call with no arguments. Compare actual offers
 // at the same authority, without reading any text or suggested arguments from the result.
-function revealedInputs(history: ContextHistory, event: Event, tools: readonly ToolDef[]) {
-  if (event.type !== 'tool/result' || event.origin !== 'tool:tool_describe') return false
-  const result = event.data as ToolResult
-  const seq = event.sourceEventSeqs?.[0]
-  const row = seq && history.rows.get(seq)
-  if (
-    result.isError !== false ||
-    !row ||
-    row.origin.incarnation !== history.incarnation ||
-    !hasTrustedToolCallProvenance(row.event)
-  )
-    return false
-  const call = row.event.data as ToolCall
-  if (call.name !== 'tool_describe' || call.toolUseId !== result.toolUseId) return false
-  const prior = callHeader(history, row.event)
+function revealedChoice(
+  history: ContextHistory,
+  surface: readonly SurfaceNode[],
+  end: number,
+  tools: readonly ToolDef[],
+) {
+  const prior = callHeader(history, batchDescribe(history, surface, end))
   if (!prior?.some((d) => d.decision === 'auth-epoch' && d.reason === history.authEpoch)) return false
   const deferred = new Set(prior.filter((d) => d.decision === 'deferred-definition').map((d) => d.reason))
   for (const d of prior) if (d.decision === 'offered-definition') deferred.delete(d.reason)
   return tools.some((tool) => {
-    if (tool.meta.deferLoading !== true || !registered(tool) || !needsInputs(tool)) return false
+    if (tool.meta.deferLoading !== true || !registered(tool)) return false
+    // For declared actions, keep hidden roles out of the reminder.
+    if (!needsInputs(tool) && (tool.source.action || !canChangeState(tool))) return false
     const id = disclosureIdentity(tool)
     return id !== undefined && deferred.has(id)
   })
@@ -59,7 +76,7 @@ function revealedInputs(history: ContextHistory, event: Event, tools: readonly T
 function recommendation(history: ContextHistory, tools: readonly ToolDef[], surface: readonly SurfaceNode[]) {
   const operations = tools.filter((tool) => !discovery(tool))
   if (!operations.length)
-    return 'If a required choice is missing and only the user can make it, ask before discovery. For a clear task, choose your own search terms.'
+    return 'If only the user can choose a missing target or scope, ask before discovery. For a clear task, choose your own search terms.'
   const localWriter = operations.some(
     ({ meta }) => !meta.isOpenWorld && !meta.outward && meta.paths?.some((p) => p.access === 'write'),
   )
@@ -72,8 +89,8 @@ function recommendation(history: ContextHistory, tools: readonly ToolDef[], surf
     )
   )
     return 'When resuming a writing plan, use current instructions and receipts to find the next unfinished step. Within scope, draft from the brief without waiting for optional background. Respect required sources, exact wording, relative paths, approvals and stopping points. Never repeat completed or uncertain writes.'
-  const choice = 'Match the requested result, scope and units. Skip near matches.'
-  const write = operations.some(({ meta }) => !meta.isReadOnly && !meta.isPresentational)
+  const choice = 'Check the requested outcome first. Skip near matches even if the arguments fit.'
+  const write = operations.some(canChangeState)
   if (!write && !operations.some(needsInputs)) return choice
   const lookup = operations.some(({ meta }) => meta.isReadOnly && !meta.isPresentational)
     ? ' Use an authorized lookup for missing facts or named sources.'
@@ -85,12 +102,12 @@ function recommendation(history: ContextHistory, tools: readonly ToolDef[], surf
       lookup
     )
   const inputs =
-    'Ask once before calling if a required choice is missing and only the user can make it. Act when ready.'
+    'Ask once before dependent calls if only the user can supply a missing required choice. Use known details.'
   if (!write) return `${choice} ${inputs} Omit unspecified optional fields.${lookup}`
   const options = localWriter
     ? 'Draft from the brief when asked. Respect relative paths.'
     : 'Never invent facts. Use documented defaults only for options. Resolve relative paths in context.'
-  return `${choice} ${inputs} ${options} Never repeat completed or uncertain writes.${lookup}`
+  return `${choice} ${inputs} ${options}${lookup}`
 }
 
 export function toolSelectionNote(
@@ -99,12 +116,12 @@ export function toolSelectionNote(
   surface: readonly SurfaceNode[],
   rebuilt: (node: SurfaceNode) => boolean,
 ) {
-  const latest = surface.findLast((node) => !rebuilt(node))?.event
-  if (!latest) return
-  const input = revealedInputs(history, latest, tools)
+  const end = surface.findLastIndex((node) => !rebuilt(node))
+  if (end < 0) return
+  const input = revealedChoice(history, surface, end, tools)
     ? surface.findLast((n) => n.kind === 'user' && (n.event.data as UserMessage).kind !== 'runtime_context')
         ?.event
-    : latest
+    : surface[end]!.event
   if (input?.type !== 'user/message' || input.origin !== 'principal' || input.trust !== 'trusted') return
   const data = input.data as UserMessage
   if (data.system || data.kind === 'runtime_context') return

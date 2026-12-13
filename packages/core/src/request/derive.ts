@@ -56,7 +56,7 @@ function toolGuidance(input: DeriveInput) {
   // The offer controls wording only. Normal admission still checks the actual arguments.
   const action = input.disclosed.every((t) => t.meta.isReadOnly && !t.meta.isDestructive)
     ? 'For a matching requested lookup, use the supplied identifiers through normal approval. Check receipts before a paid or one-time read and never repeat it for confirmation.'
-    : 'Return drafts and rewrites in chat. Deliver only on explicit request. Preserve the exact destination and any verbatim text. Check prior receipts before repeating an action.'
+    : 'Draft or rewrite in chat. Deliver only on explicit request. Keep targets and verbatim text exact. Check outcomes in receipts. Never repeat completed or uncertain writes.'
   return { ...TOOL_RECOVERY_SECTION, text: match + ' ' + action + '\n\n' + TOOL_RECOVERY_SECTION.text }
 }
 
