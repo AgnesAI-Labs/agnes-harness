@@ -62,8 +62,9 @@ it.each([
   'binds clarified bytes and reconciles a %s receipt across reopen (missing %s)',
   async (outcome, missing) => {
     const executed: unknown[] = []
-    const attempt = toolTurn('comment', args)
-    const forged = toolTurn('comment', { ...args, [missing]: 'invented' })
+    const post = { ...args, format: 'plain' }
+    const attempt = toolTurn('comment', post)
+    const forged = toolTurn('comment', { ...post, [missing]: 'invented' })
     const previews: unknown[] = []
     let active: SessionImpl
     const { session, open } = await fixture(
@@ -85,7 +86,15 @@ it.each([
         textTurn(marker),
       ],
       {
-        tool: writer(executed, outcome),
+        // Even a schema-valid default cannot supply the owner's missing choice.
+        tool: {
+          ...writer(executed, outcome),
+          parameters: Type.Object({
+            target: Type.Optional(Type.String({ default: 'invented' })),
+            body: Type.String({ default: 'invented' }),
+            format: Type.String({ default: 'plain' }),
+          }),
+        },
         action: roles,
         afterEvent(e) {
           if (e.type === 'text_delta' || e.type === 'thinking_delta') previews.push(active.preview.snapshot())
@@ -99,7 +108,7 @@ it.each([
     expect(executed).toEqual([])
     expect(await lastText(session)).toContain(`specify ${missing}`)
     await send(session, clarify)
-    expect(executed).toEqual([args])
+    expect(executed).toEqual([post])
     expect(await lastText(session)).toContain(
       outcome === 'exact'
         ? 'receipt confirms'
@@ -113,9 +122,9 @@ it.each([
     cleanup.push(() => resumed.close())
     resumed.onPreview((p) => previews.push(p))
     await send(resumed, clarify)
-    expect(executed).toEqual([args])
+    expect(executed).toEqual([post])
     await send(resumed, 'post ' + JSON.stringify(args))
-    expect(executed).toEqual(outcome === 'unknown' ? [args] : [args, args])
+    expect(executed).toEqual(outcome === 'unknown' ? [post] : [post, post])
     const history = await resumed.scan({
       type: ['assistant/message', 'assistant/output'],
       toSeq: resumed.lastSeq,

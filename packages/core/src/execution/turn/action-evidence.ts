@@ -185,23 +185,17 @@ function deriveAction(
     ? []
     : [mandate.needsOwner ? 'explicit owner authorization' : 'action and destination']
   if (tool && roles) {
-    for (const k of tool.parameters.required ?? []) {
-      if (Object.hasOwn(fields, k) || missing.includes(k)) continue
+    // The owner chooses the destination and supplies the literal or selects its verified source.
+    // Both roles need evidence even when the schema marks them optional or provides defaults.
+    for (const k of new Set([roles.target, roles.body, ...(tool.parameters.required ?? [])])) {
+      if (k === roles.target || k === roles.body) {
+        if (!Object.hasOwn(fields, k) || !literal(fields[k])) missing.push(k)
+        continue
+      }
+      if (Object.hasOwn(fields, k)) continue
       const prop = tool.parameters.properties[k]
-      if (!(mandate.readResource && k === roles.body) && prop && Object.hasOwn(prop, 'default'))
-        fields[k] = prop.default
+      if (prop && Object.hasOwn(prop, 'default')) fields[k] = prop.default
       else missing.push(k)
-    }
-  }
-  if (roles) {
-    for (const k of [roles.target, roles.body]) {
-      if (
-        !(mandate.readResource && k === roles.body) &&
-        !Object.hasOwn(fields, k) &&
-        Object.hasOwn(tool!.parameters.properties[k], 'default')
-      )
-        fields[k] = tool!.parameters.properties[k].default
-      if (!literal(fields[k]) && !missing.includes(k)) missing.push(k)
     }
   }
   const pending = (s.latest('inbox') as { items?: { actor?: { role?: string } }[] } | undefined)?.items
