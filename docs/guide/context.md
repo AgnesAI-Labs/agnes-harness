@@ -66,6 +66,8 @@ If a fork ends with `budget` before its first request, check the deployment's `c
 
 With layered assembly, a short reminder accompanies a new request when tools are available. It asks the model to match the requested result and check required inputs before acting. The reminder stays out of saved history and drops away after a tool response. The model can answer directly, ask for missing information, or offer a draft for review. Sending a draft needs a delivery instruction. A tool with declared action roles can also check the destination and exact text before execution. Free-form tool descriptions alone provide no such guarantee.
 
+When you resume a local writing plan after compaction, the model can draft the next authorized item from the brief. Optional background for earlier steps does not make another attachment mandatory. Requirements for sources, exact wording, confirmation and stopping points still apply.
+
 Loading a tool definition grants no permission to run it. Describing a built-in history tool can make up to two related search or read definitions available on the next request, subject to the session's tool selection and available space. Changes to a group update its catalog entry. Execution still requires the current permissions.
 
 With typed results, another authorized read of the same unchanged file range can return a short confirmation to the model while the full result is still visible. Both reads stay in the ledger. If compaction hides the earlier copy, the first remaining complete result is shown again. A different version, a partial result or a failed check cannot stand in for a successful matching read. To verify a current value, use an authorized read. Do not repeat a write to check whether it succeeded.

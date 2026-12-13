@@ -71,6 +71,23 @@ function selectionNote(input: DeriveInput) {
     const { required } = tool.modelParameters ?? tool.parameters
     return Array.isArray(required) && required.length > 0
   })
+  // A completed call is context for the choice, never permission to write.
+  const localDraft =
+    input.disclosed.some(
+      ({ meta }) => !meta.isOpenWorld && !meta.outward && meta.paths?.some((p) => p.access === 'write'),
+    ) &&
+    input.surface.some(
+      (n) =>
+        n.kind === 'summary' &&
+        input.history?.summaries.get(n.seq)?.summary.effects.some((e) => e.executionOutcome === 'ok'),
+    )
+  if (localDraft)
+    return {
+      prefix: '[tool selection]\n',
+      text: withNoteLanguage(
+        'If asked to resume a writing plan, check the latest instructions and receipts. Follow the authorized scope and stopping point. For content you were asked to create, draft from the brief. Optional background is not a prerequisite. Ask only for missing facts, required sources or approval. Never invent facts or repeat completed actions.',
+      ),
+    }
   const choice =
     'Use a tool only if it solves the actual request or a necessary step. If none fits, explain the gap without trying a related operation.'
   return {

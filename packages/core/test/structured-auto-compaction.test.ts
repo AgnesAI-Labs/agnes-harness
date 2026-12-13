@@ -15,12 +15,13 @@ import { CoreError } from '@agnes/core-common/types'
 import { platformFacts } from '@agnes/core-effects/effects/platform-facts'
 import { type ContextApproval, createContextAppendAuthority } from '@agnes/core-ledger'
 import { projectUsage } from '@agnes/core-ledger/project/usage'
-import type { CompactionInput } from '@agnes/extension-api'
+import type { CompactionInput, ToolDef } from '@agnes/extension-api'
 import type { CostLedger } from '@agnes/extension-api/seams'
 import { contextTransportQuota } from '@agnes/host/testkit/context-quota'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { Provider } from '@agnes/protocol'
 import type { ContextRefBatchData } from '@agnes/protocol/gen/context-pipeline'
+import { Type } from '@sinclair/typebox'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
   releaseTreeReservationHandle,
@@ -598,6 +599,31 @@ it.each(['primary', 'compaction', 'transport', 'notes', 'live-note', 'contract']
     expect(await log.scan({ type: 'x/core/compaction-attempt', limit: 10 })).toHaveLength(0)
   },
 )
+
+it('distinguishes authored content from missing inputs on a resumed local writing task', async () => {
+  const { s, turn, compact, requests } = await setup({ tool: true })
+  const writer = writeTool() as ToolDef
+  const install = (isOpenWorld: boolean) =>
+    s.currentTools().add(
+      {
+        ...writer,
+        parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+        meta: { ...writer.meta, isOpenWorld, paths: [{ arg: 'path', access: 'write' }] },
+      },
+      { source: 'local', trust: 'builtin' },
+    )
+  const remove = install(false)
+  await turn('请核对现有资料，随后按计划起草两份草稿。')
+  const [summary] = await compact('draft')
+  expect(summary?.effects.some((e) => e.executionOutcome === 'ok')).toBe(true)
+  expect(JSON.stringify(requests)).not.toContain('draft from the brief')
+  await turn('继续。')
+  expect(JSON.stringify(requests.at(-1)?.messages)).toContain('draft from the brief')
+  remove()
+  install(true)
+  await turn('再检查一次。')
+  expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain('draft from the brief')
+})
 
 it.each([
   { tool: true, outcome: 'ok', rejected: false },
