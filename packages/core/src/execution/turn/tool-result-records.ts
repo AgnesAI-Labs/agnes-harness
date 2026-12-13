@@ -19,13 +19,13 @@ import {
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolResult } from '@agnes/extension-api'
 import type { ContentBlock, DispatchPhase, RequestBody } from '@agnes/protocol'
-import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
+import { bundledHistoryTool, historyToolKind } from '@agnes/protocol/bundled-history-tool'
 import { requestMediaRoute } from '../../orchestrator/request-media.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { sanitize, wrapNoteData } from '../../request/envelope.js'
 import { primaryOutputLimit } from '../../request/model-limits.js'
 import { textOf } from '../../request/render-history.js'
-import { framesHistory, historyEvidence } from '../../request/structured-history.js'
+import { historyEvidence } from '../../request/structured-history.js'
 import { resolvedModelInput, resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import {
@@ -296,12 +296,9 @@ function retentionBudget(s: SessionImpl, toolUseId: string, measured?: ReceiptWi
 // bounds the width of any safe-integer sequence+block id. Measure JSON escaping as it goes on
 // the provider wire, including the frame and the selected images' base64 representation.
 export function receiptWireCost(s: SessionImpl, toolUseId: string, name: string, untrusted: boolean) {
-  // Reserve the frame before knowing whether the read will produce evidence.
-  if (!untrusted && framesHistory(name)) {
-    const def = s.turn?.snapshot.byName.get(name)
-    if (def && bundledHistoryTool(def.source.source, def.source.trust, def.packageIdentity, name))
-      untrusted = true
-  }
+  // The renderer frames historical text by name. Reserve that space even
+  // for a namesake, which has no right to use the bundled reader's ports.
+  untrusted ||= historyToolKind(name) !== undefined
   const target = s.turn?.lastPrefix?.model ?? resolveModel(s, 'primary')
   let native: boolean | undefined
   const maySendImage = () =>

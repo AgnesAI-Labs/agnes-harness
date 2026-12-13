@@ -2,7 +2,7 @@ import { canonicalJson } from '@agnes/core-common/request/hash'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { estimateTokens } from '@agnes/extension-api'
 import type { ModelRecord, ToolCall, ToolResult } from '@agnes/protocol'
-import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
+import { bundledHistoryTool, historyToolKind } from '@agnes/protocol/bundled-history-tool'
 import { compactionSettingsFor, compactionTriggerTokens } from '../execution/turn/gate.js'
 import { confirmedDescribes, loadedToolNames } from '../execution/turn/tool-disclosure.js'
 import { disclosureIdentity } from '../registry/tool-membership.js'
@@ -62,10 +62,7 @@ export function latestHistoryQuery(
   const call = row.event.data as ToolCall
   const { name } = call
   if (
-    (name !== 'session_search' &&
-      name !== 'session_recall' &&
-      name !== 'session_event_search' &&
-      name !== 'session_event_read') ||
+    (historyToolKind(name) !== 'search' && name !== 'session_event_read') ||
     result.origin !== `tool:${name}` ||
     call.toolUseId !== data.toolUseId ||
     !offered.includes(name)
