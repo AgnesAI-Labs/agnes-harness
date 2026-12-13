@@ -13,14 +13,10 @@ import { asksForSource, matchingReferences, type Passage } from './reference-sel
 // Bound optional guidance to eight citations total. Each range describes a
 // separate selection. Showing an interval never authorizes reading across it.
 function passageHint(passages: Passage[], limit: number, requested: Set<string>) {
-  passages.sort((a, b) => a.bytes[0] - b.bytes[0])
-  const next = passages.findIndex(({ ref }) => !requested.has(ref))
-  if (next < 0) return ''
-  if (passages.length === 1 && passages[0]) return `[${passages[0].ref}]`
-  const start = Math.max(0, next - limit + 1)
-  const selected = passages.slice(start, start + limit)
+  const selected = passages.slice(0, limit).sort((a, b) => a.bytes[0] - b.bytes[0])
+  if (selected.every(({ ref }) => requested.has(ref))) return ''
+  if (selected.length === 1 && selected[0]) return `[${selected[0].ref}]`
   const parts: string[] = []
-  if (start) parts.push('(earlier requested)')
   let end: number | undefined
   for (const { ref, bytes } of selected) {
     const [lo, hi] = bytes
@@ -28,7 +24,7 @@ function passageHint(passages: Passage[], limit: number, requested: Set<string>)
     parts.push(`${requested.has(ref) ? '(requested)' : `[${ref}]`} ${lo}..${hi}`)
     end = Math.max(end ?? 0, hi)
   }
-  if (passages.length > start + limit) parts.push('(more omitted)')
+  if (passages.length > limit) parts.push('(more omitted)')
   return parts.join(' ')
 }
 
@@ -186,7 +182,8 @@ export function referenceGuidance(
       text: `The latest snapshot covers UTF-8 bytes 0..${page.end} of ${page.size}. If more is needed, pass only the returned cursor to session_ref_read. Omit ref, mode and expectedVersion.`,
     }
   }
-  const opened = verify && page && page.start === 0 && !repeated ? page.ref : undefined
+  const opened =
+    verify && page && page.start === 0 && !repeated && requested.size === 1 ? page.ref : undefined
   const match = matchingReferences(history, surface, block.text, verify ? trigger : 0, opened)
   if (!match) return
   const matches = match.groups
@@ -203,7 +200,9 @@ export function referenceGuidance(
     }
   if (!matches.length && (afterMiss || (loaded && requested.size === 1 && !repeated))) return
   const limit = matches.length === 1 ? 8 : 4
-  const remaining = matches.map((group) => passageHint(group, limit, requested)).filter(Boolean)
+  const remaining = repeated
+    ? []
+    : matches.map((group) => passageHint(group, limit, requested)).filter(Boolean)
   if (opened && !remaining.length && matches.some((group) => group.some((part) => part.ref === opened))) {
     const neighbors = passageHint(
       match.adjacent.filter((p) => !requested.has(p.ref)),

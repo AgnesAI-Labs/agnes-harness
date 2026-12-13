@@ -41,7 +41,8 @@ export function matchingReferences(
     [...terms(text)].filter((word) => word.length > 1 && /\p{L}/u.test(word) && wanted.has(word))
   // Index by the verified physical block. A citation slot or a repeated
   // summary claim is not an independent piece of evidence.
-  type Candidate = { words: Set<string>; passages: Map<string, Passage> }
+  type Hit = Passage & { overlap: number }
+  type Candidate = { words: Set<string>; passages: Map<string, Hit> }
   const candidates = new Map<string, Candidate>()
   const frequency = new Map<string, number>()
   const adjacent: Passage[] = []
@@ -65,9 +66,11 @@ export function matchingReferences(
       const block = citationBlock(source)
       const group = candidates.get(block) ?? {
         words: new Set<string>(),
-        passages: new Map<string, Passage>(),
+        passages: new Map<string, Hit>(),
       }
-      group.passages.set(ref, { ref, bytes: source.bytes })
+      const previous = group.passages.get(ref)
+      if (!previous || words.length > previous.overlap)
+        group.passages.set(ref, { ref, bytes: source.bytes, overlap: words.length })
       for (const word of words) {
         if (group.words.has(word)) continue
         group.words.add(word)
@@ -132,7 +135,11 @@ export function matchingReferences(
     }))
     .sort((a, b) => b.score - a.score)
   const selected = best.slice(0, 2).filter(({ score }) => score !== best[2]?.score)
-  const groups = selected.map(({ passages }) => [...passages.values()])
+  // Choose the shortlist before checking progress. Reading one result must
+  // not start an endless walk through weaker matches in the same block.
+  const groups = selected.map(({ passages }) =>
+    [...passages.values()].sort((a, b) => b.overlap - a.overlap || a.bytes[0] - b.bytes[0]),
+  )
   // A new, uncompressed correction may contain more of the requested detail
   // than an older summary. Do not present a weaker match as its citation.
   const strongest = Math.max(2, ...selected.map((s) => s.coverage))

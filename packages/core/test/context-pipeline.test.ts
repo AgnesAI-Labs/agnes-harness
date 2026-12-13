@@ -362,7 +362,8 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   ] as const
   await ask('Check the renewal.', order.join(''))
   const original = s.surface().find((n) => n.kind === 'user')?.seq
-  const end = s.surface().find((n) => n.kind === 'assistant')!.seq
+  await ask('The station log is current. '.repeat(10) + 'The station log changed the closing time.')
+  const end = s.surface().findLast((n) => n.kind === 'assistant')!.seq
   await ask('Keep the follow-up.')
   s.compaction = new CompactionRunner({
     engine: {
@@ -532,6 +533,23 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   ])
   expect(hint()).toContain('(gap)')
   expect(hint()).not.toContain(located!)
+  const logQuery = 'Please cite the original. When did the station log change the closing time?'
+  await ask(logQuery)
+  const refs = (text: string) => [...text.matchAll(/\[(r1\.\w+\.\d+)\]/gu)].map((m) => m[1]!)
+  const leadsForLog = refs(hint())
+  expect(leadsForLog).toHaveLength(8)
+  const late = Buffer.byteLength('The station log is current. '.repeat(10))
+  expect(leadsForLog.some((key) => log.contextRef('main', key)?.byteBounds[0] === late)).toBe(true)
+  const startLog = fake.calls
+  for (const [i, ref] of leadsForLog.entries())
+    scripts[startLog + i] = toolTurn(name, { ref, mode: 'snapshot' })
+  scripts[startLog + leadsForLog.length] = textTurn('done')
+  await ask(logQuery)
+  for (const request of fake.requests.slice(startLog)) {
+    const suggested = refs(JSON.stringify(request.messages).split('History guidance. ')[1] ?? '')
+    expect(suggested.every((ref) => leadsForLog.includes(ref))).toBe(true)
+  }
+  expect(hint()).toMatch(/new lead.*gap/)
   await ask('Please cite the original. Did the renewal mention taking notes or approval?')
   expect(hint()).not.toMatch(/\[r1\./)
   await ask('Write a fresh introduction for concise archive notes.')
