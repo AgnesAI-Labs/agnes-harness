@@ -27,6 +27,7 @@ import {
   summaryRange,
   type ToolCallForSummary,
 } from './compaction-summary.js'
+import { fileReadExcerpt } from './file-read-excerpt.js'
 import { nearlyFull } from './gate.js'
 import { estimateTokens, turnLanguage } from './inference.js'
 import {
@@ -690,7 +691,11 @@ export async function commitEngineReplacement(
   const attempt: Attempt = { ...base, plan: replacementPlan, replace: replacement }
   if (base.planning && !attempt.issued)
     attempt.issued = await issueStructured(s, base.planning, attempt, true)
-  const text = attempt.issued && output.mode === 'elision' ? structuredExcerpt(attempt.issued) : output.text
+  const text =
+    attempt.issued && output.mode === 'elision'
+      ? ((attempt.phase.reason === 'threshold' ? fileReadExcerpt(s, attempt.issued) : undefined) ??
+        structuredExcerpt(attempt.issued))
+      : output.text
   if (!base.planning && estimateTokens(text) >= spanTokens(attempt))
     throw new CoreError('E_ENVELOPE', 'engine replacement is not smaller than the replaced context')
   const events = [

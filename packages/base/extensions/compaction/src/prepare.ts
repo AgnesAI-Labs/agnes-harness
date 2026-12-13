@@ -119,8 +119,8 @@ export function prepareCompaction(
   input: CompactionInput,
   config: CompactionQualityConfig = DEFAULT_COMPACTION_QUALITY,
 ): CompactionOutput | null {
-  // Legacy head/tail pruning has no source map. Only propose a no-model excerpt for
-  // closed turns with cheap, transient receipts; Core reconstructs its text from the ledger.
+  // Only propose local replacements for closed turns. Core verifies the
+  // physical receipts again and constructs the excerpt from its own ledger.
   if (input.contextPipeline && input.contextPipeline.summary !== 'legacy') {
     const cut = chooseCut(
       input.beforeCompact.getSurface(),
@@ -132,6 +132,29 @@ export function prepareCompaction(
     const start = input.conversation.findIndex((n) => n.seq === cut.summarizeRange[0])
     const end = input.conversation.findIndex((n) => n.seq === cut.summarizeRange[1])
     const selected = input.conversation.slice(start, end + 1)
+    if (input.beforeCompact.reason === 'threshold' && input.contextPipeline.results === 'typed') {
+      // Leave previous summaries intact. Preserve the complete conversation
+      // around an older set of re-readable files instead of summarizing it.
+      const fresh = selected.slice(selected.findLastIndex((n) => n.kind === 'summary') + 1)
+      const reads = fresh.filter((n) => n.kind === 'tool_result')
+      if (
+        fresh[0]?.kind === 'user' &&
+        fresh.at(-1)?.kind === 'assistant' &&
+        reads.length &&
+        reads.every((n) => {
+          const policy = (n.data as { resultPolicy?: { volatility?: string; rereadCost?: string } })
+            ?.resultPolicy
+          return policy?.volatility === 'volatile' && policy.rereadCost === 'cheap'
+        }) &&
+        reads.reduce((sum, n) => sum + n.tokensEstimate, 0) >= 2048
+      )
+        return {
+          kind: 'replacement',
+          mode: 'elision',
+          range: [fresh[0].seq, cut.summarizeRange[1]],
+          text: '[1]',
+        }
+    }
     if (
       selected.some(
         (n) =>

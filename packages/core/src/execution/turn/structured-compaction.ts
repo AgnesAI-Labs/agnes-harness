@@ -323,6 +323,7 @@ export type Issued = {
   visible: number
   archived: ReadonlyMap<number, string>
   snapshotSources?: ReadonlySet<number>
+  filePreviews?: ReadonlyMap<number, readonly (readonly [number, number])[]>
   approvals: ReturnType<typeof receiptApprovals>['approvals']
   protectedSpans: ReturnType<typeof receiptApprovals>['protectedSpans']
   citable: Set<number>

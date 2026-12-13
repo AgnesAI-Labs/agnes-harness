@@ -4,8 +4,22 @@ import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionInput } from '@agnes/extension-api'
 import type { SessionImpl } from '../../step/session.js'
 import { type BeforeCompactPayload, hookSurface, nodeTokens } from './compaction-summary.js'
+import { archivedFile } from './file-read-excerpt.js'
 import { type Planning, rangeLanguage } from './structured-compaction.js'
-import { planningNodeData } from './summary-fidelity.js'
+import { disposableReceipt } from './summary-fidelity.js'
+
+function planningNodeData(node: SurfaceNode, planning?: Planning) {
+  const data = structuredClone(node.event.data)
+  if (!planning || node.kind !== 'tool_result' || !data || typeof data !== 'object' || Array.isArray(data))
+    return data
+  const record = planning.retained.get(node.seq)
+  // A tool-supplied field is never authority for a cheap cut.
+  delete data.resultPolicy
+  if (disposableReceipt(record)) data.resultPolicy = { volatility: 'transient', rereadCost: 'cheap' }
+  else if (archivedFile(planning, node.seq))
+    data.resultPolicy = { volatility: 'volatile', rereadCost: 'cheap' }
+  return data
+}
 
 export async function engineInput(
   s: SessionImpl,

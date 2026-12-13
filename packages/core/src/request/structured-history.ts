@@ -155,7 +155,13 @@ export function structuredBlocks(
   )) {
     if (!material && quote.supersedes !== undefined)
       output.push((zh ? '更正来源 ' : 'Correction to source ') + quote.supersedes)
-    const rendered = wrap(text, material || searchHit || source.trust !== 'trusted')
+    const rendered = wrap(
+      text,
+      material ||
+        searchHit ||
+        source.trust !== 'trusted' ||
+        (summary.rendererVersion === '5' && role !== 'user'),
+    )
     const ref = refBySource.get(source.id)
     if (history.recall && exactOwner && rendered === text && marked.has(source.id) && isShortRef(ref)) {
       const key = citationBlock(source)

@@ -2,7 +2,7 @@ import type { SourceBlock, StructuredSummaryV1 } from '@agnes/core-common/contex
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import type { ContextToolRetention } from '@agnes/core-ledger'
-import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
+import { isNestedCall } from '@agnes/core-ledger/project/surface'
 import type { DecisionSnapshot } from '@agnes/extension-api'
 import { type ContentBlock, DEFAULT_JSON_DATA_MAX_BYTES, type UserMessage } from '@agnes/protocol'
 import { hasTrustedToolCallProvenance } from '../../registry/tool-policy.js'
@@ -291,17 +291,6 @@ export function disposableReceipt(r?: ContextToolRetention) {
   )
 }
 
-export function planningNodeData(node: SurfaceNode, planning?: Planning) {
-  const data = structuredClone(node.event.data)
-  if (!planning || node.kind !== 'tool_result' || !data || typeof data !== 'object' || Array.isArray(data))
-    return data
-  const record = planning.retained.get(node.seq)
-  // A tool-supplied field is never authority for a cheap cut.
-  delete data.resultPolicy
-  if (disposableReceipt(record)) data.resultPolicy = { volatility: 'transient', rereadCost: 'cheap' }
-  return data
-}
-
 export function documentOutline(issued: Issued, source: SourceBlock, allowance: number) {
   const text = original(issued.p.history, source)
   // An outline is only worthwhile if substantially shorter than the document.
@@ -319,6 +308,11 @@ function protectedQuotes(issued: Issued, gaps: Set<string>) {
   let opening = true
   let recordBudget = Math.min(4096, Math.floor(issued.visible / 2))
   for (const b of issued.blocks) {
+    if (issued.filePreviews && (b.role === 'tool' || b.role === 'assistant')) {
+      for (const bytes of issued.filePreviews.get(b.id) ?? [b.bytes])
+        quotes.push({ source: b.id, bytes, reason: 'protected-evidence' })
+      continue
+    }
     if (b.purpose === 'owner-task') {
       opening = false
       const text = original(issued.p.history, b)
@@ -839,13 +833,18 @@ export function summaryFacts(issued: Issued, raw: string, fromTerminal = false) 
   ])
   const omittedSources = blocks.filter((b) => !coverage.has(b.id)).map((b) => b.id)
   const effects = ledgerEffects(issued)
+  if (
+    issued.filePreviews &&
+    (effects.length !== issued.filePreviews.size || effects.some((e) => e.executionOutcome !== 'ok'))
+  )
+    return invalid('incomplete file read settlement')
   const used = new Set([...markers, ...coreQuotes.map((q) => q.source), ...effects.map((e) => e.source)])
   const sourceBlocks = blocks.filter((b) => used.has(b.id) || issued.snapshotSources?.has(b.id))
   if (omittedSources.length > 256) gaps.add('additional-omitted-sources')
   return {
     schema: 'agh.summary/1' as const,
     language: plan.language,
-    rendererVersion: '1',
+    rendererVersion: issued.filePreviews ? '5' : '1',
     sourceBlocks,
     coreQuotes,
     effects,

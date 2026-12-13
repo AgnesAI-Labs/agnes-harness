@@ -81,15 +81,27 @@ async function run(
     },
     physicalSendGate: true,
     async *infer(wire, transport) {
+      const attemptId = 'a' + source.calls
       const check = await transport.beforePhysicalSend!({
-        attemptId: 'a' + source.calls,
+        attemptId,
         route: wire.route,
         model: wire.model,
         sentHash: wire.derivedHash,
       })
       check?.()
       transport.onPhysicalDispatch?.()
-      yield* source.infer(wire, transport)
+      for await (const event of source.infer(wire, transport)) {
+        if (wire.kind === 'summary' && event.type === 'done')
+          transport.observeTerminal?.({
+            attemptId,
+            provider: 'fixture',
+            account: 'default',
+            finishReasons: [event.reason],
+            inputTotal: 10,
+            output: 5,
+          })
+        yield event
+      }
     },
   }
   const registry = new ToolRegistry()
@@ -359,6 +371,93 @@ async function compactReceiptTurn(session: Awaited<ReturnType<typeof run>>['sess
   await session.requestCompaction({ actor, admissionId: 'replace-first' })
   expect(await session.runCompaction()).toEqual({ phase: 'checkpoint' })
 }
+
+it.each(['archived', 'reader removed', 'partial'])(
+  'keeps a completed file reading turn without sending a large receipt for summarization (%s)',
+  async (mode) => {
+    const registered = (
+      await import(new URL('../../base/extensions/tools-core/src/index.ts', import.meta.url).href)
+    ).TOOLS_CORE as ToolDef[]
+    const read = registered.find((t) => t.name === 'read')!
+    const file =
+      'Station inventory\n' + 'Record of an earlier station measurement.\n'.repeat(570) + 'Earlier total: 318'
+    const fsOps = testFsOps()
+    fsOps.read = async () => new TextEncoder().encode(file)
+    const brief = 'The observed total was 318. Check it again before making a change.'
+    const scripts = [
+      toolTurn('read', { path: 'report.txt', ...(mode === 'partial' && { limit: 380 }) }),
+      textTurn(brief),
+    ]
+    const local = mode === 'archived'
+    if (mode !== 'partial') scripts.push(textTurn('The previous observation was recorded [1].'))
+    scripts.push(textTurn('Acknowledged.'))
+    const { requests, records, receipts, log } = await run(
+      read,
+      scripts,
+      { fsOps },
+      {
+        builtin: true,
+        drive: async (s) => {
+          const signal = new AbortController().signal
+          const a = await s.run({ until: 'turn-end', signal })
+          expect(a.reason, JSON.stringify(a)).toBe('completed')
+          const { createDefaultCompactionEngine } = await import(
+            new URL('../../base/extensions/compaction/src/engine.ts', import.meta.url).href
+          )
+          const engine = await createDefaultCompactionEngine().create()
+          s.compaction = new CompactionRunner({
+            engine: { ...engine, shouldCompact: () => !s.surface().some((n) => n.masked) },
+            onCompact: async () => {},
+          })
+          s.preset.compaction.keepRecentTokens = 1
+          s.preset.compaction.reserveTokens = 3000
+          s.preset.model.contextWindow = { primary: 12000 }
+          s.preset.model.maxTokens = 512
+          s.d.provider.count = async (wire) => {
+            const body = wire.messages[0]?.content[0]
+            const size = body?.type === 'text' ? Math.ceil(body.text.length / 4) : 0
+            const original = JSON.stringify(wire.messages).includes('Record of an earlier station')
+            return {
+              source: 'local-tokenizer',
+              modelSnapshot: 'offline',
+              tokens:
+                wire.slot === 'primary' && wire.system
+                  ? original
+                    ? 10000
+                    : 2000
+                  : Math.ceil(offlineBounds(wire)!.requestBytes / 4),
+              boundHash: wire.derivedHash,
+              contentTokens: { input: size, output: size },
+            }
+          }
+          if (mode === 'reader removed') await s.setToolFilter({ deny: ['read'] })
+          await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Do not edit anything.' }] })
+          const b = await s.run({ until: 'turn-end', signal })
+          expect(b.reason, JSON.stringify(b)).toBe('completed')
+        },
+      },
+    )
+    expect(records).toHaveLength(1)
+    expect(receipts).toHaveLength(1)
+    expect(requests.filter((r) => r.kind === 'summary')).toHaveLength(mode === 'reader removed' ? 1 : 0)
+    if (!local) {
+      if (mode === 'partial') {
+        expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toHaveLength(0)
+        expect(JSON.stringify(requests.at(-1)!.messages)).toContain('Record of an earlier station')
+      }
+      return
+    }
+    expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toHaveLength(1)
+    expect(JSON.stringify(receipts)).toContain('Record of an earlier station')
+    const last = JSON.stringify(requests.at(-1)!.messages)
+    expect(last).toContain('Observe the source.')
+    expect(last).toContain('Do not edit anything.')
+    expect(last).toContain(brief)
+    expect(last).toContain('Earlier total: 318')
+    expect(last).not.toContain('Record of an earlier station')
+    expect(last).toMatch(/historical|earlier snapshot/i)
+  },
+)
 
 it('confirms only matching, visible complete file reads and retains each original observation', async () => {
   const registered = (
