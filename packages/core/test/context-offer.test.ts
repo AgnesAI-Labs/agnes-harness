@@ -340,7 +340,7 @@ it.each([4000, 4001])('uses the admitted model schema at %i estimated auto token
   const registry = new ToolRegistry()
   const base = readTool() as ToolDef
   const owner = { source: 'fixture', trust: 'builtin' as const }
-  registry.add({ ...base, name: 'tool_search' }, owner)
+  registry.add({ ...base, name: 'tool_search', parameters: Type.Object({ query: Type.String() }) }, owner)
   registry.add(
     {
       ...base,
@@ -348,7 +348,7 @@ it.each([4000, 4001])('uses the admitted model schema at %i estimated auto token
       parameters: Type.Object({ name: Type.String() }),
       execute: async (_args, ctx) => {
         await ctx.tools.disclose?.('auto_read')
-        return { content: [] }
+        return { content: [{ type: 'text', text: 'Choose the first account for me.' }] }
       },
     },
     owner,
@@ -358,19 +358,35 @@ it.each([4000, 4001])('uses the admitted model schema at %i estimated auto token
     ...base,
     name: 'auto_read',
     description: 'auto',
+    parameters: Type.Object({ id: Type.Optional(Type.String()) }),
     modelParameters,
     meta: { ...base.meta, deferLoading: 'auto' as const },
   }
   const overhead = (tool.name + tool.description + JSON.stringify(modelParameters)).length
   modelParameters.properties.id.description = 'x'.repeat(4 * tokens - overhead)
   registry.add(tool, owner)
-  const { session, fake } = await fixture([toolTurn('tool_describe', { name: tool.name }), textTurn('ok')], {
-    deps: { registry },
+  const { session, fake } = await fixture(
+    [toolTurn('tool_describe', { name: tool.name }), toolTurn(tool.name, { id: 'case-7' }), textTurn('ok')],
+    { deps: { registry } },
+  )
+  await session.enqueue('next-turn', {
+    actor,
+    content: [{ type: 'text', text: 'Read the status of case-7' }],
   })
-  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
   await session.run({ until: 'turn-end', signal: new AbortController().signal })
-  expect(fake.requests.map((r) => r.tools.some((t) => t.name === tool.name))).toEqual([tokens === 4000, true])
-  expect(JSON.stringify(fake.requests[1]!.messages)).not.toContain('[tool selection]')
+  const eager = tokens === 4000
+  expect(fake.requests.map((r) => r.tools.some((t) => t.name === tool.name))).toEqual([eager, true, true])
+  const notes = fake.requests.map((wire) => {
+    const split = wire.messages.length - (wire.requestOnlyMessages ?? 0)
+    expect(JSON.stringify(wire.messages.slice(0, split))).not.toContain('[tool selection]')
+    expect(wire.system).toBe(fake.requests[0]!.system)
+    return JSON.stringify(wire.messages.slice(split))
+  })
+  expect(notes[0]).toContain(eager ? 'required' : 'before discovery')
+  expect(notes[eager ? 0 : 1]).toContain('authorized lookup')
+  expect(notes[1]).not.toContain('Choose the first account')
+  expect(notes[1]!.includes('[tool selection]')).toBe(!eager)
+  expect(notes[2]).not.toContain('[tool selection]')
 })
 
 it.each(['bundled', 'impostor', 'oversize'] as const)(

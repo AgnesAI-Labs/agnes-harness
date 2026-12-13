@@ -2,7 +2,7 @@ import { canonicalJson, sha256Hex, utf8 } from '@agnes/core-common/request/hash'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ToolDef } from '@agnes/extension-api'
-import type { RequestHeader, ThinkingLevel, UserMessage } from '@agnes/protocol'
+import type { RequestHeader, ThinkingLevel } from '@agnes/protocol'
 import { inheritDelegatedModelMessages } from '@agnes/protocol/input-author'
 import type { RequestMediaHashMaterial } from '../orchestrator/request-media.js'
 import type { LedgerPreparedRequestMedia } from '../orchestrator/request-media-surface.js'
@@ -20,7 +20,6 @@ import { type InlineImagePolicy, selectRequestImages } from './inline-images.js'
 import { inheritRenderedMessages } from './legacy-image-surface.js'
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
-import { withNoteLanguage } from './note-language.js'
 import {
   blocksOf,
   HOOK_DATA_PREFIX,
@@ -33,6 +32,7 @@ import {
 } from './render-history.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from './system-prompt.js'
 import { modelToolSchema, toolSchemaHash } from './tool-schema.js'
+import { toolSelectionNote } from './tool-selection.js'
 
 export { HOOK_DATA_PREFIX, NESTED_RESULT_PREFIX, toMessage } from './render-history.js'
 
@@ -57,48 +57,6 @@ function toolGuidance(input: DeriveInput) {
     ? 'For a matching requested lookup, use the supplied identifiers through normal approval. Check receipts before a paid or one-time read and never repeat it for confirmation.'
     : 'Return drafts and rewrites in chat. Deliver only on explicit request. Preserve the exact destination and any verbatim text. Check prior receipts before repeating an action.'
   return { ...TOOL_RECOVERY_SECTION, text: match + ' ' + action + '\n\n' + TOOL_RECOVERY_SECTION.text }
-}
-
-// Scope the decision to the current offer. A tool result or assistant reply ends
-// the initial choice. Only rebuilt context notes can follow the user's message.
-function selectionNote(input: DeriveInput) {
-  if (!guidesToolChoice(input)) return
-  const event = input.surface.findLast((node) => !isRebuiltContextNote(node))?.event
-  if (event?.type !== 'user/message' || event.origin !== 'principal' || event.trust !== 'trusted') return
-  const data = event.data as UserMessage
-  if (data.system || data.kind === 'runtime_context') return
-  const needsInputs = input.disclosed.some((tool) => {
-    const { required } = tool.modelParameters ?? tool.parameters
-    return Array.isArray(required) && required.length > 0
-  })
-  // A completed call is context for the choice, never permission to write.
-  const localDraft =
-    input.disclosed.some(
-      ({ meta }) => !meta.isOpenWorld && !meta.outward && meta.paths?.some((p) => p.access === 'write'),
-    ) &&
-    input.surface.some(
-      (n) =>
-        n.kind === 'summary' &&
-        input.history?.summaries.get(n.seq)?.summary.effects.some((e) => e.executionOutcome === 'ok'),
-    )
-  if (localDraft)
-    return {
-      prefix: '[tool selection]\n',
-      text: withNoteLanguage(
-        'If asked to resume a writing plan, check the latest instructions and receipts. Follow the authorized scope and stopping point. For content you were asked to create, draft from the brief. Optional background is not a prerequisite. Ask only for missing facts, required sources or approval. Never invent facts or repeat completed actions.',
-      ),
-    }
-  const choice =
-    'Use a tool only if it solves the actual request or a necessary step. If none fits, explain the gap without trying a related operation.'
-  return {
-    prefix: '[tool selection]\n',
-    text: withNoteLanguage(
-      needsInputs
-        ? choice +
-            ' Ask for required values you cannot verify. Leave unspecified optional fields out. Never invent placeholders.'
-        : choice,
-    ),
-  }
 }
 
 export {
@@ -759,7 +717,10 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   }
   if (input.requestNotes?.length && input.kind !== 'turn')
     throw new CoreError('E_ENVELOPE', 'a request-only note belongs only to a turn request')
-  const selection = selectionNote(input)
+  const selection =
+    guidesToolChoice(input) && input.history
+      ? toolSelectionNote(input.history, input.disclosed, input.surface, isRebuiltContextNote)
+      : undefined
   const requestNotes = input.requestNotes ?? []
   for (const note of selection ? [selection, ...requestNotes] : requestNotes)
     if (note.text)

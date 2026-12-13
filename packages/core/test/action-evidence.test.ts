@@ -67,7 +67,7 @@ it.each([
     const forged = toolTurn('comment', { ...post, [missing]: 'invented' })
     const previews: unknown[] = []
     let active: SessionImpl
-    const { session, open } = await fixture(
+    const { session, open, fake } = await fixture(
       [
         forged,
         textTurn(marker),
@@ -107,6 +107,13 @@ it.each([
     await send(session, missing === 'body' ? 'post to thread-7' : `post ${JSON.stringify({ body })}`)
     expect(executed).toEqual([])
     expect(await lastText(session)).toContain(`specify ${missing}`)
+    const first = fake.requests[0]!
+    const notes = JSON.stringify(
+      first.messages.slice(first.messages.length - (first.requestOnlyMessages ?? 0)),
+    )
+    expect(notes).toContain('destination')
+    expect(notes).toContain('exact wording')
+    expect(notes).not.toContain('invented')
     await send(session, clarify)
     expect(executed).toEqual([post])
     expect(await lastText(session)).toContain(
@@ -158,16 +165,57 @@ it('keeps a draft local even if the model attempts delivery, then accepts an exp
   const received: unknown[] = []
   const draft = { target: 'thread-7', body: 'Thanks for the update.' }
   const post = toolTurn('comment', draft)
-  const { session } = await fixture([post, textTurn(draft.body), post, textTurn(marker)], {
+  const { session, fake } = await fixture([post, textTurn(draft.body), post, textTurn(marker)], {
     tool: writer(received),
     action: roles,
   })
-  await send(session, 'Draft a response for thread-7 thanking them for the update.')
+  await send(session, 'Draft a response for thread-7 thanking them for the update. Wait for confirmation.')
   expect(received).toEqual([])
   expect(await lastText(session)).toContain(draft.body)
+  expect(JSON.stringify(fake.requests[0]!.messages)).toContain('Create requested drafts')
+  expect(JSON.stringify(fake.requests[1]!.messages)).not.toContain('[tool selection]')
   await send(session, 'post ' + JSON.stringify(draft))
   expect(received).toEqual([draft])
 })
+
+it.each(['visible', 'hidden', 'failed'] as const)(
+  'rechecks a deferred literal action only when the offer reveals its optional roles (%s)',
+  async (mode) => {
+    const received: unknown[] = []
+    const write = writer(received)
+    const describe = readTool() as ToolDef
+    const { session, fake } = await fixture(
+      [toolTurn('tool_describe', { name: write.name }), toolTurn(write.name, args), textTurn(marker)],
+      {
+        tool: {
+          ...write,
+          meta: { ...write.meta, deferLoading: true },
+          parameters: Type.Object({
+            target: Type.Optional(Type.String({ default: args.target })),
+            body: Type.Optional(Type.String({ default: args.body })),
+          }),
+          ...(mode === 'hidden' ? { modelParameters: Type.Object({}) } : {}),
+        },
+        action: roles,
+        readSource: {
+          ...describe,
+          name: 'tool_describe',
+          parameters: Type.Object({ name: Type.String() }),
+          async execute(_, ctx) {
+            await ctx.tools.disclose?.(write.name)
+            return { content: [], isError: mode === 'failed' }
+          },
+        },
+      },
+    )
+    await send(session, 'post to thread-7')
+    const offer = fake.requests[1]!
+    expect(offer.tools.some((tool) => tool.name === write.name)).toBe(mode !== 'failed')
+    expect(JSON.stringify(offer.messages).includes('[tool selection]')).toBe(mode === 'visible')
+    expect(received).toEqual([])
+    if (mode !== 'failed') expect(await lastText(session)).toContain('specify body')
+  },
+)
 
 it('dispatches an ordinary layered write under its normal tool policy', async () => {
   const run = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'written' }] }))
@@ -212,7 +260,7 @@ it.each([
         }
       },
     }
-    const { session } = await fixture(
+    const { session, fake } = await fixture(
       [
         toolTurn('lookup', { path: 'doc' }),
         toolTurn('comment', args),
@@ -237,6 +285,8 @@ it.each([
     )
     const outcome = await send(session, 'post from doc to thread-7')
     expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
+    expect(JSON.stringify(fake.requests[0]!.messages)).toContain('authorized lookup')
+    expect(JSON.stringify(fake.requests[1]!.messages)).not.toContain('[tool selection]')
     const admitted = complete && !incompleteReceipt
     expect(executed).toEqual(admitted ? [args] : [])
     expect(await lastText(session)).toContain(admitted ? 'receipt confirms' : 'specify body')
