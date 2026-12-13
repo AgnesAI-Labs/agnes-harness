@@ -15,11 +15,12 @@ const cited = '二审维持原判，东川设备公司应付货款23万元及逾
 function usePlanner(
   session: Awaited<ReturnType<typeof fixture>>['session'],
   instruction = () => '总结之前的记录。',
+  through = Infinity,
 ) {
   session.compaction = new CompactionRunner({
     plan: async ({ getSurface }) => {
       const nodes = getSurface().filter((n) => n.messageKind !== 'runtime_context')
-      const keep = nodes.findIndex((n) => n.pinned)
+      const keep = nodes.findIndex((n) => n.pinned || n.seq > through)
       const [first, last, kept] = [
         nodes[0],
         nodes.at(keep > 0 ? keep - 1 : -2),
@@ -198,6 +199,62 @@ it.each([{ tail: '' }, { tail: 'Storage account limits' }, { tail: '核对不可
       expect(issued).toContain('第3批')
     }
     if (tail) expect(primary).toContain(tail)
+  },
+)
+
+it.each(['dense citations', 'rejected request', 'only range', 'only range over window'])(
+  'finds room for a usable foreground summary before dispatch (%s)',
+  async (pressure) => {
+    const dense = pressure === 'dense citations'
+    const single = pressure.startsWith('only range')
+    const scripts: Script[] = []
+    const { session, log, fake, provider } = await fixture(scripts)
+    provider.models = () => [record({ contextWindow: 128_000 })]
+    const notes: string[] = []
+    for (let i = 1; i <= (dense ? 14 : single ? 1 : 4); i++) {
+      const text = Array.from({ length: 7 }, (_, n) => `仓库${i}的第${n + 1}笔款项需核对。`).join('')
+      notes.push(text)
+      scripts.push(textTurn(oldReply))
+      await turn(session, text)
+    }
+    usePlanner(session, undefined, session.surface().at(-1)!.seq)
+    let fullInput = 112_000
+    const count = provider.count!
+    provider.count = async (wire, options) => {
+      const measured = await count(wire, options)
+      if (wire.slot !== 'primary' || !wire.system || measured.source === 'unsupported') return measured
+      const unchanged = JSON.stringify(wire.messages).split(oldReply).length > notes.length
+      return { ...measured, tokens: unchanged ? fullInput : 100_000 }
+    }
+    const infer = provider.infer.bind(provider)
+    let malformed = !dense
+    provider.infer = async function* (wire, options) {
+      if (wire.kind === 'summary') {
+        const ids = [...JSON.stringify(wire.messages).matchAll(/\[(\d+)\] 消息/gu)]
+        scripts.push(
+          textTurn(
+            malformed ? '未提供可核对的来源。' : '款项还需核对。' + ids.map((m) => `[${m[1]}]`).join(''),
+          ),
+        )
+        malformed = false
+      } else scripts.push(textTurn('正在核对。'))
+      yield* infer(wire, options)
+    }
+    const ask = async (text: string) => {
+      vi.spyOn(session.compaction, 'shouldCompact').mockReturnValueOnce(true)
+      await turn(session, text)
+    }
+    if (!dense) await ask('请继续核对之前的款项。')
+    if (pressure === 'only range over window') fullInput = 128_000
+    await ask('更正：仓库1的第1笔款项不再需要核对。')
+    const requests = fake.requests.filter((r) => r.kind === 'summary')
+    const retained = pressure === 'only range'
+    expect(requests).toHaveLength(dense || retained ? 1 : 2)
+    if (!dense && !single) expect(requests[0]!.derivedHash).not.toEqual(requests[1]!.derivedHash)
+    expect(await log.scan({ type: 'x/core/context-summary', limit: 2 })).toHaveLength(retained ? 0 : 1)
+    const primary = JSON.stringify(fake.requests.at(-1)!.messages)
+    for (const note of notes) expect(primary).toContain(note.slice(0, note.indexOf('。') + 1))
+    expect(primary).toContain('更正：仓库1的第1笔款项不再需要核对。')
   },
 )
 

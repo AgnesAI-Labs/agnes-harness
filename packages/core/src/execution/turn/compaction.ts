@@ -5,7 +5,9 @@ import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionModelPort, CompactionOutput } from '@agnes/extension-api'
 import { childReceiptNarrative } from '../../child/receipts.js'
 import { HookBlockedError } from '../../hooks/block.js'
+import { installedCompaction } from '../../loop/background-compaction.js'
 import { sanitize, wrapUntrusted } from '../../request/derive.js'
+import { pendingReplacement } from '../../request/projected-primary.js'
 import { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import {
@@ -33,6 +35,7 @@ import {
 import { ensureRuntimePreload, estimateTokens, resolveModel, surfaceToolCalls } from './inference.js'
 import {
   budgetPlanning,
+  hasCitationRoom,
   type Issued,
   issueStructured,
   type Planning,
@@ -555,6 +558,42 @@ async function executePlan(
   return finishCompaction(s, attempt, effect, attempts, signal, op.meta.turn, contextWindow, reserveTokens)
 }
 
+// Only a paid foreground failure in this lane and session can influence the
+// next automatic choice. An adopted summary starts a new history.
+function lastRejectedRequest(p: Planning) {
+  type Intent = { ticketId: string; requestHash: string; effectId: string }
+  let intent: Intent | undefined
+  let paid = false
+  let rejected: string | undefined
+  for (const { event, origin } of p.history.rows.values()) {
+    if (
+      origin.session !== p.history.session ||
+      origin.incarnation !== p.history.incarnation ||
+      origin.lane !== p.history.lane ||
+      event.origin !== 'system' ||
+      event.trust !== 'trusted'
+    )
+      continue
+    if (event.type === 'x/core/context-summary' || event.type === 'x/core/compaction-intent') {
+      intent = event.type === 'x/core/compaction-intent' ? (event.data as Intent) : undefined
+      paid = false
+      rejected = undefined
+    }
+    if (!intent) continue
+    if (event.type === 'x/core/compaction-attempt' && (event.data as Intent).effectId === intent.effectId)
+      paid = true
+    if (event.type !== 'x/core/compaction-ticket-end' || !paid) continue
+    const end = event.data as { ticketId: string; sync?: boolean; reason: string }
+    if (
+      end.sync &&
+      end.ticketId === intent.ticketId &&
+      (end.reason === 'budget' || end.reason === 'invalid-output')
+    )
+      rejected = intent.requestHash
+  }
+  return rejected
+}
+
 async function selectStructuredPlan(
   s: SessionImpl,
   p: Planning,
@@ -565,12 +604,36 @@ async function selectStructuredPlan(
   const end = p.surface.findIndex((n) => n.seq === initial.replace.end)
   if (p.active < 0 || end >= p.active)
     throw new CoreError('E_ENVELOPE', 'selected range would mask the active turn')
-  const prepare = async (attempt: Attempt) => {
+  const automatic = initial.phase.reason === 'threshold'
+  const rejected = automatic ? lastRejectedRequest(p) : undefined
+  let fallback: Attempt | undefined
+  let repeated: Attempt | undefined
+  const prepare = async (attempt: Attempt, final = false) => {
     const opSeq = s.opSeq()
     const issued = await issueStructured(s, p, attempt)
     const proposal = { ...attempt, issued }
     try {
       const segment = await renderStructured(s, issued, attempt)
+      const duplicate = !!rejected && issued.requestHash === rejected
+      if (automatic && !final && (duplicate || !hasCitationRoom(issued))) {
+        // Look for a smaller eligible cut before spending. If none fits, reissue
+        // the viable range with fresh authority, preferring a different request.
+        if (duplicate) {
+          // Never suppress the only viable attempt if the original may overflow.
+          // noFittingCut measures again before retaining it and releasing the reserve.
+          if (
+            !issued.originalFits ||
+            !acceptedThreshold(s, initial.phase) ||
+            installedCompaction(s)?.producer?.strictThreshold ||
+            pendingReplacement(p.history)
+          )
+            repeated ??= attempt
+        } else fallback ??= attempt
+        throw new CoreError('E_BUDGET', 'looking for room for cited evidence', {
+          recovery: 'persistence',
+          cut: 'shorter',
+        })
+      }
       return { attempt: proposal, segment }
     } catch (error) {
       // A revoked provider count can surface as an unavailable budget reading.
@@ -708,5 +771,7 @@ async function selectStructuredPlan(
     const later = await search(suffixes)
     if (later) return later
   }
+  const viable = fallback ?? repeated
+  if (viable) return prepare(viable, true)
   throw failure
 }

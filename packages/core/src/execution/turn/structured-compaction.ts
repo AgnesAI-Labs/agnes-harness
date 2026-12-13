@@ -26,6 +26,7 @@ import { indexOriginals } from './compaction-originals.js'
 import { countContent, measureProjection, type PrimarySnapshot } from './compaction-projection.js'
 import { type CompactionPlan, hasSyncTerminal, type Prefix } from './compaction-summary.js'
 import { confirmedSideCall } from './compaction-terminal.js'
+import { contextTokens } from './gate.js'
 import {
   receiptApprovals,
   sourceParts,
@@ -198,12 +199,32 @@ export function rangeLanguage(p: Planning, seqs: readonly number[], instructions
   return summaryLanguage(p, sources(p, seqs).blocks, seqs.at(-1)!, instructions)
 }
 
+const projectionReserveBytes = 4096
+const fitsEvidence = (evidence: unknown) =>
+  Buffer.byteLength(canonicalJson(evidence)) + projectionReserveBytes <= DEFAULT_JSON_DATA_MAX_BYTES
+
 function checkEvidenceSize(evidence: unknown) {
-  if (Buffer.byteLength(canonicalJson(evidence)) + 4096 > DEFAULT_JSON_DATA_MAX_BYTES)
+  if (!fitsEvidence(evidence))
     throw new CoreError('E_BUDGET', 'summary evidence exceeds persistence budget', {
       recovery: 'persistence',
       cut: 'shorter',
     })
+}
+
+// The minimum already carries protected quotes. Each additional cited passage can
+// also require a source record and a table entry. Estimate the provisional table
+// after rendering has excluded runtime notes. This is a preference, not admission.
+export function hasCitationRoom(issued: Issued) {
+  if (issued.citable.size < 2) return true
+  const markers = [...issued.citable]
+  const minimum = summaryFacts(issued, (issued.plan.language === 'zh' ? '述' : 'A') + '[' + markers[0] + ']')
+  const used = new Set(minimum.sourceBlocks.map((b) => b.id))
+  return fitsEvidence({
+    ...minimum,
+    sourceBlocks: issued.blocks.filter((b) => used.has(b.id) || issued.citable.has(b.id)),
+    modelBlock: { ...minimum.modelBlock, markers },
+    refTable: markers.map((source, i) => ({ source, provisionalId: i + 1, ref: null })),
+  })
 }
 
 export function planStructured(
@@ -334,6 +355,8 @@ export async function measureMinimum(
     throw new CoreError('E_BUDGET', 'insufficient room for a legal cited summary')
   issued.minimumOutput = output
   issued.minimumId = id
+  issued.originalFits =
+    Math.max(reading.before, contextTokens(s)) + reading.output <= issued.p.room + issued.p.budget!.reserve
   // The remaining context must also accommodate the protected quotes, receipts and kept tail.
   issued.proseRoom = Math.max(1, Math.min(reading.before, reading.room) - reading.tokens)
   return reading
@@ -377,6 +400,7 @@ export type Issued = {
   citable: Set<number>
   verifiedOutput?: number | undefined
   minimumId?: number
+  originalFits?: boolean
   proseRoom?: number
   verbatimDocument?: number
   documentOutline?: { source: number; spans: [number, number][] }
@@ -592,7 +616,7 @@ async function buildStructuredCandidate(
       // Keep the original candidate if carrying a source forward would crowd
       // out the ledger companion or its measured projection.
       const optional = { ...scoped, coreQuotes, rendererVersion: '2' }
-      if (Buffer.byteLength(canonicalJson(optional)) + 4096 <= DEFAULT_JSON_DATA_MAX_BYTES) final = optional
+      if (fitsEvidence(optional)) final = optional
     }
   }
   // An optional table must fit even the visible allowance. Only a size refusal may
