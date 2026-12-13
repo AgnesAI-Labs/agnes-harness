@@ -2754,10 +2754,21 @@ it.each([
   },
 )
 
-it.each(['efficient', 'expensive', 'within cap', 'over cap', 'oversized', 'near window'] as const)(
+it.each([
+  'efficient',
+  'expensive',
+  'within cap',
+  'over cap',
+  'oversized',
+  'near window',
+  'tree limit',
+  'tree smaller',
+  'tree hold',
+] as const)(
   'allows space for the finished summary before selecting a shorter automatic cut (%s)',
   async (mode) => {
-    const { s, turn, requests, log } = await setup({
+    const smaller = mode === 'oversized' || mode === 'tree smaller' || mode === 'tree hold'
+    const { s, turn, requests, log, provider, storage } = await setup({
       response: '已复核。'.repeat(240),
       count: async (wire) => {
         const originals = wire.messages.filter(
@@ -2767,7 +2778,7 @@ it.each(['efficient', 'expensive', 'within cap', 'over cap', 'oversized', 'near 
         if (wire.slot === 'primary' && wire.system)
           tokens =
             (mode === 'near window' ? 31500 : 28600) -
-            (8 - originals) * (mode === 'oversized' || mode === 'near window' ? 2400 : 1100)
+            (8 - originals) * (smaller || mode === 'near window' ? 2400 : 1100)
         if (wire.slot === 'compaction' && wire.system) {
           tokens = originals >= 8 ? 128000 : 500 + 1000 * originals
           if (originals > 4 && mode === 'expensive') tokens += 4000
@@ -2805,10 +2816,53 @@ it.each(['efficient', 'expensive', 'within cap', 'over cap', 'oversized', 'near 
         creditSource: 'estimated',
       }))
     }
-    await turn(current)
+    if (mode.startsWith('tree ')) {
+      provider.models = () => [record({ contextWindow: 128000 }), sideRecord]
+      s.preset.model.route.compaction = SIDE.route
+      s.preset.model.id.compaction = SIDE.model
+      s.preset.budget.perRequestCap = 100
+      s.preset.treeBudgetCredits = 8
+      vi.spyOn(s.d.runtime, 'billingProjected').mockImplementation(async ({ tokensEstimate, model }) => ({
+        credits: model === SIDE.model ? tokensEstimate / 1000 : 2,
+        creditSource: 'estimated',
+      }))
+      if (mode === 'tree hold') {
+        const bounds = provider.localBounds!
+        provider.localBounds = (wire) => {
+          const previous = bounds(wire)
+          const replies = wire.messages.filter((m) => m.role === 'assistant')
+          return previous && wire.kind === 'summary' && replies.length === 3
+            ? { ...previous, inputTokens: 6500 }
+            : previous
+        }
+      }
+      await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: current }] })
+      await s.acceptInput()
+      const rootTaskId = `${s.key}:${s.lane}:${s.state.openTurn.get(s.lane)!.startSeq}`
+      const scope = await storage.ensureRootScope(rootTaskId, 8_000_000n)
+      expect(
+        await storage.reserve({
+          rootTaskId,
+          scopeIds: [scope.scopeId],
+          qMicro: 2_000_000n,
+          effectId: 'sibling',
+          requestHash: 'sibling',
+          writerGeneration: 1,
+        }),
+      ).toMatchObject({ ok: true })
+      const outcome = await s.run({ until: 'turn-end', signal })
+      expect(outcome.reason).toBe('completed')
+      expect(await log.scan({ type: 'x/core/side-reservation', limit: 2 })).toHaveLength(1)
+      expect(await storage.projectTree(rootTaskId)).toMatchObject({ heldMicro: 2_000_000n })
+    } else await turn(current)
     const paid = requests.filter((w) => w.kind === 'summary')
     expect(paid).toHaveLength(1)
-    const through = mode === 'efficient' || mode === 'within cap' ? 6 : mode === 'oversized' ? 3 : 4
+    const through =
+      mode === 'efficient' || mode === 'within cap'
+        ? 6
+        : mode === 'oversized' || mode === 'tree smaller'
+          ? 3
+          : 4
     expect(await log.scan({ type: 'decision/state', limit: 1 })).toEqual([])
     const [begin] = await log.scan({ type: 'x/core/compaction-begin', limit: 1 })
     expect(begin?.data).toMatchObject({ range: [nodes[0]!.seq, nodes[through * 2 - 1]!.seq] })

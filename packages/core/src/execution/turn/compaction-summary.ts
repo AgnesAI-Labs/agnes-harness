@@ -6,7 +6,11 @@ import { pairClosed, validateReplace } from '@agnes/core-ledger/project/surface'
 import type { CostLedger, TokenCounts } from '@agnes/core-ledger/reduce/shapes'
 import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import type { Billing, InferenceEvent, RequestBody } from '@agnes/protocol'
-import { reserveTreeBudgetHandle, type TreeReservationHandle } from '../../child/runtime-budget.js'
+import {
+  reserveTreeBudgetHandle,
+  type TreeReservationHandle,
+  treeBudgetApplies,
+} from '../../child/runtime-budget.js'
 import { summaryPrice } from '../../child/runtime-budget-quote.js'
 import { syncTicketEnd } from '../../loop/late-receipt.js'
 import {
@@ -383,15 +387,32 @@ async function estimateSpend(
 
 /** A speculative cut must not introduce a new budget approval. Reserve and
  * recheck the selected request at dispatch, even when this estimate fits. */
-export async function withinSummaryCap(s: SessionImpl, segment: SummarySegment) {
+export async function withinSummaryCap(s: SessionImpl, segment: SummarySegment, first: SummarySegment) {
   const cap = s.turnBudgetCap()
-  if (cap === null) return true
+  const tree = await treeBudgetApplies(s)
+  if (!tree && cap === null) return true
   // A hard cap requires a bound price and a physical count at dispatch.
   if (s.turn?.hardBudgetCap !== undefined || !segment.frozen || !segment.issued) return false
   const { wire, reservationTokens, inputTokens } = segment.frozen
   const input = reservationTokens ?? inputTokens
   const output = fundedOutputLimit(s.d.provider, wire, segment.issued.plan.maxSummaryTokens)
   if (!input || !Number.isSafeInteger(output)) return false
+  // A tree can already have concurrent holds, including inherited ones.
+  // Compare both the measured input and the actual hold without reserving twice.
+  if (tree) {
+    const previous = first.frozen
+    if (
+      !previous?.inputTokens ||
+      !inputTokens ||
+      wire.route !== previous.wire.route ||
+      wire.model !== previous.wire.model ||
+      inputTokens > previous.inputTokens ||
+      input > (previous.reservationTokens ?? previous.inputTokens) ||
+      output > fundedOutputLimit(s.d.provider, previous.wire, first.issued?.plan.maxSummaryTokens)
+    )
+      return false
+  }
+  if (cap === null) return true
   const price = await estimateSpend(s, wire, segment, input, output)
   return !!price && price.quote >= 0 && price.quote <= cap && cap === s.turnBudgetCap()
 }

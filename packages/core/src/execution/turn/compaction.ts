@@ -712,7 +712,7 @@ async function selectStructuredPlan(
             nextInput &&
             gain / nextInput >= savings / input
           : cheaper || efficient
-      if (worthwhile && (await withinSummaryCap(s, trial.segment))) return trial
+      if (worthwhile && (await withinSummaryCap(s, trial.segment, first.segment))) return trial
     } catch (error) {
       if (!expected(error)) throw error
     }
