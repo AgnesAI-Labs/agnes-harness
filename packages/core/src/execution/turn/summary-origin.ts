@@ -137,6 +137,7 @@ export function distinctRecords(text: string, startByte: number, budgetBytes: nu
 // passages, and a large single paragraph still follows the usual summary path.
 export function sectionLeads(text: string, startByte: number, room: number) {
   const framing = 192
+  const allowance = room
   const candidates: [number, number][] = []
   let prior = 0
   let offset = startByte
@@ -171,7 +172,14 @@ export function sectionLeads(text: string, startByte: number, room: number) {
     if (lo < mid) ranges.push([lo, mid - 1])
     if (mid < hi) ranges.push([mid + 1, hi])
   }
-  return spans.length >= 3 ? spans.sort(([a], [b]) => a - b) : undefined
+  if (spans.length < 3) {
+    // Two long introductions can crowd out an otherwise useful outline.
+    const size = ([lo, hi]: [number, number]) => hi - lo + framing
+    const shortest = candidates.sort((a, b) => size(a) - size(b)).slice(0, 3)
+    if (shortest.reduce((total, span) => total + size(span), 0) > allowance) return
+    return shortest.sort(([a], [b]) => a - b)
+  }
+  return spans.sort(([a], [b]) => a - b)
 }
 
 // A short aside between (or after) dense reports often disambiguates two

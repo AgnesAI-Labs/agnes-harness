@@ -1245,11 +1245,11 @@ it('keeps the brief and groups pasted reports without turning every row into an 
   expect(quotes).not.toContain('负责人已检查温度')
 })
 
-it.each([12, 48])('keeps complete, untrusted leads across a %i-chapter manual', async (count) => {
+it.each([4, 12, 48])('keeps complete, untrusted leads across a %i-chapter manual', async (count) => {
   const { s, turn, compact, requests, provider } = await isolatedSummary({
     output: 'The document covers field equipment [1].',
     response: 'Recorded.',
-    maxTokens: 6400,
+    maxTokens: count === 4 ? 440 : 6400,
   })
   provider.models = () => [record({ contextWindow: 128_000, maxTokens: 8192 })]
   s.preset.compaction.reserveTokens = 8000
@@ -1258,7 +1258,8 @@ it.each([12, 48])('keeps complete, untrusted leads across a %i-chapter manual', 
   const chapters = Array.from({ length: count }, (_, i) =>
     [
       'Field station ' + i,
-      'A portable spectrometer at station ' +
+      (count === 4 && i === 3 ? 'Portable instruments and accessories '.repeat(8) : '') +
+        'A portable spectrometer at station ' +
         i +
         ' reports to the Alder Lake laboratory. ' +
         'The team records the calibration offset and notes any changes before the next reading. '.repeat(
@@ -1278,7 +1279,8 @@ it.each([12, 48])('keeps complete, untrusted leads across a %i-chapter manual', 
       ),
     )
   const covered = chapters.map((chapter) => sections.some((s) => s.includes(chapter.split('. ')[0] + '.')))
-  if (count === 12) expect(covered.every(Boolean)).toBe(true)
+  if (count === 4) expect(covered.slice(0, 3).every(Boolean)).toBe(true)
+  else if (count === 12) expect(covered.every(Boolean)).toBe(true)
   else {
     expect(covered.at(-1)).toBe(true)
     expect(covered.slice(count / 3, (2 * count) / 3).some(Boolean)).toBe(true)
