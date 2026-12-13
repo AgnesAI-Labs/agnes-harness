@@ -26,8 +26,8 @@ export function framesHistory(name: string) {
   return historyTools.has(name)
 }
 
-// A history result can include words from another context. The receipt
-// marker only adds a rendering boundary. It grants no capability or approval.
+// Successful reads from older sessions may have no structured metadata.
+// Frame those too. The boundary grants no capability or approval.
 export function historyEvidence(event: Pick<Event, 'type' | 'origin' | 'data'>) {
   if (
     event.type !== 'tool/result' ||
@@ -36,16 +36,17 @@ export function historyEvidence(event: Pick<Event, 'type' | 'origin' | 'data'>) 
   )
     return false
   const data = event.data as {
+    isError?: boolean
     partial?: boolean
     structured?: { historyMatches?: number; historyEvidence?: boolean }
   }
-  // A reduced text selection deliberately loses its structured payload.
-  const matches = data.structured?.historyMatches
-  return (
-    data.partial === true ||
-    data.structured?.historyEvidence === true ||
-    (typeof matches === 'number' && matches > 0)
-  )
+  // Partial receipts lose their structured payload. Only an explicit
+  // failure or an attested empty search has no retrieved text.
+  if (data.partial || data.structured?.historyEvidence) return true
+  if (event.origin === 'tool:session_search' || event.origin === 'tool:session_event_search') {
+    if (data.structured?.historyMatches === 0) return false
+  }
+  return data.isError !== true
 }
 
 const encode = new TextEncoder()

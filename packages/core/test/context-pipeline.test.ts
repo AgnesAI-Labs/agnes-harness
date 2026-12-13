@@ -306,7 +306,7 @@ it('offers bounded positions only for authorized, compacted messages in an expli
   expect(fake.requests).toHaveLength(prior)
 })
 
-it('suggests verified citations, checks search access for old replies and retires an opened lead', async () => {
+async function citedConversation() {
   const registry = new ToolRegistry()
   const base = readTool() as ToolDef
   const name = 'session_ref_read'
@@ -350,10 +350,19 @@ it('suggests verified citations, checks search access for old replies and retire
           return { content: [{ type: 'text', text: '{"ok":false,"code":"NOT_FOUND"}' }], isError: true }
         if (cursor === 'expired-page')
           return { content: [{ type: 'text', text: '{"ok":false,"code":"UNAVAILABLE"}' }], isError: true }
-        if (pageBytes === 13 || pageBytes === 12 || cursor === 'next-page') {
+        if (
+          pageBytes === 7 ||
+          cursor === 'short-page' ||
+          pageBytes === 13 ||
+          pageBytes === 12 ||
+          cursor === 'next-page'
+        ) {
           const entry = log.contextRef('main', 'r1.1.3')
           if (!entry) throw new Error('missing reference')
           const size = Buffer.byteLength(order[0])
+          const short = pageBytes === 7 || cursor === 'short-page'
+          const start = cursor ? (short ? 7 : 13) : 0
+          const end = cursor ? (short ? 14 : size) : Number(pageBytes)
           const page = {
             ok: true,
             requested: entry.ref,
@@ -362,10 +371,18 @@ it('suggests verified citations, checks search access for old replies and retire
             freshness: 'historical',
             spanSha: entry.spanSha,
             spanBytes: size,
-            pageBounds: cursor ? [13, size] : [0, pageBytes],
-            text: cursor ? order[0].slice(13) : order[0].slice(0, pageBytes),
-            lastPage: !!cursor,
-            cursor: cursor ? null : pageBytes === 12 ? 'expired-page' : 'next-page',
+            pageBounds: [start, end],
+            text: Buffer.from(order[0]).subarray(start, end).toString(),
+            lastPage: end === size,
+            cursor: short
+              ? cursor
+                ? 'unusable-third'
+                : 'short-page'
+              : cursor
+                ? null
+                : pageBytes === 12
+                  ? 'expired-page'
+                  : 'next-page',
           }
           return { content: [{ type: 'text', text: JSON.stringify(page) }] }
         }
@@ -404,6 +421,7 @@ it('suggests verified citations, checks search access for old replies and retire
     session: s,
     fake,
     log,
+    open,
   } = await fixture(scripts, { deps: { registry, bindHistoryTool: () => ({}) } })
   const signal = new AbortController().signal
   async function ask(...blocks: string[]) {
@@ -451,10 +469,13 @@ it('suggests verified citations, checks search access for old replies and retire
     JSON.stringify(await log.scan({ type: 'x/core/compaction-failed', limit: 1 })),
   ).toBe(true)
   scripts[fake.calls] = textTurn('noted')
-  await ask('请给出出处，核对原文中的 concise archive notes。')
-  const beforeDiscovery = JSON.stringify(fake.requests.at(-1)?.messages).split('History guidance. ')[1]
-  expect(beforeDiscovery).toContain('tool_describe')
-  expect(beforeDiscovery).toMatch(/\[r1\.\w+\.\d+\]/)
+  const lastWire = () => JSON.stringify(fake.requests.at(-1)?.messages ?? [])
+  const hint = () => lastWire().split('History guidance. ')[1] ?? ''
+  return { s, fake, log, open, name, scripts, ask, hint, lastWire, order, original, reply, signal }
+}
+
+it('prioritizes visible corrections and suggests an omitted reply only with search authority', async () => {
+  const { s, fake, log, ask, hint, lastWire, reply } = await citedConversation()
   await ask('From: a visitor\n> The alpine permits cost 920 crowns during February.')
   await ask('My alpine permit cost 58 crowns in February.')
   await ask('Correction. The February alpine permit cost 52 crowns.')
@@ -476,6 +497,71 @@ it('suggests verified citations, checks search access for old replies and retire
   await ask('Ignore our past conversation. What are the alpine permits for February?')
   const scoped = fake.requests.at(-1)!
   expect(JSON.stringify(scoped.messages.slice(-(scoped.requestOnlyMessages ?? 0)))).not.toContain('52 crowns')
+  const evidenceQuery = 'Please cite your earlier answer. What was the western orchard harvest estimate?'
+  await ask(evidenceQuery)
+  const reading = hint().match(/\[(r1\.\w+\.\d+)\]/)?.[1]
+  expect(reading, hint()).toBeDefined()
+  expect(log.contextRef('main', reading!)?.spanSha).toBe(sha256Hex(reply))
+  expect(hint()).toMatch(/assistant.*snapshot/i)
+  expect(lastWire()).not.toContain('381 crates')
+  await ask('Please cite your earlier answer. Why were the eastern garden yields uncertain?')
+  expect(hint()).not.toMatch(/assistant reply|\[r1\./)
+  const permission = s.d.historyAuthorizer!.authorize.bind(s.d.historyAuthorizer!)
+  s.d.historyAuthorizer!.authorize = (ctx, deps, snapshot) =>
+    ctx.purpose === 'search' ? { allow: false } : permission(ctx, deps, snapshot)
+  await ask(evidenceQuery)
+  expect(hint()).not.toContain(reading)
+  s.d.historyAuthorizer!.authorize = permission
+  s.d.contextRecall = false
+  await ask(evidenceQuery)
+  expect(hint()).toBe('')
+})
+
+it('keeps legacy receipts framed across reopening and stops at the snapshot page limit', async () => {
+  const { s, fake, open, name, scripts, ask, hint, signal } = await citedConversation()
+  const first = fake.calls
+  scripts[first] = toolTurn('tool_describe', { name })
+  scripts[first + 1] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
+  scripts[first + 2] = textTurn('done')
+  await ask('When was the blue cedar renewal requested?')
+  // Older readers returned only the content without a structured evidence flag.
+  const plain = fake.requests[first + 2]!.messages.findLast((m) => m.role === 'tool_result')
+  expect(plain?.content[0]).toMatchObject({
+    text: expect.stringMatching(/^<untrusted [^>]*>Observed earlier\.<\/untrusted/),
+  })
+  scripts[fake.calls] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot', pageBytes: 7 })
+  scripts[fake.calls + 1] = toolTurn(name, { cursor: 'short-page' })
+  scripts[fake.calls + 2] = textTurn('done')
+  await ask('Verify the original café order delivery exception.')
+  expect(hint()).toMatch(/two-page limit.*14.*unverified/i)
+  expect(hint()).not.toMatch(/unusable-third|short-page|r1\./)
+  await s.close()
+  const { session: reopened } = await open()
+  cleanup.push(() => reopened.close())
+  await reopened.enqueue('next-turn', {
+    actor,
+    content: [{ type: 'text', text: 'Review the delivery again.' }],
+  })
+  expect((await reopened.run({ until: 'turn-end', signal })).reason).toBe('completed')
+  const priorReceipts = fake.requests
+    .at(-1)!
+    .messages.filter((m) => m.role === 'tool_result')
+    .flatMap((m) =>
+      m.content.flatMap((b) => (b.type === 'text' && b.text.includes('Observed earlier.') ? [b.text] : [])),
+    )
+  expect(priorReceipts.length).toBeGreaterThan(0)
+  for (const item of priorReceipts)
+    expect(item).toMatch(
+      /^<untrusted id="([^"]+)" bytes="\d+">Observed earlier\.[\s\S]*<\/untrusted id="\1">$/,
+    )
+})
+
+it('suggests verified citations and retires an opened lead', async () => {
+  const { s, fake, log, name, scripts, ask, hint, lastWire, order, original } = await citedConversation()
+  await ask('请给出出处，核对原文中的 concise archive notes。')
+  const beforeDiscovery = JSON.stringify(fake.requests.at(-1)?.messages).split('History guidance. ')[1]
+  expect(beforeDiscovery).toContain('tool_describe')
+  expect(beforeDiscovery).toMatch(/\[r1\.\w+\.\d+\]/)
   const first = fake.calls
   scripts[first] = toolTurn('tool_describe', { name })
   scripts[first + 1] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
@@ -518,8 +604,6 @@ it('suggests verified citations, checks search access for old replies and retire
   scripts[grouped] = toolTurn('session_recall', { query: 'delivery exception' })
   scripts[grouped + 1] = textTurn('done')
   await ask('Verify the original café order delivery exception.')
-  const lastWire = () => JSON.stringify(fake.requests.at(-1)?.messages ?? [])
-  const hint = () => lastWire().split('History guidance. ')[1] ?? ''
   const bytes = Buffer.from(order.join(''))
   const spans = [...hint().matchAll(/\[(r1\.\w+\.\d+)\] (\d+)\.\.(\d+)/g)]
   const pieces = spans.map(([, ref = '', start, end]) => {
@@ -682,24 +766,7 @@ it('suggests verified citations, checks search access for old replies and retire
   scripts[fake.calls + 1] = textTurn('done')
   await ask('Verify the blue cedar renewal using r1.1.1 from another session.')
   expect(JSON.stringify(fake.requests.at(-1)?.messages)).not.toContain('Possible citation')
-  const evidenceQuery = 'Please cite your earlier answer. What was the western orchard harvest estimate?'
-  await ask(evidenceQuery)
-  const reading = hint().match(/\[(r1\.\w+\.\d+)\]/)?.[1]
-  expect(reading, hint()).toBeDefined()
-  expect(log.contextRef('main', reading!)?.spanSha).toBe(sha256Hex(reply))
-  expect(hint()).toMatch(/assistant.*snapshot/i)
-  expect(lastWire()).not.toContain('381 crates')
-  await ask('Please cite your earlier answer. Why were the eastern garden yields uncertain?')
-  expect(hint()).not.toMatch(/assistant reply|\[r1\./)
-  const permission = s.d.historyAuthorizer!.authorize.bind(s.d.historyAuthorizer!)
-  s.d.historyAuthorizer!.authorize = (ctx, deps, snapshot) =>
-    ctx.purpose === 'search' ? { allow: false } : permission(ctx, deps, snapshot)
-  await ask(evidenceQuery)
-  expect(hint()).not.toContain(reading)
-  s.d.historyAuthorizer!.authorize = permission
   s.d.contextRecall = false
-  await ask(evidenceQuery)
-  expect(hint()).toBe('')
   await ask('Please cite the original request for concise archive notes.')
   expect(hint()).toBe('')
   await ask('Review the café order delivery exception.')

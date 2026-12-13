@@ -216,7 +216,7 @@ function publicReply(
 export const sessionRefReadTool = defineTool({
   name: 'session_ref_read',
   description:
-    'Read the citation beside a fact in this branch with ref and mode. Never substitute a local number for a foreign citation or scan by number. Use snapshot for recorded evidence. For the next page pass only the returned cursor.',
+    'Read the citation beside a fact in this branch with ref and mode. Never substitute a local number for a foreign citation or scan by number. Use snapshot for recorded evidence. A read covers up to two pages, each at most 8192 bytes. For page two send only cursor. Report remaining gaps.',
   parameters: Type.Object(
     {
       ref: Type.Optional(Type.String()),

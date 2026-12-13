@@ -176,7 +176,11 @@ export async function referenceGuidance(
   const first = !afterMiss && !loaded && !requested.size
   if (first && !verify) return
   if (page?.cursor) {
-    if (page.start) return // A second page can exhaust the read budget before the span ends.
+    if (page.start)
+      return {
+        prefix,
+        text: `The snapshot reached its two-page limit at byte ${page.end} of ${page.size}. The remaining text is unverified. Do not continue with this cursor. Explain the gap or check a specific missing passage at an authorized original source.`,
+      }
     return {
       prefix,
       text: `The latest snapshot covers UTF-8 bytes 0..${page.end} of ${page.size}. If more is needed, pass only the returned cursor to session_ref_read. Omit ref, mode and expectedVersion.`,
