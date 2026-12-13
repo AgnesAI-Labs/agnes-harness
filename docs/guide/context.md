@@ -86,6 +86,8 @@ A citation identifies a source in the current session view. Document section num
 
 New observations from the built-in `read` tool remain volatile. Read the file again to check its current contents. An authorized historical preview can be replaced by a reference only if its recorded text fits in two pages without an expiry. For a long preview, start with `pageBytes: 8192` and pass only the returned `cursor` for the second page. Expiry rules on older records still apply.
 
-When a reference is ambiguous, the model can use the visible summary to narrow the choices. An explicit request to revisit an identifier or quoted phrase can also receive up to three event locations from authorized earlier messages. A session search shows one match per session. Use its event number to open the passage, or search within that session to compare later corrections. A title-only match has no event number.
+Check visible messages and later corrections first. A workspace search covers other authorized sessions and only the compacted originals in the current lane. An empty result can still have a match in the visible conversation. For an explicit source check, use a known event or a citation from this branch. An identifier or a quoted phrase can also yield up to three authorized event locations. A title-only match has no event number.
+
+To reopen a passage, provide its saved `version` as `expectedVersion` on the first `session_ref_read` request. A mismatch returns `VERSION_MISMATCH` and withholds the passage. A bare number alone cannot identify an originating branch. See [session history](sessions.md) for search and read options.
 
 An in-process fork inherits history through its recorded fork point. An in-process spawn starts with its own history. Imported sessions and named application roles open fresh legacy ledgers.
