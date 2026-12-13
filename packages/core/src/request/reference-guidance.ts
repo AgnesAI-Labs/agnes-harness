@@ -1,4 +1,5 @@
-import { type Bytes, isBytes, isShortRef } from '@agnes/core-common/context-pipeline'
+import { isBytes, isShortRef } from '@agnes/core-common/context-pipeline'
+import { sha256Hex } from '@agnes/core-common/request/hash'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { RefReply } from '@agnes/extension-api'
 import type { ToolCall, ToolResult, UserMessage } from '@agnes/protocol'
@@ -6,117 +7,8 @@ import { confirmedDescribes } from '../execution/turn/tool-disclosure.js'
 import { hasTrustedToolCallProvenance } from '../registry/tool-policy.js'
 import type { SessionImpl } from '../step/session.js'
 import type { ContextHistory } from './context-history.js'
-import { sanitize } from './envelope.js'
 import { callHeader } from './header-evidence.js'
-import { promptProse } from './note-language.js'
-import { terms } from './rank-entries.js'
-import { citationBlock, verifiedQuotes } from './structured-history.js'
-
-type Passage = { ref: string; bytes: Bytes }
-
-// The owner may be translating somebody else's request for citations.
-function asksForSource(text: string) {
-  const prose = promptProse(text)
-    .replace(/^\s*>[^\n]*/gmu, ' ')
-    .replace(/"[^"]*"|“[^”]*”|「[^」]*」|‘[^’]*’|(?:^|\s)'[^'\n]*'/gu, ' ')
-  if (
-    /\b(?:do not|don't|never|no|without)\s+(?:cite|verify|citations?|references?)\b|(?:不必|不要|无需|不用|请勿|不需要)(?:引用|核对|给出出处|提供出处)/iu.test(
-      prose,
-    )
-  )
-    return false
-  return /\b(?:cite|(?:include|give|provide) citations?|verify the original|exact wording)\b|引用原文|给出出处|核对原文|提供出处|原话/iu.test(
-    prose,
-  )
-}
-
-/** Match wording already in the request, never hidden originals or tool output. */
-function matchingReferences(
-  history: ContextHistory,
-  surface: readonly SurfaceNode[],
-  query: string,
-  verifyBefore: number,
-) {
-  // A question can be surrounded by formatting or procedural instructions. Keep those
-  // separate so generic words in a preamble do not steer source selection.
-  const textQuery = sanitize(query)
-  const questions = textQuery.match(/[^.。!?！？]+[?？]/gu)
-  const wanted = terms(questions?.join(' ') ?? textQuery)
-  const overlap = (text: string) =>
-    [...terms(text)].filter((word) => word.length > 1 && /\p{L}/u.test(word) && wanted.has(word))
-  const candidates: { block: string; passage: Passage; words: string[] }[] = []
-  const frequency = new Map<string, Set<string>>()
-  let remaining = 32_768
-  let quoteRoom = 32_768
-  let visible = false
-  for (const node of surface) {
-    if (node.kind !== 'summary') continue
-    const summary = history.summaries.get(node.seq)?.summary
-    if (!summary) continue
-    remaining -= summary.modelBlock.text.length
-    if (remaining < 0) return
-    const refs = new Map(summary.refTable.map((entry) => [entry.source, entry.ref]))
-    const marked = new Set(summary.modelBlock.markers)
-    const cited = new Set<number>()
-    const sources = new Map(summary.sourceBlocks.map((source) => [source.id, source]))
-    const add = (id: number, words: string[]) => {
-      const ref = refs.get(id)
-      const source = sources.get(id)
-      if (!isShortRef(ref) || !source || !isBytes(source.bytes)) return
-      cited.add(id)
-      // Slots are local to a view and issued in citation order.
-      const block = citationBlock(source)
-      candidates.push({ block, passage: { ref, bytes: source.bytes }, words })
-      for (const word of words) {
-        const seen = frequency.get(word) ?? new Set<string>()
-        seen.add(block)
-        frequency.set(word, seen)
-      }
-    }
-    const text = sanitize(summary.modelBlock.text).replace(
-      /([.!?。！？])([ \t]*(?:\[\d+\][ \t]*)+)/gu,
-      '$2$1',
-    )
-    for (const sentence of text.split(/[\n。！？]+|[.!?](?:\s+|$)/u)) {
-      const words = overlap(sentence.replace(/\[\d+\]/gu, ' '))
-      for (const match of sentence.matchAll(/\[(\d+)\]/gu)) {
-        const id = Number(match[1])
-        if (marked.has(id)) add(id, words)
-      }
-    }
-    // A summary can paraphrase away the most distinctive phrase. Only the
-    // precise span already quoted can identify a citation, never a neighboring span.
-    if (quoteRoom <= 0) continue
-    const quotes = summary.coreQuotes.filter((q) => sources.get(q.source)?.purpose === 'owner-task')
-    for (const q of quotes) {
-      if (!isBytes(q.bytes)) return
-      quoteRoom -= q.bytes[1] - q.bytes[0]
-    }
-    if (quoteRoom < 0) continue
-    for (const { source, text, exactOwner } of verifiedQuotes(history, node.seq - 1, quotes, sources)) {
-      if (!exactOwner || sanitize(text) !== text) continue
-      const words = overlap(text)
-      if (words.length < 3) continue
-      visible = true
-      if (cited.has(source.id) || node.seq < verifyBefore) add(source.id, words)
-    }
-  }
-  if (!candidates.length && !visible) return
-  // Several pieces of the same block can support a single distinctive fact.
-  // Require three distinctive terms in the same sentence and decline ambiguous ties.
-  const scores = new Map<string, { score: number; passages: Map<string, Passage> }>()
-  for (const { block, passage, words } of candidates) {
-    const score = words.filter((word) => (frequency.get(word)?.size ?? 0) <= 2).length
-    if (score < 3) continue
-    const group = scores.get(block) ?? { score, passages: new Map<string, Passage>() }
-    group.score = Math.max(score, group.score)
-    group.passages.set(passage.ref, passage)
-    scores.set(block, group)
-  }
-  const best = [...scores.values()].sort((a, b) => b.score - a.score)
-  const ambiguous = best[2] && best[2].score === best[1]?.score
-  return { visible, groups: ambiguous ? [] : best.slice(0, 2).map(({ passages }) => [...passages.values()]) }
-}
+import { asksForSource, matchingReferences, type Passage } from './reference-selection.js'
 
 // Bound optional guidance to eight citations total. Each range describes a
 // separate selection. Showing an interval never authorizes reading across it.
@@ -178,6 +70,7 @@ function snapshotPage(s: SessionImpl, result: ToolResult, ref: string, offset: n
     (page.lastPage ? page.cursor !== null : typeof page.cursor !== 'string' || !page.cursor)
   )
     return
+  if (!lo && page.lastPage && sha256Hex(page.text) !== entry.spanSha) return
   return { ref, start: lo, end: hi, size: page.spanBytes, cursor: page.cursor }
 }
 
@@ -293,9 +186,15 @@ export function referenceGuidance(
       text: `The latest snapshot covers UTF-8 bytes 0..${page.end} of ${page.size}. If more is needed, pass only the returned cursor to session_ref_read. Omit ref, mode and expectedVersion.`,
     }
   }
-  const match = matchingReferences(history, surface, block.text, verify ? trigger : 0)
+  const opened = verify && page && page.start === 0 && !repeated ? page.ref : undefined
+  const match = matchingReferences(history, surface, block.text, verify ? trigger : 0, opened)
   if (!match) return
   const matches = match.groups
+  if (match.inView)
+    return {
+      prefix,
+      text: 'A visible user message contains matching wording. Check it and later corrections first. The message may not have a citation. Do not substitute an unrelated reference.',
+    }
   if (first && !matches.length) return
   if (!matches.length && match.visible)
     return {
@@ -305,6 +204,21 @@ export function referenceGuidance(
   if (!matches.length && (afterMiss || (loaded && requested.size === 1 && !repeated))) return
   const limit = matches.length === 1 ? 8 : 4
   const remaining = matches.map((group) => passageHint(group, limit, requested)).filter(Boolean)
+  if (opened && !remaining.length && matches.some((group) => group.some((part) => part.ref === opened))) {
+    const neighbors = passageHint(
+      match.adjacent.filter((p) => !requested.has(p.ref)),
+      2,
+      requested,
+    )
+    if (neighbors)
+      return {
+        prefix,
+        text:
+          'The matching passage was read. Only if its context is needed, adjacent quotes from the same original block are ' +
+          neighbors +
+          '. Verify each separately. Do not infer further numbers.',
+      }
+  }
   if (deferred && remaining.length)
     return {
       prefix,

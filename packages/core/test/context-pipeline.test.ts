@@ -267,6 +267,28 @@ it('suggests only a visible, relevant citation after discovery and retires it af
         pageBytes: Type.Optional(Type.Integer()),
       }),
       execute: async ({ ref, cursor, pageBytes }) => {
+        if (typeof ref === 'string' && pageBytes === 512) {
+          const entry = log.contextRef('main', ref)
+          if (!entry) throw new Error('missing reference')
+          const text = Buffer.from(order.join(''))
+            .subarray(...entry.byteBounds)
+            .toString()
+          const spanBytes = Buffer.byteLength(text)
+          const page = {
+            ok: true,
+            requested: ref,
+            resolvedRef: ref,
+            freshness: 'historical',
+            version: entry.version,
+            spanSha: entry.spanSha,
+            spanBytes,
+            pageBounds: [0, spanBytes],
+            text,
+            lastPage: true,
+            cursor: null,
+          }
+          return { content: [{ type: 'text', text: JSON.stringify(page) }] }
+        }
         if (ref === 'r1.1.2') return { content: [{ type: 'text', text: 'DENIED' }], isError: true }
         if (ref === 'r1.1.199')
           return { content: [{ type: 'text', text: '{"ok":false,"code":"NOT_FOUND"}' }], isError: true }
@@ -491,6 +513,27 @@ it('suggests only a visible, relevant citation after discovery and retires it af
     spanSha: sha256Hex(order[2]),
   })
   expect(hint()).not.toContain(order[2])
+  scripts[fake.calls] = toolTurn(name, { ref: located!, mode: 'snapshot', pageBytes: 512 })
+  scripts[fake.calls + 1] = textTurn('done')
+  await ask('Please cite the original request for concise archive notes.')
+  expect(hint()).toContain('same original block')
+  // The order of reference issuance differs from the physical byte order.
+  expect(hint()).toContain('[r1.1.4]')
+  expect(hint()).toContain('[r1.1.2]')
+  expect(hint()).not.toMatch(/r1\.1\.[13]|Delivery is Friday|Hold for approval/)
+  // No single sentence has all the clues. Only the indexed parts of the
+  // same original block can corroborate one another.
+  await ask('Please cite the original. What did I say to collect, when is delivery, and what needs approval?')
+  const groupedRefs = [...hint().matchAll(/\[(r1\.\w+\.\d+)\] (\d+)\.\.(\d+)/g)]
+  expect(groupedRefs.map(([, , a, b]) => bytes.subarray(Number(a), Number(b)).toString())).toEqual([
+    order[0],
+    order[1],
+    order[3],
+  ])
+  expect(hint()).toContain('(gap)')
+  expect(hint()).not.toContain(located!)
+  await ask('Please cite the original. Did the renewal mention taking notes or approval?')
+  expect(hint()).not.toMatch(/\[r1\./)
   await ask('Write a fresh introduction for concise archive notes.')
   expect(hint()).toBe('')
   for (const prompt of [
@@ -519,6 +562,10 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   scripts[fake.calls + 1] = textTurn('done')
   await ask('Which red maple estimates did we discuss?')
   expect(hint()).toContain('No clear wording match')
+  await ask('The blue cedar renewal kit needs a waterproof yellow satchel.')
+  await ask('Please cite the original. What colour should the waterproof blue cedar renewal satchel be?')
+  expect(hint()).toContain('visible user message')
+  expect(hint()).not.toMatch(/yellow|r1\./)
   scripts[fake.calls] = miss
   scripts[fake.calls + 1] = textTurn('done')
   await ask('Verify the blue cedar renewal using r1.1.1 from another session.')

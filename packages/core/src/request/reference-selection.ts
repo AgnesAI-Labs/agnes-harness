@@ -1,0 +1,169 @@
+import { type Bytes, isBytes, isShortRef } from '@agnes/core-common/context-pipeline'
+import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import type { UserMessage } from '@agnes/protocol'
+import type { ContextHistory } from './context-history.js'
+import { sanitize } from './envelope.js'
+import { promptProse } from './note-language.js'
+import { terms } from './rank-entries.js'
+import { citationBlock, verifiedQuotes } from './structured-history.js'
+export type Passage = { ref: string; bytes: Bytes }
+
+// The owner may be translating somebody else's request for citations.
+export function asksForSource(text: string) {
+  const prose = promptProse(text)
+    .replace(/^\s*>[^\n]*/gmu, ' ')
+    .replace(/"[^"]*"|“[^”]*”|「[^」]*」|‘[^’]*’|(?:^|\s)'[^'\n]*'/gu, ' ')
+  if (
+    /\b(?:do not|don't|never|no|without)\s+(?:cite|verify|citations?|references?)\b|(?:不必|不要|无需|不用|请勿|不需要)(?:引用|核对|给出出处|提供出处)/iu.test(
+      prose,
+    )
+  )
+    return false
+  return /\b(?:cite|(?:include|give|provide) citations?|verify the original|exact wording)\b|引用原文|给出出处|核对原文|提供出处|原话/iu.test(
+    prose,
+  )
+}
+
+/** Match wording already in the request, never hidden originals or tool output. */
+export function matchingReferences(
+  history: ContextHistory,
+  surface: readonly SurfaceNode[],
+  query: string,
+  verifyBefore: number,
+  opened?: string,
+) {
+  // A question can be surrounded by formatting or procedural instructions. Keep those
+  // separate so generic words in a preamble do not steer source selection.
+  const textQuery = sanitize(query)
+  const questions = textQuery.match(/[^.。!?！？]+[?？]/gu)
+  const wanted = terms(questions?.join(' ') ?? textQuery)
+  const overlap = (text: string) =>
+    [...terms(text)].filter((word) => word.length > 1 && /\p{L}/u.test(word) && wanted.has(word))
+  // Index by the verified physical block. A citation slot or a repeated
+  // summary claim is not an independent piece of evidence.
+  type Candidate = { words: Set<string>; passages: Map<string, Passage> }
+  const candidates = new Map<string, Candidate>()
+  const frequency = new Map<string, number>()
+  const adjacent: Passage[] = []
+  let remaining = 32_768
+  let quoteRoom = 32_768
+  let visible = false
+  for (const node of surface) {
+    if (node.kind !== 'summary') continue
+    const summary = history.summaries.get(node.seq)?.summary
+    if (!summary) continue
+    remaining -= summary.modelBlock.text.length
+    if (remaining < 0) return
+    const refs = new Map(summary.refTable.map((entry) => [entry.source, entry.ref]))
+    const marked = new Set(summary.modelBlock.markers)
+    const sources = new Map(summary.sourceBlocks.map((source) => [source.id, source]))
+    const add = (id: number, words: string[]) => {
+      const ref = refs.get(id)
+      const source = sources.get(id)
+      if (!isShortRef(ref) || !source || !isBytes(source.bytes)) return
+      if (!words.length) return
+      const block = citationBlock(source)
+      const group = candidates.get(block) ?? {
+        words: new Set<string>(),
+        passages: new Map<string, Passage>(),
+      }
+      group.passages.set(ref, { ref, bytes: source.bytes })
+      for (const word of words) {
+        if (group.words.has(word)) continue
+        group.words.add(word)
+        frequency.set(word, (frequency.get(word) ?? 0) + 1)
+      }
+      candidates.set(block, group)
+    }
+    const text = sanitize(summary.modelBlock.text).replace(
+      /([.!?。！？])([ \t]*(?:\[\d+\][ \t]*)+)/gu,
+      '$2$1',
+    )
+    for (const sentence of text.split(/[\n。！？]+|[.!?](?:\s+|$)/u)) {
+      const words = overlap(sentence.replace(/\[\d+\]/gu, ' '))
+      for (const match of sentence.matchAll(/\[(\d+)\]/gu)) {
+        const id = Number(match[1])
+        // Only a full matching claim can link arbitrary model text to a
+        // source. Fragments may combine below only for exact user quotes.
+        if (marked.has(id) && words.length >= 3) add(id, words)
+      }
+    }
+    // A summary can paraphrase away the most distinctive phrase. Only the
+    // precise span already quoted can identify a citation, never a neighboring span.
+    if (quoteRoom <= 0) continue
+    const quotes = summary.coreQuotes.filter((q) => sources.get(q.source)?.purpose === 'owner-task')
+    for (const q of quotes) {
+      if (!isBytes(q.bytes)) return
+      quoteRoom -= q.bytes[1] - q.bytes[0]
+    }
+    if (quoteRoom < 0) continue
+    const anchor =
+      opened && node.seq < verifyBefore
+        ? sources.get(summary.refTable.find((m) => m.ref === opened)?.source ?? -1)
+        : undefined
+    for (const { source, text, exactOwner } of verifiedQuotes(history, node.seq - 1, quotes, sources)) {
+      if (!exactOwner || sanitize(text) !== text) continue
+      // Adjacency is physical, never inferred from an issuance slot. Only
+      // offer another independently verified quote touching the opened one.
+      if (
+        anchor?.purpose === 'owner-task' &&
+        (source.bytes[1] === anchor.bytes[0] || source.bytes[0] === anchor.bytes[1]) &&
+        citationBlock(source) === citationBlock(anchor)
+      ) {
+        const ref = refs.get(source.id)
+        if (isShortRef(ref) && isBytes(source.bytes)) adjacent.push({ ref, bytes: source.bytes })
+      }
+      const words = overlap(text)
+      if (words.length >= 3) visible = true
+      if (node.seq < verifyBefore || (words.length >= 3 && marked.has(source.id))) add(source.id, words)
+    }
+  }
+  // Rarer clues contribute more. Sum in frequency order so equally
+  // supported sources tie regardless of their original word order.
+  const best = [...candidates.values()]
+    .filter(({ words }) => words.size >= 3)
+    .map(({ words, passages }) => ({
+      score: [...words]
+        .map((term) => frequency.get(term)!)
+        .sort((a, b) => a - b)
+        .reduce((n, count) => n + 1 / count, 0),
+      coverage: words.size,
+      passages,
+    }))
+    .sort((a, b) => b.score - a.score)
+  const selected = best.slice(0, 2).filter(({ score }) => score !== best[2]?.score)
+  const groups = selected.map(({ passages }) => [...passages.values()])
+  // A new, uncompressed correction may contain more of the requested detail
+  // than an older summary. Do not present a weaker match as its citation.
+  const strongest = Math.max(2, ...selected.map((s) => s.coverage))
+  if (verifyBefore && wanted.size > strongest) {
+    let room = 32_768
+    for (let i = surface.length - 1; i >= 0 && room > 0; i--) {
+      const node = surface[i]!
+      const event = node.event
+      if (
+        node.seq >= verifyBefore ||
+        node.kind !== 'user' ||
+        event.origin !== 'principal' ||
+        event.actor.role !== 'owner' ||
+        event.trust !== 'trusted'
+      )
+        continue
+      const data = event.data as UserMessage
+      if (data.system || data.kind === 'runtime_context') continue
+      for (const block of data.content) {
+        if (block.type !== 'text' || block.reference) continue
+        room -= block.text.length
+        if (room < 0) break
+        // Repeating a question does not turn it into a newer answer.
+        if (
+          !/[?？]\s*$/u.test(block.text) &&
+          overlap(sanitize(block.text)).length > strongest &&
+          !asksForSource(block.text)
+        )
+          return { visible, groups, inView: true, adjacent: [] }
+      }
+    }
+  }
+  return { visible, groups, inView: false, adjacent }
+}
