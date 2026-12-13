@@ -9,6 +9,7 @@ import { contextConfigHash } from '../../step/context-writer.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import { type Attempt, currentCompaction, leaveWithoutEffect } from './compaction-commit.js'
 import { primaryProjection } from './compaction-projection.js'
+import { deferRetry } from './compaction-retry.js'
 import { acceptedThreshold, compactionTriggerTokens, contextTokens, lastCacheHint } from './gate.js'
 import { turnLanguage } from './inference.js'
 import type { Planning } from './structured-compaction.js'
@@ -19,9 +20,10 @@ export async function retainOriginal(
   op: OpStateObj,
   phase: Attempt['phase'],
   planning: Planning,
+  afterFailure = false,
 ): Promise<StepOutcome> {
   try {
-    requirePrimaryRecount(s)
+    requirePrimaryRecount(s, afterFailure)
     await s.transition(
       [],
       currentCompaction(s, op, phase.resumeAfter as OpStatePhase, planning.stamps.abortRevision),
@@ -40,6 +42,15 @@ export async function checkThreshold(
 ): Promise<StepOutcome | 'optional' | undefined> {
   try {
     const reading = await primaryProjection(s, planning, planning.surface)
+    if (
+      deferRetry(s, planning, phase, reading, op.meta.turn) &&
+      acceptedThreshold(s, phase) &&
+      !phase.effectIds?.length &&
+      s.admittedInputStamp === planning.stamps.admittedInputStamp &&
+      !installedCompaction(s)?.producer?.strictThreshold &&
+      !pendingReplacement(planning.history)
+    )
+      return retainOriginal(s, op, phase, planning, true)
     if (reading.tokens > reading.room) return
     // A future tool exchange is only a planning hint. An affordable original
     // can still answer without tools if no closed history is available.

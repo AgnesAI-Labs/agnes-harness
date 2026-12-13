@@ -563,6 +563,75 @@ it('finishes the turn after an async threshold takeover remeasures a smaller ori
   expect(JSON.stringify(fake.requests.at(-1)?.messages)).toContain('the first note')
 })
 
+it.each(['retry', 'tool reply', 'pressure', 'model change', 'authority change', 'manual'])(
+  'keeps fitting history through a temporary summary outage until %s',
+  async (mode) => {
+    const scripts: Script[] = [textTurn(oldReply)]
+    const { session, provider, fake, log, revoke } = await fixture(scripts, { summary: 'structured-async' })
+    usePlanner(session)
+    await turn(session, '核对这批款项，不能重复付款。')
+    session.preset.model.maxTokens = 256
+    session.preset.model.contextWindow = { primary: 4096 }
+    session.preset.compaction.reserveTokens = 900
+    let tokens = 3500
+    const count = provider.count!
+    provider.count = async (wire, options) => {
+      const reading = await count(wire, options)
+      if (wire.slot !== 'primary' || !wire.system || reading.source === 'unsupported') return reading
+      return {
+        ...reading,
+        source: 'provider',
+        tokens: JSON.stringify(wire.messages).includes(oldReply) ? tokens : 800,
+      }
+    }
+    let remainingFailures = mode === 'retry' ? 2 : 1
+    let read = mode === 'tool reply'
+    const infer = provider.infer.bind(provider)
+    provider.infer = async function* (wire, options) {
+      if (wire.kind === 'summary' && remainingFailures-- > 0)
+        scripts.push([
+          sent(),
+          { type: 'error', code: 'TRANSPORT', message: 'status=500', reason: 'error', retryable: true },
+        ])
+      else if (wire.kind !== 'summary' && read) {
+        scripts.push(toolTurn('read', {}))
+        read = false
+      } else scripts.push(textTurn(wire.kind === 'summary' ? '这批款项待核对。[1]' : '没有重复付款。'))
+      yield* infer(wire, options)
+    }
+    const ask = async (prompt: string) => {
+      const threshold = vi.spyOn(session.compaction, 'shouldCompact')
+      threshold.mockReturnValueOnce(true)
+      if (read) threshold.mockReturnValueOnce(true)
+      await turn(session, prompt)
+    }
+    const attempts = () => fake.requests.filter((w) => w.kind === 'summary').length
+    await ask('保留这批原始记录。')
+    expect(attempts()).toBe(1)
+    expect(JSON.stringify(fake.requests.at(-1)?.messages)).toContain(oldReply)
+    if (mode === 'tool reply') {
+      expect(JSON.stringify(fake.requests.at(-1)?.messages)).toContain('read:{}')
+      expect(await log.scan({ type: 'tool/result', limit: 2 })).toHaveLength(1)
+      return
+    }
+    if (mode === 'retry') {
+      for (const expected of [1, 2, 2, 2]) {
+        await ask('请继续核对。')
+        expect(attempts()).toBe(expected)
+        expect(JSON.stringify(fake.requests.at(-1)?.messages)).toContain(oldReply)
+      }
+    }
+    if (mode === 'pressure') tokens = 3900
+    if (mode === 'model change') provider.models = () => [record({ contextWindow: 64000 })]
+    if (mode === 'authority change') revoke()
+    if (mode === 'manual') await compact(session, 'requested-after-outage')
+    else await ask('更正：本次只核对款项，不做任何付款。')
+    expect(attempts()).toBe(mode === 'retry' ? 3 : 2)
+    expect(await log.scan({ type: 'x/core/context-summary', limit: 5 })).toHaveLength(1)
+    if (mode !== 'manual') expect(JSON.stringify(fake.requests.at(-1)?.messages)).toContain('本次只核对款项')
+  },
+)
+
 it.each([
   { tokens: 3450, retain: true },
   { tokens: 3840, retain: true },

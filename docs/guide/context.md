@@ -90,7 +90,7 @@ If Core has to shorten the initial range and the first safe cut frees little spa
 
 Before generating a summary, Core checks the space needed to store the sources. If a recent automatic attempt failed with the same input, Core can select a different range of completed work or keep the original when it fits. A valid retry remains available when the conversation would otherwise overflow.
 
-If automatic compaction cannot find a safe split, the summary service fails, or its answer lacks valid sources, Core checks whether the full conversation and the next output still fit. When they fit, it keeps the original history. Otherwise it checks a cited excerpt, including the notice about missing details, against the available space. A notice tells you which version was kept. If the active input itself cannot fit, split the material into smaller messages and include the instructions with the first part.
+If automatic compaction cannot find a safe split, the summary service fails, or its answer lacks valid sources, Core checks whether the full conversation and the next output still fit. When they fit, it keeps the original history. Otherwise it checks a cited excerpt, including the notice about missing details, against the available space. A notice tells you which version was kept. After a temporary service failure, foreground automatic compaction can pause retries for up to eight turns while the original still fits. A manual request or renewed window pressure can trigger another attempt sooner. If the active input itself cannot fit, split the material into smaller messages and include the instructions with the first part.
 
 ### Checking a source
 

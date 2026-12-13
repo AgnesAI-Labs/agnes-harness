@@ -14,6 +14,7 @@ import type { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import { prepareSessionRules } from '../../step/session-rules.js'
 import { primaryProjection } from './compaction-projection.js'
+import { fitsAfterFailure, rememberRetryableFailure } from './compaction-retry.js'
 import { replacementSavings } from './compaction-size.js'
 import type { SummaryResult } from './compaction-summary.js'
 import {
@@ -35,7 +36,6 @@ import {
   type ProducedSummary,
   structuredReplace,
 } from './structured-compaction.js'
-import { toolExchangeReserve, toolPlanningInput } from './tool-result-records.js'
 
 function failedPhase(
   s: SessionImpl,
@@ -424,10 +424,10 @@ async function recoverThreshold(
   call: SummaryCall,
   cause: string,
   message: string,
+  retryTurn?: number,
 ): Promise<StepOutcome> {
   const { phase, signal } = attempt
   const p = attempt.planning!
-  const reserveTokens = p.budget!.reserve
   const notice =
     attempt.issued?.plan.language === 'zh'
       ? '摘要不可用，本轮已保留原文。'
@@ -442,6 +442,7 @@ async function recoverThreshold(
     seq: 0,
     event: { ...note, seq: 0, ts: '', id: '' },
   }
+  let original: Awaited<ReturnType<typeof primaryProjection>> | undefined
   const fits = async (surface: readonly SurfaceNode[]) => {
     const reading = await primaryProjection(s, { ...p, primary: undefined }, surface).catch(
       (error: unknown) => {
@@ -455,26 +456,9 @@ async function recoverThreshold(
         throw error
       },
     )
-    if (!reading) return false
-    // Release the compaction reserve, but keep the threshold planner's protection
-    // against a local undercount that would strand a tool call without a reply.
-    const room = reading.room + Math.max(0, reserveTokens - reading.output)
-    const next = phase.resumeAfter as OpStatePhase
-    const exchange =
-      next.kind === 'checkpoint' && next.continuation === 'need_assistant'
-        ? toolExchangeReserve(s, reading.wire, reading.output)
-        : 0
-    return (
-      toolPlanningInput(
-        s,
-        reading.wire,
-        reading,
-        room + reading.output,
-        reading.output,
-        exchange,
-        reserveTokens,
-      ) <= room
-    )
+    if (!reading || !fitsAfterFailure(s, p, phase, reading)) return false
+    original = reading
+    return true
   }
   let retained: { notice: string; note?: EventInput } | undefined
   try {
@@ -492,7 +476,19 @@ async function recoverThreshold(
   }
   if (retained) {
     requirePrimaryRecount(s, true)
-    return settleFailed(s, phase, call, 'error', message, undefined, retained)
+    const next = await settleFailed(s, phase, call, 'error', message, undefined, retained)
+    const route = attempt.issued?.minimumOutput?.routeFingerprint
+    if (
+      retryTurn !== undefined &&
+      original &&
+      route &&
+      attempt.issued?.attemptIds.length &&
+      !signal.aborted &&
+      s.op()?.phase.kind === 'checkpoint' &&
+      s.op()?.meta.triggerSeq === p.trigger
+    )
+      rememberRetryableFailure(s, p, original, route, retryTurn)
+    return next
   }
   return recoverExcerpt(s, attempt, cause, call.effect.settle('error'), call)
 }
@@ -752,7 +748,7 @@ export async function finishCompaction(
       phase.reason === 'threshold' &&
       s.surface() === attempt.planning.surface
     )
-      return recoverThreshold(s, attempt, call, cause ?? failure, message)
+      return recoverThreshold(s, attempt, call, cause ?? failure, message, turn)
     if (elides(s, phase, failure, contextWindow, reserveTokens))
       return elide(s, attempt, cause ?? failure, message, call)
     if (failure === 'retryable' && phase.reason === 'threshold')
