@@ -74,7 +74,7 @@ With typed results, another authorized read of the same unchanged file range can
 
 ### Resuming work after compaction
 
-When a tool call and its reply may fill the window, Core can compact earlier for dense Chinese, Japanese or Korean text. This applies to local estimates. A provider count takes precedence, and actual usage still determines the space left for tool results. For a text-only conversation, a completed request with the same model, instructions and tools can help estimate the history. New text and the previous answer still get the larger allowance.
+When a tool call and its reply may fill the window, Core can compact earlier for dense Chinese, Japanese or Korean text. This applies to local estimates. A provider count takes precedence, and actual usage still determines the space left for tool results. If the model, instructions and tools are unchanged, Core can use the previous completed request's input count to estimate earlier dialogue, even after a tool call. Tool calls and results, the previous answer and new messages keep the larger allowance.
 
 Automatic compaction keeps the active turn intact. It can include more completed turns when needed to find a cut that fits. For a task, the model summarizes open questions, corrections and the next authorized step. Core separately preserves source passages and records of actions. A tool returning successfully does not establish that a business operation succeeded. If a long checklist cannot fit into a summary with its evidence, Core can leave it intact and compact later completed turns. For a multilingual document, put the desired response language in a separate introduction before the material.
 

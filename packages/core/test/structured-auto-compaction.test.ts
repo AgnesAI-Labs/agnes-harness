@@ -119,6 +119,7 @@ async function setup(
     captureSummary?: (deliver: (buckets: import('@agnes/protocol').TokenCounts) => void) => void
     rawSummary?: { inputTotal: number; output: number; buckets?: import('@agnes/protocol').TokenCounts }
     previousInput?: number
+    afterReadInput?: number
     rejected?: boolean
     response?: string
     repeats?: number
@@ -252,6 +253,13 @@ async function setup(
             credits: options.gateway ? 0.321 : 0.11,
             creditSource: options.gateway ? ('gateway' as const) : ('estimated' as const),
           }
+        else if (
+          !summary &&
+          options.afterReadInput &&
+          wire.messages.some((m) => m.role === 'tool_result') &&
+          e.type === 'usage'
+        )
+          yield { ...e, tokens: { ...e.tokens, input: options.afterReadInput } }
         else if (firstInference && options.previousInput && e.type === 'usage')
           yield { ...e, tokens: { ...e.tokens, input: options.previousInput } }
         else yield e
@@ -3337,9 +3345,34 @@ it.each([
   { tools: true, room: 5700, prior: 23200, mixed: true, acknowledged: true, compact: true },
   { tools: true, room: 5700, prior: 100, mixed: true, acknowledged: true, compact: true },
   { tools: true, room: 5700, prior: 18000, mixed: true, acknowledged: true, growing: true, compact: true },
+  { tools: true, room: 5700, prior: 19500, mixed: true, acknowledged: true, read: true, compact: false },
+  { tools: true, room: 5700, prior: 23200, mixed: true, acknowledged: true, read: true, compact: true },
+  {
+    tools: true,
+    room: 5700,
+    prior: 19500,
+    mixed: true,
+    acknowledged: true,
+    read: true,
+    changed: true,
+    compact: true,
+  },
+  {
+    tools: true,
+    room: 5700,
+    prior: 19500,
+    mixed: true,
+    acknowledged: true,
+    read: true,
+    growing: true,
+    compact: true,
+  },
+  { tools: true, room: 5700, prior: 100, mixed: true, acknowledged: true, read: true, compact: true },
 ])(
-  'allows a tool exchange before the next output (tools=$tools, room=$room, prior=$prior, exact=$exact, acknowledged=$acknowledged, growing=$growing, changed=$changed)',
-  async ({ tools, room, compact, noRange, prior, exact, mixed, acknowledged, growing, changed, repeat }) => {
+  'allows a tool exchange before the next output (tools=$tools, room=$room, prior=$prior, exact=$exact, acknowledged=$acknowledged, growing=$growing, changed=$changed, read=$read)',
+  async (scenario) => {
+    const { tools, room, compact, noRange, prior, exact, mixed, acknowledged } = scenario
+    const { growing, changed, repeat, read } = scenario
     const window = 32000
     const output = 8192
     const history = mixed
@@ -3347,7 +3380,8 @@ it.each([
       : '旧的检查结果。'.repeat(500)
     const { s, provider, requests, turn, readAgain } = await setup({
       response: acknowledged ? '记录已收到。' : history,
-      ...(prior ? { previousInput: prior } : {}),
+      ...(read ? { tool: true as const, afterReadInput: prior } : {}),
+      ...(prior ? { previousInput: read ? 19000 : prior } : {}),
       count: async (wire) => {
         const original = JSON.stringify(wire.messages).includes(history)
         return {
@@ -3365,7 +3399,7 @@ it.each([
     s.preset.model.maxTokens = output
     s.preset.model.contextWindow = { primary: window }
     s.preset.compaction.reserveTokens = 8000
-    if (tools) s.d.registry.add(readTool(), { source: 'agnes/base', trust: 'builtin' })
+    if (tools && !read) s.d.registry.add(readTool(), { source: 'agnes/base', trust: 'builtin' })
     const engine = new HookEngine({
       platform: platformFacts(fakeSeams().platform),
       diag() {},
@@ -3378,7 +3412,7 @@ it.each([
     const port = installContextPort(s, engine)
     await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
     await turn(acknowledged ? history : '请审查已有记录。')
-    expect(requests.map((r) => r.kind)).toEqual(['inference'])
+    expect(requests.map((r) => r.kind)).toEqual(read ? ['inference', 'inference'] : ['inference'])
     if (changed) s.d.registry.add(writeTool(), { source: 'agnes/base', trust: 'builtin' })
     if (noRange) s.compaction = new CompactionRunner({ plan: async () => null, onCompact: async () => {} })
     const question = '请继续核对下一份记录。'.repeat(growing ? 580 : prior ? 48 : 1)
@@ -3391,7 +3425,9 @@ it.each([
     expect(requests.filter((r) => r.kind === 'summary')).toHaveLength(compact ? 1 : 0)
     expect(JSON.stringify(requests.at(-1)?.messages)).toContain(question)
     expect(requests.at(-1)?.sampling?.maxTokens).toBe(output)
-    if (repeat) expect(JSON.stringify(requests.at(-1)?.messages)).toContain(history)
+    if (repeat || (read && !compact)) expect(JSON.stringify(requests.at(-1)?.messages)).toContain(history)
+    if (read && !compact)
+      expect(requests.at(-1)?.messages.filter((m) => m.role === 'tool_result')).toHaveLength(1)
   },
 )
 

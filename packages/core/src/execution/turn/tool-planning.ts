@@ -69,34 +69,29 @@ function previousInput(s: SessionImpl, history: ContextHistory, wire: RequestBod
   }
 }
 
-/** Charge new text and the last assistant output at planning density. The completed
- * request measured its input only. Never apply that reading to a tool exchange. */
+/** A completed request measured its input only. Keep tool calls, receipts,
+ * the last assistant output and new messages at full planning density. */
 export function denseToolInput(s: SessionImpl, wire: RequestBody, limit: number, history?: ContextHistory) {
   const dense = estimateRequestTokens(wire, 'tool-planning')
-  if (
-    !history ||
-    dense <= limit ||
-    wire.messages.some(
-      (m) =>
-        m.role === 'tool_result' ||
-        (m.role === 'assistant' && m.toolCalls?.length) ||
-        m.content.some((b) => b.type !== 'text'),
-    )
-  )
+  if (!history || dense <= limit || wire.messages.some((m) => m.content.some((b) => b.type !== 'text')))
     return dense
-  const last = wire.messages.findLastIndex((m) => m.role === 'assistant')
+  const last = wire.messages.findLastIndex((m) => m.role === 'assistant' && !m.toolCalls?.length)
   if (last <= 0) return dense
+  const tail = wire.messages.slice(last)
+  if (tail.some((m, i) => i > 0 && m.role !== 'user')) return dense
   const input = previousInput(s, history, wire)
   if (!input) return dense
   const conversation = { ...wire, system: '', tools: [], messages: wire.messages.slice(0, last) }
   const normal = estimateRequestTokens(conversation)
   if (input < normal) return dense
-  // Keep both the live prefix at full density and the earlier provider input
-  // plus all new text as floors. The original full-wire estimate caps this hint.
-  const growth = estimateRequestTokens(
-    { ...conversation, messages: wire.messages.slice(last) },
-    'tool-planning',
+  // A read several turns ago shouldn't inflate every later line of prose.
+  // Discount only the extra density of plain dialogue, never that of tool data.
+  const prose = conversation.messages.filter(
+    (m) => m.role === 'user' || (m.role === 'assistant' && !m.toolCalls?.length),
   )
-  const premium = estimateRequestTokens(conversation, 'tool-planning') - normal
+  const text = { ...conversation, messages: prose }
+  const baseline = prose.length === conversation.messages.length ? normal : estimateRequestTokens(text)
+  const premium = estimateRequestTokens(text, 'tool-planning') - baseline
+  const growth = estimateRequestTokens({ ...conversation, messages: tail }, 'tool-planning')
   return Math.min(dense, Math.max(dense - premium, input + growth))
 }
