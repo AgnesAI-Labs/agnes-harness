@@ -268,7 +268,9 @@ it('suggests only a visible, relevant citation after discovery and retires it af
       }),
       execute: async ({ ref, cursor, pageBytes }) => {
         if (ref === 'r1.1.2') return { content: [{ type: 'text', text: 'DENIED' }], isError: true }
-        if (pageBytes === 13 || cursor === 'next-page') {
+        if (cursor === 'expired-page')
+          return { content: [{ type: 'text', text: '{"ok":false,"code":"UNAVAILABLE"}' }], isError: true }
+        if (pageBytes === 13 || pageBytes === 12 || cursor === 'next-page') {
           const entry = log.contextRef('main', 'r1.1.3')
           if (!entry) throw new Error('missing reference')
           const size = Buffer.byteLength(order[0])
@@ -280,10 +282,10 @@ it('suggests only a visible, relevant citation after discovery and retires it af
             freshness: 'historical',
             spanSha: entry.spanSha,
             spanBytes: size,
-            pageBounds: cursor ? [13, size] : [0, 13],
-            text: cursor ? order[0].slice(13) : order[0].slice(0, 13),
+            pageBounds: cursor ? [13, size] : [0, pageBytes],
+            text: cursor ? order[0].slice(13) : order[0].slice(0, pageBytes),
             lastPage: !!cursor,
-            cursor: cursor ? null : 'next-page',
+            cursor: cursor ? null : pageBytes === 12 ? 'expired-page' : 'next-page',
           }
           return { content: [{ type: 'text', text: JSON.stringify(page) }] }
         }
@@ -447,6 +449,12 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   expect(hint()).toContain('[r1.1.2]')
   expect(hint()).not.toMatch(/\[r1\.1\.[34]\]/)
   expect(hint()).toMatch(/requested.*requested.*gap/)
+  scripts[fake.calls] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot', pageBytes: 12 })
+  scripts[fake.calls + 1] = toolTurn(name, { cursor: 'expired-page' })
+  scripts[fake.calls + 2] = textTurn('done')
+  await ask('Verify the original café order delivery exception.')
+  expect(hint()).toContain('incomplete')
+  expect(hint()).not.toMatch(/expired-page|r1\.|UNAVAILABLE/)
   scripts[fake.calls] = toolTurn('session_recall', { query: 'orchid transfer' })
   scripts[fake.calls + 1] = textTurn('done')
   await ask('What did we need to collect for the café order?')

@@ -209,6 +209,7 @@ export function referenceGuidance(
   let loaded = false
   const requested = new Set<string>()
   let repeated = false
+  let missingPage = false
   let page: ReturnType<typeof snapshotPage>
   const prefix = 'History guidance. '
   for (const node of surface) {
@@ -228,7 +229,6 @@ export function referenceGuidance(
     const result = node.event.data as ToolResult
     if (
       node.event.origin !== 'tool:session_ref_read' ||
-      result.isError !== false ||
       result.partial ||
       result.interrupted ||
       result.cancelledBy ||
@@ -248,16 +248,30 @@ export function referenceGuidance(
     const input = args as { ref?: unknown; mode?: unknown; cursor?: unknown }
     if (input?.cursor !== undefined) {
       if (!page?.cursor || page.cursor !== input.cursor) return
+      // A failed continuation proves nothing about adjacent references.
+      // Keep the owner aware of the gap without repeating the opaque cursor.
+      if (result.isError === true) {
+        missingPage = true
+        page = undefined
+        continue
+      }
+      if (result.isError !== false) return
       page = snapshotPage(s, result, page.ref, page.end)
       if (!page) return
       repeated = false
       continue
     }
-    if (input?.mode !== 'snapshot' || !isShortRef(input.ref)) return
+    if (result.isError !== false || input?.mode !== 'snapshot' || !isShortRef(input.ref)) return
     repeated = requested.has(input.ref)
     requested.add(input.ref)
     page = snapshotPage(s, result, input.ref, 0)
+    missingPage = false
   }
+  if (missingPage)
+    return {
+      prefix,
+      text: 'The snapshot is incomplete. Use only verified passages and later corrections. Do not scan neighboring numbers for the missing page. If the gap affects the answer, explain what remains unknown.',
+    }
   const first = !afterMiss && !loaded && !requested.size
   if (first && !verify) return
   if (page?.cursor) {
