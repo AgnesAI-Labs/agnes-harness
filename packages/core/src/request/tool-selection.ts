@@ -76,7 +76,7 @@ function revealedChoice(
 function recommendation(history: ContextHistory, tools: readonly ToolDef[], surface: readonly SurfaceNode[]) {
   const operations = tools.filter((tool) => !discovery(tool))
   if (!operations.length)
-    return 'If only the user can choose a missing target or scope, ask before discovery. For a clear task, choose your own search terms.'
+    return 'Identify a concrete request before discovery. For background alone, ask what the user wants. If a necessary choice belongs to the user, ask now. Otherwise choose your own search terms.'
   const localWriter = operations.some(
     ({ meta }) => !meta.isOpenWorld && !meta.outward && meta.paths?.some((p) => p.access === 'write'),
   )
@@ -89,7 +89,8 @@ function recommendation(history: ContextHistory, tools: readonly ToolDef[], surf
     )
   )
     return 'When resuming a writing plan, use current instructions and receipts to find the next unfinished step. Within scope, draft from the brief without waiting for optional background. Respect required sources, exact wording, relative paths, approvals and stopping points. Never repeat completed or uncertain writes.'
-  const choice = 'Check the requested outcome first. Skip near matches even if the arguments fit.'
+  const choice =
+    'Match the exact requested outcome. Skip near matches that change the category, direction or units. Answer self-contained questions directly.'
   const write = operations.some(canChangeState)
   if (!write && !operations.some(needsInputs)) return choice
   const lookup = operations.some(({ meta }) => meta.isReadOnly && !meta.isPresentational)
@@ -102,11 +103,11 @@ function recommendation(history: ContextHistory, tools: readonly ToolDef[], surf
       lookup
     )
   const inputs =
-    'Ask once before dependent calls if only the user can supply a missing required choice. Use known details.'
+    'Ask before dependent calls if only the user can make a required choice. Respect targets chosen earlier.'
   if (!write) return `${choice} ${inputs} Omit unspecified optional fields.${lookup}`
   const options = localWriter
     ? 'Draft from the brief when asked. Respect relative paths.'
-    : 'Never invent facts. Use documented defaults only for options. Resolve relative paths in context.'
+    : 'Clarify an unspecified goal or target before setup. Use documented defaults only for options. Resolve relative paths in context.'
   return `${choice} ${inputs} ${options}${lookup}`
 }
 

@@ -394,6 +394,7 @@ it.each([4000, 4001])('uses the admitted model schema at %i estimated auto token
     return JSON.stringify(wire.messages.slice(split))
   })
   expect(notes[0]).toContain(eager ? 'required' : 'before discovery')
+  if (!eager) expect(notes[0]).toContain('concrete request')
   const selection = notes[eager ? 0 : 1]!
   expect(selection).toContain('authorized lookup')
   expect(selection).toContain('only the user')
@@ -435,6 +436,7 @@ it.each(['read', 'write'] as const)(
     if (kind === 'write') {
       expect(notes[1]).toContain('near matches')
       expect(notes[1]).toContain('before dependent calls')
+      expect(notes[1]).toContain('chosen')
       expect(fake.requests[2]!.system).toContain('completed or uncertain')
     }
   },
