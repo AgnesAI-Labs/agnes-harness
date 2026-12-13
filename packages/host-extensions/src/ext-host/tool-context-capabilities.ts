@@ -1,5 +1,10 @@
 import { checkToolResultDelivery } from '@agnes/core/delivery'
-import { ExtensionError, type ExtensionManifest, type ToolContext } from '@agnes/extension-api'
+import {
+  type BoundHistoryView,
+  ExtensionError,
+  type ExtensionManifest,
+  type ToolContext,
+} from '@agnes/extension-api'
 
 function refuse(extId: string, capability: string): never {
   throw new ExtensionError('E_CAPABILITY_UNDECLARED', `${capability} is not declared`, {
@@ -40,6 +45,37 @@ function historyCapabilities(
     signal.throwIfAborted()
     return result
   }
+  // Project each view separately. A peer cannot forward the grant or expose
+  // extra Host-only readers, and its lifetime cannot exceed the caller's.
+  function scoped(v: BoundHistoryView, signal: AbortSignal, caller?: BoundHistoryView): BoundHistoryView {
+    const { session, incarnation, lane, cut, workspace, principal, authEpoch, digest, purpose } = v
+    const current = () => !signal.aborted && (!caller || caller.current()) && v.current()
+    return {
+      session,
+      incarnation,
+      lane,
+      cut,
+      workspace,
+      principal,
+      authEpoch,
+      digest,
+      purpose,
+      current,
+      authorize: (...args) => !signal.aborted && v.authorize(...args),
+      authorizeEvent: (...args) => !signal.aborted && v.authorizeEvent(...args),
+      verifyDelivery: async () => current() && (await v.verifyDelivery()) && current(),
+      projectAuthorized: (project) =>
+        live(signal, async () => {
+          if (!current()) throw new Error('history authority unavailable')
+          const hashes = await v.projectAuthorized((event) => {
+            signal.throwIfAborted()
+            return project(event)
+          })
+          if (!current()) throw new Error('history authority unavailable')
+          return hashes
+        }),
+    }
+  }
   return {
     ...(refReader
       ? {
@@ -56,29 +92,16 @@ function historyCapabilities(
           async authorizeHistory(call) {
             const signal = combined(call)
             const v = await live(signal, authorizeHistory)
-            const { session, incarnation, lane, cut, workspace, principal, authEpoch, digest, purpose } = v
-            return {
-              session,
-              incarnation,
-              lane,
-              cut,
-              workspace,
-              principal,
-              authEpoch,
-              digest,
-              purpose,
-              current: () => !signal.aborted && v.current(),
-              authorize: (...args) => !signal.aborted && v.authorize(...args),
-              authorizeEvent: (...args) => !signal.aborted && v.authorizeEvent(...args),
-              verifyDelivery: async () => !signal.aborted && (await v.verifyDelivery()) && !signal.aborted,
-              projectAuthorized: (project) =>
-                live(signal, () =>
-                  v.projectAuthorized((event) => {
-                    signal.throwIfAborted()
-                    return project(event)
-                  }),
-                ),
+            const view = scoped(v, signal)
+            if (v.independent && v.purpose === 'search') {
+              view.independent = (session, incarnation, cut) =>
+                live(signal, async () => {
+                  if (!view.current()) return
+                  const peer = await v.independent?.(session, incarnation, cut)
+                  if (peer && view.current() && peer.current()) return scoped(peer, signal, v)
+                })
             }
+            return view
           },
         }
       : {}),

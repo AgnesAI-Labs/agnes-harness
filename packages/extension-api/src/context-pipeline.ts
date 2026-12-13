@@ -43,6 +43,9 @@ export interface BoundRefReader {
 
 /** Read authority handed only to the bundled session-query consumer during one invocation. */
 export interface BoundHistoryView {
+  /** Only the Host can admit an independent root for an authorized workspace search.
+   * A returned view is limited to this invocation and does not confer further grants. */
+  independent?(session: string, incarnation: string, cut: number): Promise<BoundHistoryView | undefined>
   session: string
   incarnation: string
   lane: string

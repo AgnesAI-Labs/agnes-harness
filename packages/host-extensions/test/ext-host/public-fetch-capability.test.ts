@@ -1,4 +1,4 @@
-import type { ExtensionManifest, ToolContext } from '@agnes/extension-api'
+import type { BoundHistoryView, ExtensionManifest, ToolContext } from '@agnes/extension-api'
 import { assertCapabilityCeiling, manifestCapabilities } from '@agnes/package-manager'
 import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
 import { describe, expect, it, vi } from 'vitest'
@@ -67,6 +67,64 @@ describe('independent public retrieval grant', () => {
     expect(await allowed.subagent.sendMessage?.('child', 'next')).toEqual({ messageId: 'child:next' })
     expect(await allowed.subagent.interrupt?.('child')).toEqual({ accepted: true })
   })
+})
+
+it('keeps peer history tied to the original invocation and its Host grant', async () => {
+  const scope = new AbortController()
+  let current = true
+  const peer = {
+    session: 'other',
+    incarnation: 'i2',
+    lane: 'main',
+    cut: 4,
+    workspace: '/test',
+    principal: 'p',
+    authEpoch: 'epoch',
+    digest: 'digest',
+    purpose: 'search' as const,
+    current: () => true,
+    authorize: () => true,
+    authorizeEvent: () => true,
+    verifyDelivery: async () => true,
+    projectAuthorized: async () => new Map<number, string>(),
+    physicalEvent: () => 'host only',
+  }
+  const source = {
+    ...peer,
+    session: 'here',
+    incarnation: 'i1',
+    current: () => current,
+    independent: async (key: string, incarnation: string, cut: number) =>
+      key === peer.session && incarnation === peer.incarnation && cut === peer.cut ? peer : undefined,
+  }
+  const context = {
+    ...raw(),
+    signal: scope.signal,
+    authorizeHistory: async (): Promise<BoundHistoryView> => source,
+  }
+  const trusted = capabilityToolContext(
+    manifest(),
+    context,
+    bundledHistoryTool('agnes/session-query', 'builtin', '@agnes/base', 'session_search'),
+  )
+  const view = await trusted.authorizeHistory!()
+  expect(view.independent).toBeTypeOf('function')
+  expect(await view.independent!('other', 'wrong', 4)).toBeUndefined()
+  const found = await view.independent!('other', 'i2', 4)
+  expect(found?.session).toBe('other')
+  expect(found).not.toHaveProperty('physicalEvent')
+  expect(found).not.toHaveProperty('independent')
+  expect(await found?.verifyDelivery()).toBe(true)
+  current = false
+  expect(found?.current()).toBe(false)
+  expect(await found?.verifyDelivery()).toBe(false)
+  await expect(found?.projectAuthorized(() => 'hash')).rejects.toThrow()
+  current = true
+  scope.abort()
+  expect(found?.current()).toBe(false)
+  expect(await found?.verifyDelivery()).toBe(false)
+  await expect(view.independent!('other', 'i2', 4)).rejects.toThrow()
+  await expect(found?.projectAuthorized(() => 'hash')).rejects.toThrow()
 })
 
 it('withholds history authority from ordinary tools and closes a trusted reader on invocation abort', async () => {
