@@ -1437,6 +1437,11 @@ it('preserves the brief and scoped counts of separate data runs when a later sum
 const listFormats = [
   'spaces',
   'numbered',
+  'numbered with example',
+  'split numbered',
+  'split numbered gap',
+  'renumbered with example',
+  'quoted numbered with example',
   'comma',
   'lines',
   'broken numbering',
@@ -1451,7 +1456,10 @@ const listFormats = [
 it.each(listFormats)(
   'counts uniform lists only when input and primary budget checks pass for %s',
   async (format) => {
-    const output = 'The clerk recorded the inventory labels [1].'
+    const split = format.startsWith('split')
+    const output = split
+      ? 'The clerk recorded two batches [1] [3].'
+      : 'The clerk recorded the inventory labels [1].'
     const { s, turn, compact, requests } = await isolatedSummary({
       output,
       response: 'Recorded.',
@@ -1474,12 +1482,30 @@ it.each(listFormats)(
     if (format === 'spaces') labels.push(...Array.from({ length: 250 }, (_, i) => 'unit-' + i))
     if (format.includes('number')) {
       for (let i = 0; i < labels.length; i++) labels[i] = String(i + 1) + '. ' + labels[i]
-      if (format === 'broken numbering') labels[1499] = '1499. AX-10'
+      if (format === 'broken numbering' || format.startsWith('renumbered')) labels[1499] = '1499. AX-10'
     }
     if (format === 'mixed') labels[1000] = 'Check the delivered quantity.'
     if (format === 'mixed codes') labels[1000] = '123'
     const separator = format === 'spaces' ? ' ' : format === 'comma' ? ', ' : '\r\n'
-    if (format.endsWith('series') || format === 'mixed separators') {
+    if (split) {
+      await turn('Inventory report.\n' + labels.slice(0, 1200).join(' ') + ' 1201.\n\nReply "received".')
+      await turn(
+        'Continued.\n' +
+          labels[1200]!.slice(6) +
+          ' ' +
+          labels.slice(format.endsWith('gap') ? 1202 : 1201).join(' '),
+      )
+      await turn('Please retain the inventory.')
+    } else if (format.endsWith('example')) {
+      const quoted = format.startsWith('quoted') ? '> ' : ''
+      await turn(
+        'Inventory report.\nExample entries:\n1. TEST 2. TEST\nRecorded items:\n' +
+          quoted +
+          labels.join(' ') +
+          '\n\nReply "received" for now.',
+      )
+      await turn('Retain the inventory.')
+    } else if (format.endsWith('series') || format === 'mixed separators') {
       const prefix = format === 'quoted series' ? '> ' : ''
       const middle = format === 'mixed separators' ? '--' : '*'
       await turn(
@@ -1509,7 +1535,9 @@ it.each(listFormats)(
       expect(table[0]).toContain('excluding 901 punctuation cells')
       return
     }
-    if (!['spaces', 'numbered', 'comma', 'lines'].includes(format)) {
+    if (
+      !['spaces', 'numbered', 'numbered with example', 'split numbered', 'comma', 'lines'].includes(format)
+    ) {
       expect(table).toEqual([])
       expect(summary!.rendererVersion).toBe('1')
       return
@@ -1519,6 +1547,11 @@ it.each(listFormats)(
     expect(table[0]).toContain('AX-1=1200')
     expect(table[0]).toContain('ax-1=600')
     expect(table[0]).toContain('AX-10=600')
+    if (split) expect(table[0]).toMatch(/\[1\] UTF-8 .*\[3\] UTF-8/)
+    if (format === 'numbered with example') {
+      expect(table[0]).toContain('2400 items')
+      expect(table[0]).not.toContain('TEST=')
+    }
     expect(table[0]).toContain(format === 'spaces' ? '3 of 253 distinct' : 'all 3 distinct')
     expect(table[0]).toContain(format === 'comma' ? '[' + summary!.refTable[0]!.ref + ']' : '[1]')
     const history = (await freezeContextHistory(s))!

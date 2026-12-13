@@ -15,7 +15,7 @@ import { sessionIdentity } from '../../loop/scope.js'
 import { disclosureIdentity } from '../../registry/tool-membership.js'
 import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
 import { historyReader } from '../../request/history-tools.js'
-import { frequencyEvidence, longMaterial } from '../../request/list-frequencies.js'
+import { frequencyEvidence, longMaterial, numberedFrequencies } from '../../request/list-frequencies.js'
 import { snapshotPageBytes } from '../../request/structured-history.js'
 import { contextConfigHash } from '../../step/context-writer.js'
 import type { SessionImpl } from '../../step/session.js'
@@ -475,7 +475,7 @@ function previousLists(issued: Issued, refs: ReadonlyMap<number, string>) {
   const prior = new Set<string>()
   for (const seq of issued.originals.keys()) {
     const previous = issued.p.history.summaries.get(seq)?.summary
-    if (previous?.rendererVersion !== '2') continue
+    if (previous?.rendererVersion !== '2' && previous?.rendererVersion !== '3') continue
     for (const { ref } of previous.refTable) if (ref) prior.add(ref)
   }
   const carried = new Map<number, string>()
@@ -545,6 +545,8 @@ async function buildStructuredCandidate(
       // out the ledger companion or its measured projection.
       const optional = { ...scoped, coreQuotes, rendererVersion: '2' }
       if (fitsEvidence(optional)) final = optional
+    } else if (fitsEvidence(scoped) && numberedFrequencies(p.history, p.stamps.baseUpto, scoped)) {
+      final = { ...scoped, rendererVersion: '3' }
     }
   }
   // An optional table must fit even the visible allowance. Only a size refusal may

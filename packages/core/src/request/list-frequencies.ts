@@ -23,7 +23,7 @@ function dataLine(text: string) {
   return { body, lead, end: line.length }
 }
 
-function sourceText(history: ContextHistory, throughSeq: number, source: SourceBlock) {
+function completeDocument(history: ContextHistory, throughSeq: number, source: SourceBlock) {
   if (
     source.block !== 0 ||
     source.bytes[0] !== 0 ||
@@ -51,18 +51,25 @@ function sourceText(history: ContextHistory, throughSeq: number, source: SourceB
     return
   const kind = classifySource(row.event, 0)
   if (kind === 'material') return
-  const line = dataLine(text)
-  if (kind === 'mixed') {
-    // Only a separate trailing note can be mixed. Never count text from a
-    // transcript, quoted list, fenced block or role-prefixed data line.
-    if (!line) return
+  const plainThrough = (end: number) => {
+    if (kind === 'owner-task') return true
     const data = {
       ...(row.event.data as UserMessage),
-      content: [{ ...block, text: text.slice(0, line.end) }],
+      content: [{ ...block, text: text.slice(0, end) }],
     }
-    if (classifySource({ ...row.event, data }, 0) !== 'owner-task') return
+    return classifySource({ ...row.event, data }, 0) === 'owner-task'
   }
-  return { text, kind, line }
+  return { text, kind, plainThrough }
+}
+
+function sourceText(history: ContextHistory, throughSeq: number, source: SourceBlock) {
+  const sourceData = completeDocument(history, throughSeq, source)
+  if (!sourceData) return
+  const line = dataLine(sourceData.text)
+  // Only a separate trailing note can be mixed. Never count text from a
+  // transcript, quoted list, fenced block or role-prefixed data line.
+  if (sourceData.kind === 'mixed' && (!line || !sourceData.plainThrough(line.end))) return
+  return { ...sourceData, line }
 }
 
 const labelKind = (label: string) =>
@@ -161,7 +168,61 @@ export function longMaterial(b: SourceBlock) {
 /** Renderer 2 adds bounded counts, never synthetic quotes or additional reference selections.
  * Recheck every complete, cited plaintext source on replay, including after a fork. */
 export function listFrequencies(history: ContextHistory, throughSeq: number, summary: StructuredSummaryV1) {
-  return frequencyEvidence(history, throughSeq, summary)?.text
+  return summary.rendererVersion === '3'
+    ? numberedFrequencies(history, throughSeq, summary)
+    : frequencyEvidence(history, throughSeq, summary)?.text
+}
+
+function numberedRow(text: string) {
+  for (const row of text.matchAll(/[^\r\n]+/gu)) {
+    if (row.index > 4096) return
+    if (Buffer.byteLength(row[0]) >= 8192) return row
+  }
+}
+
+// A short example before a long enumerated run isn't part of the data.
+// Across messages, require one uninterrupted numbering and a homogeneous
+// sequence of complete cells. Keep the exact contributing ranges visible.
+export function numberedFrequencies(
+  history: ContextHistory,
+  throughSeq: number,
+  summary: StructuredSummaryV1,
+) {
+  if (summary.effects.length || !summary.coverage.gaps.includes('abridged-document')) return
+  const documents = summary.sourceBlocks.filter(longMaterial)
+  if (!documents.length || documents.length > 8) return
+  const runs: string[] = []
+  const scopes: string[] = []
+  let remaining = 1024 * 1024
+  let previous = 0
+  for (const source of documents) {
+    remaining -= source.bytes[1]
+    if (remaining < 0 || source.origin.seq <= previous) return
+    previous = source.origin.seq
+    if (
+      !summary.modelBlock.markers.includes(source.id) &&
+      !summary.refTable.some((m) => m.source === source.id && m.ref)
+    )
+      return
+    const doc = completeDocument(history, throughSeq, source)
+    if (!doc) return
+    const row = numberedRow(doc.text)
+    if (!row) return
+    const end = row.index + row[0].length
+    if (
+      Buffer.byteLength(doc.text.slice(0, row.index)) > 4096 ||
+      Buffer.byteLength(doc.text.slice(end)) > 512 ||
+      !doc.plainThrough(end)
+    )
+      return
+    const run = row[0].trim()
+    const start = Buffer.byteLength(doc.text.slice(0, row.index + row[0].length - row[0].trimStart().length))
+    scopes.push(`[${source.id}] UTF-8 [${start},${start + Buffer.byteLength(run)})`)
+    runs.push(run)
+  }
+  if (!/^1[.)][ \t]/u.test(runs[0]!)) return
+  const list = flatList(runs.join(' '))
+  return list && table(list, 1024, summary.language === 'zh', scopes.join(', '))
 }
 
 export function frequencyEvidence(history: ContextHistory, throughSeq: number, summary: StructuredSummaryV1) {

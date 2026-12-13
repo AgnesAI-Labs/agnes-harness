@@ -193,7 +193,7 @@ export function structuredBlocks(
     room -= group.length
   }
   output.push(modelText)
-  if (summary.rendererVersion === '2') {
+  if (summary.rendererVersion === '2' || summary.rendererVersion === '3') {
     const frequencies = listFrequencies(history, throughSeq, summary)
     if (!frequencies) denied()
     output.push(wrap(cited(frequencies), true))
