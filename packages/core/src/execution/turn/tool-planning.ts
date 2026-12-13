@@ -3,6 +3,7 @@ import type { CostLedger, EffectIntent } from '@agnes/core-ledger/reduce/shapes'
 import { estimateRequestTokens } from '@agnes/extension-api/host'
 import type { RequestBody, RequestHeader, RequestSent } from '@agnes/protocol'
 import type { ContextHistory } from '../../request/context-history.js'
+import { NESTED_RESULT_PREFIX } from '../../request/render-history.js'
 import { toolSchemaHash } from '../../request/tool-schema.js'
 import type { SessionImpl } from '../../step/session.js'
 
@@ -86,9 +87,12 @@ export function denseToolInput(s: SessionImpl, wire: RequestBody, limit: number,
   if (input < normal) return dense
   // A read several turns ago shouldn't inflate every later line of prose.
   // Discount only the extra density of plain dialogue, never that of tool data.
-  const prose = conversation.messages.filter(
-    (m) => m.role === 'user' || (m.role === 'assistant' && !m.toolCalls?.length),
-  )
+  const prose = conversation.messages.filter((m) => {
+    if (m.role === 'assistant') return !m.toolCalls?.length
+    // Deferred nested calls deliver their preview in a user-role runtime note.
+    const header = m.content[0]
+    return m.role === 'user' && header?.type === 'text' && !header.text.startsWith(NESTED_RESULT_PREFIX)
+  })
   const text = { ...conversation, messages: prose }
   const baseline = prose.length === conversation.messages.length ? normal : estimateRequestTokens(text)
   const premium = estimateRequestTokens(text, 'tool-planning') - baseline

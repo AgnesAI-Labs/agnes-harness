@@ -3368,16 +3368,19 @@ it.each([
     compact: true,
   },
   { tools: true, room: 5700, prior: 100, mixed: true, acknowledged: true, read: true, compact: true },
+  { tools: true, room: 5700, prior: 21600, acknowledged: true, nested: true, compact: true },
 ])(
   'allows a tool exchange before the next output (tools=$tools, room=$room, prior=$prior, exact=$exact, acknowledged=$acknowledged, growing=$growing, changed=$changed, read=$read)',
   async (scenario) => {
     const { tools, room, compact, noRange, prior, exact, mixed, acknowledged } = scenario
-    const { growing, changed, repeat, read } = scenario
+    const { growing, changed, repeat, read, nested } = scenario
     const window = 32000
     const output = 8192
-    const history = mixed
-      ? '已验证这份记录的状态。'.repeat(1500) + 'Record and notes: '.repeat(1700)
-      : '旧的检查结果。'.repeat(500)
+    const history = nested
+      ? 'Record and notes: '.repeat(3500)
+      : mixed
+        ? '已验证这份记录的状态。'.repeat(1500) + 'Record and notes: '.repeat(1700)
+        : '旧的检查结果。'.repeat(500)
     const { s, provider, requests, turn, readAgain } = await setup({
       response: acknowledged ? '记录已收到。' : history,
       ...(read ? { tool: true as const, afterReadInput: prior } : {}),
@@ -3411,6 +3414,18 @@ it.each([
     })
     const port = installContextPort(s, engine)
     await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
+    if (nested)
+      await s.append(
+        Array.from({ length: 4 }, (_, i) =>
+          s.ev('user/message', {
+            kind: 'runtime_context',
+            content: [
+              { type: 'text', text: `[nested result]\nRead ${i} completed. Preview:` },
+              { type: 'text', text: '已确认。'.repeat(500) },
+            ],
+          }),
+        ),
+      )
     await turn(acknowledged ? history : '请审查已有记录。')
     expect(requests.map((r) => r.kind)).toEqual(read ? ['inference', 'inference'] : ['inference'])
     if (changed) s.d.registry.add(writeTool(), { source: 'agnes/base', trust: 'builtin' })
