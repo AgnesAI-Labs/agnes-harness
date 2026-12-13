@@ -12,7 +12,9 @@ import { actor, readTool } from './helpers/open-session.js'
 import { record } from './helpers/side-call-session.js'
 
 it('serializes two prebuilt schemas at the commit head, including a stable retry after reopen', async () => {
-  const { session, open, fake } = await fixture([textTurn('ok')])
+  const { session, open, fake } = await fixture([textTurn('ok')], {
+    tool: { ...(readTool() as ToolDef), parameters: Type.Object({ id: Type.String() }) },
+  })
   const accept = async (s: typeof session) => {
     await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
     await s.acceptInput()
@@ -40,6 +42,13 @@ it('serializes two prebuilt schemas at the commit head, including a stable retry
   expect(fake.requests[1]!.system).toContain('paid or one-time')
   expect(fake.requests[1]!.system).toContain('ask for the missing')
   expect(fake.requests[2]!.system).toBe(fake.requests[1]!.system)
+  for (const [index, wire] of fake.requests.entries()) {
+    const split = wire.messages.length - (wire.requestOnlyMessages ?? 0)
+    expect(JSON.stringify(wire.messages.slice(0, split))).not.toContain('[tool selection]')
+    const notes = JSON.stringify(wire.messages.slice(split))
+    expect(notes.match(/\[tool selection\]/g) ?? []).toHaveLength(index === 0 ? 0 : 1)
+    if (index) expect(notes).toContain('required')
+  }
   const rows = await resumed.scan({ type: 'x/core/context-breakdown', toSeq: resumed.lastSeq })
   expect(
     rows
@@ -361,6 +370,7 @@ it.each([4000, 4001])('uses the admitted model schema at %i estimated auto token
   await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
   await session.run({ until: 'turn-end', signal: new AbortController().signal })
   expect(fake.requests.map((r) => r.tools.some((t) => t.name === tool.name))).toEqual([tokens === 4000, true])
+  expect(JSON.stringify(fake.requests[1]!.messages)).not.toContain('[tool selection]')
 })
 
 it.each(['bundled', 'impostor', 'oversize'] as const)(

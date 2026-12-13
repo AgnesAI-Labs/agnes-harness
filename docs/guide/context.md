@@ -64,7 +64,7 @@ If a fork ends with `budget` before its first request, check the deployment's `c
 
 ### Choosing tools and reading results
 
-With layered assembly, the model checks whether a tool can provide the requested result. It can answer directly, ask for missing information, or offer a draft for review. Sending a draft needs a delivery instruction. A tool with declared action roles can also check the destination and exact text before execution. Free-form tool descriptions alone provide no such guarantee.
+With layered assembly, a short reminder accompanies a new request when tools are available. It asks the model to match the requested result and check required inputs before acting. The reminder stays out of saved history and drops away after a tool response. The model can answer directly, ask for missing information, or offer a draft for review. Sending a draft needs a delivery instruction. A tool with declared action roles can also check the destination and exact text before execution. Free-form tool descriptions alone provide no such guarantee.
 
 Loading a tool definition grants no permission to run it. Describing a built-in history tool can make up to two related search or read definitions available on the next request, subject to the session's tool selection and available space. Changes to a group update its catalog entry. Execution still requires the current permissions.
 

@@ -2,7 +2,7 @@ import { canonicalJson, sha256Hex, utf8 } from '@agnes/core-common/request/hash'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ToolDef } from '@agnes/extension-api'
-import type { RequestHeader, ThinkingLevel } from '@agnes/protocol'
+import type { RequestHeader, ThinkingLevel, UserMessage } from '@agnes/protocol'
 import { inheritDelegatedModelMessages } from '@agnes/protocol/input-author'
 import type { RequestMediaHashMaterial } from '../orchestrator/request-media.js'
 import type { LedgerPreparedRequestMedia } from '../orchestrator/request-media-surface.js'
@@ -20,6 +20,7 @@ import { type InlineImagePolicy, selectRequestImages } from './inline-images.js'
 import { inheritRenderedMessages } from './legacy-image-surface.js'
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
+import { withNoteLanguage } from './note-language.js'
 import {
   blocksOf,
   HOOK_DATA_PREFIX,
@@ -43,16 +44,44 @@ export const TOOL_RECOVERY_SECTION = {
   text: 'When a tool rejects arguments, use its field-specific correction hint for a bounded retry. If it is disabled for this turn, stop calling it and reach the goal another way with the tools that remain. State material limitations honestly and never claim a failed operation succeeded.',
 } as const
 
+function guidesToolChoice(input: DeriveInput) {
+  return input.history?.assembly === 'layered' && input.kind === 'turn' && input.disclosed.length > 0
+}
+
 function toolGuidance(input: DeriveInput) {
-  if (input.history?.assembly !== 'layered' || input.kind !== 'turn' || !input.disclosed.length)
-    return TOOL_RECOVERY_SECTION
+  if (!guidesToolChoice(input)) return TOOL_RECOVERY_SECTION
   const match =
-    'Answer directly when the conversation suffices. Before calling a tool, check that its documented result and effects match the requested object, type, range, scope and units or supply a necessary intermediate step. Reject a near match that changes the problem. If no tool fits, do what you can in chat and explain any limitation. Ground each required argument in user input, authorized evidence or a documented default. Never invent values to make a tool fit. If essential inputs are still unknown, ask for the missing details only.'
+    'Answer directly when the conversation suffices. Match each requested result and effect to the documented type, range, scope and units. Ground arguments in user input, authorized evidence or a documented default. If necessary, ask for the missing details together.'
   // The offer controls wording only. Normal admission still checks the actual arguments.
   const action = input.disclosed.every((t) => t.meta.isReadOnly && !t.meta.isDestructive)
-    ? 'For an explicitly requested lookup, use the supplied identifiers through normal approval. The first read can establish whether a record exists. Respect access and spending limits. Check previous receipts before any paid or one-time read and never repeat it for confirmation.'
+    ? 'For a matching requested lookup, use the supplied identifiers through normal approval. Check receipts before a paid or one-time read and never repeat it for confirmation.'
     : 'Return drafts and rewrites in chat. Deliver only on explicit request. Preserve the exact destination and any verbatim text. Check prior receipts before repeating an action.'
   return { ...TOOL_RECOVERY_SECTION, text: match + ' ' + action + '\n\n' + TOOL_RECOVERY_SECTION.text }
+}
+
+// Scope the decision to the current offer. A tool result or assistant reply ends
+// the initial choice. Only rebuilt context notes can follow the user's message.
+function selectionNote(input: DeriveInput) {
+  if (!guidesToolChoice(input)) return
+  const event = input.surface.findLast((node) => !isRebuiltContextNote(node))?.event
+  if (event?.type !== 'user/message' || event.origin !== 'principal' || event.trust !== 'trusted') return
+  const data = event.data as UserMessage
+  if (data.system || data.kind === 'runtime_context') return
+  const needsInputs = input.disclosed.some((tool) => {
+    const { required } = tool.modelParameters ?? tool.parameters
+    return Array.isArray(required) && required.length > 0
+  })
+  const choice =
+    'Use a tool only if it solves the actual request or a necessary step. If none fits, explain the gap without trying a related operation.'
+  return {
+    prefix: '[tool selection]\n',
+    text: withNoteLanguage(
+      needsInputs
+        ? choice +
+            ' Ask for required values you cannot verify. Leave unspecified optional fields out. Never invent placeholders.'
+        : choice,
+    ),
+  }
 }
 
 export {
@@ -713,7 +742,9 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   }
   if (input.requestNotes?.length && input.kind !== 'turn')
     throw new CoreError('E_ENVELOPE', 'a request-only note belongs only to a turn request')
-  for (const note of input.requestNotes ?? [])
+  const selection = selectionNote(input)
+  const requestNotes = input.requestNotes ?? []
+  for (const note of selection ? [selection, ...requestNotes] : requestNotes)
     if (note.text)
       requestOnly.push({
         role: 'user',
