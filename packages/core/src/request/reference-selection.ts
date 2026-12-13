@@ -1,6 +1,7 @@
 import { type Bytes, isBytes, isShortRef } from '@agnes/core-common/context-pipeline'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { UserMessage } from '@agnes/protocol'
+import { sourceParts } from '../execution/turn/summary-origin.js'
 import type { ContextHistory } from './context-history.js'
 import { sanitize } from './envelope.js'
 import { promptProse } from './note-language.js'
@@ -158,17 +159,20 @@ export function matchingReferences(
         continue
       const data = event.data as UserMessage
       if (data.system || data.kind === 'runtime_context') continue
-      for (const block of data.content) {
+      for (const [index, block] of data.content.entries()) {
         if (block.type !== 'text' || block.reference) continue
         room -= block.text.length
         if (room < 0) break
-        // Repeating a question does not turn it into a newer answer.
-        if (
-          !/[?？]\s*$/u.test(block.text) &&
-          overlap(sanitize(block.text)).length > strongest &&
-          !asksForSource(block.text)
-        )
-          return { visible, groups, inView: true, adjacent: [] }
+        // A forwarded quotation or a repeated question is not an owner correction.
+        for (const { purpose, text } of sourceParts(event, index, block.text)) {
+          if (
+            purpose === 'owner-task' &&
+            !/[?？]\s*$/u.test(text) &&
+            overlap(sanitize(text)).length > strongest &&
+            !asksForSource(text)
+          )
+            return { visible, groups, inView: true, adjacent: [] }
+        }
       }
     }
   }

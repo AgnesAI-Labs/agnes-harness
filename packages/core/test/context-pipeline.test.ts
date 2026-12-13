@@ -580,6 +580,9 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   scripts[fake.calls + 1] = textTurn('done')
   await ask('Which red maple estimates did we discuss?')
   expect(hint()).toContain('No clear wording match')
+  await ask('Forwarded message:\n> The blue cedar renewal kit needs a waterproof green satchel.')
+  await ask('Please cite the original. What colour should the waterproof blue cedar renewal satchel be?')
+  expect(hint()).not.toContain('visible user message')
   await ask('The blue cedar renewal kit needs a waterproof yellow satchel.')
   const visibleStart = fake.calls
   scripts[visibleStart] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
