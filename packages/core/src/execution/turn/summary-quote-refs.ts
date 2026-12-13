@@ -2,6 +2,7 @@ import { formatShortRef, type SourceBlock } from '@agnes/core-common/context-pip
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import type { ContextRefBatchData } from '@agnes/protocol/gen/context-pipeline'
 import { sanitize } from '../../request/envelope.js'
+import { replyText } from '../../request/reply-location.js'
 import { verifiedQuotes } from '../../request/structured-history.js'
 import type { Issued } from './structured-compaction.js'
 import type { summaryFacts } from './summary-fidelity.js'
@@ -9,7 +10,7 @@ import type { summaryFacts } from './summary-fidelity.js'
 /** The model may leave a retained instruction out of its prose. Make the exact
  * quoted selection addressable, without putting an extra label on every line.
  * Never widen a range, renumber a model citation or allocate another batch. */
-export function indexOwnerQuotes(
+export function indexPassages(
   issued: Issued,
   summary: ReturnType<typeof summaryFacts> & {
     refTable: { source: number; provisionalId: number; ref: string }[]
@@ -21,22 +22,24 @@ export function indexOwnerQuotes(
   const { p } = issued
   const ids = new Set(summary.refTable.map((m) => m.source))
   const blocks = new Map<number, SourceBlock>(summary.sourceBlocks.map((b) => [b.id, b]))
-  const quotes = summary.coreQuotes.filter(
-    (q) => q.reason !== 'protected-evidence' && !ids.has(q.source) && issued.citable.has(q.source),
-  )
-  for (const { source, exactOwner, text } of verifiedQuotes(p.history, p.stamps.baseUpto, quotes, blocks)) {
-    if (entries.length >= 256) break
-    if (!exactOwner || ids.has(source.id) || sanitize(text) !== text) continue
+  function add(source: SourceBlock) {
+    if (entries.length >= 256 || ids.has(source.id)) return
     const prior = issued.archived.get(source.id)
-    if (!prior && !entries.length) continue
+    if (!prior && !entries.length) return
     const mapping = {
       source: source.id,
       provisionalId: summary.refTable.length + 1,
       ref: prior ?? formatShortRef(high + 1, entries.length + 1),
     }
-    // The table already contains at least one citation, so include the comma.
-    room -= 1 + Buffer.byteLength(canonicalJson(mapping))
-    if (room < 0) break
+    // Both lists already have elements. Charge each comma and the actual bound selection.
+    const extra = !blocks.has(source.id)
+    const size =
+      1 +
+      Buffer.byteLength(canonicalJson(mapping)) +
+      (extra ? 1 + Buffer.byteLength(canonicalJson(source)) : 0)
+    if (size > room) return
+    room -= size
+    if (extra) summary.sourceBlocks.push(source)
     summary.refTable.push(mapping)
     ids.add(source.id)
     if (!prior)
@@ -47,4 +50,18 @@ export function indexOwnerQuotes(
         spanSha: source.spanSha,
       })
   }
+  const quotes = summary.coreQuotes.filter(
+    (q) => q.reason !== 'protected-evidence' && !ids.has(q.source) && issued.citable.has(q.source),
+  )
+  for (const { source, exactOwner, text } of verifiedQuotes(p.history, p.stamps.baseUpto, quotes, blocks)) {
+    if (exactOwner && sanitize(text) === text) add(blocks.get(source.id)!)
+  }
+  // Old replies can contain the only copy of a requested detail. Store their
+  // locators after the owner's quotes, without changing text or coverage.
+  if (summary.effects.length || summary.rendererVersion !== '1') return
+  for (const source of issued.blocks) {
+    if (room <= 0 || entries.length >= 256) break
+    if (issued.citable.has(source.id) && !ids.has(source.id) && replyText(p.history, source)) add(source)
+  }
+  summary.sourceBlocks.sort((a, b) => a.id - b.id)
 }

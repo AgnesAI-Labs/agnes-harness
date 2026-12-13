@@ -306,7 +306,7 @@ it('offers bounded positions only for authorized, compacted messages in an expli
   expect(fake.requests).toHaveLength(prior)
 })
 
-it('suggests only a visible, relevant citation after discovery and retires it after reading', async () => {
+it('suggests verified citations, checks search access for old replies and retires an opened lead', async () => {
   const registry = new ToolRegistry()
   const base = readTool() as ToolDef
   const name = 'session_ref_read'
@@ -396,7 +396,10 @@ it('suggests only a visible, relevant citation after discovery and retires it af
     },
     { source: 'agnes/mcp-search', trust: 'builtin' },
   )
-  const scripts = [textTurn('Hidden orchard evidence. '.repeat(450)), textTurn('noted')]
+  const shared = 'The eastern garden yields were uncertain.'
+  const reply =
+    'Hidden orchard evidence. '.repeat(450) + 'The western harvest estimate was 381 crates. ' + shared
+  const scripts = [textTurn(reply), textTurn(shared)]
   const {
     session: s,
     fake,
@@ -658,7 +661,24 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   scripts[fake.calls + 1] = textTurn('done')
   await ask('Verify the blue cedar renewal using r1.1.1 from another session.')
   expect(JSON.stringify(fake.requests.at(-1)?.messages)).not.toContain('Possible citation')
+  const evidenceQuery = 'Please cite your earlier answer. What was the western orchard harvest estimate?'
+  await ask(evidenceQuery)
+  const reading = hint().match(/\[(r1\.\w+\.\d+)\]/)?.[1]
+  expect(reading, hint()).toBeDefined()
+  expect(log.contextRef('main', reading!)?.spanSha).toBe(sha256Hex(reply))
+  expect(hint()).toMatch(/assistant.*snapshot/i)
+  expect(lastWire()).not.toContain('381 crates')
+  await ask('Please cite your earlier answer. Why were the eastern garden yields uncertain?')
+  expect(hint()).not.toMatch(/assistant reply|\[r1\./)
+  const permission = s.d.historyAuthorizer!.authorize.bind(s.d.historyAuthorizer!)
+  s.d.historyAuthorizer!.authorize = (ctx, deps, snapshot) =>
+    ctx.purpose === 'search' ? { allow: false } : permission(ctx, deps, snapshot)
+  await ask(evidenceQuery)
+  expect(hint()).not.toContain(reading)
+  s.d.historyAuthorizer!.authorize = permission
   s.d.contextRecall = false
+  await ask(evidenceQuery)
+  expect(hint()).toBe('')
   await ask('Please cite the original request for concise archive notes.')
   expect(hint()).toBe('')
   await ask('Review the café order delivery exception.')

@@ -171,10 +171,10 @@ export function matchingReferences(
             overlap(sanitize(text)).length > strongest &&
             !asksForSource(text)
           )
-            return { visible, groups, inView: true, adjacent: [] }
+            return { visible, groups, inView: true, adjacent: [], wanted, strongest }
         }
       }
     }
   }
-  return { visible, groups, inView: false, adjacent }
+  return { visible, groups, inView: false, adjacent, wanted, strongest }
 }

@@ -204,7 +204,15 @@ export async function historyLocationNote(
       }
   }
   if (canSuggest) {
-    const tip = referenceGuidance(s, history, surface, trigger, !!miss, canSuggest, !offered.includes(reader))
+    const tip = await referenceGuidance(
+      s,
+      history,
+      surface,
+      trigger,
+      !!miss,
+      canSuggest,
+      !offered.includes(reader),
+    )
     if (tip) return tip
   }
   // Keep the event hint for a describe round trip only.

@@ -9,6 +9,7 @@ import type { SessionImpl } from '../step/session.js'
 import type { ContextHistory } from './context-history.js'
 import { callHeader } from './header-evidence.js'
 import { asksForSource, matchingReferences, type Passage } from './reference-selection.js'
+import { replyLocation } from './reply-location.js'
 
 // Bound optional guidance to eight citations total. Each range describes a
 // separate selection. Showing an interval never authorizes reading across it.
@@ -70,9 +71,8 @@ function snapshotPage(s: SessionImpl, result: ToolResult, ref: string, offset: n
   return { ref, start: lo, end: hi, size: page.spanBytes, cursor: page.cursor }
 }
 
-/** Suggest only visible citations tied to the owner's question. Keep a pending
- * page separate from discovery. A failed read never authorizes a substitute. */
-export function referenceGuidance(
+/** Keep a pending page separate from discovery. A failed read never authorizes a substitute. */
+export async function referenceGuidance(
   s: SessionImpl,
   history: ContextHistory,
   surface: readonly SurfaceNode[],
@@ -186,6 +186,14 @@ export function referenceGuidance(
     verify && page && page.start === 0 && !repeated && requested.size === 1 ? page.ref : undefined
   const match = matchingReferences(history, surface, block.text, verify ? trigger : 0, opened)
   if (!match) return
+  if (verify && !match.inView && !afterMiss && !requested.size) {
+    const reply = await replyLocation(s, history, surface, trigger, readerKey, match.wanted, match.strongest)
+    if (reply)
+      return {
+        prefix,
+        text: `An earlier assistant reply [${reply.ref}] matches the question. ${deferred ? 'Load session_ref_read with tool_describe first. ' : ''}Check the snapshot with session_ref_read${reply.large ? ' and pageBytes 8192' : ''}. The reply only establishes what the assistant said. Check corrections and original evidence.`,
+      }
+  }
   const matches = match.groups
   const progress = repeated
     ? 'The same snapshot was requested again.'

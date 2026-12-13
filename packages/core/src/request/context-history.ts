@@ -233,13 +233,10 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
   const sendEpoch = authorize(send)
   const generation = selectRenderEpoch(s.envelopeCache, authEpoch, sendEpoch)
   s.contextWriter.observeAuthority(authEpoch, () => generation.current() && read.current() && send.current())
-  // Exact-match locators are optional. Once selected, protect them through count and every
+  // Locators are optional. Once selected, protect them through count and every
   // physical send with the search authority in addition to the model-read and send proofs.
   let search: { proof: Snapshot; epoch: string; current: () => boolean } | undefined
-  async function searchLocations(
-    current: () => boolean,
-    lookup: () => { seq: number; ts: string }[] | undefined,
-  ) {
+  async function searchLocations<T>(current: () => boolean, lookup: () => T | undefined) {
     let proof: Snapshot
     let epoch: string
     try {
