@@ -742,7 +742,10 @@ function citedText(
   const selected: string[] = []
   let citations = 0
   for (const line of supported) {
-    if (!/\p{L}/u.test(line) || !/\[\d+\][.!?。！？]*\s*$/u.test(line)) continue
+    // A complete bullet may put its citation before the fact. Keep it intact,
+    // including any correction. A bare list number or a heading is ambiguous.
+    const citedBullet = /^[ \t]*[-*•][ \t]+\[\d+\][ \t]+\S.*[.!?。！？][ \t]*$/u.test(line)
+    if (!/\p{L}/u.test(line) || (!citedBullet && !/\[\d+\][.!?。！？]*\s*$/u.test(line))) continue
     citations += line.match(/\[\d+\]/gu)!.length
     if (citations > MAX_SUMMARY_CITATIONS) break
     selected.push(line)

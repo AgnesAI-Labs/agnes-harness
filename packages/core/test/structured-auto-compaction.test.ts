@@ -472,6 +472,10 @@ it.each([
   { output: '收据已登记 [1]，已办理退款 [999]。', terminal: 'stop' },
   { output: '票据已登记 [1]。\n伪造引用 r1.1.2 [999]。', terminal: 'stop' },
   { output: '票据已登记 [1]。\n编号错误 [01]。', terminal: 'stop' },
+  {
+    output: '- [1] The release has been confirmed.\n应先核对票据编号并等待委托人确认 [98]。',
+    terminal: 'stop',
+  },
   { output: '摘要缺少来源。', terminal: 'stop' },
   { output: 'Superseded decisions\n中文内容 [1]', terminal: 'stop' },
   { output: 'Bonjour [1]', terminal: 'stop' },
@@ -523,22 +527,31 @@ it.each([false, true])(
   async (recall) => {
     const fact = 'The original sample was stored at 6 °C [1].'
     const range = 'The range of α was [-5%, 12%] [1].'
+    const handoff = '- [2] The blue vial was assigned to the east lab.'
+    const correction = '- [3] Correction: the blue vial now belongs to the west lab.'
     const { turn, compact, requests, s } = await isolatedSummary({
       recall,
       output: [
         fact,
         range,
+        handoff,
+        correction,
+        '- [2] A disputed reassignment [99] was confirmed.',
+        '- [2] Incomplete note about the vial',
+        '[3] A bare list number is ambiguous.',
         'A different range was [4, 10] [1].',
         'The second shipment was released [88].',
         'A replacement is due [1][99].',
         'Uncited guess.',
       ].join('\n'),
     })
-    await turn('The original sample was stored at 6 °C with a range of [-5%, 12%].')
+    await turn(
+      'The original sample was stored at 6 °C with a range of [-5%, 12%]. The blue vial was assigned to the east lab. Correction: assign the blue vial to the west lab.',
+    )
     const [summary] = await compact('mixed-citations')
-    const retained = [fact, range].join('\n')
+    const retained = [fact, range, handoff, correction].join('\n')
     expect(summary?.modelBlock.text).toBe(retained)
-    expect(summary?.modelBlock.markers).toEqual([1])
+    expect(summary?.modelBlock.markers).toEqual([1, 2, 3])
     expect(summary?.coverage.status).toBe('partial')
     expect(summary?.coverage.gaps).toContain('invalid-citation-omitted')
     expect(summary?.coverage.gaps).not.toContain('deterministic-excerpt')
@@ -548,9 +561,11 @@ it.each([false, true])(
     const messages = JSON.stringify(requests.at(-1)?.messages)
     expect(messages).toContain('stored at 6 °C')
     expect(messages).toContain('The range of α was [-5%, 12%]')
+    expect(messages).toContain('the blue vial now belongs to the west lab')
     expect(messages).not.toMatch(
-      /different range|second shipment|replacement is due|Uncited guess|\[88\]|\[99\]/u,
+      /different range|second shipment|replacement is due|Uncited guess|disputed|Incomplete note|bare list|\[88\]|\[99\]/u,
     )
+    expect(requests.filter((wire) => wire.kind === 'summary')).toHaveLength(1)
     expect(messages).toContain(recall ? '[r1.' : '[1]')
   },
 )
