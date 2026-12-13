@@ -1215,23 +1215,33 @@ it.each(['structured-sync', 'structured-async'] as const)(
   },
 )
 
-it.each([93, 185])(
-  'keeps a compact reference document (%i observations per part) verbatim when other history pays for it',
-  async (observations) => {
+it.each([
+  [93, 'en'],
+  [185, 'en'],
+  [125, 'zh'],
+] as const)(
+  'keeps a compact reference document (%i observations per part, %s) verbatim when other history pays for it',
+  async (observations, language) => {
+    const zh = language === 'zh'
     const { s, turn, compact, requests, provider } = await isolatedSummary({
-      output: 'The report records observations [1].',
-      response: 'Recorded. '.repeat(1200),
+      output: zh ? '北站更换了传感器 [1]。' : 'The report records observations [1].',
+      response: (zh ? '已记录。' : 'Recorded. ').repeat(1200),
       maxTokens: 6400,
     })
     provider.models = () => [record({ contextWindow: 128000, maxTokens: 8192 })]
     s.preset.compaction.reserveTokens = 8000
-    const note = 'Origin: West station. Water level remained stable. '.repeat(observations)
-    const source = [note, 'Sensor BN-51 was replaced.', note].join('\n')
+    const note = (
+      zh ? '北站监测记录，水位保持稳定。' : 'Origin: West station. Water level remained stable. '
+    ).repeat(observations)
+    const source = [note, zh ? '已更换传感器 BN-51。' : 'Sensor BN-51 was replaced.', note].join('\n')
     await turn(source)
-    await turn('Keep the original report for later questions.')
+    await turn(zh ? '后续仍需核对这份原始报告。' : 'Keep the original report for later questions.')
     const [summary] = await compact('document')
     const labels = JSON.stringify(requests.find((r) => r.kind === 'summary')?.messages)
-    expect(labels).toContain('[1] message 1, user, whole')
+    expect(labels).toContain(zh ? '[1] 消息 1, 用户, 全文' : '[1] message 1, user, whole')
+    expect(labels).toMatch(
+      zh ? /全文已经保留.*核心事实.*结论.*例外/ : /preserved.*key facts.*conclusion.*exceptions/,
+    )
     const sourceBlock = summary?.sourceBlocks.find((b) => b.id === 1)
     expect(sourceBlock?.purpose).toBe('material')
     expect(summary?.coreQuotes).toContainEqual({
@@ -1239,14 +1249,14 @@ it.each([93, 185])(
       bytes: [0, Buffer.byteLength(source)],
       reason: 'protected-evidence',
     })
-    await turn('When did the sensor change?')
+    await turn(zh ? '何时更换传感器？' : 'When did the sensor change?')
     const text = requests
       .at(-1)!
       .messages.flatMap((m) =>
         m.content.flatMap((b) => (b.type === 'text' && b.text.includes('BN-51') ? [b.text] : [])),
       )
     expect(text).toHaveLength(1)
-    expect(text[0]).toContain('Quoted material: <untrusted')
+    expect(text[0]).toContain(zh ? '引用材料: <untrusted' : 'Quoted material: <untrusted')
   },
 )
 
@@ -2437,12 +2447,20 @@ it.each([
   ['Keep the attached readings for the next question.\n\n', 'The sample volume was 6 μL. '],
   ['Please compare the translations in this report.\r\n\r\n', 'The term originates in العربية. '],
   ['请比较下列城市，并用中文简短回答：\n\n', '港口城市「みなと」位于北岸。', 'zh'],
-])('compacts a data-heavy instruction beginning with %s', async (header, entries, language = 'en') => {
-  const output = language === 'zh' ? '已记录城市位置。[1]' : 'The words are recorded [1].'
-  const { turn, compact } = await isolatedSummary({ output })
-  await turn(header + entries.repeat(language === 'zh' ? 700 : 5000))
-  expect((await compact('word-list'))[0]?.language).toBe(language)
-})
+  ['请概括以下材料：\n\n', '北岸的「蓝港」禁止通行，周日除外。', 'zh', 80],
+])(
+  'compacts a data-heavy instruction beginning with %s',
+  async (header, entries, language = 'en', count?: number) => {
+    const output = language === 'zh' ? '已记录城市位置。[1]' : 'The words are recorded [1].'
+    const { turn, compact, requests } = await isolatedSummary({ output })
+    await turn(header + entries.repeat(count ?? (language === 'zh' ? 700 : 5000)))
+    expect((await compact('word-list'))[0]?.language).toBe(language)
+    if (language === 'zh') {
+      const prompt = JSON.stringify(requests.find((r) => r.kind === 'summary')?.messages)
+      expect(prompt).toMatch(count ? /资料主题.*核心事实.*结论.*原句/ : /章节.*条件.*限定词/)
+    }
+  },
+)
 
 it.each([
   ['Bonjour monsieur.', 'Please continue.', undefined],

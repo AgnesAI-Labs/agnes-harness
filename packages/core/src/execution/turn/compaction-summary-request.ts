@@ -64,19 +64,25 @@ function sourceLabels(issued: Issued, messages: MintedRequestBody['messages']) {
   return labels
 }
 
+const summaryExcerpt =
+  '先写正文能确认的资料主题。选一两处能说明核心事实、结论及适用条件的原句作简短摘记，逐句标材料编号。原句保留主语、时间、限定词和例外，不拼接不同段落，不补写原文没有的关系。用户的回复要求单列，另记续做时需要的进度、更正、限制与未决事项。'
+
 // A single reference document amid short exchanges can be cheaper to keep than
 // to reconstruct. Shortlist compact text at up to four bytes per token, then
 // measure the entire protected projection before promising verbatim access.
 async function summaryBrief(s: SessionImpl, issued: Issued, first: number, shorter: boolean) {
   const zh = issued.plan.language === 'zh'
-  const documents = issued.blocks.filter(
+  // The preservation budget and the need to explain a document are
+  // separate. A shorter pasted document may still contain the entire task.
+  const material = issued.blocks.filter(
     (b) =>
       b.role === 'user' &&
       b.purpose === 'material' &&
-      b.bytes[1] - b.bytes[0] > 8192 &&
+      b.bytes[1] - b.bytes[0] > 2048 &&
       issued.citable.has(b.id) &&
       classifySource(issued.p.history.rows.get(b.origin.seq)!.event, b.block) !== 'material',
   )
+  const documents = material.filter((b) => b.bytes[1] - b.bytes[0] > 8192)
   const work = issued.blocks.some((b) => b.role === 'tool')
   const room = () => Math.min(issued.plan.maxSummaryTokens, issued.proseRoom ?? issued.plan.maxSummaryTokens)
   const single = !work && documents.length === 1 && documents[0]
@@ -113,37 +119,40 @@ async function summaryBrief(s: SessionImpl, issued: Issued, first: number, short
   const size = Math.min(limit, room() * (zh ? 0.45 : 0.3))
   const length = Math.max(1, Math.floor(shorter ? size / 2 : size))
   const ids = documents.map((b) => '[' + b.id + ']').join(' ')
-  const focus = tabular
-    ? zh
-      ? '材料 ' +
-        ids +
-        ' 中有大量相同格式的记录。概括字段含义、范围和例外。保留用户点名的事实，避免逐行抄录。标出材料编号。'
-      : 'The document ' +
-        ids +
-        ' contains repeated records. Describe the fields, scope and exceptions. Preserve facts singled out by the user. Avoid enumerating rows. Cite the document.'
-    : reading
-      ? zh
+  const focus = () => {
+    // A preserved original is useful for verification. A reader opening
+    // just the summary still needs the conclusion and its qualifications.
+    if (issued.verbatimDocument)
+      return zh
+        ? '材料 ' + ids + ' 的全文已经保留。' + summaryExcerpt
+        : 'The full text of ' +
+            ids +
+            ' is preserved. In two or three sentences, describe the subject, key facts and actual conclusion. Keep decisive conditions and exceptions. Cite each sentence. A title or filing notice alone is insufficient. Include later corrections, constraints, pending work and approvals separately.'
+    if (tabular)
+      return zh
+        ? '材料 ' +
+            ids +
+            ' 中有大量相同格式的记录。概括字段含义、范围和例外。保留用户点名的事实，避免逐行抄录。标出材料编号。'
+        : 'The document ' +
+            ids +
+            ' contains repeated records. Describe the fields, scope and exceptions. Preserve facts singled out by the user. Avoid enumerating rows. Cite the document.'
+    if (reading)
+      return zh
         ? (documents.length > 1 ? '先说明各部分范围，逐份引用 ' : '主要材料为 ') +
-          ids +
-          '。覆盖各章节的主体和关系，准确保留名称、分类、方法、发现、对比、数字、单位与例外。每行一条，行末用材料编号。忽略原文内部编号。不要写交接栏目。'
+            ids +
+            '。先交代实质主题与结论，再按原文章节逐项保留主体、关系、名称、分类、方法、发现、对比、数字、单位和例外。每一条都让读者看出谁在什么条件下得出什么结果。不同对象、时间、条件和立场分开写，保留原文的限定词，不作推断。每行一条，行末用材料编号。忽略原文内部编号。不要写交接栏目。'
         : (documents.length > 1
             ? 'First give the scope of each part and cite '
             : 'Preserve facts across the main documents ') +
-          ids +
-          '. Keep exact names and links between entities. For research, give the data sources, methods, comparisons, results and limitations. Keep quantities and exceptions. Use concise sentences, one entry per line. End with its source ID, ignoring internal numbering. Omit headings.'
-      : zh
-        ? '按接手顺序写未决目标、最近核实的进度、阻碍和待确认的下一步，保留所需的路径、编号和参数。原文中已保留的要求、操作回执和整份计划不用抄写。未决操作不能重做或报为成功。'
-        : 'Give the open goal, last verified progress, blockers and next step, including any approval still needed. Keep the exact paths, identifiers and arguments needed next. Avoid repeating preserved instructions, receipts or whole plans. Never repeat unresolved actions or report them as successful.'
-  const retained = issued.verbatimDocument
-    ? zh
-      ? '系统已经逐字保留材料 ' + ids + '，只需指出其用途和后续变化。'
-      : 'The original document ' +
-        ids +
-        ' is retained verbatim. Give only its purpose and subsequent changes.'
-    : ''
+            ids +
+            '. Keep exact names and links between entities. For research, give the data sources, methods, comparisons, results and limitations. Keep quantities and exceptions. Use concise sentences, one entry per line. End with its source ID, ignoring internal numbering. Omit headings.'
+    if (zh && !work && material.length) return '有成篇参考资料时，' + summaryExcerpt
+    return zh
+      ? '按接手顺序写未决目标、最近核实的进度、阻碍和待确认的下一步，保留所需的路径、编号和参数。原文中已保留的要求、操作回执和整份计划不用抄写。未决操作不能重做或报为成功。'
+      : 'Give the open goal, last verified progress, blockers and next step, including any approval still needed. Keep the exact paths, identifiers and arguments needed next. Avoid repeating preserved instructions, receipts or whole plans. Never repeat unresolved actions or report them as successful.'
+  }
   return [
-    focus,
-    retained,
+    focus(),
     zh
       ? '仅留底的背景合并为一行，不复述摘要要求。仅写中文，全文限 ' +
         length +
