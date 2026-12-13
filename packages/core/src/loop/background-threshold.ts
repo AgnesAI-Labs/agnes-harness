@@ -212,6 +212,7 @@ export async function thresholdCheckpoint(
             projection.output,
             pressure.reserve,
             reserveTokens,
+            projection.history,
           )
         }
       }

@@ -3317,16 +3317,21 @@ it.each([
   { tools: true, room: 5700, prior: 17334, mixed: true, compact: true },
   { tools: true, room: 5700, prior: 17334, mixed: true, exact: true, compact: false },
   { tools: false, room: 5700, prior: 17334, mixed: true, compact: false },
+  { tools: true, room: 5700, prior: 19000, mixed: true, acknowledged: true, repeat: true, compact: false },
+  { tools: true, room: 5700, prior: 19000, mixed: true, acknowledged: true, changed: true, compact: true },
+  { tools: true, room: 5700, prior: 23200, mixed: true, acknowledged: true, compact: true },
+  { tools: true, room: 5700, prior: 100, mixed: true, acknowledged: true, compact: true },
+  { tools: true, room: 5700, prior: 18000, mixed: true, acknowledged: true, growing: true, compact: true },
 ])(
-  'allows a tool exchange before the next output (tools=$tools, room=$room, prior=$prior, exact=$exact)',
-  async ({ tools, room, compact, noRange, prior, exact, mixed }) => {
+  'allows a tool exchange before the next output (tools=$tools, room=$room, prior=$prior, exact=$exact, acknowledged=$acknowledged, growing=$growing, changed=$changed)',
+  async ({ tools, room, compact, noRange, prior, exact, mixed, acknowledged, growing, changed, repeat }) => {
     const window = 32000
     const output = 8192
     const history = mixed
       ? '已验证这份记录的状态。'.repeat(1500) + 'Record and notes: '.repeat(1700)
       : '旧的检查结果。'.repeat(500)
-    const { s, provider, requests, turn } = await setup({
-      response: history,
+    const { s, provider, requests, turn, readAgain } = await setup({
+      response: acknowledged ? '记录已收到。' : history,
       ...(prior ? { previousInput: prior } : {}),
       count: async (wire) => {
         const original = JSON.stringify(wire.messages).includes(history)
@@ -3357,14 +3362,21 @@ it.each([
     })
     const port = installContextPort(s, engine)
     await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
-    await turn('请审查已有记录。')
+    await turn(acknowledged ? history : '请审查已有记录。')
     expect(requests.map((r) => r.kind)).toEqual(['inference'])
+    if (changed) s.d.registry.add(writeTool(), { source: 'agnes/base', trust: 'builtin' })
     if (noRange) s.compaction = new CompactionRunner({ plan: async () => null, onCompact: async () => {} })
-    const question = '请继续核对下一份记录。'.repeat(prior ? 48 : 1)
+    const question = '请继续核对下一份记录。'.repeat(growing ? 580 : prior ? 48 : 1)
+    if (repeat) {
+      // Report another completed primary input before the next short follow-up.
+      readAgain()
+      await turn('已收到。请保留原始记录。')
+    }
     await turn(question)
     expect(requests.filter((r) => r.kind === 'summary')).toHaveLength(compact ? 1 : 0)
     expect(JSON.stringify(requests.at(-1)?.messages)).toContain(question)
     expect(requests.at(-1)?.sampling?.maxTokens).toBe(output)
+    if (repeat) expect(JSON.stringify(requests.at(-1)?.messages)).toContain(history)
   },
 )
 

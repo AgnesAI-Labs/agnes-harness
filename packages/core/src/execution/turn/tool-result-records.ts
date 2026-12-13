@@ -18,9 +18,9 @@ import {
 } from '@agnes/core-effects/effects/tool-result'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolResult } from '@agnes/extension-api'
-import { estimateRequestTokens } from '@agnes/extension-api/host'
 import type { ContentBlock, DispatchPhase, RequestBody } from '@agnes/protocol'
 import { requestMediaRoute } from '../../orchestrator/request-media.js'
+import type { ContextHistory } from '../../request/context-history.js'
 import { sanitize, wrapNoteData } from '../../request/envelope.js'
 import { primaryOutputLimit } from '../../request/model-limits.js'
 import { textOf } from '../../request/render-history.js'
@@ -34,6 +34,7 @@ import {
   tokensSince,
 } from './gate.js'
 import { estimateTokens, resolveModel } from './inference.js'
+import { denseToolInput } from './tool-planning.js'
 import type { PlannedCall } from './tools.js'
 
 /** Keep dispatch evidence outside the client-visible result and in its same ledger transaction. */
@@ -536,12 +537,11 @@ export function toolPlanningInput(
   output: number,
   exchange: number,
   reserve: number,
+  history?: ContextHistory,
 ) {
   if (exchange <= reserve || count.source !== 'local-tokenizer' || count.tokens + output + exchange <= window)
     return count.tokens
-  // Both the local tokenizer and a preceding short reply can underestimate
-  // a dense mixed-script request. Use the full wire only for this planning decision.
-  return Math.max(count.tokens, contextTokens(s), estimateRequestTokens(wire, 'tool-planning'))
+  return Math.max(count.tokens, contextTokens(s), denseToolInput(s, wire, window - exchange, history))
 }
 
 export function resultBudgetEvent(s: SessionImpl, calls: readonly FrameCall[]) {

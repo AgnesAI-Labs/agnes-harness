@@ -57,6 +57,7 @@ export async function checkThreshold(
       reading.output,
       reserve,
       planning.budget!.reserve,
+      planning.history,
     )
     if (input > window - reserve) return 'optional'
   } catch (error) {
