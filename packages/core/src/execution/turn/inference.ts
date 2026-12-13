@@ -596,6 +596,7 @@ export async function prepareInferenceRequest(
           op.meta.triggerSeq,
           assembly.plan.offered,
           assembly.deferred,
+          inlineImageModel,
         )
       : undefined
   let out = deriveRequest({

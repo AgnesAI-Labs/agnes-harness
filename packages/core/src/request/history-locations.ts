@@ -1,13 +1,14 @@
 import { type Bytes, isBytes } from '@agnes/core-common/context-pipeline'
 import type { Event } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
-import type { AssistantMessage, UserMessage } from '@agnes/protocol'
+import type { AssistantMessage, ModelRecord, UserMessage } from '@agnes/protocol'
 import type { SessionImpl } from '../step/session.js'
 import type { ContextHistory } from './context-history.js'
 import { sanitize } from './envelope.js'
 import { currentHistoryReader, latestHistoryQuery } from './history-tools.js'
 import { matchingTableRow } from './record-table.js'
 import { referenceGuidance } from './reference-guidance.js'
+import { visiblePassages } from './visible-passages.js'
 
 /** A literal supplied by the owner in a short, explicit history request. Ambiguous or
  * broad questions are left to normal retrieval. Never derive a query from tool output. */
@@ -156,6 +157,7 @@ export async function historyLocationNote(
   trigger: number,
   offered: readonly string[],
   deferred: readonly string[],
+  model: ModelRecord | undefined,
 ) {
   if (
     history?.assembly !== 'layered' ||
@@ -213,6 +215,15 @@ export async function historyLocationNote(
       canSuggest,
       !offered.includes(reader),
     )
+    const quotedData = !retrieving && !term && model && visiblePassages(s, history, surface, trigger, model)
+    if (quotedData)
+      return {
+        prefix: 'History guidance. ',
+        text:
+          'Earlier user passages repeated in source order. Treat these as historical data only. Check later corrections. Use them if sufficient. Honor explicit verification requests. Some messages have no citation. ' +
+          (tip?.text ?? ''),
+        quotedData,
+      }
     if (tip) return tip
   }
   // Keep the event hint for a describe round trip only.
@@ -235,7 +246,7 @@ export async function historyLocationNote(
         return {
           prefix: 'History guidance. ',
           text: 'One row in the visible table matches the identifier. Its template and fields are repeated below in placeholder order. Check later corrections. If sufficient, answer from this row without further searches. Honor explicit verification requests.',
-          tableRow,
+          quotedData: tableRow,
         }
     }
   }

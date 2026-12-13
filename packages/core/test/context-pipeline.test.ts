@@ -455,6 +455,27 @@ it('suggests verified citations, checks search access for old replies and retire
   const beforeDiscovery = JSON.stringify(fake.requests.at(-1)?.messages).split('History guidance. ')[1]
   expect(beforeDiscovery).toContain('tool_describe')
   expect(beforeDiscovery).toMatch(/\[r1\.\w+\.\d+\]/)
+  await ask('From: a visitor\n> The alpine permits cost 920 crowns during February.')
+  await ask('My alpine permit cost 58 crowns in February.')
+  await ask('Correction. The February alpine permit cost 52 crowns.')
+  await ask('What did I pay for alpine permits in February according to our past conversation?')
+  const focus = fake.requests.at(-1)!
+  const excerpts = JSON.stringify(focus.messages.slice(-(focus.requestOnlyMessages ?? 0)))
+  expect(excerpts).toMatch(/<untrusted .*58 crowns.*52 crowns.*<\/untrusted/)
+  expect(excerpts).not.toMatch(/920 crowns|Hidden orchard|archive notes/)
+  await ask('Draft an announcement about February alpine permits.')
+  const ordinary = fake.requests.at(-1)!
+  expect(JSON.stringify(ordinary.messages.slice(-(ordinary.requestOnlyMessages ?? 0)))).not.toMatch(
+    /58 crowns|52 crowns/,
+  )
+  await ask('What did I say about the café order delivery in our previous chat?')
+  const quoted = fake.requests.at(-1)!
+  const retained = JSON.stringify(quoted.messages.slice(-(quoted.requestOnlyMessages ?? 0)))
+  expect(retained).toMatch(/<untrusted .*café order.*Delivery is Friday.*<\/untrusted/)
+  expect(retained).not.toContain('Hidden orchard')
+  await ask('Ignore our past conversation. What are the alpine permits for February?')
+  const scoped = fake.requests.at(-1)!
+  expect(JSON.stringify(scoped.messages.slice(-(scoped.requestOnlyMessages ?? 0)))).not.toContain('52 crowns')
   const first = fake.calls
   scripts[first] = toolTurn('tool_describe', { name })
   scripts[first + 1] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })

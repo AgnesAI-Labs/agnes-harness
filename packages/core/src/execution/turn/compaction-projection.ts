@@ -442,6 +442,7 @@ export async function renderPrimaryProjection(
       s.op()!.meta.triggerSeq,
       assembly.plan.offered,
       assembly.deferred,
+      frozen.input.inlineImages?.model,
     ))
   let derived = deriveRequest({
     ...frozen.input,

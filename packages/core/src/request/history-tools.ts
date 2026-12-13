@@ -93,6 +93,12 @@ const companions = new Map([
   ['session_event_trace', [reader]],
 ])
 
+export function historyHeadroom(s: SessionImpl, record: ModelRecord) {
+  const window = Math.min(record.contextWindow, s.preset.model.contextWindow?.primary ?? Infinity)
+  const reserve = Math.max(record.maxTokens, compactionSettingsFor(s, window).reserveTokens)
+  return window - reserve - compactionTriggerTokens(s)
+}
+
 /** Optional request-local schemas. Do not record a second describe or infer one from a search hit.
  * The original request and this request must both admit the same registration of each reader. */
 export function withHistoryCompanions(
@@ -120,11 +126,7 @@ export function withHistoryCompanions(
       if (!key || selected.has(peer) || def?.meta.deferLoading !== true) continue
       if (!header.some((d) => d.decision === 'deferred-definition' && d.reason === key)) continue
       // Cap speculative overhead even when the window is large. Final wire admission remains mandatory.
-      if (room === undefined) {
-        const window = Math.min(record.contextWindow, s.preset.model.contextWindow?.primary ?? Infinity)
-        const reserve = Math.max(record.maxTokens, compactionSettingsFor(s, window).reserveTokens)
-        room = Math.min(512, window - reserve - compactionTriggerTokens(s))
-      }
+      room ??= Math.min(512, historyHeadroom(s, record))
       const cost = estimateTokens(canonicalJson(modelToolSchema(def)))
       if (cost > room) continue
       room -= cost

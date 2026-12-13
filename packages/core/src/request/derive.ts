@@ -123,7 +123,7 @@ export type DeriveInput = {
    * at each request never accumulates in history. The request counts them in `requestOnlyMessages`.
    * Each is framed as harness context (`REQUEST_NOTE_OPEN`), not as something the user said.
    */
-  requestNotes?: ReadonlyArray<{ prefix: string; text: string; tableRow?: string }>
+  requestNotes?: ReadonlyArray<{ prefix: string; text: string; quotedData?: string }>
   /**
    * A loop's note for this request: the last message, after Core's notes, scrubbed and never
    * enveloped. When `commit` is set it is also returned among `notes`, to be written with the request,
@@ -740,8 +740,8 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
             type: 'text',
             text: sanitize(`${REQUEST_NOTE_OPEN}${note.prefix}${note.text}${REQUEST_NOTE_CLOSE}`),
           },
-          ...('tableRow' in note && typeof note.tableRow === 'string'
-            ? [{ type: 'text' as const, text: wrapNoteData(input.nonce, note.tableRow, 1) }]
+          ...('quotedData' in note && typeof note.quotedData === 'string'
+            ? [{ type: 'text' as const, text: wrapNoteData(input.nonce, note.quotedData, 1) }]
             : []),
         ],
       })
