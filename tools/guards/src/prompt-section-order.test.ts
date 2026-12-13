@@ -79,6 +79,7 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'skills', order: 160, owner: 'base' },
   { id: 'plan-mode', order: 162, owner: 'base' },
   { id: 'persistent-goal', order: 164, owner: 'base' },
+  { id: 'clock', order: 166, owner: 'base' },
   { id: 'core:context-permission', order: 167, owner: 'core' },
   { id: 'session-query', order: 168, owner: 'base' },
   // The knowledge base plugin's fixed rules for answering from its results.

@@ -63,6 +63,7 @@ export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSection
   { id: 'skills', order: 160, source: 'dynamic', owner: 'base' },
   { id: 'plan-mode', order: 162, source: 'dynamic', owner: 'base' },
   { id: 'persistent-goal', order: 164, source: 'dynamic', owner: 'base' },
+  { id: 'clock', order: 166, source: 'dynamic', owner: 'base' },
   { id: 'session-query', order: 168, source: 'dynamic', owner: 'base' },
   { id: 'channel-style', order: 170, source: 'file', owner: 'code' },
 ])

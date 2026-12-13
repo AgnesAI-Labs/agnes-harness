@@ -34,6 +34,7 @@ describe('prompt section order table', () => {
       ['skills', 160],
       ['plan-mode', 162],
       ['persistent-goal', 164],
+      ['clock', 166],
       ['session-query', 168],
       ['channel-style', 170],
     ])
@@ -61,6 +62,7 @@ describe('prompt section order table', () => {
       'skills',
       'plan-mode',
       'persistent-goal',
+      'clock',
       'session-query',
     ])
     expect(byOwner('code')).toEqual([
