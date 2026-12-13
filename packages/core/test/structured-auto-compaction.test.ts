@@ -2182,10 +2182,12 @@ it.each([
   ['Below is a list of words. Memorize the most frequent entries.\n', '1. maple 2. alder '],
   ['Keep the attached readings for the next question.\n\n', 'The sample volume was 6 μL. '],
   ['Please compare the translations in this report.\r\n\r\n', 'The term originates in العربية. '],
-])('compacts a data-heavy English instruction beginning with %s', async (header, entries) => {
-  const { turn, compact } = await isolatedSummary({ output: 'The words are recorded [1].' })
-  await turn(header + entries.repeat(5000))
-  expect((await compact('word-list'))[0]?.language).toBe('en')
+  ['请比较下列城市，并用中文简短回答：\n\n', '港口城市「みなと」位于北岸。', 'zh'],
+])('compacts a data-heavy instruction beginning with %s', async (header, entries, language = 'en') => {
+  const output = language === 'zh' ? '已记录城市位置。[1]' : 'The words are recorded [1].'
+  const { turn, compact } = await isolatedSummary({ output })
+  await turn(header + entries.repeat(language === 'zh' ? 700 : 5000))
+  expect((await compact('word-list'))[0]?.language).toBe(language)
 })
 
 it.each([
@@ -2194,6 +2196,7 @@ it.each([
   ['Bitte speichern Sie meine Unterlagen.', 'Please continue.', undefined],
   ['Conserve los documentos anteriores.', 'Please continue.', undefined],
   ['Read the following codes. 日本語で答えて。', 'Please continue.', undefined],
+  ['> 用中文简要回复：\n\n日本語の記録です。', 'Please continue.', undefined],
   ['Проверьте коды.', 'Please continue.', undefined],
   ['이 문서를 확인하세요.', 'Please continue.', undefined],
   ['Answer in French. ID-42 ref_16', 'Please continue.', 'requested language'],

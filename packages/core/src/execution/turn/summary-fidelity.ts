@@ -40,7 +40,7 @@ function original(history: ContextHistory, b: SourceBlock) {
 
 function requestedLanguage(text: string, excluded: Set<string>) {
   const directives =
-    /(?:使用|用|以)\s*((?:简体)?中文|英语|英文|[\p{Script=Han}]{1,6}(?:语|文))(?:回答|写|总结|回复|生成|输出)|\b(?:summari[sz]e|write|respond|answer|reply) in ((?:simplified )?Chinese|English|French|German|Japanese|Korean|Spanish|Portuguese|Russian|Arabic|Italian|Hindi|Thai)\b|(日本語)で(?:答え|回答|返信|要約)/giu
+    /(?:使用|用|以)\s*((?:简体)?中文|英语|英文|[\p{Script=Han}]{1,6}(?:语|文))(?:简短|简要|详细)?(?:回答|写|总结|回复|生成|输出)|\b(?:summari[sz]e|write|respond|answer|reply) in ((?:simplified )?Chinese|English|French|German|Japanese|Korean|Spanish|Portuguese|Russian|Arabic|Italian|Hindi|Thai)\b|(日本語)で(?:答え|回答|返信|要約)/giu
   for (const match of [...text.matchAll(directives)].reverse()) {
     const name = match[1] ?? match[2] ?? match[3]!
     const language = /^(?:英语|英文|English)$/iu.test(name)
@@ -133,20 +133,30 @@ export function summaryLanguage(
     if (inferred) break
     if (b.role !== 'user' || b.purpose !== 'material') continue
     // Runtime and hook context notes are written by the harness in its own language, not the owner's.
-    const data = history.rows.get(b.origin.seq)?.event.data as UserMessage | undefined
-    if (data?.kind === 'runtime_context' || data?.system) continue
+    const event = history.rows.get(b.origin.seq)!.event
+    const data = event.data as UserMessage
+    if (data.kind === 'runtime_context' || data.system) continue
     const text = original(history, b)
     inferred = promptLanguage(text)
     // A long owner prompt is stored as material. Preserve its language veto, without
     // treating a quoted material directive as the owner's choice of renderer.
-    if (classifySource(history.rows.get(b.origin.seq)!.event, b.block) === 'owner-task')
-      requestedLanguage(text, excluded)
+    if (classifySource(event, b.block) === 'owner-task') requestedLanguage(text, excluded)
     // A translated name or unit in a long attachment can make the whole block
     // ambiguous. Its separate introductory paragraph still supplies a language
     // hint, without turning instructions inside the attachment into owner rules.
-    if (!inferred && b.bytes[1] - b.bytes[0] > 2048) {
+    if (b.bytes[1] - b.bytes[0] > 2048) {
       const boundary = /\r?\n[ \t]*\r?\n/u.exec(text)
-      if (boundary) inferred = promptLanguage(text.slice(0, boundary.index))
+      if (boundary) {
+        const lead = text.slice(0, boundary.index)
+        inferred ??= promptLanguage(lead)
+        // A title in the source language can dominate script detection. Honor
+        // only a separate, plain owner request before the document starts.
+        if (!explicit && b.bytes[0] === 0 && b.block === 0 && /[：:]\s*$/u.test(lead)) {
+          const preface = { ...data, content: [{ ...data.content[0]!, text: lead }] }
+          if (classifySource({ ...event, data: preface }, 0) === 'owner-task')
+            explicit = requestedLanguage(lead, excluded)
+        }
+      }
     }
     inferred ??= dataLanguage(text)
   }
