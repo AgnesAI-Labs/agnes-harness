@@ -701,7 +701,17 @@ async function selectStructuredPlan(
       const efficient =
         gain > savings &&
         (savings < p.budget!.reserve || (input && nextInput && gain / nextInput >= savings / input))
-      if ((cheaper || efficient) && (await withinSummaryCap(s, trial.segment))) return trial
+      // Moving past the original start must buy substantial room without
+      // reducing the measured saving per token of summary input.
+      const worthwhile =
+        next.replace.start !== attempt.replace.start
+          ? gain > savings &&
+            (trial.attempt.issued.proseRoom ?? 0) >= p.budget!.reserve / 2 &&
+            input &&
+            nextInput &&
+            gain / nextInput >= savings / input
+          : cheaper || efficient
+      if (worthwhile && (await withinSummaryCap(s, trial.segment))) return trial
     } catch (error) {
       if (!expected(error)) throw error
     }

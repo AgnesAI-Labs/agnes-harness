@@ -1,7 +1,9 @@
 import { CoreError } from '@agnes/core-common/types'
+import type { ContentBlock } from '@agnes/protocol'
+import { isRebuiltContextNote } from '../../request/derive.js'
 import type { SessionImpl } from '../../step/session.js'
 import type { Attempt } from './compaction-commit.js'
-import { type CompactionPlan, summaryRange } from './compaction-summary.js'
+import { type CompactionPlan, nodeTokens, summaryRange } from './compaction-summary.js'
 import type { Issued, Planning } from './structured-compaction.js'
 
 /** Candidate ranges never cross a pinned node or the active turn. The engine
@@ -26,13 +28,110 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
       if (!(error instanceof CoreError && error.code === 'E_SURFACE_RANGE')) throw error
     }
   }
-  let closed: ReadonlySet<number | undefined> | undefined
+  let closed: ReadonlyMap<number | undefined, number> | undefined
   const completedEnds = () =>
-    (closed ??= new Set(
+    (closed ??= new Map(
       [...s.state.completedTurns]
         .filter(([seq, t]) => t.lane === s.lane && seq <= p.stamps.baseUpto)
-        .map(([, t]) => t.lastAssistantSeq),
+        .map(([, t]) => [t.lastAssistantSeq, t.startSeq]),
     ))
+  // An evidence-heavy opening can make even an affordable cut release too
+  // little room. Try a later run of completed text exchanges in this offer.
+  // Runtime notes are rebuilt, so only estimate the two dialogue messages.
+  function laterDialogue(after: number, target: number) {
+    const turns = completedEnds()
+    let sufficientEnd = -1
+    let start = -1
+    let opening = -1
+    let ownerTokens = 0
+    let replyTokens = 0
+    let best: [number, number] | undefined
+    let bestVolume = target / 2
+    const reset = () => {
+      start = -1
+      opening = -1
+      sufficientEnd = -1
+      ownerTokens = 0
+      replyTokens = 0
+    }
+    for (let i = after + 1; i <= end && i < p.active; i++) {
+      const node = p.surface[i]!
+      if (node.pinned) break
+      if (isRebuiltContextNote(node)) continue
+      const data = node.event.data as {
+        content?: ContentBlock[]
+        stopReason?: string
+        system?: boolean
+        kind?: string
+      }
+      const block = data.content?.[0]
+      // A large document may require excerpts. Leave it and any tool
+      // exchange to the normal planner, which owns their evidence.
+      if (
+        data.content?.length !== 1 ||
+        block?.type !== 'text' ||
+        block.reference ||
+        data.system ||
+        data.kind === 'runtime_context' ||
+        node.event.trust !== 'trusted' ||
+        initial.argsTokens.has(node.seq) ||
+        (node.kind === 'user' && Buffer.byteLength(block.text) > 2048) ||
+        p.history.rows.get(node.seq)?.origin.incarnation !== p.history.incarnation
+      ) {
+        reset()
+        continue
+      }
+      if (node.kind === 'user' && node.event.origin === 'principal' && node.event.actor.role === 'owner') {
+        if (opening !== -1) reset()
+        opening = i
+        continue
+      }
+      const user = p.surface[opening]
+      if (
+        node.kind !== 'assistant' ||
+        node.event.origin !== 'model' ||
+        data.stopReason !== 'end_turn' ||
+        !user ||
+        turns.get(node.seq) !== user.seq + 1
+      ) {
+        reset()
+        continue
+      }
+      const cost = nodeTokens(user, initial.argsTokens)
+      const answer = nodeTokens(node, initial.argsTokens)
+      // Protected user quotes stay visible. Keep their estimate small
+      // relative to the space we are trying to recover.
+      if (cost >= answer || ownerTokens + cost > target / 4) {
+        reset()
+        continue
+      }
+      if (start === -1) start = opening
+      ownerTokens += cost
+      replyTokens += answer
+      opening = -1
+      if (p.surface[i + 1]?.kind !== 'user') continue
+      // Prefer a continuous stretch to avoid placing the next boundary at
+      // another dense passage. Offer only enough of that stretch for one reserve.
+      if (sufficientEnd < 0 && replyTokens >= target) sufficientEnd = i
+      if (replyTokens > bestVolume) {
+        bestVolume = replyTokens
+        best = [start, sufficientEnd < 0 ? i : sufficientEnd]
+      }
+    }
+    return best && subrange(...best)
+  }
+
+  function replyVolume(nodes: Attempt['replace']['nodes']) {
+    let count = 0
+    let tokens = 0
+    for (const node of nodes) {
+      if (node.kind !== 'assistant') continue
+      count++
+      tokens += nodeTokens(node, initial.argsTokens)
+    }
+    return { count, tokens }
+  }
+
   function nextCut(
     issued: Issued,
     capacity: number,
@@ -44,6 +143,21 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
     // The projection substitutes only a one-citation minimum. A finished draft
     // can consume its output allowance and leave less than one reserve free.
     if (!projectedSavings || !p.budget) return
+    if (
+      projectedSavings < p.budget.reserve / 2 &&
+      s.turn?.hardBudgetCap === undefined &&
+      cuts[mid]![1] < end
+    ) {
+      const [start, last] = cuts[mid]!
+      const later = laterDialogue(last, p.budget.reserve)
+      if (later) {
+        // Compare just the proposed ranges, excluding regenerated notes and
+        // the rest of the run. Keep the original expansion on a tie.
+        const before = replyVolume(p.surface.slice(start, last + 1))
+        const after = replyVolume(later.replace.nodes)
+        if (after.count > before.count && after.tokens > before.tokens) return later
+      }
+    }
     const goal = p.budget.reserve + issued.plan.maxSummaryTokens
     if (projectedSavings > goal && !issued.originals.size && !p.retained.size) {
       const ends = completedEnds()

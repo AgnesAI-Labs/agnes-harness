@@ -2728,6 +2728,99 @@ it.each(['efficient', 'expensive', 'within cap', 'over cap', 'oversized', 'near 
   },
 )
 
+it.each(['benefit', 'insufficient', 'cap', 'steer', 'during quote', 'authority'] as const)(
+  'compares a later completed range when the oldest valid range releases little room (%s)',
+  async (mode) => {
+    const tasks = Array.from({ length: 16 }, (_, i) => `复核批次 ${i + 1}，禁止外发。`)
+    const steer = '停止压缩，保留工作记录。'
+    let moved = false
+    const { s, turn, requests, log, changeAuthority } = await setup({
+      response: '状态已校对。'.repeat(88),
+      count: async (wire) => {
+        const originals = wire.messages.filter(
+          (m) => m.role === 'assistant' && JSON.stringify(m.content).includes('状态已校对。'),
+        ).length
+        let tokens = offlineCount(wire)
+        if (wire.slot === 'primary' && wire.system) {
+          const removed = tasks.length - originals
+          tokens = 28600 - (removed <= 4 ? removed * 180 : 5000)
+        }
+        if (wire.slot === 'compaction' && wire.system) {
+          const prefix = JSON.stringify(wire.messages).includes(tasks[0]!)
+          tokens = prefix ? (originals > 4 ? 128000 : 950) : mode === 'insufficient' ? 18000 : 4000
+          if (mode === 'authority' && !prefix && !moved) {
+            moved = true
+            changeAuthority()
+          }
+          if (mode === 'steer' && !prefix && !moved) {
+            moved = true
+            await s.enqueue('next-step', { actor, content: [{ type: 'text', text: steer }] })
+          }
+        }
+        return { source: 'local-tokenizer', modelSnapshot: 'pressure', boundHash: wire.derivedHash, tokens }
+      },
+    })
+    for (const task of tasks) await turn(task)
+    const nodes = s.surface()
+    const current = '请更新进度。'
+    s.compaction = new CompactionRunner({
+      engine: {
+        shouldCompact: () => !moved && !s.surface().some((n) => n.kind === 'summary'),
+        compact: async () => ({
+          kind: 'plan',
+          plan: {
+            summarizeRange: [nodes[0]!.seq, nodes.at(-1)!.seq],
+            keepFromSeq: s.surface().at(-1)!.seq,
+            maxTokens: 1000,
+            prompts: { system: '总结。', history: '保留原文。' },
+            details: { readFiles: [], modifiedFiles: [] },
+          },
+        }),
+      },
+      onCompact: async () => {},
+    })
+    s.preset.model.contextWindow = { primary: 32000 }
+    s.preset.compaction.reserveTokens = 4000
+    if (mode === 'cap' || mode === 'during quote') {
+      s.preset.budget.perRequestCap = 4000
+      s.preset.budget.onExceed = 'quote'
+      vi.spyOn(s.d.runtime, 'billingProjected').mockImplementation(async ({ tokensEstimate }) => {
+        if (mode === 'during quote' && tokensEstimate === 5000 && !moved) {
+          moved = true
+          await s.enqueue('next-step', { actor, content: [{ type: 'text', text: steer }] })
+        }
+        return { credits: mode === 'cap' && tokensEstimate === 5000 ? 4001 : 1, creditSource: 'estimated' }
+      })
+    }
+    if (mode === 'authority') {
+      await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: current }] })
+      await s.run({ until: 'turn-end', signal })
+      expect(moved).toBe(true)
+      expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(0)
+      expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toEqual([])
+      return
+    }
+    await turn(current)
+    const paid = requests.filter((w) => w.kind === 'summary')
+    const interrupted = mode === 'steer' || mode === 'during quote'
+    expect(paid).toHaveLength(interrupted ? 0 : 1)
+    expect(await log.scan({ type: 'decision/state', limit: 1 })).toEqual([])
+    const visible = JSON.stringify(requests.at(-1)!.messages)
+    for (const text of [...tasks, current]) expect(visible.includes(text)).toBe(true)
+    if (interrupted) {
+      expect(visible).toContain(steer)
+      return
+    }
+    const [begin] = await log.scan({ type: 'x/core/compaction-begin', limit: 1 })
+    const range = (begin!.data as { range: number[] }).range
+    if (mode === 'benefit') {
+      expect(range[0]).toBeGreaterThan(nodes[7]!.seq)
+      expect(range[1]).toBeLessThanOrEqual(nodes.at(-1)!.seq)
+      expect(JSON.stringify(paid[0]!.messages)).not.toContain(tasks[0]!)
+    } else expect(range).toEqual([nodes[0]!.seq, nodes[7]!.seq])
+  },
+)
+
 it('selects a profitable interior cut when both the shortest exchange and the full proposal fail', async () => {
   const { s, turn, compact, requests } = await setup({
     response: '旧'.repeat(150),
