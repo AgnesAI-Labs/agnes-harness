@@ -58,13 +58,14 @@ function matchingReferences(history: ContextHistory, surface: readonly SurfaceNo
   return best.slice(0, 2).map(([ref]) => ref)
 }
 
-/** At most one request-only suggestion after discovery and one after the first read.
- * Other tools, subsequent pages and explicit references need no routing advice. */
+/** After a search miss, prefer a visible citation tied to the owner's question.
+ * Never suggest a replacement for an explicit ref, a failed read or a later page. */
 export function referenceGuidance(
   s: SessionImpl,
   history: ContextHistory,
   surface: readonly SurfaceNode[],
   trigger: number,
+  afterMiss: boolean,
 ) {
   const input = surface.find((n) => n.seq === trigger && n.kind === 'user')?.event
   if (!input || input.origin !== 'principal' || input.actor.role !== 'owner' || input.trust !== 'trusted')
@@ -88,6 +89,11 @@ export function referenceGuidance(
     if (node.seq <= trigger || node.kind !== 'tool_result') continue
     const callSeq = node.event.sourceEventSeqs?.[0]
     if (!callSeq || callSeq <= trigger) return
+    if (afterMiss) {
+      if (!['tool:tool_describe', 'tool:session_search', 'tool:session_recall'].includes(node.event.origin))
+        return
+      continue
+    }
     if (callSeq === describe) {
       loaded = true
       continue
@@ -103,14 +109,14 @@ export function referenceGuidance(
     read = (call.data as { args?: { ref?: string } }).args?.ref
     if (!read || !isShortRef(read)) return
   }
-  if (!loaded && !read) return
+  if (!afterMiss && !loaded && !read) return
   const matches = matchingReferences(history, surface, block.text)
-  if (!matches || (!matches.length && loaded && read)) return
+  if (!matches || (!matches.length && (afterMiss || (loaded && read)))) return
   const remaining = matches.filter((ref) => ref !== read)
   const text = !matches.length
     ? 'No clear wording match among the visible citations. They cover selected passages only. Use visible messages and later corrections when sufficient. If evidence is missing, open a specific lead or report the gap. Avoid scanning unrelated citations.'
     : remaining.length
-      ? `Possible citation by wording ${remaining.map((ref) => '[' + ref + ']').join(' ')}. Check relevance and later corrections before relying on it.`
+      ? `Possible citation by wording ${remaining.map((ref) => '[' + ref + ']').join(' ')}. Check visible corrections first. For missing evidence or explicit verification, read the relevant snapshot in this branch.`
       : 'Check the passage already read against visible corrections. Continue only for a specific missing detail.'
   return { prefix: 'History guidance. ', text }
 }

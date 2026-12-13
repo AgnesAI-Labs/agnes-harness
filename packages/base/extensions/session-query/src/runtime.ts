@@ -136,14 +136,26 @@ function renderItems(items: HistoryItem[], withSeq: boolean): string {
     .join('\n\n')
 }
 
-function renderPage(page: HistoryPage, withSeq: boolean): string {
-  if (page.items.length === 0) return 'No matching history.'
-  const body =
-    renderItems(page.items, withSeq) +
-    (withSeq
-      ? ''
-      : '\n\nOne match per session. Use session_event_read for a numbered hit or session_event_search with the session ID to check for later corrections.')
-  return page.truncated || page.next ? `${body}\n\n${HISTORY_NARROW}` : body
+function renderPage(page: HistoryPage, kind: 'search' | 'recall' | 'events'): ToolResult {
+  const scope =
+    kind === 'events'
+      ? 'Searched authorized events in the requested session.'
+      : 'Searched other authorized workspace sessions and only compacted originals from this lane of the current session. Visible messages here are excluded.'
+  const parts = [scope]
+  if (!page.items.length) {
+    parts.push(
+      'No matching history. This applies only to the search scope above. Check visible messages and later corrections. Use a known sessionId and seq or a citation from this branch for exact verification. Search again only with a new lead. Otherwise explain the evidence gap.',
+    )
+  } else {
+    parts.push(renderItems(page.items, kind !== 'search'))
+    if (kind === 'search')
+      parts.push(
+        'One match per session. Use session_event_read for a numbered hit or session_event_search with the session ID to check for later corrections.',
+      )
+    if (page.truncated || page.next) parts.push(HISTORY_NARROW)
+  }
+  if (page.partial) parts.push('Chinese history indexing is still in progress.')
+  return { ...textResult(parts.join('\n\n')), structured: { historyMatches: page.items.length } }
 }
 
 function renderNode(node: LineageNode): string {
@@ -181,8 +193,7 @@ function findHistory(
       compactedSelfLane: ctx.session.lane,
       limit,
     })
-    const body = renderPage(page, kind === 'recall')
-    return textResult(page.partial ? body + '\n\nChinese history indexing is still in progress.' : body)
+    return renderPage(page, kind)
   })
 }
 
@@ -217,7 +228,7 @@ export function runSessionEventSearch(
       omitSelf: false,
       limit: 20,
     })
-    return textResult(renderPage(page, true))
+    return renderPage(page, 'events')
   })
 }
 

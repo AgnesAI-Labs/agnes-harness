@@ -83,16 +83,29 @@ it('renders a committed structured replacement and keeps a frozen send out after
 it('offers bounded positions only for authorized, compacted messages in an explicit history request', async () => {
   const registry = new ToolRegistry()
   const base = readTool() as ToolDef
+  const owner = { source: 'agnes/session-query', trust: 'builtin' as const, packageIdentity: '@agnes/base' }
   for (const name of ['session_event_read', 'session_event_search'])
-    registry.add(
-      { ...base, name, meta: { ...base.meta, requiresApproval: 'never' } },
-      { source: 'agnes/session-query', trust: 'builtin', packageIdentity: '@agnes/base' },
-    )
+    registry.add({ ...base, name, meta: { ...base.meta, requiresApproval: 'never' } }, owner)
+  const search = 'session_search'
+  registry.add(
+    {
+      ...base,
+      name: search,
+      meta: { ...base.meta, requiresApproval: 'never' },
+      parameters: Type.Object({ query: Type.String() }),
+      execute: async ({ query }) => ({
+        content: [{ type: 'text', text: 'No matching history.' }],
+        structured: { historyMatches: query === 'project' ? 1 : 0 },
+      }),
+    },
+    owner,
+  )
+  const scripts = [textTurn('noted')]
   const {
     session: s,
     fake,
     log,
-  } = await fixture([textTurn('noted')], {
+  } = await fixture(scripts, {
     summary: 'legacy',
     deps: { registry, bindHistoryTool: () => ({}) },
   })
@@ -105,6 +118,19 @@ it('offers bounded positions only for authorized, compacted messages in an expli
   await run('Record SVC-2874, blue cedar project. Private original.')
   await run('Correction for SVC-2874. Private update.')
   const sources = s.surface().filter((n) => n.event.origin === 'principal')
+  const inspect = async (query: string, request = 'Check the earlier decision') => {
+    scripts[fake.calls] = toolTurn(search, { query })
+    scripts[fake.calls + 1] = textTurn('noted')
+    return run(request)
+  }
+  const visible = 'earlier visible user message'
+  const afterMiss = await inspect('BLUE CEDAR')
+  expect(afterMiss).toContain(visible)
+  expect(afterMiss).toMatch(/later corrections.*explicit/i)
+  expect(afterMiss.match(/Private original/g)).toHaveLength(1)
+  // The query in the current question and a hit containing the empty-result wording are not leads.
+  expect(await inspect('Juniper', 'Check the evidence for Juniper')).not.toContain(visible)
+  expect(await inspect('project')).not.toContain(visible)
   const end = s.surface().at(-1)!.seq
   await run('SVC-2874 is still active.')
   s.compaction = new CompactionRunner({
@@ -125,6 +151,8 @@ it('offers bounded positions only for authorized, compacted messages in an expli
   await s.runCompaction()
   await s.run({ until: 'idle', signal: new AbortController().signal })
   expect(s.surface().some((n) => n.masked)).toBe(true)
+  expect(await inspect('blue cedar')).not.toContain(visible)
+  expect(JSON.stringify(await log.scan({ type: 'user/message', limit: 100 }))).not.toContain(visible)
   const prefix = 'Possible earlier messages'
   expect(await run('Write a title about SVC-2874.')).not.toContain(prefix)
   expect(await run('Do not search chat history for SVC-2874.')).not.toContain(prefix)
@@ -169,6 +197,7 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   const registry = new ToolRegistry()
   const base = readTool() as ToolDef
   const name = 'session_ref_read'
+  const owner = { source: 'agnes/session-query', trust: 'builtin' as const, packageIdentity: '@agnes/base' }
   registry.add(
     {
       ...base,
@@ -177,7 +206,17 @@ it('suggests only a visible, relevant citation after discovery and retires it af
       parameters: Type.Object({ ref: Type.String(), mode: Type.String() }),
       execute: async () => ({ content: [{ type: 'text', text: 'Observed earlier.' }] }),
     },
-    { source: 'agnes/session-query', trust: 'builtin', packageIdentity: '@agnes/base' },
+    owner,
+  )
+  registry.add(
+    {
+      ...base,
+      name: 'session_recall',
+      meta: { ...base.meta, requiresApproval: 'never' },
+      parameters: Type.Object({ query: Type.String() }),
+      execute: async () => ({ content: [], structured: { historyMatches: 0 } }),
+    },
+    owner,
   )
   registry.add(
     {
@@ -247,6 +286,21 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   expect(follow[1]).toContain('No clear wording match')
   expect(follow[1]).toContain('unrelated citations')
   expect(follow[2]).not.toContain('No clear wording match')
+  const retry = fake.calls
+  const miss = toolTurn('session_recall', { query: 'renewal date' })
+  scripts[retry] = miss
+  scripts[retry + 1] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
+  scripts[retry + 2] = miss
+  scripts[retry + 3] = textTurn('done')
+  await ask('Verify the original blue cedar renewal date.')
+  const leads = fake.requests.slice(retry).map((r) => JSON.stringify(r.messages))
+  expect(leads[1]).toContain('Possible citation by wording [r1.1.1]')
+  expect(leads[2]).not.toContain('Possible citation')
+  expect(leads[3]).not.toContain('Possible citation')
+  scripts[fake.calls] = miss
+  scripts[fake.calls + 1] = textTurn('done')
+  await ask('Verify the blue cedar renewal using r1.1.1 from another session.')
+  expect(JSON.stringify(fake.requests.at(-1)?.messages)).not.toContain('Possible citation')
   expect(JSON.stringify(await log.scan({ type: 'user/message', limit: 100 }))).not.toMatch(
     /Possible citation|No clear wording match/,
   )

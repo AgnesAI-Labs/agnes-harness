@@ -11,6 +11,7 @@ import {
   createSessionQueryExtension,
   sessionEventReadTool,
   sessionEventSearchTool,
+  sessionRecallTool,
   sessionRefReadTool,
   sessionSearchTool,
   sessionTraceTool,
@@ -104,6 +105,8 @@ describe('session query tools', () => {
     mountSessionQuery(dir)
     const found = await sessionSearchTool.execute({ query: 'alpha bridge' }, caller('/work/a'))
     expect(found.isError).toBeUndefined()
+    expect(found.structured).toEqual({ historyMatches: 2 })
+    expect(text(found)).toMatch(/compacted.*this lane.*visible messages/i)
     expect(text(found)).toContain('peer')
     expect(text(found)).toContain('readerless')
     expect(text(found)).not.toContain('session self')
@@ -116,7 +119,11 @@ describe('session query tools', () => {
     )
     expect(text(nested)).toBe(text(found))
     const missingRoot = await sessionSearchTool.execute({ query: 'alpha bridge' }, caller('', '/work/a'))
-    expect(text(missingRoot)).toBe('No matching history.')
+    expect(missingRoot.isError).toBeUndefined()
+    expect(missingRoot.structured).toEqual({ historyMatches: 0 })
+    expect(text(missingRoot)).toMatch(/compacted.*this lane.*visible messages/i)
+    expect(text(missingRoot)).toContain('No matching history.')
+    expect(text(missingRoot)).toMatch(/corrections.*sessionId.*seq.*new lead.*gap/i)
 
     using ledger = new DatabaseSync(join(dir, 'sessions.db'))
     ledger.exec(`
@@ -144,10 +151,20 @@ describe('session query tools', () => {
     )
     expect(text(entry)).toContain('alpha bridge repair')
     expect(text(entry)).toContain('recorded: t')
-    for (const query of ['blackthorn', 'foxglove']) {
-      const result = await sessionSearchTool.execute({ query }, caller('/work/a'))
-      expect(text(result)).toBe('No matching history.')
+    for (const query of ['blackthorn', 'foxglove', 'secret', 'elsewhere', 'absent']) {
+      for (const tool of [sessionSearchTool, sessionRecallTool]) {
+        const result = await tool.execute({ query }, caller('/work/a'))
+        expect(result).toEqual(missingRoot)
+        expect(text(result)).not.toContain(query)
+      }
     }
+    const within = (query: string) =>
+      sessionEventSearchTool.execute({ sessionId: 'self', query }, caller('/work/a'))
+    expect(text(await within('blackthorn'))).toContain('session self #3')
+    const empty = await within('absent')
+    expect(empty.isError).toBeUndefined()
+    expect(text(empty)).toMatch(/events in the requested session/i)
+    expect(text(empty)).not.toContain('compacted')
   })
 
   it('uses one denial for a hidden session and a missing session', async () => {
@@ -165,6 +182,7 @@ describe('session query tools', () => {
     expect(text(hidden)).toBe('Not authorized to read that session.')
     expect(text(hidden)).toBe(text(missing))
     expect(hidden.isError).toBe(true)
+    expect(hidden.structured).toBeUndefined()
     expect(text(hidden)).not.toContain('secret')
     const legacy = await sessionEventReadTool.execute({ sessionId: 'self', seq: 2 }, caller('/work/a'))
     expect(text(legacy)).toMatch(/freshness: unknown\nversion: legacy:/)
@@ -301,9 +319,9 @@ it('requires a positive physical caller identity and refuses stale or missing in
   ledger.exec(
     "DELETE FROM sessions WHERE session_key='readerless'; DELETE FROM events WHERE session_key='readerless'",
   )
-  expect(text(await sessionSearchTool.execute({ query: 'withdrawn title' }, ctx))).toBe(
-    'No matching history.',
-  )
+  const empty = await sessionSearchTool.execute({ query: 'unrecorded' }, ctx)
+  expect(empty.structured).toEqual({ historyMatches: 0 })
+  expect(await sessionSearchTool.execute({ query: 'withdrawn title' }, ctx)).toEqual(empty)
   ledger.exec(`INSERT INTO sessions VALUES('readerless',NULL,'t',1);
     INSERT INTO events VALUES('readerless',1,'t','new-instance','session/start','system','trusted',NULL,'{"key":"readerless"}');
     INSERT INTO events VALUES('readerless',2,'t','new-prompt','user/message','user','untrusted',NULL,'{"text":"replacement prompt"}')`)
@@ -313,12 +331,8 @@ it('requires a positive physical caller identity and refuses stale or missing in
       rmSync(HistoryIndex.v2Path(dir))
       mountSessionQuery(dir)
     }
-    expect(text(await sessionSearchTool.execute({ query: 'withdrawn title' }, ctx))).toBe(
-      'No matching history.',
-    )
-    expect(text(await sessionSearchTool.execute({ query: 'prior workspace title' }, ctx))).toBe(
-      'No matching history.',
-    )
+    expect(await sessionSearchTool.execute({ query: 'withdrawn title' }, ctx)).toEqual(empty)
+    expect(await sessionSearchTool.execute({ query: 'prior workspace title' }, ctx)).toEqual(empty)
     expect(text(await sessionSearchTool.execute({ query: 'replacement prompt' }, ctx))).toContain(
       'title: replacement prompt',
     )

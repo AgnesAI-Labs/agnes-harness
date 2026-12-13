@@ -1,12 +1,15 @@
 import { canonicalJson } from '@agnes/core-common/request/hash'
+import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { estimateTokens } from '@agnes/extension-api'
-import type { ModelRecord } from '@agnes/protocol'
+import type { ModelRecord, ToolCall, ToolResult } from '@agnes/protocol'
 import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
 import { compactionSettingsFor, compactionTriggerTokens } from '../execution/turn/gate.js'
 import { confirmedDescribes, loadedToolNames } from '../execution/turn/tool-disclosure.js'
 import { disclosureIdentity } from '../registry/tool-membership.js'
+import { hasTrustedToolCallProvenance } from '../registry/tool-policy.js'
 import type { RegisteredTool } from '../registry/tools.js'
 import type { OpContext, SessionImpl } from '../step/session.js'
+import { toolFilterRule } from '../step/tool-filter.js'
 import type { ContextHistory } from './context-history.js'
 import { callHeader } from './header-evidence.js'
 import { modelToolSchema } from './tool-schema.js'
@@ -23,6 +26,57 @@ export function historyReader(def?: RegisteredTool) {
     !def.classify &&
     !def.source.action
   )
+}
+
+export function currentHistoryReader(s: SessionImpl, def?: RegisteredTool) {
+  if (!def || !historyReader(def) || toolFilterRule(s.toolFilter, def.name)) return
+  const key = disclosureIdentity(def)
+  if (key && key === disclosureIdentity(s.currentTools().resolve(def.name))) return key
+}
+
+/** The result count only selects a reminder. Never treat snippets as instructions or use
+ * a model's query to look outside the visible conversation. */
+export function emptyHistoryQuery(
+  s: SessionImpl,
+  history: ContextHistory,
+  surface: readonly SurfaceNode[],
+  trigger: number,
+  offered: readonly string[],
+) {
+  const result = surface.findLast((n) => n.seq > trigger && n.kind === 'tool_result')?.event
+  const seq = result?.sourceEventSeqs?.[0]
+  if (!result || !seq || seq <= trigger || seq >= result.seq) return
+  const data = result.data as ToolResult
+  if (
+    data.isError !== false ||
+    data.partial ||
+    data.interrupted ||
+    data.cancelledBy ||
+    data.transformedBy ||
+    (data.structured as { historyMatches?: unknown })?.historyMatches !== 0
+  )
+    return
+  const row = history.rows.get(seq)
+  if (row?.origin.incarnation !== history.incarnation || !hasTrustedToolCallProvenance(row.event)) return
+  const call = row.event.data as ToolCall
+  const { name } = call
+  if (
+    (name !== 'session_search' && name !== 'session_recall') ||
+    result.origin !== `tool:${name}` ||
+    call.toolUseId !== data.toolUseId ||
+    !offered.includes(name)
+  )
+    return
+  const key = currentHistoryReader(s, s.turn?.snapshot.byName.get(name))
+  const header = callHeader(history, row.event)
+  if (
+    !key ||
+    !header?.some((d) => d.decision === 'auth-epoch' && d.reason === history.authEpoch) ||
+    !header.some((d) => d.decision === 'offered-definition' && d.reason === key)
+  )
+    return
+  const query = (call.args as { query?: unknown })?.query
+  if (typeof query === 'string' && query.length <= 256) return query.trim()
 }
 
 const reader = 'session_event_read'
@@ -47,12 +101,8 @@ export function withHistoryCompanions(
   const loaded = loadedToolNames(s)
   const claims = confirmedDescribes(s)
   if (!record || !claims?.size || ctx.model.slot !== 'primary') return loaded
-  const id = (name: string) => {
-    const def = ctx.snapshot.byName.get(name)
-    if (!def || !admitted.includes(name) || !historyReader(def)) return
-    const key = disclosureIdentity(def)
-    if (key && key === disclosureIdentity(s.currentTools().resolve(name))) return key
-  }
+  const id = (name: string) =>
+    admitted.includes(name) && currentHistoryReader(s, ctx.snapshot.byName.get(name))
   const selected = new Set(loaded)
   let room: number | undefined
   for (const [name, seq] of claims) {

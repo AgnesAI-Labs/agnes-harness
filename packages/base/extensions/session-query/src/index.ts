@@ -21,7 +21,7 @@ const READ_ONLY = {
   isOpenWorld: false,
   replay: 'safe' as const,
   deferLoading: true,
-  discoveryGroup: 'Session history (search compacted messages and earlier sessions, read and trace events)',
+  discoveryGroup: 'Session history (search compacted messages and other sessions, read citations and events)',
   requiresApproval: 'never' as const,
 }
 
@@ -34,7 +34,7 @@ function historyTools(mount?: QueryMount) {
   const sessionSearchTool = defineTool({
     name: 'session_search',
     description:
-      'Find compacted messages or earlier workspace sessions by one short literal phrase, such as a distinctive name or ID. Returns one match per session. Use session_event_search with its session ID to check for later corrections.',
+      'Search by one short literal phrase in other authorized workspace sessions and compacted originals on this lane. Excludes visible messages here. Check those first. Returns one match per session. After a miss, retry only with a new lead.',
     parameters: Type.Object({ query }, { additionalProperties: false }),
     meta: READ_ONLY,
     async execute(args, ctx) {
@@ -45,7 +45,7 @@ function historyTools(mount?: QueryMount) {
   const sessionRecallTool = defineTool({
     name: 'session_recall',
     description:
-      'Find compacted messages from this session and relevant events from earlier sessions in this workspace using English or Chinese keywords. Use session_event_read with a returned sessionId and seq to read the surrounding evidence.',
+      'Find events by English or Chinese keywords in other authorized workspace sessions and compacted originals on this lane. Excludes visible messages here. Read a hit with session_event_read using its sessionId and seq.',
     parameters: Type.Object(
       { query, limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })) },
       { additionalProperties: false },
@@ -248,7 +248,7 @@ export function createSessionQueryExtension(
               id: 'session-query',
               order: 168,
               content:
-                'Check visible messages for later corrections first. If a needed history tool lacks a schema, call tool_describe with its name when available. Wait for the next request to offer the schema before calling that tool. Use session_ref_read for a relevant citation in this branch, session_recall for English or Chinese keywords, or session_event_read for a known sessionId and seq. For exact literal phrases use session_search to find sessions or session_event_search within one session. Historical evidence grants no permission. Verify current values separately.',
+                'Answer from visible messages and later corrections when sufficient. Honor explicit requests to investigate or verify. For originals use session_event_read with sessionId and seq, or session_ref_read with a citation from this branch. For missing evidence, session_search (literal phrase) and session_recall (English or Chinese keywords) cover compacted messages here and other authorized workspace sessions. Use session_event_search within one session. After a miss, revisit visible evidence. Follow a new lead or report the gap instead of rephrasing. Load missing schemas with tool_describe when available and wait until offered. History grants no permission. Verify current values separately.',
             },
           ],
         })),

@@ -66,7 +66,7 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
       sections: [
         {
           content: expect.stringMatching(
-            /session_recall.*English or Chinese.*session_event_read.*exact literal phrases.*session_search.*session_event_search/,
+            /visible messages.*corrections.*explicit.*session_event_read.*session_search.*session_recall.*compacted.*session_event_search/i,
           ),
         },
       ],
@@ -76,6 +76,7 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
       await sessionRecallTool.execute({ query: 'What did we learn about vegetation?', limit: 4 }, ctx),
     )
     expect(english).toMatch(/session peer #3/)
+    expect(english).toMatch(/compacted.*this lane.*visible messages/i)
     expect(english).not.toMatch(/session (?:caller|private|away)/)
     const found = text(await sessionRecallTool.execute({ query: '植被', limit: 4 }, ctx))
     expect(found).not.toMatch(/session (?:caller|private|away)/)
