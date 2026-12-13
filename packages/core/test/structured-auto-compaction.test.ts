@@ -793,23 +793,24 @@ it('adopts an automatic threshold replacement with positive net savings and send
   expect(after + 512).toBeLessThanOrEqual(4096)
 })
 
-it.each(['automatic', 'hook', 'oversized active'])(
+it.each(['automatic', 'small saving', 'larger costs more', 'hook', 'oversized active'])(
   'tries a later completed cut only inside the proposed bounds (%s)',
   async (mode) => {
     const { s, turn, requests, log } = await setup({
       tool: 'transient',
       response: '已核验。'.repeat(200),
-      count: async (wire) => ({
-        source: 'local-tokenizer',
-        modelSnapshot: 'pressure',
-        boundHash: wire.derivedHash,
-        tokens:
-          wire.slot === 'primary' && wire.system
-            ? mode === 'oversized active' || JSON.stringify(wire.messages).includes('已核验。')
-              ? 24500
-              : 21200
-            : offlineCount(wire),
-      }),
+      count: async (wire) => {
+        const original = wire.messages.filter(
+          (m) => m.role === 'assistant' && JSON.stringify(m.content).includes('已核验。'),
+        ).length
+        let tokens = offlineCount(wire)
+        if (wire.slot === 'primary' && wire.system) {
+          tokens = mode === 'oversized active' || original > 0 ? 24500 : 21200
+          if (original === 1 && mode === 'small saving') tokens = 23950
+          if (mode === 'larger costs more' && original < 2) tokens = original ? 23000 : 23750
+        }
+        return { source: 'local-tokenizer', modelSnapshot: 'pressure', boundHash: wire.derivedHash, tokens }
+      },
     })
     await turn('保留已收到的收据，禁止重复操作。')
     const first = s.surface()
@@ -842,7 +843,7 @@ it.each(['automatic', 'hook', 'oversized active'])(
     const outcome = await s.run({ until: 'turn-end', signal })
     const sent = requests.filter((w) => w.kind === 'summary')
     const writes = await log.scan({ type: 'x/core/context-summary', limit: 3 })
-    if (mode !== 'automatic') {
+    if (mode === 'hook' || mode === 'oversized active') {
       expect(sent).toHaveLength(0)
       expect(writes).toHaveLength(0)
       return
@@ -851,7 +852,9 @@ it.each(['automatic', 'hook', 'oversized active'])(
     expect(sent).toHaveLength(1)
     expect(JSON.stringify(sent[0]!.messages)).not.toContain(current)
     expect(writes).toHaveLength(1)
-    expect(s.surface().find((n) => n.kind === 'summary')?.masked?.end).toBe(later)
+    expect(s.surface().find((n) => n.kind === 'summary')?.masked?.end).toBe(
+      mode === 'larger costs more' ? first.at(-1)!.seq : later,
+    )
     const wire = JSON.stringify(requests.at(-1)!.messages)
     expect(wire).toContain(current)
     expect(wire).toContain('receipt=BOOK-33')

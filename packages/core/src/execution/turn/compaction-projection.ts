@@ -529,29 +529,6 @@ export async function countContent(
   }
 }
 
-/** After a cut had to shrink, the first feasible midpoint can leave the
- * primary close to the threshold. Estimate one more closed turn boundary
- * within that same interval. Citation density only guides the probe. */
-export function largerProjectionCut(
-  issued: Issued,
-  capacity: number,
-  cuts: readonly [number, number][],
-  mid: number,
-  hi: number,
-  closed: () => ReadonlySet<number | undefined>,
-) {
-  const { p, projectedSavings } = issued
-  if (!projectedSavings || !p.budget || projectedSavings >= p.budget.reserve || mid >= hi) return
-  const limit = Math.min(Math.ceil((mid + hi) / 2), Math.floor((mid + 1) * capacity) - 1)
-  if (limit <= mid) return
-  const ends = closed()
-  for (let i = limit; i > mid; i--) {
-    const cut = cuts[i]!
-    if (cut[0] !== cuts[mid]![0]) return
-    if (ends.has(p.surface[cut[1]]!.seq) && p.surface[cut[1] + 1]?.kind === 'user') return cut
-  }
-}
-
 export async function measureProjection(
   s: SessionImpl,
   issued: Issued,

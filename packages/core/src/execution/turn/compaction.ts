@@ -20,9 +20,10 @@ import {
   rangePlan,
   resumeAfterInput,
 } from './compaction-commit.js'
+import { compactionCuts } from './compaction-cuts.js'
 import { engineInput, plannerPayload } from './compaction-input.js'
 import { renderStructured } from './compaction-producer.js'
-import { largerProjectionCut, prepareProjectionContext } from './compaction-projection.js'
+import { prepareProjectionContext } from './compaction-projection.js'
 import { checkThreshold, finishWithoutPlan, noFittingCut, retainOriginal } from './compaction-threshold.js'
 import {
   acceptedThreshold,
@@ -603,10 +604,12 @@ async function selectStructuredPlan(
   initial: Attempt,
   completedThrough?: number,
 ) {
-  const from = p.surface.findIndex((n) => n.seq === initial.replace.start)
-  const end = p.surface.findIndex((n) => n.seq === initial.replace.end)
-  if (p.active < 0 || end >= p.active)
-    throw new CoreError('E_ENVELOPE', 'selected range would mask the active turn')
+  const { from, end, through, subrange, completedEnds, larger, expand } = compactionCuts(
+    s,
+    p,
+    initial,
+    completedThrough,
+  )
   const automatic = initial.phase.reason === 'threshold'
   const prior = automatic ? priorSummaryAttempts(p) : undefined
   const canRetain =
@@ -670,43 +673,43 @@ async function selectStructuredPlan(
   }
   const expected = (err: unknown): err is CoreError =>
     err instanceof CoreError && (err.code === 'E_BUDGET' || err.code === 'E_ENVELOPE')
+  // Compare projections before dispatch, never after a paid draft that a
+  // steer can reuse. A losing probe needs a fresh ticket for the first range.
+  const compare = async (
+    attempt: Attempt,
+    larger: (issued: Issued, capacity: number) => Attempt | undefined,
+  ) => {
+    const first = await prepare(attempt)
+    if ('phase' in first || !prior || prior.paidInTurn) return first
+    const { issued } = first.attempt
+    const next = larger(issued, first.capacity)
+    if (!next) return first
+    try {
+      const trial = await prepare(next)
+      if ('phase' in trial || (trial.attempt.issued.projectedSavings ?? 0) > (issued.projectedSavings ?? 0))
+        return trial
+    } catch (error) {
+      if (!expected(error)) throw error
+    }
+    return prepare(attempt)
+  }
+  const withinOffer = (attempt: Attempt, at: number) =>
+    compare(attempt, (issued, capacity) => expand(at, issued, capacity))
   let upper = end - 1
   let failure: CoreError
   try {
-    return await prepare(initial)
+    return await withinOffer(initial, end)
   } catch (error) {
     if (!expected(error)) throw error
     failure = error
     const keep = (error.detail as { keepFromSeq?: number } | undefined)?.keepFromSeq
     if (keep !== undefined) upper = p.surface.findIndex((n) => n.seq === keep) - 1
   }
-  const subrange = (start: number, i: number) => {
-    const keep = p.surface[i + 1]!
-    const { turnPrefixRange: _split, previousSummarySeq: _previous, ...original } = initial.plan
-    const plan: CompactionPlan = {
-      ...original,
-      keepFromSeq: keep.seq,
-      summarizeRange: [p.surface[start]!.seq, p.surface[i]!.seq],
-      details: { readFiles: [], modifiedFiles: [] },
-    }
-    try {
-      return { ...initial, plan, replace: summaryRange(plan, p.surface) }
-    } catch (error) {
-      if (!(error instanceof CoreError && error.code === 'E_SURFACE_RANGE')) throw error
-    }
-  }
-  const completedEnds = () =>
-    new Set(
-      [...s.state.completedTurns]
-        .filter(([seq, t]) => t.lane === s.lane && seq <= p.stamps.baseUpto)
-        .map(([, t]) => t.lastAssistantSeq),
-    )
   // Shortening leaves more of the old tail in the primary window. If even
   // the measured minimum cannot fit, try the nearest later completed turn.
-  if (failure.detail?.recovery === 'primary-window' && completedThrough !== undefined) {
-    const last = p.surface.findIndex((n) => n.seq === completedThrough)
+  if (failure.detail?.recovery === 'primary-window' && through > end) {
     const closed = completedEnds()
-    for (let i = end + 1, probes = 1; i <= last && i < p.active && probes < 32; i++) {
+    for (let i = end + 1, probes = 1; i <= through && i < p.active && probes < 32; i++) {
       const node = p.surface[i]!
       if (node.pinned) break
       if (!closed.has(node.seq) || p.surface[i + 1]?.kind !== 'user') continue
@@ -714,7 +717,7 @@ async function selectStructuredPlan(
       if (!next) continue
       probes++
       try {
-        return await prepare(next)
+        return await (probes + 2 <= 32 ? withinOffer(next, i) : prepare(next))
       } catch (error) {
         if (!expected(error)) throw error
         if (error.detail?.recovery !== 'primary-window') break
@@ -733,26 +736,8 @@ async function selectStructuredPlan(
       let direction: string | undefined
       if (attempt) {
         try {
-          const first = await prepare(attempt)
-          // Never issue an extra ticket over a paid draft that a steer may reuse.
-          if ('phase' in first || !prior || prior.paidInTurn || probes + 2 > limit) return first
-          const { issued } = first.attempt
-          const cut = largerProjectionCut(issued, first.capacity, cuts, mid, hi, completedEnds)
-          const next = cut && subrange(...cut)
-          if (!next) return first
-          try {
-            const trial = await prepare(next)
-            if (
-              'phase' in trial ||
-              (trial.attempt.issued.projectedSavings ?? 0) > (issued.projectedSavings ?? 0)
-            )
-              return trial
-          } catch (error) {
-            if (!expected(error)) throw error
-          }
-          // A probe can supersede the earlier ticket. Restore its range only
-          // through a fresh issuance and the same authorization and budget gates.
-          return prepare(attempt)
+          if (probes + 2 > limit) return await prepare(attempt)
+          return await compare(attempt, (issued, capacity) => larger(issued, capacity, cuts, mid, hi))
         } catch (error) {
           if (!expected(error)) throw error
           direction = (error.detail as { cut?: string } | undefined)?.cut

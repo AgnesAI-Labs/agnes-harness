@@ -86,7 +86,7 @@ If a new instruction arrives while the foreground is waiting for an automatic su
 
 If a tool call was refused before execution, Core keeps that exchange visible and can compact other completed turns. The refusal records an attempt only. Core also avoids rewriting the same summary when the original still fits.
 
-If Core has to shorten the initial range and the first safe cut frees little space, it can compare one larger group of completed turns. It checks the full request with the protected evidence in place before choosing a range. Only the chosen range goes to the summary model.
+If an automatic cut frees little space, Core can compare one larger group of completed turns within the range offered by the compaction engine. The same comparison can apply after shortening an oversized proposal. It checks the full request with the protected evidence in place before choosing a range. Only the chosen range goes to the summary model.
 
 Before generating a summary, Core checks the space needed to store the sources. If a recent automatic attempt failed with the same input, Core can select a different range of completed work or keep the original when it fits. A valid retry remains available when the conversation would otherwise overflow.
 
