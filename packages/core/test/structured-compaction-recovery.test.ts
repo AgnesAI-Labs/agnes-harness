@@ -247,6 +247,57 @@ it.each(['fits', 'overflow', 'overflow with invalid draft', 'quoted plan with in
   },
 )
 
+it.each(['retain', 'later turns', 'overflow'])(
+  'keeps a pre-dispatch refusal out of automatic summary evidence (%s)',
+  async (mode) => {
+    const scripts = [toolTurn('read', {}), textTurn('该请求已拒绝。')]
+    const { session, log, fake, provider } = await fixture(scripts)
+    provider.models = () => [record({ contextWindow: 128_000 })]
+    vi.spyOn(session.d.runtime, 'authorize').mockResolvedValueOnce({
+      effect: 'deny',
+      decisionId: 'denied',
+      reason: 'private notes unavailable',
+    })
+    await turn(session, '核对私有资料。')
+    const [refusal] = await log.scan({ type: 'tool/result', limit: 2 })
+    expect(refusal?.data).toMatchObject({ code: 'AUTHZ_DENIED', isError: true })
+    if (mode === 'later turns') {
+      scripts.push(textTurn(oldReply), textTurn(oldReply))
+      await turn(session, '另行核对第一批收货记录。')
+      await turn(session, '另行核对第二批收货记录。')
+      scripts.push(textTurn('收货记录已整理。[1]'))
+    }
+    usePlanner(session, undefined, session.surface().at(-1)!.seq)
+    const count = provider.count!
+    provider.count = async (wire, options) => {
+      const measured = await count(wire, options)
+      if (wire.slot !== 'primary' || !wire.system || measured.source === 'unsupported') return measured
+      const reduced = JSON.stringify(wire.messages).split(oldReply).length < 3
+      const tokens = mode === 'later turns' && reduced ? 100_000 : mode === 'overflow' ? 128_000 : 112_000
+      return { ...measured, tokens }
+    }
+    vi.spyOn(session.compaction, 'shouldCompact').mockReturnValueOnce(true)
+    scripts.push(textTurn('接着核对已获准的内容。'))
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: '现在进展如何？' }] })
+    const outcome = await session.run({ until: 'turn-end', signal })
+    expect(await log.scan({ type: 'tool/result', limit: 2 })).toHaveLength(1)
+    const sent = fake.requests.filter((q) => q.kind === 'summary')
+    expect(sent).toHaveLength(mode === 'later turns' ? 1 : 0)
+    if (mode === 'overflow') {
+      expect(outcome.reason).not.toBe('completed')
+      expect(outcome.error?.code).toBe('OVERFLOW')
+      expect(fake.requests).toHaveLength(2)
+      return
+    }
+    expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
+    expect(JSON.stringify(sent)).not.toContain('private notes unavailable')
+    if (sent.length) expect(JSON.stringify(sent)).toContain('收货记录')
+    const wire = JSON.stringify(fake.requests.at(-1)?.messages)
+    expect(wire).toContain('private notes unavailable')
+    expect(wire).toContain('现在进展如何')
+  },
+)
+
 it.each(['dense citations', 'rejected request', 'only range', 'only range over window'])(
   'finds room for a usable foreground summary before dispatch (%s)',
   async (pressure) => {

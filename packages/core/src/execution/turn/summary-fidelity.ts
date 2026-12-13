@@ -1,6 +1,6 @@
 import type { SourceBlock, StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
-import { CoreError } from '@agnes/core-common/types'
+import { CoreError, type Event } from '@agnes/core-common/types'
 import type { ContextToolRetention } from '@agnes/core-ledger'
 import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { DecisionSnapshot } from '@agnes/extension-api'
@@ -421,6 +421,36 @@ function inlineArchive(link: ContentBlock, content: ContentBlock[], approval: Re
   })
 }
 
+// A refusal before dispatch has no observation to approve. Keep the exchange
+// on the surface instead of treating it as a source or a completed action.
+function refusedBeforeDispatch(p: Planning, event: Event) {
+  const [seq] = event.sourceEventSeqs ?? []
+  if (
+    !seq ||
+    seq >= event.seq ||
+    event.sourceEventSeqs?.length !== 1 ||
+    event.origin !== 'system' ||
+    event.trust !== 'trusted' ||
+    p.retained.has(event.seq)
+  )
+    return false
+  const result = event.data as { toolUseId: string; isError?: boolean; code?: string }
+  const call = p.history.rows.get(seq)?.event
+  if (
+    !result.isError ||
+    !result.code ||
+    !call ||
+    !hasTrustedToolCallProvenance(call) ||
+    (call.data as { toolUseId: string }).toolUseId !== result.toolUseId
+  )
+    return false
+  for (let i = seq + 1; i < event.seq; i++) {
+    const row = p.history.rows.get(i)?.event
+    if (row?.type === 'effect/intent' && (row.data as { argsSeq?: number }).argsSeq === seq) return false
+  }
+  return true
+}
+
 export function receiptApprovals(p: Planning, blocks: readonly SourceBlock[], selected: ReadonlySet<number>) {
   const approvals = new Map<number, ReceiptApproval>()
   const byBlock = new Map<string, SourceBlock[]>()
@@ -438,8 +468,14 @@ export function receiptApprovals(p: Planning, blocks: readonly SourceBlock[], se
     if (row?.event.type !== 'tool/result') continue
     if (!receiptSeqs.has(seq)) invalid('receipt has no bindable physical text')
     const approval = p.physical.eventApproval(row.origin)
-    if (row.structured && !approval && !syntheticUnknown(row.event.data))
+    if (row.structured && !approval && !syntheticUnknown(row.event.data)) {
+      if (refusedBeforeDispatch(p, row.event))
+        throw new CoreError('E_ENVELOPE', 'pre-dispatch refusal must remain visible', {
+          keepRefusal: seq,
+          cut: 'shorter',
+        })
       invalid('receipt has no physical approval')
+    }
     if (approval) approvals.set(seq, approval)
     const record = p.retained.get(seq)
     if (!record) continue

@@ -414,10 +414,11 @@ async function executePlan(
     } catch (error) {
       if (error instanceof CoreError && (error.code === 'E_BUDGET' || error.code === 'E_ENVELOPE')) {
         if (
-          error.code === 'E_BUDGET' &&
-          (error.detail?.recovery === 'primary-window' ||
-            error.detail?.recovery === 'visible-minimum' ||
-            error.detail?.recovery === 'persistence')
+          error.detail?.keepRefusal !== undefined ||
+          (error.code === 'E_BUDGET' &&
+            (error.detail?.recovery === 'primary-window' ||
+              error.detail?.recovery === 'visible-minimum' ||
+              error.detail?.recovery === 'persistence'))
         )
           return noFittingCut(s, op, planning, error)
         if ((error.detail as { recovery?: string } | undefined)?.recovery === 'window')
@@ -773,13 +774,16 @@ async function selectStructuredPlan(
   // A single dense owner message can exceed the companion limit even at
   // the first cut. Keep that exchange intact. Only try complete later turns
   // within the original proposal, never widen a manual or pinned boundary.
-  if (failure.detail?.recovery === 'persistence' && initial.phase.reason === 'threshold') {
+  if (
+    (failure.detail?.recovery === 'persistence' || failure.detail?.keepRefusal !== undefined) &&
+    automatic
+  ) {
     const closed = completedEnds()
     const suffixes: [number, number][] = []
     let last: number | undefined
     for (let i = end; i > from; i--) {
       const node = p.surface[i]!
-      if (node.pinned || node.kind === 'summary') break
+      if (node.pinned || node.kind === 'summary' || node.seq === failure.detail?.keepRefusal) break
       if (last === undefined && closed.has(node.seq)) last = i
       if (last !== undefined && node.kind === 'user' && closed.has(p.surface[i - 1]!.seq))
         suffixes.push([i, last])

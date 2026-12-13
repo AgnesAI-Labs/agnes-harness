@@ -120,7 +120,17 @@ export async function noFittingCut(
     const window = p.room + p.budget!.reserve
     const input =
       original.source === 'local-tokenizer' ? Math.max(original.tokens, contextTokens(s)) : original.tokens
-    if (input + original.output > window) return leaveWithoutEffect(s, op, failure)
+    if (input + original.output > window) {
+      // The refusal stays visible. If that leaves no safe room, tell the
+      // owner how to reduce the input instead of reporting an approval error.
+      const reason =
+        failure.detail?.keepRefusal === undefined
+          ? failure
+          : new CoreError('E_BUDGET', 'retained exchange exceeds the primary window', {
+              recovery: 'primary-window',
+            })
+      return leaveWithoutEffect(s, op, reason)
+    }
     const retainedNotice =
       (await turnLanguage(s, s.turn!, op.meta.triggerSeq)) === 'Chinese'
         ? '无法安全压缩，本轮已保留原文。'
