@@ -140,17 +140,18 @@ function renderPage(page: HistoryPage, kind: 'search' | 'recall' | 'events'): To
   const scope =
     kind === 'events'
       ? 'Searched authorized events in the requested session.'
-      : 'Searched other authorized workspace sessions and only compacted originals from this lane of the current session. Visible messages here are excluded.'
-  const parts = [scope]
+      : 'Searched other authorized workspace sessions and only compacted originals on this lane. Visible messages here are excluded.'
+  const parts = []
   if (!page.items.length) {
     parts.push(
-      'No matching history. This applies only to the search scope above. Check visible messages and later corrections. Use a known sessionId and seq or a citation from this branch for exact verification. Search again only with a new lead. Otherwise explain the evidence gap.',
+      `No matching history. ${scope}`,
+      'Review visible messages and corrections. Verify via sessionId and seq or a local citation. Follow a new lead or report the gap.',
     )
   } else {
-    parts.push(renderItems(page.items, kind !== 'search'))
+    parts.push(scope, renderItems(page.items, kind !== 'search'))
     if (kind === 'search')
       parts.push(
-        'One match per session. Use session_event_read for a numbered hit or session_event_search with the session ID to check for later corrections.',
+        'One match per session. Open numbered hits with session_event_read. Check corrections with session_event_search.',
       )
     if (page.truncated || page.next) parts.push(HISTORY_NARROW)
   }
