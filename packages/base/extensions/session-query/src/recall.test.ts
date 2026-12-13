@@ -21,6 +21,7 @@ import {
   createSessionQueryExtension,
   sessionEventReadTool,
   sessionEventSearchTool,
+  sessionEventTraceTool,
   sessionRecallTool,
   sessionSearchTool,
 } from './index.js'
@@ -303,6 +304,74 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
       expect(quote.startsWith('tool: ')).toBe(true)
       checkFrame(quote.slice('tool: '.length))
     }
+    ledger.exec(`
+      INSERT INTO events VALUES
+        ('peer',6,'t','p5','assistant/message','model','trusted',NULL,'{"content":[{"type":"thinking","text":"hiddenneedle","signature":"silentsig"},{"type":"text","text":"visibleanswer"}],"stopReason":"end_turn"}'),
+        ('peer',7,'t','p6','assistant/output','model','trusted',NULL,'{"state":"interrupted","content":[{"type":"thinking","text":"interruptneedle"},{"type":"text","text":"partialanswer"}]}'),
+        ('peer',8,'t','p7','assistant/message','system','trusted','[6]','{"content":[{"type":"text","text":"checkpointname"}],"stopReason":"end_turn"}')
+    `)
+    const eventWindow = (seq: number, params = {}) =>
+      sessionEventReadTool.execute({ sessionId: 'peer', seq, ...params }, ctx).then(text)
+    const readings = {
+      target: await eventWindow(6),
+      targetInDialogue: await eventWindow(6, { neighbors: 'messages' }),
+      events: await eventWindow(8, { before: 2 }),
+      dialogue: await eventWindow(8, { before: 1, neighbors: 'messages' }),
+      interruption: await eventWindow(7),
+      trace: text(await sessionEventTraceTool.execute({ sessionId: 'peer', seq: 8 }, ctx)),
+      search: text(await sessionSearchTool.execute({ query: 'visibleanswer' }, ctx)),
+      recall: text(await sessionRecallTool.execute({ query: 'visibleanswer' }, ctx)),
+      inside: text(await sessionEventSearchTool.execute({ sessionId: 'peer', query: 'visibleanswer' }, ctx)),
+    }
+    for (const [name, value] of Object.entries(readings)) {
+      const normalized = value.replaceAll('[', '').replaceAll(']', '')
+      const forbidden = /hiddenneedle|interruptneedle|silentsig/.test(normalized)
+      const visible = normalized.includes(name === 'interruption' ? 'partialanswer' : 'visibleanswer')
+      expect.soft({ forbidden, visible }, name).toEqual({ forbidden: false, visible: true })
+    }
+    for (const [name, value] of Object.entries({
+      search: text(await sessionSearchTool.execute({ query: 'hiddenneedle' }, ctx)),
+      recall: text(await sessionRecallTool.execute({ query: 'hiddenneedle' }, ctx)),
+      interrupted: text(await sessionSearchTool.execute({ query: 'interruptneedle' }, ctx)),
+    })) {
+      expect.soft(value.includes('session peer'), name).toBe(false)
+    }
+    ledger.exec(`
+      INSERT INTO events VALUES
+        ('peer',9,'t','p9','x/core/context-summary','system','trusted',NULL,'{"summary":{"modelBlock":{"text":"summaryanswer"},"private":{"text":"internalneedle"}}}'),
+        ('peer',10,'t','p10','assistant/message','model','trusted',NULL,'{"content":[{"type":"thinking","text":"brokenneedle"}'),
+        ('peer',11,'t','p11','assistant/message','model','trusted',NULL,'{"content":[{"type":"thinking","text":"onlyneedle"}]}')
+    `)
+    const addAnswer = ledger.prepare(
+      "INSERT INTO events VALUES('peer',?,'t',?,'assistant/message','model','trusted',NULL,?)",
+    )
+    addAnswer.run(
+      12,
+      'p12',
+      JSON.stringify({
+        content: [
+          { type: 'thinking', text: 'oversizeneedle'.repeat(3000) },
+          { type: 'text', text: 'tailanswer' },
+        ],
+      }),
+    )
+    addAnswer.run(
+      13,
+      'p13',
+      JSON.stringify({ content: [{ type: 'text', text: 'x'.repeat(1022) + '🌿tail' }] }),
+    )
+    const summary = await eventWindow(9)
+    expect(summary).toContain('summaryanswer')
+    expect(summary).not.toContain('internalneedle')
+    expect(await eventWindow(10)).toContain('Unreadable event')
+    expect(await eventWindow(11)).not.toContain('onlyneedle')
+    const truncated = await eventWindow(12)
+    expect(truncated).toContain('tailanswer')
+    expect(truncated).toContain('[truncated]')
+    expect(truncated.includes('oversizeneedle')).toBe(false)
+    const preview = await eventWindow(12, { after: 1, neighbors: 'messages' })
+    expect(preview.includes('#13 assistant/message')).toBe(true)
+    expect(Buffer.from(preview).toString('utf8')).toBe(preview)
   } finally {
     closeSessionQuery()
     rmSync(dir, { recursive: true, force: true })

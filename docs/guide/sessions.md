@@ -74,6 +74,10 @@ By default, `before` and `after` on `session_event_read` count individual events
 
 When an event, citation or trace returns historical text, the model receives it as quoted data, including after compaction. Reading a past instruction grants no new permission. This framing leaves the original record and its version unchanged.
 
+When searching assistant replies and reading events through the model's history tools, you get the displayable text. Private output and signatures stay out of search results and message previews. A shortened or unreadable event is labeled. The event version continues to identify the recorded body. The original ledger and authorized audit reads stay unchanged.
+
+The first sync after upgrading refreshes a session's cached search text. Switching between application versions on the same index can trigger another refresh.
+
 A short reference such as `r1.1.1` belongs to its session view. Another branch may have assigned the same number to a different passage. Use `session_ref_read` with `mode: "snapshot"` for a citation from this view. To reopen a previously read passage, pass its returned `version` as `expectedVersion` on the first call. A mismatch returns `VERSION_MISMATCH` without the passage. For the next page pass only the returned `cursor`. A bare number from another view cannot establish the source. A snapshot proves what was recorded then. Use a fresh authorized observation to verify a current value.
 
 <a id="导出与导入"></a>

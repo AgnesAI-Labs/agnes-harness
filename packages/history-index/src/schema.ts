@@ -31,7 +31,16 @@ function pragmaNumber(db: DatabaseSync, name: 'application_id' | 'user_version')
 function isCurrent(db: DatabaseSync, applicationId: number): boolean {
   return (
     pragmaNumber(db, 'application_id') === applicationId &&
-    pragmaNumber(db, 'user_version') === SCHEMA_VERSION
+    pragmaNumber(db, 'user_version') === SCHEMA_VERSION &&
+    // Recreating a missing FTS table alone would leave a current watermark
+    // over an empty index. Rebuild the owned projection in that case.
+    Number(
+      db
+        .prepare(
+          "SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('sessions','docs','meta','docs_fts','docs_en')",
+        )
+        .get()?.n,
+    ) === 5
   )
 }
 

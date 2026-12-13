@@ -81,7 +81,12 @@ it('uses a single physical document for nested forks, bounds all event reads and
       ],
     })
     event('reports', 8, 'x/core/compaction-begin', {})
-    event('reports', 9, 'assistant/message', { text: 'Earlier reports' })
+    event('reports', 9, 'assistant/message', {
+      content: [
+        { type: 'thinking', text: 'unpublishedneedle', signature: 'opaqueproof' },
+        { type: 'text', text: 'Earlier reports' },
+      ],
+    })
     event('reports', 10, 'x/core/compaction-end', {})
     event('reports', 11, 'user/message', { ...body('stillvisible'), privateField: 'internalonly' })
     start('inspection', 'reports', 11)
@@ -247,6 +252,17 @@ it('uses a single physical document for nested forks, bounds all event reads and
       expect((await search('stillvisible', afterCompact)).items).toMatchObject([
         { sessionId: 'reports', seq: 11 },
       ])
+      expect((await search('unpublishedneedle', reports, 'reports')).items).toEqual([])
+      const visibleAnswer = await search('Earlier reports', reports, 'reports')
+      expect(visibleAnswer.items).toMatchObject([{ seq: 9 }])
+      expect(visibleAnswer.items[0]?.snippet).not.toContain('unpublishedneedle')
+      expect(
+        (await search('Earlier reports', { ...reports, authorizeEvent: (_, seq) => seq !== 9 }, 'reports'))
+          .items,
+      ).toEqual([])
+      await expect(
+        search('Earlier reports', { ...reports, verifyDelivery: async () => false }, 'reports'),
+      ).rejects.toMatchObject({ code: 'DENIED' })
       expect((await search('交接地点', inspection)).items).toMatchObject([{ seq: 3 }])
       expect((await search('交接地点', inspection, '', 3)).items).toEqual([])
       expect((await search('交接地点', reports, '', 3)).items).toEqual([])

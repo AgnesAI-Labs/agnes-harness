@@ -2,11 +2,14 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { HistoryIndexError } from './errors.js'
+import { displayedData } from './model-body.js'
 import { eventBody, extractText, projectionHash, type TextBlock } from './text.js'
 
 const TITLE_EVENT = 'x/host/session-title'
 
 export type SessionBasis = {
+  /** Reindex cached text once, even if the ledger head has not advanced. */
+  displayText: 1
   format: number
   incarnation: string | null
   boundary: number | null
@@ -349,7 +352,7 @@ function project(
   const packed = eventBody(raw)
   const title = e.type === TITLE_EVENT ? generatedTitle(e.data, e.origin, e.trust) : undefined
   return {
-    text: e.data === undefined ? '' : extractText(e.data, coverage),
+    text: e.data === undefined ? '' : extractText(displayedData(e.type, e.data), coverage),
     body: packed.body,
     truncated: packed.truncated,
     sources,
@@ -469,6 +472,7 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Ledger
       row.head_version === 1 && Number.isSafeInteger(row.head_seq) ? { head: row.head_seq as number } : {}
     const start = creation?.get(row.session_key, (row.boundary ?? 0) + 1, row.session_key)?.id
     const basis: SessionBasis = {
+      displayText: 1,
       format: row.format === 1 && !legacy(row.session_key) ? 0 : row.format,
       incarnation: typeof start === 'string' ? start : null,
       boundary: row.boundary,

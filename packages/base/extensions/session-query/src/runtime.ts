@@ -16,6 +16,7 @@ import {
   type HistoryView,
   historyIdentity,
   type LineageNode,
+  modelEventBody,
   type StoredEvent,
 } from '@agnes/history-index'
 
@@ -176,7 +177,8 @@ function renderNode(node: LineageNode): string {
 }
 
 function brief(event: StoredEvent, limit = 160): string {
-  const text = event.text.length > limit ? `${event.text.slice(0, limit - 1)}…` : event.text
+  const end = /[\uDC00-\uDFFF]/u.test(event.text[limit - 1] ?? '') ? limit - 2 : limit - 1
+  const text = event.text.length > limit ? `${event.text.slice(0, end)}…` : event.text
   return `#${event.seq} ${event.type} ${text}`.trim()
 }
 
@@ -326,7 +328,7 @@ export function runSessionEventRead(
       `event ${read.event.sessionId} #${read.event.seq} ${read.event.type}`,
       `freshness: ${scoped ? 'historical' : 'unknown'}\nversion: ${version}`,
       ...(read.event.ts ? ['recorded: ' + read.event.ts] : []),
-      read.event.body,
+      modelEventBody(read.event),
       ...(scoped ? ['generation: ' + index.generation()] : []),
     ]
     if (read.event.truncated) lines.push('[truncated]')

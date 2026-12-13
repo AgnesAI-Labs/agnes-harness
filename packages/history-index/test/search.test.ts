@@ -303,6 +303,77 @@ describe('history index', () => {
     }
   })
 
+  it('rebuilds a cached assistant projection without changing the audit event', () => {
+    const { dir, index, access } = openSeed((root) => {
+      using db = new DatabaseSync(join(root, 'sessions.db'))
+      db.exec(`
+        INSERT INTO events VALUES ('peer',3,'t','p3','assistant/message','model','trusted',NULL,
+          '{"text":"hiddenneedle visibleanswer"}')
+      `)
+    })
+    const path = join(dir, 'history-index.db')
+    const target = {
+      access,
+      kind: 'search' as const,
+      sessionId: 'peer',
+      query: 'hiddenneedle',
+      title: '',
+      workspace: '',
+      omitSelf: false,
+    }
+    expect(index.query(target).items).toHaveLength(1)
+    index.close()
+    const raw = JSON.stringify({
+      content: [
+        { type: 'thinking', text: 'hiddenneedle', signature: 'silentsig' },
+        { type: 'text', text: 'visibleanswer' },
+      ],
+    })
+    // Simulate the cache created by the old extractor, with an unchanged head.
+    {
+      using db = new DatabaseSync(join(dir, 'sessions.db'))
+      db.prepare("UPDATE events SET data=? WHERE session_key='peer' AND seq=3").run(raw)
+      using cache = new DatabaseSync(path)
+      cache.exec("UPDATE sessions SET basis=json_remove(basis,'$.displayText') WHERE session_id='peer'")
+    }
+    const check = () => {
+      const next = openHistoryIndex(path)
+      indexes.push(next)
+      return next
+    }
+    const stale = check()
+    expect(() => stale.readEvent(access, 'peer', 3, 0, 0)).toThrowError(new HistoryIndexError('DENIED'))
+    stale.sync(dir)
+    expect(stale.query(target).items).toHaveLength(0)
+    expect(stale.query({ ...target, query: 'visibleanswer' }).items).toHaveLength(1)
+    const excerpt = stale.referenceExcerpt(access, 'peer')
+    expect(excerpt.text).toContain('visibleanswer')
+    expect(excerpt.text).not.toContain('hiddenneedle')
+    stale.close()
+    const reopened = check()
+    reopened.sync(dir)
+    expect(reopened.query(target).items).toHaveLength(0)
+    const audit = { kind: 'local' as const, principal: 'owner-a', workspaces: ['/work/a'] }
+    expect(reopened.readEvent(audit, 'peer', 3, 0, 0).event.body).toBe(raw)
+    const listed = reopened.query({ ...target, access: audit, sessionId: '', query: 'visibleanswer' })
+    expect(listed.items).toMatchObject([{ sessionId: 'peer', seq: 3 }])
+    expect(listed.items[0]?.snippet).not.toContain('hiddenneedle')
+    expect(() => reopened.readEvent(access, 'other-owner', 2, 0, 0)).toThrowError(
+      new HistoryIndexError('DENIED'),
+    )
+    reopened.close()
+    // Simulate a damaged derived index that must be rebuilt from the intact ledger.
+    {
+      using cache = new DatabaseSync(path)
+      cache.exec('DROP TABLE docs_fts')
+    }
+    const rebuilt = check()
+    rebuilt.sync(dir)
+    expect(rebuilt.query(target).items).toHaveLength(0)
+    expect(rebuilt.query({ ...target, query: 'visibleanswer' }).items).toHaveLength(1)
+    expect(rebuilt.readEvent(audit, 'peer', 3, 0, 0).event.body).toBe(raw)
+  })
+
   it('reads the legacy authorization and event from the same snapshot during v2 replacement', () => {
     const { dir, index, access } = openSeed()
     using writer = new DatabaseSync(join(dir, 'history-index.db'))

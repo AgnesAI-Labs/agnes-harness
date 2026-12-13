@@ -762,7 +762,8 @@ export class HistoryIndex {
              WHEN 'array' THEN NOT EXISTS (
                SELECT 1 FROM json_each(body,'$.content') part
                WHERE CASE WHEN part.type = 'object' THEN
-                 json_extract(part.value,'$.type') IS NOT 'text'
+                 (json_extract(part.value,'$.type') IS NOT 'text'
+                   AND (docs.type <> 'assistant/message' OR json_extract(part.value,'$.type') IS NOT 'thinking'))
                  OR json_type(part.value,'$.reference') IS NOT NULL
                ELSE 1 END
              )
@@ -827,7 +828,7 @@ function visibility(access: HistoryAccess, scoped: boolean): { sql: string; para
     }
   }
   return {
-    sql: `${legacy('s')} AND EXISTS (SELECT 1 FROM sessions v WHERE v.session_id=? AND ${legacy('v')}) AND (s.session_id = ? OR (? <> '' AND s.workspace = ? AND (s.principal IS NULL OR s.principal = ?)))`,
+    sql: `json_extract(s.basis,'$.displayText')=1 AND ${legacy('s')} AND EXISTS (SELECT 1 FROM sessions v WHERE v.session_id=? AND ${legacy('v')}) AND (s.session_id = ? OR (? <> '' AND s.workspace = ? AND (s.principal IS NULL OR s.principal = ?)))`,
     params: [access.self, access.self, access.workspace, access.workspace, access.principal],
   }
 }

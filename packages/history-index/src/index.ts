@@ -10,6 +10,7 @@ export {
   HistoryIndexError,
 } from './errors.js'
 export { historyIdentity, readSideTables, type SideTables } from './ledger.js'
+export { modelEventBody } from './model-body.js'
 export type { HistoryView } from './recall.js'
 export {
   type EventTrace,
