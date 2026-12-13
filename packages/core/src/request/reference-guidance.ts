@@ -345,5 +345,5 @@ export async function referenceGuidance(
     : remaining.length
       ? `Possible citation by wording ${remaining.join(' ')}. Check visible corrections first. For missing evidence or explicit verification, read the relevant snapshot in this branch.`
       : 'Check the passage already read against visible corrections. Continue only for a specific missing detail.'
-  return { prefix, text }
+  return { prefix, text, unmatched: !matches.length && !requested.size }
 }

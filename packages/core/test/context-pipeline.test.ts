@@ -111,12 +111,23 @@ function historyReaders() {
 }
 
 it('locates omitted portions of a quoted message without reintroducing private text', async () => {
+  const registry = historyReaders()
+  const base = readTool() as ToolDef
+  registry.add(
+    {
+      ...base,
+      name: 'session_ref_read',
+      meta: { ...base.meta, requiresApproval: 'never' },
+      parameters: Type.Object({ ref: Type.String() }),
+    },
+    { source: 'agnes/session-query', trust: 'builtin', packageIdentity: '@agnes/base' },
+  )
   const {
     session: s,
     fake,
     log,
   } = await fixture([textTurn('Noted.'), textTurn('Additional notes. '.repeat(140)), textTurn('Noted.')], {
-    deps: { registry: historyReaders(), bindHistoryTool: () => ({}) },
+    deps: { registry, bindHistoryTool: () => ({}) },
   })
   const signal = new AbortController().signal
   const ask = async (text: string) => {
@@ -159,9 +170,13 @@ it('locates omitted portions of a quoted message without reintroducing private t
   const quoted = await ask('What did we say about SVC-2001?')
   expect(quoted).toContain(lead)
   expect(quoted).not.toContain(location)
-  const omitted = await ask('What did we say about SVC-2874?')
+  const verify = '请回查之前的对话，核对原文，SVC-2874 怎么处理？'
+  const omitted = await ask(verify)
   expect(omitted).not.toContain('private addendum')
   expect(omitted).toContain(location)
+  expect(omitted).toMatch(/session_event_search.*seq.*query/)
+  expect(omitted).not.toContain('No clear wording match')
+  expect(await ask('请回查之前的对话，核对原文，SVC-3094 怎么处理？')).toContain('No clear wording match')
   expect(await ask('In our earlier conversation, what was the “private addendum”?')).toContain(location)
   expect(await ask('What did we say about SVC-2222?')).toContain(location)
   const report = 'Which filing key was listed for winter-wind in the provided report?'
@@ -200,6 +215,9 @@ it('locates omitted portions of a quoted message without reintroducing private t
     ctx.purpose === 'search' ? { allow: false } : authorize(ctx, deps, snapshot)
   expect(await ask('What did we say about SVC-2874?')).not.toContain(location)
   expect(await ask(report)).not.toContain(location)
+  const denied = await ask(verify)
+  expect(denied).not.toContain(location)
+  expect(denied).not.toContain('J-48')
 })
 
 it('offers bounded positions only for authorized, compacted messages in an explicit history request', async () => {

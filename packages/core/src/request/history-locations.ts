@@ -215,16 +215,10 @@ export async function historyLocationNote(
         text: `The search phrase occurs in an earlier visible ${role} message. Recheck it and later corrections. Answer from them if sufficient. Honor explicit verification requests. Use a known locator or a new lead for missing evidence, otherwise report the gap.`,
       }
   }
+  const tip = canSuggest
+    ? await referenceGuidance(s, history, surface, trigger, !!miss, canSuggest, !offered.includes(reader))
+    : undefined
   if (canSuggest) {
-    const tip = await referenceGuidance(
-      s,
-      history,
-      surface,
-      trigger,
-      !!miss,
-      canSuggest,
-      !offered.includes(reader),
-    )
     const quotedData = !retrieving && !term && model && visiblePassages(s, history, surface, trigger, model)
     if (quotedData)
       return {
@@ -234,18 +228,20 @@ export async function historyLocationNote(
           (tip?.text ?? ''),
         quotedData,
       }
-    if (tip) return tip
+    // A miss among visible citations does not rule out an authorized
+    // match in an omitted part of the original message.
+    if (tip && !tip.unmatched) return tip
   }
   // Keep the event hint for a describe round trip only.
-  if (!term || retrieving || (s.op()?.step ?? 0) > 1 || !/^[\w.:-]{1,128}$/u.test(history.session)) return
+  if (!term || retrieving || (s.op()?.step ?? 0) > 1 || !/^[\w.:-]{1,128}$/u.test(history.session)) return tip
   const eventReader = 'session_event_read'
   const search = 'session_event_search'
   const readKey = available(eventReader)
   const searchKey = available(search)
-  if (!readKey || !searchKey) return
+  if (!readKey || !searchKey) return tip
   const current = () => active(eventReader) === readKey && active(search) === searchKey
   const hits = await history.searchLocations(current, () => locations(history, surface, trigger, term))
-  if (!hits) return
+  if (!hits) return tip
   if (hits.length === 1) {
     for (const node of surface) {
       if (!node.masked) continue
