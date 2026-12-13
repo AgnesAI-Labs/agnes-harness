@@ -126,8 +126,16 @@ async function queryHistory(
 }
 
 function renderItems(items: HistoryItem[], withSeq: boolean): string {
+  const labels = {
+    events: 'Event matches',
+    wording: 'Matches the current prompt wording',
+    derived: 'Derived records',
+    inbox: 'Queued inputs',
+  }
   return items
-    .map((item) => {
+    .map((item, i) => {
+      const group = item.group && item.group !== items[i - 1]?.group ? labels[item.group] + '\n' : ''
+      const details = item.group && i > 0 ? '' : `\ntitle: ${item.title}\nworkspace: ${item.workspace}`
       const head =
         withSeq && item.seq !== undefined
           ? `session ${item.sessionId} #${item.seq} ${item.type ?? ''}`
@@ -136,7 +144,7 @@ function renderItems(items: HistoryItem[], withSeq: boolean): string {
       // but never invent an event for a title-only match.
       const event = !withSeq && item.seq !== undefined ? `\nevent: #${item.seq} ${item.type ?? ''}` : ''
       const time = item.seq !== undefined && item.ts ? `\nrecorded: ${item.ts}` : ''
-      return `${head}\ntitle: ${item.title}\nworkspace: ${item.workspace}\nmatch: ${item.snippet}${event}${time}`
+      return `${group}${head}${details}\nmatch: ${item.snippet}${event}${time}`
     })
     .join('\n\n')
 }
@@ -240,7 +248,11 @@ export function runSessionEventSearch(
       workspace: '',
       sessionId,
       omitSelf: false,
-      ...(seq !== undefined ? { seq } : {}),
+      ...(seq !== undefined
+        ? { seq }
+        : sessionId === access.self
+          ? { eventTurn: ctx.session.turn ?? 0 }
+          : {}),
       limit: 20,
     })
     return renderPage(page, 'events')

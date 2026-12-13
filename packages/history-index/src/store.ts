@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { backfillCjk } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
 import { physicalProjectionHash, SourceWatch, sourceStamp, withLegacyIdentities } from './ledger.js'
-import { type PhysicalOwner, SearchPassages } from './passages.js'
+import { eventPage, type PhysicalOwner, SearchPassages } from './passages.js'
 import { type HistoryView, inHistoryView, recallEvents } from './recall.js'
 import { DIRECTORY_APPLICATION_ID, EXPLICIT_APPLICATION_ID, prepareSchema } from './schema.js'
 import { syncLedger, TITLE_SEQ } from './sync.js'
@@ -28,6 +28,7 @@ export type HistoryItem = {
   title: string
   workspace: string
   snippet: string
+  group?: 'events' | 'wording' | 'derived' | 'inbox'
   ts: string
   seq?: number
   type?: string
@@ -52,6 +53,8 @@ export type HistoryQuery = {
   omitSelf: boolean
   /** When omitting the caller, still match original events replaced by compaction on this lane. */
   compactedSelfLane?: string
+  /** Optional presentation only for the active session tool. Not used for cursor queries. */
+  eventTurn?: number
   beforeSeq?: number
   /** Narrow a literal search to one event in the named session. Never expands its visibility. */
   seq?: number
@@ -92,16 +95,7 @@ export type EventTrace = {
   citedBy: StoredEvent[]
 }
 
-type HitRow = {
-  sessionId: string
-  seq: number
-  ts: string
-  type: string
-  text: string
-  snippet: string
-  title: string
-  workspace: string
-}
+type HitRow = HistoryItem & { seq: number; type: string; text: string; priority: number }
 
 function tighten(path: string): void {
   try {
@@ -487,11 +481,15 @@ export class HistoryIndex {
     const visible = visibility(request.access, this.viewEpoch !== undefined)
     const params: Array<string | number> = [phrase, request.sessionId ? 1 : TITLE_SEQ, ...visible.params]
     const filters = this.eventFilters(request, params)
+    const ranking =
+      this.passages?.target === request.sessionId
+        ? this.passages.passages.eventRanking(request, params)
+        : undefined
     // Materialize FTS auxiliaries in their MATCH context. Pick the first hit per session before
     // applying the page boundary so a session with many matches cannot crowd out later sessions.
     let candidates = `SELECT e.session_id AS sessionId, e.seq, e.ts, e.type, substr(e.text,1,160) AS text,
       snippet(docs_fts, 0, '[', ']', '…', 12) AS snippet, s.title, s.workspace,
-      1+e.derived AS priority, (length(e.text)-length(highlight(docs_fts,0,'[',']'))) AS score, length(e.text) AS width FROM docs_fts
+      ${ranking ?? '1+e.derived'} AS priority, (length(e.text)-length(highlight(docs_fts,0,'[',']'))) AS score, length(e.text) AS width FROM docs_fts
       JOIN docs e ON e.rowid=docs_fts.rowid JOIN sessions s ON s.session_id=e.session_id
       WHERE docs_fts MATCH ? AND e.seq>=? AND ${visible.sql}${filters}`
     if (!request.sessionId) {
@@ -500,7 +498,7 @@ export class HistoryIndex {
         s.title, s.title, s.title, s.workspace, 0, 0, length(s.title) FROM sessions s
         WHERE s.title LIKE ? ESCAPE '\\' AND ${visible.sql}${this.filters(request, params)}`
     }
-    const order = 'priority, score, width, ts, sessionId, seq'
+    const order = ranking ? 'priority, seq DESC' : 'priority, score, width, ts, sessionId, seq'
     // The inbox often duplicates the accepted message a few events earlier.
     // Prefer a usable event on equal matches, without hiding pending messages.
     const perSession = "priority, score, width, (type = 'inbox'), ts, seq"
@@ -513,9 +511,11 @@ export class HistoryIndex {
         SELECT * FROM (${grouped}) ORDER BY ${order} LIMIT ? OFFSET ?`)
         .all(...params, limit + 1, offset) as HitRow[]
       if (
-        // The question itself may be an indexed hit. Fill spare places in
-        // a session's first page with earlier matches beyond the prefix.
-        (!rows.length || (request.sessionId && request.seq === undefined && rows.length < limit)) &&
+        // Repeated questions can fill the entire index page. The active
+        // session tool ranks deep matches before applying its display limit.
+        (ranking ||
+          !rows.length ||
+          (request.sessionId && request.seq === undefined && rows.length < limit)) &&
         !request.cursor &&
         this.passages &&
         request.access.kind === 'caller' &&
@@ -535,8 +535,9 @@ export class HistoryIndex {
           where,
           values,
           !request.sessionId,
-          limit,
+          ranking ? HISTORY_FETCH_CAP : limit,
         )
+        if (ranking) return eventPage(rows.map(toItem), rows, deeper, limit, this.generation())
         const indexed = new Set(rows.map((r) => r.seq))
         const items = [
           ...rows.map(toItem),

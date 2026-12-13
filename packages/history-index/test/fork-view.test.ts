@@ -68,6 +68,33 @@ it('uses a single physical document for nested forks, bounds all event reads and
     // The indexed 4,000-unit prefix ends inside a surrogate pair.
     const lead = '报告 🌳 '.repeat(6100)
     const body = (tail: string) => ({ content: [{ type: 'text', text: lead + tail + lead }] })
+    // A long original, an independent tool receipt, an earlier search, a
+    // later correction and repeated user input all contain the same term.
+    start('record', null, 0)
+    const prompt = { kind: 'prompt', content: [{ type: 'text', text: 'Find the quartz entry.' }] }
+    event('record', 2, 'user/message', body('Quartz observed at the first site.'))
+    event('record', 3, 'tool/result', { text: 'Quartz instrument reading.' })
+    event('record', 4, 'tool/result', { text: 'Quartz retrieved previously.' })
+    event('record', 5, 'inbox', prompt)
+    event('record', 6, 'user/message', prompt)
+    event('record', 7, 'turn/start', { turn: 1, trigger: 'prompt' })
+    event('record', 8, 'turn/end', { turn: 1 })
+    event('record', 9, 'user/message', { text: 'Quartz now at the second site.' })
+    event('record', 10, 'turn/start', { turn: 2, trigger: 'prompt' })
+    event('record', 11, 'turn/end', { turn: 2 })
+    event('record', 12, 'inbox', prompt)
+    event('record', 13, 'user/message', prompt)
+    event('record', 14, 'request/header', {})
+    event('record', 15, 'turn/start', { turn: 3, trigger: 'prompt' })
+    for (let i = 16; i <= 40; i++) event('record', i, 'inbox', prompt)
+    event('record', 41, 'user/message', { text: 'Quartz private lane.' }, 'other')
+    event('record', 42, 'user/message', { text: 'Quartz after cut.' })
+    event('record', 43, 'user/message', {
+      content: [{ type: 'text', text: 'Citrine old.' + lead + 'Citrine new.' }],
+    })
+    db.exec(`UPDATE events SET origin='principal' WHERE session_key='record' AND type='user/message';
+      UPDATE events SET origin='tool:measure' WHERE session_key='record' AND seq=3;
+      UPDATE events SET origin='tool:session_event_search' WHERE session_key='record' AND seq=4`)
     start('reports', null, 0)
     event('reports', 2, 'user/message', body('北站 复核地点 样本柜 A12'))
     event('reports', 3, 'user/message', body('南站 交接地点 样本柜 B13'))
@@ -292,6 +319,65 @@ it('uses a single physical document for nested forks, bounds all event reads and
       expect((await search('交接地点', question, 'reports', undefined, 15)).items).toMatchObject([
         { seq: 15 },
       ])
+      const record = (cut: number) => ({ ...scope('record', cut), incarnation: id('record', 1) })
+      const events = (v: HistoryView, extra: Partial<import('../src/index.js').HistoryQuery> = {}) =>
+        idx.withView(v, v.session, () =>
+          idx.query({
+            access: { ...access, self: v.session },
+            kind: 'search',
+            query: 'Quartz',
+            title: '',
+            workspace: '',
+            sessionId: v.session,
+            omitSelf: false,
+            eventTurn: 3,
+            ...extra,
+          }),
+        )
+      const [plain, crowded, direct] = await Promise.all([
+        events(record(15)),
+        events(record(40)),
+        events(record(41), { seq: 4 }),
+      ])
+      expect(plain.items.map((x) => x.seq)).toEqual([2, 3, 9, 13, 6, 4, 12, 5])
+      expect(plain.items.filter((x) => x.group === 'wording').map((x) => x.seq)).toEqual([13, 6])
+      expect(plain.items.find((x) => x.seq === 4)?.group).toBe('derived')
+      expect(crowded.truncated).toBe(true)
+      expect(crowded.items).toHaveLength(20)
+      expect(crowded.items.slice(0, 3).map((x) => x.seq)).toEqual([2, 3, 9])
+      expect(crowded.items.every((item) => item.seq! < 41)).toBe(true)
+      expect(direct.items).toMatchObject([{ seq: 4 }])
+      expect(direct.items[0]?.group).toBeUndefined()
+      expect((await events(record(41), { seq: 41 })).items).toEqual([])
+      expect((await events(record(41))).items.every((hit) => hit.seq! < 41)).toBe(true)
+      const merged = await events(record(43), { query: 'Citrine' })
+      expect(merged.items).toMatchObject([{ seq: 43, snippet: expect.stringMatching(/old.*\n.*new/) }])
+      const denied = await events({ ...record(41), authorizeEvent: (_, seq) => seq !== 2 })
+      expect(denied.items.some((hit) => hit.seq === 2)).toBe(false)
+      await expect(events({ ...record(41), verifyDelivery: async () => false })).rejects.toMatchObject({
+        code: 'DENIED',
+      })
+      // Generic pagination and explicitly limited requests stay on their normal order.
+      const pages = (cursor?: string) =>
+        idx.withView(record(41), 'record', () =>
+          idx.query({
+            access: { ...access, self: 'record' },
+            kind: 'search',
+            query: 'Quartz',
+            title: '',
+            workspace: '',
+            sessionId: 'record',
+            omitSelf: false,
+            limit: 2,
+            ...(cursor ? { cursor } : {}),
+          }),
+        )
+      const eventFirst = await pages()
+      expect(eventFirst.next).toBeTruthy()
+      const second = await pages(eventFirst.next!)
+      expect(second.items).toHaveLength(2)
+      expect(new Set([...eventFirst.items, ...second.items].map((item) => item.seq)).size).toBe(4)
+      expect(eventFirst.items.every((item) => item.group === undefined)).toBe(true)
       // The cached projection still has to match the Host proof before a tail may be used.
       {
         using cache = new DatabaseSync(HistoryIndex.v2Path(dir))

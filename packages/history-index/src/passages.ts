@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { type ProjectionInput, physicalProjectionHash } from './ledger.js'
 import type { HistoryView } from './recall.js'
-import type { HistoryItem } from './store.js'
-import type { TextBlock } from './text.js'
+import type { HistoryItem, HistoryPage, HistoryQuery } from './store.js'
+import { HISTORY_TEXT_MAX, type TextBlock } from './text.js'
 
 type Passage = { digest: string; blocks: TextBlock[] }
 type Captured = {
@@ -66,14 +66,67 @@ export class SearchPassages {
   private blocksLeft = MAX_BLOCKS
   private unitsLeft = 1024 * 1024
   private limited = false
+  private input: { turn: number; text: string } | undefined
+
+  // Only prioritize the unpaged current-session tool. Input wording is a
+  // presentation cue, never permission to read another row.
+  eventRanking(request: HistoryQuery, params: (number | string)[]) {
+    if (
+      request.eventTurn === undefined ||
+      request.cursor ||
+      request.seq !== undefined ||
+      !request.sessionId ||
+      request.beforeSeq !== undefined ||
+      request.omitSelf ||
+      !/[\p{L}\p{N}]/u.test(request.query) ||
+      request.sessionId !== this.caller.session ||
+      request.access.kind !== 'caller' ||
+      request.access.self !== request.sessionId ||
+      request.access.workspace !== this.caller.workspace
+    )
+      return
+    params.unshift(this.input?.turn === request.eventTurn ? this.input.text : '')
+    return `CASE WHEN e.type='inbox' THEN 3 WHEN e.derived=1 THEN 2
+      WHEN e.type='user/message' AND e.truncated=0 AND e.text=? THEN 1 ELSE 0 END`
+  }
 
   constructor(private readonly caller: HistoryView) {}
 
   async project(view: HistoryView) {
     const passages = new Map<string, Passage>()
     const openings = new Set<string>()
+    let pending: string | null | undefined
     const keys = await view.projectAuthorized((event) => {
       const coverage = userText(event)
+      // Follow verified lane boundaries, not arithmetic on event numbers.
+      // Ignore ambiguous, multi-block or truncated inputs and subsequent steers.
+      if (view === this.caller) {
+        if (event.type === 'user/message' && (event.data as { kind?: string })?.kind !== 'runtime_context') {
+          this.input = undefined
+          const body = event.data as { content?: unknown[]; kind?: string }
+          const text =
+            coverage && coverage !== 'limited' && body?.content?.length === 1 && body.kind === 'prompt'
+              ? coverage.values().next().value?.text
+              : undefined
+          pending = pending === undefined && text && text.length < HISTORY_TEXT_MAX ? text.trim() : null
+        } else if (
+          event.type === 'turn/start' ||
+          event.type === 'turn/end' ||
+          event.type === 'session/start'
+        ) {
+          const data = event.data as { turn?: number; trigger?: string }
+          this.input =
+            event.type === 'turn/start' &&
+            event.origin === 'system' &&
+            event.trust === 'trusted' &&
+            data?.trigger === 'prompt' &&
+            data.turn &&
+            pending
+              ? { turn: data.turn, text: pending }
+              : undefined
+          pending = undefined
+        }
+      }
       const digest = physicalProjectionHash(event, coverage === 'limited' ? undefined : coverage)
       if (view === this.caller && event.type === 'x/core/compaction-begin') {
         if (openings.size < MAX_OPENINGS) openings.add(digest)
@@ -188,4 +241,35 @@ export class SearchPassages {
     }
     return { items, truncated }
   }
+}
+
+// This tool returns one bounded page, with no cursor. The physical view
+// resolves each sequence in its single session and lane to one owner.
+export function eventPage(
+  items: HistoryItem[],
+  rows: readonly { priority: number }[],
+  deep: Pick<HistoryPage, 'items' | 'truncated'>,
+  limit: number,
+  generation: number,
+): HistoryPage {
+  const groups = ['events', 'wording', 'derived', 'inbox'] as const
+  const sources = new Map<number, HistoryItem>()
+  const rest: HistoryItem[] = []
+  for (const [i, item] of items.entries()) {
+    item.group = groups[rows[i]!.priority]!
+    if (item.group === 'events') sources.set(item.seq!, item)
+    else rest.push(item)
+  }
+  for (const item of deep.items) {
+    if (item.seq === undefined) continue
+    const previous = sources.get(item.seq)
+    if (!previous) sources.set(item.seq, { ...item, group: 'events' })
+    else if (previous.sessionId === item.sessionId && previous.snippet !== item.snippet)
+      previous.snippet += '\nadditional match: ' + item.snippet
+  }
+  // Show the source and recent updates together. Order never asserts which one is current.
+  const events = [...sources.values()].sort((a, b) => a.seq! - b.seq!)
+  const truncated = deep.truncated || events.length + rest.length > limit
+  if (events.length > limit) events.splice(1, events.length - limit)
+  return { items: [...events, ...rest].slice(0, limit), truncated, generation }
 }
