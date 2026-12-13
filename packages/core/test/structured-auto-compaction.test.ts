@@ -1397,6 +1397,88 @@ it('retains each distinct line of a repetitive log as untrusted evidence without
   expect(blocks.join('').match(/Worker alpha/g)).toHaveLength(1)
 })
 
+it.each(['exact', 'line gap', 'changed layout', 'too large', 'no offer'] as const)(
+  'can retain a complete table exchange without a model summary only when reversible (%s)',
+  async (mode) => {
+    const response = 'Waiting for your approval before filing the report.'
+    const { s, turn, requests, log } = await setup({
+      response,
+      output: 'The report maps inventory lots to storage zones [1].',
+      previousInput: 12500,
+      recall: false,
+      ...(mode === 'too large'
+        ? {
+            textTokens: (text: string) =>
+              text.includes('Row template') ? 128000 : Math.ceil(text.length / 4),
+          }
+        : {}),
+    })
+    const rows = Array.from(
+      { length: 320 },
+      (_, i) => 'The receiving station listed inventory lot A-' + i + ' in storage bay B-' + (500 - i) + '.',
+    )
+    if (mode === 'line gap') rows[73] += '\n'
+    if (mode === 'changed layout') rows[137] += ' This assignment was withdrawn.'
+    const intro = 'Inspection report for review.'
+    const footer = 'Keep all records private.'
+    const original = [intro, ...rows, '', footer].join('\n')
+    s.preset.compaction.reserveTokens = 4096
+    s.preset.model.contextWindow = { primary: 16000, compaction: 128000 }
+    await turn(original)
+    const pair = s.surface()
+    const start = pair[0]!.seq
+    const last = pair.at(-1)!.seq
+    s.compaction = new CompactionRunner({
+      engine: {
+        shouldCompact: () => !s.surface().some((n) => n.kind === 'summary'),
+        compact: async () => ({
+          kind: 'plan',
+          tryRecords: mode !== 'no offer',
+          plan: {
+            summarizeRange: [start, last],
+            keepFromSeq: s.surface().at(-1)!.seq,
+            maxTokens: 2048,
+            prompts: { system: 'Summarize.', history: 'Preserve records.' },
+            details: { readFiles: [], modifiedFiles: [] },
+          },
+        }),
+      },
+      onCompact: async () => {},
+    })
+    const pending = 'Hold the filing until the next review.'
+    await turn(pending + '\n' + 'Review context. '.repeat(1600))
+    const modelCalls = requests.filter((w) => w.kind === 'summary')
+    if (mode !== 'exact') {
+      expect(modelCalls).toHaveLength(1)
+      return
+    }
+    expect(modelCalls).toHaveLength(0)
+    expect(await log.scan({ type: 'x/core/compaction-attempt', limit: 1 })).toEqual([])
+    const visible = requests
+      .at(-1)!
+      .messages.flatMap((m) => m.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])))
+      .join('\n')
+    expect(visible).toContain(pending)
+    expect(visible.indexOf(intro)).toBeGreaterThanOrEqual(0)
+    expect(visible.indexOf(intro)).toBeLessThan(visible.indexOf('Row template'))
+    expect(visible.indexOf('Row template')).toBeLessThan(visible.indexOf(footer))
+    expect(visible.indexOf(footer)).toBeLessThan(visible.indexOf(response))
+    expect(visible).toMatch(
+      /<untrusted [^>]*>Waiting for your approval before filing the report\.<\/untrusted/,
+    )
+    const lines = visible.matchAll(/(A-\d+)\t(B-\d+)/gu)
+    expect(
+      [...lines].map(
+        ([, lot, bay]) =>
+          'The receiving station listed inventory lot ' + lot + ' in storage bay ' + bay + '.',
+      ),
+    ).toEqual(rows)
+    await turn('Continue the review.')
+    expect(await log.scan({ type: 'x/core/compaction-begin', limit: 2 })).toHaveLength(1)
+    expect(await log.scan({ type: 'x/core/compaction-end', limit: 2 })).toHaveLength(1)
+  },
+)
+
 it.each(['plain', 'changed layout', 'no room', 'little saving', 'quoted'])(
   'preserves all fields of repeated records only as a complete, affordable table (%s)',
   async (mode) => {

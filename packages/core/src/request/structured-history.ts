@@ -166,6 +166,9 @@ export function structuredBlocks(
   const byId = new Map(summary.sourceBlocks.map((b) => [b.id, b]))
   const refBySource = new Map(summary.refTable.map((m) => [m.source, m.ref]))
   const marked = new Set(summary.modelBlock.markers)
+  const localTable =
+    summary.rendererVersion === '4' && summary.coverage.gaps.includes('deterministic-excerpt')
+  let insertAt = 0
   const links = new Map<string, { index: number; ref: string }[]>()
   for (const { source, quote, text, role, material, exactOwner, historical } of verifiedQuotes(
     history,
@@ -180,7 +183,7 @@ export function structuredBlocks(
       material ||
         historical ||
         source.trust !== 'trusted' ||
-        (summary.rendererVersion === '5' && role !== 'user'),
+        ((summary.rendererVersion === '5' || localTable) && role !== 'user'),
     )
     const ref = refBySource.get(source.id)
     if (history.recall && exactOwner && rendered === text && marked.has(source.id) && isShortRef(ref)) {
@@ -200,6 +203,7 @@ export function structuredBlocks(
         ': ' +
         rendered,
     )
+    if (localTable && material && quote.bytes[0] === 0) insertAt = output.length
   }
   const cited = (text: string) =>
     history.recall
@@ -228,7 +232,9 @@ export function structuredBlocks(
   if (summary.rendererVersion === '4') {
     const table = verifiedTable(history, throughSeq, summary)
     if (!table) denied()
-    output.push(wrap(cited(table), true))
+    const body = wrap(cited(table), true)
+    if (localTable) output.splice(insertAt, 0, body)
+    else output.push(body)
   }
   if (summary.effects.length)
     output.push(

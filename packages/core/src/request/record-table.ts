@@ -15,7 +15,7 @@ function cells(line: string) {
 /** Encode a contiguous series as one exact template plus its fields in
  * original order, preserving duplicate rows. No text from the question is
  * involved. The final projection, including framing, must still fit. */
-export function recordTable(
+export function tableLayout(
   history: ContextHistory,
   through: number,
   source: SourceBlock | Stored.SourceBlock,
@@ -74,7 +74,20 @@ export function recordTable(
     output.push(order.map((index) => row[index]).join('\t'))
   }
   const text = output.join('\n')
-  if (Buffer.byteLength(text) <= Math.min(65536, size / 2)) return text
+  if (Buffer.byteLength(text) <= Math.min(65536, size / 2)) {
+    // The ordinary table describes records. Replacing the entire message locally
+    // requires exact line separators as well, including the last line ending.
+    const exact =
+      lines
+        .slice(first, last)
+        .map((m) => m[0])
+        .join('\n') === doc.text.slice(start, end)
+    return { text, head, end: head + size, exact }
+  }
+}
+
+export function recordTable(...args: Parameters<typeof tableLayout>) {
+  return tableLayout(...args)?.text
 }
 
 export function verifiedTable(

@@ -303,6 +303,10 @@ export function documentOutline(issued: Issued, source: SourceBlock, allowance: 
 }
 
 function protectedQuotes(issued: Issued, gaps: Set<string>) {
+  if (issued.recordQuotes) {
+    gaps.add('abridged-document')
+    return issued.recordQuotes
+  }
   const quotes: StructuredSummaryV1['coreQuotes'][number][] = []
   const earlier = new Map<string, Declaration | null>()
   let opening = true

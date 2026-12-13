@@ -39,7 +39,7 @@ export function createDefaultCompactionEngine(
           const result = await plan(payload, { keepRecentTokens: input.budget.keepRecentTokens })
           if (prepared) return { ...prepared, fallbackPlan: result }
           if (!result) return null
-          // Offer Core a later boundary only for our own automatic plan. This
+          // Allow a lossless table or a later boundary only for our automatic plan. This
           // belongs to the engine result, never to a hook's supplied plan.
           if (
             plan === buildCompactionPlan &&
@@ -53,8 +53,14 @@ export function createDefaultCompactionEngine(
               true,
               activeOpening(input.conversation),
             )
-            if (last && last.keepFromSeq !== result.keepFromSeq)
-              return { kind: 'plan', plan: result, completedThrough: last.summarizeRange[1] }
+            return {
+              kind: 'plan',
+              plan: result,
+              tryRecords: true,
+              ...(last && last.keepFromSeq !== result.keepFromSeq
+                ? { completedThrough: last.summarizeRange[1] }
+                : {}),
+            }
           }
           return { kind: 'plan', plan: result }
         },

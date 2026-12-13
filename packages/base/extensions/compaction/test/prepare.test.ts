@@ -256,7 +256,7 @@ it('keeps the active turn and proposes a structured excerpt only for a cheap tra
       signal: new AbortController().signal,
       model: { summarize: async () => '' },
     }),
-  ).toMatchObject({ kind: 'plan', plan: { summarizeRange: [1, 2] }, completedThrough: 4 })
+  ).toMatchObject({ kind: 'plan', plan: { summarizeRange: [1, 2] }, completedThrough: 4, tryRecords: true })
   conversation[2] = {
     ...middle,
     data: {

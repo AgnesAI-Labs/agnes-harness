@@ -323,6 +323,7 @@ export type Issued = {
   visible: number
   archived: ReadonlyMap<number, string>
   snapshotSources?: ReadonlySet<number>
+  recordQuotes?: import('@agnes/core-common/context-pipeline').StructuredSummaryV1['coreQuotes'][number][]
   filePreviews?: ReadonlyMap<number, readonly (readonly [number, number])[]>
   approvals: ReturnType<typeof receiptApprovals>['approvals']
   protectedSpans: ReturnType<typeof receiptApprovals>['protectedSpans']
@@ -527,6 +528,11 @@ async function buildStructuredCandidate(
     refTable: [...refs].map(([source, ref], i) => ({ source, provisionalId: i + 1, ref })),
   }
   let final = plain
+  if (issued.recordQuotes) {
+    if (attemptIds.length || !verifiedTable(p.history, p.stamps.baseUpto, plain))
+      throw new CoreError('E_ENVELOPE', 'table changed')
+    final = { ...plain, rendererVersion: '4' }
+  }
   if (attemptIds.length && !plain.effects.length && plain.coverage.gaps.includes('abridged-document')) {
     const carried = previousLists(issued, refs)
     const refTable = [...plain.refTable]
@@ -565,11 +571,13 @@ async function buildStructuredCandidate(
       final.rendererVersion === '4' &&
       measured.before - measured.tokens < (issued.projectedSavings ?? 0) / 2
     ) {
+      if (issued.recordQuotes) throw new CoreError('E_BUDGET', 'table saves too little room')
       final = plain
       measured = await measureProjection(s, issued, final)
     }
   } catch (error) {
     if (
+      issued.recordQuotes ||
       final === plain ||
       !(error instanceof CoreError && error.code === 'E_BUDGET') ||
       (error.detail?.cut !== 'shorter' &&

@@ -700,7 +700,12 @@ export async function commitEngineReplacement(
     throw new CoreError('E_ENVELOPE', 'engine replacement is not smaller than the replaced context')
   const events = [
     beginEvent(s, attempt, {}, { mode: output.mode === 'elision' ? 'elided' : 'summary' }),
-    replaceEvent(s, attempt, text, output.mode === 'elision' ? 'system' : 'model'),
+    replaceEvent(
+      s,
+      attempt,
+      text,
+      output.mode === 'elision' || attempt.issued?.recordQuotes ? 'system' : 'model',
+    ),
     s.ev('x/core/compaction-end', { tokensAfter: 0 }, { ignorable: true }),
   ]
   return commitReplace(s, attempt, events, 1)

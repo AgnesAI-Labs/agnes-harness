@@ -34,6 +34,7 @@ import {
   fixedPrefixTokens,
 } from './gate.js'
 import { ensureRuntimePreload, estimateTokens, resolveModel, surfaceToolCalls } from './inference.js'
+import { closedTable } from './record-excerpt.js'
 import {
   budgetPlanning,
   citationCapacity,
@@ -324,7 +325,7 @@ async function selectOutput(
   base: Parameters<typeof commitEngineReplacement>[3],
 ): Promise<CompactionPlan | StepOutcome | null> {
   if (!output) return null
-  if (output.kind === 'plan') return output.plan
+  if (output.kind === 'plan') return (await closedTable(s, output, base)) ?? output.plan
   if (output.kind !== 'replacement') throw new CoreError('E_ENVELOPE', 'invalid compaction engine output')
   const ticket = base.issued?.plan.ticket
   if (ticket && (ticket.range.startSeq !== output.range[0] || ticket.range.endSeq !== output.range[1]))
