@@ -1,5 +1,4 @@
 import { type Bytes, isBytes, isShortRef } from '@agnes/core-common/context-pipeline'
-import { canonicalJson } from '@agnes/core-common/request/hash'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ToolCall, ToolResult, UserMessage } from '@agnes/protocol'
 import { confirmedDescribes } from '../execution/turn/tool-disclosure.js'
@@ -7,6 +6,7 @@ import type { SessionImpl } from '../step/session.js'
 import type { ContextHistory } from './context-history.js'
 import { sanitize } from './envelope.js'
 import { terms } from './rank-entries.js'
+import { citationBlock } from './structured-history.js'
 
 type Passage = { ref: string; bytes: Bytes }
 
@@ -28,6 +28,7 @@ function matchingReferences(history: ContextHistory, surface: readonly SurfaceNo
     remaining -= summary.modelBlock.text.length
     if (remaining < 0) return
     const refs = new Map(summary.refTable.map((entry) => [entry.source, entry.ref]))
+    const marked = new Set(summary.modelBlock.markers)
     const sources = new Map(summary.sourceBlocks.map((source) => [source.id, source]))
     const text = sanitize(summary.modelBlock.text).replace(
       /([.!?。！？])([ \t]*(?:\[\d+\][ \t]*)+)/gu,
@@ -41,10 +42,10 @@ function matchingReferences(history: ContextHistory, surface: readonly SurfaceNo
         const id = Number(match[1])
         const ref = refs.get(id)
         const source = sources.get(id)
-        if (!isShortRef(ref) || !source || !isBytes(source.bytes)) continue
+        if (!marked.has(id) || !isShortRef(ref) || !source || !isBytes(source.bytes)) continue
         // Slots are local to a view and issued in citation order. Neither slot
         // proximity nor the per-span version identifies a shared original.
-        const block = canonicalJson([source.origin, source.objectDigest, source.block])
+        const block = citationBlock(source)
         candidates.push({ block, passage: { ref, bytes: source.bytes }, words })
         for (const word of words) {
           const seen = frequency.get(word) ?? new Set<string>()
@@ -157,7 +158,7 @@ export function referenceGuidance(
   if (matches.some((group) => group.length > 1))
     return {
       prefix: 'History guidance. ',
-      text: `Possible citations by wording. Each line groups one source block by UTF-8 byte range (end exclusive).\n${remaining.join('\n')}\nCheck visible corrections first. Verify only needed passages with separate snapshot reads. Keep gaps explicit.`,
+      text: `Possible citations by wording. Each line shows one source block (UTF-8 bytes, end exclusive).\n${remaining.join('\n')}\nCheck later corrections first. Read needed snapshots separately. Each citation has its own version and page offsets. Keep gaps explicit.`,
     }
   const text = !matches.length
     ? 'No clear wording match among the visible citations. They cover selected passages only. Use visible messages and later corrections when sufficient. If evidence is missing, open a specific lead or report the gap. Avoid scanning unrelated citations.'

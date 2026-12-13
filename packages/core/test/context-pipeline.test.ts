@@ -306,6 +306,7 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   // stays between the delivery date and the exception in the original block.
   const order = ['Collect the café order. ', 'Delivery is Friday. ', 'Take notes. ', 'Hold for approval.']
   await ask('Check the renewal.', order.join(''))
+  const original = s.surface().find((n) => n.kind === 'user')?.seq
   const end = s.surface().find((n) => n.kind === 'assistant')!.seq
   await ask('Keep the follow-up.')
   s.compaction = new CompactionRunner({
@@ -341,6 +342,12 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   await ask('When was the blue cedar renewal requested?')
   const requests = fake.requests.slice(first).map((r) => JSON.stringify(r.messages))
   expect(requests[0]).not.toContain('Possible citation')
+  // Exact, already visible wording should lead straight to its issued passage,
+  // even before discovery. Neither an uncited sentence nor another block joins it.
+  expect(requests[0]).toContain(`[r1.1.3] user: ${order[0]}`)
+  expect(requests[0]).toContain(`[r1.1.4] user: ${order[1]}`)
+  expect(requests[0]).toContain(`[r1.1.2] user: ${order[3]}`)
+  expect(requests[0]).not.toMatch(/\[r1\.[^\]]+\] user: (Take notes|Check the renewal)/)
   expect(requests[1]).toContain('Possible citation by wording [r1.1.1]')
   expect(requests[2]).not.toContain('Possible citation')
   expect(requests[2]).toContain('Check the passage already read')
@@ -371,12 +378,22 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   await ask('Verify the original café order delivery exception.')
   const lastWire = () => JSON.stringify(fake.requests.at(-1)?.messages ?? [])
   const hint = () => lastWire().split('History guidance. ')[1] ?? ''
-  const offset = (n: number) => Buffer.byteLength(order.slice(0, n).join(''))
-  expect(hint()).toContain(
-    `[r1.1.3] 0..${offset(1)} [r1.1.4] ${offset(1)}..${offset(2)} (gap) [r1.1.2] ${offset(3)}..${offset(4)}`,
-  )
+  const bytes = Buffer.from(order.join(''))
+  const spans = [...hint().matchAll(/\[(r1\.\w+\.\d+)\] (\d+)\.\.(\d+)/g)]
+  const pieces = spans.map(([, ref = '', start, end]) => {
+    const byteBounds = [Number(start), Number(end)] as const
+    const piece = bytes.subarray(...byteBounds)
+    expect(log.contextRef('main', ref)).toMatchObject({
+      origin: { seq: original },
+      block: 1,
+      byteBounds,
+      spanSha: sha256Hex(piece),
+    })
+    return piece.toString()
+  })
+  expect(pieces).toEqual([order[0], order[1], order[3]])
+  expect(hint()).toContain('(gap)')
   expect(hint()).not.toContain('r1.1.1')
-  expect(hint().match(/\[r1\./g)).toHaveLength(3)
   scripts[fake.calls] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot' })
   scripts[fake.calls + 1] = textTurn('done')
   await ask('What was the exact café order delivery exception?')
@@ -398,6 +415,11 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   scripts[fake.calls + 1] = textTurn('done')
   await ask('Verify the blue cedar renewal using r1.1.1 from another session.')
   expect(JSON.stringify(fake.requests.at(-1)?.messages)).not.toContain('Possible citation')
+  s.d.contextRecall = false
+  await ask('Review the café order delivery exception.')
+  const blind = JSON.stringify(fake.requests.at(-1)?.messages[0])
+  expect(blind).toContain('user: Delivery is Friday.')
+  expect(blind).not.toContain('r1.')
   expect(JSON.stringify(await log.scan({ type: 'user/message', limit: 100 }))).not.toMatch(
     /Possible citation|No clear wording match/,
   )

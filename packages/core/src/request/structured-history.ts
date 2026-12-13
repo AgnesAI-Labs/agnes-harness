@@ -22,6 +22,12 @@ export function originalBlockBytes(block: { text: string }) {
 }
 const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
+// The physical event digest identifies the recorded version of the whole
+// block. Individual citations retain their own span hashes and read versions.
+export function citationBlock(source: Pick<SourceBlock, 'origin' | 'objectDigest' | 'block'>) {
+  return canonicalJson([source.origin, source.objectDigest, source.block])
+}
+
 // Host accepts two pages per snapshot and rolls the first page back to
 // a UTF-8 boundary. A 16 KiB span can therefore still need a third page.
 const defaultPageBytes = 1024
@@ -55,6 +61,9 @@ export function structuredBlocks(
   const zh = /^zh(?:-|$)/i.test(summary.language)
   const output: string[] = []
   const byId = new Map(summary.sourceBlocks.map((b) => [b.id, b]))
+  const refBySource = new Map(summary.refTable.map((m) => [m.source, m.ref]))
+  const marked = new Set(summary.modelBlock.markers)
+  const links = new Map<string, { index: number; ref: string }[]>()
   const ownerSpans = new Map<string, readonly (readonly [number, number])[]>()
   for (const quote of summary.coreQuotes) {
     const source = byId.get(quote.source)
@@ -102,6 +111,26 @@ export function structuredBlocks(
     }
     if (!material && quote.supersedes !== undefined)
       output.push((zh ? '更正来源 ' : 'Correction to source ') + quote.supersedes)
+    const text = decode.decode(bytes.subarray(...quote.bytes))
+    const rendered = wrap(text, material || source.trust !== 'trusted')
+    const ref = refBySource.get(source.id)
+    if (
+      history.recall &&
+      role === 'user' &&
+      row.event.actor.role === 'owner' &&
+      !material &&
+      source.trust === 'trusted' &&
+      rendered === text &&
+      quote.bytes[0] === source.bytes[0] &&
+      quote.bytes[1] === source.bytes[1] &&
+      marked.has(source.id) &&
+      isShortRef(ref)
+    ) {
+      const key = citationBlock(source)
+      const group = links.get(key) ?? []
+      group.push({ index: output.length, ref })
+      links.set(key, group)
+    }
     output.push(
       (material
         ? zh
@@ -111,10 +140,9 @@ export function structuredBlocks(
           ? { user: '委托人', tool: '工具', assistant: '助手' }[role]
           : role) +
         ': ' +
-        wrap(decode.decode(bytes.subarray(...quote.bytes)), material || source.trust !== 'trusted'),
+        rendered,
     )
   }
-  const refBySource = new Map(summary.refTable.map((m) => [m.source, m.ref]))
   const cited = (text: string) =>
     history.recall
       ? text.replace(/\[([0-9]+)\]/g, (_marker, n: string) => {
@@ -123,7 +151,17 @@ export function structuredBlocks(
           return '[' + ref + ']'
         })
       : text
-  output.push(wrap(cited(summary.modelBlock.text), true))
+  const modelText = wrap(cited(summary.modelBlock.text), true)
+  // Link already visible, exact quotes to the same citations as the summary.
+  // Keep the label outside the owner's words. Skip oversized groups as a unit.
+  let room = 8
+  for (const group of links.values()) {
+    if (group.length < 2 || group.length > room) continue
+    if (!group.every(({ ref }) => modelText.includes(`[${ref}]`))) continue
+    for (const { index, ref } of group) output[index] = `[${ref}] ${output[index]}`
+    room -= group.length
+  }
+  output.push(modelText)
   if (summary.rendererVersion === '2') {
     const frequencies = listFrequencies(history, throughSeq, summary)
     if (!frequencies) denied()
@@ -169,7 +207,7 @@ export function structuredBlocks(
         snapshotPageBytes(history, source) === maxPageBytes
       )
         largePages = true
-      if (summary.modelBlock.markers.includes(id)) continue
+      if (marked.has(id)) continue
       const list = snapshots.get(source.origin.seq) ?? []
       list.push('[' + ref + ']')
       snapshots.set(source.origin.seq, list)
