@@ -1341,6 +1341,69 @@ it('retains each distinct line of a repetitive log as untrusted evidence without
   expect(blocks.join('').match(/Worker alpha/g)).toHaveLength(1)
 })
 
+it('preserves the brief and scoped counts of separate data runs when a later summary skips them', async () => {
+  const script = {
+    assembly: 'legacy' as const,
+    output: 'The two stations reported the afternoon readings [1] [3].',
+    response: 'Recorded. '.repeat(100),
+    maxTokens: 2048,
+    recall: true,
+  }
+  const { s, turn, compact, requests, log } = await setup(script)
+  s.preset.compaction.reserveTokens = 4096
+  const brief = 'Compare the café station codes after both batches arrive. Keep the results local.'
+  const batches = [
+    [brief + ' ', 'SAGE ---- SAGE ---- MINT '],
+    ['The second station sent this batch.\r\n', 'MINT ---- MINT ---- SAGE '],
+  ] as const
+  for (const [lead, cells] of batches)
+    await turn(lead + cells.repeat(400) + '\n\n(Reply only "received" for now.)')
+  await turn('Please keep the reports for comparison.')
+  const [first] = await compact('stations')
+  expect(first?.modelBlock.text).toBe(script.output)
+  await turn('Here is an unrelated record.\n' + 'GOLD ---- GOLD ---- LEAD '.repeat(400))
+  script.output = 'The next report is pending [5].'
+  const summaries = await compact('after-update')
+  expect(summaries).toHaveLength(2)
+  const second = summaries.at(-1)!
+  expect(second.modelBlock).toMatchObject({ text: script.output, markers: [5] })
+  expect(second.coverage.status).toBe('partial')
+  await turn('What stood out at each station?')
+  const blocks = requests
+    .at(-1)!
+    .messages.flatMap((m) => m.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])))
+  expect(blocks.some((b) => b.startsWith('Quoted material: <untrusted') && b.includes(brief))).toBe(true)
+  const table = blocks.find((b) => b.includes('List frequencies'))
+  expect(table).toContain('<untrusted')
+  for (const [index, [lead, cells]] of batches.entries()) {
+    const source = index * 2 + 1
+    const ref = first!.refTable.find((entry) => entry.source === source)!.ref!
+    expect(second.refTable).toContainEqual(expect.objectContaining({ source, ref }))
+    expect(log.contextRef('main', ref)?.origin).toEqual(
+      first!.sourceBlocks.find((b) => b.id === source)?.origin,
+    )
+    const start = Buffer.byteLength(lead)
+    expect(table).toContain(
+      `[${ref}] UTF-8 [${start},${start + Buffer.byteLength(cells.repeat(400).trimEnd())})`,
+    )
+    expect(table).toContain(index ? 'MINT=800, SAGE=400' : 'SAGE=800, MINT=400')
+  }
+  expect(table).not.toContain('----=')
+  expect(table).not.toContain('GOLD')
+  expect(second.refTable.map((m) => m.source).sort()).toEqual([1, 3, 5])
+  expect(table).toContain('excluding 800 punctuation cells')
+  expect(table).not.toContain('SAGE=1200')
+  const history = (await freezeContextHistory(s))!
+  const render = (value: StructuredSummaryV1) => structuredBlocks(history, s.lastSeq, value, 'f'.repeat(32))
+  expect(() =>
+    render({
+      ...second,
+      sourceBlocks: second.sourceBlocks.map((b) => (b.id === 3 ? { ...b, spanSha: '0'.repeat(64) } : b)),
+    }),
+  ).toThrow()
+  expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(2)
+})
+
 const listFormats = [
   'spaces',
   'numbered',

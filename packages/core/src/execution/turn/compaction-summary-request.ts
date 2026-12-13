@@ -105,10 +105,12 @@ async function summaryBrief(s: SessionImpl, issued: Issued, first: number, short
   const ids = documents.map((b) => '[' + b.id + ']').join(' ')
   const focus = reading
     ? zh
-      ? '主要材料为 ' +
+      ? (documents.length > 1 ? '先说明各部分范围，逐份引用 ' : '主要材料为 ') +
         ids +
         '。覆盖各章节的主体和关系，准确保留名称、分类、方法、发现、对比、数字、单位与例外。每行一条，行末用材料编号。忽略原文内部编号。不要写交接栏目。'
-      : 'Preserve facts across the main documents ' +
+      : (documents.length > 1
+          ? 'First give the scope of each part and cite '
+          : 'Preserve facts across the main documents ') +
         ids +
         '. Keep exact names and links between entities. For research, give the data sources, methods, comparisons, results and limitations. Keep quantities and exceptions. Use concise sentences, one entry per line. End with its source ID, ignoring internal numbering. Omit headings.'
     : zh

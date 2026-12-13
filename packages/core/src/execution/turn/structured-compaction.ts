@@ -15,7 +15,7 @@ import { sessionIdentity } from '../../loop/scope.js'
 import { disclosureIdentity } from '../../registry/tool-membership.js'
 import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
 import { historyReader } from '../../request/history-tools.js'
-import { listFrequencies } from '../../request/list-frequencies.js'
+import { frequencyEvidence, longMaterial } from '../../request/list-frequencies.js'
 import { originalBlockBytes, snapshotPageBytes } from '../../request/structured-history.js'
 import { contextConfigHash } from '../../step/context-writer.js'
 import type { SessionImpl } from '../../step/session.js'
@@ -517,6 +517,23 @@ function summaryRefs(s: SessionImpl, issued: Issued, markers: number[]) {
   return { refs, high, entries }
 }
 
+// A later draft can skip an earlier table. Carry only existing references
+// whose exact physical selections remain visible to this summary request.
+function previousLists(issued: Issued, refs: ReadonlyMap<number, string>) {
+  const prior = new Set<string>()
+  for (const seq of issued.originals.keys()) {
+    const previous = issued.p.history.summaries.get(seq)?.summary
+    if (previous?.rendererVersion !== '2') continue
+    for (const { ref } of previous.refTable) if (ref) prior.add(ref)
+  }
+  const carried = new Map<number, string>()
+  for (const [source, ref] of issued.archived) {
+    if (refs.has(source) || !prior.has(ref) || !issued.citable.has(source)) continue
+    if (longMaterial(issued.blocks[source - 1]!)) carried.set(source, ref)
+  }
+  return carried
+}
+
 async function buildStructuredCandidate(
   s: SessionImpl,
   issued: Issued,
@@ -537,11 +554,33 @@ async function buildStructuredCandidate(
       recovery: 'output',
     })
   const { refs, high, entries } = summaryRefs(s, issued, summary.modelBlock.markers)
-  const mappings = [...refs.keys()].map((source, i) => ({ source, provisionalId: i + 1, ref: null }))
-  const plain = { ...summary, refTable: mappings.map((m) => ({ ...m, ref: refs.get(m.source)! })) }
+  const plain = {
+    ...summary,
+    refTable: [...refs].map(([source, ref], i) => ({ source, provisionalId: i + 1, ref })),
+  }
   let final = plain
-  if (attemptIds.length && listFrequencies(p.history, p.stamps.baseUpto, plain))
-    final = { ...plain, rendererVersion: '2' }
+  if (attemptIds.length && !plain.effects.length && plain.coverage.gaps.includes('abridged-document')) {
+    const carried = previousLists(issued, refs)
+    const refTable = [...plain.refTable]
+    const included = new Set(plain.sourceBlocks.map((b) => b.id))
+    for (const [source, ref] of carried) {
+      refTable.push({ source, provisionalId: refTable.length + 1, ref })
+      included.add(source)
+    }
+    const scoped = { ...plain, refTable, sourceBlocks: issued.blocks.filter((b) => included.has(b.id)) }
+    const evidence = frequencyEvidence(p.history, p.stamps.baseUpto, scoped)
+    if (evidence) {
+      const coreQuotes = [...scoped.coreQuotes]
+      if (evidence.brief) {
+        coreQuotes.push(evidence.brief)
+        coreQuotes.sort((a, b) => a.source - b.source || a.bytes[0] - b.bytes[0])
+      }
+      // Keep the original candidate if carrying a source forward would crowd
+      // out the ledger companion or its measured projection.
+      const optional = { ...scoped, coreQuotes, rendererVersion: '2' }
+      if (Buffer.byteLength(canonicalJson(optional)) + 4096 <= DEFAULT_JSON_DATA_MAX_BYTES) final = optional
+    }
+  }
   // An optional table must fit even the visible allowance. Only a size refusal may
   // retry without it. The underlying terminal, reference selections and charge stay fixed.
   let measured: Awaited<ReturnType<typeof measureProjection>>
@@ -561,7 +600,7 @@ async function buildStructuredCandidate(
   }
   const candidate: Candidate = {
     ticket: plan.ticket,
-    proposed: { ...final, refTable: mappings },
+    proposed: { ...final, refTable: final.refTable.map((m) => ({ ...m, ref: null })) },
     attemptIds: [...attemptIds],
     checkedTailStamp: p.tail,
     projectedWireHash: measured.hash,
@@ -609,7 +648,11 @@ function bindStructuredAdoption(
     // selections at the live head before measuring the actual primary wire.
     let { final, high } = product
     if (plan.mode === 'async' && entries.length && s.d.log.contextRefHighWater(s.lane) > high) {
-      const bound = summaryRefs(s, issued, final.modelBlock.markers)
+      const bound = summaryRefs(
+        s,
+        issued,
+        final.refTable.map((m) => m.source),
+      )
       high = bound.high
       final = { ...final, refTable: final.refTable.map((m) => ({ ...m, ref: bound.refs.get(m.source)! })) }
     }
