@@ -159,7 +159,9 @@ export async function historyLocationNote(
   const term = compacted && literal(input.event)
   const reader = 'session_ref_read'
   const active = (name: string) => currentHistoryReader(s, s.turn?.snapshot.byName.get(name))
-  const canSuggest = compacted && history.recall && offered.includes(reader) && active(reader)
+  const available = (name: string) =>
+    (offered.includes(name) || (offered.includes('tool_describe') && deferred.includes(name))) && active(name)
+  const canSuggest = compacted && history.recall && available(reader)
   if (!term && !canSuggest && !miss) return
   let retrieving = false
   for (const { event } of history.rows.values()) {
@@ -183,13 +185,11 @@ export async function historyLocationNote(
       }
   }
   if (canSuggest) {
-    const tip = referenceGuidance(s, history, surface, trigger, !!miss, canSuggest)
+    const tip = referenceGuidance(s, history, surface, trigger, !!miss, canSuggest, !offered.includes(reader))
     if (tip) return tip
   }
   // Keep the event hint for a describe round trip only.
   if (!term || retrieving || (s.op()?.step ?? 0) > 1 || !/^[\w.:-]{1,128}$/u.test(history.session)) return
-  const available = (name: string) =>
-    (offered.includes(name) || (offered.includes('tool_describe') && deferred.includes(name))) && active(name)
   const eventReader = 'session_event_read'
   const search = 'session_event_search'
   const readKey = available(eventReader)

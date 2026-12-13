@@ -364,6 +364,11 @@ it('suggests only a visible, relevant citation after discovery and retires it af
     s.surface().some((n) => n.kind === 'summary'),
     JSON.stringify(await log.scan({ type: 'x/core/compaction-failed', limit: 1 })),
   ).toBe(true)
+  scripts[fake.calls] = textTurn('noted')
+  await ask('请给出出处，核对原文中的 concise archive notes。')
+  const beforeDiscovery = JSON.stringify(fake.requests.at(-1)?.messages).split('History guidance. ')[1]
+  expect(beforeDiscovery).toContain('tool_describe')
+  expect(beforeDiscovery).toMatch(/\[r1\.\w+\.\d+\]/)
   const first = fake.calls
   scripts[first] = toolTurn('tool_describe', { name })
   scripts[first + 1] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
@@ -452,6 +457,31 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   await ask('Did I request concise archive notes?')
   expect(hint()).toContain('original user passage already quoted')
   expect(hint()).not.toMatch(/\[r1\.|concise archive notes/)
+  // The draft omitted this sentence. An explicit source request can still
+  // verify its exact, already quoted bytes without scanning other references.
+  await ask('Please cite the original request for concise archive notes.')
+  const located = /\[(r1\.\w+\.\d+)\]/u.exec(hint())?.[1]
+  expect(located).toBeDefined()
+  expect(beforeDiscovery).toContain('[' + located + ']')
+  const lo = Buffer.byteLength(order[0] + order[1])
+  expect(log.contextRef('main', located!)).toMatchObject({
+    origin: { seq: original },
+    block: 1,
+    byteBounds: [lo, lo + Buffer.byteLength(order[2])],
+    spanSha: sha256Hex(order[2]),
+  })
+  expect(hint()).not.toContain(order[2])
+  await ask('Write a fresh introduction for concise archive notes.')
+  expect(hint()).toBe('')
+  for (const prompt of [
+    'Do not cite sources for concise archive notes.',
+    'Rewrite my concise archive notes. No citations.',
+    '整理 concise archive notes，不必引用原文。',
+    'Translate “Please cite the concise archive notes.”',
+  ]) {
+    await ask(prompt)
+    expect(hint()).toBe('')
+  }
   scripts[fake.calls] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
   scripts[fake.calls + 1] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot' })
   scripts[fake.calls + 2] = textTurn('done')
@@ -474,6 +504,8 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   await ask('Verify the blue cedar renewal using r1.1.1 from another session.')
   expect(JSON.stringify(fake.requests.at(-1)?.messages)).not.toContain('Possible citation')
   s.d.contextRecall = false
+  await ask('Please cite the original request for concise archive notes.')
+  expect(hint()).toBe('')
   await ask('Review the café order delivery exception.')
   const blind = JSON.stringify(fake.requests.at(-1)?.messages[0])
   expect(blind).toContain('user: Delivery is Friday.')

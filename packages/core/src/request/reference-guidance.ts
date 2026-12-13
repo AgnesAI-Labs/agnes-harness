@@ -8,13 +8,35 @@ import type { SessionImpl } from '../step/session.js'
 import type { ContextHistory } from './context-history.js'
 import { sanitize } from './envelope.js'
 import { callHeader } from './header-evidence.js'
+import { promptProse } from './note-language.js'
 import { terms } from './rank-entries.js'
 import { citationBlock, verifiedQuotes } from './structured-history.js'
 
 type Passage = { ref: string; bytes: Bytes }
 
+// The owner may be translating somebody else's request for citations.
+function asksForSource(text: string) {
+  const prose = promptProse(text)
+    .replace(/^\s*>[^\n]*/gmu, ' ')
+    .replace(/"[^"]*"|“[^”]*”|「[^」]*」|‘[^’]*’|(?:^|\s)'[^'\n]*'/gu, ' ')
+  if (
+    /\b(?:do not|don't|never|no|without)\s+(?:cite|verify|citations?|references?)\b|(?:不必|不要|无需|不用|请勿|不需要)(?:引用|核对|给出出处|提供出处)/iu.test(
+      prose,
+    )
+  )
+    return false
+  return /\b(?:cite|(?:include|give|provide) citations?|verify the original|exact wording)\b|引用原文|给出出处|核对原文|提供出处|原话/iu.test(
+    prose,
+  )
+}
+
 /** Match wording already in the request, never hidden originals or tool output. */
-function matchingReferences(history: ContextHistory, surface: readonly SurfaceNode[], query: string) {
+function matchingReferences(
+  history: ContextHistory,
+  surface: readonly SurfaceNode[],
+  query: string,
+  verifyBefore: number,
+) {
   // A question can be surrounded by formatting or procedural instructions. Keep those
   // separate so generic words in a preamble do not steer source selection.
   const textQuery = sanitize(query)
@@ -40,7 +62,7 @@ function matchingReferences(history: ContextHistory, surface: readonly SurfaceNo
     const add = (id: number, words: string[]) => {
       const ref = refs.get(id)
       const source = sources.get(id)
-      if (!marked.has(id) || !isShortRef(ref) || !source || !isBytes(source.bytes)) return
+      if (!isShortRef(ref) || !source || !isBytes(source.bytes)) return
       cited.add(id)
       // Slots are local to a view and issued in citation order.
       const block = citationBlock(source)
@@ -57,7 +79,10 @@ function matchingReferences(history: ContextHistory, surface: readonly SurfaceNo
     )
     for (const sentence of text.split(/[\n。！？]+|[.!?](?:\s+|$)/u)) {
       const words = overlap(sentence.replace(/\[\d+\]/gu, ' '))
-      for (const match of sentence.matchAll(/\[(\d+)\]/gu)) add(Number(match[1]), words)
+      for (const match of sentence.matchAll(/\[(\d+)\]/gu)) {
+        const id = Number(match[1])
+        if (marked.has(id)) add(id, words)
+      }
     }
     // A summary can paraphrase away the most distinctive phrase. Only the
     // precise span already quoted can identify a citation, never a neighboring span.
@@ -73,7 +98,7 @@ function matchingReferences(history: ContextHistory, surface: readonly SurfaceNo
       const words = overlap(text)
       if (words.length < 3) continue
       visible = true
-      if (cited.has(source.id)) add(source.id, words)
+      if (cited.has(source.id) || node.seq < verifyBefore) add(source.id, words)
     }
   }
   if (!candidates.length && !visible) return
@@ -162,6 +187,7 @@ export function referenceGuidance(
   trigger: number,
   afterMiss: boolean,
   readerKey: string,
+  deferred: boolean,
 ) {
   const input = surface.find((n) => n.seq === trigger && n.kind === 'user')?.event
   if (input?.origin !== 'principal' || input.actor.role !== 'owner' || input.trust !== 'trusted') return
@@ -177,6 +203,8 @@ export function referenceGuidance(
     /\br1\.[a-z0-9]+\.\d+\b/iu.test(block.text)
   )
     return
+  const verify = asksForSource(block.text)
+  if (deferred && !verify) return
   const describe = confirmedDescribes(s)?.get('session_ref_read')
   let loaded = false
   const requested = new Set<string>()
@@ -230,7 +258,8 @@ export function referenceGuidance(
     requested.add(input.ref)
     page = snapshotPage(s, result, input.ref, 0)
   }
-  if (!afterMiss && !loaded && !requested.size) return
+  const first = !afterMiss && !loaded && !requested.size
+  if (first && !verify) return
   if (page?.cursor) {
     if (page.start) return // A second page can exhaust the read budget before the span ends.
     return {
@@ -238,9 +267,10 @@ export function referenceGuidance(
       text: `The latest snapshot covers UTF-8 bytes 0..${page.end} of ${page.size}. If more is needed, pass only the returned cursor to session_ref_read. Omit ref, mode and expectedVersion.`,
     }
   }
-  const match = matchingReferences(history, surface, block.text)
+  const match = matchingReferences(history, surface, block.text, verify ? trigger : 0)
   if (!match) return
   const matches = match.groups
+  if (first && !matches.length) return
   if (!matches.length && match.visible)
     return {
       prefix,
@@ -249,6 +279,14 @@ export function referenceGuidance(
   if (!matches.length && (afterMiss || (loaded && requested.size === 1 && !repeated))) return
   const limit = matches.length === 1 ? 8 : 4
   const remaining = matches.map((group) => passageHint(group, limit, requested)).filter(Boolean)
+  if (deferred && remaining.length)
+    return {
+      prefix,
+      text:
+        'Matching citations by wording ' +
+        remaining.join(' ') +
+        '. Check later corrections. For verification, load session_ref_read with tool_describe and open the relevant snapshot.',
+    }
   if (!remaining.length && (repeated || requested.size > 1)) {
     const progress = repeated
       ? 'The same snapshot was requested again.'

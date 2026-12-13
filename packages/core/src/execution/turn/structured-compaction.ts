@@ -34,6 +34,7 @@ import {
   summaryFacts,
   summaryLanguage,
 } from './summary-fidelity.js'
+import { indexOwnerQuotes } from './summary-quote-refs.js'
 
 const hash = (obj: unknown) => sha256Hex(canonicalJson(obj))
 export const surfaceStamp = (surface: readonly SurfaceNode[]) => hash(surface.map((n) => [n.seq, n.event.id]))
@@ -636,14 +637,6 @@ async function buildStructuredCandidate(
     final = plain
     measured = await measureProjection(s, issued, final)
   }
-  const candidate: Candidate = {
-    ticket: plan.ticket,
-    proposed: { ...final, refTable: final.refTable.map((m) => ({ ...m, ref: null })) },
-    attemptIds: [...attemptIds],
-    checkedTailStamp: p.tail,
-    projectedWireHash: measured.hash,
-    measuredTokens: measured.tokens,
-  }
   // Include the projection while a size refusal can still recover the original
   // conversation. The writer measures the live projection again before append.
   const phase = s.op()
@@ -653,8 +646,23 @@ async function buildStructuredCandidate(
     summary: final,
     ...(phase && { primaryProjection: projectionRecord(phase.step, p, measured) }),
   }
-  if (Buffer.byteLength(canonicalJson(companion)) > DEFAULT_JSON_DATA_MAX_BYTES)
-    throw new CoreError('E_BUDGET', 'summary exceeds persistence budget', { recovery: 'output' })
+  const room = DEFAULT_JSON_DATA_MAX_BYTES - Buffer.byteLength(canonicalJson(companion))
+  if (room < 0) throw new CoreError('E_BUDGET', 'summary exceeds persistence budget', { recovery: 'output' })
+  // Only the next user request may suggest these optional, already displayed
+  // selections. Adding them must never displace the measured summary or its citations.
+  // A pending background draft may need new batch numbers for all its
+  // citations and an updated projection when the foreground adopts it.
+  const spare = plan.mode === 'async' ? room - projectionReserveBytes : room
+  if (spare > 0 && final.refTable.length && !issued.excerpt && p.history.recall && canReadSnapshots(s))
+    indexOwnerQuotes(issued, final, high, entries, spare)
+  const candidate: Candidate = {
+    ticket: plan.ticket,
+    proposed: { ...final, refTable: final.refTable.map((m) => ({ ...m, ref: null })) },
+    attemptIds: [...attemptIds],
+    checkedTailStamp: p.tail,
+    projectedWireHash: measured.hash,
+    measuredTokens: measured.tokens,
+  }
   return { candidate, issued, final, measured, high, entries }
 }
 export type ProducedSummary = Awaited<ReturnType<typeof buildStructuredCandidate>>
