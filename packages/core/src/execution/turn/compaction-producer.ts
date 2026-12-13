@@ -2,8 +2,9 @@ import type { Candidate, FrozenBasis, FrozenPlan } from '@agnes/core-common/cont
 import { CoreError } from '@agnes/core-common/types'
 import type { RequestBody } from '@agnes/protocol'
 import type { SideCallExecutionSource } from '../../orchestrator/side-call-executor.js'
-import type { ContextHistory } from '../../request/context-history.js'
+import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
 import { CompactionRunner } from '../../step/compaction-runner.js'
+import { contextConfigHash } from '../../step/context-writer.js'
 import type { SessionImpl } from '../../step/session.js'
 import { admitPhysical, type PhysicalAdmission } from './compaction-admission.js'
 import type { Attempt } from './compaction-commit.js'
@@ -183,16 +184,39 @@ export async function freezeStructuredPlan(
 }
 
 export async function checkpointPrimaryWire(s: SessionImpl) {
-  const p = await startPlanning(s)
-  if (!p) throw new CoreError('E_BUDGET', 'checkpoint requires structured history')
+  const pins = s.d.log.contextIdentity?.metadata.contextPipeline
+  if (!pins || pins.summary === 'legacy')
+    throw new CoreError('E_BUDGET', 'checkpoint requires structured history')
+  // The primary projection needs a verified history, but no summary source plan or physical index.
+  s.ac.signal.throwIfAborted()
+  const surface = s.surface()
+  const config = contextConfigHash(s)
+  const filter = s.toolFilter
+  const snapshot = s.turn?.snapshot
+  const stamp = s.admittedInputStamp
+  const revision = s.contextAbortRevision
+  const checkpoint = () => {
+    s.ac.signal.throwIfAborted()
+    if (
+      revision !== s.contextAbortRevision ||
+      stamp !== s.admittedInputStamp ||
+      surface !== s.surface() ||
+      filter !== s.toolFilter ||
+      snapshot !== s.turn?.snapshot ||
+      config !== contextConfigHash(s)
+    )
+      throw new CoreError('E_BUDGET', 'primary projection changed during preparation')
+  }
+  const history = await freezeContextHistory(s)
+  if (!history) throw new CoreError('E_ENVELOPE', 'structured compaction requires history authority')
   await s.ensureEnvelopeEpochs()
-  const calls = [...(await surfaceToolCalls(s, p.surface, p.history.cut))]
-  // The wire renderer uses the calls; summary planning and the budget gates run separately.
-  const prefix = await primaryPrefix(s, p.history)
-  budgetPlanning(p, Infinity, prefix, 0, 0, calls)
-  const { wire, check, output } = await renderPrimaryProjection(s, p, p.surface)
+  const calls = [...(await surfaceToolCalls(s, surface, history.cut))]
+  const prefix = await primaryPrefix(s, history)
+  const budget = { prefix, calls, visible: 0, reserve: 0 }
+  const p = { history, surface, primary: undefined, room: Infinity, budget, checkpoint }
+  const { wire, check, output } = await renderPrimaryProjection(s, p, surface)
   check()
-  return { wire, history: p.history, check, output }
+  return { wire, history, check, output }
 }
 
 export function compatibleBackgroundSummary(s: SessionImpl) {

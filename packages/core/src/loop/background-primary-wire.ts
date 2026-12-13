@@ -12,7 +12,7 @@ import { observeAdmittedInput } from '../step/inbox.js'
 import type { SessionImpl } from '../step/session.js'
 import { sessionIdentity } from './scope.js'
 
-export type PrimaryProjection = { wire: RequestBody; history: ContextHistory }
+export type PrimaryProjection = { wire: RequestBody; history: ContextHistory; check?(): void }
 type Measurement = {
   check(wire: RequestBody, notes?: DeriveOutput['notes']): void
   history: ContextHistory
@@ -23,12 +23,14 @@ const measured = new WeakMap<object, Measurement>()
 
 export async function measurePrimaryWire(
   s: SessionImpl,
-  { wire, history }: PrimaryProjection,
+  { wire, history, check: checkProjection }: PrimaryProjection,
   window: number,
   reserve: number,
   physicalWindow = window,
 ) {
   measured.delete(sessionIdentity(s))
+  checkProjection?.()
+  const filter = s.toolFilter
   const hash = sha256Hex(canonicalJson(wire))
   const config = contextConfigHash(s)
   const tail = s.surface()
@@ -72,6 +74,7 @@ export async function measurePrimaryWire(
       history.lane !== s.lane ||
       history.session !== s.key ||
       tail.some((node) => node.seq > history.cut) ||
+      filter !== s.toolFilter ||
       config !== contextConfigHash(s) ||
       !sameTail ||
       s.admittedInputStamp !== stamp ||

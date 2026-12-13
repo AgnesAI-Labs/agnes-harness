@@ -252,15 +252,25 @@ function hasMediaReference(node: SurfaceNode) {
   )
 }
 
+type ProjectionPlan = Pick<Planning, 'history' | 'surface' | 'primary' | 'room' | 'budget'> & {
+  checkpoint?(): void
+}
+
 export async function freezePrimary(
   s: SessionImpl,
-  p: Planning,
+  p: ProjectionPlan,
   candidate: readonly SurfaceNode[],
 ): Promise<PrimarySnapshot> {
   const t = s.turn!
   const op = s.op()!
   if (!t || !op) return budgetError('cannot freeze an effectful primary assembly')
-  await restoreToolDisclosure(s)
+  // Only a live checkpoint owns the current head. A summary plan may refer to an older cut.
+  if (p.checkpoint) {
+    const current = await p.history.recheck()
+    current()
+    p.checkpoint()
+  }
+  await restoreToolDisclosure(s, p.checkpoint && s.lastSeq === p.history.cut ? p.history : undefined)
   await restoreToolArgumentRecovery(s)
   const { view, ctx, checkContext } = inferenceAssembly(s, candidate)
   const { model } = ctx
@@ -375,7 +385,7 @@ export async function freezePrimary(
 
 export async function renderPrimaryProjection(
   s: SessionImpl,
-  p: Planning,
+  p: ProjectionPlan,
   surface: readonly SurfaceNode[],
   replacement?: StructuredSummaryV1,
   rules?: SessionRules,
@@ -459,6 +469,7 @@ export async function renderPrimaryProjection(
     return budgetError('route has no effective primary output bound')
   const check = () => {
     checkProjectionHooks(s)
+    p.checkpoint?.()
     frozen.checkContext()
     if (calibrationRouteFingerprint(s, wire) !== frozen.routeStamp)
       return budgetError('primary route changed during projection')

@@ -5,6 +5,7 @@ import { CoreError } from '@agnes/core-common/types'
 import type { ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { expect, it, vi } from 'vitest'
+import { checkpointPrimaryWire } from '../src/execution/turn/compaction-producer.js'
 import { createLoopContext } from '../src/loop/ports.js'
 import { reservePaidAttempt, SummaryEvidence } from '../src/orchestrator/context-paid-attempt.js'
 import { ToolRegistry } from '../src/registry/tools.js'
@@ -1053,6 +1054,30 @@ it.each([
     expect(recall).toContain('only in this branch')
     expect(recall).toContain('Check later corrections first')
     expect(recall).toContain('Avoid scanning by number')
+  },
+)
+
+it.each(['authority', 'steer', 'filter', 'model'] as const)(
+  'drops a checkpoint projection if %s changes during preparation',
+  async (change) => {
+    const { session: s, revoke, fake } = await fixture()
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'review' }] })
+    await s.acceptInput()
+    const ensure = s.ensureEnvelopeEpochs.bind(s)
+    vi.spyOn(s, 'ensureEnvelopeEpochs').mockImplementationOnce(async () => {
+      await ensure()
+      if (change === 'authority') revoke()
+      if (change === 'steer')
+        await s.enqueue('next-step', { actor, content: [{ type: 'text', text: 'stop' }] })
+      if (change === 'filter') await s.setToolFilter({ deny: ['read'] })
+      if (change === 'model') s.preset.model.maxTokens = 512
+    })
+    const outcome = await checkpointPrimaryWire(s).then(
+      () => 'accepted',
+      (error) => error.code,
+    )
+    expect(outcome).toBe(change === 'authority' ? 'E_ENVELOPE' : 'E_BUDGET')
+    expect(fake.requests).toHaveLength(0)
   },
 )
 

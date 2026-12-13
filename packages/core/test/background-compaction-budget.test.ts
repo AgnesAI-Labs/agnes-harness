@@ -572,6 +572,16 @@ it('measures system, schemas and effective tail on the exact primary wire and re
   await expect(measure()).rejects.toThrow('invalid strict primary count')
 })
 
+it('drops both pending and measured projections after tool access is withdrawn', async () => {
+  const f = await fixture()
+  const project = await f.producer.primaryProjection!(f.s)
+  await measurePrimaryWire(f.s, project, 100000, 100)
+  bindStrictPrimaryWire(f.s, project.wire)
+  await f.s.setToolFilter({ deny: ['read'] })
+  expect(() => bindStrictPrimaryWire(f.s, project.wire)).toThrow('primary wire changed')
+  await expect(measurePrimaryWire(f.s, project, 100000, 100)).rejects.toMatchObject({ code: 'E_BUDGET' })
+})
+
 it('uses a local wire bound without a completed source, and refuses N=1 before freezing', async () => {
   const first = await fixture({ noSource: true })
   const projection = await first.producer.primaryProjection!(first.s)
