@@ -464,7 +464,15 @@ async function recoverThreshold(
         ? toolExchangeReserve(s, reading.wire, reading.output)
         : 0
     return (
-      toolPlanningInput(s, reading, room + reading.output, reading.output, exchange, reserveTokens) <= room
+      toolPlanningInput(
+        s,
+        reading.wire,
+        reading,
+        room + reading.output,
+        reading.output,
+        exchange,
+        reserveTokens,
+      ) <= room
     )
   }
   let retained: { notice: string; note?: EventInput } | undefined

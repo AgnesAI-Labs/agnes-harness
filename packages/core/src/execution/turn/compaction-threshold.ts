@@ -49,7 +49,15 @@ export async function checkThreshold(
       next.kind === 'checkpoint' && next.continuation === 'need_assistant'
         ? toolExchangeReserve(s, reading.wire, reading.output)
         : 0
-    const input = toolPlanningInput(s, reading, window, reading.output, reserve, planning.budget!.reserve)
+    const input = toolPlanningInput(
+      s,
+      reading.wire,
+      reading,
+      window,
+      reading.output,
+      reserve,
+      planning.budget!.reserve,
+    )
     if (input > window - reserve) return 'optional'
   } catch (error) {
     return thresholdFailure(s, op, planning, error)

@@ -31,6 +31,14 @@ state and rejects mismatched versions; `parse` validates the loop-specific state
 Persist progress through `ctx.checkpoints.write(driver.checkpoint())` at a safe
 boundary. A codec upgrade needs an explicit migration rather than silent reset.
 
+## Planning room for a tool result
+
+The host export `estimateRequestTokens(request, 'tool-planning')` uses one token
+per CJK character to estimate a crowded tool exchange. Core uses it to decide
+when to compact if the route has only a local estimate. The ordinary one-argument
+form keeps its existing estimate. Provider counts, admission limits and usage
+accounting are unchanged.
+
 ## Persistence contracts
 
 Persistence providers use `ChildControlStore` and its child identity, budget and

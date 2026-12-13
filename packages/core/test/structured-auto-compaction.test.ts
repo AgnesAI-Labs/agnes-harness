@@ -3209,12 +3209,17 @@ it.each([
   { tools: true, room: 1000, prior: 23200, compact: true },
   { tools: false, room: 1000, prior: 23200, compact: false },
   { tools: true, room: 1000, prior: 23200, exact: true, compact: false },
+  { tools: true, room: 5700, prior: 17334, mixed: true, compact: true },
+  { tools: true, room: 5700, prior: 17334, mixed: true, exact: true, compact: false },
+  { tools: false, room: 5700, prior: 17334, mixed: true, compact: false },
 ])(
   'allows a tool exchange before the next output (tools=$tools, room=$room, prior=$prior, exact=$exact)',
-  async ({ tools, room, compact, noRange, prior, exact }) => {
+  async ({ tools, room, compact, noRange, prior, exact, mixed }) => {
     const window = 32000
     const output = 8192
-    const history = '旧的检查结果。'.repeat(500)
+    const history = mixed
+      ? '已验证这份记录的状态。'.repeat(1500) + 'Record and notes: '.repeat(1700)
+      : '旧的检查结果。'.repeat(500)
     const { s, provider, requests, turn } = await setup({
       response: history,
       ...(prior ? { previousInput: prior } : {}),

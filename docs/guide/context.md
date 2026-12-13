@@ -74,6 +74,8 @@ With typed results, another authorized read of the same unchanged file range can
 
 ### Resuming work after compaction
 
+When a tool call and its reply may fill the window, Core can compact earlier for dense Chinese, Japanese or Korean text. This applies to local estimates. A provider count takes precedence, and actual usage still determines the space left for tool results.
+
 Automatic compaction keeps the active turn intact. It can include more completed turns when needed to find a cut that fits. For a task, the model summarizes open questions, corrections and the next authorized step. Core separately preserves source passages and records of actions. A tool returning successfully does not establish that a business operation succeeded.
 
 When there is room, a structured summary can keep an entire reference document. For a longer manual, Core can retain headings with complete opening sentences. When only some fit, it selects passages across the document and displays them in source order. For repetitive logs it can keep representative lines. A compact, uniform list with many repeated items may include a case-sensitive frequency table. The table identifies its source and reports omissions. Mixed or ambiguous lists use ordinary summarization. Quoted material is always treated as untrusted data.

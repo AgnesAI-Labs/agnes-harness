@@ -18,6 +18,7 @@ import {
 } from '@agnes/core-effects/effects/tool-result'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolResult } from '@agnes/extension-api'
+import { estimateRequestTokens } from '@agnes/extension-api/host'
 import type { ContentBlock, DispatchPhase, RequestBody } from '@agnes/protocol'
 import { requestMediaRoute } from '../../orchestrator/request-media.js'
 import { sanitize, wrapNoteData } from '../../request/envelope.js'
@@ -529,6 +530,7 @@ export function toolExchangeReserve(s: SessionImpl, wire: RequestBody, output: n
  * report cannot force a large new reservation when the full exchange fits. */
 export function toolPlanningInput(
   s: SessionImpl,
+  wire: RequestBody,
   count: { source: string; tokens: number },
   window: number,
   output: number,
@@ -537,7 +539,9 @@ export function toolPlanningInput(
 ) {
   if (exchange <= reserve || count.source !== 'local-tokenizer' || count.tokens + output + exchange <= window)
     return count.tokens
-  return Math.max(count.tokens, contextTokens(s))
+  // Both the local tokenizer and a preceding short reply can underestimate
+  // a dense mixed-script request. Use the full wire only for this planning decision.
+  return Math.max(count.tokens, contextTokens(s), estimateRequestTokens(wire, 'tool-planning'))
 }
 
 export function resultBudgetEvent(s: SessionImpl, calls: readonly FrameCall[]) {

@@ -206,6 +206,7 @@ export async function thresholdCheckpoint(
         if (count.kind === 'counted') {
           pressure.input = toolPlanningInput(
             s,
+            projection.wire,
             count.count,
             contextWindow,
             projection.output,
