@@ -37,7 +37,7 @@ import {
   toMessage,
   validatePreparedMedia,
 } from './render-history.js'
-import { historySearchHit } from './structured-history.js'
+import { historyEvidence } from './structured-history.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from './system-prompt.js'
 import { modelToolSchema, toolSchemaHash } from './tool-schema.js'
 import { toolSelectionNote } from './tool-selection.js'
@@ -781,7 +781,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     throw new CoreError('E_ENVELOPE', 'summary quote must name a node in its own history')
   const quotedTrigger = quote
     ? quote.node.event.trust === 'untrusted' ||
-      historySearchHit(quote.node.event) ||
+      historyEvidence(quote.node.event) ||
       (quote.node.kind === 'summary' && input.history?.rows.get(quote.node.seq)?.structured)
       ? wrapUntrusted(quote.node, input.envelopeNonceFor(quote.node.seq) ?? input.nonce, quote.text, -1)
       : sanitize(quote.text)

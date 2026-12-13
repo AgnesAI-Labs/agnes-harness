@@ -53,6 +53,10 @@ function textResult(text: string, isError = false): ToolResult {
     : { content: [{ type: 'text', text }] }
 }
 
+function evidence(text: string): ToolResult {
+  return { ...textResult(text), structured: { historyEvidence: true } }
+}
+
 function fail(error: unknown): ToolResult {
   if (error instanceof HistoryIndexError) {
     if (error.code === 'DENIED') return textResult(HISTORY_DENIED, true)
@@ -257,7 +261,7 @@ export function runSessionTrace(
       ...(trace.descendants.length ? trace.descendants.map((node) => `  ${renderNode(node)}`) : ['  none']),
     ]
     if (trace.truncated) lines.push(HISTORY_NARROW)
-    return textResult(lines.join('\n'))
+    return evidence(lines.join('\n'))
   })
 }
 
@@ -273,7 +277,7 @@ export function runSessionEventTrace(
       source.kind === 'unavailable' ? `  ${HISTORY_UNAVAILABLE}` : `  ${brief(source.event)}`,
     )
     const cited = trace.citedBy.map((event) => `  ${brief(event)}`)
-    return textResult(
+    return evidence(
       [
         `event ${sessionId} #${trace.event.seq} ${trace.event.type}`,
         'sources:',
@@ -339,6 +343,6 @@ export function runSessionEventRead(
       lines.push(
         'For surrounding dialogue use neighbors="messages". Consecutive event numbers include internal steps.',
       )
-    return textResult(lines.join('\n'))
+    return evidence(lines.join('\n'))
   })
 }

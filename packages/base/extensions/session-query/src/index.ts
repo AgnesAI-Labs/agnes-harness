@@ -275,7 +275,7 @@ export const sessionRefReadTool = defineTool({
     }
     return {
       content: [{ type: 'text', text: JSON.stringify(reply) }],
-      ...(!reply.ok ? { isError: true } : {}),
+      ...(reply.ok ? { structured: { historyEvidence: true } } : { isError: true }),
     }
   },
 })

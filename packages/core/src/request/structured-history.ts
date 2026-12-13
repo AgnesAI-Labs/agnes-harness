@@ -13,19 +13,39 @@ import { sanitize, wrapNoteData } from './envelope.js'
 import { listFrequencies } from './list-frequencies.js'
 import { verifiedTable } from './record-table.js'
 
-// Searches are local reads, but their hits contain text from another context.
-// This receipt shape can only add a rendering boundary. It grants no capability
-// and does not change the call policy, ledger trust or approval state.
-export function historySearchHit(event: Pick<Event, 'type' | 'origin' | 'data'>) {
+const historyTools = new Set([
+  'session_search',
+  'session_event_search',
+  'session_event_read',
+  'session_ref_read',
+  'session_trace',
+  'session_event_trace',
+])
+
+export function framesHistory(name: string) {
+  return historyTools.has(name)
+}
+
+// A history result can include words from another context. The receipt
+// marker only adds a rendering boundary. It grants no capability or approval.
+export function historyEvidence(event: Pick<Event, 'type' | 'origin' | 'data'>) {
   if (
     event.type !== 'tool/result' ||
-    (event.origin !== 'tool:session_search' && event.origin !== 'tool:session_event_search')
+    !event.origin.startsWith('tool:') ||
+    !framesHistory(event.origin.slice(5))
   )
     return false
-  const data = event.data as { partial?: boolean; structured?: { historyMatches?: number } }
+  const data = event.data as {
+    partial?: boolean
+    structured?: { historyMatches?: number; historyEvidence?: boolean }
+  }
   // A reduced text selection deliberately loses its structured payload.
   const matches = data.structured?.historyMatches
-  return data.partial === true || (typeof matches === 'number' && matches > 0)
+  return (
+    data.partial === true ||
+    data.structured?.historyEvidence === true ||
+    (typeof matches === 'number' && matches > 0)
+  )
 }
 
 const encode = new TextEncoder()
@@ -128,7 +148,7 @@ export function* verifiedQuotes(
       source.trust === 'trusted' &&
       quote.bytes[0] === source.bytes[0] &&
       quote.bytes[1] === source.bytes[1]
-    yield { source, quote, text, role, material, exactOwner, searchHit: historySearchHit(row.event) }
+    yield { source, quote, text, role, material, exactOwner, historical: historyEvidence(row.event) }
   }
 }
 
@@ -147,7 +167,7 @@ export function structuredBlocks(
   const refBySource = new Map(summary.refTable.map((m) => [m.source, m.ref]))
   const marked = new Set(summary.modelBlock.markers)
   const links = new Map<string, { index: number; ref: string }[]>()
-  for (const { source, quote, text, role, material, exactOwner, searchHit } of verifiedQuotes(
+  for (const { source, quote, text, role, material, exactOwner, historical } of verifiedQuotes(
     history,
     throughSeq,
     summary.coreQuotes,
@@ -158,7 +178,7 @@ export function structuredBlocks(
     const rendered = wrap(
       text,
       material ||
-        searchHit ||
+        historical ||
         source.trust !== 'trusted' ||
         (summary.rendererVersion === '5' && role !== 'user'),
     )

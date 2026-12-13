@@ -25,7 +25,7 @@ import type { ContextHistory } from '../../request/context-history.js'
 import { sanitize, wrapNoteData } from '../../request/envelope.js'
 import { primaryOutputLimit } from '../../request/model-limits.js'
 import { textOf } from '../../request/render-history.js'
-import { historySearchHit } from '../../request/structured-history.js'
+import { framesHistory, historyEvidence } from '../../request/structured-history.js'
 import { resolvedModelInput, resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import {
@@ -106,7 +106,7 @@ function deliveredCost(s: SessionImpl, event: Event) {
     | { deliveredBytes?: number; retainedBytes?: number }
     | undefined
   const stored = data.deliveredBytes ?? record?.deliveredBytes
-  const hit = historySearchHit(event)
+  const hit = historyEvidence(event)
   const wrapped = event.trust === 'untrusted' || hit
   const bytes =
     typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0
@@ -295,8 +295,8 @@ function retentionBudget(s: SessionImpl, toolUseId: string, measured?: ReceiptWi
 // bounds the width of any safe-integer sequence+block id. Measure JSON escaping as it goes on
 // the provider wire, including the frame and the selected images' base64 representation.
 export function receiptWireCost(s: SessionImpl, toolUseId: string, name: string, untrusted: boolean) {
-  // Reserve the frame before knowing whether the search will produce hits.
-  if (!untrusted && (name === 'session_search' || name === 'session_event_search')) {
+  // Reserve the frame before knowing whether the read will produce evidence.
+  if (!untrusted && framesHistory(name)) {
     const def = s.turn?.snapshot.byName.get(name)
     if (def && bundledHistoryTool(def.source.source, def.source.trust, def.packageIdentity, name))
       untrusted = true

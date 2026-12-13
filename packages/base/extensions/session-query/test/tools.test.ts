@@ -321,6 +321,7 @@ it('uses the invocation capability for first and next and preserves exact failur
     const answer = await sessionRefReadTool.execute(saved, injected)
     expect(JSON.parse(text(answer))).toEqual(expected)
     expect(answer.isError).toBe(expected.ok ? undefined : true)
+    expect(answer.structured).toEqual(expected.ok ? { historyEvidence: true } : undefined)
   }
   const local = { ...ctx, refReader: { ...ctx.refReader, first: async () => publicPage } }
   expect(
