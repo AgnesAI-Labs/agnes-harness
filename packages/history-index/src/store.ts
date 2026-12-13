@@ -191,7 +191,7 @@ export class HistoryIndex {
       this.db,
       view,
       target,
-      (owner) => {
+      (owner, lineage) => {
         this.viewEpoch = JSON.stringify([
           view.authEpoch,
           view.session,
@@ -201,7 +201,7 @@ export class HistoryIndex {
           view.digest,
           peers.map((p) => [p.view.session, p.view.authEpoch, p.view.digest]),
         ])
-        this.passages = passages && { passages, owner, view, target }
+        this.passages = passages && { passages, owner, view, target, lineage }
         try {
           return read()
         } finally {
@@ -221,7 +221,13 @@ export class HistoryIndex {
 
   private viewEpoch: string | undefined
   private passages:
-    | { passages: SearchPassages; owner: PhysicalOwner; view: HistoryView; target: string }
+    | {
+        passages: SearchPassages
+        owner: PhysicalOwner
+        view: HistoryView
+        target: string
+        lineage: readonly string[]
+      }
     | undefined
   private closed = false
   private readonly watch = new SourceWatch()
@@ -555,11 +561,27 @@ export class HistoryIndex {
     return { items, ...(next ? { next } : {}), truncated: false, generation }
   }
 
+  // Global search sees the physical sessions in a fork separately. Their
+  // inherited rows are part of the caller's conversation, never independent peers.
+  private callerScope(request: HistoryQuery, self: string) {
+    const scope = this.passages
+    if (
+      request.omitSelf &&
+      !request.sessionId &&
+      !scope?.target &&
+      scope?.view.session === self &&
+      scope.lineage.length > 1
+    )
+      return { sql: 'IN (SELECT value FROM json_each(?))', value: JSON.stringify(scope.lineage) }
+    return { sql: '= ?', value: self }
+  }
+
   private eventFilters(request: HistoryQuery, params: Array<string | number>): string {
     let sql = this.filters(request, params, request.compactedSelfLane)
     if (request.beforeSeq !== undefined && request.access.kind === 'caller') {
-      sql += ' AND NOT (e.session_id = ? AND e.seq >= ?)'
-      params.push(request.access.self, request.beforeSeq)
+      const scope = this.callerScope(request, request.access.self)
+      sql += ` AND NOT (e.session_id ${scope.sql} AND e.seq >= ?)`
+      params.push(scope.value, request.beforeSeq)
     }
     return sql
   }
@@ -583,13 +605,13 @@ export class HistoryIndex {
       params.push(request.sessionId)
     }
     if (request.omitSelf && request.access.kind === 'caller') {
-      const { self } = request.access
-      params.push(self)
+      const scope = this.callerScope(request, request.access.self)
+      params.push(scope.value)
       sql +=
         compactedSelfLane === undefined
-          ? ' AND s.session_id <> ?'
-          : ` AND (s.session_id <> ? OR (${compactedOriginals}))`
-      if (compactedSelfLane !== undefined) params.push(compactedSelfLane, self, compactedSelfLane)
+          ? ` AND NOT (s.session_id ${scope.sql})`
+          : ` AND (NOT (s.session_id ${scope.sql}) OR (${compactedOriginals(scope.sql)}))`
+      if (compactedSelfLane !== undefined) params.push(compactedSelfLane, scope.value, compactedSelfLane)
     }
     return sql
   }
@@ -767,12 +789,12 @@ function toItem(row: HitRow): HistoryItem {
 
 // Core writes the replacement immediately after the opening marker. Its source list names the
 // removed surface nodes even for a replacement in the middle of the conversation.
-const compactedOriginals = `e.lane = CAST(? AS BLOB) AND e.seq IN (
+const compactedOriginals = (scope: string) => `e.lane = CAST(? AS BLOB) AND e.seq IN (
   SELECT source.value FROM docs opening
   JOIN docs replacement ON replacement.session_id = opening.session_id
     AND replacement.lane = opening.lane AND replacement.seq = opening.seq + 1
   CROSS JOIN json_each(replacement.sources) source
-  WHERE opening.session_id = ? AND opening.lane = CAST(? AS BLOB)
+  WHERE opening.session_id ${scope} AND opening.lane = CAST(? AS BLOB)
     AND opening.type = 'x/core/compaction-begin' AND replacement.type = 'assistant/message'
     AND replacement.derived = 1
 ) AND NOT EXISTS (

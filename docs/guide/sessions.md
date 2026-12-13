@@ -62,7 +62,7 @@ Search sessions matches literal substrings in session titles (including Chinese)
 
 Check visible messages and later corrections first. For missing evidence, `session_search` looks for a literal phrase and returns one match per session. When the same message also appears in the inbox, the recorded message wins an equal match. `session_recall` finds events by English or Chinese keywords. Both search other authorized workspace sessions. Within the current session they search only original events compacted out of the calling lane. Messages still in view are excluded.
 
-For independent v2 root sessions, the Host checks the owner, workspace and lane before allowing access. It checks access again before delivering the result. A fork keeps its original history boundary.
+For independent v2 root sessions, the Host checks the owner, workspace and lane before allowing access. It checks access again before delivering the result. A fork keeps its original history boundary. A global search excludes inherited messages that are still visible in the current conversation. An explicit event search still uses the selected session and its authorized cut.
 
 For v2 history, if the first page has no indexed hit, `session_search` and `session_event_search` can check the same literal phrase deeper in authorized user text. A result includes the event number and a short excerpt around the match. A direct event read can still end before that excerpt. The extra check has a size limit. A partial search cannot rule out a match.
 

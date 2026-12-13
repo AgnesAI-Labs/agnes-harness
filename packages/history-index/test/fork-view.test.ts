@@ -75,18 +75,31 @@ it('uses a single physical document for nested forks, bounds all event reads and
     event('reports', 5, 'user/message', { ...body('systemnote'), kind: 'runtime_context' })
     event('reports', 6, 'tool/result', body('toolrecord'))
     event('reports', 7, 'user/message', {
-      content: [{ type: 'text', text: `${lead}outsidequote`, reference: { id: 'x' } }],
+      content: [
+        { type: 'text', text: `${lead}outsidequote`, reference: { id: 'x', title: 'hidden title' } },
+        { type: 'text', text: '  后续说明 本周移交至南站。' },
+      ],
     })
     event('reports', 8, 'x/core/compaction-begin', {})
     event('reports', 9, 'assistant/message', { text: 'Earlier reports' })
     event('reports', 10, 'x/core/compaction-end', {})
     event('reports', 11, 'user/message', { ...body('stillvisible'), privateField: 'internalonly' })
     start('inspection', 'reports', 11)
+    event('inspection', 13, 'x/core/compaction-begin', {})
+    event('inspection', 14, 'assistant/message', { text: 'Inspection report' })
+    event('inspection', 15, 'x/core/compaction-end', {})
     event('reports', 12, 'user/message', body('afterfork'))
     event('reports', 13, 'user/message', {
       content: Array.from({ length: 129 }, () => ({ type: 'text', text: 'overlimit' })),
     })
+    event('reports', 14, 'user/message', {
+      content: [
+        { type: 'text', text: 'abc', reference: { title: 'x'.repeat(3993) } },
+        { type: 'text', text: '  shelf B24 is open' },
+      ],
+    })
     db.exec(`UPDATE events SET origin='principal' WHERE session_key='reports' AND type='user/message';
+      UPDATE events SET source_event_seqs='[11]' WHERE session_key='inspection' AND seq=14;
       UPDATE events SET source_event_seqs='[2,3,4,5,6,7]' WHERE session_key='reports' AND seq=9`)
     mkdirSync(join(dir, 'tables'))
     using ownership = new DatabaseSync(join(dir, 'tables', 'owners.db'))
@@ -178,6 +191,15 @@ it('uses a single physical document for nested forks, bounds all event reads and
       expect(original.items[0]?.snippet).toContain('南站 [交接地点] 样本柜 B13')
       expect(original.items[0]?.snippet).not.toMatch(/�|A12/u)
       expect(original.items[0]?.snippet.length).toBeLessThan(300)
+      const lateNote = await search('本周移交')
+      expect(lateNote.items).toMatchObject([
+        { sessionId: 'reports', seq: 7, snippet: expect.stringContaining('后续说明 [本周移交]至南站') },
+      ])
+      expect(JSON.stringify(lateNote)).not.toMatch(/outsidequote|hidden title/)
+      const partial = { ...scope('reports', 14), incarnation: id('reports', 1) }
+      expect((await search('shelf B24', partial, 'reports')).items).toMatchObject([
+        { seq: 14, snippet: expect.stringContaining('[shelf B24] is open') },
+      ])
       expect((await search('复核地点', inspection, 'inspection')).items).toMatchObject([
         { sessionId: 'inspection', seq: 2 },
       ])
@@ -189,11 +211,24 @@ it('uses a single physical document for nested forks, bounds all event reads and
         'systemnote',
         'toolrecord',
         'outsidequote',
+        'hidden title',
         'afterfork',
         'internalonly',
       ])
         expect((await search(hidden, inspection, 'inspection')).items).toEqual([])
       expect((await search('stillvisible')).items).toEqual([])
+      // A fork inherits visible messages and compaction edges, not an independent peer.
+      expect((await search('stillvisible', inspection)).items).toEqual([])
+      expect((await search('forkneedle', view)).items).toEqual([])
+      expect((await search('stillvisible', inspection, 'reports')).items).toMatchObject([
+        { sessionId: 'reports', seq: 11 },
+      ])
+      const afterCompact = { ...scope('inspection', 15), incarnation: inspection.incarnation }
+      expect((await search('stillvisible', afterCompact)).items).toMatchObject([
+        { sessionId: 'reports', seq: 11 },
+      ])
+      expect((await search('交接地点', inspection)).items).toMatchObject([{ seq: 3 }])
+      expect((await search('交接地点', inspection, '', 3)).items).toEqual([])
       expect((await search('交接地点', reports, '', 3)).items).toEqual([])
       expect((await search('交接地点', { ...reports, authorizeEvent: (_, seq) => seq !== 3 })).items).toEqual(
         [],

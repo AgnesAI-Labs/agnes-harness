@@ -2,9 +2,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { type ProjectionInput, physicalProjectionHash } from './ledger.js'
 import type { HistoryView } from './recall.js'
 import type { HistoryItem } from './store.js'
-import { HISTORY_TEXT_MAX } from './text.js'
+import type { TextBlock } from './text.js'
 
-type Passage = { digest: string; blocks: string[] }
+type Passage = { digest: string; blocks: TextBlock[] }
 type Captured = {
   view: HistoryView
   keys: ReadonlyMap<number, string>
@@ -29,15 +29,13 @@ function userText(e: ProjectionInput) {
   )
     return
   if (message.content.length > MAX_BLOCKS) return 'limited'
-  const blocks: string[] = []
-  let size = 0
+  const blocks = new Map<object, TextBlock>()
   for (const block of message.content) {
     if (block?.type !== 'text' || block.reference !== undefined || typeof block.text !== 'string') continue
     if (!block.text) continue
-    size += block.text.length
-    blocks.push(block.text)
+    blocks.set(block, { text: block.text, indexed: 0 })
   }
-  if (size > HISTORY_TEXT_MAX) return { blocks, size }
+  return blocks
 }
 
 function excerpt(text: string, phrase: RegExp, start: number) {
@@ -75,23 +73,30 @@ export class SearchPassages {
     const passages = new Map<string, Passage>()
     const openings = new Set<string>()
     const keys = await view.projectAuthorized((event) => {
-      const digest = physicalProjectionHash(event)
+      const coverage = userText(event)
+      const digest = physicalProjectionHash(event, coverage === 'limited' ? undefined : coverage)
       if (view === this.caller && event.type === 'x/core/compaction-begin') {
         if (openings.size < MAX_OPENINGS) openings.add(digest)
         else this.limited = true
       }
-      const input = userText(event)
-      if (!input) return digest
-      if (input === 'limited' || input.size > this.unitsLeft || input.blocks.length > this.blocksLeft) {
+      if (!coverage) return digest
+      if (coverage === 'limited') {
         this.limited = true
         return digest
       }
-      this.blocksLeft -= input.blocks.length
-      this.unitsLeft -= input.size
+      const blocks = [...coverage.values()].filter((block) => block.indexed < block.text.length)
+      if (!blocks.length) return digest
+      const size = blocks.reduce((total, block) => total + block.text.length, 0)
+      if (size > this.unitsLeft || blocks.length > this.blocksLeft) {
+        this.limited = true
+        return digest
+      }
+      this.blocksLeft -= blocks.length
+      this.unitsLeft -= size
       // Equal prefixes can have the same projection hash. Host binds our unique
       // per-view token to the actual sequence, even across gaps and nested forks.
       const token = `@${passages.size}`
-      passages.set(token, { digest, blocks: input.blocks })
+      passages.set(token, { digest, blocks })
       return token
     })
     if (!passages.size) return keys
@@ -116,7 +121,8 @@ export class SearchPassages {
     const items: HistoryItem[] = []
     const coords: [string, number][] = []
     const edges: [string, number][] = []
-    const messages: string[][] = []
+    const predecessors: [string, number][] = []
+    const messages: TextBlock[][] = []
     let truncated = this.limited
     let keysLeft = 8192
     outer: for (const { view, keys, passages, openings } of this.captured) {
@@ -128,9 +134,9 @@ export class SearchPassages {
         }
         keysLeft--
         if (grouped && openings.has(key)) {
-          // Only the caller's own lane uses the compacted-originals filter.
+          // The caller's lane includes the authorized prefix inherited on a fork.
           const source = owner(view, seq)
-          if (source === this.caller.session) {
+          if (source) {
             if (edges.length >= 2 * MAX_OPENINGS) truncated = true
             else edges.push([source, seq], [source, seq + 1])
           }
@@ -141,6 +147,7 @@ export class SearchPassages {
         const source = owner(view, seq)
         if (source) {
           coords.push([source, seq])
+          if (grouped && view === this.caller) predecessors.push([source, seq - 1])
           messages.push(record.blocks)
         }
         pending--
@@ -152,13 +159,7 @@ export class SearchPassages {
     // compacted-originals filter as FTS needs opening/replacement pairs and
     // the predecessor of each candidate. Bound its joins to these rows too.
     const count = coords.length
-    if (grouped) {
-      for (let i = 0; i < count; i++) {
-        const coordinate = coords[i]
-        if (coordinate?.[0] === this.caller.session) coords.push([coordinate[0], coordinate[1] - 1])
-      }
-      coords.push(...edges)
-    }
+    coords.push(...predecessors, ...edges)
     const rows = db
       .prepare(`WITH docs AS MATERIALIZED (
       SELECT j.key AS idx, e.session_id, e.seq, e.type, e.ts, e.lane, e.sources, e.derived
@@ -174,10 +175,8 @@ export class SearchPassages {
     const seen = new Set<string>()
     for (const { idx, ...row } of rows) {
       if (grouped && seen.has(row.sessionId)) continue
-      let prefix = HISTORY_TEXT_MAX
-      for (const text of messages[idx] ?? []) {
-        const start = Math.max(0, prefix - query.length + 1)
-        prefix = Math.max(0, prefix - text.length)
+      for (const { text, indexed } of messages[idx] ?? []) {
+        const start = Math.max(0, indexed - query.length + 1)
         if (start >= text.length) continue
         const snippet = excerpt(text, phrase, start)
         if (!snippet) continue

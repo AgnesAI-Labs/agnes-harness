@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { HistoryIndexError } from './errors.js'
-import { eventBody, extractText, projectionHash } from './text.js'
+import { eventBody, extractText, projectionHash, type TextBlock } from './text.js'
 
 const TITLE_EVENT = 'x/host/session-title'
 
@@ -335,7 +335,12 @@ export type ProjectionInput = {
   sourceEventSeqs?: readonly number[]
 }
 
-function project(e: ProjectionInput, sources: number[], raw: string) {
+function project(
+  e: ProjectionInput,
+  sources: number[],
+  raw: string,
+  coverage?: ReadonlyMap<object, TextBlock>,
+) {
   const derived =
     e.type === 'x/core/context-summary' ||
     (e.type === 'assistant/message' && sources.length > 0) ||
@@ -344,7 +349,7 @@ function project(e: ProjectionInput, sources: number[], raw: string) {
   const packed = eventBody(raw)
   const title = e.type === TITLE_EVENT ? generatedTitle(e.data, e.origin, e.trust) : undefined
   return {
-    text: e.data === undefined ? '' : extractText(e.data),
+    text: e.data === undefined ? '' : extractText(e.data, coverage),
     body: packed.body,
     truncated: packed.truncated,
     sources,
@@ -358,8 +363,8 @@ function project(e: ProjectionInput, sources: number[], raw: string) {
 const sqlitePrefix = (text: string) => (/[\uD800-\uDBFF]$/u.test(text) ? `${text.slice(0, -1)}\uFFFD` : text)
 
 /** Bind all displayed/indexed columns to the physical event independently replayed by the verifier. */
-export function physicalProjectionHash(e: ProjectionInput) {
-  const p = project(e, [...(e.sourceEventSeqs ?? [])], JSON.stringify(e.data))
+export function physicalProjectionHash(e: ProjectionInput, coverage?: ReadonlyMap<object, TextBlock>) {
+  const p = project(e, [...(e.sourceEventSeqs ?? [])], JSON.stringify(e.data), coverage)
   return projectionHash([
     e.type,
     String(e.ts),

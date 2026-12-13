@@ -227,7 +227,7 @@ export function inHistoryView<T>(
   db: DatabaseSync,
   view: HistoryView,
   target: string,
-  read: (owner: PhysicalOwner) => T,
+  read: (owner: PhysicalOwner, lineage: readonly string[]) => T,
   hashes: Pick<ReadonlyMap<number, string>, 'get'>,
   seq?: number,
   peers: readonly { view: HistoryView; hashes: Pick<ReadonlyMap<number, string>, 'get'> }[] = [],
@@ -301,11 +301,15 @@ export function inHistoryView<T>(
       h.shown) AS title, h.workspace,
       '' AS created_at, max(CASE WHEN h.shown=h.origin AND h.parent IN (SELECT shown FROM history_scope) THEN h.parent END) AS parent_id,
       NULL AS principal, '{}' AS basis FROM history_scope h GROUP BY h.shown`)
-    const result = read((issuer, n) => {
+    const owner: PhysicalOwner = (issuer, n) => {
       const key =
         issuer === view ? primaryRanges.find((r) => r.first <= n && n <= r.last)?.key : issuer.session
       return key && origins.has(key) && proofs.get(key)?.view === issuer ? key : undefined
-    })
+    }
+    const result = read(
+      owner,
+      primaryRanges.map((r) => r.key),
+    )
     if (!view.current()) throw new HistoryIndexError('DENIED')
     return result
   } finally {

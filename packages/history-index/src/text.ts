@@ -21,21 +21,31 @@ export function likeContains(input: string): string {
   return `%${escaped}%`
 }
 
-export function extractText(data: unknown): string {
+export type TextBlock = { text: string; indexed: number }
+
+export function extractText(data: unknown, coverage?: ReadonlyMap<object, TextBlock>): string {
   const parts: string[] = []
   let used = 0
-  const push = (value: string): void => {
+  const push = (value: string, block?: TextBlock): void => {
     const trimmed = value.trim()
     if (!trimmed || used >= HISTORY_TEXT_MAX) return
     const room = HISTORY_TEXT_MAX - used
     const piece = trimmed.length > room ? trimmed.slice(0, room) : trimmed
+    // References and nested fields consume the same prefix budget. Report only
+    // the offset into a previously selected plain block, in its raw coordinates.
+    if (block)
+      block.indexed =
+        piece.length === trimmed.length
+          ? value.length
+          : value.length - value.trimStart().length + piece.length
     parts.push(piece)
     used += piece.length
   }
-  const walk = (value: unknown, key: string | undefined): void => {
+  const walk = (value: unknown, key: string | undefined, parent?: object): void => {
     if (used >= HISTORY_TEXT_MAX) return
     if (typeof value === 'string') {
-      if (key !== undefined && TEXT_KEYS.has(key)) push(value)
+      if (key !== undefined && TEXT_KEYS.has(key))
+        push(value, key === 'text' && parent ? coverage?.get(parent) : undefined)
       return
     }
     if (Array.isArray(value)) {
@@ -43,7 +53,7 @@ export function extractText(data: unknown): string {
       return
     }
     if (value !== null && typeof value === 'object') {
-      for (const [childKey, child] of Object.entries(value)) walk(child, childKey)
+      for (const [childKey, child] of Object.entries(value)) walk(child, childKey, value)
     }
   }
   walk(data, undefined)
