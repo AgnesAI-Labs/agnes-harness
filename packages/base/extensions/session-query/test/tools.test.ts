@@ -6,7 +6,7 @@ import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { HistoryIndex } from '@agnes/history-index'
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createSessionQueryExtension,
   sessionEventReadTool,
@@ -103,6 +103,20 @@ describe('session query tools', () => {
     const dir = tempDir()
     seed(dir)
     mountSessionQuery(dir)
+    const indexing = vi.spyOn(HistoryIndex.prototype, 'query').mockReturnValueOnce({
+      items: [],
+      partial: true,
+      generation: 1,
+      truncated: false,
+    })
+    try {
+      const pending = await sessionRecallTool.execute({ query: '植被' }, caller('/work/a'))
+      expect(text(pending)).toContain('indexing is still in progress')
+      expect(text(pending)).not.toContain('No matching history')
+      expect(pending.structured).toBeUndefined()
+    } finally {
+      indexing.mockRestore()
+    }
     const found = await sessionSearchTool.execute({ query: 'alpha bridge' }, caller('/work/a'))
     expect(found.isError).toBeUndefined()
     expect(found.structured).toEqual({ historyMatches: 2 })

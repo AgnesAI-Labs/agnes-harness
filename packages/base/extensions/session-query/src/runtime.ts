@@ -142,6 +142,8 @@ function renderPage(page: HistoryPage, kind: 'search' | 'recall' | 'events'): To
       ? 'Searched authorized events in the requested session.'
       : 'Searched other authorized workspace sessions and only compacted originals on this lane. Visible messages here are excluded.'
   const parts = []
+  if (page.partial && !page.items.length)
+    return textResult(`Chinese history indexing is still in progress. Results are incomplete. ${scope}`)
   if (!page.items.length) {
     parts.push(
       `No matching history. ${scope}`,
