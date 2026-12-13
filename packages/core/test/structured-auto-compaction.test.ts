@@ -1397,13 +1397,16 @@ it('retains each distinct line of a repetitive log as untrusted evidence without
   expect(blocks.join('').match(/Worker alpha/g)).toHaveLength(1)
 })
 
-it.each(['exact', 'line gap', 'changed layout', 'too large', 'no offer'] as const)(
+it.each(['exact', 'line gap', 'changed layout', 'too large', 'no offer', 'uncited draft'] as const)(
   'can retain a complete table exchange without a model summary only when reversible (%s)',
   async (mode) => {
     const response = 'Waiting for your approval before filing the report.'
     const { s, turn, requests, log } = await setup({
       response,
-      output: 'The report maps inventory lots to storage zones [1].',
+      output:
+        mode === 'uncited draft'
+          ? 'A report without any citations.'
+          : 'The report maps inventory lots to storage zones [1].',
       previousInput: 12500,
       recall: false,
       ...(mode === 'too large'
@@ -1433,7 +1436,7 @@ it.each(['exact', 'line gap', 'changed layout', 'too large', 'no offer'] as cons
         shouldCompact: () => !s.surface().some((n) => n.kind === 'summary'),
         compact: async () => ({
           kind: 'plan',
-          tryRecords: mode !== 'no offer',
+          tryRecords: mode !== 'no offer' && mode !== 'uncited draft',
           plan: {
             summarizeRange: [start, last],
             keepFromSeq: s.surface().at(-1)!.seq,
@@ -1450,6 +1453,10 @@ it.each(['exact', 'line gap', 'changed layout', 'too large', 'no offer'] as cons
     const modelCalls = requests.filter((w) => w.kind === 'summary')
     if (mode !== 'exact') {
       expect(modelCalls).toHaveLength(1)
+      if (mode === 'uncited draft') {
+        expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toEqual([])
+        expect(JSON.stringify(requests.at(-1)!.messages)).toContain(rows[99])
+      }
       return
     }
     expect(modelCalls).toHaveLength(0)

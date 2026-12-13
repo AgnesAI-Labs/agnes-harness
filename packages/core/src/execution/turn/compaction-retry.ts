@@ -63,19 +63,29 @@ function basis(p: Planning, reading: Reading, summaryRoute: string) {
   )
 }
 
-export function rememberRetryableFailure(
+export function rememberRetainedFailure(
   s: SessionImpl,
   p: Planning,
   reading: Reading,
   summaryRoute: string,
-  turn: number,
+  retryTurn: number | undefined,
 ) {
+  const turn = retryTurn ?? s.op()?.meta.turn
+  if (turn === undefined) return
   const key = basis(p, reading, summaryRoute)
+  // An unusable draft does not imply a service outage. Avoid paying for
+  // it again at the closing checkpoint, then reconsider on the next turn.
+  if (retryTurn === undefined) {
+    delays.set(s.contextWriter, { basis: key, through: turn, delay: 0 })
+    return
+  }
   const prior = delays.get(s.contextWriter)
   // An immediate failed probe doubles the pause. A longer quiet period
   // or a successful replacement starts a new run at the shortest delay.
   const delay =
-    prior?.basis === key && turn === prior.through + 1 ? Math.min(MAX_SKIPPED_TURNS, prior.delay * 2) : 1
+    prior?.basis === key && prior.delay > 0 && turn === prior.through + 1
+      ? Math.min(MAX_SKIPPED_TURNS, prior.delay * 2)
+      : 1
   delays.set(s.contextWriter, { basis: key, through: turn + delay, delay })
 }
 

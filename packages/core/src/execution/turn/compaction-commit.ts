@@ -14,7 +14,7 @@ import type { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import { prepareSessionRules } from '../../step/session-rules.js'
 import { primaryProjection } from './compaction-projection.js'
-import { fitsAfterFailure, rememberRetryableFailure } from './compaction-retry.js'
+import { fitsAfterFailure, rememberRetainedFailure } from './compaction-retry.js'
 import { replacementSavings } from './compaction-size.js'
 import type { SummaryResult } from './compaction-summary.js'
 import {
@@ -480,7 +480,6 @@ async function recoverThreshold(
     const next = await settleFailed(s, phase, call, 'error', message, undefined, retained)
     const route = attempt.issued?.minimumOutput?.routeFingerprint
     if (
-      retryTurn !== undefined &&
       original &&
       route &&
       attempt.issued?.attemptIds.length &&
@@ -488,7 +487,7 @@ async function recoverThreshold(
       s.op()?.phase.kind === 'checkpoint' &&
       s.op()?.meta.triggerSeq === p.trigger
     )
-      rememberRetryableFailure(s, p, original, route, retryTurn)
+      rememberRetainedFailure(s, p, original, route, retryTurn)
     return next
   }
   return recoverExcerpt(s, attempt, cause, call.effect.settle('error'), call)
