@@ -3,6 +3,7 @@ import { buildQuery, fuse, tokenize } from '@agnes/lexical-search'
 import { cjkPartial } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
 import type { ProjectionInput, SessionBasis } from './ledger.js'
+import type { PhysicalOwner } from './passages.js'
 import type { HistoryItem, HistoryPage, HistoryQuery } from './store.js'
 import { HISTORY_FETCH_CAP, projectionHash } from './text.js'
 
@@ -226,15 +227,16 @@ export function inHistoryView<T>(
   db: DatabaseSync,
   view: HistoryView,
   target: string,
-  read: () => T,
-  hashes: ReadonlyMap<number, string>,
+  read: (owner: PhysicalOwner) => T,
+  hashes: Pick<ReadonlyMap<number, string>, 'get'>,
   seq?: number,
-  peers: readonly { view: HistoryView; hashes: ReadonlyMap<number, string> }[] = [],
+  peers: readonly { view: HistoryView; hashes: Pick<ReadonlyMap<number, string>, 'get'> }[] = [],
 ): T {
   if (!view.current() || db.isTransaction) throw new HistoryIndexError('DENIED')
   db.exec('SAVEPOINT history_view')
   try {
-    const ranges = rangesOf(db, view)
+    const primaryRanges = rangesOf(db, view)
+    const ranges = [...primaryRanges]
     const primary = { view, hashes }
     const proofs = new Map(ranges.map((r) => [r.key, primary]))
     for (const peer of peers) {
@@ -279,7 +281,7 @@ export function inHistoryView<T>(
     for (const r of shown.filter((r) => r.last >= r.first))
       put.run(r.key, target || r.key, r.parent, r.first, r.last, Buffer.from(view.lane), view.workspace)
     db.exec(`CREATE TEMP VIEW docs AS
-      SELECT e.rowid AS rowid, h.shown AS session_id, e.seq, e.ts, e.type, e.text, e.body, e.sources,
+      SELECT e.rowid AS rowid, h.origin AS history_origin, h.shown AS session_id, e.seq, e.ts, e.type, e.text, e.body, e.sources,
         e.truncated, e.trusted_title, e.derived, h.lane
       FROM main.docs e JOIN history_scope h ON h.origin=e.session_id AND h.lane=e.lane AND e.seq BETWEEN h.lo AND h.hi
       WHERE ${allowed}=1`)
@@ -299,7 +301,11 @@ export function inHistoryView<T>(
       h.shown) AS title, h.workspace,
       '' AS created_at, max(CASE WHEN h.shown=h.origin AND h.parent IN (SELECT shown FROM history_scope) THEN h.parent END) AS parent_id,
       NULL AS principal, '{}' AS basis FROM history_scope h GROUP BY h.shown`)
-    const result = read()
+    const result = read((issuer, n) => {
+      const key =
+        issuer === view ? primaryRanges.find((r) => r.first <= n && n <= r.last)?.key : issuer.session
+      return key && origins.has(key) && proofs.get(key)?.view === issuer ? key : undefined
+    })
     if (!view.current()) throw new HistoryIndexError('DENIED')
     return result
   } finally {

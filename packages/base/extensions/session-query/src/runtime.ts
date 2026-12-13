@@ -144,6 +144,10 @@ function renderPage(page: HistoryPage, kind: 'search' | 'recall' | 'events'): To
   const parts = []
   if (page.partial && !page.items.length)
     return textResult(`Chinese history indexing is still in progress. Results are incomplete. ${scope}`)
+  if (page.truncated && !page.items.length)
+    return textResult(
+      `No match in the indexed text or checked passages. Long messages were only partly searched. ${scope}`,
+    )
   if (!page.items.length) {
     parts.push(
       `No matching history. ${scope}`,
@@ -153,7 +157,7 @@ function renderPage(page: HistoryPage, kind: 'search' | 'recall' | 'events'): To
     parts.push(scope, renderItems(page.items, kind !== 'search'))
     if (kind === 'search')
       parts.push(
-        'One match per session. Open numbered hits with session_event_read. Check corrections with session_event_search.',
+        'One match per session. Open numbered hits with session_event_read. Its bounded prefix may end before a match in a long message. Check corrections with session_event_search.',
       )
     if (page.truncated || page.next) parts.push(HISTORY_NARROW)
   }

@@ -353,14 +353,18 @@ function project(e: ProjectionInput, sources: number[], raw: string) {
   }
 }
 
+// A bounded JS slice can end inside a surrogate pair. SQLite stores that
+// final orphan as U+FFFD, which is what the verified projection must hash.
+const sqlitePrefix = (text: string) => (/[\uD800-\uDBFF]$/u.test(text) ? `${text.slice(0, -1)}\uFFFD` : text)
+
 /** Bind all displayed/indexed columns to the physical event independently replayed by the verifier. */
 export function physicalProjectionHash(e: ProjectionInput) {
   const p = project(e, [...(e.sourceEventSeqs ?? [])], JSON.stringify(e.data))
   return projectionHash([
     e.type,
     String(e.ts),
-    p.text,
-    p.body,
+    sqlitePrefix(p.text),
+    sqlitePrefix(p.body),
     Number(p.truncated),
     JSON.stringify(p.sources),
     p.title ?? null,

@@ -58,10 +58,36 @@ it('uses a single physical document for nested forks, bounds all event reads and
     )
     event('root', 7, 'user/message', { text: 'replacement' }, '�')
     start('independent', null, 0)
-    event('independent', 2, 'user/message', { text: 'Earlier notes' })
+    event('independent', 2, 'user/message', {
+      content: [{ type: 'text', text: `${'Earlier notes. '.repeat(3000)}river crossing A45` }],
+    })
+    db.exec("UPDATE events SET origin='principal' WHERE session_key='independent' AND seq=2")
     const message = { text: 'peerneedle historical observation' }
     event('independent', 3, 'inbox', { items: [message] })
     event('independent', 4, 'user/message', message)
+    // The indexed 4,000-unit prefix ends inside a surrogate pair.
+    const lead = '报告 🌳 '.repeat(6100)
+    const body = (tail: string) => ({ content: [{ type: 'text', text: lead + tail + lead }] })
+    start('reports', null, 0)
+    event('reports', 2, 'user/message', body('北站 复核地点 样本柜 A12'))
+    event('reports', 3, 'user/message', body('南站 交接地点 样本柜 B13'))
+    event('reports', 4, 'user/message', body('wronglane'), 'elsewhere')
+    event('reports', 5, 'user/message', { ...body('systemnote'), kind: 'runtime_context' })
+    event('reports', 6, 'tool/result', body('toolrecord'))
+    event('reports', 7, 'user/message', {
+      content: [{ type: 'text', text: `${lead}outsidequote`, reference: { id: 'x' } }],
+    })
+    event('reports', 8, 'x/core/compaction-begin', {})
+    event('reports', 9, 'assistant/message', { text: 'Earlier reports' })
+    event('reports', 10, 'x/core/compaction-end', {})
+    event('reports', 11, 'user/message', { ...body('stillvisible'), privateField: 'internalonly' })
+    start('inspection', 'reports', 11)
+    event('reports', 12, 'user/message', body('afterfork'))
+    event('reports', 13, 'user/message', {
+      content: Array.from({ length: 129 }, () => ({ type: 'text', text: 'overlimit' })),
+    })
+    db.exec(`UPDATE events SET origin='principal' WHERE session_key='reports' AND type='user/message';
+      UPDATE events SET source_event_seqs='[2,3,4,5,6,7]' WHERE session_key='reports' AND seq=9`)
     mkdirSync(join(dir, 'tables'))
     using ownership = new DatabaseSync(join(dir, 'tables', 'owners.db'))
     ownership.exec(
@@ -100,7 +126,9 @@ it('uses a single physical document for nested forks, bounds all event reads and
               last = start
             while (owner) {
               const rows = db
-                .prepare('SELECT seq,type,data FROM events WHERE session_key=? AND seq<=?')
+                .prepare(
+                  'SELECT seq,type,data,origin,source_event_seqs FROM events WHERE session_key=? AND seq<=?',
+                )
                 .all(owner, last)
               for (const row of rows)
                 hashes.set(
@@ -109,8 +137,9 @@ it('uses a single physical document for nested forks, bounds all event reads and
                     type: String(row.type),
                     data: JSON.parse(String(row.data)),
                     ts: 't',
-                    origin: 'system',
+                    origin: String(row.origin),
                     trust: 'trusted',
+                    sourceEventSeqs: JSON.parse(String(row.source_event_seqs ?? '[]')),
                   }),
                 )
               const parent: Record<string, import('node:sqlite').SQLOutputValue> = db
@@ -127,6 +156,69 @@ it('uses a single physical document for nested forks, bounds all event reads and
       }
       const access: HistoryAccess = { kind: 'caller', self: 'fork-64', workspace: dir, principal: '' }
       const view = scope(access.self, 67)
+      const reports = { ...scope('reports', 11), incarnation: id('reports', 1) }
+      const inspection = scope('inspection', 12)
+      const search = (query: string, v: HistoryView = reports, target = '', beforeSeq?: number) =>
+        idx.withView(v, target, () =>
+          idx.query({
+            access: { ...access, self: v.session },
+            kind: 'search',
+            query,
+            title: '',
+            workspace: '',
+            sessionId: target,
+            omitSelf: !target,
+            compactedSelfLane: v.lane,
+            ...(beforeSeq ? { beforeSeq } : {}),
+          }),
+        )
+      // Same timestamp, same indexed text and same entire stored body, but different physical tails.
+      const original = await search('交接地点')
+      expect(original.items).toMatchObject([{ sessionId: 'reports', seq: 3, type: 'user/message' }])
+      expect(original.items[0]?.snippet).toContain('南站 [交接地点] 样本柜 B13')
+      expect(original.items[0]?.snippet).not.toMatch(/�|A12/u)
+      expect(original.items[0]?.snippet.length).toBeLessThan(300)
+      expect((await search('复核地点', inspection, 'inspection')).items).toMatchObject([
+        { sessionId: 'inspection', seq: 2 },
+      ])
+      expect((await search('交接地点', inspection, 'reports')).items).toMatchObject([
+        { sessionId: 'reports', seq: 3 },
+      ])
+      for (const hidden of [
+        'wronglane',
+        'systemnote',
+        'toolrecord',
+        'outsidequote',
+        'afterfork',
+        'internalonly',
+      ])
+        expect((await search(hidden, inspection, 'inspection')).items).toEqual([])
+      expect((await search('stillvisible')).items).toEqual([])
+      expect((await search('交接地点', reports, '', 3)).items).toEqual([])
+      expect((await search('交接地点', { ...reports, authorizeEvent: (_, seq) => seq !== 3 })).items).toEqual(
+        [],
+      )
+      expect((await search('交接地点', { ...reports, purpose: 'audit' })).items).toEqual([])
+      await expect(
+        search('交接地点', { ...reports, verifyDelivery: async () => false }),
+      ).rejects.toMatchObject({ code: 'DENIED' })
+      const eventPrefix = await idx.withView(
+        reports,
+        'reports',
+        () => idx.readEvent({ ...access, self: 'reports' }, 'reports', 3, 0, 0),
+        3,
+      )
+      expect(eventPrefix.event.truncated).toBe(true)
+      expect(eventPrefix.event.body).not.toContain('交接地点')
+      const later = { ...scope('reports', 13), incarnation: id('reports', 1) }
+      expect((await search('afterfork', later, 'reports')).items).toMatchObject([{ seq: 12 }])
+      expect(await search('absent', later, 'reports')).toMatchObject({ items: [], truncated: true })
+      // The cached projection still has to match the Host proof before a tail may be used.
+      {
+        using cache = new DatabaseSync(HistoryIndex.v2Path(dir))
+        cache.exec("UPDATE docs SET body='altered' WHERE session_id='reports' AND seq=3")
+      }
+      expect((await search('交接地点')).items).toEqual([])
       const caller = scope('root', 1)
       const peer = { ...scope('independent', 4), incarnation: id('independent', 1) }
       const proof: HistoryView = {
@@ -134,6 +226,16 @@ it('uses a single physical document for nested forks, bounds all event reads and
         independent: async (key, incarnation, cut) =>
           key === peer.session && incarnation === peer.incarnation && cut === peer.cut ? peer : undefined,
       }
+      expect((await search('RIVER CROSSING', caller)).items).toEqual([])
+      expect((await search('RIVER CROSSING', proof)).items).toMatchObject([
+        { sessionId: 'independent', seq: 2, snippet: expect.stringContaining('[river crossing] A45') },
+      ])
+      await expect(
+        search('RIVER CROSSING', {
+          ...proof,
+          independent: async () => ({ ...peer, verifyDelivery: async () => false }),
+        }),
+      ).rejects.toMatchObject({ code: 'DENIED' })
       for (const kind of ['search', 'recall'] as const) {
         const read = () =>
           idx.query({

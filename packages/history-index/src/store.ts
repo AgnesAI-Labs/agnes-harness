@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { backfillCjk } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
 import { physicalProjectionHash, SourceWatch, sourceStamp, withLegacyIdentities } from './ledger.js'
+import { type PhysicalOwner, SearchPassages } from './passages.js'
 import { type HistoryView, inHistoryView, recallEvents } from './recall.js'
 import { DIRECTORY_APPLICATION_ID, EXPLICIT_APPLICATION_ID, prepareSchema } from './schema.js'
 import { syncLedger, TITLE_SEQ } from './sync.js'
@@ -165,8 +166,11 @@ export class HistoryIndex {
   /** Read the pinned index snapshot, then recheck the Host prefix before delivering the result. */
   async withView<T>(view: HistoryView, target: string, read: () => T, seq?: number): Promise<T> {
     if (!view.current() || !view.projectAuthorized) throw new HistoryIndexError('DENIED')
-    const hashes = await view.projectAuthorized(physicalProjectionHash)
-    const peers: { view: HistoryView; hashes: ReadonlyMap<number, string> }[] = []
+    const passages = view.purpose === 'search' && seq === undefined ? new SearchPassages(view) : undefined
+    const project = (v: HistoryView) =>
+      passages ? passages.project(v) : v.projectAuthorized(physicalProjectionHash)
+    const hashes = await project(view)
+    const peers: { view: HistoryView; hashes: Pick<ReadonlyMap<number, string>, 'get'> }[] = []
     if (view.independent && target !== view.session && view.purpose === 'search') {
       const candidates = this.db
         .prepare(`SELECT session_id, indexed_seq, json_extract(basis,'$.incarnation') AS incarnation
@@ -180,14 +184,14 @@ export class HistoryIndex {
           Number(c.indexed_seq),
         )
         if (!peer) continue
-        peers.push({ view: peer, hashes: await peer.projectAuthorized(physicalProjectionHash) })
+        peers.push({ view: peer, hashes: await project(peer) })
       }
     }
     const result = inHistoryView(
       this.db,
       view,
       target,
-      () => {
+      (owner) => {
         this.viewEpoch = JSON.stringify([
           view.authEpoch,
           view.session,
@@ -197,9 +201,11 @@ export class HistoryIndex {
           view.digest,
           peers.map((p) => [p.view.session, p.view.authEpoch, p.view.digest]),
         ])
+        this.passages = passages && { passages, owner, view, target }
         try {
           return read()
         } finally {
+          this.passages = undefined
           this.viewEpoch = undefined
         }
       },
@@ -214,6 +220,9 @@ export class HistoryIndex {
   }
 
   private viewEpoch: string | undefined
+  private passages:
+    | { passages: SearchPassages; owner: PhysicalOwner; view: HistoryView; target: string }
+    | undefined
   private closed = false
   private readonly watch = new SourceWatch()
   /** What the sources looked like when this handle last synced successfully. */
@@ -485,6 +494,25 @@ export class HistoryIndex {
         .prepare(`WITH hits AS MATERIALIZED (${candidates})
         SELECT * FROM (${grouped}) ORDER BY ${order} LIMIT ? OFFSET ?`)
         .all(...params, limit + 1, offset) as HitRow[]
+      if (
+        !rows.length &&
+        !request.cursor &&
+        this.passages &&
+        request.access.kind === 'caller' &&
+        request.access.self === this.passages.view.session &&
+        request.access.workspace === this.passages.view.workspace &&
+        request.sessionId === this.passages.target &&
+        (request.sessionId || (request.omitSelf && request.compactedSelfLane === this.passages.view.lane)) &&
+        /[\p{L}\p{N}]/u.test(request.query)
+      ) {
+        const { passages, owner } = this.passages
+        const values: (string | number)[] = [...visible.params]
+        const where = visible.sql + this.eventFilters(request, values)
+        return {
+          ...passages.search(this.db, owner, request.query.trim(), where, values, !request.sessionId, limit),
+          generation: this.generation(),
+        }
+      }
       return this.page(request, rows.slice(0, limit).map(toItem), limit, offset, rows.length > limit)
     } catch (error) {
       throw searchError(error)

@@ -64,6 +64,8 @@ Check visible messages and later corrections first. For missing evidence, `sessi
 
 For independent v2 root sessions, the Host checks the owner, workspace and lane before allowing access. It checks access again before delivering the result. A fork keeps its original history boundary.
 
+For v2 history, if the first page has no indexed hit, `session_search` and `session_event_search` can check the same literal phrase deeper in authorized user text. A result includes the event number and a short excerpt around the match. A direct event read can still end before that excerpt. The extra check has a size limit. A partial search cannot rule out a match.
+
 An empty result applies only to the stated scope. The answer may already be visible. For an explicit source check, use `session_event_read` with a known session ID and event number, or open the relevant citation from this branch. A title match alone has no event number. Use `session_event_search` to compare updates within one authorized session. If evidence is still missing, follow a new lead such as a date or ID, or explain what remains unknown.
 
 A short reference such as `r1.1.1` belongs to its session view. Another branch may have assigned the same number to a different passage. Use `session_ref_read` with `mode: "snapshot"` for a citation from this view. To reopen a previously read passage, pass its returned `version` as `expectedVersion` on the first call. A mismatch returns `VERSION_MISMATCH` without the passage. For the next page pass only the returned `cursor`. A bare number from another view cannot establish the source. A snapshot proves what was recorded then. Use a fresh authorized observation to verify a current value.

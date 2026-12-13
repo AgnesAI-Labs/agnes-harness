@@ -103,17 +103,24 @@ describe('session query tools', () => {
     const dir = tempDir()
     seed(dir)
     mountSessionQuery(dir)
-    const indexing = vi.spyOn(HistoryIndex.prototype, 'query').mockReturnValueOnce({
-      items: [],
-      partial: true,
-      generation: 1,
-      truncated: false,
-    })
+    const indexing = vi
+      .spyOn(HistoryIndex.prototype, 'query')
+      .mockReturnValueOnce({
+        items: [],
+        partial: true,
+        generation: 1,
+        truncated: false,
+      })
+      .mockReturnValueOnce({ items: [], generation: 1, truncated: true })
     try {
       const pending = await sessionRecallTool.execute({ query: '植被' }, caller('/work/a'))
       expect(text(pending)).toContain('indexing is still in progress')
       expect(text(pending)).not.toContain('No matching history')
       expect(pending.structured).toBeUndefined()
+      const limited = await sessionSearchTool.execute({ query: 'report' }, caller('/work/a'))
+      expect(text(limited)).toContain('only partly searched')
+      expect(text(limited)).not.toMatch(/No matching history|indexing is still in progress/)
+      expect(limited.structured).toBeUndefined()
     } finally {
       indexing.mockRestore()
     }
