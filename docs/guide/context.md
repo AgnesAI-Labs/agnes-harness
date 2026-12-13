@@ -64,7 +64,7 @@ If a fork ends with `budget` before its first request, check the deployment's `c
 
 ### Choosing tools and reading results
 
-With layered assembly, a short reminder asks the model to check available tools and required inputs. It appears on a new request and can appear again when tool discovery first reveals the inputs needed to act. The reminder stays out of saved history. The model can answer directly, ask for missing information, or draft within the requested scope. Sending a draft needs a delivery instruction. For tools with declared action roles, default values cannot supply the user's choice of destination or exact text. Free-form tool descriptions alone provide no such guarantee.
+With layered assembly, a short reminder asks the model to check available tools and required inputs. The reminder reflects the tools on offer. A query may resolve a missing fact, while a delivery may require you to choose the recipient. It appears on a new request and can appear again when tool discovery first reveals the inputs needed to act. The reminder stays out of saved history. The model can answer directly, ask for missing information, or draft within the requested scope. Sending a draft needs a delivery instruction. For tools with declared action roles, default values cannot supply the user's choice of destination or exact text. Free-form tool descriptions alone provide no such guarantee.
 
 When you resume a local writing plan after compaction, the model can draft the next authorized item from the brief. Optional background for earlier steps does not make another attachment mandatory. Requirements for sources, exact wording, confirmation and stopping points still apply.
 
@@ -84,6 +84,8 @@ If expanding an earlier summary would exceed the storage, input or request size 
 
 If a new instruction arrives while the foreground is waiting for an automatic summary, the earlier authorization expires. Within that turn, the system can recheck a completed draft if only the tail grew and the original request, sources, permissions and accounting still match. Before use, it checks the latest input, citations and remaining window again. Cancellation and changes to the underlying history prevent reuse. Drafts do not survive reopening the session.
 
+Before generating a summary, Core checks the space needed to store the sources. If a recent automatic attempt failed with the same input, Core can select a different range of completed work or keep the original when it fits. A valid retry remains available when the conversation would otherwise overflow.
+
 If automatic compaction cannot find a safe split, the summary service fails, or its answer lacks valid sources, Core checks whether the full conversation and the next output still fit. When they fit, it keeps the original history. Otherwise it checks a cited excerpt, including the notice about missing details, against the available space. A notice tells you which version was kept. If the active input itself cannot fit, split the material into smaller messages and include the instructions with the first part.
 
 ### Checking a source
@@ -93,6 +95,8 @@ A citation identifies a source in the current session view. Document section num
 New observations from the built-in `read` tool remain volatile. Read the file again to check its current contents. An authorized historical preview can be replaced by a reference only if its recorded text fits in two pages without an expiry. For a long preview, start with `pageBytes: 8192` and pass only the returned `cursor` for the second page. Expiry rules on older records still apply.
 
 Check visible messages and later corrections first. A workspace search covers other authorized sessions and only the compacted originals in the current lane. An empty result can still have a match in the visible conversation. For an explicit source check, use a known event or a citation from this branch. An identifier or a quoted phrase can also yield up to three authorized event locations. When a summary quotes only part of a message, a match outside that excerpt can still yield a location. The hint gives the location without copying the hidden text. A title-only match has no event number.
+
+When you ask for a source, Core can suggest a reference for an exact quote from an earlier message even if the summary left the quote out of its prose. These optional references use spare space in the summary record. The reader still checks access and the recorded version.
 
 For a passage split across several citations, check related ranges in source order. Verify each version separately and keep gaps explicit. To reopen a passage, provide its saved `version` as `expectedVersion` on the first `session_ref_read` request. A mismatch returns `VERSION_MISMATCH` and withholds the passage. A bare number alone cannot identify an originating branch. See [session history](sessions.md) for search and read options. To continue a partial read, send only the returned cursor. After several unrelated hits, the model may explain what is missing and ask for a more specific lead.
 
