@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -101,7 +102,7 @@ it('scripted files work outside testkit and validate terminal events and cancell
       { type: 'text_delta', delta: 'Lesson' },
       {
         type: 'usage',
-        tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+        tokens: { input: 1, output: 4, cacheRead: 0, cacheWrite: 0 },
         creditSource: 'estimated',
       },
       { type: 'done', reason: 'stop' },
@@ -123,7 +124,39 @@ it('scripted files work outside testkit and validate terminal events and cancell
     }),
   ).rejects.toThrow('boolean')
   const scripted = await scriptedAdapter.create(config(path))
-  expect(await collect(scripted)).toEqual(replies[0])
+  const body = { ...request, sampling: { maxTokens: 10 } }
+  const serialized = JSON.stringify(body)
+  expect(scripted.localBounds?.('demo', body)).toEqual({
+    requestBytes: Buffer.byteLength(serialized),
+    inputTokens: Buffer.byteLength(serialized),
+    outputTokens: 4,
+  })
+  const sent: string[] = []
+  const guarded = (allow: boolean, wire = body) =>
+    collect(scripted, wire, {
+      ...options(),
+      beforePhysicalSend: async (attempt) => {
+        expect(attempt).toMatchObject({
+          model: body.model,
+          route: body.route,
+          outputTokens: 4,
+          sentHash: createHash('sha256').update(JSON.stringify(wire)).digest('hex'),
+        })
+        return () => {
+          if (!allow) throw new Error('revoked')
+        }
+      },
+      reportDispatch: () => {
+        sent.push('sent')
+      },
+    })
+  expect(await guarded(true, { ...body, sampling: { maxTokens: 3 } })).toMatchObject([
+    { type: 'error', code: 'QUOTA', retryable: false },
+  ])
+  expect(await guarded(false)).toMatchObject([{ type: 'error', code: 'AUTH', retryable: false }])
+  expect(sent).toEqual([])
+  expect(await guarded(true)).toEqual(replies[0])
+  expect(sent).toEqual(['sent'])
   expect(await collect(scripted)).toEqual([
     expect.objectContaining({ type: 'error', code: 'NO_MODEL', retryable: false }),
   ])
