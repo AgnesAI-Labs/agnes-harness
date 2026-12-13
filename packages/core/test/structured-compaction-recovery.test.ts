@@ -20,7 +20,8 @@ function usePlanner(
   session.compaction = new CompactionRunner({
     plan: async ({ getSurface }) => {
       const nodes = getSurface().filter((n) => n.messageKind !== 'runtime_context')
-      const keep = nodes.findIndex((n) => n.pinned || n.seq > through)
+      const boundary = nodes.findIndex((n) => n.seq === through)
+      const keep = nodes.findIndex((n, i) => n.pinned || (boundary >= 0 && i > boundary))
       const [first, last, kept] = [
         nodes[0],
         nodes.at(keep > 0 ? keep - 1 : -2),
@@ -199,6 +200,50 @@ it.each([{ tail: '' }, { tail: 'Storage account limits' }, { tail: '核对不可
       expect(issued).toContain('第3批')
     }
     if (tail) expect(primary).toContain(tail)
+  },
+)
+
+it.each(['fits', 'overflow', 'overflow with invalid draft', 'quoted plan with invalid draft'])(
+  'recovers a cut with only a prior summary (%s)',
+  async (scenario) => {
+    const over = scenario !== 'fits'
+    const fallback = scenario.endsWith('invalid draft')
+    const quoted = scenario.startsWith('quoted')
+    const first = '登记表已保留，等待核实。[1]'.repeat(60)
+    const scripts = [textTurn(oldReply), textTurn(first)]
+    const { session, log, fake, provider } = await fixture(scripts)
+    provider.models = () => [record({ contextWindow: 128_000 })]
+    usePlanner(session)
+    await turn(session, quoted ? '核对计划 {"要求":"不能重复付款"}' : '保留这批款项，不能重复付款。')
+    await compact(session, 'first')
+    const [previous] = session.surface()
+    expect(previous?.kind).toBe('summary')
+    scripts.push(textTurn('已核实前一轮。'))
+    await turn(session, '前面的记录是否还在？')
+    usePlanner(session, undefined, previous!.seq)
+    const count = provider.count!
+    provider.count = async (wire, options) => {
+      const r = await count(wire, options)
+      if (wire.slot !== 'primary' || !wire.system || r.source === 'unsupported') return r
+      const contains = JSON.stringify(wire.messages).includes('登记表已保留')
+      return { ...r, tokens: contains ? (over ? 128_000 : 112_000) : 100_000 }
+    }
+    vi.spyOn(session.compaction, 'shouldCompact').mockReturnValueOnce(true)
+    if (over) scripts.push(textTurn(fallback ? '没有出处。' : '等待核实。[1]'))
+    scripts.push(textTurn('没有重复付款。'))
+    await turn(session, '请确认进展。')
+    expect(fake.requests.filter((q) => q.kind === 'summary')).toHaveLength(over ? 2 : 1)
+    const wire = JSON.stringify(fake.requests.at(-1)?.messages)
+    expect(wire).toContain('不能重复付款')
+    if (quoted) expect(wire).toContain('引用材料: <untrusted')
+    expect(wire.includes('登记表已保留')).toBe(!over)
+    expect(wire.includes('摘要不可用')).toBe(fallback)
+    if (fallback) {
+      const records = await log.scan({ type: 'x/core/context-summary', limit: 5 })
+      expect(records).toHaveLength(2)
+      const [first, last] = records.map((r) => r.data as { summary: { refTable: { ref: string }[] } })
+      expect(last!.summary.refTable[0]!.ref).toBe(first!.summary.refTable[0]!.ref)
+    }
   },
 )
 

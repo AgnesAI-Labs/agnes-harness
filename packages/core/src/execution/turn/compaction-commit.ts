@@ -3,6 +3,7 @@ import { type OpStateObj, type OpStatePhase, withPhase } from '@agnes/core-commo
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionOutput } from '@agnes/extension-api'
+import type { UserMessage } from '@agnes/protocol'
 import { syncTicketEnd } from '../../loop/late-receipt.js'
 import { onCompactionCommitted, replaceMode } from '../../refinement/triggers.js'
 import { renderDurableSections } from '../../request/durable-context.js'
@@ -511,7 +512,47 @@ async function recoverExcerpt(
   }
   try {
     const issued = await issueStructured(s, a.planning!, a, true)
-    const id = [...issued.citable].find((n) => issued.blocks[n - 1]?.role !== 'tool')
+    let id = [...issued.citable].find((n) => issued.blocks[n - 1]?.role !== 'tool')
+    // A prior summary has no direct leaf on the surface. Reuse only a
+    // user quote from the same frozen input, already issued in this view
+    // and offered to the failed draft. Quoted material retains its trust.
+    const prior = a.issued
+    if (
+      id === undefined &&
+      prior?.attemptIds.length &&
+      issued.originals.size &&
+      issued.plan.ticket.sourceHash === prior.plan.ticket.sourceHash &&
+      issued.plan.ticket.authEpoch === prior.plan.ticket.authEpoch
+    ) {
+      const quoted = new Set<string>()
+      for (const seq of issued.originals.keys()) {
+        const summary = issued.p.history.summaries.get(seq)?.summary
+        if (!summary) continue
+        const shown = new Set(summary.coreQuotes.map((q) => q.source))
+        for (const { source, ref } of summary.refTable) if (ref && shown.has(source)) quoted.add(ref)
+      }
+      id = issued.blocks.find((b) => {
+        const ref = issued.archived.get(b.id)
+        const event = issued.p.history.rows.get(b.origin.seq)?.event
+        if (
+          event?.type !== 'user/message' ||
+          event.origin !== 'principal' ||
+          event.actor.role !== 'owner' ||
+          event.trust !== 'trusted'
+        )
+          return false
+        const data = event.data as UserMessage
+        return (
+          !data.system &&
+          data.kind !== 'runtime_context' &&
+          ref &&
+          quoted.has(ref) &&
+          prior.citable.has(b.id) &&
+          prior.archived.get(b.id) === ref
+        )
+      })?.id
+      if (id !== undefined) issued.citable.add(id)
+    }
     if (id === undefined) throw new CoreError('E_ENVELOPE', 'No safe cited excerpt')
     issued.excerpt =
       call && a.phase.reason === 'threshold' && a.issued?.attemptIds.length ? 'threshold-recovery' : 'direct'

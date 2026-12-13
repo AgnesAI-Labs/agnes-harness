@@ -6,7 +6,7 @@ import type { CompactionModelPort, CompactionOutput } from '@agnes/extension-api
 import { childReceiptNarrative } from '../../child/receipts.js'
 import { HookBlockedError } from '../../hooks/block.js'
 import { installedCompaction } from '../../loop/background-compaction.js'
-import { sanitize, wrapUntrusted } from '../../request/derive.js'
+import { isRebuiltContextNote, sanitize, wrapUntrusted } from '../../request/derive.js'
 import { pendingReplacement } from '../../request/projected-primary.js'
 import { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
@@ -606,11 +606,33 @@ async function selectStructuredPlan(
     throw new CoreError('E_ENVELOPE', 'selected range would mask the active turn')
   const automatic = initial.phase.reason === 'threshold'
   const rejected = automatic ? lastRejectedRequest(p) : undefined
+  const canRetain =
+    automatic &&
+    acceptedThreshold(s, initial.phase) &&
+    !installedCompaction(s)?.producer?.strictThreshold &&
+    !pendingReplacement(p.history)
   let fallback: Attempt | undefined
   let repeated: Attempt | undefined
+  let unchangedSummary: CoreError | undefined
   const prepare = async (attempt: Attempt, final = false) => {
     const opSeq = s.opSeq()
     const issued = await issueStructured(s, p, attempt)
+    // Reopening a single old summary for a changing length instruction buys
+    // no new evidence. Try including completed work or keep that summary.
+    if (
+      canRetain &&
+      issued.originalFits &&
+      issued.originals.size === 1 &&
+      [...attempt.replace.nodes, ...(attempt.replace.prefixNodes ?? [])].every(
+        (node) => node.kind === 'summary' || isRebuiltContextNote(node),
+      )
+    ) {
+      unchangedSummary = new CoreError('E_BUDGET', 'no new history to summarize', {
+        recovery: 'primary-window',
+        cut: 'longer',
+      })
+      throw unchangedSummary
+    }
     const proposal = { ...attempt, issued }
     try {
       const segment = await renderStructured(s, issued, attempt)
@@ -621,13 +643,7 @@ async function selectStructuredPlan(
         if (duplicate) {
           // Never suppress the only viable attempt if the original may overflow.
           // noFittingCut measures again before retaining it and releasing the reserve.
-          if (
-            !issued.originalFits ||
-            !acceptedThreshold(s, initial.phase) ||
-            installedCompaction(s)?.producer?.strictThreshold ||
-            pendingReplacement(p.history)
-          )
-            repeated ??= attempt
+          if (!issued.originalFits || !canRetain) repeated ??= attempt
         } else fallback ??= attempt
         throw new CoreError('E_BUDGET', 'looking for room for cited evidence', {
           recovery: 'persistence',
@@ -773,5 +789,8 @@ async function selectStructuredPlan(
   }
   const viable = fallback ?? repeated
   if (viable) return prepare(viable, true)
+  // If shortening an oversized draft would merely rewrite the last
+  // summary, remeasure the original before resorting to a lossy excerpt.
+  if (unchangedSummary && failure.detail?.recovery === 'window') throw unchangedSummary
   throw failure
 }
