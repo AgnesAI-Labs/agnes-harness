@@ -26,7 +26,8 @@ export const timeProjection: ProjectionDef<TimeState> = {
       return data.continues
         ? { ...state, turn: data.turn }
         : { turn: data.turn, sampledAt: time, precedingTurnAt: state.endedAt, endedAt: state.endedAt }
-    if (event.type === 'turn/end' && data.reason !== 'parked') return { ...state, endedAt: time }
+    if (event.type === 'turn/end' && data.reason !== 'parked' && time !== state.endedAt)
+      return { ...state, endedAt: time }
     return state as TimeState
   },
 }
@@ -40,7 +41,7 @@ export function renderTimeContext(now: number, zone: string, preceding: number |
     preceding === null
       ? 'unavailable (first turn)'
       : `${Math.max(0, Math.floor((now - preceding) / 1000))} seconds`
-  return `Current time: ${current}\nTime zone: ${zone}\nSince previous turn ended: ${elapsed}.`
+  return `Current time: ${current}\nTime zone: ${zone}.\nElapsed since the preceding turn ended: ${elapsed}.`
 }
 export default defineAgnesPlugin({
   inject: ['hooks', 'projections'],

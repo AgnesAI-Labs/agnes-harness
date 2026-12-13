@@ -25,6 +25,10 @@ describe('default time context', () => {
     expect(continued).toEqual({ ...first, turn: 2 })
     const ended = apply(continued, 'turn/end', '2023-11-14T22:14:20.000Z', { reason: 'completed' })
     expect(ended.endedAt).toBe(1700000060000)
+    // A projection must reuse its previous state for an unchanged reading.
+    const instant = '2023-11-14T22:14:20.000Z'
+    const short = apply(ended, 'turn/start', instant, { turn: 3 })
+    expect(apply(short, 'turn/end', instant, { reason: 'completed' })).toBe(short)
     expect(apply(ended, 'turn/start', '2023-11-14T22:15:20.000Z', { turn: 3 })).toMatchObject({
       sampledAt: 1700000120000,
       precedingTurnAt: 1700000060000,
