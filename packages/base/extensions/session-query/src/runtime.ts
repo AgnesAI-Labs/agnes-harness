@@ -157,7 +157,7 @@ function renderPage(page: HistoryPage, kind: 'search' | 'recall' | 'events'): To
     parts.push(scope, renderItems(page.items, kind !== 'search'))
     if (kind === 'search')
       parts.push(
-        'One match per session. Open numbered hits with session_event_read. Its bounded prefix may end before a match in a long message. Check corrections with session_event_search.',
+        'One match per session. Use the excerpt when it answers the question. Read further only for missing context, corrections or explicit verification. A long event preview can end before this match.',
       )
     if (page.truncated || page.next) parts.push(HISTORY_NARROW)
   }
@@ -222,6 +222,7 @@ export function runSessionEventSearch(
   query: string,
   ctx: ToolContext,
   mount = defaultMount,
+  seq?: number,
 ): Promise<ToolResult> {
   return queryHistory(mount, ctx, sessionId, undefined, (index, access) => {
     if (sessionId !== access.self && !index.canRead(sessionId, access)) throw new HistoryIndexError('DENIED')
@@ -233,6 +234,7 @@ export function runSessionEventSearch(
       workspace: '',
       sessionId,
       omitSelf: false,
+      ...(seq !== undefined ? { seq } : {}),
       limit: 20,
     })
     return renderPage(page, 'events')

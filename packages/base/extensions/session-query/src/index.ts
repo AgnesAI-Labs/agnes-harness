@@ -45,7 +45,7 @@ function historyTools(mount?: QueryMount) {
   const sessionRecallTool = defineTool({
     name: 'session_recall',
     description:
-      'Find events by English or Chinese keywords in other authorized workspace sessions and compacted originals on this lane. Excludes visible messages here. Read a hit with session_event_read using its sessionId and seq.',
+      'Find events by English or Chinese keywords in other authorized workspace sessions and compacted originals on this lane. Excludes visible messages here. Open a hit only for missing context or verification.',
     parameters: Type.Object(
       { query, limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })) },
       { additionalProperties: false },
@@ -59,11 +59,11 @@ function historyTools(mount?: QueryMount) {
   const sessionEventSearchTool = defineTool({
     name: 'session_event_search',
     description:
-      'Find events in one authorized session by a short literal phrase. Use an exact name, ID or wording shared across updates. Compare event numbers and read the original messages before concluding.',
-    parameters: Type.Object({ sessionId, query }, { additionalProperties: false }),
+      'Find a literal name, ID or phrase in an authorized session. Add seq to search inside a specific event, including beyond a long message preview. Use the matching excerpt if sufficient. Omit seq to compare updates.',
+    parameters: Type.Object({ sessionId, query, seq: Type.Optional(seq) }, { additionalProperties: false }),
     meta: READ_ONLY,
     async execute(args, ctx) {
-      return runSessionEventSearch(args.sessionId, args.query, ctx, mount)
+      return runSessionEventSearch(args.sessionId, args.query, ctx, mount, args.seq)
     },
   })
 
@@ -92,7 +92,7 @@ function historyTools(mount?: QueryMount) {
   const sessionEventReadTool = defineTool({
     name: 'session_event_read',
     description:
-      'Read an original event by sessionId and seq, optionally with up to 20 neighbors on each side. A historical observation does not establish the current value.',
+      'Read an event by sessionId and seq with up to 20 neighbors per side. Long messages return a limited prefix. To find text beyond it use session_event_search with query and seq. Historical evidence does not establish a current value.',
     parameters: Type.Object(
       { sessionId, seq, before: window, after: window },
       { additionalProperties: false },

@@ -130,6 +130,7 @@ export function cursorFilters(request: HistoryQuery, epoch?: string): Omit<Histo
           request.omitSelf,
           request.beforeSeq,
           ...(request.compactedSelfLane === undefined ? [] : [request.compactedSelfLane]),
+          ...(request.seq === undefined ? [] : [{ seq: request.seq }]),
         ]),
       )
       .digest('hex'),

@@ -182,6 +182,11 @@ describe('session query tools', () => {
     const within = (query: string) =>
       sessionEventSearchTool.execute({ sessionId: 'self', query }, caller('/work/a'))
     expect(text(await within('blackthorn'))).toContain('session self #3')
+    const focused = (seq: number) =>
+      sessionEventSearchTool.execute({ sessionId: 'self', query: 'blackthorn', seq }, caller('/work/a'))
+    expect(text(await focused(3))).toContain('session self #3')
+    expect((await focused(2)).structured).toEqual({ historyMatches: 0 })
+    expect(text(found)).not.toContain('Open numbered hits')
     const empty = await within('absent')
     expect(empty.isError).toBeUndefined()
     expect(text(empty)).toMatch(/events in the requested session/i)

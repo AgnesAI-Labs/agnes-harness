@@ -171,7 +171,13 @@ it('uses a single physical document for nested forks, bounds all event reads and
       const view = scope(access.self, 67)
       const reports = { ...scope('reports', 11), incarnation: id('reports', 1) }
       const inspection = scope('inspection', 12)
-      const search = (query: string, v: HistoryView = reports, target = '', beforeSeq?: number) =>
+      const search = (
+        query: string,
+        v: HistoryView = reports,
+        target = '',
+        beforeSeq?: number,
+        seq?: number,
+      ) =>
         idx.withView(v, target, () =>
           idx.query({
             access: { ...access, self: v.session },
@@ -183,6 +189,7 @@ it('uses a single physical document for nested forks, bounds all event reads and
             omitSelf: !target,
             compactedSelfLane: v.lane,
             ...(beforeSeq ? { beforeSeq } : {}),
+            ...(seq !== undefined ? { seq } : {}),
           }),
         )
       // Same timestamp, same indexed text and same entire stored body, but different physical tails.
@@ -191,6 +198,16 @@ it('uses a single physical document for nested forks, bounds all event reads and
       expect(original.items[0]?.snippet).toContain('南站 [交接地点] 样本柜 B13')
       expect(original.items[0]?.snippet).not.toMatch(/�|A12/u)
       expect(original.items[0]?.snippet.length).toBeLessThan(300)
+      // The same text may occur in two deep originals and in a newer question.
+      expect((await search('样本柜', inspection, 'inspection', undefined, 3)).items).toMatchObject([
+        { seq: 3, snippet: expect.stringContaining('B13') },
+      ])
+      expect((await search('交接地点', reports, 'reports', undefined, 2)).items).toEqual([])
+      expect((await search('afterfork', inspection, 'reports', undefined, 12)).items).toEqual([])
+      expect((await search('样本柜', reports, 'reports', 3, 3)).items).toEqual([])
+      await expect(search('样本柜', reports, '', undefined, 3)).rejects.toMatchObject({
+        code: 'INVALID_QUERY',
+      })
       const lateNote = await search('本周移交')
       expect(lateNote.items).toMatchObject([
         { sessionId: 'reports', seq: 7, snippet: expect.stringContaining('后续说明 [本周移交]至南站') },

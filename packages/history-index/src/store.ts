@@ -52,6 +52,8 @@ export type HistoryQuery = {
   /** When omitting the caller, still match original events replaced by compaction on this lane. */
   compactedSelfLane?: string
   beforeSeq?: number
+  /** Narrow a literal search to one event in the named session. Never expands its visibility. */
+  seq?: number
   cursor?: string
   limit?: number
 }
@@ -335,6 +337,14 @@ export class HistoryIndex {
 
   private queryPage(request: HistoryQuery): HistoryPage {
     const limit = pageLimit(request.limit)
+    if (
+      request.seq !== undefined &&
+      (request.kind !== 'search' ||
+        !request.sessionId ||
+        !Number.isSafeInteger(request.seq) ||
+        request.seq < 1)
+    )
+      throw new HistoryIndexError('INVALID_QUERY')
     if (request.kind === 'recall') {
       try {
         const visible = visibility(request.access, this.viewEpoch !== undefined)
@@ -578,6 +588,10 @@ export class HistoryIndex {
 
   private eventFilters(request: HistoryQuery, params: Array<string | number>): string {
     let sql = this.filters(request, params, request.compactedSelfLane)
+    if (request.seq !== undefined) {
+      sql += ' AND e.seq = ?'
+      params.push(request.seq)
+    }
     if (request.beforeSeq !== undefined && request.access.kind === 'caller') {
       const scope = this.callerScope(request, request.access.self)
       sql += ` AND NOT (e.session_id ${scope.sql} AND e.seq >= ?)`
