@@ -17,6 +17,7 @@ import { SIDE_CALL_DEADLINE_MS, sideCallEffectId } from '../orchestrator/side-ca
 import type { SideCallPlan } from '../orchestrator/side-call-executor.js'
 import { bounded, ownData } from '../orchestrator/side-call-terminal.js'
 import { inputBound } from '../request/model-limits.js'
+import { isSystemOne, quoteDecision } from '../request/side-call-bounds.js'
 import type { SessionImpl } from '../step/session.js'
 
 const LABEL = /^[a-z][a-z0-9._-]{0,63}$/u
@@ -34,8 +35,7 @@ type RouteDescription = ReturnType<NonNullable<Provider['describeRoute']>>
 export type SideCallRequest = SideCallPlan &
   Readonly<{
     turnId: number
-    /** Digest of the catalog record and the provider's full route description; never written. */
-    targetDigest: string
+    currentTarget(): boolean
   }>
 
 const envelope = (reason: string, message: string) => new CoreError('E_ENVELOPE', message, { reason })
@@ -76,14 +76,12 @@ function resolveTarget(s: SessionImpl, route: unknown, model: unknown) {
     // A provider that cannot describe the route leaves the call without an adapter identity.
     description = undefined
   }
+  const pricing = s.d.provider.catalogPricing?.(route, model)
   return {
     record,
     description,
-    digest: digest({
-      record,
-      description: description ?? null,
-      pricing: s.d.provider.catalogPricing?.(route, model) ?? null,
-    }),
+    pricing,
+    digest: digest({ record, description: description ?? null, pricing: pricing ?? null }),
   }
 }
 
@@ -252,6 +250,8 @@ export function sideCallRequests(
         throw envelope('image-input', 'Side call target model does not accept images')
 
       const target = Object.freeze({ route: record.route, model: record.id })
+      const currentTarget = () => resolveTarget(s, target.route, target.model)?.digest === resolved.digest
+      const decision = isSystemOne(record.api)
       const priced = typeof s.d.provider.catalogPricing === 'function'
       const limit = Math.min(
         record.maxTokens,
@@ -259,7 +259,9 @@ export function sideCallRequests(
         contextWindowFor(s, record.route, record.id, record.slot ?? 'primary'),
       )
       const sampling =
-        caller !== 'core:compaction' && (priced || (requested?.maxTokens && requested.maxTokens > limit))
+        !decision &&
+        caller !== 'core:compaction' &&
+        (priced || (requested?.maxTokens && requested.maxTokens > limit))
           ? { ...requested, maxTokens: Math.min(requested?.maxTokens ?? limit, limit) }
           : requested
       const subject = { system, messages, payload, sampling }
@@ -281,11 +283,16 @@ export function sideCallRequests(
         ...(sampling ? { sampling } : {}),
         timeoutMs: { firstToken: deadlineMs, total: deadlineMs },
       })
+      const quote = decision ? quoteDecision(s, request, resolved, currentTarget) : undefined
       const { inputTokens, source, localCount } =
-        boundary && caller === 'core:compaction'
-          ? { inputTokens: estimateTokens(canonicalJson(request)), source: 'estimate' as const }
+        decision || (boundary && caller === 'core:compaction')
+          ? {
+              inputTokens: quote?.inputTokens ?? estimateTokens(canonicalJson(request)),
+              source: 'estimate' as const,
+            }
           : await inputTokensOf(s, request)
-      const projectedCredits = await projectedCreditsOf(s, inputTokens, target.model)
+      const projected = quote === null ? null : await projectedCreditsOf(s, inputTokens, target.model)
+      const projectedCredits = quote && projected !== null ? Math.max(projected, quote.credits) : projected
       const adapter = adapterOf(resolved.description)
       const call = Object.freeze({
         invocationId,
@@ -305,6 +312,7 @@ export function sideCallRequests(
         call,
         Object.freeze({
           prepared: call,
+          ...(quote === undefined ? {} : { decision: quote }),
           localCount: localCount === true,
           request,
           binding: Object.freeze({
@@ -340,7 +348,7 @@ export function sideCallRequests(
             payloadBytes: bytes,
           }),
           turnId: turn,
-          targetDigest: resolved.digest,
+          currentTarget,
         }),
       )
       return call
@@ -357,8 +365,7 @@ export function sideCallRequests(
       if (turn === undefined) throw noTurn()
       if (known.turnId !== turn)
         throw new CoreError('E_REQUEST_FROZEN', 'Side call was prepared in another turn', { reason: 'turn' })
-      const { target } = known.prepared
-      if (resolveTarget(s, target.route, target.model)?.digest !== known.targetDigest)
+      if (!known.currentTarget())
         throw new CoreError('E_REQUEST_FROZEN', 'Side call target changed after it was prepared', {
           reason: 'target-changed',
         })

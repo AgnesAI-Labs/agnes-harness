@@ -1,10 +1,14 @@
+import { AgnesSys1Adapter, createProvider, NullContractStore } from '@agnes/ai'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { LoopSideCallPort, SideCallOptions } from '@agnes/extension-api'
 import { describe, expect, it, vi } from 'vitest'
 import { LoopEventRegistry } from '../src/loop/events.js'
 import { createLoopContext, disposeLoopContext } from '../src/loop/ports.js'
+import { createSessionWorkSideCall } from '../src/loop/scoped-side-call.js'
+import { createSideCallPort } from '../src/loop/side-call.js'
 import { LoopScope } from '../src/step/loop-deadline.js'
 import { noopHooks, type Operation, type ReplacementOperation } from '../src/step/session.js'
+import { fixture as structuredSession } from './helpers/context-pipeline.js'
 import { actor } from './helpers/open-session.js'
 import {
   ANSWER,
@@ -21,6 +25,7 @@ import {
   type SideScript,
   settlements,
   sideCosts,
+  sideRecord,
   signal,
   silent,
   stalled,
@@ -354,6 +359,142 @@ describe('side model calls through the loop port', () => {
       const preset = presetDefaults()
       preset.treeBudgetCredits = 0.000001
       await refusedBeforeIntent({ preset }, 'budget')
+    })
+
+    it.each([
+      'input only',
+      'unknown tariff',
+      'output charge',
+      'missing conversion',
+      'input cap',
+      'request bytes',
+      'window',
+      'hard budget',
+      'tree budget',
+      'changed price',
+      'changed body',
+      'changed authority',
+    ])('checks a typed decision with no output bound against its actual contract (%s)', async (mode) => {
+      const record = {
+        ...sideRecord,
+        api: 'agnes-sys1',
+        cost: { ...sideRecord.cost, input: 1000, output: mode === 'output charge' ? 1 : 0 },
+        ...(mode === 'unknown tariff' ? { pricingUnknown: true as const } : {}),
+        ...(mode === 'request bytes' ? { inputLimits: { maxRequestBytes: 32 } } : {}),
+        ...(mode === 'window' ? { contextWindow: 32 } : {}),
+      }
+      const hits: string[] = []
+      const adapter = new AgnesSys1Adapter({
+        routes: [
+          {
+            route: record.route,
+            api: record.api,
+            models: [record],
+            baseUrl: record.baseUrl,
+            credentialRef: 'secret://fixture/decision',
+          },
+        ],
+        network: () => ({
+          close: async () => {},
+          fetch: async (_url, init) => {
+            hits.push(String(init?.body))
+            return Response.json({
+              model: record.id,
+              answers: { done: { noul: 1 } },
+              usage: { input_tokens: 12, output_tokens: 9 },
+            })
+          },
+        }),
+      })
+      const pricing = { creditsPerUsd: 100 }
+      const provider = createProvider({
+        adapters: [adapter],
+        routes: { primary: SIDE },
+        contract: new NullContractStore(),
+        secrets: () => 'fixture',
+        clock: Date.now,
+        ...(mode === 'missing conversion' ? {} : { pricing }),
+      })
+      if (mode === 'changed body') {
+        const infer = provider.infer
+        provider.infer = (request, opts) =>
+          infer({ ...request, payload: { state: 'B', questions: {} } }, opts)
+      }
+      const preset = presetDefaults()
+      if (mode === 'tree budget') preset.treeBudgetCredits = 100
+      if (mode === 'input cap') preset.budget.perRequestCap = 1
+      const payload = { questions: {}, state: 'A' }
+      try {
+        const { session, revoke } = await structuredSession([], { deps: { provider, preset } })
+        session.d.beforePhysicalSend = async () => () => {
+          if (mode === 'changed price') pricing.creditsPerUsd++
+          if (mode === 'changed authority') revoke()
+        }
+        await session.enqueue('next-turn', {
+          actor,
+          content: [{ type: 'text', text: 'decide' }],
+          ...(mode === 'hard budget' ? { budget: 100, hardBudget: true } : {}),
+        })
+        await session.acceptInput()
+        const port = createSideCallPort(session)
+        const prepared = await port.prepare(options({ system: '', payload, sampling: { maxTokens: 1 } }))
+        const result = await port.invoke(prepared, signal())
+        const rows = await session.scan({ fromSeq: 1, limit: 500 })
+        if (mode === 'input only') {
+          expect(result).toMatchObject({
+            status: 'ok',
+            usage: { credits: 1.2, tokens: { input: 12, output: 9 } },
+          })
+          const body = JSON.stringify({ model: record.id, state: 'A', questions: {} })
+          expect(prepared.estimate.projectedCredits).toBe(Buffer.byteLength(body) / 10)
+          // The same tariff cannot authorize a completed source with inherited reservation limits.
+          const answer = await session.append([
+            session.ev(
+              'assistant/message',
+              {
+                content: [{ type: 'text', text: 'done' }],
+                stopReason: 'end_turn',
+              },
+              { origin: 'model' },
+            ),
+          ])
+          await session.endTurn('completed', { lastAssistantSeq: answer.firstSeq })
+          const endSeq = session.lastSeq
+          const source = session.state.completedTurns.get(endSeq)
+          if (!source) throw new Error('missing completed turn')
+          const work = createSessionWorkSideCall(session, {
+            caller: 'ext:test/title',
+            source: {
+              ...source,
+              endSeq,
+              hard: false,
+              budgetCap: null,
+              treeBudgetCap: null,
+              inheritedPath: { rootTaskId: 'root', scopeIds: ['root:root'] },
+            },
+          })
+          try {
+            const call = await work.prepare(options({ system: '', payload }))
+            expect(await work.invoke(call, signal())).toMatchObject({ status: 'refused', reason: 'budget' })
+          } finally {
+            await work.close()
+          }
+          expect(hits).toEqual([body])
+          return
+        }
+        expect(hits).toEqual([])
+        if (mode.startsWith('changed')) {
+          expect(result).toMatchObject({ status: 'failed', dispatch: 'not-sent', retryable: false })
+          expect(sideCosts(rows).map(data)).toMatchObject([{ credits: 0, tokens: { input: 0, output: 0 } }])
+          expect(data(terminals(rows)[0])).toMatchObject({ terminal: { kind: 'no_spend' } })
+        } else {
+          expect(result).toMatchObject({ status: 'refused', reason: 'budget' })
+          expect(ofType(rows, 'effect/intent')).toEqual([])
+          expect(sideCosts(rows)).toEqual([])
+        }
+      } finally {
+        await adapter.dispose()
+      }
     })
 
     it('refuses to spend once the turn could not record usage', async () => {

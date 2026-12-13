@@ -1975,9 +1975,12 @@ describe('side model calls through the built-in typesafe-systemone adapter', () 
       ])
       const rows = await rowsOf(session)
       const binding = bindingOf(rows, 'decide-1')
+      const body = { model: JEV.model, state: { step: 1 }, questions: QUESTIONS }
+      expect(fake.seen[0]?.body).toEqual(body)
       expect(binding.binding).toMatchObject({ effectId: 'side:decide-1', route: JEV.route, model: JEV.model })
       expect(binding.audit).toMatchObject({
         label: 'test.decide',
+        inputTokens: Buffer.byteLength(JSON.stringify(body)),
         adapter: { id: 'typesafe-systemone', version: '1.0.0' },
         api: 'typesafe-systemone',
         endpointHost: new URL(fake.url).host,

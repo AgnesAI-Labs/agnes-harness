@@ -8,6 +8,7 @@ import { bestEffort } from '../best-effort.js'
 import { settleTreeSpend, type TreePermit, takeTreeSpend, treePermitOf } from '../child/runtime-budget.js'
 import type { RequestHeaderData } from '../request/derive.js'
 import { pricedOutputGate, primaryPriceGate } from '../request/primary-price-gate.js'
+import type { DecisionQuote } from '../request/side-call-bounds.js'
 import { runCoreReplacement } from '../step/reentry.js'
 import type { OpContext, SessionImpl } from '../step/session.js'
 import {
@@ -29,6 +30,7 @@ type AuditFields = Pick<CostLedger, 'route' | 'adapter' | 'endpointHost' | 'call
 /** Every optional control left out keeps the behaviour of a conversation request. */
 type ModelExecutionInput = {
   sidePermit?: TreePermit
+  decision?: DecisionQuote
   publicationCheck?: (() => void) | undefined
   action?: ActionRequirement
   softClosing?: boolean
@@ -280,8 +282,9 @@ export class ModelExecution {
         (permit && (permit.quote || s.d.provider.physicalSendGate))
       )
       if (
-        (priced || (permit && (permit.quote || typeof s.d.provider.catalogPricing === 'function'))) &&
-        !s.d.provider.physicalSendGate
+        (input.decision && (!priced || permit || input.purpose !== 'side-call' || input.transport)) ||
+        ((priced || (permit && (permit.quote || typeof s.d.provider.catalogPricing === 'function'))) &&
+          !s.d.provider.physicalSendGate)
       ) {
         this.reservationRefused = true
         this.error = {
@@ -304,7 +307,11 @@ export class ModelExecution {
           : {}),
         ...input.transport,
         ...(priced && !permit
-          ? { beforePhysicalSend: pricedOutputGate(s, input.wire, input.transport?.beforePhysicalSend) }
+          ? {
+              beforePhysicalSend:
+                input.decision?.beforePhysicalSend ??
+                pricedOutputGate(s, input.wire, input.transport?.beforePhysicalSend),
+            }
           : {}),
         ...(permit && (s.d.provider.physicalSendGate || input.transport?.beforePhysicalSend)
           ? {

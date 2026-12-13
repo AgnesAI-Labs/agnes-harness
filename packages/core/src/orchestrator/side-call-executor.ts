@@ -1,7 +1,6 @@
-import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { EffectHandle } from '@agnes/core-effects/effects/effect'
-import { armTimeout, withTimeout } from '@agnes/core-effects/effects/wrap'
+import { armTimeout } from '@agnes/core-effects/effects/wrap'
 import type { PreparedSideCall, SideCallResult } from '@agnes/extension-api'
 import type { CostLedger } from '@agnes/extension-api/seams'
 import {
@@ -27,7 +26,8 @@ import type { ContextHistory } from '../request/context-history.js'
 import { freezeContextHistory } from '../request/context-history.js'
 import { bindWire } from '../request/context-send.js'
 import { fundedOutputLimit } from '../request/model-limits.js'
-import { sideCallInputBound } from '../request/side-call-bounds.js'
+import { type DecisionQuote, sideCallInputBound } from '../request/side-call-bounds.js'
+import { isChildSession } from '../step/child-session.js'
 import type { SessionImpl } from '../step/session.js'
 import { reservePaidAttempt, SummaryEvidence } from './context-paid-attempt.js'
 import type {
@@ -83,6 +83,7 @@ export type IndependentSideCallExecution = {
 /** One prepared side call: what the loop holds, the frozen request, and its ledger identity. */
 export type SideCallPlan = Readonly<{
   prepared: PreparedSideCall
+  decision?: DecisionQuote | null
   localCount?: boolean
   compactionAdmission?: PhysicalAdmission
   request: RequestBody
@@ -304,7 +305,17 @@ export async function executeSideCall(
   let projected = prepared.estimate.projectedCredits
   let verifiedInput = prepared.estimate.inputTokens
   let reservation = verifiedInput
-  if (
+  if (plan.decision !== undefined) {
+    if (
+      !plan.decision ||
+      binding.compaction ||
+      independent?.source.inheritedPath ||
+      (independent && independent.source.treeBudgetCap !== null) ||
+      isChildSession(s) ||
+      (await treeBudgetApplies(s))
+    )
+      return refused(prepared.invocationId, 'budget')
+  } else if (
     !binding.compaction &&
     typeof s.d.provider.catalogPricing === 'function' &&
     (s.d.provider.catalogPricing(prepared.target.route, prepared.target.model) ||
@@ -613,6 +624,7 @@ async function dispatch(
   }
   const execution = new ModelExecution(s, {
     wire: plan.request,
+    ...(plan.decision ? { decision: plan.decision } : {}),
     ...(hold ? { sidePermit: hold } : {}),
     ...(paid ? { transport: paid.transport } : {}),
     effect,
