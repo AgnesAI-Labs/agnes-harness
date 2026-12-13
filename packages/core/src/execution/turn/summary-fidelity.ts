@@ -259,6 +259,25 @@ function correction(statement: Statement, active: Map<string, Declaration | null
   return prior.source
 }
 
+const constraint = /(?:不得|禁止|不可|must not|never|do not)/iu
+
+// The paragraph and its individual sentences must agree on statement
+// semantics. A merged citation must never hide or invent a correction.
+export function independentProse(history: ContextHistory, blocks: SourceBlock[]) {
+  const independent = (text: string) => {
+    const active = new Map<string, Declaration | null>()
+    return (
+      !constraint.test(text) &&
+      correction({ source: 1, text: text.trim() }, active) === undefined &&
+      !active.size
+    )
+  }
+  const parts = blocks.map((b) => original(history, b))
+  const paragraph = parts.join('')
+  if (!/[\r\n]/u.test(paragraph.trim()) && parts.every(independent) && independent(paragraph))
+    return paragraph
+}
+
 export function disposableReceipt(r?: ContextToolRetention) {
   return (
     !!r &&
@@ -309,10 +328,7 @@ function protectedQuotes(issued: Issued, gaps: Set<string>) {
       quotes.push({
         source: b.id,
         bytes: b.bytes,
-        reason:
-          supersedes || /(?:不得|禁止|不可|must not|never|do not)/iu.test(text)
-            ? 'owner-constraint'
-            : 'owner-task',
+        reason: supersedes || constraint.test(text) ? 'owner-constraint' : 'owner-task',
         ...(supersedes == null ? {} : { supersedes }),
       })
       continue

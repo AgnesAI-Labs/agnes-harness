@@ -301,18 +301,23 @@ it.each(['retain', 'later turns', 'overflow'])(
 it.each([
   'dense citations',
   'dense citations with lower savings',
+  'dense dialogue',
   'rejected request',
   'only range',
   'only range over window',
 ])('finds room for a usable foreground summary before dispatch (%s)', async (pressure) => {
-  const dense = pressure.startsWith('dense citations')
+  const dialogue = pressure === 'dense dialogue'
+  const dense = pressure.startsWith('dense ')
   const single = pressure.startsWith('only range')
   const scripts: Script[] = []
   const { session, log, fake, provider } = await fixture(scripts)
   provider.models = () => [record({ contextWindow: 128_000 })]
   const notes: string[] = []
-  for (let i = 1; i <= (dense ? 14 : single ? 1 : 4); i++) {
-    const text = Array.from({ length: 7 }, (_, n) => `仓库${i}的第${n + 1}笔款项需核对。`).join('')
+  for (let i = 1; i <= (dialogue ? 32 : dense ? 14 : single ? 1 : 4); i++) {
+    const text =
+      dialogue && i === 2
+        ? '配送上限为50件。更正：配送上限从50件改为30件。禁止直接发货。'
+        : Array.from({ length: 7 }, (_, n) => `仓库${i}的第${n + 1}笔款项需核对。`).join('')
     notes.push(text)
     scripts.push(textTurn(oldReply))
     await turn(session, text)
@@ -365,6 +370,13 @@ it.each([
     const saved = fullInput - data.primaryProjection.input
     if (pressure.endsWith('lower savings')) expect(saved).toBe(7000)
     else expect(saved).toBeGreaterThan((notes.length / 2) * 700)
+    if (dialogue) {
+      expect(saved).toBe(notes.length * 700)
+      const wire = JSON.stringify(fake.requests.at(-1)!.messages)
+      expect(wire).toContain('更正来源')
+      expect(wire).toContain('禁止直接发货。')
+      expect(wire).not.toContain(oldReply)
+    }
   }
   const primary = JSON.stringify(fake.requests.at(-1)!.messages)
   for (const note of notes)

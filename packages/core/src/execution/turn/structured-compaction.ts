@@ -16,24 +16,18 @@ import { disclosureIdentity } from '../../registry/tool-membership.js'
 import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
 import { historyReader } from '../../request/history-tools.js'
 import { frequencyEvidence, longMaterial } from '../../request/list-frequencies.js'
-import { originalBlockBytes, snapshotPageBytes } from '../../request/structured-history.js'
+import { snapshotPageBytes } from '../../request/structured-history.js'
 import { contextConfigHash } from '../../step/context-writer.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { liveProjection, type PhysicalAdmission } from './compaction-admission.js'
 import { type Attempt, foregroundBracket } from './compaction-commit.js'
-import { indexOriginals } from './compaction-originals.js'
+import { dialogueBlocks, type indexOriginals, sources } from './compaction-originals.js'
 import { countContent, measureProjection, type PrimarySnapshot } from './compaction-projection.js'
 import { type CompactionPlan, hasSyncTerminal, type Prefix } from './compaction-summary.js'
 import { confirmedSideCall } from './compaction-terminal.js'
 import { contextTokens } from './gate.js'
-import {
-  receiptApprovals,
-  sourceParts,
-  sourceSpans,
-  summaryFacts,
-  summaryLanguage,
-} from './summary-fidelity.js'
+import { receiptApprovals, summaryFacts, summaryLanguage } from './summary-fidelity.js'
 import { indexOwnerQuotes } from './summary-quote-refs.js'
 
 const hash = (obj: unknown) => sha256Hex(canonicalJson(obj))
@@ -122,80 +116,6 @@ export function budgetPlanning(
   }
 }
 
-function sources(p: Planning, seqs: readonly number[]) {
-  const blocks: SourceBlock[] = []
-  const seen = new Set<string>()
-  const roots: string[] = []
-  const expanded = new Set<number>()
-  const originals = new Map<number, SurfaceNode[]>()
-  const authorized = new Map(p.history.deps.map((dep) => [canonicalJson(dep.origin), dep.requiredSeq]))
-  const add = (b: Omit<SourceBlock, 'id'>) => {
-    const key = canonicalJson([b.origin, b.block, b.bytes])
-    if (seen.has(key)) return
-    seen.add(key)
-    const block = { ...b, id: blocks.length + 1 }
-    blocks.push(block)
-  }
-  p.originalsIndex ??= indexOriginals(p.history)
-  const index = p.originalsIndex
-  const visit = (seq: number, pending: number[], leaves: SurfaceNode[]) => {
-    if (expanded.has(seq)) return
-    expanded.add(seq)
-    const row = p.history.rows.get(seq)
-    const physical = p.physical.physicalEvent(seq)
-    if (!row || !physical || canonicalJson(row.origin) !== canonicalJson(physical.origin))
-      throw new CoreError('E_ENVELOPE', 'missing physical context source')
-    const { event, origin } = row
-    const deps = p.physical.eventDependencies(origin)
-    if (!deps || deps.some((dep) => (authorized.get(canonicalJson(dep.origin)) ?? -1) < dep.requiredSeq))
-      throw new CoreError('E_ENVELOPE', 'expanded original exceeds the authorized history')
-    roots.push(hash([origin, physical.digest, p.callHashes.get(seq) ?? []]))
-    if (typeof event.surfaceOp === 'object') {
-      const earlier = p.history.summaries.get(seq)?.summary
-      if (row.structured && !earlier) throw new CoreError('E_ENVELOPE', 'missing structured companion')
-      if (earlier) roots.push(hash(earlier))
-      const children = index.children.get(seq)
-      if (!children) throw new CoreError('E_ENVELOPE', 'missing replacement edge')
-      for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]!)
-      return
-    }
-    const node = index.nodes.get(seq)
-    if (!node) throw new CoreError('E_ENVELOPE', 'missing original surface node')
-    leaves.push(node)
-    const content = (event.data as { content?: { type: string; text: string }[] }).content ?? []
-    for (const [block, value] of content.entries()) {
-      if (value.type !== 'text' || !value.text) continue
-      const role =
-        event.type === 'user/message' ? 'user' : event.type === 'tool/result' ? 'tool' : 'assistant'
-      let offset = 0
-      const bytes = originalBlockBytes(value)
-      for (const { text, purpose } of sourceParts(event, block, value.text)) {
-        for (const span of sourceSpans(text, bytes.subarray(offset), purpose)) {
-          add({
-            origin,
-            role,
-            trust: event.trust,
-            purpose,
-            objectDigest: physical.digest,
-            block,
-            ...span,
-            bytes: [offset + span.bytes[0], offset + span.bytes[1]],
-            deps: p.history.deps,
-          })
-        }
-        offset += Buffer.byteLength(text)
-      }
-    }
-  }
-  for (const seq of seqs) {
-    const pending = [seq]
-    const leaves: SurfaceNode[] = []
-    while (pending.length) visit(pending.pop()!, pending, leaves)
-    if (index.children.has(seq)) originals.set(seq, leaves)
-  }
-  return { blocks, sourceHash: hash(roots), expanded, originals }
-}
-
 export function rangeLanguage(p: Planning, seqs: readonly number[], instructions?: string) {
   return summaryLanguage(p, sources(p, seqs).blocks, seqs.at(-1)!, instructions)
 }
@@ -242,14 +162,18 @@ export function planStructured(
     a.replace.seqs.some((seq) => seq > boundary)
   )
     throw new CoreError('E_ENVELOPE', 'selected range would mask the active turn or exceed the completed cut')
-  const { blocks, sourceHash, expanded, originals } = sources(p, a.replace.seqs)
+  const { blocks: spans, sourceHash, expanded, originals } = sources(p, a.replace.seqs)
+  // Published references and direct engine outputs keep their original
+  // selections. Group fresh prose before issuing the model's citation map.
+  const blocks = !direct && !originals.size && !fitsEvidence(spans) ? dialogueBlocks(p.history, spans) : spans
   const basis = {
     ...p.stamps,
     session: s.key,
     incarnation: p.history.incarnation,
     lane: s.lane,
     range: { startSeq: a.replace.start, endSeq: a.replace.end },
-    sourceHash,
+    sourceHash:
+      blocks.length === spans.length ? sourceHash : hash([sourceHash, blocks.map((b) => b.spanSha)]),
     authEpoch: p.history.authEpoch,
   }
   const selected = new Set(a.replace.seqs)
