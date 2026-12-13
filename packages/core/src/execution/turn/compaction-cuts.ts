@@ -44,6 +44,46 @@ export function priorSummaryAttempts(p: Planning) {
   return { rejected, paidInTurn }
 }
 
+// Documents and tool exchanges keep their original evidence treatment.
+function plainDialogue(node: Attempt['replace']['nodes'][number], p: Planning, initial: Attempt) {
+  const data = node.event.data as {
+    content?: ContentBlock[]
+    stopReason?: string
+    system?: boolean
+    kind?: string
+  }
+  const block = data.content?.[0]
+  if (
+    data.content?.length !== 1 ||
+    block?.type !== 'text' ||
+    block.reference ||
+    data.system ||
+    data.kind === 'runtime_context' ||
+    node.event.trust !== 'trusted' ||
+    initial.argsTokens.has(node.seq) ||
+    p.history.rows.get(node.seq)?.origin.incarnation !== p.history.incarnation
+  )
+    return false
+  if (node.kind === 'user')
+    return (
+      node.event.origin === 'principal' &&
+      node.event.actor.role === 'owner' &&
+      Buffer.byteLength(block.text) <= 2048
+    )
+  return node.kind === 'assistant' && node.event.origin === 'model' && data.stopReason === 'end_turn'
+}
+
+function replyVolume(nodes: Attempt['replace']['nodes'], argsTokens: Attempt['argsTokens']) {
+  let count = 0
+  let tokens = 0
+  for (const node of nodes) {
+    if (node.kind !== 'assistant') continue
+    count++
+    tokens += nodeTokens(node, argsTokens)
+  }
+  return { count, tokens }
+}
+
 /** Candidate ranges never cross a pinned node or the active turn. The engine
  * can offer a later complete boundary for automatic compaction only. */
 export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, completedThrough?: number) {
@@ -73,35 +113,6 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
         .filter(([seq, t]) => t.lane === s.lane && seq <= p.stamps.baseUpto)
         .map(([, t]) => [t.lastAssistantSeq, t.startSeq]),
     ))
-  // Documents and tool exchanges keep their original evidence treatment.
-  function plain(node: Attempt['replace']['nodes'][number]) {
-    const data = node.event.data as {
-      content?: ContentBlock[]
-      stopReason?: string
-      system?: boolean
-      kind?: string
-    }
-    const block = data.content?.[0]
-    if (
-      data.content?.length !== 1 ||
-      block?.type !== 'text' ||
-      block.reference ||
-      data.system ||
-      data.kind === 'runtime_context' ||
-      node.event.trust !== 'trusted' ||
-      initial.argsTokens.has(node.seq) ||
-      p.history.rows.get(node.seq)?.origin.incarnation !== p.history.incarnation
-    )
-      return false
-    if (node.kind === 'user')
-      return (
-        node.event.origin === 'principal' &&
-        node.event.actor.role === 'owner' &&
-        Buffer.byteLength(block.text) <= 2048
-      )
-    return node.kind === 'assistant' && node.event.origin === 'model' && data.stopReason === 'end_turn'
-  }
-
   // An evidence-heavy opening can make even an affordable cut release too
   // little room. Try a later run of completed text exchanges in this offer.
   // Runtime notes are rebuilt, so only estimate the two dialogue messages.
@@ -125,7 +136,7 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
       const node = p.surface[i]!
       if (node.pinned) break
       if (isRebuiltContextNote(node)) continue
-      if (!plain(node)) {
+      if (!plainDialogue(node, p, initial)) {
         reset()
         continue
       }
@@ -161,17 +172,6 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
       }
     }
     return best && subrange(...best)
-  }
-
-  function replyVolume(nodes: Attempt['replace']['nodes']) {
-    let count = 0
-    let tokens = 0
-    for (const node of nodes) {
-      if (node.kind !== 'assistant') continue
-      count++
-      tokens += nodeTokens(node, initial.argsTokens)
-    }
-    return { count, tokens }
   }
 
   // Try one earlier closed turn of the same unpaid offer. An alternative
@@ -212,11 +212,16 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
       // A shorter forecast may still absorb a document that would otherwise
       // stay visible. Only add the same ordinary text allowed for dialogue.
       const keep = first.replace.start === next.replace.start ? first.replace.nodes.length : 0
-      if (next.replace.nodes.slice(keep).some((node) => !isRebuiltContextNote(node) && !plain(node))) return
+      if (
+        next.replace.nodes
+          .slice(keep)
+          .some((node) => !isRebuiltContextNote(node) && !plainDialogue(node, p, initial))
+      )
+        return
       if (first.replace.start === next.replace.start)
         return next.replace.nodes.length > first.replace.nodes.length ? next : undefined
-      const before = replyVolume(first.replace.nodes)
-      const after = replyVolume(next.replace.nodes)
+      const before = replyVolume(first.replace.nodes, initial.argsTokens)
+      const after = replyVolume(next.replace.nodes, initial.argsTokens)
       if (after.count > before.count && after.tokens > before.tokens) return next
       return
     }
@@ -243,8 +248,8 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
       if (later) {
         // Compare just the proposed ranges, excluding regenerated notes and
         // the rest of the run. Keep the original expansion on a tie.
-        const before = replyVolume(p.surface.slice(start, last + 1))
-        const after = replyVolume(later.replace.nodes)
+        const before = replyVolume(p.surface.slice(start, last + 1), initial.argsTokens)
+        const after = replyVolume(later.replace.nodes, initial.argsTokens)
         if (after.count > before.count && after.tokens > before.tokens) return later
       }
     }

@@ -565,18 +565,9 @@ async function executePlan(
   return finishCompaction(s, attempt, effect, attempts, signal, op.meta.turn, contextWindow, reserveTokens)
 }
 
-async function selectStructuredPlan(
-  s: SessionImpl,
-  p: Planning,
-  initial: Attempt,
-  completedThrough?: number,
-) {
-  const { from, end, through, subrange, completedEnds, nextCut, smallerCut, expand } = compactionCuts(
-    s,
-    p,
-    initial,
-    completedThrough,
-  )
+// Probes may issue several tickets. Keep the fallback choices with the
+// renderer so the range search never reuses an earlier ticket or projection.
+function structuredCandidates(s: SessionImpl, p: Planning, initial: Attempt) {
   const automatic = initial.phase.reason === 'threshold'
   const prior = automatic ? priorSummaryAttempts(p) : undefined
   const canRetain =
@@ -644,6 +635,30 @@ async function selectStructuredPlan(
       throw error
     }
   }
+  const finish = (failure: CoreError) => {
+    const viable = fallback ?? repeated
+    if (viable) return prepare(viable, true)
+    // If shortening an oversized draft would merely rewrite the last
+    // summary, remeasure the original before resorting to a lossy excerpt.
+    if (unchangedSummary && failure.detail?.recovery === 'window') throw unchangedSummary
+    throw failure
+  }
+  return { automatic, prior, prepare, finish }
+}
+
+async function selectStructuredPlan(
+  s: SessionImpl,
+  p: Planning,
+  initial: Attempt,
+  completedThrough?: number,
+) {
+  const { from, end, through, subrange, completedEnds, nextCut, smallerCut, expand } = compactionCuts(
+    s,
+    p,
+    initial,
+    completedThrough,
+  )
+  const { automatic, prior, prepare, finish } = structuredCandidates(s, p, initial)
   const expected = (err: unknown): err is CoreError =>
     err instanceof CoreError && (err.code === 'E_BUDGET' || err.code === 'E_ENVELOPE')
   // Compare projections before dispatch, never after a paid draft that a
@@ -824,10 +839,5 @@ async function selectStructuredPlan(
     const later = await search(suffixes)
     if (later) return later
   }
-  const viable = fallback ?? repeated
-  if (viable) return prepare(viable, true)
-  // If shortening an oversized draft would merely rewrite the last
-  // summary, remeasure the original before resorting to a lossy excerpt.
-  if (unchangedSummary && failure.detail?.recovery === 'window') throw unchangedSummary
-  throw failure
+  return finish(failure)
 }
