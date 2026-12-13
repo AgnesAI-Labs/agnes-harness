@@ -136,7 +136,7 @@ export function structuredExcerpt(
     if (!disposableReceipt(issued.p.retained.get(b.origin.seq)))
       throw new CoreError('E_ENVELOPE', 'elision lacks a verified disposable receipt')
   }
-  issued.excerpt = true
+  issued.excerpt = 'direct'
   return (
     (issued.plan.language === 'zh'
       ? '仅保留受保护原句，临时工具记录已节选。'

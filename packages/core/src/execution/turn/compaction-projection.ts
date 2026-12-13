@@ -538,10 +538,11 @@ export async function measureProjection(
   const { p, selected } = issued
   const content = structuredBlocks(p.history, p.stamps.baseUpto, summary, s.turn!.nonce)
   const visible = await countContent(s, p, 'primary', content)
-  // The protected minimum must fit the planner's allowance. For a completed model
-  // summary the provider cap applies to generated text; the final wire check below
-  // measures the actual primary request including all Core framing and citations.
-  if ((minimum || !issued.requestHash) && visible.tokens > issued.visible)
+  // The minimum and independent replacements must fit the planner's allowance.
+  // After a funded threshold request, evaluate the finished summary or Core's
+  // cited fallback against the full primary wire, including its coverage notice.
+  const completed = issued.requestHash || issued.excerpt === 'threshold-recovery'
+  if ((minimum || !completed) && visible.tokens > issued.visible)
     throw new CoreError('E_BUDGET', 'visible summary budget exceeded', {
       cut: 'shorter',
       // Only the preflight minimum can release the threshold reserve. A finished

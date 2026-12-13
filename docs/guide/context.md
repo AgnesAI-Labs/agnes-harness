@@ -78,7 +78,7 @@ When there is room, a structured summary can keep an entire reference document. 
 
 If a new instruction arrives while the foreground is waiting for an automatic summary, the earlier authorization expires. Within that turn, the system can recheck a completed draft if only the tail grew and the original request, sources, permissions and accounting still match. Before use, it checks the latest input, citations and remaining window again. Cancellation and changes to the underlying history prevent reuse. Drafts do not survive reopening the session.
 
-If automatic compaction cannot find a safe place to split the history, or summarization fails, the system can keep the original history when the complete next request and its output fit. A notice tells you when the original was kept or only an excerpt could be saved. If the active input itself cannot fit, split the material into smaller messages and include the instructions with the first part.
+If automatic compaction cannot find a safe split, the summary service fails, or its answer lacks valid sources, Core checks whether the full conversation and the next output still fit. When they fit, it keeps the original history. Otherwise it checks a cited excerpt, including the notice about missing details, against the available space. A notice tells you which version was kept. If the active input itself cannot fit, split the material into smaller messages and include the instructions with the first part.
 
 ### Checking a source
 

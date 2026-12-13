@@ -315,8 +315,17 @@ async function commitReplace(
         const settle = events.find((e) => e.type === 'effect/settled')
         if (!issued.excerpt && issued.attemptIds.length)
           await s.append([syncTicketEnd(s, issued.plan.ticket, result.reason)])
-        if (!issued.excerpt && 'recoverable' in result && result.recoverable && settle)
+        if (!issued.excerpt && 'recoverable' in result && result.recoverable && settle) {
+          if (call && a.phase.reason === 'threshold' && s.surface() === a.planning.surface)
+            return recoverThreshold(
+              s,
+              a,
+              call,
+              result.reason,
+              'structured summary discarded: ' + result.reason,
+            )
           return recoverExcerpt(s, a, result.reason, settle, call)
+        }
         if (settle)
           await s.append([
             { ...settle, data: { ...(settle.data as { effectId: string }), outcome: 'error' } },
@@ -406,6 +415,67 @@ async function commitReplace(
   return { phase: 'checkpoint' }
 }
 
+// A malformed response and a failed transport have the same fallback. Keep the
+// whole history whenever the next primary request can still be funded.
+async function recoverThreshold(
+  s: SessionImpl,
+  attempt: Attempt,
+  call: SummaryCall,
+  cause: string,
+  message: string,
+): Promise<StepOutcome> {
+  const { phase, signal } = attempt
+  const p = attempt.planning!
+  const reserveTokens = p.budget!.reserve
+  const notice =
+    attempt.issued?.plan.language === 'zh'
+      ? '摘要不可用，本轮已保留原文。'
+      : 'Summary unavailable. The original conversation has been retained.'
+  const note = s.ev('user/message', {
+    kind: 'runtime_context',
+    content: [{ type: 'text', text: notice }],
+  })
+  const pending: SurfaceNode = {
+    kind: 'user',
+    pinned: false,
+    seq: 0,
+    event: { ...note, seq: 0, ts: '', id: '' },
+  }
+  const fits = async (surface: readonly SurfaceNode[]) => {
+    const reading = await primaryProjection(s, { ...p, primary: undefined }, surface)
+    // Release the compaction reserve, but keep the threshold planner's protection
+    // against a local undercount that would strand a tool call without a reply.
+    const room = reading.room + Math.max(0, reserveTokens - reading.output)
+    const next = phase.resumeAfter as OpStatePhase
+    const exchange =
+      next.kind === 'checkpoint' && next.continuation === 'need_assistant'
+        ? toolExchangeReserve(s, reading.wire, reading.output)
+        : 0
+    return (
+      toolPlanningInput(s, reading, room + reading.output, reading.output, exchange, reserveTokens) <= room
+    )
+  }
+  let retained: { notice: string; note?: EventInput } | undefined
+  try {
+    // The UI notice is independent of the wire. Keep the original even if the note won't fit.
+    if (await fits([...p.surface, pending])) retained = { notice, note }
+    else if (await fits(p.surface)) retained = { notice }
+  } catch (error) {
+    return settleFailed(
+      s,
+      phase,
+      call,
+      signal.aborted ? 'aborted' : 'error',
+      error instanceof Error ? error.message : 'original request could not be verified',
+    )
+  }
+  if (retained) {
+    requirePrimaryRecount(s, true)
+    return settleFailed(s, phase, call, 'error', message, undefined, retained)
+  }
+  return recoverExcerpt(s, attempt, cause, call.effect.settle('error'), call)
+}
+
 // Reissue the same frozen range for a Core-authored replacement. All receipt, quote,
 // source, authorization and primary-wire checks also apply to the deterministic text.
 async function recoverExcerpt(
@@ -423,7 +493,8 @@ async function recoverExcerpt(
     const issued = await issueStructured(s, a.planning!, a, true)
     const id = [...issued.citable].find((n) => issued.blocks[n - 1]?.role !== 'tool')
     if (id === undefined) throw new CoreError('E_ENVELOPE', 'No safe cited excerpt')
-    issued.excerpt = true
+    issued.excerpt =
+      call && a.phase.reason === 'threshold' && a.issued?.requestHash ? 'threshold-recovery' : 'direct'
     const text =
       issued.plan.language === 'zh'
         ? `摘要不可用，早期记录已截断。无法核实省略的细节。[${id}]`
@@ -447,7 +518,7 @@ async function recoverExcerpt(
       live.meta.triggerSeq !== a.planning!.trigger
     )
       return { phase: 'checkpoint' } as const
-    return leaveWithoutEffect(s, live, error.message)
+    return leaveWithoutEffect(s, live, error)
   }
 }
 
@@ -614,59 +685,13 @@ export async function finishCompaction(
     const message = signal.aborted
       ? 'compaction cancelled'
       : `summary request failed${cause ? `: ${cause}` : ''}`
-    if (attempt.planning && failure === 'retryable' && phase.reason === 'threshold') {
-      const p = attempt.planning
-      if (s.surface() === p.surface) {
-        const notice =
-          attempt.issued?.plan.language === 'zh'
-            ? '摘要不可用，本轮已保留原文。'
-            : 'Summary unavailable. The original conversation has been retained.'
-        const note = s.ev('user/message', {
-          kind: 'runtime_context',
-          content: [{ type: 'text', text: notice }],
-        })
-        const pending: SurfaceNode = {
-          kind: 'user',
-          pinned: false,
-          seq: 0,
-          event: { ...note, seq: 0, ts: '', id: '' },
-        }
-        const fits = async (surface: readonly SurfaceNode[]) => {
-          const reading = await primaryProjection(s, { ...p, primary: undefined }, surface)
-          // Release the compaction reserve, but keep the threshold planner's protection
-          // against a local undercount that would strand a tool call without a reply.
-          const room = reading.room + Math.max(0, reserveTokens - reading.output)
-          const next = phase.resumeAfter as OpStatePhase
-          const exchange =
-            next.kind === 'checkpoint' && next.continuation === 'need_assistant'
-              ? toolExchangeReserve(s, reading.wire, reading.output)
-              : 0
-          return (
-            toolPlanningInput(s, reading, room + reading.output, reading.output, exchange, reserveTokens) <=
-            room
-          )
-        }
-        let retained: { notice: string; note?: EventInput } | undefined
-        try {
-          // The UI notice is independent of the wire. Keep the original even if the note won't fit.
-          if (await fits([...p.surface, pending])) retained = { notice, note }
-          else if (await fits(p.surface)) retained = { notice }
-        } catch (error) {
-          return settleFailed(
-            s,
-            phase,
-            call,
-            signal.aborted ? 'aborted' : 'error',
-            error instanceof Error ? error.message : 'original request could not be verified',
-          )
-        }
-        if (retained) {
-          requirePrimaryRecount(s, true)
-          return settleFailed(s, phase, call, 'error', message, undefined, retained)
-        }
-        return recoverExcerpt(s, attempt, cause ?? failure, call.effect.settle('error'), call)
-      }
-    }
+    if (
+      attempt.planning &&
+      failure === 'retryable' &&
+      phase.reason === 'threshold' &&
+      s.surface() === attempt.planning.surface
+    )
+      return recoverThreshold(s, attempt, call, cause ?? failure, message)
     if (elides(s, phase, failure, contextWindow, reserveTokens))
       return elide(s, attempt, cause ?? failure, message, call)
     if (failure === 'retryable' && phase.reason === 'threshold')

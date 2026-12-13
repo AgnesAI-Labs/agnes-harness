@@ -357,21 +357,25 @@ it.each([
   { tokens: 3450, retain: true },
   { tokens: 3840, retain: true },
   { tokens: 3900, retain: false },
+  { tokens: 3840, retain: true, malformed: true },
+  { tokens: 3900, retain: false, malformed: true },
   { tokens: 23200, retain: false, prior: 24400 },
   { tokens: 23200, retain: true, prior: 24400, exact: true },
 ])(
-  'continues the same threshold turn after a summary HTTP 500 (input=$tokens, exact=$exact)',
-  async ({ tokens, retain, prior, exact }) => {
+  'continues after a failed threshold summary (input=$tokens, exact=$exact, malformed=$malformed)',
+  async ({ tokens, retain, prior, exact, malformed }) => {
     const initial = textTurn(oldReply + '另有未核对的登记事项。'.repeat(180))
     if (prior) initial.find((e) => e.type === 'usage')!.tokens.input = prior
     const read = toolTurn('read', {})
     const { session, log, fake, provider } = await fixture(
       [
         initial,
-        [
-          sent(),
-          { type: 'error', code: 'TRANSPORT', message: 'status=500', reason: 'error', retryable: true },
-        ],
+        malformed
+          ? textTurn('缺少原始出处的摘要。')
+          : [
+              sent(),
+              { type: 'error', code: 'TRANSPORT', message: 'status=500', reason: 'error', retryable: true },
+            ],
         ...(prior ? [read] : []),
         textTurn('已按原记录继续核对。'),
       ],
@@ -387,6 +391,16 @@ it.each([
     if (!count) throw new Error('fixture must support counting')
     provider.count = async (wire, options) => {
       const reading = await count(wire, options)
+      // The cited fallback including its disclosure can be larger than the planner's
+      // minimum. The provider still measures the full replacement inside the window.
+      if (
+        malformed &&
+        reading.source !== 'unsupported' &&
+        wire.slot === 'primary' &&
+        !wire.system &&
+        JSON.stringify(wire.messages).includes('摘要不可用')
+      )
+        return { ...reading, contentTokens: { ...reading.contentTokens, input: 721 } }
       if (reading.source !== 'unsupported' && wire.slot === 'primary' && wire.system) {
         const containsOriginal = wire.messages.some((message) =>
           message.content.some((block) => block.type === 'text' && block.text.includes(oldReply)),

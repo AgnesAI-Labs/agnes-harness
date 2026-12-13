@@ -381,7 +381,7 @@ export type Issued = {
   verbatimDocument?: number
   documentOutline?: { source: number; spans: [number, number][] }
   minimumOutput?: Awaited<ReturnType<typeof countContent>>
-  excerpt?: boolean
+  excerpt?: 'threshold-recovery' | 'direct'
   requestHash?: string
   segmentWire?: import('@agnes/protocol').RequestBody
   selected: Set<number>
