@@ -85,14 +85,27 @@ function historyReaders() {
   const base = readTool() as ToolDef
   for (const name of ['session_event_read', 'session_event_search'])
     registry.add(
-      { ...base, name, meta: { ...base.meta, requiresApproval: 'never' } },
+      {
+        ...base,
+        name,
+        parameters: Type.Object({
+          sessionId: Type.String(),
+          seq: Type.Integer(),
+          ...(name === 'session_event_search' ? { query: Type.String() } : {}),
+        }),
+        meta: { ...base.meta, requiresApproval: 'never' },
+      },
       { source: 'agnes/session-query', trust: 'builtin', packageIdentity: '@agnes/base' },
     )
   return registry
 }
 
 it('locates omitted portions of a quoted message without reintroducing private text', async () => {
-  const { session: s, fake } = await fixture([textTurn('Noted.')], {
+  const {
+    session: s,
+    fake,
+    log,
+  } = await fixture([textTurn('Noted.'), textTurn('Additional notes. '.repeat(140)), textTurn('Noted.')], {
     deps: { registry: historyReaders(), bindHistoryTool: () => ({}) },
   })
   const signal = new AbortController().signal
@@ -102,9 +115,14 @@ it('locates omitted portions of a quoted message without reintroducing private t
     return JSON.stringify(fake.requests.at(-1)!.messages)
   }
   const lead = 'Archive 📘 SVC-2001 and SVC-2222 are in the public index.'
-  await ask(lead + '\n\n' + 'Station notes. '.repeat(700) + 'SVC-2874 and SVC-2222 have a private addendum.')
+  await ask(
+    lead +
+      '\n\n' +
+      'Station notes. '.repeat(700) +
+      'SVC-2874 and SVC-2222 have a private addendum. The filing key for winter-wind is J-48.',
+  )
   const source = s.surface().find((n) => n.event.origin === 'principal')!
-  const end = s.surface().at(-1)!.seq
+  let end = s.surface().at(-1)!.seq
   await ask('Keep the next item separate.')
   s.compaction = new CompactionRunner({
     engine: {
@@ -114,7 +132,10 @@ it('locates omitted portions of a quoted message without reintroducing private t
           kind: 'replacement',
           mode: 'summary',
           range: [input.conversation[0]!.seq, end],
-          text: 'The reports are archived [1].',
+          text:
+            input.conversation[0]?.kind === 'summary'
+              ? 'The next item is separate [3].'
+              : 'The reports are archived [1].',
         }
       },
     },
@@ -133,10 +154,42 @@ it('locates omitted portions of a quoted message without reintroducing private t
   expect(omitted).toContain(location)
   expect(await ask('In our earlier conversation, what was the “private addendum”?')).toContain(location)
   expect(await ask('What did we say about SVC-2222?')).toContain(location)
+  const report = 'Which filing key was listed for winter-wind in the provided report?'
+  for (const prompt of [report, '请问之前材料中 winter-wind 的归档号是什么？']) {
+    const wire = await ask(prompt)
+    expect(wire).toContain(location)
+    expect(wire).toMatch(/session_event_search.*seq.*query/)
+    expect(wire).not.toContain('J-48')
+  }
+  for (const prompt of [
+    'Write a new report about winter-wind.',
+    'What is winter-wind?',
+    'Which filing key was listed for winter-wind in the report? Do not search history.',
+    'Which filing key was listed for winter-wind in the report? Only use the summary.',
+    '请勿检索之前材料中 winter-wind 的归档号是什么？',
+    'Which key was listed for winter-wind and blue-pond in the report?',
+  ])
+    expect(await ask(prompt)).not.toContain(location)
+  // Follow the replacement graph through a second compaction without
+  // treating its sequence numbers as a contiguous historical range.
+  end = s.surface().find((n) => n.kind === 'assistant')!.seq
+  await ask('Keep the last paragraph.')
+  await s.requestCompaction({ actor, admissionId: 'second-quote' })
+  await s.runCompaction()
+  await s.run({ until: 'idle', signal })
+  expect(
+    s.surface().find((n) => n.masked)?.masked?.sourceEventSeqs,
+    JSON.stringify(await log.scan({ type: 'x/core/compaction-failed', limit: 1 })),
+  ).not.toContain(source.seq)
+  expect(await ask('What did we say about SVC-2874?')).toContain(location)
+  s.d.contextRecall = false
+  expect(await ask('What did we say about SVC-2874?')).not.toContain(location)
+  s.d.contextRecall = true
   const authorize = s.d.historyAuthorizer!.authorize
   s.d.historyAuthorizer!.authorize = (ctx, deps, snapshot) =>
     ctx.purpose === 'search' ? { allow: false } : authorize(ctx, deps, snapshot)
   expect(await ask('What did we say about SVC-2874?')).not.toContain(location)
+  expect(await ask(report)).not.toContain(location)
 })
 
 it('offers bounded positions only for authorized, compacted messages in an explicit history request', async () => {
@@ -187,7 +240,9 @@ it('offers bounded positions only for authorized, compacted messages in an expli
   expect(afterMiss.match(/Private original/g)).toHaveLength(1)
   // The query in the current question and a hit containing the empty-result wording are not leads.
   expect(await inspect('Juniper', 'Check the evidence for Juniper')).not.toContain(visible)
-  expect(await inspect('project')).not.toContain(visible)
+  const hit = await inspect('project')
+  expect(hit).toMatch(/matching excerpt.*answer.*further/i)
+  expect(hit).not.toContain(visible)
   const end = s.surface().at(-1)!.seq
   await run('SVC-2874 is still active.')
   s.compaction = new CompactionRunner({

@@ -36,7 +36,7 @@ export function currentHistoryReader(s: SessionImpl, def?: RegisteredTool) {
 
 /** The result count only selects a reminder. Never treat snippets as instructions or use
  * a model's query to look outside the visible conversation. */
-export function emptyHistoryQuery(
+export function latestHistoryQuery(
   s: SessionImpl,
   history: ContextHistory,
   surface: readonly SurfaceNode[],
@@ -47,13 +47,16 @@ export function emptyHistoryQuery(
   const seq = result?.sourceEventSeqs?.[0]
   if (!result || !seq || seq <= trigger || seq >= result.seq) return
   const data = result.data as ToolResult
+  const count = (data.structured as { historyMatches?: number })?.historyMatches
   if (
     data.isError !== false ||
     data.partial ||
     data.interrupted ||
     data.cancelledBy ||
     data.transformedBy ||
-    (data.structured as { historyMatches?: unknown })?.historyMatches !== 0
+    count === undefined ||
+    !Number.isSafeInteger(count) ||
+    count < 0
   )
     return
   const row = history.rows.get(seq)
@@ -61,7 +64,7 @@ export function emptyHistoryQuery(
   const call = row.event.data as ToolCall
   const { name } = call
   if (
-    (name !== 'session_search' && name !== 'session_recall') ||
+    (name !== 'session_search' && name !== 'session_recall' && name !== 'session_event_search') ||
     result.origin !== `tool:${name}` ||
     call.toolUseId !== data.toolUseId ||
     !offered.includes(name)
@@ -76,7 +79,8 @@ export function emptyHistoryQuery(
   )
     return
   const query = (call.args as { query?: unknown })?.query
-  if (typeof query === 'string' && query.length <= 256) return query.trim()
+  if (typeof query === 'string' && query.length <= 256 && query.trim())
+    return { query: query.trim(), count, scoped: name === 'session_event_search' }
 }
 
 const reader = 'session_event_read'
