@@ -92,6 +92,17 @@ it('uses a single physical document for nested forks, bounds all event reads and
     event('record', 43, 'user/message', {
       content: [{ type: 'text', text: 'Citrine old.' + lead + 'Citrine new.' }],
     })
+    event('record', 44, 'user/message', {
+      content: [{ type: 'text', text: `Citrine draft.${lead}Citrine estimate.${lead}Citrine final.` }],
+    })
+    start('record-check', 'record', 44)
+    event('record', 45, 'user/message', {
+      content: [
+        { type: 'text', text: `${lead}Agate first. Agate interim.${lead}` },
+        { type: 'text', text: 'Agate reference.', reference: { id: 'x' } },
+        { type: 'text', text: `Agate update. Agate last.${lead}` },
+      ],
+    })
     db.exec(`UPDATE events SET origin='principal' WHERE session_key='record' AND type='user/message';
       UPDATE events SET origin='tool:measure' WHERE session_key='record' AND seq=3;
       UPDATE events SET origin='tool:session_event_search' WHERE session_key='record' AND seq=4`)
@@ -252,6 +263,8 @@ it('uses a single physical document for nested forks, bounds all event reads and
       expect((await search('shelf B24', partial, 'reports')).items).toMatchObject([
         { seq: 14, snippet: expect.stringContaining('[shelf B24] is open') },
       ])
+      // The block limit on #13 does not truncate a search confined to #14.
+      expect((await search('shelf B24', partial, 'reports', undefined, 14)).truncated).toBe(false)
       expect((await search('复核地点', inspection, 'inspection')).items).toMatchObject([
         { sessionId: 'inspection', seq: 2 },
       ])
@@ -362,6 +375,30 @@ it('uses a single physical document for nested forks, bounds all event reads and
       const merged = await events(record(43), { query: 'Citrine' })
       expect(merged.items[0]?.sourceSpan).toBeUndefined()
       expect(merged.items).toMatchObject([{ seq: 43, snippet: expect.stringMatching(/old.*\n.*new/) }])
+      const focused = (v: HistoryView, seq: number) => search('Citrine', v, 'record', undefined, seq)
+      const pair = await focused(record(44), 43)
+      expect(pair.truncated).toBe(false)
+      expect(pair.items).toMatchObject([{ seq: 43, snippet: expect.stringMatching(/old.*\n.*new/) }])
+      expect(pair.items[0]?.sourceSpan).toBeUndefined()
+      expect(pair.items[0]?.group).toBeUndefined()
+      for (const result of [await focused(record(44), 44), await events(record(44), { query: 'Citrine' })]) {
+        expect(result.truncated).toBe(true)
+        const update = result.items.find((item) => item.seq === 44)
+        expect(update?.snippet).toMatch(/draft.*\n.*omitted.*final/)
+        expect(update?.sourceSpan).toBeUndefined()
+      }
+      expect((await focused({ ...record(44), authorizeEvent: (_, seq) => seq !== 43 }, 43)).items).toEqual([])
+      expect((await focused(record(43), 44)).items).toEqual([])
+      const inherited = await focused(scope('record-check', 45), 44)
+      expect(inherited.items).toMatchObject([{ seq: 44, snippet: expect.stringContaining('draft') }])
+      expect(inherited.items[0]?.snippet).not.toContain('final')
+      const blocks = await events(record(45), { query: 'Agate' })
+      expect(blocks.truncated).toBe(false)
+      expect(blocks.items).toMatchObject([
+        { seq: 45, snippet: expect.stringMatching(/first.*interim.*\n.*update.*last/) },
+      ])
+      expect(blocks.items[0]?.snippet).not.toContain('reference')
+      expect(blocks.items[0]?.sourceSpan).toBeUndefined()
       const denied = await events({ ...record(41), authorizeEvent: (_, seq) => seq !== 2 })
       expect(denied.items.some((hit) => hit.seq === 2)).toBe(false)
       await expect(events({ ...record(41), verifyDelivery: async () => false })).rejects.toMatchObject({

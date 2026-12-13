@@ -16,6 +16,7 @@ type Captured = {
 export type PhysicalOwner = (view: HistoryView, seq: number) => string | undefined
 const MAX_BLOCKS = 128
 const MAX_OPENINGS = 128
+const CONTEXT = 80
 
 function userText(e: ProjectionInput) {
   if (e.type !== 'user/message' || e.origin !== 'principal' || e.trust !== 'trusted') return
@@ -39,13 +40,10 @@ function userText(e: ProjectionInput) {
   return blocks
 }
 
-function excerpt(text: string, phrase: RegExp, start: number, block?: number) {
-  phrase.lastIndex = start
-  const match = phrase.exec(text)
-  if (!match) return
+function excerpt(text: string, match: RegExpExecArray, block?: number) {
   const end = match.index + match[0].length
-  let lo = Math.max(0, match.index - 80)
-  let hi = Math.min(text.length, end + 80)
+  let lo = Math.max(0, match.index - CONTEXT)
+  let hi = Math.min(text.length, end + CONTEXT)
   // The JS offsets are UTF-16 code units. Never bisect a supplementary character.
   if (lo && /[\uDC00-\uDFFF]/u.test(text[lo] ?? '')) lo--
   if (hi < text.length && /[\uDC00-\uDFFF]/u.test(text[hi] ?? '')) hi++
@@ -65,6 +63,47 @@ function excerpt(text: string, phrase: RegExp, start: number, block?: number) {
     text.slice(end, hi) +
     (hi < text.length ? '…' : '')
   return { snippet }
+}
+
+// Preserve the indexed excerpt when present. For one current-session event,
+// reserve the other end of the same two-excerpt budget for the last mention.
+function matchingExcerpts(
+  blocks: SourceText[],
+  phrase: RegExp,
+  width: number,
+  mode: 'single' | 'focused' | 'ranked',
+  indexed?: HistoryItem,
+) {
+  let first: Pick<HistoryItem, 'snippet' | 'sourceSpan'> | undefined = indexed
+  let last: RegExpExecArray | undefined
+  let lastText = ''
+  let uncovered: { block: number; start: number } | undefined
+  let omitted = false
+  for (const { text, indexed: offset, block } of blocks) {
+    let shownThrough = 0
+    phrase.lastIndex = Math.max(0, offset - width + 1)
+    for (let match = phrase.exec(text); match; match = phrase.exec(text)) {
+      if (!first) {
+        first = excerpt(text, match, mode === 'ranked' ? block : undefined)
+        if (mode === 'single') return { part: first, omitted }
+        shownThrough = phrase.lastIndex + CONTEXT
+        if (shownThrough >= text.length) break
+      } else {
+        // A nearby repeat can still be visible in either excerpt.
+        if (phrase.lastIndex > shownThrough) {
+          uncovered ??= { block, start: match.index }
+          omitted = uncovered.block !== block || uncovered.start < match.index - CONTEXT
+        }
+        last = match
+        lastText = text
+      }
+    }
+  }
+  if (!first || (first === indexed && !last)) return
+  if (!last) return { part: first, omitted }
+  const tail = excerpt(lastText, last).snippet
+  const label = omitted ? 'later match (intervening matches omitted)' : 'additional match'
+  return { part: { snippet: `${first.snippet}\n${label}: ${tail}` }, omitted }
 }
 
 /** Lives for one Host search. Keep only bounded references to the already verified
@@ -178,18 +217,20 @@ export class SearchPassages {
     params: (string | number)[],
     grouped: boolean,
     limit: number,
-    literalSpan = false,
+    current?: { seq: number | undefined; indexed: readonly HistoryItem[] },
   ) {
     const items: HistoryItem[] = []
     const coords: [string, number][] = []
     const edges: [string, number][] = []
     const predecessors: [string, number][] = []
     const messages: SourceText[][] = []
+    const target = current?.seq
     let truncated = this.limited
     let keysLeft = 8192
     outer: for (const { view, keys, passages, openings } of this.captured) {
       let pending = passages.size
-      for (const [seq, key] of keys) {
+      const selected = target === undefined ? keys : [[target, keys.get(target) ?? ''] as const]
+      for (const [seq, key] of selected) {
         if (keysLeft === 0) {
           truncated = true
           break outer
@@ -233,20 +274,22 @@ export class SearchPassages {
       WHERE e.idx < ? AND e.type='user/message' AND e.seq>=1 AND ${where}
       ORDER BY e.ts,e.session_id,e.seq`)
       .all(JSON.stringify(coords), count, ...params) as (HistoryRow & { idx: number })[]
+    // A verified capture includes every eligible block in that event.
+    if (target !== undefined && rows.length) truncated = false
     const phrase = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
     const seen = new Set<string>()
+    const mode = !current ? 'single' : current.seq === undefined ? 'ranked' : 'focused'
     for (const { idx, ...row } of rows) {
       if (grouped && seen.has(row.sessionId)) continue
-      for (const { text, indexed, block } of messages[idx] ?? []) {
-        const start = Math.max(0, indexed - query.length + 1)
-        if (start >= text.length) continue
-        const match = excerpt(text, phrase, start, literalSpan ? block : undefined)
-        if (!match) continue
-        if (items.length >= limit) return { items, truncated: true }
-        items.push({ ...row, ...match })
-        seen.add(row.sessionId)
-        break
-      }
+      const indexed = current?.indexed.find(
+        (item) => item.seq === row.seq && item.sessionId === row.sessionId,
+      )
+      const match = matchingExcerpts(messages[idx] ?? [], phrase, query.length, mode, indexed)
+      if (!match) continue
+      if (match.omitted) truncated = true
+      if (items.length >= limit) return { items, truncated: true }
+      items.push({ ...row, ...match.part })
+      seen.add(row.sessionId)
     }
     return { items, truncated }
   }
@@ -256,11 +299,14 @@ export class SearchPassages {
 // resolves each sequence in its single session and lane to one owner.
 export function eventPage(
   items: HistoryItem[],
-  rows: readonly { priority: number }[],
+  rows: readonly { priority: number }[] | undefined,
   deep: Pick<HistoryPage, 'items' | 'truncated'>,
   limit: number,
   generation: number,
 ): HistoryPage {
+  // A focused search has at most one event. Its deep hit already includes
+  // any indexed excerpt, and the result keeps its ungrouped presentation.
+  if (!rows) return { items: deep.items.length ? deep.items : items, truncated: deep.truncated, generation }
   const groups = ['events', 'wording', 'derived', 'inbox'] as const
   const sources = new Map<number, HistoryItem>()
   const rest: HistoryItem[] = []
@@ -269,15 +315,8 @@ export function eventPage(
     if (item.group === 'events') sources.set(item.seq!, item)
     else rest.push(item)
   }
-  for (const item of deep.items) {
-    if (item.seq === undefined) continue
-    const previous = sources.get(item.seq)
-    if (!previous) sources.set(item.seq, { ...item, group: 'events' })
-    else if (previous.sessionId === item.sessionId && previous.snippet !== item.snippet) {
-      delete previous.sourceSpan
-      previous.snippet += '\nadditional match: ' + item.snippet
-    }
-  }
+  for (const item of deep.items)
+    if (item.seq !== undefined) sources.set(item.seq, { ...item, group: 'events' })
   // Show the source and recent updates together. Order never asserts which one is current.
   const events = [...sources.values()].sort((a, b) => a.seq! - b.seq!)
   const truncated = deep.truncated || events.length + rest.length > limit

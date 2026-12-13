@@ -515,10 +515,12 @@ export class HistoryIndex {
         .prepare(`WITH hits AS MATERIALIZED (${candidates})
         SELECT * FROM (${grouped}) ORDER BY ${order} LIMIT ? OFFSET ?`)
         .all(...params, limit + 1, offset) as HitRow[]
+      const focused = request.sessionId === this.passages?.view.session ? request.seq : undefined
+      const current = !!ranking || focused !== undefined
       if (
         // Repeated questions can fill the entire index page. The active
         // session tool ranks deep matches before applying its display limit.
-        (ranking ||
+        (current ||
           !rows.length ||
           (request.sessionId && request.seq === undefined && rows.length < limit)) &&
         !request.cursor &&
@@ -531,6 +533,7 @@ export class HistoryIndex {
         /[\p{L}\p{N}]/u.test(request.query)
       ) {
         const { passages, owner } = this.passages
+        const items = rows.map(toItem)
         const values: (string | number)[] = [...visible.params]
         const where = visible.sql + this.eventFilters(request, values)
         const deeper = passages.search(
@@ -541,14 +544,11 @@ export class HistoryIndex {
           values,
           !request.sessionId,
           ranking ? HISTORY_FETCH_CAP : limit,
-          !!ranking,
+          current ? { seq: focused, indexed: items } : undefined,
         )
-        if (ranking) return eventPage(rows.map(toItem), rows, deeper, limit, this.generation())
+        if (current) return eventPage(items, ranking ? rows : undefined, deeper, limit, this.generation())
         const indexed = new Set(rows.map((r) => r.seq))
-        const items = [
-          ...rows.map(toItem),
-          ...deeper.items.filter((r) => r.seq !== undefined && !indexed.has(r.seq)),
-        ]
+        items.push(...deeper.items.filter((r) => r.seq !== undefined && !indexed.has(r.seq)))
         return {
           items: items.slice(0, limit),
           truncated: deeper.truncated || items.length > limit,
