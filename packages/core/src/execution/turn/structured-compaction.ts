@@ -28,7 +28,8 @@ import { countContent, measureProjection, type PrimarySnapshot } from './compact
 import { type CompactionPlan, hasSyncTerminal, type Prefix } from './compaction-summary.js'
 import { confirmedSideCall } from './compaction-terminal.js'
 import { contextTokens } from './gate.js'
-import { receiptApprovals, summaryFacts, summaryLanguage } from './summary-fidelity.js'
+import { receiptApprovals, summaryFacts } from './summary-fidelity.js'
+import { summaryLanguage } from './summary-language.js'
 import { indexPassages } from './summary-quote-refs.js'
 
 const hash = (obj: unknown) => sha256Hex(canonicalJson(obj))
