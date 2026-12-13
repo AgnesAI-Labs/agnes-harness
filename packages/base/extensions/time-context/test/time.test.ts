@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { renderTimeContext, timeProjection } from '../src/index.js'
+import type { ExtensionAPI } from '@agnes/extension-api/host'
+import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
+import { describe, expect, it, vi } from 'vitest'
+import * as context from '../../context-rules/src/config.js'
+import plugin, { renderTimeContext, timeProjection } from '../src/index.js'
 
 describe('default time context', () => {
   it('renders the configured zone and preceding-turn elapsed, including first turn and backward clocks', () => {
@@ -26,5 +29,58 @@ describe('default time context', () => {
       sampledAt: 1700000120000,
       precedingTurnAt: 1700000060000,
     })
+  })
+  it('keeps the display-zone rule stable while each clock reading retains its local date and gap', async () => {
+    const config = vi
+      .spyOn(context, 'readContextConfig')
+      .mockReturnValue(context.parseContextConfig({ timeZone: 'Asia/Shanghai' }))
+    try {
+      const registerHook = vi.fn(
+        (
+          _event: string,
+          _fn: (p: unknown, ctx: unknown) => Promise<{ sections?: unknown[]; additionalContext?: string }>,
+        ) =>
+          () => {},
+      )
+      extensionFactoryOf(plugin)({
+        ctx: { signal: new AbortController().signal },
+        registerHook,
+        registerProjection: () => () => {},
+      } as unknown as ExtensionAPI)
+      const hook = registerHook.mock.calls.find(([name]) => name === 'context')?.[1]
+      if (!hook) throw new Error('Missing clock context hook')
+      const now = Date.UTC(2025, 7, 31, 15, 59)
+      const read = (at: number) =>
+        hook(
+          {},
+          {
+            projections: {
+              readOwn: async () => ({
+                status: 'available',
+                value: { sampledAt: at, precedingTurnAt: at - 15000 },
+              }),
+            },
+          },
+        )
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+      const first = await read(now)
+      clock.mockReturnValue(now + 120000)
+      const next = await read(now + 120000)
+      expect(first.sections).toEqual(next.sections)
+      expect(JSON.stringify(first.sections)).toMatch(/display zone.*user/i)
+      expect(first.additionalContext).toMatch(/August 31.*2025/)
+      expect(next.additionalContext).toMatch(/September 1.*2025/)
+      for (const message of [first, next]) {
+        expect(message.additionalContext).toContain('Time zone: Asia/Shanghai')
+        expect(message.additionalContext).toContain('15 seconds')
+        expect(message.additionalContext).not.toContain('display zone')
+      }
+      config.mockReturnValue(context.parseContextConfig({ timeEnabled: false }))
+      const off = await read(now)
+      expect(off.additionalContext).toBeUndefined()
+      expect(off.sections).toBeUndefined()
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 })

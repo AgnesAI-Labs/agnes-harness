@@ -10,7 +10,7 @@ The `agnes/context-rules` extension loads `$AGH_HOME/AGENTS.md`, then the neares
 
 Repository text is subordinate guidance and cannot grant tool permissions, modify authorization, or override the system contract. It arrives as readable Markdown with a path/scope header, once per file at baseline, then only when a file becomes applicable, changes or is removed. These durable tail notes preserve the system prefix. Project symlinks escaping the project root are skipped. A file is limited to 1 MiB, aggregate source reads to 4 MiB, and the complete rendered rules to 32 KiB by default. Unreadable or oversized files are skipped and reported in the preview.
 
-The `agnes/time-context` extension contributes a cache-friendly tail note with the configured current time and IANA zone, plus elapsed time since the previous turn ended. The first turn has no elapsed anchor. Clock anchors persist for resume. The default refresh interval is ten minutes within a turn; each new turn samples again. The configured display zone is not inferred browser authority; clarify the user's zone when needed.
+The `agnes/time-context` extension keeps the display-zone rule in a stable prompt section. A short note at the end of a turn records the sampled local date and time, IANA zone and time since the previous turn ended. The first turn has no elapsed anchor. Clock anchors persist for resume. Each turn samples again and refreshes every ten minutes by default. When the user’s own zone matters and is unknown, ask for clarification.
 
 Installation settings live in `$AGH_HOME/context.json` (default `~/.agh/context.json`). Repository files do not configure external Skill roots. For example:
 
