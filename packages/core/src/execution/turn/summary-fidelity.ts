@@ -11,6 +11,7 @@ import { promptLanguage, promptProse, summaryProseLanguage } from '../../request
 import { NESTED_RESULT_PREFIX } from '../../request/render-history.js'
 import { originalBlockBytes } from '../../request/structured-history.js'
 import {
+  changeMarker,
   classifySource,
   distinctRecords,
   documentEvidence,
@@ -212,8 +213,7 @@ function comparable(value: string) {
 }
 function correction(statement: Statement, active: Map<string, Declaration | null>) {
   const text = statement.text
-  const explicit =
-    /(?:\bcorrection\b|\bchange\b.*\bfrom\b|supersedes\b|更正|复议后|替代|取代|替换|撤销|改为)/iu.test(text)
+  const explicit = changeMarker.test(text)
   const negative = /(?:勿|莫|不|禁止|未|并非|\b(?:never|not|no|avoid|don't)\b)/iu.test(text)
   if (negative) return explicit ? null : undefined
   const change =

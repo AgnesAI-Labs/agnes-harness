@@ -9,6 +9,19 @@ import { terms } from './rank-entries.js'
 import { citationBlock, verifiedQuotes } from './structured-history.js'
 export type Passage = { ref: string; bytes: Bytes }
 
+// Match only questions about the conversation itself. An ordinary instruction
+// to continue working must not grow a new copy of its history on every step.
+export const conversation =
+  /\b(?:past|previous|earlier|prior)\s+(?:chats?|conversations?|discussions?|messages?|answers?|replies|notes?)\b|\b(?:our|my) chat history\b|(?:之前|先前|上次|前面|历史)(?:的|提到的)?(?:对话|记录|聊天|讨论|消息|回复|回答)|(?:我|我们)(?:上次|之前|先前)(?:提过|说过|讨论)/iu
+
+// A heading introducing the question carries no evidence about its subject.
+export function questionText(text: string) {
+  return text
+    .match(/[^.。!?！？]+[?？]/gu)
+    ?.map((part) => part.replace(/^\s*(?:question|query|问题|提问)\s*[:：]/iu, ''))
+    .join(' ')
+}
+
 // The owner may be translating somebody else's request for citations.
 export function asksForSource(text: string) {
   const prose = promptProse(text)
@@ -36,8 +49,7 @@ export function matchingReferences(
   // A question can be surrounded by formatting or procedural instructions. Keep those
   // separate so generic words in a preamble do not steer source selection.
   const textQuery = sanitize(query)
-  const questions = textQuery.match(/[^.。!?！？]+[?？]/gu)
-  const wanted = terms(questions?.join(' ') ?? textQuery)
+  const wanted = terms(questionText(textQuery) ?? textQuery)
   const overlap = (text: string) =>
     [...terms(text)].filter((word) => word.length > 1 && /\p{L}/u.test(word) && wanted.has(word))
   // Index by the verified physical block. A citation slot or a repeated

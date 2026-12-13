@@ -8,7 +8,7 @@ import { hasTrustedToolCallProvenance } from '../registry/tool-policy.js'
 import type { SessionImpl } from '../step/session.js'
 import type { ContextHistory } from './context-history.js'
 import { callHeader } from './header-evidence.js'
-import { asksForSource, matchingReferences, type Passage } from './reference-selection.js'
+import { asksForSource, conversation, matchingReferences, type Passage } from './reference-selection.js'
 import { replyLocation } from './reply-location.js'
 
 // Bound optional guidance to eight citations total. Each range describes a
@@ -204,7 +204,7 @@ export async function referenceGuidance(
     : requested.size > 1
       ? `${requested.size} distinct citations requested in this turn.`
       : ''
-  if (first && !match.inView && !matches.length) return
+  if (first && !match.inView && !matches.length && !conversation.test(block.text)) return
   if (match.inView || (!matches.length && match.visible)) {
     const source = match.inView
       ? 'A visible user message contains matching wording.'

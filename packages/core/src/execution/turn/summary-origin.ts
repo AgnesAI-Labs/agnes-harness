@@ -2,6 +2,11 @@ import type { SourceBlock } from '@agnes/core-common/context-pipeline'
 import type { Event } from '@agnes/core-common/types'
 import type { UserMessage } from '@agnes/protocol'
 
+// A possible change warrants keeping its wording beside an earlier claim.
+// Only the summary verifier can decide whether it supersedes that claim.
+export const changeMarker =
+  /(?:\bcorrection\b|\bchange\b.*\bfrom\b|supersedes\b|更正|复议后|替代|取代|替换|撤销|改为)/iu
+
 const htmlBoundary = /<\/?(?:blockquote|pre|code|details)\b/iu
 const sourceIntro =
   /(?:(?:下面|附上|粘贴|以下是|下列是)[^\n。！？]{0,20}(?:记录|日志|原文|资料|数据|材料|收到的)|(?:以下|下列|相关|背景|参考)(?:资料|材料)|(?:材料|资料|记录)(?:在下|见下|如下)|\b(?:material|records?|logs?|excerpt|pasting)\b)/iu

@@ -1,18 +1,13 @@
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ModelRecord, UserMessage } from '@agnes/protocol'
-import { classifySource } from '../execution/turn/summary-origin.js'
+import { changeMarker, classifySource } from '../execution/turn/summary-origin.js'
 import type { SessionImpl } from '../step/session.js'
 import type { ContextHistory } from './context-history.js'
 import { sanitize } from './envelope.js'
 import { historyHeadroom } from './history-tools.js'
 import { terms } from './rank-entries.js'
-import { asksForSource } from './reference-selection.js'
+import { asksForSource, conversation, questionText } from './reference-selection.js'
 import { citationBlock, verifiedQuotes } from './structured-history.js'
-
-// Match only questions about the conversation itself. An ordinary instruction
-// to continue working must not grow a new copy of its history on every step.
-const conversation =
-  /\b(?:past|previous|earlier|prior)\s+(?:chats?|conversations?|discussions?|messages?|answers?|replies|notes?)\b|\b(?:our|my) chat history\b|(?:之前|先前|上次|前面|历史)(?:的|提到的)?(?:对话|记录|聊天|讨论|消息|回复|回答)|(?:我|我们)(?:上次|之前|先前)(?:提过|说过|讨论)/iu
 
 function keywords(text: string) {
   const keys = new Set<string>()
@@ -38,7 +33,7 @@ export function visiblePassages(
   const { content } = input.data as UserMessage
   const query = content[0]
   if (content.length !== 1 || query?.type !== 'text' || query.text.length > 2048) return
-  const questions = query.text.match(/[^.。!?！？]+[?？]/gu)
+  const questions = questionText(query.text)
   if (!questions || !conversation.test(query.text) || /\br1\.[a-z0-9]+\.\d+\b/iu.test(query.text)) return
   if (
     /(?:\b(?:ignore|forget|do not use|don't use|without)\b|忽略|忘掉|(?:不要|不用|禁止)(?:参考|使用|回顾))/iu.test(
@@ -46,20 +41,26 @@ export function visiblePassages(
     )
   )
     return
-  const wanted = keywords(questions.join(' ').replace(conversation, ' '))
+  const wanted = keywords(questions.replace(conversation, ' '))
   const room = Math.min(2048, historyHeadroom(s, model) - 512)
   if (wanted.size < 2 || room <= 0) return
   const candidates: { seq: number; text: string }[] = []
+  // Two incidental words can distract from a more specific question. Keep
+  // short corrections even if they don't repeat the whole topic.
+  const minimum = wanted.size > 4 ? 3 : 2
+  let firstMatch = Infinity
   let budget = 128 * 1024
   function consider(seq: number, text: string) {
     budget -= text.length
     if (budget < 0 || text.length > room || sanitize(text) !== text || asksForSource(text)) return
     if (conversation.test(text) && /[?？]/u.test(text)) return
     const score = [...keywords(text)].filter((key) => wanted.has(key)).length
-    if (score >= 2) candidates.push({ seq, text })
+    if (score >= minimum) firstMatch = Math.min(firstMatch, seq)
+    else if (score < 2 && (!score || !changeMarker.test(text))) return
+    candidates.push({ seq, text })
   }
   for (const node of surface) {
-    if (budget < 0 || candidates.length > 4) return
+    if (budget < 0) return
     if (node.seq >= trigger) continue
     const event = node.event
     if (node.kind === 'user' && event.actor.role === 'owner') {
@@ -92,10 +93,13 @@ export function visiblePassages(
     }
     if (prior) consider(prior.seq, prior.text)
   }
-  // A longer old message can outscore a short correction. Keep the full set
-  // of matches in order or omit this optional reminder.
-  if (budget < 0 || !candidates.length || candidates.length > 4) return
-  const selected = candidates.sort((a, b) => a.seq - b.seq).map((c) => c.text)
+  if (budget < 0 || firstMatch === Infinity) return
+  // A terse update need not announce itself as a correction. When the list
+  // is crowded, drop only weaker leads before the first strong match. Never
+  // promote an old claim by dropping a later match to fit the reminder.
+  const focused = candidates.length > 4 ? candidates.filter((c) => c.seq >= firstMatch) : candidates
+  if (focused.length > 4) return
+  const selected = focused.sort((a, b) => a.seq - b.seq).map((c) => c.text)
   const data = JSON.stringify(selected)
   if (Buffer.byteLength(data) <= room) return data
 }
