@@ -92,6 +92,8 @@ Before automatic compaction, Core can compare two ranges of completed turns with
 
 Before generating a summary, Core checks the space needed to store the sources. When sentence-by-sentence citations would crowd out whole turns, adjacent sentences in the same user text block can share a citation. Recognized constraints, corrections and their original values retain separate references. If a recent automatic attempt failed with the same input, Core can select a different range of completed work or keep the original when it fits. A valid retry remains available when the conversation would otherwise overflow.
 
+After a summary service failure within a tool turn, Core can reuse the last reported input size for an unchanged conversation prefix. This requires a matching model, tool set, recorded charge and tool responses. Newly added calls and replies still count in full, and the model keeps room to answer.
+
 If automatic compaction cannot find a safe split, the summary service fails, or its answer lacks valid sources, Core checks whether the full conversation and the next output still fit. When they fit, it keeps the original history. Otherwise it checks a cited excerpt, including the notice about missing details, against the available space. A notice tells you which version was kept. After a temporary service failure, foreground automatic compaction can pause retries for up to eight turns while the original still fits. A manual request or renewed window pressure can trigger another attempt sooner. If the active input itself cannot fit, split the material into smaller messages and include the instructions with the first part.
 
 ### Checking a source

@@ -1,5 +1,6 @@
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
 import { selectRequestTools } from './request-tools.js'
+import { rememberToolStep } from './tool-planning.js'
 
 export { discloseTools } from './request-tools.js'
 
@@ -1410,6 +1411,8 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
             { latestAssistantSeq: assistantSeq },
           )
     })
+    if (planned.length && usesLayeredAssembly(s))
+      rememberToolStep(t, wire, effect.effectId, step, effectIntentSeq)
     return {
       phase: planned.length
         ? 'tools'

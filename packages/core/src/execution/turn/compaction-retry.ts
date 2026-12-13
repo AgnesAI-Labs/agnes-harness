@@ -4,8 +4,10 @@ import { toolSchemaHash } from '../../request/tool-schema.js'
 import { calibrationRouteFingerprint } from '../../step/calibrate.js'
 import type { SessionImpl } from '../../step/session.js'
 import type { primaryProjection } from './compaction-projection.js'
+import { contextTokens } from './gate.js'
 import { resolveModel } from './inference.js'
 import type { Planning } from './structured-compaction.js'
+import { measuredToolInput } from './tool-planning.js'
 import { toolExchangeReserve, toolPlanningInput } from './tool-result-records.js'
 
 type Reading = Awaited<ReturnType<typeof primaryProjection>>
@@ -22,10 +24,22 @@ export function fitsAfterFailure(s: SessionImpl, p: Planning, phase: Compaction,
     next.kind === 'checkpoint' && next.continuation === 'need_assistant'
       ? toolExchangeReserve(s, reading.wire, reading.output)
       : 0
-  return (
-    toolPlanningInput(s, reading.wire, reading, window, reading.output, exchange, reserve, p.history) <=
-    window - reading.output
+  const planned = toolPlanningInput(
+    s,
+    reading.wire,
+    reading,
+    window,
+    reading.output,
+    exchange,
+    reserve,
+    p.history,
   )
+  if (planned <= window - reading.output) return true
+  if (exchange <= reserve || reading.source !== 'local-tokenizer') return false
+  const limit = window - Math.max(exchange, reading.output)
+  if (Math.max(reading.tokens, contextTokens(s)) > limit) return false
+  const calibrated = measuredToolInput(s, p.history, reading.wire)
+  return calibrated !== undefined && calibrated <= limit
 }
 
 // Only a scheduling hint for this open writer. No content, count, permission

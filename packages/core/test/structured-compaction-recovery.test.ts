@@ -5,7 +5,7 @@ import { projectionStamp } from '../src/request/projected-primary.js'
 import { type CompactionPlan, CompactionRunner } from '../src/step/compaction.js'
 import { cleanup, fixture } from './helpers/context-pipeline.js'
 import { type Script, sent, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
-import { actor } from './helpers/open-session.js'
+import { actor, readTool } from './helpers/open-session.js'
 import { identity, record } from './helpers/side-call-session.js'
 
 const signal = new AbortController().signal
@@ -641,6 +641,67 @@ it.each(['retry', 'tool reply', 'pressure', 'model change', 'authority change', 
     expect(attempts()).toBe(mode === 'retry' ? 3 : 2)
     expect(await log.scan({ type: 'x/core/context-summary', limit: 5 })).toHaveLength(1)
     if (mode !== 'manual') expect(JSON.stringify(fake.requests.at(-1)?.messages)).toContain('本次只核对款项')
+  },
+)
+
+it.each([
+  { measured: 20000, keep: true },
+  { measured: 20000, keep: false, largeReceipt: true },
+  { measured: 23500, keep: false },
+  { measured: 100, keep: false },
+])(
+  'preserves a measured tool step through an outage only when it fits ($measured, large reply=$largeReceipt)',
+  async ({ measured, keep, largeReceipt }) => {
+    const prose = '已验证这份记录的状态。'.repeat(1500) + 'Records for review. '.repeat(1700)
+    const read = toolTurn('read', {})
+    read.find((e) => e.type === 'usage')!.tokens.input = measured
+    const { session, provider, fake, log } = await fixture(
+      [
+        textTurn(prose),
+        read,
+        [
+          sent(),
+          { type: 'error', code: 'TRANSPORT', message: 'status=500', reason: 'error', retryable: true },
+        ],
+        textTurn('已完成核对。'),
+      ],
+      largeReceipt
+        ? {
+            tool: readTool(async () => ({
+              content: [{ type: 'text', text: '新的读取记录。'.repeat(700) }],
+            })),
+          }
+        : {},
+    )
+    provider.models = () => [record({ contextWindow: 128000, maxTokens: 8192 })]
+    session.preset.model.maxTokens = 8192
+    session.preset.model.contextWindow = { primary: 32000 }
+    session.preset.compaction.reserveTokens = 8000
+    await turn(session, '这些记录仍需复核，禁止发布。')
+    const through = session.surface().at(-1)!.seq
+    usePlanner(session, undefined, through)
+    const count = provider.count!
+    provider.count = async (wire, options) => {
+      const r = await count(wire, options)
+      if (r.source === 'unsupported' || wire.slot !== 'primary' || !wire.system) return r
+      const full = JSON.stringify(wire.messages).includes(prose)
+      return {
+        ...r,
+        tokens: full ? (wire.messages.some((m) => m.role === 'tool_result') ? 21724 : 13000) : 990,
+      }
+    }
+    vi.spyOn(session.compaction, 'shouldCompact').mockImplementation(
+      () =>
+        session.surface().at(-1)?.kind === 'tool_result' && !fake.requests.some((w) => w.kind === 'summary'),
+    )
+    await turn(session, '请读原件并核对状态。')
+    expect(fake.requests.map((w) => w.kind)).toEqual(['inference', 'inference', 'summary', 'inference'])
+    const wire = JSON.stringify(fake.requests.at(-1)!.messages)
+    expect(wire).toContain('禁止发布')
+    expect(wire).toContain('请读原件')
+    if (largeReceipt) expect(wire).toContain('新的读取记录')
+    expect(wire.includes(prose)).toBe(keep)
+    expect(await log.scan({ type: 'x/core/context-summary', limit: 2 })).toHaveLength(keep ? 0 : 1)
   },
 )
 
