@@ -260,11 +260,35 @@ it('suggests only a visible, relevant citation after discovery and retires it af
       ...base,
       name,
       meta: { ...base.meta, deferLoading: true, requiresApproval: 'never' },
-      parameters: Type.Object({ ref: Type.String(), mode: Type.String() }),
-      execute: async (args) =>
-        (args as { ref: string }).ref === 'r1.1.2'
-          ? { content: [{ type: 'text', text: 'DENIED' }], isError: true }
-          : { content: [{ type: 'text', text: 'Observed earlier.' }] },
+      parameters: Type.Object({
+        ref: Type.Optional(Type.String()),
+        mode: Type.Optional(Type.String()),
+        cursor: Type.Optional(Type.String()),
+        pageBytes: Type.Optional(Type.Integer()),
+      }),
+      execute: async ({ ref, cursor, pageBytes }) => {
+        if (ref === 'r1.1.2') return { content: [{ type: 'text', text: 'DENIED' }], isError: true }
+        if (pageBytes === 13 || cursor === 'next-page') {
+          const entry = log.contextRef('main', 'r1.1.3')
+          if (!entry) throw new Error('missing reference')
+          const size = Buffer.byteLength(order[0])
+          const page = {
+            ok: true,
+            requested: entry.ref,
+            resolvedRef: entry.ref,
+            version: entry.version,
+            freshness: 'historical',
+            spanSha: entry.spanSha,
+            spanBytes: size,
+            pageBounds: cursor ? [13, size] : [0, 13],
+            text: cursor ? order[0].slice(13) : order[0].slice(0, 13),
+            lastPage: !!cursor,
+            cursor: cursor ? null : 'next-page',
+          }
+          return { content: [{ type: 'text', text: JSON.stringify(page) }] }
+        }
+        return { content: [{ type: 'text', text: 'Observed earlier.' }] }
+      },
     },
     owner,
   )
@@ -304,7 +328,12 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   }
   // The citation order will differ from the physical order. The uncited sentence
   // stays between the delivery date and the exception in the original block.
-  const order = ['Collect the café order. ', 'Delivery is Friday. ', 'Take notes. ', 'Hold for approval.']
+  const order = [
+    'Collect the café order. ',
+    'Delivery is Friday. ',
+    'Take concise archive notes. ',
+    'Hold for approval.',
+  ] as const
   await ask('Check the renewal.', order.join(''))
   const original = s.surface().find((n) => n.kind === 'user')?.seq
   const end = s.surface().find((n) => n.kind === 'assistant')!.seq
@@ -347,7 +376,7 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   expect(requests[0]).toContain(`[r1.1.3] user: ${order[0]}`)
   expect(requests[0]).toContain(`[r1.1.4] user: ${order[1]}`)
   expect(requests[0]).toContain(`[r1.1.2] user: ${order[3]}`)
-  expect(requests[0]).not.toMatch(/\[r1\.[^\]]+\] user: (Take notes|Check the renewal)/)
+  expect(requests[0]).not.toMatch(/\[r1\.[^\]]+\] user: (Take concise|Check the renewal)/)
   expect(requests[1]).toContain('Possible citation by wording [r1.1.1]')
   expect(requests[2]).not.toContain('Possible citation')
   expect(requests[2]).toContain('Check the passage already read')
@@ -361,6 +390,7 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   expect(follow[1]).toContain('No clear wording match')
   expect(follow[1]).toContain('unrelated citations')
   expect(follow[2]).not.toContain('No clear wording match')
+  expect(follow[2]).toMatch(/same snapshot.*new lead/i)
   const retry = fake.calls
   const miss = toolTurn('session_recall', { query: 'renewal date' })
   scripts[retry] = miss
@@ -400,6 +430,34 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   expect(hint()).not.toContain('[r1.1.3]')
   expect(hint()).toContain('[r1.1.4]')
   expect(hint()).toContain('[r1.1.2]')
+  const sequence = fake.calls
+  scripts[sequence] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot', pageBytes: 13 })
+  scripts[sequence + 1] = toolTurn(name, { cursor: 'next-page' })
+  scripts[sequence + 2] = toolTurn(name, { ref: 'r1.1.4', mode: 'snapshot' })
+  scripts[sequence + 3] = textTurn('done')
+  await ask('Verify the original café order delivery exception.')
+  const pageHint = JSON.stringify(fake.requests[sequence + 1]?.messages).split('History guidance. ')[1]
+  expect(pageHint).toMatch(/0\.\.13.*only the returned cursor/)
+  expect(pageHint).not.toMatch(/next-page|Possible citation/)
+  expect(hint()).toContain('[r1.1.2]')
+  expect(hint()).not.toMatch(/\[r1\.1\.[34]\]/)
+  expect(hint()).toMatch(/requested.*requested.*gap/)
+  scripts[fake.calls] = toolTurn('session_recall', { query: 'orchid transfer' })
+  scripts[fake.calls + 1] = textTurn('done')
+  await ask('What did we need to collect for the café order?')
+  expect(hint()).toContain('[r1.1.3]')
+  expect(hint()).not.toMatch(/\[r1\.1\.[24]\]/)
+  scripts[fake.calls] = toolTurn('session_recall', { query: 'archive request' })
+  scripts[fake.calls + 1] = textTurn('done')
+  await ask('Did I request concise archive notes?')
+  expect(hint()).toContain('original user passage already quoted')
+  expect(hint()).not.toMatch(/\[r1\.|concise archive notes/)
+  scripts[fake.calls] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
+  scripts[fake.calls + 1] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot' })
+  scripts[fake.calls + 2] = textTurn('done')
+  await ask('What was the hidden orchard evidence?')
+  expect(hint()).toMatch(/2 distinct.*new lead.*gap/i)
+  expect(hint()).not.toMatch(/Hidden orchard|\[r1\./)
   scripts[fake.calls] = toolTurn(name, { ref: 'r1.1.2', mode: 'snapshot' })
   scripts[fake.calls + 1] = textTurn('done')
   await ask('Verify the original café order delivery exception.')

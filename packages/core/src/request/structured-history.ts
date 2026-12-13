@@ -5,6 +5,7 @@ import {
   type StructuredSummaryV1,
 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import type * as Wire from '@agnes/protocol/gen/context-pipeline'
 import { sourceParts } from '../execution/turn/summary-origin.js'
 import { type ContextHistory, denied } from './context-history.js'
 import { sanitize, wrapNoteData } from './envelope.js'
@@ -49,23 +50,16 @@ export function snapshotPageBytes(history: ContextHistory, source: SourceBlock) 
   }
 }
 
-export function structuredBlocks(
+// Keep lookup hints and rendering on the same verified, already visible spans.
+// A partial quote, an embedded transcript or an external reference cannot label a passage.
+export function* verifiedQuotes(
   history: ContextHistory,
   throughSeq: number,
-  summary: StructuredSummaryV1,
-  nonce: string,
-): { type: 'text'; text: string }[] {
-  let region = 0
-  const wrap = (text: string, untrusted: boolean) =>
-    untrusted ? wrapNoteData(nonce, text, region++) : sanitize(text)
-  const zh = /^zh(?:-|$)/i.test(summary.language)
-  const output: string[] = []
-  const byId = new Map(summary.sourceBlocks.map((b) => [b.id, b]))
-  const refBySource = new Map(summary.refTable.map((m) => [m.source, m.ref]))
-  const marked = new Set(summary.modelBlock.markers)
-  const links = new Map<string, { index: number; ref: string }[]>()
+  quotes: StructuredSummaryV1['coreQuotes'] | Wire.StructuredSummaryV1['coreQuotes'],
+  byId: ReadonlyMap<number, SourceBlock | Wire.SourceBlock>,
+) {
   const ownerSpans = new Map<string, readonly (readonly [number, number])[]>()
-  for (const quote of summary.coreQuotes) {
+  for (const quote of quotes) {
     const source = byId.get(quote.source)
     if (!source) denied()
     const row = history.rows.get(source.origin.seq)
@@ -109,23 +103,44 @@ export function structuredBlocks(
         source.purpose !== 'owner-task' ||
         !spans.some(([lo, hi]) => source.bytes[0] >= lo && source.bytes[1] <= hi)
     }
-    if (!material && quote.supersedes !== undefined)
-      output.push((zh ? '更正来源 ' : 'Correction to source ') + quote.supersedes)
     const text = decode.decode(bytes.subarray(...quote.bytes))
-    const rendered = wrap(text, material || source.trust !== 'trusted')
-    const ref = refBySource.get(source.id)
-    if (
-      history.recall &&
+    const exactOwner =
       role === 'user' &&
       row.event.actor.role === 'owner' &&
       !material &&
       source.trust === 'trusted' &&
-      rendered === text &&
       quote.bytes[0] === source.bytes[0] &&
-      quote.bytes[1] === source.bytes[1] &&
-      marked.has(source.id) &&
-      isShortRef(ref)
-    ) {
+      quote.bytes[1] === source.bytes[1]
+    yield { source, quote, text, role, material, exactOwner }
+  }
+}
+
+export function structuredBlocks(
+  history: ContextHistory,
+  throughSeq: number,
+  summary: StructuredSummaryV1,
+  nonce: string,
+): { type: 'text'; text: string }[] {
+  let region = 0
+  const wrap = (text: string, untrusted: boolean) =>
+    untrusted ? wrapNoteData(nonce, text, region++) : sanitize(text)
+  const zh = /^zh(?:-|$)/i.test(summary.language)
+  const output: string[] = []
+  const byId = new Map(summary.sourceBlocks.map((b) => [b.id, b]))
+  const refBySource = new Map(summary.refTable.map((m) => [m.source, m.ref]))
+  const marked = new Set(summary.modelBlock.markers)
+  const links = new Map<string, { index: number; ref: string }[]>()
+  for (const { source, quote, text, role, material, exactOwner } of verifiedQuotes(
+    history,
+    throughSeq,
+    summary.coreQuotes,
+    byId,
+  )) {
+    if (!material && quote.supersedes !== undefined)
+      output.push((zh ? '更正来源 ' : 'Correction to source ') + quote.supersedes)
+    const rendered = wrap(text, material || source.trust !== 'trusted')
+    const ref = refBySource.get(source.id)
+    if (history.recall && exactOwner && rendered === text && marked.has(source.id) && isShortRef(ref)) {
       const key = citationBlock(source)
       const group = links.get(key) ?? []
       group.push({ index: output.length, ref })

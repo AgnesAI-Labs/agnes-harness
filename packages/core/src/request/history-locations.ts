@@ -183,7 +183,7 @@ export async function historyLocationNote(
       }
   }
   if (canSuggest) {
-    const tip = referenceGuidance(s, history, surface, trigger, !!miss)
+    const tip = referenceGuidance(s, history, surface, trigger, !!miss, canSuggest)
     if (tip) return tip
   }
   // Keep the event hint for a describe round trip only.
