@@ -6,16 +6,20 @@ export function primaryOutputLimit(configured: number | undefined, record: Model
   return configured === undefined ? record?.maxTokens : Math.min(configured, record?.maxTokens ?? configured)
 }
 
-function fitsRequestBytes(provider: Provider, wire: RequestBody, record: ModelRecord | undefined) {
+function requestByteFit(provider: Provider, wire: RequestBody, record: ModelRecord | undefined) {
   const limit = record?.inputLimits?.maxRequestBytes
-  if (limit === undefined) return true
+  if (limit === undefined) return 'fits'
   const bytes = provider.localBounds?.(wire)?.requestBytes
-  return bytes !== undefined && Number.isSafeInteger(bytes) && bytes > 0 && bytes <= limit
+  if (bytes === undefined || !Number.isSafeInteger(bytes) || bytes <= 0) return 'unknown'
+  return bytes <= limit ? 'fits' : 'oversize'
 }
 
 export function checkRequestBytes(provider: Provider, wire: RequestBody, record: ModelRecord | undefined) {
-  if (!fitsRequestBytes(provider, wire, record))
-    throw new CoreError('E_BUDGET', 'route request byte bound unavailable or too large')
+  const fit = requestByteFit(provider, wire, record)
+  if (fit !== 'fits')
+    throw new CoreError('E_BUDGET', 'route request byte bound unavailable or too large', {
+      requestBytes: fit,
+    })
 }
 
 export function fundedOutputLimit(provider: Provider, wire: RequestBody, fallback = Infinity) {
@@ -47,7 +51,7 @@ export function fitsPrimaryBounds(
     input + output > Math.min(window, record?.contextWindow ?? Infinity)
   )
     return false
-  return fitsRequestBytes(provider, wire, record)
+  return requestByteFit(provider, wire, record) === 'fits'
 }
 
 export function inputBound(provider: Provider, wire: RequestBody, counted?: number) {

@@ -359,11 +359,13 @@ it.each([
   { tokens: 3900, retain: false },
   { tokens: 3840, retain: true, malformed: true },
   { tokens: 3900, retain: false, malformed: true },
+  { tokens: 3450, retain: true, malformed: true, bytes: 'bare' },
+  { tokens: 3900, retain: false, unsent: true },
   { tokens: 23200, retain: false, prior: 24400 },
   { tokens: 23200, retain: true, prior: 24400, exact: true },
 ])(
-  'continues after a failed threshold summary (input=$tokens, exact=$exact, malformed=$malformed)',
-  async ({ tokens, retain, prior, exact, malformed }) => {
+  'checks recovery after a failed threshold summary (input=$tokens, exact=$exact, malformed=$malformed, bytes=$bytes, unsent=$unsent)',
+  async ({ tokens, retain, prior, exact, malformed, bytes, unsent }) => {
     const initial = textTurn(oldReply + '另有未核对的登记事项。'.repeat(180))
     if (prior) initial.find((e) => e.type === 'usage')!.tokens.input = prior
     const read = toolTurn('read', {})
@@ -384,6 +386,28 @@ it.each([
     usePlanner(session)
     if (prior) provider.models = () => [record({ contextWindow: 128000, maxTokens: 8192 })]
     await turn(session, '这批款项等待核对。')
+    if (unsent)
+      provider.infer = async function* () {
+        yield {
+          type: 'error',
+          code: 'TRANSPORT',
+          message: 'service unavailable',
+          reason: 'error',
+          retryable: true,
+        }
+      }
+    if (bytes) {
+      provider.models = () => [record({ inputLimits: { maxRequestBytes: 65536 } })]
+      provider.localBounds = (wire) => {
+        const body = JSON.stringify(wire.messages)
+        const over = wire.slot === 'primary' && body.includes(oldReply) && body.includes('摘要不可用')
+        return {
+          requestBytes: over ? 65537 : 65536,
+          inputTokens: 3450,
+          outputTokens: wire.sampling?.maxTokens ?? null,
+        }
+      }
+    }
     session.preset.model.maxTokens = prior ? 8192 : 256
     session.preset.compaction.reserveTokens = prior ? 8000 : 900
     session.preset.model.contextWindow = { primary: prior ? 32000 : 4096 }
@@ -394,7 +418,7 @@ it.each([
       // The cited fallback including its disclosure can be larger than the planner's
       // minimum. The provider still measures the full replacement inside the window.
       if (
-        malformed &&
+        (malformed || unsent) &&
         reading.source !== 'unsupported' &&
         wire.slot === 'primary' &&
         !wire.system &&
@@ -431,6 +455,12 @@ it.each([
     )
     const result = await session.runCompaction()
     const failures = await log.scan({ type: 'x/core/compaction-failed', limit: 5 })
+    if (unsent) {
+      expect(result).toEqual({ phase: 'failure_drain' })
+      expect(await log.scan({ type: 'x/core/compaction-attempt', limit: 1 })).toEqual([])
+      expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toEqual([])
+      return
+    }
     expect(
       fake.requests.map((wire) => wire.kind),
       JSON.stringify(failures.map((r) => r.data)),
@@ -455,7 +485,7 @@ it.each([
     if (retain) {
       expect(summaries).toEqual([])
       expect(primary).toContain(oldReply)
-      expect(primary.includes('摘要不可用')).toBe(tokens !== 3840)
+      expect(primary.includes('摘要不可用')).toBe(tokens !== 3840 && !bytes)
       expect(ui.nodes).toContainEqual(
         expect.objectContaining({
           kind: 'user',

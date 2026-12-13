@@ -442,7 +442,19 @@ async function recoverThreshold(
     event: { ...note, seq: 0, ts: '', id: '' },
   }
   const fits = async (surface: readonly SurfaceNode[]) => {
-    const reading = await primaryProjection(s, { ...p, primary: undefined }, surface)
+    const reading = await primaryProjection(s, { ...p, primary: undefined }, surface).catch(
+      (error: unknown) => {
+        // Only a measured size refusal permits trying the smaller wire.
+        if (
+          error instanceof CoreError &&
+          error.code === 'E_BUDGET' &&
+          error.detail?.requestBytes === 'oversize'
+        )
+          return
+        throw error
+      },
+    )
+    if (!reading) return false
     // Release the compaction reserve, but keep the threshold planner's protection
     // against a local undercount that would strand a tool call without a reply.
     const room = reading.room + Math.max(0, reserveTokens - reading.output)
@@ -494,7 +506,7 @@ async function recoverExcerpt(
     const id = [...issued.citable].find((n) => issued.blocks[n - 1]?.role !== 'tool')
     if (id === undefined) throw new CoreError('E_ENVELOPE', 'No safe cited excerpt')
     issued.excerpt =
-      call && a.phase.reason === 'threshold' && a.issued?.requestHash ? 'threshold-recovery' : 'direct'
+      call && a.phase.reason === 'threshold' && a.issued?.attemptIds.length ? 'threshold-recovery' : 'direct'
     const text =
       issued.plan.language === 'zh'
         ? `摘要不可用，早期记录已截断。无法核实省略的细节。[${id}]`
