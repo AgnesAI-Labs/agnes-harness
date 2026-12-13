@@ -4,7 +4,7 @@ import { cjkPartial } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
 import type { ProjectionInput, SessionBasis } from './ledger.js'
 import type { PhysicalOwner } from './passages.js'
-import type { HistoryItem, HistoryPage, HistoryQuery } from './store.js'
+import type { HistoryPage, HistoryQuery, HistoryRow } from './store.js'
 import { HISTORY_FETCH_CAP, projectionHash } from './text.js'
 
 function excerpt(text: string, words: string[]) {
@@ -76,7 +76,7 @@ export function recallEvents(
   const query = buildQuery(request.query)
   const { words, bigrams, english } = tokenize(request.query)
   const terms = [...words, ...bigrams, ...english]
-  type Row = Omit<HistoryItem, 'snippet'> & { id: number; seq: number; derived: number }
+  type Row = HistoryRow & { id: number; seq: number; derived: number }
   // The channels rank without building a snippet; only the rows on the page get theirs, below.
   const columns = 'e.rowid AS id,e.derived,e.session_id AS sessionId,e.seq,e.ts,e.type,s.title,s.workspace'
   const channel = (table: 'docs_en' | 'docs_cjk', match: string): Row[] => {

@@ -203,7 +203,9 @@ export async function historyLocationNote(
   if (recent?.count)
     return {
       prefix: 'History guidance. ',
-      text: 'Check who supplied the matching excerpt, whether it applies here, and any later corrections. A title or an earlier estimate cannot confirm a fact. If sufficient, answer now or resume the task. Read further only for a specific gap, conflict or requested verification.',
+      text: recent.original
+        ? 'The stated byte range locates text in the original user message. An event preview can end before this passage. Check later corrections. If sufficient, answer in the requested format or resume the task. Read further only for a gap, conflict or explicit verification.'
+        : 'Check who supplied the matching excerpt, whether it applies here, and any later corrections. A title or an earlier estimate cannot confirm a fact. If sufficient, answer now or resume the task. Read further only for a specific gap, conflict or requested verification.',
     }
   if (miss) {
     const role = visibleSource(surface, trigger, miss)

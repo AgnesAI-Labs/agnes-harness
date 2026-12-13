@@ -340,6 +340,15 @@ it('uses a single physical document for nested forks, bounds all event reads and
         events(record(41), { seq: 4 }),
       ])
       expect(plain.items.map((x) => x.seq)).toEqual([2, 3, 9, 13, 6, 4, 12, 5])
+      const source = Buffer.from(lead + 'Quartz observed at the first site.' + lead)
+      const passage = plain.items[0]!
+      expect(passage.sourceSpan?.block).toBe(0)
+      const { startByte, endByte } = passage.sourceSpan!
+      expect(passage.snippet).toContain('Quartz observed at the first site.')
+      expect(passage.snippet).toBe(source.subarray(startByte, endByte).toString())
+      expect(passage.snippet).not.toContain('�')
+      expect(plain.items.slice(1).every((item) => !item.sourceSpan)).toBe(true)
+      expect((await events(record(15), { seq: 2 })).items[0]?.sourceSpan).toBeUndefined()
       expect(plain.items.filter((x) => x.group === 'wording').map((x) => x.seq)).toEqual([13, 6])
       expect(plain.items.find((x) => x.seq === 4)?.group).toBe('derived')
       expect(crowded.truncated).toBe(true)
@@ -351,6 +360,7 @@ it('uses a single physical document for nested forks, bounds all event reads and
       expect((await events(record(41), { seq: 41 })).items).toEqual([])
       expect((await events(record(41))).items.every((hit) => hit.seq! < 41)).toBe(true)
       const merged = await events(record(43), { query: 'Citrine' })
+      expect(merged.items[0]?.sourceSpan).toBeUndefined()
       expect(merged.items).toMatchObject([{ seq: 43, snippet: expect.stringMatching(/old.*\n.*new/) }])
       const denied = await events({ ...record(41), authorizeEvent: (_, seq) => seq !== 2 })
       expect(denied.items.some((hit) => hit.seq === 2)).toBe(false)

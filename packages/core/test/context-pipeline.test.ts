@@ -89,9 +89,18 @@ function historyReaders() {
       {
         ...base,
         name,
+        execute: async (args, ctx) => {
+          const { query, seq } = args as { query?: string; seq?: number }
+          if (name === 'session_event_search' && query === 'cedar' && seq === undefined)
+            return {
+              content: [{ type: 'text', text: 'Archived passage.' }],
+              structured: { historyMatches: 1, originalPassage: true },
+            }
+          return base.execute(args, ctx)
+        },
         parameters: Type.Object({
           sessionId: Type.String(),
-          seq: Type.Integer(),
+          seq: name === 'session_event_search' ? Type.Optional(Type.Integer()) : Type.Integer(),
           ...(name === 'session_event_search' ? { query: Type.String() } : {}),
         }),
         meta: { ...base.meta, requiresApproval: 'never' },
@@ -245,6 +254,11 @@ it('offers bounded positions only for authorized, compacted messages in an expli
   const hit = await inspect('project')
   expect(hit).toMatch(/matching excerpt.*answer.*further/i)
   expect(hit).not.toContain(visible)
+  scripts[fake.calls] = toolTurn('session_event_search', { sessionId: s.key, query: 'cedar' })
+  scripts[fake.calls + 1] = textTurn('noted')
+  const sourceHit = await run('Check the earlier passage about cedar.')
+  expect(sourceHit).toMatch(/original user message.*preview.*corrections/i)
+  expect(sourceHit).toContain('explicit verification')
   const end = s.surface().at(-1)!.seq
   await run('SVC-2874 is still active.')
   s.compaction = new CompactionRunner({

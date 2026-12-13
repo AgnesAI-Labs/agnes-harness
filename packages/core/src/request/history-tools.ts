@@ -47,7 +47,9 @@ export function latestHistoryQuery(
   const seq = result?.sourceEventSeqs?.[0]
   if (!result || !seq || seq <= trigger || seq >= result.seq) return
   const data = result.data as ToolResult
-  const info = data.structured as { historyMatches?: number; historyEvidence?: boolean } | undefined
+  const info = data.structured as
+    | { historyMatches?: number; historyEvidence?: boolean; originalPassage?: boolean }
+    | undefined
   if (
     data.isError !== false ||
     data.partial ||
@@ -88,9 +90,19 @@ export function latestHistoryQuery(
   }
   const count = info.historyMatches
   if (count === undefined || !Number.isSafeInteger(count) || count < 0) return
-  const query = (call.args as { query?: unknown })?.query
+  const args = call.args as { query?: unknown; sessionId?: unknown; seq?: unknown }
+  const query = args?.query
   if (typeof query === 'string' && query.length <= 256 && query.trim())
-    return { query: query.trim(), count, scoped: name === 'session_event_search' }
+    return {
+      query: query.trim(),
+      count,
+      scoped: name === 'session_event_search',
+      original:
+        name === 'session_event_search' &&
+        args.sessionId === history.session &&
+        args.seq === undefined &&
+        info.originalPassage === true,
+    }
 }
 
 const reader = 'session_event_read'

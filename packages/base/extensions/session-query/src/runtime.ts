@@ -144,7 +144,11 @@ function renderItems(items: HistoryItem[], withSeq: boolean): string {
       // but never invent an event for a title-only match.
       const event = !withSeq && item.seq !== undefined ? `\nevent: #${item.seq} ${item.type ?? ''}` : ''
       const time = item.seq !== undefined && item.ts ? `\nrecorded: ${item.ts}` : ''
-      return `${group}${head}${details}\nmatch: ${item.snippet}${event}${time}`
+      const span = item.sourceSpan
+      const match = span
+        ? `original passage (block ${span.block}, UTF-8 bytes ${span.startByte}..${span.endByte}, end exclusive): ${JSON.stringify(item.snippet)}`
+        : 'match: ' + item.snippet
+      return `${group}${head}${details}\n${match}${event}${time}`
     })
     .join('\n\n')
 }
@@ -175,7 +179,11 @@ function renderPage(page: HistoryPage, kind: 'search' | 'recall' | 'events'): To
     if (page.truncated || page.next) parts.push(HISTORY_NARROW)
   }
   if (page.partial) parts.push('Chinese history indexing is still in progress.')
-  return { ...textResult(parts.join('\n\n')), structured: { historyMatches: page.items.length } }
+  const direct = kind === 'events' && page.items.some((item) => item.sourceSpan)
+  return {
+    ...textResult(parts.join('\n\n')),
+    structured: { historyMatches: page.items.length, ...(direct && { originalPassage: true }) },
+  }
 }
 
 function renderNode(node: LineageNode): string {

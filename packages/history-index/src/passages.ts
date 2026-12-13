@@ -1,10 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { type ProjectionInput, physicalProjectionHash } from './ledger.js'
 import type { HistoryView } from './recall.js'
-import type { HistoryItem, HistoryPage, HistoryQuery } from './store.js'
+import type { HistoryItem, HistoryPage, HistoryQuery, HistoryRow } from './store.js'
 import { HISTORY_TEXT_MAX, type TextBlock } from './text.js'
 
-type Passage = { digest: string; blocks: TextBlock[] }
+type SourceText = TextBlock & { block: number }
+type Passage = { digest: string; blocks: SourceText[] }
 type Captured = {
   view: HistoryView
   keys: ReadonlyMap<number, string>
@@ -29,16 +30,16 @@ function userText(e: ProjectionInput) {
   )
     return
   if (message.content.length > MAX_BLOCKS) return 'limited'
-  const blocks = new Map<object, TextBlock>()
-  for (const block of message.content) {
+  const blocks = new Map<object, SourceText>()
+  for (const [index, block] of message.content.entries()) {
     if (block?.type !== 'text' || block.reference !== undefined || typeof block.text !== 'string') continue
     if (!block.text) continue
-    blocks.set(block, { text: block.text, indexed: 0 })
+    blocks.set(block, { text: block.text, indexed: 0, block: index })
   }
   return blocks
 }
 
-function excerpt(text: string, phrase: RegExp, start: number) {
+function excerpt(text: string, phrase: RegExp, start: number, block?: number) {
   phrase.lastIndex = start
   const match = phrase.exec(text)
   if (!match) return
@@ -48,7 +49,14 @@ function excerpt(text: string, phrase: RegExp, start: number) {
   // The JS offsets are UTF-16 code units. Never bisect a supplementary character.
   if (lo && /[\uDC00-\uDFFF]/u.test(text[lo] ?? '')) lo--
   if (hi < text.length && /[\uDC00-\uDFFF]/u.test(text[hi] ?? '')) hi++
-  return (
+  // An original text range must be reproducible without guessing which
+  // brackets or ellipses were supplied by the index.
+  if (block !== undefined) {
+    const snippet = text.slice(lo, hi)
+    const startByte = Buffer.byteLength(text.slice(0, lo))
+    return { snippet, sourceSpan: { block, startByte, endByte: startByte + Buffer.byteLength(snippet) } }
+  }
+  const snippet =
     (lo ? '…' : '') +
     text.slice(lo, match.index) +
     '[' +
@@ -56,7 +64,7 @@ function excerpt(text: string, phrase: RegExp, start: number) {
     ']' +
     text.slice(end, hi) +
     (hi < text.length ? '…' : '')
-  )
+  return { snippet }
 }
 
 /** Lives for one Host search. Keep only bounded references to the already verified
@@ -170,12 +178,13 @@ export class SearchPassages {
     params: (string | number)[],
     grouped: boolean,
     limit: number,
+    literalSpan = false,
   ) {
     const items: HistoryItem[] = []
     const coords: [string, number][] = []
     const edges: [string, number][] = []
     const predecessors: [string, number][] = []
-    const messages: TextBlock[][] = []
+    const messages: SourceText[][] = []
     let truncated = this.limited
     let keysLeft = 8192
     outer: for (const { view, keys, passages, openings } of this.captured) {
@@ -223,18 +232,18 @@ export class SearchPassages {
       JOIN sessions s ON s.session_id=e.session_id
       WHERE e.idx < ? AND e.type='user/message' AND e.seq>=1 AND ${where}
       ORDER BY e.ts,e.session_id,e.seq`)
-      .all(JSON.stringify(coords), count, ...params) as (Omit<HistoryItem, 'snippet'> & { idx: number })[]
+      .all(JSON.stringify(coords), count, ...params) as (HistoryRow & { idx: number })[]
     const phrase = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
     const seen = new Set<string>()
     for (const { idx, ...row } of rows) {
       if (grouped && seen.has(row.sessionId)) continue
-      for (const { text, indexed } of messages[idx] ?? []) {
+      for (const { text, indexed, block } of messages[idx] ?? []) {
         const start = Math.max(0, indexed - query.length + 1)
         if (start >= text.length) continue
-        const snippet = excerpt(text, phrase, start)
-        if (!snippet) continue
+        const match = excerpt(text, phrase, start, literalSpan ? block : undefined)
+        if (!match) continue
         if (items.length >= limit) return { items, truncated: true }
-        items.push({ ...row, snippet })
+        items.push({ ...row, ...match })
         seen.add(row.sessionId)
         break
       }
@@ -264,8 +273,10 @@ export function eventPage(
     if (item.seq === undefined) continue
     const previous = sources.get(item.seq)
     if (!previous) sources.set(item.seq, { ...item, group: 'events' })
-    else if (previous.sessionId === item.sessionId && previous.snippet !== item.snippet)
+    else if (previous.sessionId === item.sessionId && previous.snippet !== item.snippet) {
+      delete previous.sourceSpan
       previous.snippet += '\nadditional match: ' + item.snippet
+    }
   }
   // Show the source and recent updates together. Order never asserts which one is current.
   const events = [...sources.values()].sort((a, b) => a.seq! - b.seq!)

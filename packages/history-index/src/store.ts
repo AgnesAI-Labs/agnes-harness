@@ -23,15 +23,20 @@ export type HistoryAccess =
   | { kind: 'caller'; self: string; workspace: string; principal: string }
   | { kind: 'local'; principal: string; workspaces?: readonly string[] }
 
-export type HistoryItem = {
+export type HistoryRow = {
   sessionId: string
   title: string
   workspace: string
-  snippet: string
-  group?: 'events' | 'wording' | 'derived' | 'inbox'
   ts: string
   seq?: number
   type?: string
+}
+
+export type HistoryItem = HistoryRow & {
+  snippet: string
+  group?: 'events' | 'wording' | 'derived' | 'inbox'
+  /** The literal, unhighlighted snippet occupies exactly this UTF-8 range in the text block. */
+  sourceSpan?: { block: number; startByte: number; endByte: number }
 }
 
 export type HistoryPage = {
@@ -95,7 +100,7 @@ export type EventTrace = {
   citedBy: StoredEvent[]
 }
 
-type HitRow = HistoryItem & { seq: number; type: string; text: string; priority: number }
+type HitRow = HistoryRow & { seq: number; type: string; text: string; snippet: string; priority: number }
 
 function tighten(path: string): void {
   try {
@@ -536,6 +541,7 @@ export class HistoryIndex {
           values,
           !request.sessionId,
           ranking ? HISTORY_FETCH_CAP : limit,
+          !!ranking,
         )
         if (ranking) return eventPage(rows.map(toItem), rows, deeper, limit, this.generation())
         const indexed = new Set(rows.map((r) => r.seq))
