@@ -511,7 +511,9 @@ export class HistoryIndex {
         SELECT * FROM (${grouped}) ORDER BY ${order} LIMIT ? OFFSET ?`)
         .all(...params, limit + 1, offset) as HitRow[]
       if (
-        !rows.length &&
+        // The question itself may be an indexed hit. Fill spare places in
+        // a session's first page with earlier matches beyond the prefix.
+        (!rows.length || (request.sessionId && request.seq === undefined && rows.length < limit)) &&
         !request.cursor &&
         this.passages &&
         request.access.kind === 'caller' &&
@@ -524,8 +526,23 @@ export class HistoryIndex {
         const { passages, owner } = this.passages
         const values: (string | number)[] = [...visible.params]
         const where = visible.sql + this.eventFilters(request, values)
+        const deeper = passages.search(
+          this.db,
+          owner,
+          request.query.trim(),
+          where,
+          values,
+          !request.sessionId,
+          limit,
+        )
+        const indexed = new Set(rows.map((r) => r.seq))
+        const items = [
+          ...rows.map(toItem),
+          ...deeper.items.filter((r) => r.seq !== undefined && !indexed.has(r.seq)),
+        ]
         return {
-          ...passages.search(this.db, owner, request.query.trim(), where, values, !request.sessionId, limit),
+          items: items.slice(0, limit),
+          truncated: deeper.truncated || items.length > limit,
           generation: this.generation(),
         }
       }

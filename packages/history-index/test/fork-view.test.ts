@@ -98,6 +98,9 @@ it('uses a single physical document for nested forks, bounds all event reads and
         { type: 'text', text: '  shelf B24 is open' },
       ],
     })
+    event('reports', 15, 'user/message', {
+      content: [{ type: 'text', text: '查找「交接地点」的原始记录。' }],
+    })
     db.exec(`UPDATE events SET origin='principal' WHERE session_key='reports' AND type='user/message';
       UPDATE events SET source_event_seqs='[11]' WHERE session_key='inspection' AND seq=14;
       UPDATE events SET source_event_seqs='[2,3,4,5,6,7]' WHERE session_key='reports' AND seq=9`)
@@ -265,12 +268,21 @@ it('uses a single physical document for nested forks, bounds all event reads and
       const later = { ...scope('reports', 13), incarnation: id('reports', 1) }
       expect((await search('afterfork', later, 'reports')).items).toMatchObject([{ seq: 12 }])
       expect(await search('absent', later, 'reports')).toMatchObject({ items: [], truncated: true })
+      const question = { ...scope('reports', 15), incarnation: id('reports', 1) }
+      const combined = await search('交接地点', question, 'reports')
+      expect(combined.items.map((r) => r.seq)).toEqual(expect.arrayContaining([3, 15]))
+      expect(combined.items).toHaveLength(2)
+      expect(combined.items.find((r) => r.seq === 3)?.snippet).toContain('样本柜 B13')
+      expect((await search('交接地点', question, 'reports', undefined, 15)).items).toMatchObject([
+        { seq: 15 },
+      ])
       // The cached projection still has to match the Host proof before a tail may be used.
       {
         using cache = new DatabaseSync(HistoryIndex.v2Path(dir))
         cache.exec("UPDATE docs SET body='altered' WHERE session_id='reports' AND seq=3")
       }
       expect((await search('交接地点')).items).toEqual([])
+      expect((await search('交接地点', question, 'reports')).items).toMatchObject([{ seq: 15 }])
       const caller = scope('root', 1)
       const peer = { ...scope('independent', 4), incarnation: id('independent', 1) }
       const proof: HistoryView = {
