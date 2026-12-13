@@ -1,4 +1,5 @@
-import type { SourceBlock, StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
+import { isBytes, type SourceBlock, type StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
+import type * as Stored from '@agnes/protocol/gen/context-pipeline'
 import type { ContextHistory } from './context-history.js'
 import { completeDocument, longMaterial } from './list-frequencies.js'
 
@@ -14,8 +15,13 @@ function cells(line: string) {
 /** Encode a contiguous series as one exact template plus its fields in
  * original order, preserving duplicate rows. No text from the question is
  * involved. The final projection, including framing, must still fit. */
-export function recordTable(history: ContextHistory, through: number, source: SourceBlock, zh: boolean) {
-  if (!longMaterial(source) || source.bytes[1] > 256 * 1024) return
+export function recordTable(
+  history: ContextHistory,
+  through: number,
+  source: SourceBlock | Stored.SourceBlock,
+  zh: boolean,
+) {
+  if (!longMaterial(source) || !isBytes(source.bytes) || source.bytes[1] > 256 * 1024) return
   const doc = completeDocument(history, through, source)
   if (!doc) return
   const lines: RegExpExecArray[] = []
@@ -71,7 +77,11 @@ export function recordTable(history: ContextHistory, through: number, source: So
   if (Buffer.byteLength(text) <= Math.min(65536, size / 2)) return text
 }
 
-export function verifiedTable(history: ContextHistory, through: number, summary: StructuredSummaryV1) {
+export function verifiedTable(
+  history: ContextHistory,
+  through: number,
+  summary: StructuredSummaryV1 | Stored.StructuredSummaryV1,
+) {
   const documents = summary.sourceBlocks.filter(longMaterial)
   const source = documents[0]
   if (
@@ -84,4 +94,22 @@ export function verifiedTable(history: ContextHistory, through: number, summary:
   )
     return
   return recordTable(history, through, source, summary.language === 'zh')
+}
+
+// Repeat only a unique cell match from the table already rendered on the
+// active surface. Do not consult an omitted range or interpolate free text
+// from a tool response. The repeated row retains its untrusted boundary.
+export function matchingTableRow(
+  history: ContextHistory,
+  through: number,
+  summary: Stored.StructuredSummaryV1,
+  seq: number,
+  term: string,
+) {
+  if (summary.sourceBlocks.find(longMaterial)?.origin.seq !== seq) return
+  const table = verifiedTable(history, through, summary)
+  if (!table) return
+  const [, pattern, ...rows] = table.split('\n')
+  const matches = rows.filter((row) => row.split('\t').includes(term))
+  if (matches.length === 1) return pattern + '\n' + matches[0]
 }

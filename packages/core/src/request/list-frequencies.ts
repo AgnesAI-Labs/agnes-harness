@@ -1,6 +1,7 @@
-import type { SourceBlock, StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
+import { isBytes, type SourceBlock, type StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { UserMessage } from '@agnes/protocol'
+import type { SourceBlock as StoredBlock } from '@agnes/protocol/gen/context-pipeline'
 import { classifySource } from '../execution/turn/summary-origin.js'
 import type { ContextHistory } from './context-history.js'
 import { sanitize } from './envelope.js'
@@ -23,8 +24,13 @@ function dataLine(text: string) {
   return { body, lead, end: line.length }
 }
 
-export function completeDocument(history: ContextHistory, throughSeq: number, source: SourceBlock) {
+export function completeDocument(
+  history: ContextHistory,
+  throughSeq: number,
+  source: SourceBlock | StoredBlock,
+) {
   if (
+    !isBytes(source.bytes) ||
     source.block !== 0 ||
     source.bytes[0] !== 0 ||
     source.bytes[1] > 1024 * 1024 ||
@@ -161,8 +167,8 @@ function table(
   return `${scope} ${citation}\n${entries.join(', ')}`
 }
 
-export function longMaterial(b: SourceBlock) {
-  return b.role === 'user' && b.purpose === 'material' && b.bytes[1] - b.bytes[0] > 8192
+export function longMaterial(b: SourceBlock | StoredBlock) {
+  return b.role === 'user' && b.purpose === 'material' && isBytes(b.bytes) && b.bytes[1] - b.bytes[0] > 8192
 }
 
 /** Renderer 2 adds bounded counts, never synthetic quotes or additional reference selections.

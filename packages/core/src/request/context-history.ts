@@ -236,7 +236,10 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
   // Exact-match locators are optional. Once selected, protect them through count and every
   // physical send with the search authority in addition to the model-read and send proofs.
   let search: { proof: Snapshot; epoch: string; current: () => boolean } | undefined
-  async function searchLocations(current: () => boolean, lookup: () => string | undefined) {
+  async function searchLocations(
+    current: () => boolean,
+    lookup: () => { seq: number; ts: string }[] | undefined,
+  ) {
     let proof: Snapshot
     let epoch: string
     try {

@@ -1374,8 +1374,10 @@ it('retains each distinct line of a repetitive log as untrusted evidence without
 it.each(['plain', 'changed layout', 'no room', 'little saving', 'quoted'])(
   'preserves all fields of repeated records only as a complete, affordable table (%s)',
   async (mode) => {
-    const { s, turn, compact, requests } = await isolatedSummary({
+    const { s, turn, compact, requests, log } = await setup({
       output: 'The report maps inventory lots to storage zones [1].',
+      snapshotReader: 'builtin',
+      recall: true,
       maxTokens: 2048,
       response: 'Recorded.',
       count: async (wire) => ({
@@ -1393,6 +1395,13 @@ it.each(['plain', 'changed layout', 'no room', 'little saving', 'quoted'])(
       }),
     })
     s.preset.compaction.reserveTokens = 4096
+    for (const name of ['session_event_read', 'session_event_search']) {
+      const tool = readTool() as ToolDef
+      s.d.registry.add(
+        { ...tool, name, meta: { ...tool.meta, requiresApproval: 'never' } },
+        { source: 'agnes/session-query', trust: 'builtin', packageIdentity: '@agnes/base' },
+      )
+    }
     const rows = Array.from(
       { length: 320 },
       (_, i) =>
@@ -1421,6 +1430,18 @@ it.each(['plain', 'changed layout', 'no room', 'little saving', 'quoted'])(
     expect([...table.matchAll(/lot-\d+\teast-\d+/gu)].map(([row]) => row)).toEqual(
       rows.map((_, i) => 'lot-' + i + '\teast-' + (2000 - i)),
     )
+    const question = 'Which zone was assigned to lot-213 in the inventory report?'
+    await turn(question)
+    const focus = requests.at(-1)!.messages.at(-1)!
+    const shown = JSON.stringify(focus)
+    expect(shown).toMatch(/<untrusted .*lot-213\\teast-1787.*<\/untrusted/)
+    expect(shown).not.toMatch(/lot-214|Load session_event/)
+    expect(JSON.stringify(await log.scan({ type: 'user/message', limit: 10 }))).not.toContain(
+      'lot-213\\teast-1787',
+    )
+    s.d.contextRecall = false
+    await turn(question)
+    expect(JSON.stringify(requests.at(-1)!.messages.at(-1))).not.toContain('east-1787')
     const history = (await freezeContextHistory(s))!
     const invalid = summary!.sourceBlocks.map((b) => ({ ...b, spanSha: '0'.repeat(64) }))
     expect(() =>

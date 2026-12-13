@@ -6,6 +6,7 @@ import type { SessionImpl } from '../step/session.js'
 import type { ContextHistory } from './context-history.js'
 import { sanitize } from './envelope.js'
 import { currentHistoryReader, latestHistoryQuery } from './history-tools.js'
+import { matchingTableRow } from './record-table.js'
 import { referenceGuidance } from './reference-guidance.js'
 
 /** A literal supplied by the owner in a short, explicit history request. Ambiguous or
@@ -122,10 +123,7 @@ function locations(history: ContextHistory, surface: readonly SurfaceNode[], bef
     }
   }
   if (!hits.length) return
-  return hits
-    .sort((a, b) => a.seq - b.seq)
-    .map((e) => `#${e.seq} at ${e.ts}`)
-    .join(', ')
+  return hits.map(({ seq, ts }) => ({ seq, ts })).sort((a, b) => a.seq - b.seq)
 }
 
 /** Only test the text already rendered for this request. An occurrence is a lead, never proof.
@@ -219,13 +217,27 @@ export async function historyLocationNote(
   const current = () => active(eventReader) === readKey && active(search) === searchKey
   const hits = await history.searchLocations(current, () => locations(history, surface, trigger, term))
   if (!hits) return
+  if (hits.length === 1) {
+    for (const node of surface) {
+      if (!node.masked) continue
+      const summary = history.summaries.get(node.seq)?.summary
+      if (summary?.rendererVersion !== '4') continue
+      const tableRow = matchingTableRow(history, node.seq - 1, summary, hits[0]!.seq, term)
+      if (tableRow)
+        return {
+          prefix: 'History guidance. ',
+          text: 'One row in the visible table matches the identifier. Its template and fields are repeated below in placeholder order. Check later corrections. If sufficient, answer from this row without further searches. Honor explicit verification requests.',
+          tableRow,
+        }
+    }
+  }
   const def = s.turn?.snapshot.byName.get(search)
   const focused = (def?.modelParameters ?? def?.parameters)?.properties?.seq?.type === 'integer'
   const tool = focused ? search : eventReader
   return {
     prefix: `Possible earlier messages in sessionId "${history.session}" — `,
     text:
-      hits +
+      hits.map((e) => `#${e.seq} at ${e.ts}`).join(', ') +
       '. ' +
       (offered.includes(tool) ? '' : 'Load ' + tool + ' with tool_describe first. ') +
       (focused
