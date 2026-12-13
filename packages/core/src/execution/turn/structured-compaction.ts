@@ -534,6 +534,20 @@ function previousLists(issued: Issued, refs: ReadonlyMap<number, string>) {
   return carried
 }
 
+function projectionRecord(step: number, p: Planning, reading: Awaited<ReturnType<typeof measureProjection>>) {
+  return {
+    step,
+    trigger: p.trigger!,
+    wireStamp: reading.stamp,
+    surfaceStamp: reading.surfaceStamp,
+    routeFingerprint: reading.routeFingerprint,
+    modelSnapshot: reading.modelSnapshot,
+    output: reading.output,
+    reserve: p.budget!.reserve,
+    input: reading.tokens,
+  }
+}
+
 async function buildStructuredCandidate(
   s: SessionImpl,
   issued: Issued,
@@ -606,11 +620,16 @@ async function buildStructuredCandidate(
     projectedWireHash: measured.hash,
     measuredTokens: measured.tokens,
   }
-  if (
-    Buffer.byteLength(
-      canonicalJson({ ticketId: ticketId(plan.ticket), replaceEventId: 'X'.repeat(26), summary: final }),
-    ) > DEFAULT_JSON_DATA_MAX_BYTES
-  )
+  // Include the projection while a size refusal can still recover the original
+  // conversation. The writer measures the live projection again before append.
+  const phase = s.op()
+  const companion = {
+    ticketId: ticketId(plan.ticket),
+    replaceEventId: 'X'.repeat(26),
+    summary: final,
+    ...(phase && { primaryProjection: projectionRecord(phase.step, p, measured) }),
+  }
+  if (Buffer.byteLength(canonicalJson(companion)) > DEFAULT_JSON_DATA_MAX_BYTES)
     throw new CoreError('E_BUDGET', 'summary exceeds persistence budget', { recovery: 'output' })
   return { candidate, issued, final, measured, high, entries }
 }
@@ -716,17 +735,7 @@ function bindStructuredAdoption(
         return 'stale'
       summaryRow.data = {
         ...(summaryRow.data as object),
-        primaryProjection: {
-          step: s.op()!.step,
-          trigger: p.trigger!,
-          wireStamp: reading.stamp,
-          surfaceStamp: reading.surfaceStamp,
-          routeFingerprint: reading.routeFingerprint,
-          modelSnapshot: reading.modelSnapshot,
-          output: reading.output,
-          reserve: current.issued.p.budget!.reserve,
-          input: reading.tokens,
-        },
+        primaryProjection: projectionRecord(s.op()!.step, current.issued.p, reading),
       }
       if (Buffer.byteLength(canonicalJson(summaryRow.data)) > DEFAULT_JSON_DATA_MAX_BYTES) return 'budget'
       checkProjection = () => {

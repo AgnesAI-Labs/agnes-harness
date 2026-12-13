@@ -384,24 +384,27 @@ it.each([
   { tokens: 3840, retain: true, malformed: true },
   { tokens: 3900, retain: false, malformed: true },
   { tokens: 3450, retain: true, malformed: true, bytes: 'bare' },
+  { tokens: 3450, retain: true, projectionOverflow: true },
   { tokens: 3900, retain: false, unsent: true },
   { tokens: 23200, retain: false, prior: 24400 },
   { tokens: 23200, retain: true, prior: 24400, exact: true },
 ])(
   'checks recovery after a failed threshold summary (input=$tokens, exact=$exact, malformed=$malformed, bytes=$bytes, unsent=$unsent)',
-  async ({ tokens, retain, prior, exact, malformed, bytes, unsent }) => {
+  async ({ tokens, retain, prior, exact, malformed, bytes, unsent, projectionOverflow }) => {
     const initial = textTurn(oldReply + '另有未核对的登记事项。'.repeat(180))
     if (prior) initial.find((e) => e.type === 'usage')!.tokens.input = prior
     const read = toolTurn('read', {})
     const { session, log, fake, provider } = await fixture(
       [
         initial,
-        malformed
-          ? textTurn('缺少原始出处的摘要。')
-          : [
-              sent(),
-              { type: 'error', code: 'TRANSPORT', message: 'status=500', reason: 'error', retryable: true },
-            ],
+        projectionOverflow
+          ? textTurn('已登记付款信息。'.repeat(250) + '[1]')
+          : malformed
+            ? textTurn('缺少原始出处的摘要。')
+            : [
+                sent(),
+                { type: 'error', code: 'TRANSPORT', message: 'status=500', reason: 'error', retryable: true },
+              ],
         ...(prior ? [read] : []),
         textTurn('已按原记录继续核对。'),
       ],
@@ -409,7 +412,7 @@ it.each([
     )
     usePlanner(session)
     if (prior) provider.models = () => [record({ contextWindow: 128000, maxTokens: 8192 })]
-    await turn(session, '这批款项等待核对。')
+    await turn(session, '这批款项等待核对。'.repeat(projectionOverflow ? 107 : 1))
     if (unsent)
       provider.infer = async function* () {
         yield {
@@ -439,6 +442,10 @@ it.each([
     if (!count) throw new Error('fixture must support counting')
     provider.count = async (wire, options) => {
       const reading = await count(wire, options)
+      // The primary snapshot is part of the persisted companion, even though
+      // it does not count towards the display size of the summary.
+      if (projectionOverflow && reading.source !== 'unsupported' && wire.slot === 'primary')
+        reading.modelSnapshot = '修订'.repeat(120)
       // The cited fallback including its disclosure can be larger than the planner's
       // minimum. The provider still measures the full replacement inside the window.
       if (
