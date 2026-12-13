@@ -8,6 +8,7 @@ import { bindWire } from '../../request/context-send.js'
 import { deriveRequest, isRebuiltContextNote } from '../../request/derive.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
 import { fundedOutputLimit, reservationInput } from '../../request/model-limits.js'
+import { recordTable } from '../../request/record-table.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { applyBeforeRequestPatches } from '../../request/transforms.js'
 import { calibrationRouteFingerprint } from '../../step/calibrate.js'
@@ -107,23 +108,32 @@ async function summaryBrief(s: SessionImpl, issued: Issued, first: number, short
   }
 
   const reading = !work && documents.length > 0 && !issued.verbatimDocument
-  const limit = reading ? (zh ? 1050 : 650) : zh ? 420 : 240
+  const tabular = reading && single && recordTable(issued.p.history, issued.p.stamps.baseUpto, single, zh)
+  const limit = reading && !tabular ? (zh ? 1050 : 650) : zh ? 420 : 240
   const size = Math.min(limit, room() * (zh ? 0.45 : 0.3))
   const length = Math.max(1, Math.floor(shorter ? size / 2 : size))
   const ids = documents.map((b) => '[' + b.id + ']').join(' ')
-  const focus = reading
+  const focus = tabular
     ? zh
-      ? (documents.length > 1 ? '先说明各部分范围，逐份引用 ' : '主要材料为 ') +
+      ? '材料 ' +
         ids +
-        '。覆盖各章节的主体和关系，准确保留名称、分类、方法、发现、对比、数字、单位与例外。每行一条，行末用材料编号。忽略原文内部编号。不要写交接栏目。'
-      : (documents.length > 1
-          ? 'First give the scope of each part and cite '
-          : 'Preserve facts across the main documents ') +
+        ' 中有大量相同格式的记录。概括字段含义、范围和例外。保留用户点名的事实，避免逐行抄录。标出材料编号。'
+      : 'The document ' +
         ids +
-        '. Keep exact names and links between entities. For research, give the data sources, methods, comparisons, results and limitations. Keep quantities and exceptions. Use concise sentences, one entry per line. End with its source ID, ignoring internal numbering. Omit headings.'
-    : zh
-      ? '按接手顺序写未决目标、最近核实的进度、阻碍和待确认的下一步，保留所需的路径、编号和参数。原文中已保留的要求、操作回执和整份计划不用抄写。未决操作不能重做或报为成功。'
-      : 'Give the open goal, last verified progress, blockers and next step, including any approval still needed. Keep the exact paths, identifiers and arguments needed next. Avoid repeating preserved instructions, receipts or whole plans. Never repeat unresolved actions or report them as successful.'
+        ' contains repeated records. Describe the fields, scope and exceptions. Preserve facts singled out by the user. Avoid enumerating rows. Cite the document.'
+    : reading
+      ? zh
+        ? (documents.length > 1 ? '先说明各部分范围，逐份引用 ' : '主要材料为 ') +
+          ids +
+          '。覆盖各章节的主体和关系，准确保留名称、分类、方法、发现、对比、数字、单位与例外。每行一条，行末用材料编号。忽略原文内部编号。不要写交接栏目。'
+        : (documents.length > 1
+            ? 'First give the scope of each part and cite '
+            : 'Preserve facts across the main documents ') +
+          ids +
+          '. Keep exact names and links between entities. For research, give the data sources, methods, comparisons, results and limitations. Keep quantities and exceptions. Use concise sentences, one entry per line. End with its source ID, ignoring internal numbering. Omit headings.'
+      : zh
+        ? '按接手顺序写未决目标、最近核实的进度、阻碍和待确认的下一步，保留所需的路径、编号和参数。原文中已保留的要求、操作回执和整份计划不用抄写。未决操作不能重做或报为成功。'
+        : 'Give the open goal, last verified progress, blockers and next step, including any approval still needed. Keep the exact paths, identifiers and arguments needed next. Avoid repeating preserved instructions, receipts or whole plans. Never repeat unresolved actions or report them as successful.'
   const retained = issued.verbatimDocument
     ? zh
       ? '系统已经逐字保留材料 ' + ids + '，只需指出其用途和后续变化。'

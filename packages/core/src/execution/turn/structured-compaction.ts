@@ -16,6 +16,7 @@ import { disclosureIdentity } from '../../registry/tool-membership.js'
 import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
 import { historyReader } from '../../request/history-tools.js'
 import { frequencyEvidence, longMaterial, numberedFrequencies } from '../../request/list-frequencies.js'
+import { verifiedTable } from '../../request/record-table.js'
 import { snapshotPageBytes } from '../../request/structured-history.js'
 import { contextConfigHash } from '../../step/context-writer.js'
 import type { SessionImpl } from '../../step/session.js'
@@ -475,7 +476,7 @@ function previousLists(issued: Issued, refs: ReadonlyMap<number, string>) {
   const prior = new Set<string>()
   for (const seq of issued.originals.keys()) {
     const previous = issued.p.history.summaries.get(seq)?.summary
-    if (previous?.rendererVersion !== '2' && previous?.rendererVersion !== '3') continue
+    if (!previous || !['2', '3', '4'].includes(previous.rendererVersion)) continue
     for (const { ref } of previous.refTable) if (ref) prior.add(ref)
   }
   const carried = new Map<number, string>()
@@ -545,8 +546,11 @@ async function buildStructuredCandidate(
       // out the ledger companion or its measured projection.
       const optional = { ...scoped, coreQuotes, rendererVersion: '2' }
       if (fitsEvidence(optional)) final = optional
-    } else if (fitsEvidence(scoped) && numberedFrequencies(p.history, p.stamps.baseUpto, scoped)) {
-      final = { ...scoped, rendererVersion: '3' }
+    } else if (fitsEvidence(scoped)) {
+      if (numberedFrequencies(p.history, p.stamps.baseUpto, scoped))
+        final = { ...scoped, rendererVersion: '3' }
+      else if (verifiedTable(p.history, p.stamps.baseUpto, scoped))
+        final = { ...scoped, rendererVersion: '4' }
     }
   }
   // An optional table must fit even the visible allowance. Only a size refusal may
@@ -554,6 +558,15 @@ async function buildStructuredCandidate(
   let measured: Awaited<ReturnType<typeof measureProjection>>
   try {
     measured = await measureProjection(s, issued, final, final !== plain)
+    // A row table can be larger than the narrative. Do not trade away most
+    // of the reclaimable space for it or trigger another immediate compaction.
+    if (
+      final.rendererVersion === '4' &&
+      measured.before - measured.tokens < (issued.projectedSavings ?? 0) / 2
+    ) {
+      final = plain
+      measured = await measureProjection(s, issued, final)
+    }
   } catch (error) {
     if (
       final === plain ||

@@ -11,6 +11,7 @@ import { sourceParts } from '../execution/turn/summary-origin.js'
 import { type ContextHistory, denied } from './context-history.js'
 import { sanitize, wrapNoteData } from './envelope.js'
 import { listFrequencies } from './list-frequencies.js'
+import { verifiedTable } from './record-table.js'
 
 // Searches are local reads, but their hits contain text from another context.
 // This receipt shape can only add a rendering boundary. It grants no capability
@@ -197,6 +198,11 @@ export function structuredBlocks(
     const frequencies = listFrequencies(history, throughSeq, summary)
     if (!frequencies) denied()
     output.push(wrap(cited(frequencies), true))
+  }
+  if (summary.rendererVersion === '4') {
+    const table = verifiedTable(history, throughSeq, summary)
+    if (!table) denied()
+    output.push(wrap(cited(table), true))
   }
   if (summary.effects.length)
     output.push(

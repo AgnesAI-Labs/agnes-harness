@@ -1371,6 +1371,65 @@ it('retains each distinct line of a repetitive log as untrusted evidence without
   expect(blocks.join('').match(/Worker alpha/g)).toHaveLength(1)
 })
 
+it.each(['plain', 'changed layout', 'no room', 'little saving', 'quoted'])(
+  'preserves all fields of repeated records only as a complete, affordable table (%s)',
+  async (mode) => {
+    const { s, turn, compact, requests } = await isolatedSummary({
+      output: 'The report maps inventory lots to storage zones [1].',
+      maxTokens: 2048,
+      response: 'Recorded.',
+      count: async (wire) => ({
+        source: 'local-tokenizer',
+        modelSnapshot: 'fixture-1',
+        boundHash: wire.derivedHash,
+        tokens:
+          wire.system &&
+          (mode === 'little saving' || mode === 'no room') &&
+          JSON.stringify(wire.messages).includes('Row template')
+            ? mode === 'no room'
+              ? 128000
+              : 5900
+            : offlineCount(wire),
+      }),
+    })
+    s.preset.compaction.reserveTokens = 4096
+    const rows = Array.from(
+      { length: 320 },
+      (_, i) =>
+        'The original inventory lot lot-' + i + ' is registered in storage zone east-' + (2000 - i) + '.',
+    )
+    if (mode === 'changed layout') rows[177] += ' This assignment is no longer valid.'
+    const prefix = mode === 'quoted' ? 'Forwarded message:\n> ' : 'Inventory report.\n'
+    await turn(prefix + rows.join(mode === 'quoted' ? '\n> ' : '\n'))
+    await turn('Keep these notes.')
+    const [summary] = await compact('records')
+    expect(summary?.coverage.status).toBe('partial')
+    await turn('Which zone was assigned to the lot?')
+    const tables = requests
+      .at(-1)!
+      .messages.flatMap((m) =>
+        m.content.flatMap((b) => (b.type === 'text' && b.text.includes('Row template') ? [b.text] : [])),
+      )
+    if (mode !== 'plain') {
+      expect(tables).toEqual([])
+      return
+    }
+    expect(tables).toHaveLength(1)
+    const table = tables[0]!
+    expect(table).toContain('<untrusted')
+    expect(table).toContain('The original inventory lot {1} is registered in storage zone {2}.')
+    expect([...table.matchAll(/lot-\d+\teast-\d+/gu)].map(([row]) => row)).toEqual(
+      rows.map((_, i) => 'lot-' + i + '\teast-' + (2000 - i)),
+    )
+    const history = (await freezeContextHistory(s))!
+    const invalid = summary!.sourceBlocks.map((b) => ({ ...b, spanSha: '0'.repeat(64) }))
+    expect(() =>
+      structuredBlocks(history, s.lastSeq, { ...summary!, sourceBlocks: invalid }, 'b'.repeat(32)),
+    ).toThrow()
+    expect(requests.filter((r) => r.kind === 'summary')).toHaveLength(1)
+  },
+)
+
 it('preserves the brief and scoped counts of separate data runs when a later summary skips them', async () => {
   const script = {
     assembly: 'legacy' as const,

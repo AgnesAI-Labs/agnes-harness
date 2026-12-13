@@ -23,7 +23,7 @@ function dataLine(text: string) {
   return { body, lead, end: line.length }
 }
 
-function completeDocument(history: ContextHistory, throughSeq: number, source: SourceBlock) {
+export function completeDocument(history: ContextHistory, throughSeq: number, source: SourceBlock) {
   if (
     source.block !== 0 ||
     source.bytes[0] !== 0 ||
