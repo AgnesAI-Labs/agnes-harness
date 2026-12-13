@@ -659,9 +659,13 @@ async function selectStructuredPlan(
       if (mid < hi && direction !== 'shorter') intervals.push([mid + 1, hi])
     }
   }
-  if (failure.detail?.recovery === 'persistence') {
-    // The fresh history can also exceed the row limit. Keep the prior summaries
-    // on the surface while searching for a smaller range within the fresh history.
+  if (
+    failure.detail?.recovery === 'persistence' ||
+    failure.detail?.recovery === 'window' ||
+    failure.detail?.requestBytes === 'oversize'
+  ) {
+    // Expanding an old summary can exhaust the summary window, transport or evidence
+    // budget. Keep it visible and try the new history on its own before shortening.
     const lastSummary = p.surface.findLastIndex((node, i) => i >= from && i <= end && node.kind === 'summary')
     if (lastSummary >= from && lastSummary < end) {
       const start = lastSummary + 1

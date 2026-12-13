@@ -80,34 +80,58 @@ it.each(['', '二审维持原判，东川设备公司应付货款23万元。[1] 
   },
 )
 
-it('compacts newer Chinese records when merging protected evidence exceeds the row budget', async () => {
-  const { session, log, fake } = await fixture(
-    [
-      textTurn(oldReply),
-      textTurn('首批付款记录已归档。[1]'),
-      textTurn(oldReply),
-      textTurn('第二批付款记录已归档。[1]'),
-      textTurn('已继续核对。'),
-    ],
-    { summary: 'structured-async' },
-  )
-  usePlanner(session)
-  const records = (start: number) =>
-    Array.from({ length: 90 }, (_, i) => `第${i + start}笔款项已经登记。`).join('')
-  await turn(session, records(1))
-  await compact(session, 'first-batch')
-  const [first] = session.surface().filter((node) => node.kind === 'summary')
-  expect(first).toBeDefined()
-  await turn(session, records(91))
-  await compact(session, 'second-batch')
-  const stored = await log.scan({ type: 'x/core/context-summary', limit: 5 })
-  expect(stored).toHaveLength(2)
-  expect(session.surface().filter((node) => node.kind === 'summary')[0]?.seq).toBe(first?.seq)
-  await turn(session, '请继续核对登记的款项。')
-  const primary = JSON.stringify(fake.requests.at(-1)?.messages)
-  expect(primary).toContain('第1笔款项已经登记。')
-  expect(primary).toContain('第180笔款项已经登记。')
-})
+it.each(['row budget', 'summary window', 'request bytes'])(
+  'keeps newer records when expanding prior evidence exceeds the %s',
+  async (constraint) => {
+    const { session, log, fake, provider } = await fixture(
+      [
+        textTurn(oldReply),
+        textTurn('首批付款记录已归档。[1]'),
+        textTurn(oldReply),
+        textTurn('第二批付款记录已归档。[1]'),
+        textTurn('已继续核对。'),
+      ],
+      { summary: 'structured-async' },
+    )
+    usePlanner(session)
+    const n = constraint === 'row budget' ? 90 : 16
+    const records = (start: number) =>
+      Array.from({ length: n }, (_, i) => `第${i + start}笔款项已经登记。`).join('')
+    await turn(session, records(1))
+    await compact(session, 'first-batch')
+    const [first] = session.surface().filter((node) => node.kind === 'summary')
+    expect(first).toBeDefined()
+    await turn(session, records(n + 1))
+    if (constraint !== 'row budget') {
+      const count = provider.count!
+      const bounds = provider.localBounds!
+      provider.models = () => [record({ contextWindow: 128000, inputLimits: { maxRequestBytes: 65536 } })]
+      const expanding = (wire: Parameters<typeof count>[0]) =>
+        wire.slot === 'compaction' && !!wire.system && JSON.stringify(wire.messages).includes(records(1))
+      provider.count = async (wire, options) => {
+        const measured = await count(wire, options)
+        if (constraint === 'summary window' && expanding(wire) && measured.source !== 'unsupported')
+          return { ...measured, tokens: 128000 }
+        return measured
+      }
+      provider.localBounds = (wire) => ({
+        ...bounds(wire)!,
+        requestBytes: constraint === 'request bytes' && expanding(wire) ? 65537 : 8192,
+      })
+    }
+    await compact(session, 'second-batch')
+    const stored = await log.scan({ type: 'x/core/context-summary', limit: 5 })
+    expect(stored).toHaveLength(2)
+    expect(session.surface().filter((node) => node.kind === 'summary')[0]?.seq).toBe(first?.seq)
+    const second = JSON.stringify(fake.requests.findLast((wire) => wire.kind === 'summary')?.messages)
+    expect(second).not.toContain(records(1))
+    expect(second).toContain(records(n + 1))
+    await turn(session, '请继续核对登记的款项。')
+    const primary = JSON.stringify(fake.requests.at(-1)?.messages)
+    expect(primary).toContain('第1笔款项已经登记。')
+    expect(primary).toContain(`第${2 * n}笔款项已经登记。`)
+  },
+)
 
 it.each(['', 'Storage account limits'])('shortens oversized fresh CJK history before %j', async (tail) => {
   const scripts: Script[] = []
