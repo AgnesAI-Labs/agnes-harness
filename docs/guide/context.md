@@ -86,6 +86,8 @@ If a new instruction arrives while the foreground is waiting for an automatic su
 
 If a tool call was refused before execution, Core keeps that exchange visible and can compact other completed turns. The refusal records an attempt only. Core also avoids rewriting the same summary when the original still fits.
 
+If Core has to shorten the initial range and the first safe cut frees little space, it can compare one larger group of completed turns. It checks the full request with the protected evidence in place before choosing a range. Only the chosen range goes to the summary model.
+
 Before generating a summary, Core checks the space needed to store the sources. If a recent automatic attempt failed with the same input, Core can select a different range of completed work or keep the original when it fits. A valid retry remains available when the conversation would otherwise overflow.
 
 If automatic compaction cannot find a safe split, the summary service fails, or its answer lacks valid sources, Core checks whether the full conversation and the next output still fit. When they fit, it keeps the original history. Otherwise it checks a cited excerpt, including the notice about missing details, against the available space. A notice tells you which version was kept. If the active input itself cannot fit, split the material into smaller messages and include the instructions with the first part.
@@ -99,6 +101,8 @@ New observations from the built-in `read` tool remain volatile. Read the file ag
 Check visible messages and later corrections first. A workspace search covers other authorized sessions and only the compacted originals in the current lane. An empty result can still have a match in the visible conversation. For an explicit source check, use a known event or a citation from this branch. An identifier or a quoted phrase can also yield up to three authorized event locations. When a summary quotes only part of a message, a match outside that excerpt can still yield a location. The hint gives the location without copying the hidden text. A title-only match has no event number.
 
 When you ask for a source, Core can suggest a reference for an exact quote from an earlier message even if the summary left the quote out of its prose. These optional references use spare space in the summary record. The reader still checks access and the recorded version.
+
+An explicit source check can match clues across several exact quotes from the same original block. If a more specific user message is still visible, check it first. After a verified read, Core can point to the adjoining quoted ranges for context. Each range still needs its own authorized read.
 
 For a passage split across several citations, check related ranges in source order. Verify each version separately and keep gaps explicit. To reopen a passage, provide its saved `version` as `expectedVersion` on the first `session_ref_read` request. A mismatch returns `VERSION_MISMATCH` and withholds the passage. A bare number alone cannot identify an originating branch. See [session history](sessions.md) for search and read options. To continue a partial read, send only the returned cursor. If the continuation fails, the missing page remains unverified. If a reference cannot be found, use a known source. Adjacent numbers may belong to different sources. After several unrelated hits, the model may explain what is missing and ask for a more specific lead.
 

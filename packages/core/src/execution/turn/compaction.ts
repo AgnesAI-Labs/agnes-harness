@@ -22,7 +22,7 @@ import {
 } from './compaction-commit.js'
 import { engineInput, plannerPayload } from './compaction-input.js'
 import { renderStructured } from './compaction-producer.js'
-import { prepareProjectionContext } from './compaction-projection.js'
+import { largerProjectionCut, prepareProjectionContext } from './compaction-projection.js'
 import { checkThreshold, finishWithoutPlan, noFittingCut, retainOriginal } from './compaction-threshold.js'
 import {
   acceptedThreshold,
@@ -35,7 +35,7 @@ import {
 import { ensureRuntimePreload, estimateTokens, resolveModel, surfaceToolCalls } from './inference.js'
 import {
   budgetPlanning,
-  hasCitationRoom,
+  citationCapacity,
   type Issued,
   issueStructured,
   type Planning,
@@ -561,11 +561,12 @@ async function executePlan(
 
 // Only a paid foreground failure in this lane and session can influence the
 // next automatic choice. An adopted summary starts a new history.
-function lastRejectedRequest(p: Planning) {
+function priorSummaryAttempts(p: Planning) {
   type Intent = { ticketId: string; requestHash: string; effectId: string }
   let intent: Intent | undefined
   let paid = false
   let rejected: string | undefined
+  let paidInTurn = false
   for (const { event, origin } of p.history.rows.values()) {
     if (
       origin.session !== p.history.session ||
@@ -575,6 +576,7 @@ function lastRejectedRequest(p: Planning) {
       event.trust !== 'trusted'
     )
       continue
+    if (event.type === 'x/core/compaction-attempt' && event.seq > (p.trigger ?? 0)) paidInTurn = true
     if (event.type === 'x/core/context-summary' || event.type === 'x/core/compaction-intent') {
       intent = event.type === 'x/core/compaction-intent' ? (event.data as Intent) : undefined
       paid = false
@@ -592,7 +594,7 @@ function lastRejectedRequest(p: Planning) {
     )
       rejected = intent.requestHash
   }
-  return rejected
+  return { rejected, paidInTurn }
 }
 
 async function selectStructuredPlan(
@@ -606,7 +608,7 @@ async function selectStructuredPlan(
   if (p.active < 0 || end >= p.active)
     throw new CoreError('E_ENVELOPE', 'selected range would mask the active turn')
   const automatic = initial.phase.reason === 'threshold'
-  const rejected = automatic ? lastRejectedRequest(p) : undefined
+  const prior = automatic ? priorSummaryAttempts(p) : undefined
   const canRetain =
     automatic &&
     acceptedThreshold(s, initial.phase) &&
@@ -637,8 +639,9 @@ async function selectStructuredPlan(
     const proposal = { ...attempt, issued }
     try {
       const segment = await renderStructured(s, issued, attempt)
-      const duplicate = !!rejected && issued.requestHash === rejected
-      if (automatic && !final && (duplicate || !hasCitationRoom(issued))) {
+      const duplicate = !!prior?.rejected && issued.requestHash === prior.rejected
+      const capacity = automatic && !final && !duplicate ? citationCapacity(issued) : 1
+      if (automatic && !final && (duplicate || capacity < 1)) {
         // Look for a smaller eligible cut before spending. If none fits, reissue
         // the viable range with fresh authority, preferring a different request.
         if (duplicate) {
@@ -651,7 +654,7 @@ async function selectStructuredPlan(
           cut: 'shorter',
         })
       }
-      return { attempt: proposal, segment }
+      return { attempt: proposal, segment, capacity }
     } catch (error) {
       // A revoked provider count can surface as an unavailable budget reading.
       if (
@@ -721,15 +724,35 @@ async function selectStructuredPlan(
   // Ranges are ordered from shortest to longest, whichever end stays fixed.
   const search = async (cuts: [number, number][]) => {
     if (!cuts.length) return
+    const limit = 31
     const intervals: [number, number][] = [[0, cuts.length - 1]]
-    for (let probes = 1; intervals.length && probes < 32; probes++) {
+    for (let probes = 1; intervals.length && probes <= limit; probes++) {
       const [lo, hi] = intervals.shift()!
       const mid = Math.floor((lo + hi) / 2)
       const attempt = subrange(...cuts[mid]!)
       let direction: string | undefined
       if (attempt) {
         try {
-          return await prepare(attempt)
+          const first = await prepare(attempt)
+          // Never issue an extra ticket over a paid draft that a steer may reuse.
+          if ('phase' in first || !prior || prior.paidInTurn || probes + 2 > limit) return first
+          const { issued } = first.attempt
+          const cut = largerProjectionCut(issued, first.capacity, cuts, mid, hi, completedEnds)
+          const next = cut && subrange(...cut)
+          if (!next) return first
+          try {
+            const trial = await prepare(next)
+            if (
+              'phase' in trial ||
+              (trial.attempt.issued.projectedSavings ?? 0) > (issued.projectedSavings ?? 0)
+            )
+              return trial
+          } catch (error) {
+            if (!expected(error)) throw error
+          }
+          // A probe can supersede the earlier ticket. Restore its range only
+          // through a fresh issuance and the same authorization and budget gates.
+          return prepare(attempt)
         } catch (error) {
           if (!expected(error)) throw error
           direction = (error.detail as { cut?: string } | undefined)?.cut

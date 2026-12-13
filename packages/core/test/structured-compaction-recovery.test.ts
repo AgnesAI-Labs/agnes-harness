@@ -298,61 +298,79 @@ it.each(['retain', 'later turns', 'overflow'])(
   },
 )
 
-it.each(['dense citations', 'rejected request', 'only range', 'only range over window'])(
-  'finds room for a usable foreground summary before dispatch (%s)',
-  async (pressure) => {
-    const dense = pressure === 'dense citations'
-    const single = pressure.startsWith('only range')
-    const scripts: Script[] = []
-    const { session, log, fake, provider } = await fixture(scripts)
-    provider.models = () => [record({ contextWindow: 128_000 })]
-    const notes: string[] = []
-    for (let i = 1; i <= (dense ? 14 : single ? 1 : 4); i++) {
-      const text = Array.from({ length: 7 }, (_, n) => `仓库${i}的第${n + 1}笔款项需核对。`).join('')
-      notes.push(text)
-      scripts.push(textTurn(oldReply))
-      await turn(session, text)
+it.each([
+  'dense citations',
+  'dense citations with lower savings',
+  'rejected request',
+  'only range',
+  'only range over window',
+])('finds room for a usable foreground summary before dispatch (%s)', async (pressure) => {
+  const dense = pressure.startsWith('dense citations')
+  const single = pressure.startsWith('only range')
+  const scripts: Script[] = []
+  const { session, log, fake, provider } = await fixture(scripts)
+  provider.models = () => [record({ contextWindow: 128_000 })]
+  const notes: string[] = []
+  for (let i = 1; i <= (dense ? 14 : single ? 1 : 4); i++) {
+    const text = Array.from({ length: 7 }, (_, n) => `仓库${i}的第${n + 1}笔款项需核对。`).join('')
+    notes.push(text)
+    scripts.push(textTurn(oldReply))
+    await turn(session, text)
+  }
+  usePlanner(session, undefined, session.surface().at(-1)!.seq)
+  let fullInput = 112_000
+  const count = provider.count!
+  provider.count = async (wire, options) => {
+    const measured = await count(wire, options)
+    if (wire.slot !== 'primary' || !wire.system || measured.source === 'unsupported') return measured
+    const remaining = JSON.stringify(wire.messages).split(oldReply).length - 1
+    const removed = notes.length - remaining
+    // Retained evidence can make a longer range more expensive even though
+    // it removes more of the old replies.
+    if (dense && removed > 0) {
+      const savings = pressure.endsWith('lower savings') ? (remaining < 7 ? 1000 : 7000) : removed * 700
+      return { ...measured, tokens: fullInput - savings }
     }
-    usePlanner(session, undefined, session.surface().at(-1)!.seq)
-    let fullInput = 112_000
-    const count = provider.count!
-    provider.count = async (wire, options) => {
-      const measured = await count(wire, options)
-      if (wire.slot !== 'primary' || !wire.system || measured.source === 'unsupported') return measured
-      const unchanged = JSON.stringify(wire.messages).split(oldReply).length > notes.length
-      return { ...measured, tokens: unchanged ? fullInput : 100_000 }
-    }
-    const infer = provider.infer.bind(provider)
-    let malformed = !dense
-    provider.infer = async function* (wire, options) {
-      if (wire.kind === 'summary') {
-        const ids = [...JSON.stringify(wire.messages).matchAll(/\[(\d+)\] 消息/gu)]
-        scripts.push(
-          textTurn(
-            malformed ? '未提供可核对的来源。' : '款项还需核对。' + ids.map((m) => `[${m[1]}]`).join(''),
-          ),
-        )
-        malformed = false
-      } else scripts.push(textTurn('正在核对。'))
-      yield* infer(wire, options)
-    }
-    const ask = async (text: string) => {
-      vi.spyOn(session.compaction, 'shouldCompact').mockReturnValueOnce(true)
-      await turn(session, text)
-    }
-    if (!dense) await ask('请继续核对之前的款项。')
-    if (pressure === 'only range over window') fullInput = 128_000
-    await ask('更正：仓库1的第1笔款项不再需要核对。')
-    const requests = fake.requests.filter((r) => r.kind === 'summary')
-    const retained = pressure === 'only range'
-    expect(requests).toHaveLength(dense || retained ? 1 : 2)
-    if (!dense && !single) expect(requests[0]!.derivedHash).not.toEqual(requests[1]!.derivedHash)
-    expect(await log.scan({ type: 'x/core/context-summary', limit: 2 })).toHaveLength(retained ? 0 : 1)
-    const primary = JSON.stringify(fake.requests.at(-1)!.messages)
-    for (const note of notes) expect(primary).toContain(note.slice(0, note.indexOf('。') + 1))
-    expect(primary).toContain('更正：仓库1的第1笔款项不再需要核对。')
-  },
-)
+    return { ...measured, tokens: removed ? 100_000 : fullInput }
+  }
+  const infer = provider.infer.bind(provider)
+  let malformed = !dense
+  provider.infer = async function* (wire, options) {
+    if (wire.kind === 'summary') {
+      const ids = [...JSON.stringify(wire.messages).matchAll(/\[(\d+)\] 消息/gu)]
+      scripts.push(
+        textTurn(
+          malformed ? '未提供可核对的来源。' : '款项还需核对。' + ids.map((m) => `[${m[1]}]`).join(''),
+        ),
+      )
+      malformed = false
+    } else scripts.push(textTurn('正在核对。'))
+    yield* infer(wire, options)
+  }
+  const ask = async (text: string) => {
+    vi.spyOn(session.compaction, 'shouldCompact').mockReturnValueOnce(true)
+    await turn(session, text)
+  }
+  if (!dense) await ask('请继续核对之前的款项。')
+  if (pressure === 'only range over window') fullInput = 128_000
+  await ask('更正：仓库1的第1笔款项不再需要核对。')
+  const requests = fake.requests.filter((r) => r.kind === 'summary')
+  const retained = pressure === 'only range'
+  expect(requests).toHaveLength(dense || retained ? 1 : 2)
+  if (!dense && !single) expect(requests[0]!.derivedHash).not.toEqual(requests[1]!.derivedHash)
+  const summaries = await log.scan({ type: 'x/core/context-summary', limit: 2 })
+  expect(summaries).toHaveLength(retained ? 0 : 1)
+  if (dense) {
+    const data = summaries[0]!.data as { primaryProjection: { input: number } }
+    const saved = fullInput - data.primaryProjection.input
+    if (pressure.endsWith('lower savings')) expect(saved).toBe(7000)
+    else expect(saved).toBeGreaterThan((notes.length / 2) * 700)
+  }
+  const primary = JSON.stringify(fake.requests.at(-1)!.messages)
+  for (const note of notes)
+    for (const [sentence] of note.matchAll(/[^。]+。/gu)) expect(primary).toContain(sentence)
+  expect(primary).toContain('更正：仓库1的第1笔款项不再需要核对。')
+})
 
 it.each([
   'success',

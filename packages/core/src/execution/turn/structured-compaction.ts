@@ -215,17 +215,18 @@ function checkEvidenceSize(evidence: unknown) {
 // The minimum already carries protected quotes. Each additional cited passage can
 // also require a source record and a table entry. Estimate the provisional table
 // after rendering has excluded runtime notes. This is a preference, not admission.
-export function hasCitationRoom(issued: Issued) {
-  if (issued.citable.size < 2) return true
+export function citationCapacity(issued: Issued) {
+  if (issued.citable.size < 2) return Infinity
   const markers = [...issued.citable]
   const minimum = summaryFacts(issued, (issued.plan.language === 'zh' ? '述' : 'A') + '[' + markers[0] + ']')
   const used = new Set(minimum.sourceBlocks.map((b) => b.id))
-  return fitsEvidence({
+  const evidence = {
     ...minimum,
     sourceBlocks: issued.blocks.filter((b) => used.has(b.id) || issued.citable.has(b.id)),
     modelBlock: { ...minimum.modelBlock, markers },
     refTable: markers.map((source, i) => ({ source, provisionalId: i + 1, ref: null })),
-  })
+  }
+  return (DEFAULT_JSON_DATA_MAX_BYTES - projectionReserveBytes) / Buffer.byteLength(canonicalJson(evidence))
 }
 
 export function planStructured(
@@ -360,6 +361,7 @@ export async function measureMinimum(
     Math.max(reading.before, contextTokens(s)) + reading.output <= issued.p.room + issued.p.budget!.reserve
   // The remaining context must also accommodate the protected quotes, receipts and kept tail.
   issued.proseRoom = Math.max(1, Math.min(reading.before, reading.room) - reading.tokens)
+  issued.projectedSavings = reading.before - reading.tokens
   return reading
 }
 
@@ -403,6 +405,7 @@ export type Issued = {
   minimumId?: number
   originalFits?: boolean
   proseRoom?: number
+  projectedSavings?: number
   verbatimDocument?: number
   documentOutline?: { source: number; spans: [number, number][] }
   minimumOutput?: Awaited<ReturnType<typeof countContent>>
