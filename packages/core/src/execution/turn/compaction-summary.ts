@@ -1,4 +1,4 @@
-import { ticketId } from '@agnes/core-common/context-pipeline'
+import { type DiscardReason, ticketId } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
@@ -82,6 +82,20 @@ type Terminal = {
   attemptId: string
   result: SummaryResult
 }
+// During retry preflight the segment still points at its first, already rejected ticket.
+// Keep its rejection even if Stop interrupts the next count or the excerpt fallback.
+const discarded = new WeakSet<Issued>()
+export function pendingPaidTicket(issued?: Issued) {
+  if (issued?.attemptIds.length && !issued.excerpt && !discarded.has(issued)) return issued.plan.ticket
+}
+
+export async function discardPaidSummary(s: SessionImpl, issued: Issued, reason: DiscardReason) {
+  const ticket = pendingPaidTicket(issued)
+  if (!ticket) return
+  await s.append([syncTicketEnd(s, ticket, reason)])
+  discarded.add(issued)
+}
+
 const completed = new WeakMap<Issued, Terminal>()
 export function hasSyncTerminal(issued: Issued, text: string) {
   const proof = completed.get(issued)
@@ -710,6 +724,7 @@ async function summarize(
     evidence?.endedAtLength() &&
     !s.turn?.ledgerFailed
   if (issued && rejected && !reconciledLength) {
+    if (failure === 'permanent' && !signal.aborted) await discardPaidSummary(s, issued, 'terminal-rejected')
     await s.diag('compaction-failed', {
       reason,
       ticketId: ticketId(issued.plan.ticket),
@@ -807,7 +822,7 @@ async function retryStructuredLength(
   )
     return first
   s.contextWriter.assertCurrent(prior.plan.ticket)
-  await s.append([syncTicketEnd(s, prior.plan.ticket, 'invalid-output')])
+  await discardPaidSummary(s, prior, 'invalid-output')
   const retry = { ...segment }
   try {
     retry.issued = await issueStructured(s, prior.p, { plan, replace: summaryRange(plan, prior.p.surface) })

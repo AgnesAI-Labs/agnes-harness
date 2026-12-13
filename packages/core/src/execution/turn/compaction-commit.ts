@@ -20,8 +20,10 @@ import type { SummaryResult } from './compaction-summary.js'
 import {
   type CompactionPlan,
   type CompactPayload,
+  discardPaidSummary,
   FAILURE_ORDER,
   nodeTokens,
+  pendingPaidTicket,
   rememberInterruptedSummary,
   type SummaryFailure,
   summaryRange,
@@ -135,10 +137,9 @@ type SummaryCall = {
   cancelled?: EventInput | undefined
 }
 
-// End only the paid attempt that was running when Stop interrupted it. A later
-// excerpt has its own ticket and must not change an earlier rejection.
 function cancelledReceipt(s: SessionImpl, { issued }: Attempt) {
-  if (issued?.attemptIds.length && !issued.excerpt) return syncTicketEnd(s, issued.plan.ticket, 'cancelled')
+  const ticket = pendingPaidTicket(issued)
+  if (ticket) return syncTicketEnd(s, ticket, 'cancelled')
 }
 
 // Consecutive transient threshold failures before the elided compaction replaces another retry.
@@ -324,8 +325,7 @@ async function commitReplace(
         if (issued.excerpt && result.reason === 'invalid-output')
           throw new CoreError('E_ENVELOPE', 'deterministic excerpt fails the text contract')
         const settle = events.find((e) => e.type === 'effect/settled')
-        if (!issued.excerpt && issued.attemptIds.length)
-          await s.append([syncTicketEnd(s, issued.plan.ticket, result.reason)])
+        await discardPaidSummary(s, issued, result.reason)
         if (!issued.excerpt && 'recoverable' in result && result.recoverable && settle) {
           if (call && a.phase.reason === 'threshold' && s.surface() === a.planning.surface)
             return recoverThreshold(

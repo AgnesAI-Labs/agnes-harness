@@ -49,7 +49,16 @@ import { structuredBlocks } from '../src/request/structured-history.js'
 import { calibrationFingerprint } from '../src/step/calibrate.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import { activeSessionRules } from '../src/step/session-rules.js'
-import { fakeProvider, offlineBounds, offlinePricing, textTurn, toolTurn } from './helpers/fake-provider.js'
+import {
+  fakeProvider,
+  offlineBounds,
+  offlinePricing,
+  type Script,
+  sent,
+  textTurn,
+  toolTurn,
+  usage,
+} from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool, writeTool } from './helpers/open-session.js'
 import { record, SIDE, sideRecord } from './helpers/side-call-session.js'
@@ -114,6 +123,7 @@ async function setup(
     output?: string
     summaryError?: () => void
     terminal?: string
+    summaryScript?: Script
     receiptSpool?: boolean
     gateway?: boolean
     captureSummary?: (deliver: (buckets: import('@agnes/protocol').TokenCounts) => void) => void
@@ -208,7 +218,7 @@ async function setup(
       }
       const firstInference = !toolCalled && !summary
       const scripted = summary
-        ? fakeProvider([textTurn(options.output ?? '进展：保留委托原文。[1]')])
+        ? fakeProvider([options.summaryScript ?? textTurn(options.output ?? '进展：保留委托原文。[1]')])
         : options.tool && !toolCalled
           ? fakeProvider([toolTurn(options.tool === 'uncertain' ? 'write_note' : 'read', {})])
           : options.previousInput && !firstInference
@@ -4277,48 +4287,73 @@ it.each(['priced', 'unpriced'] as const)(
   },
 )
 
-it.each(['adopted', 'invalid-output', 'cancelled'] as const)(
+const foregroundOutcomes = [
+  'adopted',
+  'invalid-output',
+  'cancelled',
+  'terminal-rejected',
+  'stop before retry',
+  'stop during retry',
+] as const
+it.each(foregroundOutcomes)(
   'replays a paid foreground summary while its replacement is still pending (%s)',
   async (mode) => {
-    const { s, turn, compact, log, provider, storage, pins, dir } = await isolatedSummary({
+    const retry = mode === 'stop before retry' || mode === 'stop during retry'
+    const { s, turn, log, provider, storage, pins, dir } = await isolatedSummary({
       ...(mode === 'invalid-output' ? { output: '进展：保留委托原文。' } : {}),
+      ...(mode === 'terminal-rejected' ? { terminal: 'length' } : {}),
+      ...(retry ? { summaryScript: [sent(), usage(), { type: 'done', reason: 'length' }] } : {}),
       receiptSpool: true,
     })
     await turn('保留旧记录。')
     const append = s.append.bind(s)
-    let premature: number | undefined
+    const quota = receiptQuota(dir)
+    const owner = JSON.stringify([s.key, log.contextIdentity?.incarnation, s.lane])
+    const dispositionsAtUsage: number[] = []
     vi.spyOn(s, 'append').mockImplementation(async (rows) => {
       const result = await append(rows)
       if (rows.some((row) => row.type === 'x/core/compaction-usage')) {
         await s.catchUpSummaryReceipts?.(true)
-        premature = (await log.scan({ type: 'x/core/compaction-disposition', limit: 1 })).length
-        if (mode === 'cancelled') await s.abort()
+        dispositionsAtUsage.push((await log.scan({ type: 'x/core/compaction-disposition', limit: 4 })).length)
+        if (mode === 'cancelled' || (mode === 'stop during retry' && dispositionsAtUsage.length === 2))
+          await s.abort()
+      }
+      if (mode === 'stop before retry' && rows.some((row) => row.type === 'x/core/compaction-ticket-end')) {
+        await s.catchUpSummaryReceipts?.(true)
+        await s.abort()
       }
       return result
     })
-    const [summary] = await compact('format')
-    expect(premature).toBe(0)
+    await s.requestCompaction({ actor, admissionId: 'format' })
+    const outcome = await s.run({ until: 'turn-end', signal })
+    if (retry || mode === 'cancelled') expect(outcome.reason).toBe('aborted')
+    const [replacement] = await log.scan({ type: 'x/core/context-summary', limit: 2 })
+    const summary = (replacement?.data as { summary: StructuredSummaryV1 } | undefined)?.summary
+    expect(dispositionsAtUsage).toEqual(mode === 'stop during retry' ? [0, 1] : [0])
     if (mode === 'invalid-output') expect(summary?.modelBlock.text).toContain('已截断')
-    if (mode === 'adopted') expect(summary?.modelBlock.text).toContain('[1]')
-    if (mode === 'cancelled') expect(summary).toBeUndefined()
+    else if (mode === 'adopted') expect(summary?.modelBlock.text).toContain('[1]')
+    else expect(summary).toBeUndefined()
     await s.catchUpSummaryReceipts?.(true)
-    const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })
-    if (!attempt) throw new Error('missing paid summary attempt')
+    const attempts = await log.scan({ type: 'x/core/compaction-attempt', limit: 3 })
     const dispositions = await log.scan({ type: 'x/core/compaction-disposition', limit: 4 })
-    expect(dispositions.map((r) => r.data)).toEqual([
-      expect.objectContaining({
-        effectId: (attempt.data as { effectId: string }).effectId,
-        reason: mode,
-        miss: mode === 'adopted' ? 'adopted' : 'failed',
-      }),
-    ])
+    expect(attempts).toHaveLength(dispositionsAtUsage.length)
+    expect(dispositions.map((r) => r.data)).toEqual(
+      attempts.map(({ data }, index) =>
+        expect.objectContaining({
+          effectId: (data as { effectId: string }).effectId,
+          reason: retry ? (index === 0 ? 'invalid-output' : 'cancelled') : mode,
+          miss: mode === 'adopted' ? 'adopted' : 'failed',
+        }),
+      ),
+    )
+    expect(quota.pendingReceiptEffects(owner)).toEqual([])
     const costs = await log.scan({ type: 'cost/ledger', limit: 10 })
     const { historyAuthorizer, resolveAuthSnapshot } = s.d
     if (!historyAuthorizer || !resolveAuthSnapshot) throw new Error('missing history authority')
     await s.close()
     const { session } = await openSession({
       provider,
-      sideCallQuota: receiptQuota(dir),
+      sideCallQuota: quota,
       tracked: { storage, contextPipeline: pins },
       historyAuthorizer,
       resolveAuthSnapshot,
