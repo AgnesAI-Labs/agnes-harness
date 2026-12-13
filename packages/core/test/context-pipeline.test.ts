@@ -268,6 +268,8 @@ it('suggests only a visible, relevant citation after discovery and retires it af
       }),
       execute: async ({ ref, cursor, pageBytes }) => {
         if (ref === 'r1.1.2') return { content: [{ type: 'text', text: 'DENIED' }], isError: true }
+        if (ref === 'r1.1.199')
+          return { content: [{ type: 'text', text: '{"ok":false,"code":"NOT_FOUND"}' }], isError: true }
         if (cursor === 'expired-page')
           return { content: [{ type: 'text', text: '{"ok":false,"code":"UNAVAILABLE"}' }], isError: true }
         if (pageBytes === 13 || pageBytes === 12 || cursor === 'next-page') {
@@ -455,6 +457,16 @@ it('suggests only a visible, relevant citation after discovery and retires it af
   await ask('Verify the original café order delivery exception.')
   expect(hint()).toContain('incomplete')
   expect(hint()).not.toMatch(/expired-page|r1\.|UNAVAILABLE/)
+  const missing = fake.calls
+  scripts[missing] = toolTurn(name, { ref: 'r1.1.199', mode: 'snapshot' })
+  scripts[missing + 1] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot', pageBytes: 13 })
+  scripts[missing + 2] = textTurn('done')
+  await ask('Verify the original café order delivery exception.')
+  const redirect = JSON.stringify(fake.requests[missing + 1]?.messages).split('History guidance. ')[1]
+  expect(redirect).toMatch(/not found.*neighboring numbers/i)
+  expect(redirect).not.toMatch(/r1\.|NOT_FOUND/)
+  expect(hint()).toContain('only the returned cursor')
+  expect(hint()).not.toContain('not found')
   scripts[fake.calls] = toolTurn('session_recall', { query: 'orchid transfer' })
   scripts[fake.calls + 1] = textTurn('done')
   await ask('What did we need to collect for the café order?')

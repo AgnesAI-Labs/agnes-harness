@@ -140,17 +140,20 @@ function passageHint(passages: Passage[], limit: number, requested: Set<string>)
   return parts.join(' ')
 }
 
-// Only use the numeric progress of a version-bound snapshot. A receipt's
-// wording, cursor and version must never be interpolated into a trusted note.
-function snapshotPage(s: SessionImpl, result: ToolResult, ref: string, offset: number) {
+function readReply(result: ToolResult): RefReply | undefined {
   const first = result.content[0]
   if (result.content.length !== 1 || first?.type !== 'text' || first.text.length > 65536) return
-  let page: RefReply
   try {
-    page = JSON.parse(first.text)
+    return JSON.parse(first.text)
   } catch {
     return
   }
+}
+
+// Only use the numeric progress of a version-bound snapshot. A receipt's
+// wording, cursor and version must never be interpolated into a trusted note.
+function snapshotPage(s: SessionImpl, result: ToolResult, ref: string, offset: number) {
+  const page = readReply(result)
   const entry = s.d.log.contextRef(s.lane, ref)
   if (
     !entry ||
@@ -209,7 +212,7 @@ export function referenceGuidance(
   let loaded = false
   const requested = new Set<string>()
   let repeated = false
-  let missingPage = false
+  let missing: 'page' | 'reference' | undefined
   let page: ReturnType<typeof snapshotPage>
   const prefix = 'History guidance. '
   for (const node of surface) {
@@ -251,7 +254,7 @@ export function referenceGuidance(
       // A failed continuation proves nothing about adjacent references.
       // Keep the owner aware of the gap without repeating the opaque cursor.
       if (result.isError === true) {
-        missingPage = true
+        missing = 'page'
         page = undefined
         continue
       }
@@ -261,16 +264,25 @@ export function referenceGuidance(
       repeated = false
       continue
     }
-    if (result.isError !== false || input?.mode !== 'snapshot' || !isShortRef(input.ref)) return
+    if (input?.mode !== 'snapshot' || !isShortRef(input.ref)) return
+    if (result.isError !== false) {
+      const failure = readReply(result)
+      if (result.isError !== true || failure?.ok !== false || failure.code !== 'NOT_FOUND') return
+      missing = 'reference'
+      page = undefined
+      continue
+    }
     repeated = requested.has(input.ref)
     requested.add(input.ref)
     page = snapshotPage(s, result, input.ref, 0)
-    missingPage = false
+    missing = undefined
   }
-  if (missingPage)
+  if (missing)
     return {
       prefix,
-      text: 'The snapshot is incomplete. Use only verified passages and later corrections. Do not scan neighboring numbers for the missing page. If the gap affects the answer, explain what remains unknown.',
+      text:
+        (missing === 'page' ? 'The snapshot is incomplete.' : 'The reference was not found.') +
+        ' Do not guess neighboring numbers. Use only a relevant reference already supplied in this conversation. Check visible evidence and later corrections. Explain any remaining gap.',
     }
   const first = !afterMiss && !loaded && !requested.size
   if (first && !verify) return
