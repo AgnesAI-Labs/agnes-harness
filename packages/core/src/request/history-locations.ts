@@ -1,3 +1,4 @@
+import { type Bytes, isBytes } from '@agnes/core-common/context-pipeline'
 import type { Event } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { AssistantMessage, UserMessage } from '@agnes/protocol'
@@ -43,18 +44,43 @@ function literal(event: Event) {
   if (terms.size === 1) return [...terms][0]
 }
 
+// The renderer quotes UTF-8 byte ranges. A visible occurrence doesn't rule out
+// a later correction in an omitted paragraph of the very same message.
+function hasHiddenMatch(text: string, term: string, ranges: readonly Bytes[] | undefined) {
+  const identifier = /^[A-Za-z0-9_-]+$/u.test(term)
+  const part = /[A-Za-z0-9_-]/u
+  const length = Buffer.byteLength(term)
+  let previous = 0
+  let offset = 0
+  for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + 1)) {
+    if (identifier && (part.test(text[at - 1] ?? '') || part.test(text[at + term.length] ?? ''))) continue
+    if (!ranges) return true
+    offset += Buffer.byteLength(text.slice(previous, at))
+    previous = at
+    const end = offset + length
+    if (!ranges.some(([lo, hi]) => lo <= offset && end <= hi)) return true
+  }
+  return false
+}
+
 function locations(history: ContextHistory, surface: readonly SurfaceNode[], before: number, term: string) {
-  const id = /^[A-Za-z0-9_-]+$/u.test(term)
-    ? new RegExp('(?<![A-Za-z0-9_-])' + term + '(?![A-Za-z0-9_-])', 'u')
-    : undefined
   const visible = new Set(surface.map((n) => n.seq))
+  const quoted = new Map<string, Bytes[]>()
   const masked = new Set<number>()
   for (const node of surface) {
     if (!node.masked) continue
     const summary = history.summaries.get(node.seq)?.summary
     if (summary) {
-      const quoted = new Set(summary.coreQuotes.map((q) => q.source))
-      for (const source of summary.sourceBlocks) if (quoted.has(source.id)) visible.add(source.origin.seq)
+      const sources = new Map(summary.sourceBlocks.map((b) => [b.id, b]))
+      for (const quote of summary.coreQuotes) {
+        const source = sources.get(quote.source)
+        if (source?.role !== 'user') continue
+        if (!isBytes(quote.bytes)) return
+        const key = source.origin.seq + '/' + source.block
+        const spans = quoted.get(key) ?? []
+        spans.push(quote.bytes)
+        quoted.set(key, spans)
+      }
     }
     for (const seq of node.masked.sourceEventSeqs) {
       if (masked.size >= 4096) return
@@ -69,11 +95,11 @@ function locations(history: ContextHistory, surface: readonly SurfaceNode[], bef
     if (event?.type !== 'user/message' || event.origin !== 'principal' || event.trust !== 'trusted') continue
     const { content, kind, system } = event.data as UserMessage
     if (system || kind === 'runtime_context') continue
-    for (const block of content) {
+    for (const [index, block] of content.entries()) {
       if (block.type !== 'text' || block.reference) continue
       remaining -= block.text.length
       if (remaining < 0) return
-      if (id ? id.test(block.text) : block.text.includes(term)) {
+      if (hasHiddenMatch(block.text, term, quoted.get(seq + '/' + index))) {
         hits.push(event)
         if (hits.length > 3) return
         break

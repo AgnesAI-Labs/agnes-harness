@@ -80,12 +80,69 @@ it('renders a committed structured replacement and keeps a frozen send out after
   expect(fake.requests.length).toBe(2)
 })
 
-it('offers bounded positions only for authorized, compacted messages in an explicit history request', async () => {
+function historyReaders() {
   const registry = new ToolRegistry()
   const base = readTool() as ToolDef
-  const owner = { source: 'agnes/session-query', trust: 'builtin' as const, packageIdentity: '@agnes/base' }
   for (const name of ['session_event_read', 'session_event_search'])
-    registry.add({ ...base, name, meta: { ...base.meta, requiresApproval: 'never' } }, owner)
+    registry.add(
+      { ...base, name, meta: { ...base.meta, requiresApproval: 'never' } },
+      { source: 'agnes/session-query', trust: 'builtin', packageIdentity: '@agnes/base' },
+    )
+  return registry
+}
+
+it('locates omitted portions of a quoted message without reintroducing private text', async () => {
+  const { session: s, fake } = await fixture([textTurn('Noted.')], {
+    deps: { registry: historyReaders(), bindHistoryTool: () => ({}) },
+  })
+  const signal = new AbortController().signal
+  const ask = async (text: string) => {
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
+    expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    return JSON.stringify(fake.requests.at(-1)!.messages)
+  }
+  const lead = 'Archive 📘 SVC-2001 and SVC-2222 are in the public index.'
+  await ask(lead + '\n\n' + 'Station notes. '.repeat(700) + 'SVC-2874 and SVC-2222 have a private addendum.')
+  const source = s.surface().find((n) => n.event.origin === 'principal')!
+  const end = s.surface().at(-1)!.seq
+  await ask('Keep the next item separate.')
+  s.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => false,
+      async compact(input) {
+        return {
+          kind: 'replacement',
+          mode: 'summary',
+          range: [input.conversation[0]!.seq, end],
+          text: 'The reports are archived [1].',
+        }
+      },
+    },
+    onCompact: async () => {},
+  })
+  await s.requestCompaction({ actor, admissionId: 'partial-quote' })
+  await s.runCompaction()
+  await s.run({ until: 'idle', signal })
+  expect(s.surface().some((n) => n.kind === 'summary')).toBe(true)
+  const location = '#' + source.seq + ' at '
+  const quoted = await ask('What did we say about SVC-2001?')
+  expect(quoted).toContain(lead)
+  expect(quoted).not.toContain(location)
+  const omitted = await ask('What did we say about SVC-2874?')
+  expect(omitted).not.toContain('private addendum')
+  expect(omitted).toContain(location)
+  expect(await ask('In our earlier conversation, what was the “private addendum”?')).toContain(location)
+  expect(await ask('What did we say about SVC-2222?')).toContain(location)
+  const authorize = s.d.historyAuthorizer!.authorize
+  s.d.historyAuthorizer!.authorize = (ctx, deps, snapshot) =>
+    ctx.purpose === 'search' ? { allow: false } : authorize(ctx, deps, snapshot)
+  expect(await ask('What did we say about SVC-2874?')).not.toContain(location)
+})
+
+it('offers bounded positions only for authorized, compacted messages in an explicit history request', async () => {
+  const registry = historyReaders()
+  const base = readTool() as ToolDef
+  const owner = { source: 'agnes/session-query', trust: 'builtin' as const, packageIdentity: '@agnes/base' }
   const search = 'session_search'
   registry.add(
     {
