@@ -3373,6 +3373,8 @@ it.each([
   'large replacement',
   'visible minimum',
   'visible minimum and overflow',
+  'persistence',
+  'persistence and overflow',
   'overflow',
   'growing input',
   'steer while recounting',
@@ -3386,6 +3388,7 @@ it.each([
   const original = '此前已确认的决定。'.repeat(300)
   const correction = '请补充检查第三批记录。'
   const visibleMinimum = mode.startsWith('visible minimum')
+  const largeEvidence = mode.startsWith('persistence')
   let steered = false
   let grew = false
   let noCut = false
@@ -3418,11 +3421,11 @@ it.each([
       }
     },
   })
-  await turn('请保留原始决定。')
+  await turn('请保留原始决定。'.repeat(largeEvidence ? 160 : 1))
   provider.models = () => [record({ contextWindow: 32000, maxTokens: 8192 })]
   s.preset.model.maxTokens = 8192
   s.preset.compaction.reserveTokens = 16384
-  if (mode !== 'large replacement' && !visibleMinimum)
+  if (mode !== 'large replacement' && !visibleMinimum && !largeEvidence)
     s.compaction = new CompactionRunner({
       plan: async () => {
         noCut = true
@@ -3447,6 +3450,7 @@ it.each([
     mode !== 'no range' &&
     mode !== 'large replacement' &&
     mode !== 'visible minimum' &&
+    mode !== 'persistence' &&
     mode !== 'steer while recounting'
   ) {
     expect(outcome.reason).not.toBe('completed')

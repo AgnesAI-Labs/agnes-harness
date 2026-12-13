@@ -412,7 +412,9 @@ async function executePlan(
       if (error instanceof CoreError && (error.code === 'E_BUDGET' || error.code === 'E_ENVELOPE')) {
         if (
           error.code === 'E_BUDGET' &&
-          (error.detail?.recovery === 'primary-window' || error.detail?.recovery === 'visible-minimum')
+          (error.detail?.recovery === 'primary-window' ||
+            error.detail?.recovery === 'visible-minimum' ||
+            error.detail?.recovery === 'persistence')
         )
           return noFittingCut(s, op, planning, error)
         if ((error.detail as { recovery?: string } | undefined)?.recovery === 'window')
@@ -610,15 +612,17 @@ async function selectStructuredPlan(
       if (!(error instanceof CoreError && error.code === 'E_SURFACE_RANGE')) throw error
     }
   }
-  // Shortening leaves more of the old tail in the primary window. If even
-  // the measured minimum cannot fit, try the nearest later completed turn.
-  if (failure.detail?.recovery === 'primary-window' && completedThrough !== undefined) {
-    const last = p.surface.findIndex((n) => n.seq === completedThrough)
-    const closed = new Set(
+  const completedEnds = () =>
+    new Set(
       [...s.state.completedTurns]
         .filter(([seq, t]) => t.lane === s.lane && seq <= p.stamps.baseUpto)
         .map(([, t]) => t.lastAssistantSeq),
     )
+  // Shortening leaves more of the old tail in the primary window. If even
+  // the measured minimum cannot fit, try the nearest later completed turn.
+  if (failure.detail?.recovery === 'primary-window' && completedThrough !== undefined) {
+    const last = p.surface.findIndex((n) => n.seq === completedThrough)
+    const closed = completedEnds()
     for (let i = end + 1, probes = 1; i <= last && i < p.active && probes < 32; i++) {
       const node = p.surface[i]!
       if (node.pinned) break
@@ -634,18 +638,14 @@ async function selectStructuredPlan(
       }
     }
   }
-  const shorten = async (start: number, limit: number) => {
-    const cuts = []
-    for (let i = start; i <= limit; i++) {
-      const kept = p.surface[i + 1]?.kind
-      if (kept === 'user' || kept === 'assistant') cuts.push(i)
-    }
+  // Ranges are ordered from shortest to longest, whichever end stays fixed.
+  const search = async (cuts: [number, number][]) => {
     if (!cuts.length) return
     const intervals: [number, number][] = [[0, cuts.length - 1]]
     for (let probes = 1; intervals.length && probes < 32; probes++) {
       const [lo, hi] = intervals.shift()!
       const mid = Math.floor((lo + hi) / 2)
-      const attempt = subrange(start, cuts[mid]!)
+      const attempt = subrange(...cuts[mid]!)
       let direction: string | undefined
       if (attempt) {
         try {
@@ -658,6 +658,14 @@ async function selectStructuredPlan(
       if (lo < mid && direction !== 'longer') intervals.push([lo, mid - 1])
       if (mid < hi && direction !== 'shorter') intervals.push([mid + 1, hi])
     }
+  }
+  const shorten = (start: number, limit: number) => {
+    const cuts: [number, number][] = []
+    for (let i = start; i <= limit; i++) {
+      const kept = p.surface[i + 1]?.kind
+      if (kept === 'user' || kept === 'assistant') cuts.push([start, i])
+    }
+    return search(cuts)
   }
   if (
     failure.detail?.recovery === 'persistence' ||
@@ -683,5 +691,22 @@ async function selectStructuredPlan(
   }
   const segment = await shorten(from, upper)
   if (segment) return segment
+  // A single dense owner message can exceed the companion limit even at
+  // the first cut. Keep that exchange intact. Only try complete later turns
+  // within the original proposal, never widen a manual or pinned boundary.
+  if (failure.detail?.recovery === 'persistence' && initial.phase.reason === 'threshold') {
+    const closed = completedEnds()
+    const suffixes: [number, number][] = []
+    let last: number | undefined
+    for (let i = end; i > from; i--) {
+      const node = p.surface[i]!
+      if (node.pinned || node.kind === 'summary') break
+      if (last === undefined && closed.has(node.seq)) last = i
+      if (last !== undefined && node.kind === 'user' && closed.has(p.surface[i - 1]!.seq))
+        suffixes.push([i, last])
+    }
+    const later = await search(suffixes)
+    if (later) return later
+  }
   throw failure
 }
