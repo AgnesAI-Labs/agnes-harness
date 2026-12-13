@@ -252,6 +252,8 @@ describe('session query tools', () => {
 })
 
 it('uses the invocation capability for first and next and preserves exact failures without searching', async () => {
+  expect(sessionRefReadTool.description).toMatch(/r1\..*without the brackets/i)
+  expect(sessionRefReadTool.description).toContain('Envelope IDs')
   const base = caller('/work/a')
   const version = 'a'.repeat(64)
   const saved = { ref: 'r1.1.1', mode: 'snapshot', expectedVersion: version } as const
@@ -273,6 +275,7 @@ it('uses the invocation capability for first and next and preserves exact failur
     [{ cursor: 'opaque', expectedVersion: version }, 'INVALID_REF'],
     [{ ...saved, expectedVersion: '' }, 'INVALID_REF'],
     [{ ref: 'self#2', mode: 'snapshot' }, 'INVALID_REF'],
+    [{ ref: 'a'.repeat(32) + '-n' + 'b'.repeat(16) + '-1', mode: 'snapshot' }, 'INVALID_REF'],
     [{ ref: 'r1.1.1', mode: 'snapshot', cursor: 'mixed' }, 'INVALID_REF'],
     [{ ref: 'r1.1.257', mode: 'snapshot' }, 'INVALID_REF'],
   ] as const) {

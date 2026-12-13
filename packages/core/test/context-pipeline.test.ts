@@ -1,5 +1,5 @@
 import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
-import type { Candidate, FrozenBasis } from '@agnes/core-common/context-pipeline'
+import { type Candidate, type FrozenBasis, isShortRef } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { ToolDef } from '@agnes/extension-api'
@@ -324,6 +324,8 @@ async function citedConversation() {
         pageBytes: Type.Optional(Type.Integer()),
       }),
       execute: async ({ ref, cursor, pageBytes }) => {
+        if (typeof ref === 'string' && !isShortRef(ref))
+          return { content: [{ type: 'text', text: '{"ok":false,"code":"INVALID_REF"}' }], isError: true }
         if (typeof ref === 'string' && pageBytes === 512) {
           const entry = log.contextRef('main', ref)
           if (!entry) throw new Error('missing reference')
@@ -546,6 +548,57 @@ it('prioritizes visible corrections and suggests an omitted reply only with sear
   expect(hint()).toBe('')
 })
 
+it.each([true, false])(
+  'recovers advice only after actual disclosure, even after a refused batch (matching: %s)',
+  async (matching) => {
+    const { fake, scripts, log, ask, name, hint } = await citedConversation()
+    const at = fake.calls
+    const first = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
+    first.splice(2, 0, toolTurn(name, { ref: 'r1.1.4', mode: 'snapshot' }, 1)[1]!)
+    scripts[at] = first
+    scripts[at + 1] = toolTurn('tool_describe', { name })
+    scripts[at + 2] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot', pageBytes: 13 })
+    scripts[at + 3] = toolTurn(name, { cursor: 'next-page' })
+    scripts[at + 4] = toolTurn(name, { ref: 'r1.1.2', mode: 'snapshot' })
+    scripts[at + 5] = textTurn('done')
+    await ask(
+      matching
+        ? 'When did our earlier conversations mention the blue cedar renewal? Please cite the original.'
+        : 'Which string quartet closed the concert? Cite only the permitted sources in our past chats.',
+    )
+    const wires = fake.requests.slice(at)
+    const guidance = wires.map(
+      (w) =>
+        JSON.stringify(w.messages.slice(w.messages.length - (w.requestOnlyMessages ?? 0))).split(
+          'History guidance. ',
+        )[1] ?? '',
+    )
+    const results = await log.scan({ type: 'tool/result', limit: 10 })
+    expect(results.slice(0, 2).map((r) => r.data)).toMatchObject([
+      { code: 'TOOL_NOT_DISCLOSED', isError: true },
+      { code: 'TOOL_NOT_DISCLOSED', isError: true },
+    ])
+    expect(wires.map((w) => w.tools.some((t) => t.name === name))).toEqual([
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+    ])
+    expect(guidance[0]).toContain('tool_describe')
+    expect(guidance[0]).not.toContain('outside the summary')
+    expect(guidance[1]).toMatch(/read nothing.*tool_describe/)
+    expect(guidance[1]).not.toMatch(/\[r1\.|requested in this turn|returned cursor/)
+    if (matching) expect(guidance[2]).toContain('[r1.1.1]')
+    else expect(guidance[2]).toMatch(/No clear wording match.*rejected calls/)
+    expect(guidance[2]).not.toMatch(/already read|requested in this turn/)
+    expect(guidance[3]).toMatch(/same passage.*only the returned cursor/)
+    expect(guidance[3]).not.toContain('next-page')
+    expect(hint()).toBe('')
+  },
+)
+
 it('keeps legacy receipts framed across reopening and stops at the snapshot page limit', async () => {
   const { s, fake, open, name, scripts, ask, hint, signal } = await citedConversation()
   const issued = s.d.log.contextRefHighWater('main')
@@ -671,9 +724,10 @@ it('suggests verified citations and retires an opened lead', async () => {
   expect(hint()).toContain('[r1.1.2]')
   const sequence = fake.calls
   scripts[sequence] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot', pageBytes: 13 })
-  scripts[sequence + 1] = toolTurn(name, { cursor: 'next-page' })
-  scripts[sequence + 2] = toolTurn(name, { ref: 'r1.1.4', mode: 'snapshot' })
-  scripts[sequence + 3] = textTurn('done')
+  scripts[sequence + 1] = toolTurn(name, { ref: 'not-a-citation', mode: 'snapshot' })
+  scripts[sequence + 2] = toolTurn(name, { cursor: 'next-page' })
+  scripts[sequence + 3] = toolTurn(name, { ref: 'r1.1.4', mode: 'snapshot' })
+  scripts[sequence + 4] = textTurn('done')
   await ask('Verify the original café order delivery exception.')
   const pageHint = JSON.stringify(fake.requests[sequence + 1]?.messages).split('History guidance. ')[1]
   expect(pageHint).toMatch(/0\.\.13.*only the returned cursor/)
@@ -687,6 +741,18 @@ it('suggests verified citations and retires an opened lead', async () => {
   await ask('Verify the original café order delivery exception.')
   expect(hint()).toContain('incomplete')
   expect(hint()).not.toMatch(/expired-page|r1\.|UNAVAILABLE/)
+  const rejected = fake.calls
+  const envelope = 'a'.repeat(32) + '-n' + 'b'.repeat(16) + '-1'
+  scripts[rejected] = toolTurn(name, { ref: envelope, mode: 'snapshot' })
+  scripts[rejected + 1] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
+  scripts[rejected + 2] = textTurn('done')
+  await ask('Please cite the original. When was the blue cedar renewal requested?')
+  const correction = JSON.stringify(fake.requests[rejected + 1]?.messages).split('History guidance. ')[1]
+  expect(correction).toMatch(/Invalid citation format.*Envelope IDs.*r1\./)
+  expect(correction).not.toContain(envelope)
+  expect(correction).not.toMatch(/\[r1\.|INVALID_REF/)
+  expect(hint()).not.toContain('Invalid citation format')
+  expect(hint()).toContain('passage already read')
   const missing = fake.calls
   scripts[missing] = toolTurn(name, { ref: 'r1.1.199', mode: 'snapshot' })
   scripts[missing + 1] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot', pageBytes: 13 })
@@ -791,6 +857,10 @@ it('suggests verified citations and retires an opened lead', async () => {
   await ask('Please cite the original. What colour should the waterproof blue cedar renewal satchel be?')
   expect(hint()).not.toContain('visible user message')
   await ask('The blue cedar renewal kit needs a waterproof yellow satchel.')
+  // Shared words do not tell us which courier, or even that the order was shipped.
+  await ask('Please cite the original. Which courier shipped the waterproof blue cedar renewal satchel?')
+  expect(hint()).toContain('whether it supports the requested fact')
+  expect(hint()).not.toMatch(/yellow|r1\./)
   const visibleStart = fake.calls
   scripts[visibleStart] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
   scripts[visibleStart + 1] = toolTurn(name, { ref: 'r1.1.3', mode: 'snapshot', pageBytes: 13 })
@@ -800,7 +870,9 @@ it('suggests verified citations and retires an opened lead', async () => {
   const visibleHints = fake.requests
     .slice(visibleStart)
     .map((r) => JSON.stringify(r.messages).split('History guidance. ')[1] ?? '')
-  expect(visibleHints[0]).toContain('visible user message')
+  expect(visibleHints[0]).toMatch(/visible user message outside the summary.*cannot assign/i)
+  expect(visibleHints[0]).toContain('permitted evidence')
+  expect(visibleHints[2]).toContain('same passage')
   expect(visibleHints[2]).toContain('returned cursor')
   expect(visibleHints[2]).not.toContain('stop scanning')
   expect(hint()).toMatch(/2 distinct.*visible user message.*stop scanning/i)

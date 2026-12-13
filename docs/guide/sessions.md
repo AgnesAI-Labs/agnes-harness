@@ -82,6 +82,8 @@ The first sync after upgrading refreshes a session's cached search text. Switchi
 
 A short reference such as `r1.1.1` belongs to its session view. Another branch may have assigned the same number to a different passage. Use `session_ref_read` with `mode: "snapshot"` for a citation from this view. To reopen a previously read passage, pass its returned `version` as `expectedVersion` on the first call. A mismatch returns `VERSION_MISMATCH` without the passage. For the next page pass only the returned `cursor`. A bare number from another view cannot establish the source. A snapshot proves what was recorded then. Use a fresh authorized observation to verify a current value.
 
+Copy the reference inside the brackets without the brackets themselves. A message number or a data delimiter cannot identify a citation. Visible messages outside a summary may have no citation. If the reader has not been loaded, use `tool_describe` first, then choose only the specific reference you need. A rejected call did not verify any text.
+
 <a id="导出与导入"></a>
 
 Independent sessions with scoped history can search and recall each other’s records when the recorded principal and workspace match. A spawned child can read its own records. A fork can also read its inherited prefix through its recorded cut. Event reads report a historical version and the index generation.
