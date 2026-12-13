@@ -121,7 +121,14 @@ export const {
   sessionEventReadTool,
 } = historyTools()
 
-function publicReply(reply: RefReply): RefReply {
+const shortRef = /^r1\.[1-9a-z][0-9a-z]{0,5}\.(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-6])$/u
+
+function publicReply(
+  reply: RefReply,
+  ref?: string,
+  mode?: 'snapshot' | 'current',
+  expectedVersion?: string,
+): RefReply {
   if (!reply.ok) {
     const allowed = [
       'INVALID_REF',
@@ -159,6 +166,23 @@ function publicReply(reply: RefReply): RefReply {
     pageBounds.length !== 2
   )
     return { ok: false, code: 'UNAVAILABLE' }
+  // Host binds and verifies the source and each cursor. A saved version can only
+  // narrow that read, never select a different view or authorize a fallback.
+  if (
+    !version ||
+    !spanSha ||
+    freshness === 'unknown' ||
+    (mode === 'current' && freshness !== 'current') ||
+    (mode === 'snapshot' && freshness !== 'historical')
+  )
+    return { ok: false, code: 'UNVERIFIED' }
+  if (
+    !shortRef.test(requested) ||
+    requested !== resolvedRef ||
+    (ref !== undefined && requested !== ref) ||
+    (expectedVersion !== undefined && version !== expectedVersion)
+  )
+    return { ok: false, code: 'VERSION_MISMATCH' }
   return {
     ok: true,
     requested,
@@ -178,11 +202,18 @@ function publicReply(reply: RefReply): RefReply {
 export const sessionRefReadTool = defineTool({
   name: 'session_ref_read',
   description:
-    'Read a cited passage from this branch. The same ref may identify unrelated text in another session. Select the citation next to the relevant fact, never scan refs in sequence. Start with ref and mode. Use only the returned cursor if the next page is needed.',
+    'Read the citation beside a fact in this branch with ref and mode. Never substitute a local number for a foreign citation or scan by number. Use snapshot for recorded evidence. For the next page pass only the returned cursor.',
   parameters: Type.Object(
     {
       ref: Type.Optional(Type.String()),
       mode: Type.Optional(Type.Union([Type.Literal('snapshot'), Type.Literal('current')])),
+      expectedVersion: Type.Optional(
+        Type.String({
+          minLength: 1,
+          maxLength: 256,
+          description: 'When reopening a passage, copy its previously returned version on the first call.',
+        }),
+      ),
       cursor: Type.Optional(Type.String()),
       pageBytes: Type.Optional(Type.Integer({ minimum: 1, maximum: 8192 })),
     },
@@ -190,27 +221,43 @@ export const sessionRefReadTool = defineTool({
   ),
   meta: READ_ONLY,
   async execute(args, ctx) {
-    const { ref, mode, cursor, pageBytes } = args
+    const { ref, mode, cursor, pageBytes, expectedVersion } = args
     const first =
       cursor === undefined &&
       typeof ref === 'string' &&
-      /^r1\.[1-9a-z][0-9a-z]{0,5}\.(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-6])$/u.test(ref) &&
+      shortRef.test(ref) &&
+      (expectedVersion === undefined ||
+        (typeof expectedVersion === 'string' &&
+          expectedVersion.length > 0 &&
+          expectedVersion.length <= 256)) &&
       (mode === 'snapshot' || mode === 'current')
-    const next = ref === undefined && mode === undefined && typeof cursor === 'string' && !!cursor
+    const next =
+      ref === undefined &&
+      mode === undefined &&
+      expectedVersion === undefined &&
+      typeof cursor === 'string' &&
+      !!cursor
     const validSize =
       pageBytes === undefined || (Number.isSafeInteger(pageBytes) && pageBytes >= 1 && pageBytes <= 8192)
     let reply: RefReply = { ok: false, code: 'INVALID_REF' }
     if (validSize && (first || next)) {
+      ctx.signal?.throwIfAborted()
       const reader = ctx.refReader
       if (!reader) reply = { ok: false, code: 'DENIED' }
       else
         try {
           reply = publicReply(
-            first ? await reader.first(ref!, mode!, pageBytes) : await reader.next(cursor!, pageBytes),
+            first
+              ? await reader.first(ref!, mode!, pageBytes, ctx.signal)
+              : await reader.next(cursor!, pageBytes, ctx.signal),
+            ref,
+            mode,
+            expectedVersion,
           )
         } catch {
           reply = { ok: false, code: 'UNAVAILABLE' }
         }
+      ctx.signal?.throwIfAborted()
     }
     return {
       content: [{ type: 'text', text: JSON.stringify(reply) }],

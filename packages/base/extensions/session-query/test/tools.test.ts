@@ -227,6 +227,8 @@ describe('session query tools', () => {
 
 it('uses the invocation capability for first and next and preserves exact failures without searching', async () => {
   const base = caller('/work/a')
+  const version = 'a'.repeat(64)
+  const saved = { ref: 'r1.1.1', mode: 'snapshot', expectedVersion: version } as const
   const ctx = {
     ...base,
     refReader: {
@@ -240,12 +242,15 @@ it('uses the invocation capability for first and next and preserves exact failur
   }
   for (const [args, code] of [
     [{ ref: 'r1.1.1', mode: 'current' }, 'UNVERIFIED'],
+    [saved, 'UNVERIFIED'],
     [{ cursor: 'opaque' }, 'EXPIRED'],
+    [{ cursor: 'opaque', expectedVersion: version }, 'INVALID_REF'],
+    [{ ...saved, expectedVersion: '' }, 'INVALID_REF'],
     [{ ref: 'self#2', mode: 'snapshot' }, 'INVALID_REF'],
     [{ ref: 'r1.1.1', mode: 'snapshot', cursor: 'mixed' }, 'INVALID_REF'],
     [{ ref: 'r1.1.257', mode: 'snapshot' }, 'INVALID_REF'],
   ] as const) {
-    expect(JSON.parse(text(await sessionRefReadTool.execute(args, ctx)))).toEqual({ ok: false, code })
+    expect.soft(JSON.parse(text(await sessionRefReadTool.execute(args, ctx)))).toEqual({ ok: false, code })
   }
   expect(
     JSON.parse(text(await sessionRefReadTool.execute({ ref: 'r1.1.1', mode: 'snapshot' }, base))),
@@ -254,7 +259,7 @@ it('uses the invocation capability for first and next and preserves exact failur
     ok: true,
     requested: 'r1.1.1',
     resolvedRef: 'r1.1.1',
-    version: 'v',
+    version,
     freshness: 'historical',
     expiresAt: null,
     spanSha: 'hash',
@@ -264,21 +269,53 @@ it('uses the invocation capability for first and next and preserves exact failur
     lastPage: true,
     cursor: null,
   } as const
+  const mismatch = { ok: false, code: 'VERSION_MISMATCH' }
+  const unverified = { ok: false, code: 'UNVERIFIED' }
   for (const [raw, expected] of [
     [
       { ok: false, code: 'PRIVATE_DRIVER_REASON', detail: 'hidden' },
       { ok: false, code: 'UNAVAILABLE' },
     ],
     [{ ...publicPage, privateDetail: { path: 'hidden' } }, publicPage],
+    // The short number and even the passage can coincide in unrelated views.
+    [{ ...publicPage, version: 'b'.repeat(64) }, mismatch],
+    [{ ...publicPage, requested: 'r1.1.2', resolvedRef: 'r1.1.2' }, mismatch],
+    [{ ...publicPage, resolvedRef: 'r1.1.2' }, mismatch],
+    [{ ...publicPage, spanSha: '' }, unverified],
+    [{ ...publicPage, freshness: 'current' }, unverified],
+    [
+      { ok: false, code: 'DENIED' },
+      { ok: false, code: 'DENIED' },
+    ],
   ] as const) {
     const injected = {
       ...ctx,
       refReader: { ...ctx.refReader, first: async () => raw },
     } as unknown as ToolContext
-    expect(
-      JSON.parse(text(await sessionRefReadTool.execute({ ref: 'r1.1.1', mode: 'snapshot' }, injected))),
-    ).toEqual(expected)
+    const answer = await sessionRefReadTool.execute(saved, injected)
+    expect(JSON.parse(text(answer))).toEqual(expected)
+    expect(answer.isError).toBe(expected.ok ? undefined : true)
   }
+  const local = { ...ctx, refReader: { ...ctx.refReader, first: async () => publicPage } }
+  expect(
+    JSON.parse(text(await sessionRefReadTool.execute({ ref: saved.ref, mode: 'snapshot' }, local))),
+  ).toEqual(publicPage)
+  expect(
+    JSON.parse(text(await sessionRefReadTool.execute({ ref: saved.ref, mode: 'current' }, local))),
+  ).toEqual(unverified)
+  const cancelled = new AbortController()
+  const interrupted = {
+    ...ctx,
+    signal: cancelled.signal,
+    refReader: {
+      ...ctx.refReader,
+      async first() {
+        cancelled.abort()
+        return publicPage
+      },
+    },
+  }
+  await expect(sessionRefReadTool.execute(saved, interrupted)).rejects.toMatchObject({ name: 'AbortError' })
   const dir = tempDir()
   seed(dir)
   mountSessionQuery(dir)
