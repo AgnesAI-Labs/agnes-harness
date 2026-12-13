@@ -4,12 +4,19 @@ import { CoreError } from '@agnes/core-common/types'
 import type { ContextToolRetention } from '@agnes/core-ledger'
 import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { DecisionSnapshot } from '@agnes/extension-api'
-import { DEFAULT_JSON_DATA_MAX_BYTES, type UserMessage } from '@agnes/protocol'
+import { type ContentBlock, DEFAULT_JSON_DATA_MAX_BYTES, type UserMessage } from '@agnes/protocol'
 import { hasTrustedToolCallProvenance } from '../../registry/tool-policy.js'
 import type { ContextHistory } from '../../request/context-history.js'
-import { promptLanguage, promptProse } from '../../request/note-language.js'
+import { promptLanguage, promptProse, summaryProseLanguage } from '../../request/note-language.js'
+import { NESTED_RESULT_PREFIX } from '../../request/render-history.js'
 import { originalBlockBytes } from '../../request/structured-history.js'
-import { classifySource, documentEvidence, sourceParts } from './summary-origin.js'
+import {
+  classifySource,
+  distinctRecords,
+  documentEvidence,
+  sectionLeads,
+  sourceParts,
+} from './summary-origin.js'
 
 export { sourceParts } from './summary-origin.js'
 
@@ -134,6 +141,13 @@ export function summaryLanguage(
     // treating a quoted material directive as the owner's choice of renderer.
     if (classifySource(history.rows.get(b.origin.seq)!.event, b.block) === 'owner-task')
       requestedLanguage(text, excluded)
+    // A translated name or unit in a long attachment can make the whole block
+    // ambiguous. Its separate introductory paragraph still supplies a language
+    // hint, without turning instructions inside the attachment into owner rules.
+    if (!inferred && b.bytes[1] - b.bytes[0] > 2048) {
+      const boundary = /\r?\n[ \t]*\r?\n/u.exec(text)
+      if (boundary) inferred = promptLanguage(text.slice(0, boundary.index))
+    }
     inferred ??= dataLanguage(text)
   }
   if (explicit) return explicit
@@ -259,11 +273,25 @@ export function planningNodeData(node: SurfaceNode, planning?: Planning) {
   return data
 }
 
+export function documentOutline(issued: Issued, source: SourceBlock, allowance: number) {
+  const text = original(issued.p.history, source)
+  // An outline is only worthwhile if substantially shorter than the document.
+  const spans = sectionLeads(
+    text,
+    source.bytes[0],
+    Math.min(allowance, Math.floor(Buffer.byteLength(text) / 3)),
+  )
+  return spans && { source: source.id, spans }
+}
+
 function protectedQuotes(issued: Issued, gaps: Set<string>) {
   const quotes: StructuredSummaryV1['coreQuotes'][number][] = []
   const earlier = new Map<string, Declaration | null>()
+  let opening = true
+  let recordBudget = Math.min(4096, Math.floor(issued.visible / 2))
   for (const b of issued.blocks) {
     if (b.purpose === 'owner-task') {
+      opening = false
       const text = original(issued.p.history, b)
       const statement = { text: text.trim(), source: b.id }
       const supersedes = correction(statement, earlier)
@@ -279,19 +307,42 @@ function protectedQuotes(issued: Issued, gaps: Set<string>) {
       })
       continue
     }
-    if (b.role === 'user' && b.purpose === 'material' && b.bytes[1] - b.bytes[0] > 8192) {
-      gaps.add('abridged-document')
-      for (const bytes of documentEvidence(original(issued.p.history, b), b.bytes[0]))
-        quotes.push({ source: b.id, bytes, reason: 'protected-evidence' })
-      continue
-    }
-    if (
-      b.role === 'user' &&
-      b.purpose === 'material' &&
-      b.bytes[1] - b.bytes[0] <= 2048 &&
-      classifySource(issued.p.history.rows.get(b.origin.seq)!.event, b.block) === 'mixed'
-    ) {
-      quotes.push({ source: b.id, bytes: b.bytes, reason: 'protected-evidence' })
+    if (b.role === 'user' && b.purpose === 'material') {
+      const { event } = issued.p.history.rows.get(b.origin.seq)!
+      // Nested tool results are not on the surface. Keep their outcome header,
+      // never promote the separate preview to an instruction.
+      if (
+        b.block === 0 &&
+        event.origin === 'system' &&
+        (event.data as UserMessage).kind === 'runtime_context' &&
+        original(issued.p.history, b).startsWith(NESTED_RESULT_PREFIX)
+      ) {
+        quotes.push({ source: b.id, bytes: b.bytes, reason: 'protected-evidence' })
+        continue
+      }
+      const kind = classifySource(event, b.block)
+      const size = b.bytes[1] - b.bytes[0]
+      if (b.id === issued.verbatimDocument) {
+        quotes.push({ source: b.id, bytes: b.bytes, reason: 'protected-evidence' })
+      } else if (size > 2048 && (kind !== 'material' || size > 8192)) {
+        gaps.add('abridged-document')
+        const lead = opening && kind !== 'material' ? Math.min(4096, Math.floor(issued.visible / 2)) : 0
+        const text = original(issued.p.history, b)
+        const records =
+          size > 8192 && recordBudget > 0 ? distinctRecords(text, b.bytes[0], recordBudget) : undefined
+        if (records) recordBudget = records.remaining
+        const spans = records?.spans ?? documentEvidence(text, b.bytes[0], lead)
+        if (!records && issued.documentOutline?.source === b.id) {
+          for (const [lo, hi] of issued.documentOutline.spans) {
+            if (!spans.some(([start, end]) => start < hi && end > lo)) spans.push([lo, hi])
+          }
+          spans.sort(([a], [b]) => a - b)
+        }
+        for (const bytes of spans) quotes.push({ source: b.id, bytes, reason: 'protected-evidence' })
+      } else if (kind === 'mixed') {
+        quotes.push({ source: b.id, bytes: b.bytes, reason: 'protected-evidence' })
+      }
+      if (kind !== 'material') opening = false
       continue
     }
     if (b.role !== 'tool') continue
@@ -302,7 +353,7 @@ function protectedQuotes(issued: Issued, gaps: Set<string>) {
       !record ||
       !record.spanComplete ||
       !record.captureComplete ||
-      !record.viewComplete ||
+      (!record.viewComplete && !issued.snapshotSources?.has(b.id)) ||
       record.decision === 'unavailable' ||
       record.stamp.policy.rereadCost === 'unavailable' ||
       (record.decision === 'protected' &&
@@ -325,8 +376,43 @@ const syntheticUnknown = (d: unknown): boolean =>
   'isError' in d &&
   d.isError === true
 
+type ReceiptApproval = NonNullable<ReturnType<Planning['physical']['eventApproval']>>
+
+/** Host may append a text archive of a block already approved inline. Only a
+ * whole-object match in this same receipt can be represented by that block. */
+function inlineArchive(link: ContentBlock, content: ContentBlock[], approval: ReceiptApproval) {
+  if (
+    link.type !== 'resource_link' ||
+    link.name !== 'artifact' ||
+    link.attachment ||
+    link.mimeType !== 'text/plain'
+  )
+    return
+  const archive = approval.evidence.find(
+    ({ artifact, byteBounds, spanSha }) =>
+      artifact?.codec === 'utf8' &&
+      artifact.mime === link.mimeType &&
+      link.uri === `artifact://${artifact.objectSha}` &&
+      artifact.objectSha === spanSha &&
+      byteBounds[0] === 0 &&
+      byteBounds[1] === artifact.objectSize,
+  )
+  if (!archive) return
+  return approval.evidence.find(({ block, artifact, byteBounds, spanSha }) => {
+    const inline = content[block]
+    return (
+      !artifact &&
+      inline?.type === 'text' &&
+      spanSha === archive.spanSha &&
+      byteBounds[0] === 0 &&
+      byteBounds[1] === archive.byteBounds[1] &&
+      Buffer.byteLength(inline.text) === byteBounds[1]
+    )
+  })
+}
+
 export function receiptApprovals(p: Planning, blocks: readonly SourceBlock[], selected: ReadonlySet<number>) {
-  const approvals = new Map<number, NonNullable<ReturnType<Planning['physical']['eventApproval']>>>()
+  const approvals = new Map<number, ReceiptApproval>()
   const byBlock = new Map<string, SourceBlock[]>()
   for (const b of blocks) {
     if (b.role !== 'tool') continue
@@ -347,9 +433,7 @@ export function receiptApprovals(p: Planning, blocks: readonly SourceBlock[], se
     if (approval) approvals.set(seq, approval)
     const record = p.retained.get(seq)
     if (!record) continue
-    const content = (row.event.data as { content: { type: string; text?: string }[] }).content
-    if (content.some((b) => b.type !== 'text') && record.decision === 'protected')
-      invalid('protected non-text tool receipt')
+    const content = (row.event.data as { content: ContentBlock[] }).content
     const approved = new Map<string, number>()
     for (const evidence of approval?.evidence ?? []) {
       if (evidence.artifact) continue
@@ -378,6 +462,19 @@ export function receiptApprovals(p: Planning, blocks: readonly SourceBlock[], se
       spans.push(span.bytes)
       protectedSpans.set(b.id, spans)
     }
+    if (record.decision === 'protected')
+      for (const link of content) {
+        if (link.type === 'text') continue
+        const copy = approval && record.archiveState === 'verified' && inlineArchive(link, content, approval)
+        const source =
+          copy &&
+          byBlock
+            .get(`${seq}/${copy.block}`)
+            ?.find((b) => b.spanSha === copy.spanSha && b.bytes[0] === 0 && b.bytes[1] === copy.byteBounds[1])
+        if (!source) return invalid('protected non-text tool receipt')
+        // Preserve the whole approved text even if a smaller field was also declared.
+        protectedSpans.set(source.id, [source.bytes])
+      }
   }
   return { approvals, protectedSpans }
 }
@@ -560,48 +657,103 @@ function ledgerEffects({ p, blocks, expanded, approvals }: Issued) {
   return effects
 }
 
-export function summaryFacts(issued: Issued, text: string) {
-  const { p, blocks, plan } = issued
+// A number in brackets may be a data series, not a citation. Only treat an array
+// as data when a source cited on the same line actually contains that literal.
+function supportedEntry(issued: Issued, line: string, originals: Map<number, string>) {
+  const sources = [...line.matchAll(/\[(\d+)\]/gu)].map((m) => Number(m[1]))
+  if (sources.some((id) => !issued.citable.has(id))) return false
+  for (const [token] of line.matchAll(/\[\s*[+-]?\d[^\]\n]*\]/gu)) {
+    if (/^\[\d+\]$/u.test(token)) continue
+    if (!/^\[\s*[+-]?\d+(?:\.\d+)?%?(?:\s*,\s*[+-]?\d+(?:\.\d+)?%?)+\s*\]$/u.test(token)) return false
+    if (
+      !sources.some((id) => {
+        let value = originals.get(id)
+        if (value === undefined) {
+          value = original(issued.p.history, issued.blocks[id - 1]!)
+          originals.set(id, value)
+        }
+        return value.includes(token)
+      })
+    )
+      return false
+  }
+  return true
+}
+
+const MAX_SUMMARY_CITATIONS = 256
+
+// Validate the entire terminal before considering a partial set of independently cited lines.
+// Never guess a source number from the order of sections inside a pasted document.
+function citedText(
+  issued: Issued,
+  text: string,
+  selectLines: boolean,
+): { text: string; markers: number[]; limited?: boolean } {
+  const { plan } = issued
   if (Buffer.byteLength(text) > DEFAULT_JSON_DATA_MAX_BYTES)
     throw new CoreError('E_BUDGET', 'summary exceeds persistence budget', { recovery: 'output' })
   const matches = [...text.matchAll(/\[([0-9]+)\]/g)]
-  const ids = issued.citable
   const markers = [...new Set(matches.map((m) => Number(m[1])))]
-  {
-    const lang = promptLanguage(text)
-    const prose = text.replace(/`[^`\n]*`|\b[A-Z][A-Z0-9_-]*\b/gu, ' ')
-    const han = prose.match(/\p{Script=Han}/gu)?.length ?? 0
-    const words = prose.match(/\p{Script=Latin}+/gu)?.length ?? 0
-    if (
-      !text.trim() ||
-      !markers.length ||
-      matches.length > 256 ||
-      [...text.matchAll(/\[\s*[+-]?\d[^\]\n]*\]/gu)].some(([marker]) => !/^\[\d+\]$/.test(marker)) ||
-      matches.some((m) => !ids.has(Number(m[1])) || String(Number(m[1])) !== m[1]) ||
-      /\br1\.[0-9a-z]+\.\d+/i.test(text) ||
-      (plan.language === 'zh'
-        ? !han ||
-          han < words ||
-          (lang !== undefined && lang !== 'Chinese') ||
-          /^(?:#+\s*)?(?:goal|constraints|progress|key decisions|next steps|critical context|superseded decisions|unverified assumptions|gaps)\b/im.test(
-            text,
-          )
-        : han > words ||
-          !/\p{Script=Latin}/u.test(text) ||
-          (lang !== 'English' && !/^A\[\d+\]$/u.test(text)) ||
-          lang === 'Japanese' ||
-          lang === 'Korean')
-    )
-      throw new CoreError('E_ENVELOPE', 'summary violates source, language or visible text contract', {
-        recovery: 'format',
-      })
+  const lang = summaryProseLanguage(text)
+  const prose = text.replace(/`[^`\n]*`|\b[A-Z][A-Z0-9_-]*\b/gu, ' ')
+  const han = prose.match(/\p{Script=Han}/gu)?.length ?? 0
+  const words = prose.match(/\p{Script=Latin}+/gu)?.length ?? 0
+  if (
+    !text.trim() ||
+    !markers.length ||
+    (!selectLines && matches.length > MAX_SUMMARY_CITATIONS) ||
+    matches.some((m) => !Number.isSafeInteger(Number(m[1])) || String(Number(m[1])) !== m[1]) ||
+    /\br1\.[0-9a-z]+\.\d+/i.test(text) ||
+    (plan.language === 'zh'
+      ? !han ||
+        han < words ||
+        (lang !== undefined && lang !== 'Chinese') ||
+        /^(?:#+\s*)?(?:goal|constraints|progress|key decisions|next steps|critical context|superseded decisions|unverified assumptions|gaps)\b/im.test(
+          text,
+        )
+      : han > words ||
+        !/\p{Script=Latin}/u.test(text) ||
+        (lang !== 'English' && !/^A\[\d+\]$/u.test(text)) ||
+        lang === 'Japanese' ||
+        lang === 'Korean')
+  )
+    throw new CoreError('E_ENVELOPE', 'summary violates source, language or visible text contract', {
+      recovery: 'format',
+    })
+  const originals = new Map<number, string>()
+  const lines = text.split(/\r?\n/u)
+  const supported = lines.filter((line) => supportedEntry(issued, line, originals))
+  if (lines.length === supported.length && matches.length <= MAX_SUMMARY_CITATIONS) return { text, markers }
+  if (!selectLines)
+    throw new CoreError('E_ENVELOPE', 'summary cites an unknown source', { recovery: 'format' })
+
+  // Remove the entire entry, including its valid markers, when any source is unknown.
+  // Recheck the surviving text on its own, including its language and non-empty body.
+  const selected: string[] = []
+  let citations = 0
+  for (const line of supported) {
+    if (!/\p{L}/u.test(line) || !/\[\d+\][.!?。！？]*\s*$/u.test(line)) continue
+    citations += line.match(/\[\d+\]/gu)!.length
+    if (citations > MAX_SUMMARY_CITATIONS) break
+    selected.push(line)
   }
+  return {
+    ...citedText(issued, selected.join('\n'), false),
+    limited: citations > MAX_SUMMARY_CITATIONS,
+  }
+}
+
+export function summaryFacts(issued: Issued, raw: string, fromTerminal = false) {
+  const { p, blocks, plan } = issued
+  const { text, markers, limited } = citedText(issued, raw, fromTerminal)
   const gaps = new Set<string>()
   if (issued.excerpt) gaps.add('deterministic-excerpt')
+  if (text !== raw) gaps.add(limited ? 'citation-limit' : 'invalid-citation-omitted')
   const claims = text
     .replace(/([.!?。！？])([ \t]*(?:\[\d+\][ \t]*)+)/gu, '$2$1')
     .split(/[\n。！？]+|[.!?](?:\s+|$)/u)
-  if (claims.some((line) => line.trim() && !/\[\d+\]/.test(line))) gaps.add('unmarked-model-text')
+  if (!issued.excerpt && claims.some((line) => line.trim() && !/\[\d+\]/.test(line)))
+    gaps.add('unmarked-model-text')
   for (const seq of issued.expanded) {
     if (p.history.summaries.get(seq)?.summary.coverage.status === 'partial') gaps.add('partial-prior-summary')
     const data = p.history.rows.get(seq)?.event.data as {
@@ -623,7 +775,7 @@ export function summaryFacts(issued: Issued, text: string) {
   const omittedSources = blocks.filter((b) => !coverage.has(b.id)).map((b) => b.id)
   const effects = ledgerEffects(issued)
   const used = new Set([...markers, ...coreQuotes.map((q) => q.source), ...effects.map((e) => e.source)])
-  const sourceBlocks = blocks.filter((b) => used.has(b.id))
+  const sourceBlocks = blocks.filter((b) => used.has(b.id) || issued.snapshotSources?.has(b.id))
   if (omittedSources.length > 256) gaps.add('additional-omitted-sources')
   return {
     schema: 'agh.summary/1' as const,

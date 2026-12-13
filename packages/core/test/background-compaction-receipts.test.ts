@@ -3,7 +3,7 @@ import type { CostLedger } from '@agnes/extension-api/seams'
 import { contextTransportQuota } from '@agnes/host/testkit/context-quota'
 import { expect, it, vi } from 'vitest'
 import { backgroundCompaction } from '../src/loop/background-compaction.js'
-import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
+import { keepRawReceipt, recoverSummaryReceipts } from '../src/loop/late-receipt.js'
 import { namespacedInvocationId } from '../src/loop/scoped-side-call.js'
 import { barrier, cleanup, fixture, pressure, prompt, run } from './background-compaction-fixture.js'
 
@@ -345,10 +345,12 @@ it('corrects an old revoked accounting row once when the writer published a repl
   })
 })
 
-it.each(['before-open', 'after-open', 'at-query', 'before-abort'])(
+it.each(['before-open', 'after-open', 'at-query', 'before-abort', 'late-cache'])(
   'replays a spooled terminal %s without starting generation',
   async (timing) => {
     let flush: (() => void) | undefined
+    let deliverHits: () => void, deliverSplit: () => void
+    const lateCache = timing === 'late-cache'
     const f = await fixture({
       beforeReply(options, id) {
         if (timing !== 'before-abort') return
@@ -375,6 +377,23 @@ it.each(['before-open', 'after-open', 'at-query', 'before-abort'])(
       creditsPerUsd: 100,
       lateTerminal(options, id) {
         expect(options.signal.aborted).toBe(true)
+        if (lateCache) {
+          const report = options.observeTerminal!.observeLateUsage!
+          const terminal = {
+            attemptId: id,
+            provider: 'fixture',
+            account: 'fixture',
+            finishReasons: ['stop'],
+            inputTotal: 1000,
+            output: 100,
+          }
+          const withHits = { ...terminal, cachedRead: 200 }
+          deliverHits = () => report(withHits)
+          deliverSplit = () =>
+            report({ ...terminal, buckets: { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 } })
+          report(terminal)
+          return
+        }
         if (flush) {
           flush()
           return
@@ -396,7 +415,7 @@ it.each(['before-open', 'after-open', 'at-query', 'before-abort'])(
           },
         })
       },
-      sideModel: { cost: { input: 1, output: 1, cacheRead: 4, cacheWrite: 9 } },
+      sideModel: { cost: { input: 1, output: 1, cacheRead: 4, cacheWrite: lateCache ? 1 : 9 } },
     })
     const baseline = (await f.storage.scopeForChild('middle'))!.settledMicro
     const estimatedUsd = timing === 'after-open'
@@ -453,15 +472,36 @@ it.each(['before-open', 'after-open', 'at-query', 'before-abort'])(
         expect(store.pendingReceiptEffects(ownerId)).toEqual([])
         f.reply.release()
         await kept.promise
-        if (timing === 'at-query') await s.projectUI()
+        if (lateCache) {
+          // The first terminal lacks a priceable split. The store must retain it until
+          // the cumulative hit count arrives, even after totals were written to the ledger.
+          await s.catchUpSummaryReceipts!(true)
+          expect(store.pendingReceiptEffects(ownerId)).toHaveLength(1)
+          expect((await f.storage.scopeForChild('middle'))!.settledMicro).toBe(baseline)
+          deliverHits!()
+          await s.catchUpSummaryReceipts!(true)
+          expect(store.pendingReceiptEffects(ownerId)).toEqual([])
+          expect((await f.storage.scopeForChild('middle'))!.settledMicro - baseline).toBe(170000n)
+          const usage = await s.scan({ type: 'x/core/compaction-usage', limit: 4 })
+          expect(usage).toMatchObject([
+            { data: { inputTotal: 1000, output: 100 } },
+            { data: { cachedRead: 200, bucketSource: 'transport' } },
+          ])
+          expect(usage[1]?.data).not.toHaveProperty('buckets')
+          deliverSplit!()
+          deliverHits!()
+          await s.catchUpSummaryReceipts!(true)
+        } else if (timing === 'at-query') await s.projectUI()
         else await vi.advanceTimersByTimeAsync(1000)
       }
       await replayed.promise
-      expect((await f.storage.scopeForChild('middle'))!.settledMicro - baseline).toBe(250000n)
+      expect((await f.storage.scopeForChild('middle'))!.settledMicro - baseline).toBe(
+        lateCache ? 170000n : 250000n,
+      )
       expect(await s.scan({ type: 'x/core/compaction-disposition', order: 'desc', limit: 1 })).toMatchObject([
-        { data: { credits: 0.25 } },
+        { data: { credits: lateCache ? 0.17 : 0.25 } },
       ])
-      expect(await s.scan({ type: 'x/core/compaction-usage', limit: 2 })).toMatchObject([
+      expect(await s.scan({ type: 'x/core/compaction-usage', order: 'desc', limit: 1 })).toMatchObject([
         {
           data: {
             provider: 'fixture',
@@ -477,16 +517,42 @@ it.each(['before-open', 'after-open', 'at-query', 'before-abort'])(
         .filter((c) => c.purpose === 'side-call')
       const original = costs.find((c) => !c.adjustment)!
       expect(original.billing?.usdMicros).toBe(estimatedUsd ? 1100 : undefined)
-      const adjusted = costs.find((c) => c.adjustment)!
-      expect(adjusted.adjustment).toMatchObject({
-        usdMicrosDelta: estimatedUsd ? 1400 : 2500,
-        tokensDelta: { input: -300, output: 100, cacheRead: 200, cacheWrite: 100 },
+      const adjustments = costs.flatMap((c) => (c.adjustment ? [c.adjustment] : []))
+      expect(adjustments).toHaveLength(lateCache ? 2 : 1)
+      expect(adjustments[0]).toMatchObject({
+        usdMicrosDelta: lateCache ? 1700 : estimatedUsd ? 1400 : 2500,
         ...(!estimatedUsd ? { fillsBilling: true } : {}),
       })
+      expect(adjustments.at(-1)).toMatchObject({
+        tokensDelta: { input: -300, output: 100, cacheRead: 200, cacheWrite: 100 },
+      })
+      if (lateCache) expect(adjustments.at(-1)?.delta).toBeCloseTo(0, 12)
       const head = s.lastSeq
       await recoverSummaryReceipts(s, head)
       expect(s.lastSeq).toBe(head)
       expect(store.pendingReceiptEffects(ownerId)).toEqual([])
+      if (lateCache) {
+        // A duplicate receipt from another writer cannot downgrade a detailed split.
+        const [, hits] = await s.scan({ type: 'x/core/compaction-usage', limit: 3 })
+        const data = hits!.data as { effectId: string; attemptId: string }
+        // Read-count receipts originally used the plain attempt key.
+        store.keepReceipt(ownerId, data.effectId, data.attemptId, JSON.stringify(data))
+        await recoverSummaryReceipts(s, head)
+        expect(store.pendingReceiptEffects(ownerId)).toEqual([])
+        const replay = (cachedRead: number) => {
+          keepRawReceipt(
+            s,
+            { session: s.key, lane: s.lane, incarnation: s.d.log.contextIdentity!.incarnation },
+            { effectId: data.effectId, attemptIds: [data.attemptId] },
+            [s.ev('x/core/compaction-usage', { ...data, cachedRead }, { ignorable: true })],
+          )
+          return recoverSummaryReceipts(s, s.lastSeq)
+        }
+        await replay(200)
+        expect(store.pendingReceiptEffects(ownerId)).toEqual([])
+        await expect(replay(199)).rejects.toMatchObject({ code: 'E_RELATION' })
+        expect(s.lastSeq).toBe(head)
+      }
     } finally {
       vi.useRealTimers()
     }

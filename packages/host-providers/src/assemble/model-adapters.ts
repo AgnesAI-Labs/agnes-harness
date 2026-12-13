@@ -122,12 +122,20 @@ class CommunityWireAdapter extends WireAdapter {
           await iterator.return?.()
         })
         return {
-          next: () =>
-            lifecycle.run(async () => {
-              const result = await iterator.next()
-              if (result.done) await close()
-              return result
-            }, signal),
+          next: async () => {
+            let result: Awaited<ReturnType<typeof iterator.next>>
+            try {
+              result = await lifecycle.run(() => iterator.next(), signal)
+            } catch (error) {
+              // A rejected next() does not trigger AsyncIteratorClose. In particular,
+              // cancellation can mask a terminal yield before the adapter drains its
+              // transport. Start teardown now. The lifetime still owns cleanup failures.
+              void close().catch(() => undefined)
+              throw error
+            }
+            if (result.done) await close()
+            return result
+          },
           return: async () => {
             await close()
             return { done: true as const, value: undefined }

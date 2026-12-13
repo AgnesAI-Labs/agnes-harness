@@ -53,12 +53,17 @@ const lastText = async (session: SessionImpl) => {
   return JSON.stringify(row?.data)
 }
 
-it.each(['exact', 'mismatch', 'unknown'] as const)(
-  'binds clarified bytes and reconciles a %s receipt across reopen',
-  async (outcome) => {
+it.each([
+  ['exact', 'body'],
+  ['exact', 'target'],
+  ['mismatch', 'body'],
+  ['unknown', 'body'],
+] as const)(
+  'binds clarified bytes and reconciles a %s receipt across reopen (missing %s)',
+  async (outcome, missing) => {
     const executed: unknown[] = []
     const attempt = toolTurn('comment', args)
-    const forged = toolTurn('comment', { ...args, body: 'invented' })
+    const forged = toolTurn('comment', { ...args, [missing]: 'invented' })
     const previews: unknown[] = []
     let active: SessionImpl
     const { session, open } = await fixture(
@@ -89,10 +94,11 @@ it.each(['exact', 'mismatch', 'unknown'] as const)(
     )
     active = session
     session.onPreview((p) => previews.push(p))
-    await send(session, 'post to thread-7')
+    const clarify = `${missing}: ${args[missing]}`
+    await send(session, missing === 'body' ? 'post to thread-7' : `post ${JSON.stringify({ body })}`)
     expect(executed).toEqual([])
-    expect(await lastText(session)).toContain('specify body')
-    await send(session, 'body: ' + body)
+    expect(await lastText(session)).toContain(`specify ${missing}`)
+    await send(session, clarify)
     expect(executed).toEqual([args])
     expect(await lastText(session)).toContain(
       outcome === 'exact'
@@ -106,7 +112,7 @@ it.each(['exact', 'mismatch', 'unknown'] as const)(
     active = resumed
     cleanup.push(() => resumed.close())
     resumed.onPreview((p) => previews.push(p))
-    await send(resumed, 'body: ' + body)
+    await send(resumed, clarify)
     expect(executed).toEqual([args])
     await send(resumed, 'post ' + JSON.stringify(args))
     expect(executed).toEqual(outcome === 'unknown' ? [args] : [args, args])
@@ -121,6 +127,7 @@ it.each(['exact', 'mismatch', 'unknown'] as const)(
 it.each([
   'Read the existing status',
   'Copy “send the message” into this reply',
+  '请把“收到，谢谢”改成对客户的正式回复草稿。',
   '你好',
   'Hello',
   'What is 2+2?',
@@ -136,6 +143,21 @@ it.each([
   session.onPreview((p) => deltas.push(p.delta))
   await send(session, prompt)
   expect(deltas).toEqual(['visible'])
+})
+
+it('keeps a draft local even if the model attempts delivery, then accepts an explicit post', async () => {
+  const received: unknown[] = []
+  const draft = { target: 'thread-7', body: 'Thanks for the update.' }
+  const post = toolTurn('comment', draft)
+  const { session } = await fixture([post, textTurn(draft.body), post, textTurn(marker)], {
+    tool: writer(received),
+    action: roles,
+  })
+  await send(session, 'Draft a response for thread-7 thanking them for the update.')
+  expect(received).toEqual([])
+  expect(await lastText(session)).toContain(draft.body)
+  await send(session, 'post ' + JSON.stringify(draft))
+  expect(received).toEqual([draft])
 })
 
 it('dispatches an ordinary layered write under its normal tool policy', async () => {

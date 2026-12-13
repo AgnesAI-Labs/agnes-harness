@@ -191,6 +191,8 @@ describe('delegated child wire prefixes', () => {
         const model = fakeModel({ route: 'wire', id: 'fixture', api, baseUrl })
         const { host } = await createTestHost({
           dataDir,
+          // The child needs an authoritative quote for its inherited tree before it can send.
+          limits: { 'cost.credits_per_usd': 1 },
           packageDirs: { '@agnes/base': baseDir },
           disableSessionTitle: true,
           profileInputs: {

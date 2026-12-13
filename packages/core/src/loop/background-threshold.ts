@@ -14,7 +14,8 @@ import {
   currentCountAnchor,
   lastCacheHint,
 } from '../execution/turn/gate.js'
-import { ensureRuntimePreload, resolveModel } from '../execution/turn/inference.js'
+import { ensureRuntimePreload, resolveModel, turnLanguage } from '../execution/turn/inference.js'
+import { toolExchangeReserve, toolPlanningInput } from '../execution/turn/tool-result-records.js'
 import { HookBlockedError } from '../hooks/block.js'
 import { bindWire } from '../request/context-send.js'
 import { attemptProviderCount, matchesCalibration } from '../step/calibrate.js'
@@ -29,7 +30,7 @@ import {
   type Pressure,
 } from './background-compaction.js'
 import { measurePrimaryWire } from './background-primary-wire.js'
-import { claimedCompaction } from './late-receipt.js'
+import { claimedCompaction, TICKET_AUDIT } from './late-receipt.js'
 import { recoveryUnit } from './overflow-recovery.js'
 
 /**
@@ -52,6 +53,42 @@ export async function stopCompactionBudget(s: SessionImpl): Promise<StepOutcome>
     error: { code: 'BUDGET_EXCEEDED', message: 'The turn budget cannot fund compaction.' },
   })
   return { phase: 'terminal', reason: 'budget' }
+}
+
+/** A paid threshold job can be revoked by steering. Only a *delivered* new steer
+ * following that discard starts a new threshold input. Never reset the overflow resend. */
+async function thresholdUnit(s: SessionImpl, trigger: number, ph: CheckpointPhase) {
+  const unit = await recoveryUnit(s, trigger)
+  if (!ph.skipInboxOnce || !ph.skipAdmissionSeq) return unit
+  const steer = s
+    .surface()
+    .findLast((n) => n.kind === 'user' && (n.event.data as { kind?: string }).kind === 'steer')
+  if (!steer || steer.seq <= unit) return unit
+  const [end, claim] = await s.scan({
+    lane: s.lane,
+    fromSeq: unit,
+    toSeq: steer.seq,
+    type: [TICKET_AUDIT, 'x/core/compaction-takeover'],
+    order: 'desc',
+    limit: 2,
+  })
+  const discarded = end?.data as { sync?: boolean; reason?: string } | undefined
+  const prior = claim?.data as { opTrigger?: number; reason?: string } | undefined
+  if (
+    end?.type === TICKET_AUDIT &&
+    end.origin === 'system' &&
+    end.trust === 'trusted' &&
+    discarded?.sync &&
+    discarded.reason === 'stale' &&
+    claim?.type === 'x/core/compaction-takeover' &&
+    claim.origin === 'system' &&
+    claim.trust === 'trusted' &&
+    prior?.opTrigger === trigger &&
+    prior.reason === 'threshold' &&
+    claim.seq < ph.skipAdmissionSeq
+  )
+    return steer.seq
+  return unit
 }
 
 export async function thresholdCheckpoint(
@@ -157,6 +194,8 @@ export async function thresholdCheckpoint(
   if (!strict && (anchor || prepared) && pin && pin !== 'legacy') {
     try {
       const projection = await checkpointPrimaryWire(s)
+      if (ph.continuation === 'need_assistant')
+        pressure.reserve = Math.max(reserveTokens, toolExchangeReserve(s, projection.wire, projection.output))
       if (anchor && matchesCalibration(s, projection.wire, anchor)) {
         pressure.input = anchor.tokens
       } else {
@@ -164,7 +203,16 @@ export async function thresholdCheckpoint(
         bindWire(projection.wire, projection.history, projection.check)
         const count = await attemptProviderCount(s, projection.wire, pressure.input, s.ac.signal, false)
         projection.check()
-        if (count.kind === 'counted') pressure.input = count.count.tokens
+        if (count.kind === 'counted') {
+          pressure.input = toolPlanningInput(
+            s,
+            count.count,
+            contextWindow,
+            projection.output,
+            pressure.reserve,
+            reserveTokens,
+          )
+        }
       }
     } catch (error) {
       if (!(error instanceof CoreError && error.code === 'E_BUDGET')) throw error
@@ -182,7 +230,7 @@ export async function thresholdCheckpoint(
       s.compaction.shouldCompact({
         contextTokens: pressure.input,
         contextWindow,
-        reserveTokens,
+        reserveTokens: pressure.reserve,
         ...(cache ? { cache } : {}),
       })
   const revision = s.contextAbortRevision
@@ -223,13 +271,16 @@ export async function thresholdCheckpoint(
       }
       const notice = policy?.takeDegradation(op.meta.triggerSeq)
       if (notice) {
-        const reason = 'Background summary unavailable. The original conversation has been retained.'
+        const reason =
+          (await turnLanguage(s, s.turn!, op.meta.triggerSeq)) === 'Chinese'
+            ? '后台摘要不可用，本轮已保留原文。'
+            : 'Background summary unavailable. The original conversation has been retained.'
         try {
           await s.d.log.append(
             [
               s.ev(
                 'x/core/compaction-failed',
-                { reason, trigger: notice.trigger, ticketId: notice.ticket },
+                { reason, retainedNotice: reason, trigger: notice.trigger, ticketId: notice.ticket },
                 { ignorable: true },
               ),
               s.ev('user/message', { kind: 'runtime_context', content: [{ type: 'text', text: reason }] }),
@@ -254,7 +305,7 @@ export async function thresholdCheckpoint(
       continue
     }
     if (decision.choice === 'stop' && decision.reason === 'budget') return stopCompactionBudget(s)
-    const unit = policy?.producer ? await recoveryUnit(s, op.meta.triggerSeq) : op.meta.triggerSeq
+    const unit = policy?.producer ? await thresholdUnit(s, op.meta.triggerSeq, ph) : op.meta.triggerSeq
     const claimed =
       decision.choice === 'takeover' &&
       policy?.producer &&

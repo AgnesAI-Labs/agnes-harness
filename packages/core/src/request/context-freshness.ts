@@ -1,4 +1,5 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import type { ContentBlock } from '@agnes/protocol'
 import {
   hasAuthenticToolPolicyHash,
   hasTrustedToolCallProvenance,
@@ -6,16 +7,30 @@ import {
 } from '../registry/tool-policy.js'
 import type { SessionImpl } from '../step/session.js'
 import type { ContextHistory, PhysicalRow } from './context-history.js'
+import { callHeader } from './header-evidence.js'
+import type { RequestMessage } from './mint.js'
 
 const prefix = '[live context result freshness]\n'
+
+type FileRead = { callSeq: number; source: string; version: string; text: string; observedAt: string }
 
 export function receiptFreshness(s: SessionImpl, rows: ReadonlyMap<number, PhysicalRow>) {
   const now = s.d.clock()
   const freshReceipts = new Set<number>()
+  const fileReads = new Map<number, FileRead>()
+  const failedChecks = new Map<number, string>()
   const hints = new Map<number, { text: string; refreshTool?: string }>()
   const calls = new Map<
     number,
-    { id: string; seq: number; name: string; safe: boolean; fingerprint?: string }
+    {
+      id: string
+      seq: number
+      name: string
+      safe: boolean
+      fingerprint?: string
+      lastMutation: number
+      policyHash?: string
+    }
   >()
   const activeTurn = s.op()?.meta.turn
   let turnStart: number | undefined
@@ -38,25 +53,51 @@ export function receiptFreshness(s: SessionImpl, rows: ReadonlyMap<number, Physi
       seq: event.seq,
       name: d.name,
       safe,
+      lastMutation,
+      ...(d.policyHash ? { policyHash: d.policyHash } : {}),
       ...(d.definitionFingerprint ? { fingerprint: d.definitionFingerprint } : {}),
     })
     if (!safe) lastMutation = event.seq
   }
   for (const { event, origin } of rows.values()) {
     if (event.type !== 'tool/result') continue
+    const data = event.data as { toolUseId: string; isError?: boolean; content: ContentBlock[] }
+    const bound = calls.get(event.sourceEventSeqs?.[0] ?? -1)
+    const call = bound?.id === data.toolUseId && bound.seq < event.seq ? bound : undefined
+    const thisTurn = call && turnStart !== undefined && call.seq >= turnStart
+    if (thisTurn && call.safe && data.isError && event.origin === `tool:${call.name}`)
+      failedChecks.set(event.seq, call.name)
     const record = s.d.log.contextToolRetention(origin.lane, event.id, event.seq)
     if (!record || canonicalJson(origin) !== canonicalJson(record.origin)) continue
-    const { policy, observedAt } = record.stamp
-    const bound = calls.get(event.sourceEventSeqs?.[0] ?? -1)
-    const call = bound?.id === (event.data as { toolUseId: string }).toolUseId ? bound : undefined
+    const { policy, observedAt, refresh, sourceVersion, sourceKey } = record.stamp
+    const body = data.content[0]
+    // Core mints this descriptor only for admitted built-in reads. It binds the
+    // arguments, range and definition. Post-hook edits and partial views lose completeness.
     if (
-      call &&
-      turnStart !== undefined &&
-      call.seq < event.seq &&
-      call.seq >= turnStart &&
-      call.seq >= lastMutation &&
-      !(event.data as { isError?: boolean }).isError
-    ) {
+      call?.safe &&
+      call.name === 'read' &&
+      event.origin === 'tool:read' &&
+      event.trust === 'trusted' &&
+      !data.isError &&
+      body?.type === 'text' &&
+      refresh?.toolId === 'read' &&
+      policy.rereadCost === 'cheap' &&
+      sourceKey &&
+      refresh.resourceKey === sourceKey &&
+      sourceVersion &&
+      rows.has(event.seq - record.sourceOffset) &&
+      record.captureComplete &&
+      record.viewComplete &&
+      record.spanComplete
+    )
+      fileReads.set(event.seq, {
+        callSeq: call.seq,
+        source: sourceKey,
+        version: canonicalJson([refresh, sourceVersion, call.policyHash, call.lastMutation]),
+        text: body.text,
+        observedAt,
+      })
+    if (thisTurn && call.seq >= lastMutation && !data.isError) {
       freshReceipts.add(event.seq)
       continue
     }
@@ -82,7 +123,31 @@ export function receiptFreshness(s: SessionImpl, rows: ReadonlyMap<number, Physi
       ...(named && call.safe ? { refreshTool: call.name } : {}),
     })
   }
-  return { receiptHints: hints, freshReceipts }
+  return { receiptHints: hints, freshReceipts, fileReads, failedChecks }
+}
+
+/** Only shorten the newly rendered body. Keep every observation time, locator and
+ * reminder. If compaction removed its original, the first surviving read renders in full. */
+export function confirmRepeatedReads(history: ContextHistory, messages: RequestMessage[]) {
+  const originals = new Map<string, FileRead & { seq: number }>()
+  for (const { seq, content } of messages) {
+    const block = content[0]
+    if (block?.type !== 'tool_result') continue
+    if (block.isError) originals.clear()
+    const read = history.fileReads.get(seq)
+    if (!read || !block.text.startsWith(read.text)) continue
+    const header = callHeader(history, history.rows.get(read.callSeq)?.event)
+    if (!header?.some((d) => d.decision === 'auth-epoch' && d.reason === history.authEpoch)) continue
+    const prior = originals.get(read.source)
+    if (!prior || prior.version !== read.version || prior.text !== read.text) {
+      originals.set(read.source, { ...read, seq })
+      continue
+    }
+    if (prior.seq >= read.callSeq) continue
+    const time = new Date(prior.observedAt).toISOString()
+    const notice = `[Read verified. The same file version and complete text are visible in row ${prior.seq} (${time}).]\n`
+    if (notice.length < read.text.length) block.text = notice + block.text.slice(read.text.length)
+  }
 }
 
 /** Project the approved C3 receipt companion. Source keys and versions remain private.
@@ -92,9 +157,10 @@ export function observationFreshness(
   history: ContextHistory,
   visible: readonly number[],
   now: number,
+  admitted: readonly string[] = [],
 ) {
-  const visibleReceipts = new Set(visible)
   const selected = new Set(visible)
+  const summarizedTools = new Set<number>()
   const dependencies = new Map<string, number>()
   const unknown = new Set<number>()
   history.check()
@@ -137,8 +203,9 @@ export function observationFreshness(
       continue
     }
     for (const block of summary.sourceBlocks) {
-      if (canonicalJson(history.rows.get(block.origin.seq)?.origin) === canonicalJson(block.origin))
-        selected.add(block.origin.seq)
+      if (canonicalJson(history.rows.get(block.origin.seq)?.origin) !== canonicalJson(block.origin)) continue
+      selected.add(block.origin.seq)
+      if (block.role === 'tool') summarizedTools.add(block.origin.seq)
     }
     for (const dep of [...summary.modelBlock.deps, ...summary.sourceBlocks.flatMap((b) => b.deps)]) {
       const key = canonicalJson(dep.origin)
@@ -146,7 +213,9 @@ export function observationFreshness(
     }
   }
   const stale = new Map<number, string>()
+  const failures = new Map([...history.failedChecks].filter(([seq]) => selected.has(seq)))
   const refreshTools = new Set<string>()
+  let historicalOnly = false
   let sourceSeq = 0
   for (const { origin, event } of history.rows.values()) {
     if (event.type !== 'tool/result') continue
@@ -166,37 +235,55 @@ export function observationFreshness(
     const { stamp } = record
     const observed = Date.parse(stamp.observedAt)
     const age = stamp.policy.maxAgeMs
+    // A protected, transient receipt survives as evidence of what happened.
+    // It supplies neither a current value nor permission to replay its call.
+    const past = stamp.policy.volatility === 'transient' && summarizedTools.has(receipt)
     if (
+      !past &&
       stamp.policy.volatility !== 'volatile' &&
       (age === undefined || (Number.isFinite(observed) && now >= observed && now - observed < age))
     )
       continue
     if (history.freshReceipts?.has(receipt)) continue
+    historicalOnly ||= past
     const refreshTool = history.receiptHints?.get(receipt)?.refreshTool
-    if (refreshTool && !visibleReceipts.has(receipt)) refreshTools.add(refreshTool)
+    if (
+      refreshTool &&
+      stamp.refresh?.toolId === refreshTool &&
+      stamp.policy.rereadCost === 'cheap' &&
+      admitted.includes(refreshTool)
+    )
+      refreshTools.add(refreshTool)
     stale.set(
       receipt,
       sha256Hex(canonicalJson([event.id, stamp.sourceKey, stamp.sourceVersion, stamp.observedAt])),
     )
     sourceSeq = Math.max(sourceSeq, event.seq)
   }
-  const revision = sha256Hex(canonicalJson([[...stale], [...unknown]]))
+  for (const name of failures.values()) refreshTools.delete(name)
+  const revision = sha256Hex(
+    canonicalJson([[...stale], [...unknown], [...refreshTools], [...failures], historicalOnly]),
+  )
   const sample = [...stale.keys()].slice(-16).join(', ')
+  const advice = refreshTools.size ? ` (re-invoke ${[...refreshTools].slice(-8).join(', ')} if relevant)` : ''
   const observations = stale.size
-    ? `${stale.size} historical tool observations require a current source check. Recent receipt rows: ${sample}. Revision ${revision}.`
+    ? `${stale.size} historical tool observation${stale.size === 1 ? '' : 's'} (recent rows ${sample}). ` +
+      (historicalOnly
+        ? 'For a current value, check the corresponding authorized live source. If the check is missing or incomplete, the current value is unknown. Report prior values separately as history. Never repeat one-time queries or side effects.'
+        : 'Use already visible text for document facts and past observations. ' +
+          `Verify current state or explicit rechecks with authorized read-only tools${advice}. Never repeat side effects.`)
     : ''
   const text = [
     observations,
-    refreshTools.size
-      ? 'Before answering with a current value from the summary, re-invoke its source tool through normal admission: ' +
-        [...refreshTools].slice(-8).join(', ') +
-        '.'
+    failures.size
+      ? 'After a failed check, the current value is unknown until verified. Report earlier values separately. Retry only with new information.'
       : '',
     unknown.size ? 'Summary freshness is unknown because exact sources could not be established.' : '',
   ]
     .filter(Boolean)
     .join(' ')
   for (const seq of unknown) sourceSeq = Math.max(sourceSeq, seq)
+  for (const seq of failures.keys()) sourceSeq = Math.max(sourceSeq, seq)
   return {
     note: { prefix, text, dedup: { kind: 'latest' as const } },
     surface: { id: 'core:result-freshness', sourceSeq, revision },

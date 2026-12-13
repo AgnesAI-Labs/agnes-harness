@@ -17,6 +17,7 @@ import { Type } from '@sinclair/typebox'
 import { afterEach, expect, it, vi } from 'vitest'
 import { LoopEventRegistry } from '../src/loop/events.js'
 import { ToolRegistry } from '../src/registry/tools.js'
+import { CompactionRunner } from '../src/step/compaction.js'
 import type { SessionDeps } from '../src/step/session.js'
 import { fakeProvider, offlineBounds, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
@@ -253,14 +254,16 @@ it('publishes only the post-hook view and never restores removed evidence from q
   expect(JSON.stringify(receipts)).toContain('Reviewed result.')
 })
 
-it('binds freshness to the admitted read arguments and leaves the first observation fixed', async () => {
+it.each(['legacy', 'layered'] as const)('binds %s freshness to admitted read arguments', async (assembly) => {
   let rev = 0
+  const file = `opening\n${'任意'.repeat(2200)}\nmiddle\n${'x'.repeat(14000)}\nclosing`
   const tool: ToolDef = readTool(async () => ({
     structured: {
       version: 'unrelated-format',
       sourceObservation: { version: 'v' + ++rev, captureComplete: true, viewComplete: true },
     },
-    content: [{ type: 'text', text: 'value v' + rev }],
+    // Even the same rendered bytes need an independent delivery when the version changes.
+    content: [{ type: 'text', text: file }],
   }))
   tool.parameters = Type.Object({ path: Type.String(), save_to: Type.Optional(Type.String()) })
   tool.meta = { ...tool.meta, resultPolicy: { volatility: 'volatile', rereadCost: 'cheap', maxAgeMs: 0 } }
@@ -280,7 +283,7 @@ it('binds freshness to the admitted read arguments and leaves the first observat
   fsOps.preflight = async (path) => {
     await fsOps.stat(path)
   }
-  const { records, requests } = await run(
+  const { records, requests, session } = await run(
     tool,
     [
       toolTurn('read', { path: 'x' }),
@@ -289,7 +292,7 @@ it('binds freshness to the admitted read arguments and leaves the first observat
       textTurn('done'),
     ],
     { fsOps },
-    { builtin: true, assembly: 'legacy' },
+    { builtin: true, assembly },
   )
   expect(records.map((r) => r.stamp.sourceVersion)).toEqual(['v1', 'v2', 'v3'])
   expect(records.map((r) => r.decision)).toEqual(['require-source', 'require-source', 'inline'])
@@ -302,7 +305,163 @@ it('binds freshness to the admitted read arguments and leaves the first observat
   const observations = (n: number) => requests[n]!.messages.filter((m) => m.role === 'tool_result')
   expect(observations(2)[0]).toEqual(observations(1)[0])
   expect(JSON.stringify(observations(1))).not.toContain('unverified')
-  expect(JSON.stringify(observations(3)[0])).toContain('re-invoke read')
+  if (assembly === 'legacy') {
+    expect(JSON.stringify(observations(3)[0])).toContain('re-invoke read')
+    return
+  }
+  // A mutation invalidates both earlier reads. Only the tail can change after first delivery.
+  const prior = requests[2]!.messages
+  expect(observations(2)[1]!.content).toMatchObject([{ type: 'text', text: expect.stringContaining(file) }])
+  expect(requests[3]!.messages.slice(0, prior.length)).toEqual(prior)
+  const tail = JSON.stringify(requests[3]!.messages.slice(prior.length))
+  expect(tail).toContain('2 historical tool observations')
+  expect(tail.match(/re-invoke read/g)).toHaveLength(1)
+  expect(tail).toContain('read-only')
+  expect(tail).toContain('already visible')
+  expect(tail).toContain('Never repeat side effects')
+  await session.setToolFilter({ deny: ['read'] })
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'What is current?' }] })
+  await session.run({ until: 'turn-end', signal: new AbortController().signal })
+  const sent = requests[3]!.messages
+  expect(requests[4]!.messages.slice(0, sent.length)).toEqual(sent)
+  const next = JSON.stringify(requests[4]!.messages.slice(sent.length))
+  expect(next).toContain('3 historical tool observations')
+  expect(next).not.toContain('re-invoke read')
+  expect(next).toContain('Never repeat side effects')
+  for (const [i, receipt] of observations(4).entries())
+    expect((records[i] as { deliveredBytes?: number }).deliveredBytes).toBeGreaterThanOrEqual(
+      Buffer.byteLength(JSON.stringify(receipt)),
+    )
+})
+
+async function compactReceiptTurn(session: Awaited<ReturnType<typeof run>>['session'], lastReceipt: number) {
+  session.d.provider.count = async (wire) => {
+    const body = wire.messages[0]?.content[0]
+    const size = body?.type === 'text' ? Math.ceil(body.text.length / 4) : 0
+    return {
+      source: 'local-tokenizer',
+      modelSnapshot: 'offline',
+      tokens: Math.ceil(offlineBounds(wire)!.requestBytes / 4),
+      boundHash: wire.derivedHash,
+      contentTokens: { input: size, output: size },
+    }
+  }
+  session.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => false,
+      async compact(input) {
+        const end = input.conversation.findIndex((n) => n.seq === lastReceipt) + 1
+        return {
+          kind: 'replacement',
+          mode: 'summary',
+          range: [input.conversation[0]!.seq, input.conversation[end]!.seq],
+          text: 'The user asked to observe the source [1].',
+        }
+      },
+    },
+    onCompact: async () => {},
+  })
+  await session.requestCompaction({ actor, admissionId: 'replace-first' })
+  expect(await session.runCompaction()).toEqual({ phase: 'checkpoint' })
+}
+
+it('confirms only matching, visible complete file reads and retains each original observation', async () => {
+  const registered = (
+    await import(new URL('../../base/extensions/tools-core/src/index.ts', import.meta.url).href)
+  ).TOOLS_CORE as ToolDef[]
+  const read = registered.find((t) => t.name === 'read')!
+  const file = `intro\n${'a rather long line from a configuration file\n'.repeat(500)}old value`
+  const fsOps = testFsOps()
+  let source = file
+  fsOps.read = async () => {
+    if (!source) throw Object.assign(new Error('File disappeared'), { code: 'ENOENT' })
+    return new TextEncoder().encode(source)
+  }
+  const path = 'config'
+  const check = () => toolTurn('read', { path })
+  const scripts = [
+    check(),
+    textTurn('first '.repeat(1600)),
+    check(),
+    check(),
+    toolTurn('read', { path, offset: 1 }),
+    toolTurn('read', { path: 'copy' }),
+    textTurn('checked'),
+    check(),
+    textTurn('changed'),
+    check(),
+    textTurn('missing'),
+  ]
+  const { receipts, records, requests, log, session } = await run(
+    read,
+    scripts,
+    { fsOps },
+    {
+      builtin: true,
+      drive: async (s) => {
+        const finish = async () =>
+          expect((await s.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+            'completed',
+          )
+        await finish()
+        for (source of [file, file.replace('old value', 'new value'), '']) {
+          await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Check again.' }] })
+          await finish()
+        }
+      },
+    },
+  )
+  const views = requests.at(-1)!.messages.filter((m) => m.role === 'tool_result')
+  expect(views.map((m) => m.toolUseId)).toEqual(
+    receipts.map((e) => (e.data as { toolUseId: string }).toolUseId),
+  )
+  const texts = views.map((m) => (m.content[0] as { text: string }).text)
+  expect(texts).toHaveLength(7)
+  expect(texts[0]).toContain('old value')
+  for (const i of [1, 2]) {
+    const record = records[i]!
+    expect(texts[i]).toContain('same file version')
+    expect(texts[i]).toContain(`row ${receipts[0]!.seq}`)
+    expect(texts[i]).toContain(record.stamp.observedAt)
+    expect(texts[i]).not.toContain(record.stamp.sourceVersion)
+    expect(texts[i]!.length).toBeLessThan(texts[0]!.length / 10)
+    expect(JSON.stringify(receipts[i]!.data)).toContain('old value')
+    expect(log.contextRef('main', record.stamp.archive!)?.origin.seq).toBe(receipts[i]!.seq)
+    expect(texts[i]).toContain('[resource artifact://')
+  }
+  expect(texts[3]).toContain('old value')
+  expect(texts[4]).toContain('old value')
+  expect(texts[5]).toContain('new value')
+  expect(views[6]!.isError).toBe(true)
+  const afterFailure = JSON.stringify(requests.at(-1)!.messages.slice(-1))
+  expect(afterFailure).toContain('current value is unknown')
+  expect(afterFailure).not.toContain('re-invoke read')
+  for (const wire of requests) {
+    const shown = wire.messages.filter((m) => m.role === 'tool_result')
+    expect(shown).toEqual(views.slice(0, shown.length))
+  }
+  await compactReceiptTurn(session, receipts[0]!.seq)
+  expect(session.surface().some((n) => n.kind === 'summary')).toBe(true)
+  await session.run({ until: 'idle', signal: new AbortController().signal })
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'What was in the file?' }] })
+  expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+    'completed',
+  )
+  const after = requests.at(-1)!.messages.filter((m) => m.role === 'tool_result')
+  expect(after[0]!.toolUseId).toBe(views[1]!.toolUseId)
+  expect(JSON.stringify(after[0])).toContain('old value')
+  expect(JSON.stringify(after[1])).toContain(`row ${receipts[1]!.seq}`)
+  // A new authority may read the same history, but cannot inherit an earlier read confirmation.
+  vi.spyOn(session.d.historyAuthorizer!, 'authorize').mockReturnValue({
+    allow: true,
+    authEpoch: 'b'.repeat(64),
+  })
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Review the evidence.' }] })
+  expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+    'completed',
+  )
+  const reauthorized = requests.at(-1)!.messages.filter((m) => m.role === 'tool_result')
+  expect(JSON.stringify(reauthorized[1])).toContain('old value')
 })
 
 it('resolves the stamped alias to the verified final bytes in the receipt batch', async () => {
@@ -536,12 +695,12 @@ it.each(['first expiry', 'quota', 'resolve only', 'intersect'] as const)(
 
 it('keeps undeclared 8192 and 8193 byte observations inline across the Host archive threshold', async () => {
   let size = 8191
-  const { receipts, records, requests } = await run(
+  const { receipts, records, requests, session } = await run(
     readTool(async () => ({
       content: [{ type: 'text', text: 'm'.repeat(++size) }],
       structured: { version: 'wire-format' },
     })),
-    [toolTurn('read', {}), toolTurn('read', {}), textTurn('done')],
+    [toolTurn('read', {}), toolTurn('read', {}), textTurn('noted '.repeat(1200)), textTurn('done')],
   )
   for (const [i, r] of receipts.entries()) {
     const value = 'm'.repeat(i + 8192)
@@ -557,6 +716,53 @@ it('keeps undeclared 8192 and 8193 byte observations inline across the Host arch
       sourceVersion: null,
     })
   }
+  expect(records[1]).toMatchObject({ decision: 'protected', archiveState: 'verified' })
+  const signal = new AbortController().signal
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Keep working.' }] })
+  await session.run({ until: 'turn-end', signal })
+  await compactReceiptTurn(session, receipts[1]!.seq)
+  expect(session.surface().some((n) => n.kind === 'summary')).toBe(true)
+  await session.run({ until: 'idle', signal })
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Review both results.' }] })
+  expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
+  const quoted = requests
+    .at(-1)!
+    .messages.flatMap((m) => m.content.filter((b) => b.type === 'text' && b.text.includes('m'.repeat(8192))))
+  expect(quoted.map((b) => b.type === 'text' && b.text.match(/m{8192,}/)?.[0].length)).toEqual([8192, 8193])
+})
+
+it('refuses to replace a one-time receipt when an approved text attachment has no inline copy', async () => {
+  const extra = 'separate evidence'
+  const ref = { sha256: sha256Hex(extra), size: Buffer.byteLength(extra), mime: 'text/plain' }
+  const { session, log, records, receipts } = await run(
+    readTool(async () => ({
+      content: [
+        { type: 'text', text: 'inline evidence' },
+        { type: 'ref', ref },
+      ],
+    })),
+    [toolTurn('read', {}), textTurn('noted '.repeat(1200)), textTurn('done')],
+    {},
+    {
+      review: () => async () => ({
+        object: Buffer.from(extra),
+        codec: 'utf8',
+        block: 0,
+        bytes: [0, ref.size],
+        spanSha: ref.sha256,
+        current: () => true,
+      }),
+    },
+  )
+  expect(records[0]).toMatchObject({ decision: 'protected', archiveState: 'verified' })
+  expect(JSON.stringify(receipts[0])).toContain(ref.sha256)
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Keep working.' }] })
+  await session.run({ until: 'turn-end', signal: new AbortController().signal })
+  await compactReceiptTurn(session, receipts[0]!.seq)
+  expect(session.surface().some((n) => n.kind === 'summary')).toBe(false)
+  expect(JSON.stringify(await log.scan({ type: 'x/core/compaction-failed', limit: 3 }))).toContain(
+    'protected non-text tool receipt',
+  )
 })
 
 it('delivers typed evidence to the second hook and records that same reviewed result', async () => {
@@ -937,18 +1143,27 @@ it('delivers the source-capture notice and reports an unavailable required field
   ])
 })
 
-it('reuses the current route window after prior receipts enter reported usage', async () => {
+it.each([
+  [10, 19500],
+  // A primary request can use the compaction reserve when a threshold summary fails.
+  // Its small receipts still fit beside the next 1000-token output in this 32k window.
+  [25000, 2500],
+  // The following inference already includes the previous receipt in its input.
+  [30000, 800],
+])('reuses the current route window after %i reported input tokens', async (input, size) => {
   const preset = presetDefaults()
-  const text = 'w'.repeat(19500)
+  const text = 'w'.repeat(size)
+  const first = toolTurn('read', {})
+  first.find((e) => e.type === 'usage')!.tokens.input = input
   const { receipts, records, requests } = await run(
     readTool(async () => ({ content: [{ type: 'text', text }] })),
-    [toolTurn('read', {}), toolTurn('read', {}), textTurn('done')],
+    [first, toolTurn('read', {}), textTurn('done')],
     {
       preset: {
         ...preset,
         tools: { ...preset.tools, outputMaxBytes: 22000 },
         model: { ...preset.model, contextWindow: { primary: 32000 } },
-        compaction: { ...preset.compaction, reserveTokens: 4000 },
+        compaction: { ...preset.compaction, reserveTokens: 8000 },
       },
     },
   )
@@ -961,6 +1176,21 @@ it('reuses the current route window after prior receipts enter reported usage', 
       Buffer.byteLength(JSON.stringify(wire)),
     )
   }
+})
+
+it('protects a one-time observation and the next output when the compaction reserve is in use', async () => {
+  const preset = presetDefaults()
+  const observe = toolTurn('read', {})
+  const usage = observe.find((e) => e.type === 'usage')!.tokens
+  usage.input = 25000
+  const { records, requests } = await run(onceTool(), [observe, textTurn('done')], {
+    preset: { ...preset, model: { ...preset.model, contextWindow: { primary: 32000 } } },
+  })
+  const receipt = requests[1]!.messages.find((m) => m.role === 'tool_result')!
+  const available = 32000 - usage.input - usage.output - requests[1]!.sampling!.maxTokens!
+  expect(Buffer.byteLength(JSON.stringify(receipt))).toBeLessThanOrEqual(available)
+  expect(records[0]!.viewComplete).toBe(false)
+  expect(records[0]!.stamp.evidence).toMatchObject([{ spanSha: sha256Hex(once) }])
 })
 
 it('restores the admitted policy when the same tool package changes its fields and volatility', async () => {
@@ -979,19 +1209,36 @@ it('restores the admitted policy when the same tool package changes its fields a
   expect(records[0]?.stamp.evidence.map((e) => e.spanSha)).toEqual([sha256Hex(once)])
 })
 
-it('closes before execution when even the minimum result frame exceeds the budget', async () => {
-  const execute = vi.fn<ToolDef['execute']>(async () => ({ content: [] }))
-  const preset = presetDefaults()
-  const { receipts, log } = await run(
-    { ...onceTool(), execute },
-    [toolTurn('read', {})],
-    { preset: { ...preset, tools: { ...preset.tools, outputMaxBytes: 1 } } },
-    { reason: 'budget' },
-  )
-  expect(execute).not.toHaveBeenCalled()
-  expect(receipts).toEqual([])
-  expect(await log.scan({ type: 'x/core/tool-result-budget', limit: 4 })).toHaveLength(1)
-})
+it.each(['single', 'usage', 'measurement'] as const)(
+  'refuses the minimum frame over %s budget',
+  async (cap) => {
+    const execute = vi.fn<ToolDef['execute']>(async () => ({ content: [] }))
+    const preset = presetDefaults()
+    const call = toolTurn('read', {})
+    if (cap === 'usage') call.find((e) => e.type === 'usage')!.tokens.cacheRead = 30900
+    const { receipts, log } = await run(
+      { ...onceTool(), execute },
+      [call, textTurn('done')],
+      {
+        preset: {
+          ...preset,
+          model: { ...preset.model, contextWindow: { primary: 32000 } },
+          tools: cap === 'single' ? { ...preset.tools, outputMaxBytes: 1 } : preset.tools,
+        },
+      },
+      {
+        reason: 'budget',
+        beforeRun: async (s) => {
+          if (cap === 'measurement')
+            s.d.provider.localBounds = (wire) => ({ ...offlineBounds(wire)!, inputTokens: 30900 })
+        },
+      },
+    )
+    expect(execute).not.toHaveBeenCalled()
+    expect(receipts).toEqual([])
+    expect(await log.scan({ type: 'x/core/tool-result-budget', limit: 4 })).toHaveLength(1)
+  },
+)
 
 it('binds a pruned JSON archive to business bytes and skips a notice-only archive', async () => {
   const policy = { volatility: 'immutable', rereadCost: 'cheap' } as const
@@ -1714,18 +1961,42 @@ it.each([false, true])(
   },
 )
 
-it('bounds unavailable and dispatched exception receipts using the final message frame', async () => {
+it.each([true, false])('budgets replies after new input with current usage=%s', async (reported) => {
   const preset = presetDefaults()
   const max = 448
   const tool = readTool(async () => {
     throw new Error('failed '.repeat(4000))
   })
+  const previous = textTurn('finished')
+  previous.find((e) => e.type === 'usage')!.tokens.input = 30000
+  const first = toolTurn('read', {})
+  first.find((e) => e.type === 'usage')!.tokens.input = 25000
   const { receipts, log, requests } = await run(
     tool,
-    [toolTurn('absent', {}), toolTurn('read', {}), textTurn('done')],
-    { preset: { ...preset, tools: { ...preset.tools, outputMaxBytes: max } } },
+    [previous, first.filter((e) => reported || e.type !== 'usage'), toolTurn('absent', {}), textTurn('done')],
+    {
+      preset: {
+        ...preset,
+        model: { ...preset.model, contextWindow: { primary: 32000 } },
+        tools: { ...preset.tools, outputMaxBytes: max },
+      },
+    },
+    {
+      drive: async (s) => {
+        const signal = new AbortController().signal
+        expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+        await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: '新材料'.repeat(720) }] })
+        expect((await s.run({ until: 'turn-end', signal })).reason).toBe(reported ? 'completed' : 'budget')
+      },
+    },
   )
+  if (!reported) {
+    expect(receipts).toEqual([])
+    expect(await log.scan({ type: 'x/core/tool-result-budget', limit: 1 })).toHaveLength(1)
+    return
+  }
   expect(receipts).toHaveLength(2)
+  expect(JSON.stringify(requests.at(-1)!.messages)).toContain('unknown tool absent')
   for (const e of receipts) {
     const d = e.data as { toolUseId: string; deliveredBytes: number; isError: boolean }
     expect(d.isError).toBe(true)

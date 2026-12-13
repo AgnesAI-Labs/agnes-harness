@@ -1,3 +1,4 @@
+import type { Event } from '@agnes/core-common/types'
 import type { UINode } from '@agnes/protocol'
 import { clipUtf16 as clip } from './clip.js'
 
@@ -6,6 +7,7 @@ type NoticeNode = Extract<
   {
     kind:
       | 'contribute-conflict'
+      | 'user'
       | 'ledger-recovery'
       | 'tool-source-pending'
       | 'workspace-undo'
@@ -18,7 +20,21 @@ type NoticeNode = Extract<
  * turn started without because they were still connecting, a turn's file changes being undone, and
  * memory files changed outside the memory provider before an injection. A malformed row projects to nothing.
  */
-export function noticeNode(type: string, id: string, seq: number, data: unknown): NoticeNode | undefined {
+export function noticeNode(event: Event): NoticeNode | undefined {
+  const { type, id, seq, data } = event
+  if (type === 'x/core/compaction-failed') {
+    if (event.origin !== 'system' || event.trust !== 'trusted') return
+    const summary = (data as { retainedNotice?: unknown } | null)?.retainedNotice
+    if (typeof summary !== 'string' || !summary || summary.length > 256) return
+    return {
+      kind: 'user',
+      id,
+      seq,
+      origin: 'system',
+      system: { source: 'agnes/core', type: 'compaction-fallback', data: {}, summary },
+      content: [{ type: 'text', text: summary }],
+    }
+  }
   if (type === 'x/core/contribute-conflict') {
     const value = data as { key?: unknown; ops?: unknown } | null
     if (

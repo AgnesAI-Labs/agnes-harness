@@ -12,6 +12,7 @@ export {
   checkRetentionCut,
   type ToolRetentionData,
 } from './log/context-retention.js'
+export { readContextEvents } from './log/context-session.js'
 export * from './log/context-storage.js'
 export * from './log/fork-seed.js'
 export * from './log/integrity.js'

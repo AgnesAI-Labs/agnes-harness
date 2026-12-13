@@ -127,14 +127,22 @@ function renderItems(items: HistoryItem[], withSeq: boolean): string {
         withSeq && item.seq !== undefined
           ? `session ${item.sessionId} #${item.seq} ${item.type ?? ''}`
           : `session ${item.sessionId}`
-      return `${head}\ntitle: ${item.title}\nworkspace: ${item.workspace}\nmatch: ${item.snippet}`
+      // A session search groups hits by session. Preserve the locator for this hit,
+      // but never invent an event for a title-only match.
+      const event = !withSeq && item.seq !== undefined ? `\nevent: #${item.seq} ${item.type ?? ''}` : ''
+      const time = item.seq !== undefined && item.ts ? `\nrecorded: ${item.ts}` : ''
+      return `${head}\ntitle: ${item.title}\nworkspace: ${item.workspace}\nmatch: ${item.snippet}${event}${time}`
     })
     .join('\n\n')
 }
 
 function renderPage(page: HistoryPage, withSeq: boolean): string {
   if (page.items.length === 0) return 'No matching history.'
-  const body = renderItems(page.items, withSeq)
+  const body =
+    renderItems(page.items, withSeq) +
+    (withSeq
+      ? ''
+      : '\n\nOne match per session. Use session_event_read for a numbered hit or session_event_search with the session ID to check for later corrections.')
   return page.truncated || page.next ? `${body}\n\n${HISTORY_NARROW}` : body
 }
 
@@ -283,6 +291,7 @@ export function runSessionEventRead(
     const lines = [
       `event ${read.event.sessionId} #${read.event.seq} ${read.event.type}`,
       `freshness: ${scoped ? 'historical' : 'unknown'}\nversion: ${version}`,
+      ...(read.event.ts ? ['recorded: ' + read.event.ts] : []),
       read.event.body,
       ...(scoped ? ['generation: ' + index.generation()] : []),
     ]

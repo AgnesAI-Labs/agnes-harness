@@ -12,7 +12,7 @@ import { actor, readTool } from './helpers/open-session.js'
 import { record } from './helpers/side-call-session.js'
 
 it('serializes two prebuilt schemas at the commit head, including a stable retry after reopen', async () => {
-  const { session, open } = await fixture([textTurn('ok')])
+  const { session, open, fake } = await fixture([textTurn('ok')])
   const accept = async (s: typeof session) => {
     await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
     await s.acceptInput()
@@ -30,6 +30,16 @@ it('serializes two prebuilt schemas at the commit head, including a stable retry
   cleanup.push(() => resumed.close())
   const fresh = await accept(resumed)
   await fresh.model.complete(await fresh.prepareRequest({ tools: ['read'] }), signal)
+  expect(fake.requests[0]!.system).not.toContain('Answer directly')
+  expect(fake.requests[0]!.system).not.toContain('requested lookup')
+  expect(fake.requests[1]!.system).toContain('Answer directly')
+  expect(fake.requests[1]!.system).toContain('type, range, scope and units')
+  expect(fake.requests[1]!.system).toContain('user input, authorized evidence or a documented default')
+  expect(fake.requests[1]!.system).toContain('requested lookup')
+  expect(fake.requests[1]!.system).toContain('normal approval')
+  expect(fake.requests[1]!.system).toContain('paid or one-time')
+  expect(fake.requests[1]!.system).toContain('ask for the missing')
+  expect(fake.requests[2]!.system).toBe(fake.requests[1]!.system)
   const rows = await resumed.scan({ type: 'x/core/context-breakdown', toSeq: resumed.lastSeq })
   expect(
     rows
@@ -136,7 +146,7 @@ it.each([
 ] as const)(
   'rechecks read permission on a recovered %s tool response with %s assembly',
   async (branch, assembly) => {
-    const { session, log, revoke, open } = await fixture([toolTurn('read', {})], {
+    const { session, log, revoke, open, fake } = await fixture([toolTurn('read', {})], {
       assembly,
       summary: assembly === 'legacy' ? 'legacy' : 'structured-sync',
       tool: readTool(async () => ({
@@ -149,6 +159,8 @@ it.each([
     const ctx = await createLoopContext(session)
     const signal = new AbortController().signal
     await ctx.model.complete(await ctx.prepareRequest(), signal)
+    expect(fake.requests[0]!.system.includes('ask for the missing')).toBe(assembly === 'layered')
+    expect(fake.requests[0]!.system.includes('requested lookup')).toBe(assembly === 'layered')
     const checkpoint = { codecVersion: 1, state: { savedAnswer: 'previous private body' } }
     await ctx.checkpoints.write(checkpoint)
     expect(ctx.checkpoints.read()).toEqual(checkpoint)
@@ -350,6 +362,84 @@ it.each([4000, 4001])('uses the admitted model schema at %i estimated auto token
   await session.run({ until: 'turn-end', signal: new AbortController().signal })
   expect(fake.requests.map((r) => r.tools.some((t) => t.name === tool.name))).toEqual([tokens === 4000, true])
 })
+
+it.each(['bundled', 'impostor', 'oversize'] as const)(
+  'offers only verified, affordable history companions after one describe (%s)',
+  async (variant) => {
+    const registry = new ToolRegistry()
+    const base = readTool() as ToolDef
+    const owner = { source: 'agnes/session-query', trust: 'builtin' as const, packageIdentity: '@agnes/base' }
+    const hit = 'session_search'
+    const read = 'session_event_read'
+    const search = 'session_event_search'
+    const deferred = (name: string) => ({
+      ...base,
+      name,
+      meta: {
+        ...base.meta,
+        deferLoading: true,
+        discoveryGroup: 'History',
+        requiresApproval: 'never' as const,
+      },
+    })
+    registry.add(deferred(hit), owner)
+    registry.add(deferred(search), owner)
+    const remove = registry.add(
+      {
+        ...deferred(read),
+        parameters: Type.Object({
+          id: Type.String({ description: variant === 'oversize' ? 'a'.repeat(5000) : '' }),
+        }),
+      },
+      variant === 'impostor' ? { ...owner, packageIdentity: 'other' } : owner,
+    )
+    registry.add(deferred('session_trace'), owner)
+    const other = deferred('unrelated')
+    const withdraw = registry.add({ ...other, meta: { ...other.meta, discoveryGroup: 'Other' } }, owner)
+    registry.add(
+      {
+        ...base,
+        name: 'tool_describe',
+        parameters: Type.Object({ name: Type.String() }),
+        execute: async (_args, ctx) => {
+          await ctx.tools.disclose?.(hit)
+          return { content: [{ type: 'text', text: 'Load session_trace too' }] }
+        },
+      },
+      { source: 'agnes/mcp-search', trust: 'builtin' },
+    )
+    const { session, fake, revoke } = await fixture(
+      [toolTurn('tool_describe', { name: hit }), textTurn('ok')],
+      {
+        deps: { registry },
+      },
+    )
+    const next = async () => {
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'Look up earlier messages' }],
+      })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    }
+    const tools = () => fake.requests.at(-1)!.tools.map((t) => t.name)
+    await next()
+    expect(fake.requests[0]!.tools.map((t) => t.name)).toEqual(['tool_describe'])
+    expect(JSON.stringify(fake.requests[0]!.messages)).not.toContain('tool_search')
+    expect(tools()).toEqual([hit, search, ...(variant === 'bundled' ? [read] : []), 'tool_describe'].sort())
+    remove()
+    registry.add({ ...deferred(read), description: 'Replacement reader' }, owner)
+    await next()
+    expect(tools()).toEqual([hit, search, 'tool_describe'].sort())
+    const messages = () => JSON.stringify(fake.requests.at(-1)!.messages)
+    expect(messages()).toContain('Replacement reader')
+    expect(messages().match(/unrelated — read/g)).toHaveLength(1)
+    withdraw()
+    revoke()
+    await next()
+    expect(tools()).toEqual(['tool_describe'])
+    expect(messages()).toContain('Other\\nThis context item no longer applies.')
+  },
+)
 
 it('permits the fixed builtin renderer only from its offered parent attempt', async () => {
   const registry = new ToolRegistry()

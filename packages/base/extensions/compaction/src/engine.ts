@@ -1,5 +1,6 @@
 import type { CompactionEngine, CompactionPlan, HookPayloadMap } from '@agnes/extension-api'
 import { createCompactionThreshold } from '@agnes/extension-api'
+import { activeOpening, chooseCut } from './cut.js'
 import { buildCompactionPlan } from './plan.js'
 import { type CompactionQualityConfig, prepareCompaction, resolveCompactionQualityConfig } from './prepare.js'
 
@@ -37,7 +38,25 @@ export function createDefaultCompactionEngine(
               : input.beforeCompact
           const result = await plan(payload, { keepRecentTokens: input.budget.keepRecentTokens })
           if (prepared) return { ...prepared, fallbackPlan: result }
-          return result ? { kind: 'plan', plan: result } : null
+          if (!result) return null
+          // Offer Core a later boundary only for our own automatic plan. This
+          // belongs to the engine result, never to a hook's supplied plan.
+          if (
+            plan === buildCompactionPlan &&
+            input.contextPipeline &&
+            input.contextPipeline.summary !== 'legacy' &&
+            input.beforeCompact.reason === 'threshold'
+          ) {
+            const last = chooseCut(
+              input.beforeCompact.getSurface(),
+              0,
+              true,
+              activeOpening(input.conversation),
+            )
+            if (last && last.keepFromSeq !== result.keepFromSeq)
+              return { kind: 'plan', plan: result, completedThrough: last.summarizeRange[1] }
+          }
+          return { kind: 'plan', plan: result }
         },
       }
     },

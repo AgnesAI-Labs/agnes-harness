@@ -6,8 +6,6 @@ import type { CompactionModelPort, CompactionOutput } from '@agnes/extension-api
 import { childReceiptNarrative } from '../../child/receipts.js'
 import { HookBlockedError } from '../../hooks/block.js'
 import { sanitize, wrapUntrusted } from '../../request/derive.js'
-import { requirePrimaryRecount } from '../../request/projected-primary.js'
-import { quoteBudget } from '../../step/calibrate.js'
 import { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import {
@@ -18,19 +16,19 @@ import {
   finishCompaction,
   leaveWithoutEffect,
   rangePlan,
+  resumeAfterInput,
 } from './compaction-commit.js'
 import { engineInput, plannerPayload } from './compaction-input.js'
 import { renderStructured } from './compaction-producer.js'
-import { prepareProjectionContext, primaryProjection } from './compaction-projection.js'
+import { prepareProjectionContext } from './compaction-projection.js'
+import { checkThreshold, finishWithoutPlan, noFittingCut, retainOriginal } from './compaction-threshold.js'
 import {
   acceptedThreshold,
   compactionSettingsFor,
-  compactionTriggerTokens,
   contextBudgetError,
   contextTokens,
   contextWindowFor,
   fixedPrefixTokens,
-  lastCacheHint,
 } from './gate.js'
 import { ensureRuntimePreload, estimateTokens, resolveModel, surfaceToolCalls } from './inference.js'
 import {
@@ -57,6 +55,7 @@ import {
   summarizeWithRetry,
   summaryRange,
   type ToolCallForSummary,
+  takeInterruptedSummary,
 } from './compaction-summary.js'
 import { summaryInputTokens, summaryRequest } from './compaction-summary-request.js'
 
@@ -217,9 +216,11 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
       reserveTokens,
       calls,
     )
+  let optional = false
   if (planning && phase.reason === 'threshold') {
     const result = await checkThreshold(s, op, phase, planning)
-    if (result) return result
+    if (result === 'optional') optional = true
+    else if (result) return result
   }
   const payload = plannerPayload(
     surface,
@@ -235,6 +236,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     planning,
   )
   let plan: CompactionPlan | null
+  let completedThrough: number | undefined
   try {
     const { summaryLanguageFor: _language, ...hookPayload } = payload
     const selected = s.hooks.beforeCompact
@@ -276,6 +278,8 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     })
     if (choice && 'phase' in choice) return choice
     plan = choice
+    if (selected.kind === 'unhandled' && phase.reason === 'threshold' && output?.kind === 'plan')
+      completedThrough = (output as { completedThrough?: number }).completedThrough
   } catch (error) {
     if (error instanceof CoreError && (error.code === 'E_LANE_BUSY' || error.code === 'E_CLOSED')) throw error
     if (!s.op() && error instanceof CoreError && error.code === 'E_BUDGET')
@@ -287,6 +291,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
       }
     return leaveWithoutEffect(s, op, error instanceof Error ? error : String(error))
   }
+  if (!plan && planning && optional) return retainOriginal(s, op, phase, planning)
   if (!plan) return finishWithoutPlan(s, op, phase, planning, contextWindow, reserveTokens)
 
   return executePlan(
@@ -303,6 +308,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     contextWindow,
     reserveTokens,
     signal,
+    completedThrough,
   )
 }
 
@@ -335,79 +341,6 @@ async function selectOutput(
   }
 }
 
-async function checkThreshold(
-  s: SessionImpl,
-  op: OpStateObj,
-  phase: Attempt['phase'],
-  planning: Planning,
-): Promise<StepOutcome | undefined> {
-  try {
-    const reading = await primaryProjection(s, planning, planning.surface)
-    if (reading.tokens <= reading.room) {
-      requirePrimaryRecount(s)
-      await s.transition(
-        [],
-        currentCompaction(s, op, phase.resumeAfter as OpStatePhase, planning.stamps.abortRevision),
-      )
-      return { phase: 'checkpoint' }
-    }
-  } catch (error) {
-    if (planning.signal.aborted || s.op()?.control.status === 'cancel_requested')
-      return { phase: 'checkpoint' }
-    if (error instanceof CoreError && error.code === 'E_BUDGET')
-      return leaveWithoutEffect(s, op, error.message)
-    throw error
-  }
-}
-
-async function finishWithoutPlan(
-  s: SessionImpl,
-  op: OpStateObj,
-  phase: Attempt['phase'],
-  planning: Planning | undefined,
-  contextWindow: number,
-  reserveTokens: number,
-): Promise<StepOutcome> {
-  const structuredWindowExceeded = planning !== undefined && phase.reason !== 'requested'
-  const cache = lastCacheHint(s)
-  const triggerTokens = compactionTriggerTokens(s)
-  const stillOver =
-    acceptedThreshold(s, phase) ||
-    phase.reason === 'overflow' ||
-    structuredWindowExceeded ||
-    s.compaction.shouldCompact({
-      contextTokens: triggerTokens,
-      contextWindow,
-      reserveTokens,
-      ...(cache ? { cache } : {}),
-    })
-  if (stillOver) {
-    if (structuredWindowExceeded)
-      return leaveWithoutEffect(
-        s,
-        op,
-        new CoreError('E_BUDGET', 'no safe structured replacement fits the primary window', {
-          recovery: 'primary-window',
-        }),
-      )
-    const quoted = await quoteBudget(
-      s,
-      `${
-        phase.reason === 'overflow'
-          ? 'Provider rejected the request as too large'
-          : `context ${triggerTokens} tokens reached the ${contextWindow - reserveTokens}-token compaction threshold (${contextWindow}-token session budget, ${reserveTokens} reserved)`
-      }; no earlier messages can be safely compacted. Increase the context budget or reset it to automatic.`,
-    )
-    if (quoted !== 'ok') return { phase: 'terminal', reason: quoted.reason }
-  }
-  if (phase.reason === 'overflow') return leaveWithoutEffect(s, op, 'overflow cannot be compacted')
-  await s.transition(
-    [],
-    currentCompaction(s, op, phase.resumeAfter as OpStatePhase, planning?.stamps.abortRevision),
-  )
-  return { phase: 'checkpoint' }
-}
-
 async function executePlan(
   s: SessionImpl,
   op: OpStateObj,
@@ -422,6 +355,7 @@ async function executePlan(
   contextWindow: number,
   reserveTokens: number,
   signal: AbortSignal,
+  completedThrough: number | undefined,
 ): Promise<StepOutcome> {
   let replace: ReturnType<typeof summaryRange>
   try {
@@ -469,12 +403,18 @@ async function executePlan(
 
   if (planning) {
     try {
-      const result = await selectStructuredPlan(s, planning, attempt)
+      const result = await selectStructuredPlan(s, planning, attempt, completedThrough)
+      if ('phase' in result) return result
       Object.assign(attempt, result.attempt)
       plan = attempt.plan
       segments.push(result.segment)
     } catch (error) {
       if (error instanceof CoreError && (error.code === 'E_BUDGET' || error.code === 'E_ENVELOPE')) {
+        if (
+          error.code === 'E_BUDGET' &&
+          (error.detail?.recovery === 'primary-window' || error.detail?.recovery === 'visible-minimum')
+        )
+          return noFittingCut(s, op, planning, error)
         if ((error.detail as { recovery?: string } | undefined)?.recovery === 'window')
           return elide(s, attempt, 'compaction window', error.message)
         await s.diag('compaction-failed', {
@@ -601,21 +541,47 @@ async function executePlan(
 
   const selected = plan
   const attempts = await Promise.allSettled(
-    segments.map((segment) => summarizeWithRetry(s, selected, segment, calls, target, prefix, signal)),
+    segments.map(async (segment) => {
+      if (phase.reason === 'threshold') {
+        const draft = takeInterruptedSummary(s, segment)
+        if (draft) return draft
+      }
+      return summarizeWithRetry(s, selected, segment, calls, target, prefix, signal)
+    }),
   )
   if (segments[0]?.issued) attempt.issued = segments[0].issued
   return finishCompaction(s, attempt, effect, attempts, signal, op.meta.turn, contextWindow, reserveTokens)
 }
 
-async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attempt) {
+async function selectStructuredPlan(
+  s: SessionImpl,
+  p: Planning,
+  initial: Attempt,
+  completedThrough?: number,
+) {
   const from = p.surface.findIndex((n) => n.seq === initial.replace.start)
   const end = p.surface.findIndex((n) => n.seq === initial.replace.end)
   if (p.active < 0 || end >= p.active)
     throw new CoreError('E_ENVELOPE', 'selected range would mask the active turn')
   const prepare = async (attempt: Attempt) => {
+    const opSeq = s.opSeq()
     const issued = await issueStructured(s, p, attempt)
-    const segment = await renderStructured(s, issued, attempt)
-    return { attempt: { ...attempt, issued }, segment }
+    const proposal = { ...attempt, issued }
+    try {
+      const segment = await renderStructured(s, issued, attempt)
+      return { attempt: proposal, segment }
+    } catch (error) {
+      // A revoked provider count can surface as an unavailable budget reading.
+      if (
+        s.opSeq() === opSeq &&
+        error instanceof CoreError &&
+        (error.code === 'E_CAS' || error.code === 'E_BUDGET')
+      ) {
+        const step = await resumeAfterInput(s, proposal)
+        if (step) return step
+      }
+      throw error
+    }
   }
   const expected = (err: unknown): err is CoreError =>
     err instanceof CoreError && (err.code === 'E_BUDGET' || err.code === 'E_ENVELOPE')
@@ -642,6 +608,30 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
       return { ...initial, plan, replace: summaryRange(plan, p.surface) }
     } catch (error) {
       if (!(error instanceof CoreError && error.code === 'E_SURFACE_RANGE')) throw error
+    }
+  }
+  // Shortening leaves more of the old tail in the primary window. If even
+  // the measured minimum cannot fit, try the nearest later completed turn.
+  if (failure.detail?.recovery === 'primary-window' && completedThrough !== undefined) {
+    const last = p.surface.findIndex((n) => n.seq === completedThrough)
+    const closed = new Set(
+      [...s.state.completedTurns]
+        .filter(([seq, t]) => t.lane === s.lane && seq <= p.stamps.baseUpto)
+        .map(([, t]) => t.lastAssistantSeq),
+    )
+    for (let i = end + 1, probes = 1; i <= last && i < p.active && probes < 32; i++) {
+      const node = p.surface[i]!
+      if (node.pinned) break
+      if (!closed.has(node.seq) || p.surface[i + 1]?.kind !== 'user') continue
+      const next = subrange(from, i)
+      if (!next) continue
+      probes++
+      try {
+        return await prepare(next)
+      } catch (error) {
+        if (!expected(error)) throw error
+        if (error.detail?.recovery !== 'primary-window') break
+      }
     }
   }
   const shorten = async (start: number, limit: number) => {

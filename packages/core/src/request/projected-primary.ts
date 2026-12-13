@@ -16,7 +16,7 @@ import { preparedHistory } from './context-send.js'
 import type { DeriveOutput } from './derive.js'
 import { checkRequestBytes, fundedOutputLimit, inputBound } from './model-limits.js'
 
-const expected = new WeakMap<TurnMemory, { step: number; trigger: number; useCompactionReserve: boolean }>()
+const expected = new WeakMap<TurnMemory, { step: number; trigger: number; useOutputLimitOnly: boolean }>()
 
 // The replacement gets its real ledger seq at append. Compare all model-facing fields.
 export function projectionStamp({ derivedHash: _hash, ...body }: RequestBody) {
@@ -29,12 +29,19 @@ export function projectionSurfaceStamp(surface: readonly SurfaceNode[], replaceS
   )
 }
 
-export function requirePrimaryRecount(s: SessionImpl, useCompactionReserve = false) {
+export function requirePrimaryRecount(s: SessionImpl, useOutputLimitOnly = false) {
   const op = s.op()
-  if (s.turn && op) expected.set(s.turn, { step: op.step, trigger: op.meta.triggerSeq, useCompactionReserve })
+  if (s.turn && op) expected.set(s.turn, { step: op.step, trigger: op.meta.triggerSeq, useOutputLimitOnly })
 }
 
-function pendingReplacement(history?: ContextHistory) {
+/** Only the step whose original wire was retained can consume the recount. */
+export function primaryRecount(s: SessionImpl) {
+  const op = s.op()
+  const basis = s.turn && expected.get(s.turn)
+  return basis && op?.step === basis.step && op.meta.triggerSeq === basis.trigger ? basis : undefined
+}
+
+export function pendingReplacement(history?: ContextHistory) {
   if (!history?.summaries.size) return
   let pending: { seq: number; row: NonNullable<ReturnType<typeof history.summaries.get>> } | undefined
   for (const [seq, row] of history.summaries) pending = { seq, row }
@@ -73,9 +80,7 @@ export async function verifyProjectedPrimary(
 ) {
   if (wire.slot !== 'primary') return
   const op = s.op()
-  const basis = s.turn && expected.get(s.turn)
-  const original =
-    basis && op?.step === basis.step && op.meta.triggerSeq === basis.trigger ? basis : undefined
+  const original = primaryRecount(s)
   const history = preparedHistory(prepared)
   const pins = s.d.log.contextIdentity?.metadata.contextPipeline
   if (pins && pins.summary !== 'legacy' && !history)
@@ -122,12 +127,13 @@ export async function verifyProjectedPrimary(
     proof.routeFingerprint === route &&
     proof.wireStamp === stamp &&
     proof.surfaceStamp === projectionSurfaceStamp(surface, pending?.seq)
+  const capacity = () => Math.min(contextWindowFor(s, wire.route, wire.model), record.contextWindow)
   const room = () => {
-    const window = Math.min(contextWindowFor(s, wire.route, wire.model), record?.contextWindow ?? Infinity)
+    const window = capacity()
     if (!Number.isSafeInteger(window) || window <= 0) return fail()
     return (
       window -
-      (pending || (original && !original.useCompactionReserve)
+      (pending || (original && !original.useOutputLimitOnly)
         ? Math.max(output, proof?.reserve ?? 0, compactionSettingsFor(s, window).reserveTokens)
         : output)
     )
@@ -166,5 +172,5 @@ export async function verifyProjectedPrimary(
       fail()
   }
   check()
-  return check
+  return { check, window: { input: tokens, limit: capacity() - output } }
 }

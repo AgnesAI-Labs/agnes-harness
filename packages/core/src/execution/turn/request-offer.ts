@@ -1,33 +1,15 @@
-import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
 import { CoreError, type Event, type EventInput } from '@agnes/core-common/types'
 import { disclosureIdentity } from '../../registry/tool-membership.js'
 import type { RegisteredTool } from '../../registry/tools.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
+import { callHeader, headerEvidence } from '../../request/header-evidence.js'
 import { modelVisibleTool } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 
 export { disclosureIdentity } from '../../registry/tool-membership.js'
-
-export function headerEvidence(history: ContextHistory, seq: number | undefined) {
-  if (!seq) return
-  const header = history.rows.get(seq)
-  const note = history.rows.get(seq - 1)
-  if (
-    header?.origin.incarnation !== history.incarnation ||
-    header.event.type !== 'request/header' ||
-    header.event.origin !== 'system' ||
-    header.event.trust !== 'trusted' ||
-    note?.origin.incarnation !== history.incarnation ||
-    note.event.type !== 'x/core/context-breakdown' ||
-    note.event.origin !== 'system' ||
-    note.event.trust !== 'trusted'
-  )
-    return
-  const hash = (header.event.data as { derived_hash: string }).derived_hash
-  return (note.event.data as ContextBreakdownDiag).diagnostics?.filter((d) => d.requestHash === hash)
-}
+export { callHeader, headerEvidence } from '../../request/header-evidence.js'
 
 export function headerImageInput(s: SessionImpl, history: ContextHistory | undefined, seq?: number) {
   if (!usesLayeredAssembly(s)) return s.computerUseAllowed()
@@ -42,10 +24,6 @@ export function callImageInput(s: SessionImpl, history: ContextHistory | undefin
 
 export function bindCallRows(rows: EventInput[], headerSeq: number) {
   for (const row of rows) if (row.type === 'tool/call') row.sourceEventSeqs = [headerSeq]
-}
-
-export function callHeader(history: ContextHistory, call?: Event) {
-  return call?.sourceEventSeqs?.length === 1 ? headerEvidence(history, call.sourceEventSeqs[0]) : undefined
 }
 
 // Only Core holding the active parent attempt can attach the physical header to a nested invocation.

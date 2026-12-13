@@ -8,7 +8,7 @@ import { createLoopContext } from '../src/loop/ports.js'
 import { ToolRegistryView } from '../src/registry/tool-allow.js'
 import { AUTO_DEFER_MAX_TOOLS, ToolRegistry } from '../src/registry/tools.js'
 import { type LayerInput, layeredAssembly } from '../src/request/context-layers.js'
-import { deferredToolsSection } from '../src/request/deferred-tools.js'
+import { deferredToolsSection, layeredDeferredTools } from '../src/request/deferred-tools.js'
 import type { RequestHeaderData } from '../src/request/derive.js'
 import { sanitize } from '../src/request/envelope.js'
 import { liveContextNotes } from '../src/request/live-context.js'
@@ -593,14 +593,17 @@ it('preserves every name of a small group when the layered catalog folds a large
     meta: { ...tool.meta, deferLoading: true, discoveryGroup: 'large' },
   }))
   defs.push({ ...defs[0]!, name: 'history_read', meta: { ...defs[0]!.meta, discoveryGroup: 'history' } })
-  const section = deferredToolsSection(defs, true)!
-  const [note] = liveContextNotes([section], [])
-  expect(Buffer.byteLength(sanitize(note!.prefix + note!.text))).toBeLessThanOrEqual(8192)
-  const text = section.text
+  const catalog = () => layeredDeferredTools([...defs, { ...tool, name: 'tool_search' }])
+  const sections = catalog()
+  const text = liveContextNotes(sections, [])
+    .map((note) => sanitize(note.prefix + note.text))
+    .join('')
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8192)
   expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(8192)
   expect(text).toContain('history_read')
   expect(text).toContain('omitted 600 deferred tools; use tool_search')
-  expect(deferredToolsSection(defs.reverse(), true)?.text).toBe(text)
+  defs.reverse()
+  expect(catalog()).toEqual(sections)
 })
 
 it('plans only admitted schemas and advances epochs from the last committed observation', () => {

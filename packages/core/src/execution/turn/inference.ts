@@ -65,7 +65,7 @@ import { beforeLoopModelRequest, loopEventContext } from '../../loop/events.js'
 import { loopRequestHistory, loopTailNote, withLoopSampling } from '../../loop/request-options.js'
 import type { Contribution, Merged } from '../../request/contribute.js'
 import { mergeContributions } from '../../request/contribute.js'
-import { deferredToolsSection } from '../../request/deferred-tools.js'
+import { deferredToolsSection, layeredDeferredTools } from '../../request/deferred-tools.js'
 import {
   type DeriveInput,
   type DeriveOutput,
@@ -84,6 +84,7 @@ import {
   withExperienceRows,
 } from '../../request/experience.js'
 import { experienceForRequest } from '../../request/experience-room.js'
+import { historyLocationNote } from '../../request/history-locations.js'
 import { fitsPrimaryBounds, inputBound, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { verifyProjectedPrimary } from '../../request/projected-primary.js'
@@ -119,7 +120,7 @@ import { surfaceProducers } from './message-producers.js'
 import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
-import { loadedToolNames, restoreToolDisclosure } from './tool-disclosure.js'
+import { restoreToolDisclosure } from './tool-disclosure.js'
 import { turnLimitSection, turnTimeNote } from './turn-limits.js'
 import { unattendedNote } from './unattended-policy.js'
 import { closingRequest, prepareClosingRequest, settleClosing } from './wrap-up.js'
@@ -253,7 +254,7 @@ export async function assembleRequestPrefix(
   durableSections?: Merged['sections'],
 ): Promise<{
   merged: Merged
-  catalogText: string
+  catalogSections: Merged['sections']
   disclosed: DeriveInput['disclosed']
   additionalContext: string
   untrustedContext: string
@@ -280,8 +281,9 @@ export async function assembleRequestPrefix(
     : ctx.snapshot.defs
   const permission = layered && history && permissionSection(history)
   if (permission) contribs.push({ op: 'core:context-permission', promptSections: [permission] })
-  const deferred = deferredToolsSection(catalog, layered)
-  if (deferred) contribs.push({ op: 'core:deferred-tools', promptSections: [deferred] })
+  const legacy = layered ? undefined : deferredToolsSection(catalog)
+  const catalogSections = legacy ? [legacy] : layered ? layeredDeferredTools(catalog) : []
+  if (catalogSections.length) contribs.push({ op: 'core:deferred-tools', promptSections: catalogSections })
   const memory = await promptMemory(s, t, ctx.state?.meta.turn ?? 0, mode === 'projection')
   if (memory) {
     contribs.push({
@@ -372,7 +374,7 @@ export async function assembleRequestPrefix(
   })
   return {
     merged,
-    catalogText: deferred?.text ?? '',
+    catalogSections,
     disclosed,
     additionalContext: hookContext.additionalContext,
     untrustedContext: hookContext.untrustedContext,
@@ -527,8 +529,15 @@ export async function prepareInferenceRequest(
   // list it reads off `ctx` are already resolved, so an Operation here sees exactly what is about to
   // go out rather than having to recompute either one itself.
   await runSlot(s, 'before-inference', ctx)
-  const { merged, catalogText, disclosed, additionalContext, untrustedContext, preloaded, memoryRevision } =
-    await assembleRequestPrefix(s, ctx, op.meta.triggerSeq, history)
+  const {
+    merged,
+    catalogSections,
+    disclosed,
+    additionalContext,
+    untrustedContext,
+    preloaded,
+    memoryRevision,
+  } = await assembleRequestPrefix(s, ctx, op.meta.triggerSeq, history)
   const identity = s.d.log.contextIdentity
   // A loop's own message list is not the ledger surface, so a row written for it would never be read.
   // With a context-history cut the note stays in the request batch instead.
@@ -544,7 +553,7 @@ export async function prepareInferenceRequest(
     history,
     merged,
     inlineImageModel,
-    catalogText,
+    catalogSections,
     memoryRevision,
     surface.map((node) => node.seq),
   )
@@ -578,6 +587,17 @@ export async function prepareInferenceRequest(
   const stamp = options.messages || isChildSession(s) ? undefined : experienceStamp(s)
   const experience = stamp ? await experienceForRequest(s, surface, options === PRIMARY, stamp) : []
   if (!Array.isArray(experience)) return experience
+  const location =
+    assembly && slot === 'primary' && !options.messages
+      ? await historyLocationNote(
+          s,
+          history,
+          surface,
+          op.meta.triggerSeq,
+          assembly.plan.offered,
+          assembly.deferred,
+        )
+      : undefined
   let out = deriveRequest({
     history,
     ...(history && !options.messages ? { hookData: untrustedContext } : {}),
@@ -618,7 +638,10 @@ export async function prepareInferenceRequest(
     ],
     ...(requestMedia ? { media: requestMedia, mediaSessionKey: s.key } : {}),
     ...(auxiliaryVision ? { auxiliaryVision } : {}),
-    ...(turnTime ? { requestNotes: [{ prefix: TURN_TIME_PREFIX, text: turnTime }] } : {}),
+    requestNotes: [
+      ...(turnTime ? [{ prefix: TURN_TIME_PREFIX, text: turnTime }] : []),
+      ...(location ? [location] : []),
+    ],
     ...(tailNote ? { tailNote } : {}),
   })
   out = withExperienceRows(s, out)
@@ -683,6 +706,7 @@ export async function admitInferenceRequest(
       output: DeriveOutput
       wire: WireBody
       inputTokens?: number
+      window?: { input: number; limit: number }
       calibration: Awaited<ReturnType<typeof countCalibration>>
     }
   | StepOutcome
@@ -866,10 +890,10 @@ export async function admitInferenceRequest(
     await releaseTreeReservation(s, owner)
     return finishAborted(s)
   }
-  let check: (() => void) | undefined
+  let projection: Awaited<ReturnType<typeof verifyProjectedPrimary>>
   try {
     checkStrictPrimarySend(s, wire, initial.notes)
-    check = await verifyProjectedPrimary(s, wire, initial, cal.attempt ?? earlyCount, hostImages.tokens)
+    projection = await verifyProjectedPrimary(s, wire, initial, cal.attempt ?? earlyCount, hostImages.tokens)
   } catch (error) {
     await releaseTreeReservation(s, owner)
     if (!(error instanceof CoreError && error.code === 'E_BUDGET')) throw error
@@ -878,11 +902,12 @@ export async function admitInferenceRequest(
   }
   admittedAssembly(initial, out)
   bindToolAvailability(initial, wire)
-  bindPreparedWire(wire, initial, check)
+  bindPreparedWire(wire, initial, projection?.check)
   bindPrimaryPermit(owner, wire)
   return {
     output: out,
     wire,
+    ...(projection ? { window: projection.window } : {}),
     ...(imageCount ? { inputTokens: admittedInputTokens(wire, earlyCount) } : {}),
     calibration: cal,
   }
@@ -1276,7 +1301,8 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
         { origin: 'model' },
       ),
     )
-    const planned = await planModelToolCalls(s, t, calls, offered, truncated, events)
+    const measured = execution.receiptWindow(admitted.window)
+    const planned = await planModelToolCalls(s, t, calls, offered, truncated, events, measured)
     if (usesLayeredAssembly(s)) bindCallRows(events, headerSeq)
     events.push(...deviations, ...execution.rows('ok', false))
     if (!planned) {

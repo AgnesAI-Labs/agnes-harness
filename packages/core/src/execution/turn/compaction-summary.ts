@@ -8,7 +8,7 @@ import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import type { Billing, InferenceEvent, RequestBody } from '@agnes/protocol'
 import { reserveTreeBudgetHandle, type TreeReservationHandle } from '../../child/runtime-budget.js'
 import { summaryPrice } from '../../child/runtime-budget-quote.js'
-import { recordSyncTicketEnd } from '../../loop/late-receipt.js'
+import { syncTicketEnd } from '../../loop/late-receipt.js'
 import {
   type PaidBinding,
   reservePaidAttempt,
@@ -19,16 +19,17 @@ import { deriveRequest, requestMemoryRevision } from '../../request/derive.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
 import { fundedOutputLimit } from '../../request/model-limits.js'
 import { primaryPriceGate } from '../../request/primary-price-gate.js'
+import { modelToolSchema, toolSchemaHash } from '../../request/tool-schema.js'
 import { attemptProviderCount, quoteBudget } from '../../step/calibrate.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
-import type { SessionImpl, TurnEndReason } from '../../step/session.js'
+import type { SessionImpl, TurnEndReason, TurnMemory } from '../../step/session.js'
 import { inferenceAssembly } from './compaction-projection.js'
 import { recordSummaryUsage, summaryEvidence } from './compaction-receipt.js'
 import { classify, recordSummaryIntent, thrownFailure } from './compaction-summary-attempt.js'
 import { summaryInputTokens, summaryRequest, supportedThinking } from './compaction-summary-request.js'
 import { contextWindowFor } from './gate.js'
 import { assembleRequestPrefix, estimateTokens, resolveModel } from './inference.js'
-import { type Issued, issueStructured } from './structured-compaction.js'
+import { type Issued, issueStructured, surfaceStamp } from './structured-compaction.js'
 
 export { summaryRequest } from './compaction-summary-request.js'
 
@@ -70,17 +71,21 @@ export const FAILURE_ORDER: readonly SummaryFailure[] = [
   'retryable',
 ]
 
-const completed = new WeakMap<
-  Issued,
-  { ticket: Issued['plan']['ticket']; segment: number; requestHash: string; text: string; attemptId: string }
->()
+type Terminal = {
+  ticket: Issued['plan']['ticket']
+  segment: number
+  requestHash: string
+  attemptId: string
+  result: SummaryResult
+}
+const completed = new WeakMap<Issued, Terminal>()
 export function hasSyncTerminal(issued: Issued, text: string) {
   const proof = completed.get(issued)
   return (
     !!proof &&
     proof.ticket === issued.plan.ticket &&
     proof.segment === 0 &&
-    proof.text === text &&
+    proof.result.text === text &&
     proof.requestHash === issued.requestHash &&
     issued.attemptIds.length === 1 &&
     proof.attemptId === issued.attemptIds[0]
@@ -88,6 +93,8 @@ export function hasSyncTerminal(issued: Issued, text: string) {
 }
 
 export type SummaryResult = {
+  generation?: { wireHash: string; sentHash: string }
+  reused?: { ticketId: string; attemptId: string; sentHash: string }
   wireReasoningEffort?: string
   reconciledLength?: boolean
   text: string
@@ -102,6 +109,110 @@ export type SummaryResult = {
   failure?: SummaryFailure
   /** Why `failed`, when known; lands in `x/core/compaction-failed.reason`. */
   cause?: string
+}
+
+// Keep only a settled terminal, never the old projection, history or append closure.
+// The next threshold plan consumes the slot even on a miss. A new turn cannot see it.
+const interrupted = new WeakMap<
+  TurnMemory,
+  {
+    terminal: Terminal
+    nextIssueSeq: number
+    basis: string
+    tail: string
+    length: number
+    currentEpoch(): boolean
+  }
+>()
+
+function generationBasis(issued: Issued) {
+  const { ticket, ...spec } = issued.plan
+  // The admission counter, ledger cut and ticket sequence advance when steering.
+  const { admittedInputStamp: _stamp, baseUpto: _cut, issueSeq: _seq, ...sources } = ticket
+  const primary = issued.p.primary
+  if (!primary || !issued.minimumOutput) return
+  return sha256Hex(
+    canonicalJson([
+      sources,
+      spec,
+      issued.minimumOutput,
+      primary.routeStamp,
+      primary.input.memoryRevision ?? null,
+      toolSchemaHash(primary.input.disclosed.map(modelToolSchema)),
+      primary.input.merged.sections,
+      [...issued.p.history.receiptHints],
+    ]),
+  )
+}
+
+/** Called only after the foreground writer has closed the old ticket as stale. */
+export function rememberInterruptedSummary(s: SessionImpl, issued: Issued) {
+  if (!s.turn || s.turn.ledgerFailed) return
+  const terminal = completed.get(issued)
+  if (!terminal) {
+    // A second steer can revoke the next plan during its count, before it
+    // acquired any result. Only an uninterrupted chain of equivalent plans qualifies.
+    const prior = interrupted.get(s.turn)
+    if (
+      !issued.attemptIds.length &&
+      prior?.nextIssueSeq === issued.plan.ticket.issueSeq &&
+      prior.basis === generationBasis(issued)
+    )
+      prior.nextIssueSeq++
+    return
+  }
+  if (!terminal.result.generation || !hasSyncTerminal(issued, terminal.result.text)) return
+  const basis = generationBasis(issued)
+  if (!basis) return
+  interrupted.set(s.turn, {
+    terminal,
+    nextIssueSeq: terminal.ticket.issueSeq + 1,
+    basis,
+    tail: issued.p.tail,
+    length: issued.p.surface.length,
+    currentEpoch: issued.p.history.currentEpoch,
+  })
+}
+
+export function takeInterruptedSummary(s: SessionImpl, segment: SummarySegment) {
+  const turn = s.turn
+  const prior = turn && interrupted.get(turn)
+  if (!turn || !prior) return
+  interrupted.delete(turn)
+  const { issued, frozen } = segment
+  if (turn.ledgerFailed || !issued || !frozen || !prior.currentEpoch()) return
+  const { terminal } = prior
+  const { ticket } = issued.plan
+  const { surface } = issued.p
+  const appended = surface.slice(prior.length)
+  const { generation } = terminal.result
+  if (
+    !generation ||
+    ticket.issueSeq !== prior.nextIssueSeq ||
+    ticket.admittedInputStamp <= terminal.ticket.admittedInputStamp ||
+    (appended.at(-1)?.seq ?? 0) <= s.latestAdmissionSeq ||
+    appended.some((n) => n.kind !== 'user' || (n.event.data as { kind?: string }).kind !== 'steer') ||
+    surfaceStamp(surface.slice(0, prior.length)) !== prior.tail ||
+    generationBasis(issued) !== prior.basis ||
+    issued.requestHash !== terminal.requestHash ||
+    sha256Hex(canonicalJson(frozen.wire)) !== generation.wireHash
+  )
+    return
+  // Only the raw response and original payment proof cross the checkpoint.
+  // Citation selection, coverage and the primary wire are rebuilt by structuredReplace.
+  s.contextWriter.assertCurrent(ticket)
+  issued.attemptIds.push(terminal.attemptId)
+  issued.verifiedOutput = terminal.result.verifiedOutput
+  const result = {
+    ...terminal.result,
+    reused: terminal.result.reused ?? {
+      ticketId: ticketId(terminal.ticket),
+      attemptId: terminal.attemptId,
+      sentHash: generation.sentHash,
+    },
+  }
+  completed.set(issued, { ...terminal, ticket, result })
+  return result
 }
 
 // Matches DeriveInput['toolCalls']'s per-item shape exactly (not a narrower projection of it): summary generation
@@ -403,13 +514,14 @@ async function summarize(
   const op = s.op()
   if (!op || op.phase.kind !== 'compaction') throw new CoreError('E_RELATION', 'summary outside compaction')
   await recordSummaryIntent(s, segment, effect, wire, op, signal)
+  const wireHash = sha256Hex(canonicalJson(wire))
   const tree = await reserveTreeBudgetHandle(
     s,
     quote,
     target,
     {
       effectId: effect.effectId,
-      requestHash: sha256Hex(canonicalJson(wire)),
+      requestHash: wireHash,
     },
     forHold,
     {
@@ -509,7 +621,7 @@ async function summarize(
   }
   if (signal.aborted) failure = 'cancelled'
   else if (text.length === 0) fail('permanent', 'summary was empty')
-  const spend = await recordSummaryUsage(
+  const { settled, ...spend } = await recordSummaryUsage(
     s,
     effect,
     tree,
@@ -543,6 +655,7 @@ async function summarize(
     text,
     ...(wireReasoningEffort ? { wireReasoningEffort } : {}),
     ...spend,
+    ...(settled && evidence?.sentHash ? { generation: { wireHash, sentHash: evidence.sentHash } } : {}),
     ...(verifiedOutput != null ? { verifiedOutput } : {}),
     ...(reconciledLength ? { reconciledLength: true } : {}),
     failed: failure !== undefined,
@@ -572,7 +685,7 @@ export async function summarizeWithRetry(
         ticket: segment.issued.plan.ticket,
         segment: segment.paid.segment,
         requestHash: segment.frozen.wire.derivedHash,
-        text: result.text,
+        result: { ...result },
         attemptId: segment.issued.attemptIds[0]!,
       })
     }
@@ -621,8 +734,15 @@ async function retryStructuredLength(
 ) {
   const prior = segment.issued!
   if (signal.aborted || prior.plan.mode !== 'sync' || prior.attemptIds.length !== 1) return first
+  const phase = s.op()?.phase
+  if (
+    phase?.kind === 'compaction' &&
+    phase.reason === 'threshold' &&
+    s.contextWriter.supersededByInput(prior.plan.ticket)
+  )
+    return first
   s.contextWriter.assertCurrent(prior.plan.ticket)
-  await recordSyncTicketEnd(s, prior.plan.ticket, 'invalid-output')
+  await s.append([syncTicketEnd(s, prior.plan.ticket, 'invalid-output')])
   const retry = { ...segment }
   try {
     retry.issued = await issueStructured(s, prior.p, { plan, replace: summaryRange(plan, prior.p.surface) })

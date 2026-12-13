@@ -27,6 +27,8 @@ export async function fixture(
     summary?: 'legacy' | 'structured-sync' | 'structured-async'
     rawReason?: string
     missingUsage?: boolean
+    cachedRead?: number
+    buckets?: import('@agnes/protocol').TokenCounts
     tool?: ToolDef
     action?: ActionRoles
     readSource?: ToolDef
@@ -83,6 +85,8 @@ export async function fixture(
             account: 'default',
             finishReasons: [options.rawReason ?? event.reason],
             inputTotal: options.missingUsage ? null : 10,
+            ...(options.cachedRead === undefined ? {} : { cachedRead: options.cachedRead }),
+            ...(options.buckets ? { buckets: options.buckets } : {}),
             output: 5,
           })
         yield event

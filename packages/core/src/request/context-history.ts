@@ -9,18 +9,20 @@ import type {
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Event, type Seq } from '@agnes/core-common/types'
 import type { HostToolDispatchInput } from '@agnes/core-effects/effects/tool-dispatch'
-import { readContextPrefix } from '@agnes/core-ledger'
+import { readContextEvents, type readContextPrefix } from '@agnes/core-ledger'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import { computeSurface } from '@agnes/core-ledger/project/surface'
 import type { Provider } from '@agnes/protocol'
+import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
 import type { ContextSummaryData } from '@agnes/protocol/gen/context-pipeline'
 import type { ContextArtifactPort } from '../execution/turn/context-artifact-approval.js'
+import { modelVisibleTool } from '../step/model-tools.js'
 import type { SessionImpl } from '../step/session.js'
 import { receiptFreshness } from './context-freshness.js'
 import { selectRenderEpoch } from './context-send.js'
 
 type Send = NonNullable<Parameters<Provider['infer']>[1]['beforePhysicalSend']>
-type Purpose = 'model-read' | 'send'
+type Purpose = 'model-read' | 'send' | 'search'
 export type Snapshot = {
   ctx: CallerCtx
   snapshot: VerifiedAuthSnapshot
@@ -108,6 +110,27 @@ async function scopedHistoryOwners(log: SessionImpl['d']['log']) {
   return owners
 }
 
+/** Rendering a citation never grants the read. Host checks the caller and source again on each page. */
+export function contextRecallEnabled(s: SessionImpl) {
+  if (s.d.contextRecall !== undefined) return s.d.contextRecall
+  if (!s.d.bindHistoryTool || s.d.log.contextIdentity?.metadata.contextPipeline.refs !== 'scoped-v1')
+    return false
+  const available = (name: string) => {
+    const def = s.turn?.snapshot.byName.get(name)
+    return def && modelVisibleTool(def, false) ? def : undefined
+  }
+  const reader = available('session_ref_read')
+  if (
+    !reader ||
+    !bundledHistoryTool(reader.source.source, reader.source.trust, reader.packageIdentity, reader.name)
+  )
+    return false
+  if (s.preset.disclosure === 'code' && !available('run_code')) return false
+  if (reader.meta.deferLoading !== true) return true
+  const describe = available('tool_describe')
+  return !!describe && describe.meta.deferLoading !== true
+}
+
 export type ContextHistory = NonNullable<Awaited<ReturnType<typeof freezeContextHistory>>>
 export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq) {
   const identity = s.d.log.contextIdentity
@@ -133,8 +156,9 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     Promise.all([snapshot('model-read', incarnation), snapshot('send', incarnation)])
   const initial = identity && (await capture(identity.incarnation))
   await s.d.log.fullVerified()
-  const prefix = identity && (await readContextPrefix(s.d.log.storage, s.key, cut, s.ac.signal))
-  if (prefix && prefix.identity.incarnation !== identity.incarnation) denied()
+  const verified = identity && (await readContextEvents(s.d.log, cut, s.ac.signal))
+  const prefix = verified?.prefix
+  if (prefix && prefix.identity.incarnation !== identity?.incarnation) denied()
   const scopedOwners = identity && (await scopedHistoryOwners(s.d.log))
   const rows = new Map<number, PhysicalRow>()
   const summaries = new Map<number, ContextSummaryData>()
@@ -142,7 +166,8 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
   let structured = false
   let dependencies: AuthDep[] = []
   const origins = new Map<string, AuthDep>()
-  for await (const page of scanPages((q) => s.scan(q), { toSeq: cut }))
+  const pages = verified?.pages ?? scanPages((q) => s.scan(q), { toSeq: cut })
+  for await (const page of pages)
     for (const event of page) {
       if (event.type === 'session/start') {
         const data = event.data as { key: string; contextPipeline?: ContextPipelinePins }
@@ -208,6 +233,35 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
   const sendEpoch = authorize(send)
   const generation = selectRenderEpoch(s.envelopeCache, authEpoch, sendEpoch)
   s.contextWriter.observeAuthority(authEpoch, () => generation.current() && read.current() && send.current())
+  // Exact-match locators are optional. Once selected, protect them through count and every
+  // physical send with the search authority in addition to the model-read and send proofs.
+  let search: { proof: Snapshot; epoch: string; current: () => boolean } | undefined
+  async function searchLocations(current: () => boolean, lookup: () => string | undefined) {
+    let proof: Snapshot
+    let epoch: string
+    try {
+      proof = await snapshot('search', incarnation!)
+      if (
+        proof.ctx.principal !== read.ctx.principal ||
+        proof.ctx.workspace !== read.ctx.workspace ||
+        proof.ctx.workspaceBindingHash !== read.ctx.workspaceBindingHash ||
+        !proof.deps.every(covered) ||
+        proof.refresh?.() === false ||
+        !current()
+      )
+        return
+      epoch = authorize(proof)
+    } catch {
+      s.ac.signal.throwIfAborted()
+      return
+    }
+    check()
+    const result = lookup()
+    if (!result) return
+    search = { proof, epoch, current }
+    liveCheck()
+    return result
+  }
   function check() {
     try {
       if (
@@ -215,7 +269,8 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
         !read.current() ||
         !send.current() ||
         authorize(read) !== authEpoch ||
-        authorize(send) !== sendEpoch
+        authorize(send) !== sendEpoch ||
+        (search && (!search.current() || authorize(search.proof) !== search.epoch))
       )
         denied()
     } catch (error) {
@@ -224,13 +279,18 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     }
   }
   const liveCheck = () => {
-    if (read.refresh?.() === false || send.refresh?.() === false) denied()
+    if (read.refresh?.() === false || send.refresh?.() === false || search?.proof.refresh?.() === false)
+      denied()
     check()
   }
   const recheck = async () => {
     try {
       const fresh = await snapshot('send', incarnation!)
       if (!fresh.deps.every(covered) || authorize(fresh) !== sendEpoch) denied()
+      if (search) {
+        const confirmed = await snapshot('search', incarnation!)
+        if (!confirmed.deps.every(covered) || authorize(confirmed) !== search.epoch) denied()
+      }
       check()
       return liveCheck
     } catch (err) {
@@ -246,12 +306,14 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
       liveCheck()
     }
   }
-  const recall = !!s.d.contextRecall
+  const recall = contextRecallEnabled(s)
   const rendererPolicyHash = sha256Hex(canonicalJson(['agh.summary/1', recall]))
   const history = {
     ...view(incarnation),
+    assembly: identity?.metadata.contextPipeline.assembly,
     rows,
     summaries,
+    searchLocations,
     deps,
     recall,
     rendererPolicyHash,
@@ -268,6 +330,7 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     },
     consumer: s.envelopeCache,
     authEpoch,
+    currentEpoch: generation.current,
     check,
     recheck,
     beforeSend,

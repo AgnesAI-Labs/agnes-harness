@@ -231,6 +231,32 @@ it('keeps the active turn and proposes a structured excerpt only for a cheap tra
   if (plan?.kind !== 'plan') throw new Error('expected plan')
   expect(plan.plan.prompts.history).toContain('覆盖它的新决定')
   expect(plan.plan.prompts.system).not.toContain('Goal')
+  const turns = [
+    node(1, 'user', 50, {}),
+    node(2, 'assistant', 50, {}),
+    node(3, 'user', 100, {}),
+    node(4, 'assistant', 100, {}),
+    node(5, 'user', 10, {}),
+  ]
+  const automatic = {
+    ...scope,
+    ...input(turns, 200),
+    beforeCompact: {
+      ...scope.beforeCompact,
+      getSurface: () =>
+        turns.map((n) => ({
+          seq: n.seq,
+          type: n.kind === 'user' ? ('user/message' as const) : ('assistant/message' as const),
+          tokensEstimate: n.tokensEstimate,
+        })),
+    },
+  }
+  expect(
+    await engine.compact(automatic, {
+      signal: new AbortController().signal,
+      model: { summarize: async () => '' },
+    }),
+  ).toMatchObject({ kind: 'plan', plan: { summarizeRange: [1, 2] }, completedThrough: 4 })
   conversation[2] = {
     ...middle,
     data: {

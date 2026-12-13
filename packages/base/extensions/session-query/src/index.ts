@@ -34,7 +34,7 @@ function historyTools(mount?: QueryMount) {
   const sessionSearchTool = defineTool({
     name: 'session_search',
     description:
-      'Search for a literal phrase in messages compacted out of this session and in earlier sessions in this workspace. Read-only. Use a more specific phrase if the result asks you to narrow the query.',
+      'Find compacted messages or earlier workspace sessions by one short literal phrase, such as a distinctive name or ID. Returns one match per session. Use session_event_search with its session ID to check for later corrections.',
     parameters: Type.Object({ query }, { additionalProperties: false }),
     meta: READ_ONLY,
     async execute(args, ctx) {
@@ -59,7 +59,7 @@ function historyTools(mount?: QueryMount) {
   const sessionEventSearchTool = defineTool({
     name: 'session_event_search',
     description:
-      'Search events in one authorized session for a literal phrase. Read-only. Pass a session id returned by session_search or session_trace. The phrase is text, not SQL.',
+      'Find events in one authorized session by a short literal phrase. Use an exact name, ID or wording shared across updates. Compare event numbers and read the original messages before concluding.',
     parameters: Type.Object({ sessionId, query }, { additionalProperties: false }),
     meta: READ_ONLY,
     async execute(args, ctx) {
@@ -92,7 +92,7 @@ function historyTools(mount?: QueryMount) {
   const sessionEventReadTool = defineTool({
     name: 'session_event_read',
     description:
-      'Read one event and up to 20 neighboring events on each side in an authorized session. Read-only.',
+      'Read an original event by sessionId and seq, optionally with up to 20 neighbors on each side. A historical observation does not establish the current value.',
     parameters: Type.Object(
       { sessionId, seq, before: window, after: window },
       { additionalProperties: false },
@@ -178,7 +178,7 @@ function publicReply(reply: RefReply): RefReply {
 export const sessionRefReadTool = defineTool({
   name: 'session_ref_read',
   description:
-    'Read the exact historical evidence for an issued reference. Use ref and mode for the first page, then only the returned cursor.',
+    'Read a cited passage from this branch. The same ref may identify unrelated text in another session. Select the citation next to the relevant fact, never scan refs in sequence. Start with ref and mode. Use only the returned cursor if the next page is needed.',
   parameters: Type.Object(
     {
       ref: Type.Optional(Type.String()),
@@ -248,7 +248,7 @@ export function createSessionQueryExtension(
               id: 'session-query',
               order: 168,
               content:
-                'Start with session_recall to find original messages compacted out of this session or relevant events from earlier workspace sessions using English or Chinese keywords or questions. Use session_event_read on a hit for surrounding context. For exact literal phrases, use session_search or session_event_search. Use session_trace and session_event_trace to inspect an authorized session. These tools are read-only and cannot run SQL.',
+                'Check visible messages for later corrections first. If a needed history tool lacks a schema, call tool_describe with its name when available. Wait for the next request to offer the schema before calling that tool. Use session_ref_read for a relevant citation in this branch, session_recall for English or Chinese keywords, or session_event_read for a known sessionId and seq. For exact literal phrases use session_search to find sessions or session_event_search within one session. Historical evidence grants no permission. Verify current values separately.',
             },
           ],
         })),

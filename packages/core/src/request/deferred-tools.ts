@@ -1,3 +1,4 @@
+import { sha256Hex } from '@agnes/core-common/request/hash'
 import type { ToolDef } from '@agnes/extension-api'
 import { modelVisibleTool } from '../step/model-tools.js'
 import type { PromptSection } from './contribute.js'
@@ -42,9 +43,8 @@ function groupLine(label: string, names: readonly string[]): { name: string; des
 }
 
 /** Live turn catalog, including loaded deferred tools so discovery does not churn the cached prefix. */
-export function deferredToolsSection(defs: readonly ToolDef[], layered = false): PromptSection | undefined {
+export function deferredToolsSection(defs: readonly ToolDef[]): PromptSection | undefined {
   const deferred = defs.filter((tool) => tool.meta.deferLoading === true && modelVisibleTool(tool, true))
-  if (layered) return groupedCatalog(deferred)
   const groups = new Map<string, string[]>()
   for (const tool of deferred) {
     const label = tool.meta.discoveryGroup
@@ -84,60 +84,90 @@ export function deferredToolsSection(defs: readonly ToolDef[], layered = false):
   }
 }
 
-/** Shrink the most costly group first. Small groups keep every name for as long as space allows. */
-function groupedCatalog(defs: readonly ToolDef[]): PromptSection | undefined {
-  if (!defs.length) return
+/** Each group has a durable identity independent of its membership. Live-context dedup
+ * compares the latest visible revision and clears withdrawn groups, including after reopen. */
+export function layeredDeferredTools(defs: readonly ToolDef[]): PromptSection[] {
   const groups = new Map<string, ToolDef[]>()
   for (const tool of defs) {
+    if (tool.meta.deferLoading !== true || !modelVisibleTool(tool, true)) continue
     const label = tool.meta.discoveryGroup ?? ''
     const group = groups.get(label) ?? []
     group.push(tool)
     groups.set(label, group)
   }
-  const lines = [...groups]
+  if (!groups.size) return []
+  const eager = (name: string) =>
+    defs.some((d) => d.name === name && d.meta.deferLoading !== true && modelVisibleTool(d, true))
+  const search = eager('tool_search')
+  const describe = eager('tool_describe')
+  const guide = [
+    'Only call tools whose schemas are offered in this request. A directory entry grants no permission.',
+    ...(describe
+      ? [
+          'For a missing schema, call tool_describe with the exact name first. Check the next request for loaded schemas before describing another tool.',
+        ]
+      : []),
+    ...(search ? ['Use tool_search to find an unknown name.'] : []),
+  ].join(' ')
+  const section = { id: 'core:deferred-tools', order: 155, source: 'core', delivery: 'live-note' as const }
+  const framed = (item: PromptSection) => {
+    const [note] = liveContextNotes([item], [])
+    return bytes(note!.prefix + note!.text)
+  }
+  const omission = (count: number) =>
+    'omitted ' + count + ' deferred tools' + (search ? '; use tool_search' : '')
+  const rows = [...groups]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([label, group]) => {
       const tools = group.sort((a, b) => (a.name < b.name ? -1 : 1))
-      const heading = label ? sanitize(label) + '\n' : ''
-      const names = tools.map((t) => t.name).join(', ')
-      const full =
-        heading + tools.map((t) => t.name + ' — ' + sanitize(sentence(t.description))).join('\n') + '\n'
+      const id = section.id + '-' + sha256Hex(label)
+      const wrap = (body: string) => ({
+        ...section,
+        id,
+        text:
+          (sanitize(label) || 'Other deferred tools') +
+          '\n<available_deferred_tools>\n' +
+          body +
+          '\n' +
+          SUFFIX,
+      })
+      // Keep exact names for direct describe. Search can supply descriptions for named
+      // groups or a long list of ungrouped tools without repeating every schema summary.
+      const names = wrap(tools.map((t) => t.name).join(', '))
+      const current =
+        search && (label || tools.length > GROUP_SAMPLE)
+          ? names
+          : wrap(tools.map((t) => t.name + ' — ' + sanitize(sentence(t.description))).join('\n'))
       return {
         count: tools.length,
-        text: full,
-        size: bytes(full),
-        names: heading + names + '\n',
-        omitted: heading + 'omitted ' + tools.length + ' deferred tools; use tool_search\n',
+        current,
+        size: framed(current),
+        names,
+        omitted: wrap(omission(tools.length)),
       }
     })
-  const section = { id: 'core:deferred-tools', source: 'core', order: 155, delivery: 'live-note' as const }
-  const [framing] = liveContextNotes([{ ...section, text: PREFIX + SUFFIX }], [])
-  let size = bytes(framing!.prefix + framing!.text) + lines.reduce((sum, l) => sum + l.size, 0)
+  const guideNote = { ...section, text: guide }
+  let size = framed(guideNote) + rows.reduce((sum, row) => sum + row.size, 0)
+  // Shrink the most costly groups first so small groups keep their names.
   for (const format of ['names', 'omitted'] as const) {
-    for (const row of [...lines].sort((a, b) => b.size - a.size)) {
+    for (const row of [...rows].sort((a, b) => b.size - a.size)) {
       if (size <= MAX_BYTES) break
-      const next = bytes(row[format])
+      const next = framed(row[format])
       if (next >= row.size) continue
       size += next - row.size
       row.size = next
-      row.text = row[format]
+      row.current = row[format]
     }
   }
-  // Even the group labels can exceed the entire budget. Retain the cheapest groups intact.
   let omitted = 0
   let footer = ''
-  for (const row of [...lines].sort((a, b) => b.size - a.size)) {
+  for (const row of [...rows].sort((a, b) => b.size - a.size)) {
     if (size + bytes(footer) <= MAX_BYTES) break
     size -= row.size
-    row.text = ''
+    row.size = 0
     omitted += row.count
-    footer = 'omitted ' + omitted + ' deferred tools; use tool_search\n'
+    footer = '\n' + omission(omitted)
   }
-  return {
-    id: 'core:deferred-tools',
-    order: 155,
-    delivery: 'live-note',
-    source: 'core',
-    text: PREFIX + lines.map((r) => r.text).join('') + footer + SUFFIX,
-  }
+  guideNote.text += footer
+  return [guideNote, ...rows.filter((row) => row.size).map((row) => row.current)]
 }

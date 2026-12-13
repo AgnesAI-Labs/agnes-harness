@@ -107,6 +107,7 @@ export async function recordSummaryUsage(
       micro,
     )
   return {
+    settled: recorded && micro !== undefined,
     tokens,
     ...(credits !== undefined ? { credits } : {}),
     creditSource: usage?.creditSource ?? 'estimated',

@@ -469,10 +469,64 @@ it('opens a structured preset through the worker and resumes both ledger formats
       order: 'desc',
     })
     expect(summary, JSON.stringify(failures.map(({ data }) => data))).toBeDefined()
+    await selected.run({ until: 'turn-end', signal: new AbortController().signal })
+    const cut = selected.lastSeq
+    expect(f.owners.inherit(key, 'fork', principal, cut)).toBe(true)
+    expect(f.owners.activateFork(key, 'fork', principal, cut)).toBe(true)
+    await f.open('fork', { key, boundarySeq: cut })
 
     await f.restart()
     expect((await f.open('legacy', undefined, 'structured')).d.log.contextIdentity).toBeUndefined()
-    expect((await f.open(key)).d.log.contextIdentity?.metadata.contextPipeline).toEqual(pins)
+    const resumed = await f.open(key)
+    expect(resumed.d.log.contextIdentity?.metadata.contextPipeline).toEqual(pins)
+    const followUp = async (session = resumed) => {
+      const before = session.lastSeq
+      let messages = ''
+      let ref: string | undefined
+      f.atNextDispatch((wire) => {
+        messages = JSON.stringify(wire.messages.filter((message) => message.role === 'assistant'))
+        ref = messages.match(/\[(r1\.[0-9a-z]+\.\d+)\]/)?.[1]
+        if (ref) f.selectTool('session_ref_read', { ref, mode: 'snapshot' })
+      })
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text: 'Quote my original instruction.' }],
+      })
+      const result = await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(result.reason, JSON.stringify(result)).toBe('completed')
+      if (ref) {
+        const [receipt] = await session.scan({
+          type: 'tool/result',
+          fromSeq: before + 1,
+          order: 'desc',
+          limit: 1,
+        })
+        expect(receipt?.origin).toBe('tool:session_ref_read')
+        const body = receipt?.data as { content: { text: string }[] } | undefined
+        const reply = JSON.parse(body?.content[0]?.text ?? 'null')
+        const issued = resumed.d.log.contextRef(resumed.lane, ref)
+        expect(issued?.version).toBeTruthy()
+        expect(reply).toMatchObject({
+          ok: true,
+          resolvedRef: ref,
+          version: issued?.version,
+          text: 'Record the earlier inspection.',
+          spanSha: sha256Hex('Record the earlier inspection.'),
+        })
+      }
+      return { messages, ref }
+    }
+    resumed.d.contextRecall = false
+    const blind = await followUp()
+    expect(blind.messages).toContain('The earlier inspection is complete [1].')
+    expect(blind.messages).not.toMatch(/\[r1\.|session_ref_read/)
+    delete resumed.d.contextRecall
+    const { messages, ref } = await followUp()
+    expect(messages).toContain('session_ref_read')
+    expect(ref).toBeDefined()
+    expect((await followUp(await f.open('fork'))).ref).toEqual(ref)
+    await resumed.setToolFilter({ deny: ['session_ref_read'] })
+    expect((await followUp()).messages).toContain('The earlier inspection is complete [1].')
   } finally {
     await f.close()
   }
@@ -1144,11 +1198,22 @@ it('pages the bundled history tool across calls and Host reopen and audits its a
       closeWatch.mockRestore()
       closeDb.mockRestore()
     }
+    const reader = reopened.d.bindHistoryTool?.(
+      reopened.d.log,
+      reopened.lane,
+      'session_ref_read',
+      new AbortController().signal,
+    ).refReader
+    if (!reader) throw Error('expected the bound history reader')
+    const live = await reader.first(firstArgs.ref, 'snapshot', firstArgs.pageBytes)
+    if (!live.ok || !live.cursor) throw Error('expected another page before revocation')
     // The directory asks for workspaces after the RPC has acquired its live audit view.
     revokeDuringQuery = true
     expect(await search(2)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
     expect(revokeDuringQuery).toBe(false)
     expect(await search(3)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+    expect(await reader.next(live.cursor)).toEqual({ ok: false, code: 'DENIED' })
+    expect(await reader.first(firstArgs.ref, 'snapshot')).toEqual({ ok: false, code: 'DENIED' })
   } finally {
     await endpoint.close()
     await f.close()

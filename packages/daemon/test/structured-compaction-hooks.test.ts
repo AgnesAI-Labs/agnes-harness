@@ -241,6 +241,7 @@ it.each(['structured-sync', 'structured-async'] as const)(
 
       for (const name of ['session_search', 'session_recall']) {
         f.search(name)
+        const start = f.requests.length
         const fromSeq = s.lastSeq + 1
         await s.enqueue('next-turn', {
           actor: s.d.actor,
@@ -248,7 +249,13 @@ it.each(['structured-sync', 'structured-async'] as const)(
             { type: 'text', text: 'Look up the earlier specimen. The current specimen is blackthorn.' },
           ],
         })
-        expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+        const result = await s.run({ until: 'turn-end', signal })
+        expect(result.reason, JSON.stringify({ name, result })).toBe('completed')
+        const offered = f.requests.slice(start).filter((r) => r.kind === 'inference' && !r.timeoutMs)
+        expect(offered[0]?.tools.map((t) => t.name)).not.toContain(name)
+        expect(offered[1]?.tools.map((t) => t.name)).toEqual(
+          expect.arrayContaining([name, 'session_event_read', 'session_event_search']),
+        )
         const results = (await s.scan({ fromSeq, toSeq: s.lastSeq, type: 'tool/result' })).filter(
           ({ origin }) => origin === `tool:${name}`,
         )

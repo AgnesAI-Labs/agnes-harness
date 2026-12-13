@@ -83,7 +83,7 @@ export function selectRenderEpoch(cache: Cache, authEpoch: string, sendEpoch: st
     generation = { key, counts: new AbortController(), prepared: new WeakMap(), wires: new WeakMap() }
     epochs.set(cache, generation)
   }
-  const current = () => epochs.get(cache) === generation
+  const current = (): boolean => epochs.get(cache) === generation
   return {
     current,
     invalidate() {

@@ -1,25 +1,35 @@
 import { type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
 import { expect, it, vi } from 'vitest'
+import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
+import { projectionStamp } from '../src/request/projected-primary.js'
 import { type CompactionPlan, CompactionRunner } from '../src/step/compaction.js'
-import { fixture } from './helpers/context-pipeline.js'
-import { type Script, sent, textTurn, usage } from './helpers/fake-provider.js'
+import { cleanup, fixture } from './helpers/context-pipeline.js'
+import { type Script, sent, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
 import { actor } from './helpers/open-session.js'
-import { record } from './helpers/side-call-session.js'
+import { identity, record } from './helpers/side-call-session.js'
 
 const signal = new AbortController().signal
 const oldReply = '已整理这批记录，等待进一步核对。'.repeat(280)
 const cited = '二审维持原判，东川设备公司应付货款23万元及逾期利息。[1] 禁止重复付款。[1]'
 
-function usePlanner(session: Awaited<ReturnType<typeof fixture>>['session']) {
+function usePlanner(
+  session: Awaited<ReturnType<typeof fixture>>['session'],
+  instruction = () => '总结之前的记录。',
+) {
   session.compaction = new CompactionRunner({
     plan: async ({ getSurface }) => {
       const nodes = getSurface().filter((n) => n.messageKind !== 'runtime_context')
-      const [first, last, kept] = [nodes[0], nodes.at(-2), nodes.at(-1)]
+      const keep = nodes.findIndex((n) => n.pinned)
+      const [first, last, kept] = [
+        nodes[0],
+        nodes.at(keep > 0 ? keep - 1 : -2),
+        nodes.at(keep > 0 ? keep : -1),
+      ]
       if (!first || !last || !kept) return null
       return {
         keepFromSeq: kept.seq,
         summarizeRange: [first.seq, last.seq],
-        prompts: { system: '只记录有依据的事实。', history: '总结之前的记录。' },
+        prompts: { system: '只记录有依据的事实。', history: instruction() },
         maxTokens: 6400,
         details: { readFiles: [], modifiedFiles: [] },
       } satisfies CompactionPlan
@@ -99,7 +109,7 @@ it('compacts newer Chinese records when merging protected evidence exceeds the r
   expect(primary).toContain('第180笔款项已经登记。')
 })
 
-it('shortens oversized fresh CJK history', async () => {
+it.each(['', 'Storage account limits'])('shortens oversized fresh CJK history before %j', async (tail) => {
   const scripts: Script[] = []
   const { session, log, fake, provider } = await fixture(scripts)
   provider.models = () => [record({ contextWindow: 128_000 })]
@@ -124,6 +134,10 @@ it('shortens oversized fresh CJK history', async () => {
   expect(await log.scan({ type: 'x/core/context-summary', limit: 5 })).toHaveLength(2)
 
   await addTurns(3, 15, 24)
+  if (tail) {
+    scripts.push(textTurn(oldReply))
+    await turn(session, tail)
+  }
   const count = provider.count!
   const previous = await count(fake.requests.at(-1)!, { signal })
   if (previous.source === 'unsupported') throw new Error('fixture must support counting')
@@ -145,27 +159,230 @@ it('shortens oversized fresh CJK history', async () => {
   expect(primary).toContain('第1批第1轮第1笔款项确认登记')
   expect(primary).toContain('第3批第1轮第1笔款项确认登记')
   expect(primary).toContain('第3批第15轮第24笔款项确认登记')
+  if (tail) expect(primary).toContain(tail)
 })
 
-it.each([3450, 3900])(
-  'continues the same threshold turn after a summary HTTP 500 (%s input tokens)',
-  async (tokens) => {
+it.each([
+  'success',
+  'another steer',
+  'steer during adoption',
+  'steer during admission',
+  'revoke during admission',
+  'cancel during admission',
+  'length',
+  'auth-revoked',
+  'config-changed',
+  'route-changed',
+  'prompt-changed',
+  'unpriced',
+  'inconsistent hits',
+  'cancelled',
+])('rechecks threshold after a steer invalidates a paid foreground summary (%s)', async (condition) => {
+  const duringAdmission = condition.endsWith('during admission')
+  const cancelled = condition === 'cancelled' || condition === 'cancel during admission'
+  const revoked = condition === 'auth-revoked' || condition === 'revoke during admission'
+  const twice = condition === 'another steer' || condition === 'steer during adoption' || duringAdmission
+  const reuse = condition === 'success' || twice
+  const first = '此前的付款记录等待核对，尚未确认。[1]'
+  const fresh = '此前的付款记录等待核对，尚未整理。[1]'
+  const correction = '插话：仅核对日期，不能发送。'
+  const second = '再补充：只需列出本月的日期。'
+  let instruction = '总结之前的记录。'
+  let steer = false
+  const { session, log, fake, revoke, provider, open } = await fixture(
+    [
+      textTurn(oldReply.repeat(4)),
+      condition === 'length' ? [sent(), usage(), { type: 'done', reason: 'length' }] : textTurn(first),
+      ...(!reuse ? [textTurn(fresh)] : []),
+      textTurn('正在核对。'),
+    ],
+    {
+      summary: 'structured-async',
+      cachedRead: condition === 'inconsistent hits' ? 11 : 2,
+      async afterEvent(event) {
+        if (steer && event.type === 'sent') {
+          steer = false
+          await session.enqueue('next-step', { actor, content: [{ type: 'text', text: correction }] })
+          if (condition === 'auth-revoked') revoke()
+          if (condition === 'config-changed') session.preset.model.maxTokens = 255
+          if (condition === 'route-changed') provider.describeRoute = () => identity('/new')
+          if (condition === 'prompt-changed') instruction = '只写待核对的操作。'
+          if (condition === 'cancelled') await session.abort()
+        }
+      },
+    },
+  )
+  provider.models = () => [
+    record({ cost: { input: 4, output: 12, cacheRead: 1, cacheWrite: condition === 'unpriced' ? 5 : 4 } }),
+  ]
+  usePlanner(session, () => instruction)
+  await turn(session, '请登记这批款项。')
+  session.preset.model.maxTokens = 256
+  session.preset.compaction.reserveTokens = 900
+  session.preset.model.contextWindow = { primary: 4096 }
+  vi.spyOn(session.compaction, 'shouldCompact').mockImplementation(
+    () => !session.surface().some((n) => n.kind === 'summary'),
+  )
+  if (twice) {
+    let adopting = false
+    const adopt = session.contextWriter.tryCommit.bind(session.contextWriter)
+    vi.spyOn(session.contextWriter, 'tryCommit').mockImplementation(async (candidate, before) => {
+      adopting = true
+      return adopt(candidate, before)
+    })
+    const count = provider.count
+    if (!count) throw new Error('fixture must support counting')
+    provider.count = async (wire, options) => {
+      // Interrupt the renewed admission, the raw-draft check or the writer's live projection.
+      const checking =
+        condition === 'another steer'
+          ? wire.slot === 'compaction' && !wire.system && JSON.stringify(wire.messages).includes(first)
+          : duringAdmission
+            ? !steer && wire.slot === 'compaction' && !!wire.system
+            : adopting && wire.slot === 'primary'
+      if (checking) {
+        provider.count = count
+        await session.enqueue('next-step', { actor, content: [{ type: 'text', text: second }] })
+        if (revoked) revoke()
+        if (cancelled) await session.abort()
+      }
+      return count(wire, options)
+    }
+  }
+  steer = true
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: '请继续核对这批款项。' }] })
+  const outcome = await session.run({ until: 'turn-end', signal })
+  const ends = await log.scan({ type: ['turn/end', 'x/core/compaction-failed'], limit: 8 })
+  if (revoked || condition === 'config-changed' || cancelled) {
+    if (revoked && duringAdmission) {
+      // The existing threshold gate stops after history access is refused at admission.
+      expect(outcome.reason).toBe('budget')
+      expect(ends.some((r) => String((r.data as { reason?: string }).reason).startsWith('E_ENVELOPE'))).toBe(
+        true,
+      )
+    } else expect(outcome.reason).toBe(cancelled ? 'aborted' : 'error')
+    expect(fake.requests.map((wire) => wire.kind)).toEqual(['inference', 'summary'])
+    expect(await log.scan({ type: 'x/core/context-summary', limit: 4 })).toEqual([])
+    expect(await log.scan({ type: 'x/core/compaction-usage', limit: 4 })).toHaveLength(1)
+    return
+  }
+  expect(outcome.reason, JSON.stringify(ends.map((row) => row.data))).toBe('completed')
+  expect(fake.requests.map((wire) => wire.kind)).toEqual(
+    reuse ? ['inference', 'summary', 'inference'] : ['inference', 'summary', 'summary', 'inference'],
+  )
+  const paid = reuse ? 1 : 2
+  const usageRows = await log.scan({ type: 'x/core/compaction-usage', limit: 4 })
+  expect(usageRows).toHaveLength(paid)
+  const costs = (await log.scan({ type: 'cost/ledger', limit: 8 })).filter(
+    (row) => (row.data as { purpose: string }).purpose === 'compaction',
+  )
+  expect(costs).toHaveLength(paid)
+  const tickets = (await log.scan({ type: 'x/core/compaction-intent', limit: 4 })).map(
+    (r) => (r.data as { ticketId: string }).ticketId,
+  )
+  expect(new Set(tickets).size).toBe(paid)
+  const discarded = await log.scan({ type: 'x/core/compaction-ticket-end', limit: 4 })
+  expect(discarded).toHaveLength(twice ? 2 : 1)
+  expect(discarded[0]?.data).toMatchObject({ ticketId: tickets[0], reason: 'stale' })
+  const wire = fake.requests.at(-1)
+  if (!wire) throw new Error('missing final request')
+  const summaries = await log.scan({ type: 'x/core/context-summary', limit: 4 })
+  expect(summaries).toHaveLength(1)
+  expect(summaries[0]?.data).toMatchObject({
+    ticketId: reuse ? expect.any(String) : tickets[1],
+    summary: { modelBlock: { text: reuse ? first : fresh } },
+    primaryProjection: { wireStamp: projectionStamp(wire) },
+  })
+  if (reuse) {
+    const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 4 })
+    if (!attempt) throw new Error('missing physical attempt')
+    const { attemptId, sentHash } = attempt.data as { attemptId: string; sentHash: string }
+    expect(usageRows[0]?.data).toMatchObject({ attemptId })
+    expect(await log.scan({ type: 'x/core/compaction-begin', limit: 4 })).toMatchObject([
+      { data: { reused: { ticketId: tickets[0], attemptId, sentHash } } },
+    ])
+    for (const stale of discarded) {
+      const { ticketId, reason } = stale.data as { ticketId: string; reason: string }
+      expect(reason).toBe('stale')
+      expect(summaries[0]?.data).not.toMatchObject({ ticketId })
+    }
+  }
+  const primary = JSON.stringify(wire.messages)
+  expect(primary).toContain(reuse ? '尚未确认' : '尚未整理')
+  expect(primary).not.toContain(reuse ? '尚未整理' : '尚未确认')
+  expect(primary).toContain('请继续核对这批款项')
+  expect(primary).toContain(correction)
+  if (twice) expect(primary).toContain(second)
+  expect(session.state.pendingEffects.size).toBe(0)
+  if (condition === 'success') {
+    // Two read hits cost 2, eight other inputs cost 32, five outputs cost 60.
+    expect(costs[0]?.data).toMatchObject({ credits: 0.000094, creditSource: 'estimated' })
+    await session.close()
+    const restored = await open()
+    cleanup.push(() => restored.session.close())
+    await recoverSummaryReceipts(restored.session, restored.session.lastSeq)
+    await recoverSummaryReceipts(restored.session, restored.session.lastSeq)
+    expect(
+      (await restored.log.scan({ type: 'cost/ledger', limit: 8 })).filter(
+        (row) => (row.data as { purpose: string }).purpose === 'compaction',
+      ),
+    ).toEqual(costs)
+    expect(await restored.log.scan({ type: 'x/core/context-summary', limit: 4 })).toEqual(summaries)
+    expect(await restored.log.scan({ type: 'x/core/compaction-disposition', limit: 4 })).toMatchObject([
+      { data: { ticketId: tickets[0], reason: 'stale', credits: 0.000094 } },
+    ])
+  }
+})
+
+it('finishes the turn after an async threshold takeover remeasures a smaller original', async () => {
+  const reply = textTurn('Noted.')
+  const report = reply.find((e) => e.type === 'usage')!
+  report.tokens.input = 3700
+  const { session, log, fake } = await fixture([textTurn('Ready.'), reply, textTurn('Complete.')], {
+    summary: 'structured-async',
+  })
+  usePlanner(session)
+  session.preset.model.contextWindow = { primary: 4096 }
+  session.preset.model.maxTokens = 256
+  session.preset.compaction.reserveTokens = 512
+  await turn(session, 'Please remember the first note.')
+  await turn(session, 'Add one more note.')
+  expect(await log.scan({ type: 'x/core/compaction-takeover', limit: 2 })).toHaveLength(1)
+  await turn(session, 'Please continue.')
+  expect(fake.requests.map((r) => r.kind)).toEqual(['inference', 'inference', 'inference'])
+  expect(JSON.stringify(fake.requests.at(-1)?.messages)).toContain('the first note')
+})
+
+it.each([
+  { tokens: 3450, retain: true },
+  { tokens: 3840, retain: true },
+  { tokens: 3900, retain: false },
+  { tokens: 23200, retain: false, prior: 24400 },
+  { tokens: 23200, retain: true, prior: 24400, exact: true },
+])(
+  'continues the same threshold turn after a summary HTTP 500 (input=$tokens, exact=$exact)',
+  async ({ tokens, retain, prior, exact }) => {
+    const initial = textTurn(oldReply + '另有未核对的登记事项。'.repeat(180))
+    if (prior) initial.find((e) => e.type === 'usage')!.tokens.input = prior
+    const read = toolTurn('read', {})
     const { session, log, fake, provider } = await fixture(
       [
-        textTurn(oldReply + '另有未核对的登记事项。'.repeat(180)),
+        initial,
         [
           sent(),
           { type: 'error', code: 'TRANSPORT', message: 'status=500', reason: 'error', retryable: true },
         ],
+        ...(prior ? [read] : []),
         textTurn('已按原记录继续核对。'),
       ],
       { summary: 'structured-async' },
     )
     usePlanner(session)
+    if (prior) provider.models = () => [record({ contextWindow: 128000, maxTokens: 8192 })]
     await turn(session, '这批款项等待核对。')
-    session.preset.model.maxTokens = 256
-    session.preset.compaction.reserveTokens = 900
-    session.preset.model.contextWindow = { primary: 4096 }
+    session.preset.model.maxTokens = prior ? 8192 : 256
+    session.preset.compaction.reserveTokens = prior ? 8000 : 900
+    session.preset.model.contextWindow = { primary: prior ? 32000 : 4096 }
     const count = provider.count
     if (!count) throw new Error('fixture must support counting')
     provider.count = async (wire, options) => {
@@ -174,7 +391,14 @@ it.each([3450, 3900])(
         const containsOriginal = wire.messages.some((message) =>
           message.content.some((block) => block.type === 'text' && block.text.includes(oldReply)),
         )
-        return { ...reading, tokens: containsOriginal ? tokens : 800 }
+        const notice = JSON.stringify(wire.messages).includes('摘要不可用')
+        const count = containsOriginal ? tokens + (notice ? 20 : 0) : 800
+        // Only a local tokenizer can undercount the original. Its reported usage would
+        // leave no room to deliver even the smallest tool reply and fund the next output.
+        const verified = exact && fake.requests.some((r) => r.kind === 'summary')
+        if (prior)
+          read.find((e) => e.type === 'usage')!.tokens.input = containsOriginal && !verified ? prior : count
+        return { ...reading, source: verified ? 'provider' : 'local-tokenizer', tokens: count }
       }
       return reading
     }
@@ -199,17 +423,43 @@ it.each([3450, 3900])(
     ).toEqual(['inference', 'summary'])
     expect(result).toEqual({ phase: 'checkpoint' })
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
-    expect(fake.requests.map((wire) => wire.kind)).toEqual(['inference', 'summary', 'inference'])
+    expect(fake.requests.map((wire) => wire.kind)).toEqual([
+      'inference',
+      'summary',
+      'inference',
+      ...(prior ? ['inference'] : []),
+    ])
+    if (prior) {
+      expect(fake.requests.at(-1)?.sampling?.maxTokens).toBe(8192)
+      expect(JSON.stringify(fake.requests.at(-1)?.messages)).toContain('read:{}')
+      expect(await log.scan({ type: 'x/core/tool-result-budget', limit: 1 })).toEqual([])
+    }
     const summaries = await log.scan({ type: 'x/core/context-summary', limit: 5 })
     const primary = JSON.stringify(fake.requests.at(-1)?.messages)
     expect(primary).toContain('这批款项等待核对。')
-    if (tokens === 3450) {
+    const ui = await session.projectUI()
+    if (retain) {
       expect(summaries).toEqual([])
       expect(primary).toContain(oldReply)
+      expect(primary.includes('摘要不可用')).toBe(tokens !== 3840)
+      expect(ui.nodes).toContainEqual(
+        expect.objectContaining({
+          kind: 'user',
+          origin: 'system',
+          system: expect.objectContaining({
+            type: 'compaction-fallback',
+            summary: expect.stringContaining('原文'),
+          }),
+        }),
+      )
     } else {
       expect(summaries).toHaveLength(1)
       expect(summaries[0]?.data).toMatchObject({ summary: { coverage: { status: 'partial' } } })
       expect(primary).not.toContain(oldReply)
+      expect(primary).toContain('摘要不可用')
+      expect(ui.nodes).toContainEqual(
+        expect.objectContaining({ kind: 'compaction', summary: expect.stringContaining('已截断') }),
+      )
     }
   },
 )

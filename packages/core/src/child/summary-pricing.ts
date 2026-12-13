@@ -3,8 +3,13 @@ import { type CatalogPricing, catalogCredits, type TokenCounts } from '@agnes/pr
 export type RawUsage = {
   inputTotal: number
   output: number
+  /** Cache hits included in the raw provider input total. */
+  cachedRead?: number | null
   buckets?: TokenCounts
   bucketSource?: 'transport'
+}
+export function measuredCacheRead(u: Pick<RawUsage, 'bucketSource' | 'cachedRead'>) {
+  return u.bucketSource === 'transport' ? u.cachedRead : null
 }
 export function measuredBuckets(u: RawUsage) {
   return u.bucketSource === 'transport' ? u.buckets : undefined
@@ -25,8 +30,13 @@ export function priceObserved(pricing: CatalogPricing | undefined, u: RawUsage) 
   )
     return NaN
   const measured = measuredBuckets(u)
-  const buckets = measured ?? { input: u.inputTotal, output: u.output, cacheRead: 0, cacheWrite: 0 }
-  if (!measured && (rates.input !== rates.cacheRead || rates.input !== rates.cacheWrite)) return NaN
+  // A provider can report cache hits without separating ordinary input from cache writes.
+  // Price their combined remainder only at an identical rate. Never publish an inferred split.
+  if (!measured && rates.input !== rates.cacheWrite) return NaN
+  const hits = measuredCacheRead(u)
+  if (!measured && rates.input !== rates.cacheRead && hits == null) return NaN
+  const cacheRead = rates.input === rates.cacheRead ? 0 : (hits ?? 0)
+  const buckets = measured ?? { input: u.inputTotal - cacheRead, output: u.output, cacheRead, cacheWrite: 0 }
   if (
     [buckets.input, buckets.output, buckets.cacheRead, buckets.cacheWrite].some(
       (n) => !Number.isSafeInteger(n) || n < 0,

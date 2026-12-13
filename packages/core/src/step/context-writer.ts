@@ -13,6 +13,7 @@ import { defaultIds } from '@agnes/core-common/ids'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import { historyPending } from '@agnes/core-ledger'
+import { contextRecallEnabled } from '../request/context-history.js'
 import type { SessionImpl } from './session.js'
 
 type PreparedCommit = {
@@ -30,7 +31,7 @@ export function contextConfigHash(s: SessionImpl) {
   return sha256Hex(
     canonicalJson([
       s.preset,
-      s.d.contextRecall ?? false,
+      contextRecallEnabled(s),
       s.d.log.contextIdentity?.metadata.contextPipeline ?? null,
     ]),
   )
@@ -86,6 +87,19 @@ export class SessionCompactionWriter implements CompactionWriter {
     const reason = this.stale(ticket, ticket.issueSeq)
     if (reason || this.slot?.ticket !== ticket)
       throw new CoreError('E_CAS', 'compaction authorization expired', { reason })
+  }
+
+  /** A discarded proposal may return to the inbox only when a new admission alone revoked it. */
+  supersededByInput(ticket: CompactionTicket) {
+    const s = this.session
+    return (
+      !this.slot &&
+      ticket.admittedInputStamp < s.admittedInputStamp &&
+      ticket.baseUpto < s.latestAdmissionSeq &&
+      !!ticket.authEpoch &&
+      // Compare every other field with the live head. Never reissue or adopt this ticket.
+      !this.stale({ ...ticket, admittedInputStamp: s.admittedInputStamp }, ticket.issueSeq)
+    )
   }
 
   bind(ticket: CompactionTicket, adopt: Adoption) {

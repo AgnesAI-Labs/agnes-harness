@@ -16,16 +16,17 @@ export function buildCompactionPlan(
 ): CompactionPlan | null {
   const keepRecentTokens =
     payload.reason === 'overflow' ? Math.floor(config.keepRecentTokens / 2) : config.keepRecentTokens
-  const cut = chooseCut(
-    payload.getSurface(),
-    keepRecentTokens,
-    !!payload.structuredConversation,
-    activeOpening(payload.structuredConversation ?? []),
-  )
+  const conversation = payload.structuredConversation
+  const surface = payload.getSurface()
+  const opening = conversation && activeOpening(conversation)
+  let cut = chooseCut(surface, keepRecentTokens, !!conversation, opening)
+  // The tail target can land inside the first completed turn, leaving only a prior
+  // summary or nothing to compact. Core checks the exact cost before any dispatch.
+  if (!cut && opening !== undefined && payload.reason !== 'requested')
+    cut = chooseCut(surface, 0, true, opening)
   if (!cut) return null
 
   const hasPrevious = typeof payload.previousSummarySeq === 'number' && payload.previousSummarySeq > 0
-  const conversation = payload.structuredConversation
   const language = payload.summaryLanguageFor?.(cut.summarizeRange)
   const basePrompts = conversation
     ? language

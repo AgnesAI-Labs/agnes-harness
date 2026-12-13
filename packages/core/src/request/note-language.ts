@@ -30,6 +30,24 @@ const ENGLISH_WORDS = new Set(
   ),
 )
 
+// Terse technical summaries often name many more products, datasets and variables
+// than natural prose. Require varied grammatical evidence across entries instead of
+// letting a single heading decide the language of a whole list.
+function hasEnglishEntries(text: string): boolean {
+  const words = new Set<string>()
+  let entries = 0
+  for (const entry of text.split('\n')) {
+    const grammar = (entry.toLowerCase().match(/\p{Script=Latin}+/gu) ?? []).filter((w) =>
+      ENGLISH_WORDS.has(w),
+    )
+    if (grammar.length < 2) continue
+    entries++
+    for (const word of grammar) words.add(word)
+    if (entries >= 2 && words.size >= 6) return true
+  }
+  return false
+}
+
 /** Remove fenced and inline code before inferring a language from prose. */
 export const promptProse = (text: string): string =>
   text.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ')
@@ -57,4 +75,18 @@ export function promptLanguage(text: string): string | undefined {
     return undefined
   const english = words.filter((word) => ENGLISH_WORDS.has(word.toLowerCase())).length
   return english > 0 && english * 10 >= words.length ? 'English' : undefined
+}
+
+// A unit such as μL or a title in its native script need not make an English
+// handover multilingual. Keep the text intact. Only retry language detection
+// when the foreign characters are sparse and the rest still reads as English.
+export function summaryProseLanguage(text: string) {
+  const lang = promptLanguage(text)
+  if (lang) return lang
+  const prose = promptProse(text)
+  const other = /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/gu
+  const count = prose.match(other)?.length ?? 0
+  if (count * 10 > (prose.match(/\p{Script=Latin}+/gu)?.length ?? 0)) return
+  const latin = count ? prose.replace(other, ' ') : prose
+  return (count ? promptLanguage(latin) : undefined) ?? (hasEnglishEntries(latin) ? 'English' : undefined)
 }

@@ -30,7 +30,7 @@ it('infers Chinese across a task and its trailing technical log line', async () 
 it.each([
   ['English', 'Please review all of this. '.repeat(6_000)],
   ['Chinese', '请检查这条超长输入。'.repeat(5_000)],
-])('reports an oversized %s turn at 32k without sending a partial prompt', async (_language, text) => {
+])('reports an oversized %s turn at 32k without sending a partial prompt', async (language, text) => {
   const f = await fixture()
   const { s } = f
   expect((await run(s)).reason).toBe('completed')
@@ -70,7 +70,10 @@ it.each([
   const calls = f.wires.length
   await s.enqueue('next-turn', prompt(text))
   const outcome = await run(s)
-  expect(outcome.error).toMatchObject({ code: 'OVERFLOW', message: expect.stringMatching(/split/i) })
+  expect(outcome.error).toMatchObject({
+    code: 'OVERFLOW',
+    message: expect.stringMatching(language === 'Chinese' ? /分成|拆分/u : /split/i),
+  })
   expect(f.wires).toHaveLength(calls)
   expect(s.surface().at(-1)?.event.data).toMatchObject({ content: [{ type: 'text', text }] })
 })

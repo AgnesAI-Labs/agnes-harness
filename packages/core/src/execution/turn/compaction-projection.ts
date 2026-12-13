@@ -2,8 +2,9 @@ import type { StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
+import { isImageResource } from '@agnes/core-effects/effects/tool-result'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
-import type { RequestBody } from '@agnes/protocol'
+import type { ContentBlock, RequestBody } from '@agnes/protocol'
 import type { ContextSummaryData } from '@agnes/protocol/gen/context-pipeline'
 import { planDisclosure } from '../../request/assembly-snapshot.js'
 import { attachmentSurface } from '../../request/attachment-surface.js'
@@ -21,6 +22,7 @@ import {
 import { renderDurableSections } from '../../request/durable-context.js'
 import { wrapNoteData } from '../../request/envelope.js'
 import { experienceNotes, experienceStamp, messageText, stampChanged } from '../../request/experience.js'
+import { historyLocationNote } from '../../request/history-locations.js'
 import { checkRequestBytes, fundedOutputLimit, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { projectionStamp, projectionSurfaceStamp } from '../../request/projected-primary.js'
@@ -237,6 +239,19 @@ export async function prepareProjectionContext(s: SessionImpl) {
   return data ? estimateTokens(REQUEST_HOOK_DATA_HEADER) + estimateTokens(wrapNoteData(nonce, data, 0)) : 0
 }
 
+// A plain tool archive renders as a text locator and cannot occupy an image slot.
+// Use the media collector's image test, including a name overriding a text MIME type.
+function hasMediaReference(node: SurfaceNode) {
+  return (node.event.data as { content?: ContentBlock[] }).content?.some(
+    (block) =>
+      block.type === 'resource_link' &&
+      (node.kind !== 'tool_result' ||
+        block.attachment ||
+        isImageResource(block) ||
+        !block.mimeType?.startsWith('text/')),
+  )
+}
+
 export async function freezePrimary(
   s: SessionImpl,
   p: Planning,
@@ -265,12 +280,12 @@ export async function freezePrimary(
   )
   const disclosure = (visible: readonly SurfaceNode[], history = p.history, merged = prefix.merged) =>
     planDisclosure(
-      view,
+      s,
       ctx,
       history,
       merged,
       inlineImageModel,
-      prefix.catalogText,
+      prefix.catalogSections,
       prefix.memoryRevision,
       visible.map((n) => n.seq),
     )
@@ -283,11 +298,7 @@ export async function freezePrimary(
   if (
     runtime?.auxiliaryVision &&
     !modelInput.includes('image') &&
-    surface.some(
-      (n) =>
-        n.kind === 'tool_result' &&
-        (n.event.data as { content?: { type: string }[] }).content?.some((b) => b.type === 'resource_link'),
-    )
+    surface.some((n) => n.kind === 'tool_result' && hasMediaReference(n))
   )
     return budgetError('auxiliary vision requires separate admission')
   const media = runtime
@@ -374,16 +385,7 @@ export async function renderPrimaryProjection(
     replacement && s.d.operations.some((o) => o.contribute) ? await freezePrimary(s, p, surface) : p.primary
   const nodes = surface.map((n) => frozen.hydrated.get(n.seq) ?? n)
   const kept = new Set(nodes.map((n) => n.seq))
-  if (
-    replacement &&
-    p.surface.some(
-      (n) =>
-        !kept.has(n.seq) &&
-        (n.event.data as { content?: { attachment?: unknown; type: string }[] }).content?.some(
-          (b) => b.attachment || b.type === 'resource_link',
-        ),
-    )
-  )
+  if (replacement && p.surface.some((n) => !kept.has(n.seq) && hasMediaReference(n)))
     return budgetError('cut could change media selection')
   let history = p.history
   if (replacement) {
@@ -421,11 +423,22 @@ export async function renderPrimaryProjection(
       }
     : frozen.input.merged
   const assembly = frozen.freshness(nodes, history, merged)
+  const location =
+    assembly &&
+    (await historyLocationNote(
+      s,
+      history,
+      nodes,
+      s.op()!.meta.triggerSeq,
+      assembly.plan.offered,
+      assembly.deferred,
+    ))
   let derived = deriveRequest({
     ...frozen.input,
     merged,
     history,
     surface: nodes,
+    requestNotes: [...(frozen.input.requestNotes ?? []), ...(location ? [location] : [])],
     notes: [...(assembly ? [assembly.freshness] : []), ...(frozen.input.notes ?? []), ...experience],
     envelopeCache: replacement ? new Map(frozen.input.envelopeCache) : frozen.input.envelopeCache,
     envelopeNonceFor: (seq) =>
@@ -474,7 +487,7 @@ export async function primaryProjection(
   rules?: SessionRules,
 ) {
   const projection = await renderPrimaryProjection(s, p, surface, replacement, rules)
-  const { tokens, modelSnapshot } = await countStructuredWire(
+  const { tokens, modelSnapshot, source } = await countStructuredWire(
     s,
     p,
     projection.wire,
@@ -482,7 +495,7 @@ export async function primaryProjection(
     purpose,
   )
   projection.check()
-  return { ...projection, tokens, modelSnapshot }
+  return { ...projection, tokens, modelSnapshot, source }
 }
 
 // Only provider.count sees this authorized text-only probe. Framing for the whole request
@@ -529,7 +542,12 @@ export async function measureProjection(
   // summary the provider cap applies to generated text; the final wire check below
   // measures the actual primary request including all Core framing and citations.
   if ((minimum || !issued.requestHash) && visible.tokens > issued.visible)
-    throw new CoreError('E_BUDGET', 'visible summary budget exceeded', { cut: 'shorter' })
+    throw new CoreError('E_BUDGET', 'visible summary budget exceeded', {
+      cut: 'shorter',
+      // Only the preflight minimum can release the threshold reserve. A finished
+      // candidate (including its optional table) still follows normal adoption.
+      ...(minimum && !issued.requestHash ? { recovery: 'visible-minimum' } : {}),
+    })
   const before = await primaryProjection(s, p, p.surface, undefined, 'baseline')
   const { after: rules, event: evidence } = await prepareSessionRules(
     s,

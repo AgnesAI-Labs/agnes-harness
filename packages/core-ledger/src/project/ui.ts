@@ -961,12 +961,13 @@ export class UIProjectionCell {
         changed.add(id)
         break
       }
+      case 'x/core/compaction-failed':
       case 'x/core/contribute-conflict':
       case 'x/core/ledger-tail-recovered':
       case 'x/core/workspace-undo':
       case 'x/core/memory-external-change':
       case 'x/core/tool-source-pending': {
-        const notice = noticeNode(event.type, id, seq, data)
+        const notice = noticeNode(event)
         if (notice) this.pushNode(notice)
         if (notice) changed.add(id)
         break

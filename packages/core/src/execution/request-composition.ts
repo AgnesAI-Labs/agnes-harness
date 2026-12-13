@@ -5,6 +5,7 @@ import type { RequestBody } from '@agnes/protocol'
 import { bestEffort } from '../best-effort.js'
 import { assemblyObservation } from '../request/assembly-snapshot.js'
 import type { SendOptions } from '../request/context-send.js'
+import type { PromptSection } from '../request/contribute.js'
 import type { DeriveOutput } from '../request/derive.js'
 import { liveContextNotes } from '../request/live-context.js'
 import type { RequestMessage } from '../request/mint.js'
@@ -73,21 +74,26 @@ export function requestComposition(
   return { tokens, total, toolResultCount, largestToolResult }
 }
 
-/** Inspect the latest effective catalog note that actually survived wire admission. Only
- * the Core-authored live-note row (including its pending first appearance) establishes delivery. */
-function catalogInRequest(s: SessionImpl, out: DeriveOutput, wire: RequestBody, catalog: string) {
-  if (!catalog) return false
-  const [note] = liveContextNotes(
-    [{ id: 'core:deferred-tools', source: 'core', order: 155, delivery: 'live-note', text: catalog }],
-    [],
+/** Every group must be present in the latest Core-authored live notes that survived
+ * admission, including any first appearance still pending in this batch. */
+function catalogInRequest(
+  s: SessionImpl,
+  out: DeriveOutput,
+  wire: RequestBody,
+  catalog: readonly PromptSection[],
+) {
+  if (!catalog.length) return false
+  const expected = new Map(
+    liveContextNotes(catalog, []).map((note) => [note.prefix, note.prefix + note.text]),
   )
-  if (!note) return false
   const nodes = new Map(s.d.surface.nodes().map((node) => [node.seq, node.event]))
   for (let i = wire.messages.length - 1; i >= 0; i--) {
     const msg = wire.messages[i]
     if (msg?.role !== 'user' || msg.content.length !== 1) continue
     const block = msg.content[0]
-    if (block?.type !== 'text' || !block.text.startsWith(note.prefix)) continue
+    if (block?.type !== 'text') continue
+    const prefix = block.text.slice(0, block.text.indexOf('\n') + 1)
+    if (!expected.has(prefix)) continue
     const seq = out.request.messages[i]?.seq
     const source = seq ? [nodes.get(seq)] : out.notes
     const authentic = source.some(
@@ -98,7 +104,10 @@ function catalogInRequest(s: SessionImpl, out: DeriveOutput, wire: RequestBody, 
         (e.data as { kind?: string; content?: { text?: string }[] }).kind === 'runtime_context' &&
         (e.data as { content?: { text?: string }[] }).content?.[0]?.text === block.text,
     )
-    if (authentic) return block.text === note.prefix + note.text
+    if (!authentic) continue
+    if (expected.get(prefix) !== block.text) return false
+    expected.delete(prefix)
+    if (!expected.size) return true
   }
   return false
 }
@@ -188,7 +197,7 @@ export async function recordRequestComposition(
     ],
     ['prompt-prefix', out.header.prompt_prefix_hash],
     ['offered-schema', out.header.tool_schema_hash],
-    ['catalog', delivered ? 'in-request' : catalog ? 'withheld' : 'empty'],
+    ['catalog', delivered ? 'in-request' : catalog.length ? 'withheld' : 'empty'],
     ...plan.surface.notes.map((note) => ['live-note', canonicalJson(note)]),
     ...out.request.sections.map((section) => [
       'section',

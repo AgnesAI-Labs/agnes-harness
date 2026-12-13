@@ -58,4 +58,34 @@ contextPipeline:
 
 Use `structured-async` for background compaction with a separate compaction model route. Structured compaction uses model routes that can count the rendered request and check the physical send. Sessions keep the settings recorded when they were created, including on resume and fork. Presets that omit this field keep the legacy defaults for new sessions.
 
+The `standard` preset limits spending per request. A root session with this limit needs a reservable budget for the session tree before background work can start. Set `subagent.tree_budget_credits` to the total you intend to share with child sessions. Without a reservation, compaction can still run in the foreground. Overlap also depends on spare provider capacity and having completed history to summarize while other work continues.
+
+If a fork ends with `budget` before its first request, check the deployment's `cost.credits_per_usd` setting. When the provider supplies authoritative catalog pricing, an inherited budget requires a quote even for a model with zero rates. Use the deployment's actual conversion rate.
+
+### Choosing tools and reading results
+
+With layered assembly, the model checks whether a tool can provide the requested result. It can answer directly, ask for missing information, or offer a draft for review. Sending a draft needs a delivery instruction. A tool with declared action roles can also check the destination and exact text before execution. Free-form tool descriptions alone provide no such guarantee.
+
+Loading a tool definition grants no permission to run it. Describing a built-in history tool can make up to two related search or read definitions available on the next request, subject to the session's tool selection and available space. Changes to a group update its catalog entry. Execution still requires the current permissions.
+
+With typed results, another authorized read of the same unchanged file range can return a short confirmation to the model while the full result is still visible. Both reads stay in the ledger. If compaction hides the earlier copy, the first remaining complete result is shown again. A different version, a partial result or a failed check cannot stand in for a successful matching read. To verify a current value, use an authorized read. Do not repeat a write to check whether it succeeded.
+
+### Resuming work after compaction
+
+Automatic compaction keeps the active turn intact. It can include more completed turns when needed to find a cut that fits. For a task, the model summarizes open questions, corrections and the next authorized step. Core separately preserves source passages and records of actions. A tool returning successfully does not establish that a business operation succeeded.
+
+When there is room, a structured summary can keep an entire reference document. For repetitive logs it can keep representative lines. A compact, uniform list with many repeated items may include a case-sensitive frequency table. The table identifies its source and reports omissions. Mixed or ambiguous lists use ordinary summarization. Quoted material is always treated as untrusted data.
+
+If a new instruction arrives while the foreground is waiting for an automatic summary, the earlier authorization expires. Within that turn, the system can recheck a completed draft if only the tail grew and the original request, sources, permissions and accounting still match. Before use, it checks the latest input, citations and remaining window again. Cancellation and changes to the underlying history prevent reuse. Drafts do not survive reopening the session.
+
+If automatic compaction cannot find a safe place to split the history, or summarization fails, the system can keep the original history when the complete next request and its output fit. A notice tells you when the original was kept or only an excerpt could be saved. If the active input itself cannot fit, split the material into smaller messages and include the instructions with the first part.
+
+### Checking a source
+
+A citation identifies a source in the current session view. Document section numbers are separate. Unknown citations and entries beyond the citation limit can be omitted, and coverage is marked partial. When `scoped-v1` and the built-in history reader are available, use `session_ref_read` with `snapshot` to verify the cited passage and version. A snapshot establishes what was recorded then. An unverified current version cannot establish the live state.
+
+New observations from the built-in `read` tool remain volatile. Read the file again to check its current contents. An authorized historical preview can be replaced by a reference only if its recorded text fits in two pages without an expiry. For a long preview, start with `pageBytes: 8192` and pass only the returned `cursor` for the second page. Expiry rules on older records still apply.
+
+When a reference is ambiguous, the model can use the visible summary to narrow the choices. An explicit request to revisit an identifier or quoted phrase can also receive up to three event locations from authorized earlier messages. A session search shows one match per session. Use its event number to open the passage, or search within that session to compare later corrections. A title-only match has no event number.
+
 An in-process fork inherits history through its recorded fork point. An in-process spawn starts with its own history. Imported sessions and named application roles open fresh legacy ledgers.

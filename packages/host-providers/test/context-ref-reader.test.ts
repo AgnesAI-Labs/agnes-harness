@@ -227,6 +227,7 @@ it('checks storage, missing sources, pinned versions and expiry before returning
     const expired = f.pool.bind(f.bound)
     const timedRef = 'r1.2.1'
     expect(await expired.first(timedRef, 'current')).toEqual(error('EXPIRED'))
+    expect(await expired.first(timedRef, 'snapshot')).toEqual(error('EXPIRED'))
     const exact = vi.spyOn(f.pages, 'readBlock')
     exact.mockImplementationOnce(() => {
       throw new Error('storage failed')

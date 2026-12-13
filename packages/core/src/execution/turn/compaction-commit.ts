@@ -3,7 +3,7 @@ import { type OpStateObj, type OpStatePhase, withPhase } from '@agnes/core-commo
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionOutput } from '@agnes/extension-api'
-import { recordSyncTicketEnd } from '../../loop/late-receipt.js'
+import { syncTicketEnd } from '../../loop/late-receipt.js'
 import { onCompactionCommitted, replaceMode } from '../../refinement/triggers.js'
 import { renderDurableSections } from '../../request/durable-context.js'
 import { requirePrimaryRecount } from '../../request/projected-primary.js'
@@ -20,6 +20,7 @@ import {
   type CompactPayload,
   FAILURE_ORDER,
   nodeTokens,
+  rememberInterruptedSummary,
   type SummaryFailure,
   summaryRange,
   type ToolCallForSummary,
@@ -33,19 +34,24 @@ import {
   type ProducedSummary,
   structuredReplace,
 } from './structured-compaction.js'
+import { toolExchangeReserve, toolPlanningInput } from './tool-result-records.js'
 
 function failedPhase(
   s: SessionImpl,
   phase: Extract<OpStatePhase, { kind: 'compaction' }>,
   message: string,
   primaryWindow = false,
+  language?: string,
 ): OpStatePhase {
   if (phase.reason === 'overflow' || (phase.reason === 'threshold' && primaryWindow))
     return {
       kind: 'failure_drain',
       error: {
         code: 'OVERFLOW',
-        message: 'The input is too large for the model context window. Split the message and try again.',
+        message:
+          language === 'Chinese'
+            ? '这条消息与必要的上下文超出了模型窗口。请把材料拆分成几条消息，把任务要求和第一部分一起发送。'
+            : 'The message and required context exceed the model window. Split the material into smaller parts and include the task instructions with the first part.',
       },
       provenance: { kind: 'inference' },
     }
@@ -90,14 +96,15 @@ export async function leaveWithoutEffect(
 ): Promise<StepOutcome> {
   if (op?.phase.kind !== 'compaction') return { phase: 'checkpoint' }
   const message = typeof failure === 'string' ? failure : failure.message
-  const next = failedPhase(
-    s,
-    op.phase,
-    message,
+  const primaryWindow =
     failure instanceof CoreError &&
-      failure.code === 'E_BUDGET' &&
-      failure.detail?.recovery === 'primary-window',
-  )
+    failure.code === 'E_BUDGET' &&
+    failure.detail?.recovery === 'primary-window'
+  const language =
+    s.turn && (primaryWindow || op.phase.reason === 'overflow')
+      ? await turnLanguage(s, s.turn, op.meta.triggerSeq)
+      : undefined
+  const next = failedPhase(s, op.phase, message, primaryWindow, language)
   await s.transition(
     [s.ev('x/core/compaction-failed', { reason: message }, { ignorable: true })],
     currentCompaction(s, op, next),
@@ -221,6 +228,52 @@ function observer(s: SessionImpl, range: readonly [number, number], events: Even
   }
 }
 
+/** Close the superseded ticket at the checkpoint. A preflight has no effect to
+ * settle. After dispatch the model's spend has already settled separately. */
+export async function resumeAfterInput(
+  s: SessionImpl,
+  a: Attempt,
+  call?: SummaryCall,
+): Promise<StepOutcome | undefined> {
+  const { issued, phase } = a
+  const checkpoint = phase.resumeAfter as OpStatePhase
+  if (
+    !issued ||
+    (call ? !issued.attemptIds.length : issued.attemptIds.length > 0) ||
+    a.signal.aborted ||
+    phase.reason !== 'threshold' ||
+    checkpoint.kind !== 'checkpoint' ||
+    !s.contextWriter.supersededByInput(issued.plan.ticket)
+  )
+    return
+  const op = s.op()
+  if (
+    op?.phase.kind !== 'compaction' ||
+    op.meta.triggerSeq !== issued.p.trigger ||
+    op.phase.reason !== phase.reason ||
+    (call ? !op.phase.effectIds?.includes(call.effect.effectId) : op.phase.effectIds?.length)
+  )
+    return
+  const ticket = issued.plan.ticket
+  const opSeq = s.opSeq()
+  const check = await issued.p.history.recheck()
+  const { thresholdCheckedSeq: _checked, ...next } = checkpoint
+  await s.transition(
+    [...(call ? [call.effect.settle('aborted')] : []), syncTicketEnd(s, ticket, 'stale')],
+    currentCompaction(s, op, next, ticket.abortRevision, true),
+    {
+      commitCheck() {
+        check()
+        a.signal.throwIfAborted()
+        if (opSeq !== s.opSeq() || !s.contextWriter.supersededByInput(ticket))
+          throw new CoreError('E_CAS', 'compaction basis changed')
+      },
+    },
+  )
+  rememberInterruptedSummary(s, issued)
+  return { phase: 'checkpoint' }
+}
+
 /** Writes one replace with its bracket in a single transaction, then tells the compact observer. */
 async function commitReplace(
   s: SessionImpl,
@@ -237,15 +290,31 @@ async function commitReplace(
     if (a.planning) {
       const next = withPhase(current, resumed(a.phase))
       const issued = a.issued ?? (await issueStructured(s, a.planning, a))
-      const result = await structuredReplace(s, issued, events, replaceIndex, next, published)
+      // A steer can revoke the ticket during candidate measurement or the writer's
+      // final live projection. Only an input-only revocation can return to the inbox.
+      const result = await structuredReplace(s, issued, events, replaceIndex, next, published).catch(
+        (error: unknown) => {
+          if (
+            error instanceof CoreError &&
+            error.code === 'E_CAS' &&
+            s.contextWriter.supersededByInput(issued.plan.ticket)
+          )
+            return { kind: 'discarded', reason: 'stale' } as const
+          throw error
+        },
+      )
       if (result.kind === 'discarded') {
+        if (call && result.reason === 'stale') {
+          const step = await resumeAfterInput(s, a, call)
+          if (step) return step
+        }
         if (issued.excerpt && result.reason === 'budget')
           throw new CoreError('E_BUDGET', 'deterministic excerpt exceeds budget')
         if (issued.excerpt && result.reason === 'invalid-output')
           throw new CoreError('E_ENVELOPE', 'deterministic excerpt fails the text contract')
         const settle = events.find((e) => e.type === 'effect/settled')
         if (!issued.excerpt && issued.attemptIds.length)
-          await recordSyncTicketEnd(s, issued.plan.ticket, result.reason)
+          await s.append([syncTicketEnd(s, issued.plan.ticket, result.reason)])
         if (!issued.excerpt && 'recoverable' in result && result.recoverable && settle)
           return recoverExcerpt(s, a, result.reason, settle, call)
         if (settle)
@@ -356,12 +425,9 @@ async function recoverExcerpt(
     if (id === undefined) throw new CoreError('E_ENVELOPE', 'No safe cited excerpt')
     issued.excerpt = true
     const text =
-      (issued.plan.language === 'zh'
-        ? '早期记录已截断。无法核实省略的细节。'
-        : 'Earlier history is incomplete. Omitted details cannot be verified.') +
-      ' [... truncated] [' +
-      id +
-      ']'
+      issued.plan.language === 'zh'
+        ? `摘要不可用，早期记录已截断。无法核实省略的细节。[${id}]`
+        : `Summary unavailable. Earlier history is incomplete. Omitted details cannot be verified. [... truncated] [${id}]`
     const events = [
       ...(failed ? [failed] : []),
       beginEvent(s, a, {}, { mode: 'elided', cause }),
@@ -393,18 +459,23 @@ async function settleFailed(
   message: string,
   // When set, the turn stops on this error instead of resuming.
   stop?: { code: string; message: string },
-  originalFits = false,
+  retained?: { notice: string; note?: EventInput },
 ): Promise<StepOutcome> {
   const current = s.op()
-  const fallback = originalFits ? resumed(phase) : failedPhase(s, phase, message)
+  const fallback = retained ? resumed(phase) : failedPhase(s, phase, message)
   await s.transition(
     [
       call.effect.settle(outcome),
       s.ev(
         'x/core/compaction-failed',
-        { effectId: call.effect.effectId, reason: message },
+        {
+          effectId: call.effect.effectId,
+          reason: message,
+          ...(retained && { retainedNotice: retained.notice }),
+        },
         { ignorable: true },
       ),
+      ...(retained?.note ? [retained.note] : []),
     ],
     (live) => {
       if (
@@ -530,6 +601,14 @@ export async function finishCompaction(
   const failure = signal.aborted
     ? 'cancelled'
     : FAILURE_ORDER.find((kind) => results.some((result) => result.failure === kind))
+  if (
+    attempt.issued &&
+    attempt.issued.plan.ticket.admittedInputStamp !== s.admittedInputStamp &&
+    (!failure || failure === 'retryable' || results.some((r) => r.reconciledLength))
+  ) {
+    const step = await resumeAfterInput(s, attempt, call)
+    if (step) return step
+  }
   if (failure) {
     const cause = (results.find((result) => result.failure === failure) ?? results[0])?.cause
     const message = signal.aborted
@@ -538,11 +617,40 @@ export async function finishCompaction(
     if (attempt.planning && failure === 'retryable' && phase.reason === 'threshold') {
       const p = attempt.planning
       if (s.surface() === p.surface) {
-        let fits: boolean
+        const notice =
+          attempt.issued?.plan.language === 'zh'
+            ? '摘要不可用，本轮已保留原文。'
+            : 'Summary unavailable. The original conversation has been retained.'
+        const note = s.ev('user/message', {
+          kind: 'runtime_context',
+          content: [{ type: 'text', text: notice }],
+        })
+        const pending: SurfaceNode = {
+          kind: 'user',
+          pinned: false,
+          seq: 0,
+          event: { ...note, seq: 0, ts: '', id: '' },
+        }
+        const fits = async (surface: readonly SurfaceNode[]) => {
+          const reading = await primaryProjection(s, { ...p, primary: undefined }, surface)
+          // Release the compaction reserve, but keep the threshold planner's protection
+          // against a local undercount that would strand a tool call without a reply.
+          const room = reading.room + Math.max(0, reserveTokens - reading.output)
+          const next = phase.resumeAfter as OpStatePhase
+          const exchange =
+            next.kind === 'checkpoint' && next.continuation === 'need_assistant'
+              ? toolExchangeReserve(s, reading.wire, reading.output)
+              : 0
+          return (
+            toolPlanningInput(s, reading, room + reading.output, reading.output, exchange, reserveTokens) <=
+            room
+          )
+        }
+        let retained: { notice: string; note?: EventInput } | undefined
         try {
-          const reading = await primaryProjection(s, { ...p, primary: undefined }, p.surface)
-          // A failed threshold attempt can use the otherwise unneeded reserve for history.
-          fits = reading.tokens <= reading.room + Math.max(0, reserveTokens - reading.output)
+          // The UI notice is independent of the wire. Keep the original even if the note won't fit.
+          if (await fits([...p.surface, pending])) retained = { notice, note }
+          else if (await fits(p.surface)) retained = { notice }
         } catch (error) {
           return settleFailed(
             s,
@@ -552,9 +660,9 @@ export async function finishCompaction(
             error instanceof Error ? error.message : 'original request could not be verified',
           )
         }
-        if (fits) {
+        if (retained) {
           requirePrimaryRecount(s, true)
-          return settleFailed(s, phase, call, 'error', message, undefined, true)
+          return settleFailed(s, phase, call, 'error', message, undefined, retained)
         }
         return recoverExcerpt(s, attempt, cause ?? failure, call.effect.settle('error'), call)
       }
@@ -601,7 +709,10 @@ export async function finishCompaction(
     )
 
   const events: EventInput[] = [
-    beginEvent(s, attempt, { effectId: effect.effectId }),
+    beginEvent(s, attempt, {
+      effectId: effect.effectId,
+      ...(mainResult.reused ? { reused: mainResult.reused } : {}),
+    }),
     replaceEvent(s, attempt, summary, 'model'),
     effect.settle('ok'),
     s.ev('x/core/compaction-end', { effectId: effect.effectId, tokensAfter: 0 }, { ignorable: true }),

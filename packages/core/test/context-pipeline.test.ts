@@ -51,7 +51,20 @@ it('renders a committed structured replacement and keeps a frozen send out after
   expect(companion).toBeDefined()
   const node = s.surface().find((n) => n.kind === 'summary')!
   expect(observed).toEqual([node.seq])
+  // A stale ordinary read must not replace the body verified for this physical cut.
+  const scan = log.storage.scan.bind(log.storage)
+  const divergent = vi
+    .spyOn(log.storage, 'scan')
+    .mockImplementation(async (key, query) =>
+      (await scan(key, query)).map((event) =>
+        event.seq === companion!.seq
+          ? { ...event, data: { ...(event.data as object), summary: { stale: true } } }
+          : event,
+      ),
+    )
   const history = (await freezeContextHistory(s))!
+  divergent.mockRestore()
+  expect(history.rows.get(companion!.seq)?.event).toEqual(companion)
   const render = () => toMessage(node, 'a'.repeat(32), s.envelopeCache, false, history)
   const body = JSON.stringify(render().content)
   expect(body).toContain('user: What is the original constraint?')
@@ -65,6 +78,178 @@ it('renders a committed structured replacement and keeps a frozen send out after
   ).rejects.toThrow()
   expect(s.envelopeCache.size).toBe(0)
   expect(fake.requests.length).toBe(2)
+})
+
+it('offers bounded positions only for authorized, compacted messages in an explicit history request', async () => {
+  const registry = new ToolRegistry()
+  const base = readTool() as ToolDef
+  for (const name of ['session_event_read', 'session_event_search'])
+    registry.add(
+      { ...base, name, meta: { ...base.meta, requiresApproval: 'never' } },
+      { source: 'agnes/session-query', trust: 'builtin', packageIdentity: '@agnes/base' },
+    )
+  const {
+    session: s,
+    fake,
+    log,
+  } = await fixture([textTurn('noted')], {
+    summary: 'legacy',
+    deps: { registry, bindHistoryTool: () => ({}) },
+  })
+  const run = async (text: string) => {
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
+    const result = await s.run({ until: 'turn-end', signal: new AbortController().signal })
+    expect(result.reason, JSON.stringify(result)).toBe('completed')
+    return JSON.stringify(fake.requests.at(-1)?.messages)
+  }
+  await run('Record SVC-2874, blue cedar project. Private original.')
+  await run('Correction for SVC-2874. Private update.')
+  const sources = s.surface().filter((n) => n.event.origin === 'principal')
+  const end = s.surface().at(-1)!.seq
+  await run('SVC-2874 is still active.')
+  s.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => false,
+      async compact(input) {
+        return {
+          kind: 'replacement',
+          mode: 'summary',
+          range: [input.conversation[0]!.seq, end],
+          text: 'Earlier notes',
+        }
+      },
+    },
+    onCompact: async () => {},
+  })
+  await s.requestCompaction({ actor, admissionId: 'lookup' })
+  await s.runCompaction()
+  await s.run({ until: 'idle', signal: new AbortController().signal })
+  expect(s.surface().some((n) => n.masked)).toBe(true)
+  const prefix = 'Possible earlier messages'
+  expect(await run('Write a title about SVC-2874.')).not.toContain(prefix)
+  expect(await run('Do not search chat history for SVC-2874.')).not.toContain(prefix)
+  expect(await run('What did we decide about SVC-287?')).not.toContain(prefix)
+  expect(await run('What did we decide about the project?')).not.toContain(prefix)
+  const question = 'What did we decide about SVC-2874?'
+  const recalled = await run(question)
+  expect(recalled).toContain(prefix)
+  expect(recalled).not.toContain('Private')
+  expect(recalled.match(/#\d+ at /g)).toEqual(sources.map((n) => '#' + n.seq + ' at '))
+  expect(await run('上次 SVC-2874 最后定了什么？')).toContain(prefix)
+  const phrase = await run('In our earlier conversation, what was the “blue cedar project”?')
+  expect(phrase.match(/#\d+ at /g)).toEqual(['#' + sources[0]!.seq + ' at '])
+  expect(JSON.stringify(await log.scan({ type: 'user/message', limit: 100 }))).not.toContain(prefix)
+
+  const steer = 'Do not look up history. Use only this message.'
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: question }] })
+  await s.acceptInput()
+  await s.enqueue('next-step', { actor, kind: 'steer', content: [{ type: 'text', text: steer }] })
+  await s.controls.claim()
+  await s.run({ until: 'turn-end', signal: new AbortController().signal })
+  const redirected = JSON.stringify(fake.requests.at(-1)?.messages)
+  expect(redirected).toContain(steer)
+  expect(redirected).not.toContain(prefix)
+
+  const authorize = s.d.historyAuthorizer!.authorize
+  let denied = true
+  s.d.historyAuthorizer!.authorize = (ctx, deps, snapshot) =>
+    denied && ctx.purpose === 'search' ? { allow: false } : authorize(ctx, deps, snapshot)
+  expect(await run(question)).not.toContain(prefix)
+  denied = false
+  const prior = fake.requests.length
+  s.d.beforePhysicalSend = async () => {
+    denied = true
+  }
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: question }] })
+  await s.run({ until: 'turn-end', signal: new AbortController().signal })
+  expect(fake.requests).toHaveLength(prior)
+})
+
+it('suggests only a visible, relevant citation after discovery and retires it after reading', async () => {
+  const registry = new ToolRegistry()
+  const base = readTool() as ToolDef
+  const name = 'session_ref_read'
+  registry.add(
+    {
+      ...base,
+      name,
+      meta: { ...base.meta, deferLoading: true, requiresApproval: 'never' },
+      parameters: Type.Object({ ref: Type.String(), mode: Type.String() }),
+      execute: async () => ({ content: [{ type: 'text', text: 'Observed earlier.' }] }),
+    },
+    { source: 'agnes/session-query', trust: 'builtin', packageIdentity: '@agnes/base' },
+  )
+  registry.add(
+    {
+      ...base,
+      name: 'tool_describe',
+      parameters: Type.Object({ name: Type.String() }),
+      execute: async (_args, ctx) => {
+        await ctx.tools.disclose?.(name)
+        return { content: [{ type: 'text', text: 'Loaded.' }] }
+      },
+    },
+    { source: 'agnes/mcp-search', trust: 'builtin' },
+  )
+  const scripts = [textTurn('Hidden orchard evidence. '.repeat(450)), textTurn('noted')]
+  const {
+    session: s,
+    fake,
+    log,
+  } = await fixture(scripts, { deps: { registry, bindHistoryTool: () => ({}) } })
+  const signal = new AbortController().signal
+  async function ask(text: string) {
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
+    const outcome = await s.run({ until: 'turn-end', signal })
+    expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
+  }
+  await ask('Check the renewal.')
+  const end = s.surface().find((n) => n.kind === 'assistant')!.seq
+  await ask('Keep the follow-up.')
+  s.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => false,
+      async compact(input) {
+        return {
+          kind: 'replacement',
+          mode: 'summary',
+          range: [input.conversation[0]!.seq, end],
+          text: 'This is the request for the blue cedar renewal [1].',
+        }
+      },
+    },
+    onCompact: async () => {},
+  })
+  await s.requestCompaction({ actor, admissionId: 'references' })
+  await s.runCompaction()
+  await s.run({ until: 'idle', signal })
+  expect(
+    s.surface().some((n) => n.kind === 'summary'),
+    JSON.stringify(await log.scan({ type: 'x/core/compaction-failed', limit: 1 })),
+  ).toBe(true)
+  const first = fake.calls
+  scripts[first] = toolTurn('tool_describe', { name })
+  scripts[first + 1] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
+  scripts[first + 2] = textTurn('done')
+  await ask('When was the blue cedar renewal requested?')
+  const requests = fake.requests.slice(first).map((r) => JSON.stringify(r.messages))
+  expect(requests[0]).not.toContain('Possible citation')
+  expect(requests[1]).toContain('Possible citation by wording [r1.1.1]')
+  expect(requests[2]).not.toContain('Possible citation')
+  expect(requests[2]).toContain('Check the passage already read')
+  expect(requests.join('')).not.toContain('Hidden orchard')
+  const next = fake.calls
+  scripts[next] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
+  scripts[next + 1] = toolTurn(name, { ref: 'r1.1.1', mode: 'snapshot' })
+  scripts[next + 2] = textTurn('done')
+  await ask('Use the blue cedar renewal as a format example. What did we say about hidden orchard evidence?')
+  const follow = fake.requests.slice(next).map((r) => JSON.stringify(r.messages))
+  expect(follow[1]).toContain('No clear wording match')
+  expect(follow[1]).toContain('unrelated citations')
+  expect(follow[2]).not.toContain('No clear wording match')
+  expect(JSON.stringify(await log.scan({ type: 'user/message', limit: 100 }))).not.toMatch(
+    /Possible citation|No clear wording match/,
+  )
 })
 
 it('keeps an approved receipt and its ref in one commit while verification is pending', async () => {
@@ -267,8 +452,15 @@ it.each([
   { rawReason: 'stop', missingUsage: false, accepted: true, unpriced: true },
   { rawReason: 'length', missingUsage: false, accepted: false },
   { rawReason: 'stop', missingUsage: true, accepted: false },
+  ...[2, 3].map((cachedRead) => ({
+    rawReason: 'stop',
+    missingUsage: false,
+    cachedRead,
+    accepted: cachedRead === 2,
+    buckets: { input: 7, cacheRead: 2, cacheWrite: 1, output: 5 },
+  })),
 ])(
-  'admits paid summary text only for matched normal terminal and usage ($rawReason, missing usage $missingUsage, unpriced $unpriced)',
+  'admits paid summary text only for matched normal terminal and usage ($rawReason, missing usage $missingUsage, unpriced $unpriced, hits $cachedRead)',
   async (row) => {
     const {
       session: s,
@@ -298,7 +490,7 @@ it.each([
       },
       onCompact: async () => {},
     })
-    if (row.unpriced) delete s.d.provider.catalogPricing
+    if ('unpriced' in row && row.unpriced) delete s.d.provider.catalogPricing
     await s.requestCompaction({ actor, admissionId: 'paid' })
     await s.runCompaction()
     expect(fake.requests).toHaveLength(3)
@@ -316,18 +508,25 @@ it.each([
   },
 )
 
-it.each(['legacy', 'structured-sync'] as const)(
-  'carries source freshness and recall in a committed %s summary',
-  async (summary) => {
+it.each([
+  ['legacy', 'immutable'],
+  ['structured-sync', 'immutable'],
+  ['structured-sync', 'transient'],
+] as const)(
+  'carries source freshness and recall in a committed %s summary with %s evidence',
+  async (summary, volatility) => {
     const tool = readTool(async () => ({
       content: [{ type: 'text', text: 'observed '.repeat(12) }],
     })) as ToolDef
-    const policy = {
-      volatility: 'immutable',
-      rereadCost: 'cheap',
-      maxAgeMs: 1000,
-      evidenceFields: [],
-    } as const
+    const policy =
+      volatility === 'transient'
+        ? ({ volatility, rereadCost: 'unavailable', evidenceFields: [] } as const)
+        : ({
+            volatility,
+            rereadCost: 'cheap',
+            maxAgeMs: 1000,
+            evidenceFields: [],
+          } as const)
     const read = { ...tool, meta: { ...tool.meta, resultPolicy: policy } }
     const { session: s, log } = await fixture(
       [toolTurn('read', {}), textTurn('The earlier commentary. '.repeat(450)), textTurn('tail')],
@@ -406,10 +605,16 @@ it.each(['legacy', 'structured-sync'] as const)(
     const history = (await freezeContextHistory(s))!
     const at = (now: number) => observationFreshness(log, history, [node.seq], now).note.text
     const stamp = log.contextToolRetention('main', end.event.id, end.seq)!.stamp
-    expect(stamp.policy.maxAgeMs).toBe(1000)
     const observedAt = Date.parse(stamp.observedAt)
-    expect(at(observedAt + 999)).toBe('')
-    expect(at(observedAt + 1000)).toContain('1 historical tool observations')
+    if (volatility === 'transient') {
+      expect(at(observedAt)).toContain('current value is unknown')
+      expect(at(observedAt)).not.toContain('re-invoke')
+      expect(observationFreshness(log, history, [], observedAt).note.text).toBe('')
+    } else {
+      expect(stamp.policy.maxAgeMs).toBe(1000)
+      expect(at(observedAt + 999)).toBe('')
+    }
+    expect(at(observedAt + 1000)).toContain('1 historical tool observation')
     expect(at(observedAt + 1000)).not.toContain('private source')
     if (summary === 'legacy') {
       const rows = new Map(history.rows)
@@ -428,6 +633,9 @@ it.each(['legacy', 'structured-sync'] as const)(
     const recall = await render()
     expect(recall).toContain('These are the observations [r1.1.1]')
     expect(recall.match(/Use the history references/g)).toHaveLength(1)
+    expect(recall).toContain('only in this branch')
+    expect(recall).toContain('Check later corrections first')
+    expect(recall).toContain('Avoid scanning by number')
   },
 )
 

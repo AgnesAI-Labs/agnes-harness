@@ -190,9 +190,9 @@ export async function checkpointPrimaryWire(s: SessionImpl) {
   // The wire renderer uses the calls; summary planning and the budget gates run separately.
   const prefix = await primaryPrefix(s, p.history)
   budgetPlanning(p, Infinity, prefix, 0, 0, calls)
-  const { wire, check } = await renderPrimaryProjection(s, p, p.surface)
+  const { wire, check, output } = await renderPrimaryProjection(s, p, p.surface)
   check()
-  return { wire, history: p.history, check }
+  return { wire, history: p.history, check, output }
 }
 
 export function compatibleBackgroundSummary(s: SessionImpl) {

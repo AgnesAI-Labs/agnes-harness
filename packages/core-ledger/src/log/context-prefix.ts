@@ -1,4 +1,4 @@
-import { CoreError } from '@agnes/core-common/types'
+import { CoreError, type Event } from '@agnes/core-common/types'
 import { jcs } from '@agnes/protocol'
 import { type ContextIdentity, contextFailure } from './context-storage.js'
 import { ContextLedgerView } from './context-view.js'
@@ -34,6 +34,18 @@ export async function readContextPrefix(
   cut: number,
   signal?: AbortSignal,
 ) {
+  return verifyContextPrefix(storage, key, cut, signal)
+}
+
+/** Internal consumers may stage the verifier's pages. The entire cut is authoritative
+ * only after finish() and the closing boundary check succeed. */
+export async function verifyContextPrefix(
+  storage: StorageAdapter,
+  key: string,
+  cut: number,
+  signal?: AbortSignal,
+  stage?: (events: Event[]) => void,
+) {
   const port = storage.contextV2
   if (!port) throw new CoreError('E_FORMAT', 'storage does not declare context v2')
   const before = await port.boundary(key, cut)
@@ -43,7 +55,7 @@ export async function readContextPrefix(
     key,
     cut,
     pageYield,
-    undefined,
+    stage,
     signal ? { signal } : {},
     undefined,
     true,

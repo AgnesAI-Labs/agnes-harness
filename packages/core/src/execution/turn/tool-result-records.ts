@@ -17,15 +17,21 @@ import {
   unknownResultPolicy,
 } from '@agnes/core-effects/effects/tool-result'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
-import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
 import type { ToolResult } from '@agnes/extension-api'
-import type { ContentBlock, DispatchPhase } from '@agnes/protocol'
+import type { ContentBlock, DispatchPhase, RequestBody } from '@agnes/protocol'
 import { requestMediaRoute } from '../../orchestrator/request-media.js'
 import { sanitize, wrapNoteData } from '../../request/envelope.js'
+import { primaryOutputLimit } from '../../request/model-limits.js'
 import { textOf } from '../../request/render-history.js'
-import { resolvedModelInput } from '../../step/model-tools.js'
+import { resolvedModelInput, resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
-import { compactionSettingsFor, compactionTriggerTokens, contextWindowFor } from './gate.js'
+import {
+  compactionSettingsFor,
+  contextTokenAnchor,
+  contextTokens,
+  contextWindowFor,
+  tokensSince,
+} from './gate.js'
 import { estimateTokens, resolveModel } from './inference.js'
 import type { PlannedCall } from './tools.js'
 
@@ -69,11 +75,19 @@ type CallRetention = RetentionAttempt & {
   committed?: boolean
   live?: ToolResult
 }
+export type ReceiptWindow = { header: number; intent: number; limit: number; total: number }
 type TurnCosts = {
   calls: Map<string, CallRetention>
   delivered: Map<number, { bytes: number; id: string }>
   through: number
   frames: Map<string, number>
+  sent?: {
+    header: number
+    route: string
+    model: string
+    outputLimit: number | undefined
+    measured?: ReceiptWindow
+  }
 }
 type DeliveredResult = Parameters<typeof historicalCost>[3] & { deliveredBytes?: number }
 const turnResults = new WeakMap<object, TurnCosts>()
@@ -110,7 +124,7 @@ async function collectTurnCosts(s: SessionImpl, state: TurnCosts) {
   state.through = Math.max(state.through, through)
 }
 
-function retentionBudget(s: SessionImpl, toolUseId: string) {
+function retentionBudget(s: SessionImpl, toolUseId: string, measured?: ReceiptWindow) {
   const owner = s.turn ?? s
   const state: TurnCosts = turnResults.get(owner) ?? {
     calls: new Map(),
@@ -120,47 +134,61 @@ function retentionBudget(s: SessionImpl, toolUseId: string) {
   }
   turnResults.set(owner, state)
   const limit = s.preset.tools.outputMaxBytes
-  let target = s.turn?.lastPrefix?.model ?? resolveModel(s, 'primary')
+  const fallback = s.turn?.lastPrefix?.model ?? resolveModel(s, 'primary')
+  const output = s.turn?.lastPrefix?.samplingParams?.maxTokens
+  const configured = typeof output === 'number' ? output : s.preset.model.maxTokens
   let prepared: Promise<void> | undefined
   const header = s.turn?.lastHeaderSeq
-  const prepareBudget = () => {
-    // A recovered turn has the header, but not the in-memory prefix. The physical send
-    // receipt records route and model together, including an adapter's actual fallback.
-    prepared ??= header
-      ? s.d.log
-          .scan({
-            type: 'request/sent',
-            lane: s.lane,
-            fromSeq: header,
-            toSeq: s.lastSeq,
-            order: 'desc',
-            limit: 1,
-          })
-          .then(([sent]) => {
-            const model = (sent?.data as { model?: { route?: unknown; id?: unknown } } | undefined)?.model
-            if (
-              sent?.sourceEventSeqs?.[0] === header &&
-              typeof model?.route === 'string' &&
-              typeof model.id === 'string'
-            )
-              target = { route: model.route, model: model.id }
-          })
-      : Promise.resolve()
-    return Promise.all([prepared, collectTurnCosts(s, state)]).then(() => undefined)
+  // Synchronous refusal receipts use the same window proof as their batch admission.
+  let request = !measured && state.sent?.header === header ? state.sent : undefined
+  const readRequest = async () => {
+    // After reopen only the ledger knows which route actually handled the request.
+    if (!header || request) return
+    const [sent] = await s.d.log.scan({
+      type: 'request/sent',
+      lane: s.lane,
+      fromSeq: header,
+      toSeq: s.lastSeq,
+      order: 'desc',
+      limit: 1,
+    })
+    const model = (sent?.data as { model?: { route?: unknown; id?: unknown } } | undefined)?.model
+    if (
+      sent?.sourceEventSeqs?.[0] !== header ||
+      typeof model?.route !== 'string' ||
+      typeof model.id !== 'string'
+    )
+      return
+    const target = { route: model.route, model: model.id }
+    const summary = s.d.log.contextIdentity?.metadata.contextPipeline.summary
+    const record =
+      (summary === 'structured-sync' || summary === 'structured-async') &&
+      resolvedModelRecord(s.d.provider, target)
+    request = { header, ...target, outputLimit: record ? primaryOutputLimit(configured, record) : undefined }
+    if (record && measured?.header === header && measured.intent === sent.sourceEventSeqs[1])
+      request.measured = measured
+    state.sent = request
+  }
+  const prepareBudget = async () => {
+    prepared ??= readRequest()
+    await Promise.all([prepared, collectTurnCosts(s, state)])
   }
   const room = () => {
+    const target = request ?? fallback
     const window = contextWindowFor(s, target.route, target.model)
-    const output = s.turn?.lastPrefix?.samplingParams?.maxTokens
-    const reserve = Math.max(
-      typeof output === 'number' ? output : (s.preset.model.maxTokens ?? 0),
-      compactionSettingsFor(s, window).reserveTokens,
-    )
+    // A verified primary can cross the compaction threshold after a failed summary.
+    // Keep room for its next output even when history already uses the compaction reserve.
+    const reserve =
+      request?.outputLimit ?? Math.max(configured ?? 0, compactionSettingsFor(s, window).reserveTokens)
     const start = s.state.openTurn.get(s.lane)?.startSeq ?? Infinity
-    const calibrated = (s.latest('budget.state') as BudgetState | undefined)?.lastPreflight
-    const anchor = Math.max(
-      s.state.lastLedgerTokens?.seq ?? 0,
-      calibrated?.source === 'count' ? (calibrated.seq ?? 0) : 0,
-    )
+    const previous = contextTokenAnchor(s)
+    const current = request?.measured
+    // The header covers the sent notes. Once settled, the cost row also covers the assistant
+    // response. Keep the verified input bound if the reported token count was lower.
+    const anchor = Math.max(current?.header ?? 0, previous?.seq ?? 0)
+    const total = Math.max(current?.total ?? 0, previous?.seq === anchor ? previous.total : 0)
+    const used = tokensSince(s, { seq: anchor, total })
+    const available = Math.min(window - reserve, current?.limit ?? Infinity) - used
     let spent = 0,
       extra = 0,
       pending = 0
@@ -204,7 +232,7 @@ function retentionBudget(s: SessionImpl, toolUseId: string) {
     for (const [id, bytes] of state.frames) if (!delivered.has(id) && !state.calls.has(id)) pending += bytes
     for (const [id, c] of state.calls)
       if (!c.committed && !delivered.has(id)) pending += (c.allocated ?? 0) + (c.reserved ?? 0)
-    return Math.min(4 * limit - spent, window - reserve - compactionTriggerTokens(s) - extra) - pending
+    return Math.min(4 * limit - spent, available - extra) - pending
   }
   return { limit, room, state, prepareBudget }
 }
@@ -436,14 +464,50 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
 }
 
 type FrameCall = { toolUseId: string; name: string }
+
+/** A tool-capable request needs space for the call and its paired reply before the
+ * next primary output. This is a planning target only. Actual batches pay their full cost. */
+export function toolExchangeReserve(s: SessionImpl, wire: RequestBody, output: number) {
+  const turn = s.turn
+  if (
+    !turn ||
+    !wire.tools.length ||
+    !s.compaction.runnable ||
+    s.d.log.contextIdentity?.metadata.contextPipeline.results !== 'typed' ||
+    !Array.from(s.state.completedTurns.values()).some((t) => t.lane === s.lane)
+  )
+    return 0
+  const ordinal = turn.ordinal
+  const toolUseId = `t${ordinal}-${turn.nonce}`
+  const name = wire.tools.reduce((a, b) => (a.name.length >= b.name.length ? a : b)).name
+  const call = { role: 'assistant', content: [], toolCalls: [{ name, toolUseId, ordinal, args: {} }] }
+  return output + Buffer.byteLength(JSON.stringify(call)) + receiptWireCost(s, toolUseId, name, true)([])
+}
+
+/** A local tokenizer can undershoot rolling usage during tool loops. Use the higher
+ * estimate only when even a full-sized call could crowd the next reply. A stale usage
+ * report cannot force a large new reservation when the full exchange fits. */
+export function toolPlanningInput(
+  s: SessionImpl,
+  count: { source: string; tokens: number },
+  window: number,
+  output: number,
+  exchange: number,
+  reserve: number,
+) {
+  if (exchange <= reserve || count.source !== 'local-tokenizer' || count.tokens + output + exchange <= window)
+    return count.tokens
+  return Math.max(count.tokens, contextTokens(s))
+}
+
 export function resultBudgetEvent(s: SessionImpl, calls: readonly FrameCall[]) {
   return s.ev('x/core/tool-result-budget', { toolUseIds: calls.map((c) => c.toolUseId) }, { ignorable: true })
 }
 
 /** Reserve the entire batch before its first call row. No sibling can consume another's reply. */
-export async function admitToolFrames(s: SessionImpl, calls: readonly FrameCall[]) {
+export async function admitToolFrames(s: SessionImpl, calls: readonly FrameCall[], measured?: ReceiptWindow) {
   if (!calls.length || s.d.log.contextIdentity?.metadata.contextPipeline.results !== 'typed') return true
-  const { room, prepareBudget, limit, state } = retentionBudget(s, '')
+  const { room, prepareBudget, limit, state } = retentionBudget(s, '', measured)
   await prepareBudget()
   const frames = calls.map((c) => [c.toolUseId, receiptWireCost(s, c.toolUseId, c.name, true)([])] as const)
   if (frames.some(([, bytes]) => bytes > limit) || frames.reduce((n, [, bytes]) => n + bytes, 0) > room())

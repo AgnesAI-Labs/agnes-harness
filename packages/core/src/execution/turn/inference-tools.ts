@@ -4,7 +4,12 @@ import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { toolArgumentFeedback } from '../../step/tool-args.js'
 import { toolCallPayload } from '../../step/tool-call.js'
 import { checkModelToolCall } from './tool-call-check.js'
-import { admitToolFrames, boundedDiagnostic, resultBudgetEvent } from './tool-result-records.js'
+import {
+  admitToolFrames,
+  boundedDiagnostic,
+  type ReceiptWindow,
+  resultBudgetEvent,
+} from './tool-result-records.js'
 
 /** Fold completed model tool calls into their audit and admitted batch, preserving call order. */
 export async function planModelToolCalls(
@@ -14,12 +19,13 @@ export async function planModelToolCalls(
   offered: ReadonlySet<string>,
   truncated: boolean,
   events: EventInput[],
+  measured?: ReceiptWindow,
 ) {
   const batch = (truncated ? [] : calls).map((c) => {
     const ordinal = t.ordinal++
     return { ...c, ordinal, toolUseId: s.d.ids.toolUseId(ordinal) }
   })
-  if (!(await admitToolFrames(s, batch))) {
+  if (!(await admitToolFrames(s, batch, measured))) {
     events.push(resultBudgetEvent(s, batch))
     return undefined
   }

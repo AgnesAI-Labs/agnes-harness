@@ -48,10 +48,10 @@ export function buildPrompts(options: {
 export function structuredPrompts(language: 'zh' | 'en', instructions?: string): CompactionPlan['prompts'] {
   const zh = language === 'zh'
   const system = zh
-    ? '仅输出中文纯文本。每项事实后标注来源 [编号]。保留名称、原值、单位和否定条件。'
-    : 'Write plain English text. Cite each fact with its source [n]. Preserve names, values, units and negations.'
+    ? '为接手的人写简短记录。保留否定、例外和不确定性，区分请求、计划、已经发生的操作和经过核实的结果。'
+    : 'Write concise handover notes. Preserve negations, exceptions and uncertainty. Distinguish requests and plans from actions taken and verified results.'
   const history = zh
-    ? '用进展、决策更正、待证假设与缺口等标题组织摘要。写明被覆盖的旧决策及覆盖它的新决定。没有依据的结果、金额或日期请记为缺口。'
-    : 'Use headings such as Progress, Superseded decisions, and Unverified assumptions and gaps. State the old decision and what replaced it. Mark missing evidence for outcomes, amounts and dates.'
+    ? '仅记录接手人还需要知道的变化与证据。有更正时写明原决定及覆盖它的新决定。区分本轮回复要求与持续有效的规则。略去收悉、重复内容和运行时提示。'
+    : 'Record changes and evidence still needed by the next reader. Identify what later corrections supersede. Separate one-turn instructions from lasting constraints. Omit acknowledgments, repetitions and runtime notices.'
   return { system: instructions ? system + '\n' + instructions : system, history }
 }

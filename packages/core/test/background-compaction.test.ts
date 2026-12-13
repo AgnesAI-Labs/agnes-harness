@@ -89,6 +89,12 @@ it.each(['applied', 'new-input', 'cancelled', 'failed', 'window-exhausted'] as c
           if (scenario === 'failed') {
             expect(wire).toContain('The original conversation has been retained.')
             expect(await s.scan({ type: 'x/core/compaction-failed', limit: 2 })).toHaveLength(1)
+            expect((await s.projectUI()).nodes).toContainEqual(
+              expect.objectContaining({
+                origin: 'system',
+                system: expect.objectContaining({ type: 'compaction-fallback' }),
+              }),
+            )
           }
         }
         const dispositions = await s.scan({ type: 'x/core/compaction-disposition', limit: 10 })

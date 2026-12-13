@@ -12,10 +12,15 @@ import { receiverForDispatch } from './action-outcome.js'
 import { callHeader, callImageInput, disclosureIdentity } from './request-offer.js'
 
 const EVENT = 'x/core/tool-disclosed'
-const loaded = new WeakMap<object, Set<string>>()
+const loaded = new WeakMap<object, { names: Set<string>; describes?: Map<string, number> }>()
 
 export function loadedToolNames(s: SessionImpl): ReadonlySet<string> {
-  return loaded.get(sessionIdentity(s)) ?? new Set<string>()
+  return loaded.get(sessionIdentity(s))?.names ?? new Set<string>()
+}
+
+/** Only a settled, verified layered describe can supply the original request for companions. */
+export function confirmedDescribes(s: SessionImpl) {
+  return loaded.get(sessionIdentity(s))?.describes
 }
 
 type DescribeClaim = { name: string; effectId: string; argsSeq: number; toolUseId: string }
@@ -57,7 +62,7 @@ function describeClaim(s: SessionImpl, history: ContextHistory, name: string): D
 }
 
 function observeDisclosure(s: SessionImpl, history: ContextHistory) {
-  const names = new Set<string>()
+  const describes = new Map<string, number>()
   const pending = new Map<string, DescribeClaim>()
   const successes = new Set<string>()
   const receipts = new Map<string, Event>()
@@ -91,7 +96,7 @@ function observeDisclosure(s: SessionImpl, history: ContextHistory) {
             d.requestHash === (row.data as { derived_hash: string }).derived_hash,
         )
         if (auth && auth.reason !== history.authEpoch) {
-          names.clear()
+          describes.clear()
           pending.clear()
           successes.clear()
         }
@@ -138,32 +143,31 @@ function observeDisclosure(s: SessionImpl, history: ContextHistory) {
           signal.toolUseId === claim.toolUseId &&
           signal.verdict === 'pass'
         ) {
-          names.add(claim.name)
+          describes.set(claim.name, claim.argsSeq)
           pending.delete(claim.toolUseId)
         }
       }
     }
   }
-  return names
+  return { names: new Set(describes.keys()), describes }
 }
 
 /** Durable discovery survives compaction and reopen; current catalog membership still governs use. */
 export async function restoreToolDisclosure(s: SessionImpl, snapshot?: ContextHistory): Promise<void> {
   if (usesLayeredAssembly(s)) {
     const history = snapshot ?? (await freezeContextHistory(s))
-    loaded.set(sessionIdentity(s), history ? observeDisclosure(s, history) : new Set())
+    loaded.set(sessionIdentity(s), history ? observeDisclosure(s, history) : { names: new Set() })
     return
   }
   const rows = await scanAll((query) => s.d.log.scan(query), { type: EVENT, lane: s.lane, toSeq: s.lastSeq })
-  loaded.set(
-    sessionIdentity(s),
-    new Set(
+  loaded.set(sessionIdentity(s), {
+    names: new Set(
       rows.flatMap((row: Event) => {
         const name = (row.data as { name?: unknown }).name
         return row.origin === 'system' && row.trust === 'trusted' && typeof name === 'string' ? [name] : []
       }),
     ),
-  )
+  })
 }
 
 /** Stage a layered disclosure. Only its matching successful describe result and settlement
@@ -215,7 +219,7 @@ export async function discloseTool(
   await s.d.log.append([s.ev(EVENT, { name }, { ignorable: true })])
   const names = new Set(loadedToolNames(s))
   names.add(name)
-  loaded.set(sessionIdentity(s), names)
+  loaded.set(sessionIdentity(s), { names })
 }
 
 /**
@@ -227,6 +231,6 @@ export function discloseRefusedCall(s: SessionImpl, name: string): EventInput[] 
   if (loadedToolNames(s).has(name)) return []
   const names = new Set(loadedToolNames(s))
   names.add(name)
-  loaded.set(sessionIdentity(s), names)
+  loaded.set(sessionIdentity(s), { names })
   return [s.ev(EVENT, { name }, { ignorable: true })]
 }

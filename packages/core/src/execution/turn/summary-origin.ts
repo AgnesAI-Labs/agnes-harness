@@ -3,6 +3,25 @@ import type { Event } from '@agnes/core-common/types'
 import type { UserMessage } from '@agnes/protocol'
 
 const htmlBoundary = /<\/?(?:blockquote|pre|code|details)\b/iu
+const sourceIntro =
+  /(?:(?:下面|附上|粘贴|以下是|下列是)[^\n。！？]{0,20}(?:记录|日志|原文|资料|数据|材料|收到的)|(?:以下|下列|相关|背景|参考)(?:资料|材料)|(?:材料|资料|记录)(?:在下|见下|如下)|\b(?:material|records?|logs?|excerpt|pasting)\b)/iu
+const recordHeader =
+  /^(?:发件人[：:]|From:|\[[^\n\]]*\b(?:log|notes|journal|report|tracker)\b[^\n\]]*\]|【[^\n】]*(?:日志|纪要|记录|简报|报表|摘录)[^\n】]*】|\d{4}-\d\d-\d\d[ T]\d\d:)/iu
+
+function recordIntro(text: string) {
+  const split = /\r?\n[ \t]*\r?\n/u.exec(text)
+  if (!split) return 0
+  const lead = text.slice(0, split.index)
+  if (!lead || Buffer.byteLength(lead) > 2048) return 0
+  const body = text.slice(split.index + split[0].length)
+  if (Buffer.byteLength(body) <= 2048) return 0
+  // A report or table can follow a complete sentence. Keep the introduction
+  // separate even then, without treating an ordinary list of requests as data.
+  if (recordHeader.test(body) || /^\|[^\r\n]+\|\r?\n\|[ :|-]+\|/mu.test(body)) return split.index
+  const headings = body.match(/^(?:【[^】\n]+】|\[[^\]\n]+\])[ \t]*\r?$/gmu)
+  if (headings && headings.length > 1 && body.startsWith(headings[0]!)) return split.index
+  return /[：:][ \t]*$/u.test(lead) && sourceIntro.test(lead) ? split.index : 0
+}
 
 export function classifySource(event: Event, index: number): SourceBlock['purpose'] | 'mixed' {
   if (event.type === 'assistant/message') return 'derived'
@@ -33,13 +52,20 @@ export function classifySource(event: Event, index: number): SourceBlock['purpos
   return 'owner-task'
 }
 
-// Only split a plain owner preface followed entirely by explicitly marked material.
+// Keep long runs of pasted records as one physical citation. A paragraph introducing
+// them can retain its original authority only if the entire block was plain owner text.
 export function sourceParts(event: Event, index: number, text: string) {
   const purpose = classifySource(event, index)
-  // A pasted document has no reliable internal role boundaries. Keep it as a single
-  // physical citation, and never promote its embedded instructions to owner constraints.
-  if (purpose === 'owner-task' && Buffer.byteLength(text) > 8192)
-    return [{ text, purpose: 'material' as const }]
+  if (purpose === 'owner-task') {
+    const size = Buffer.byteLength(text)
+    if (size > 8192) return [{ text, purpose: 'material' as const }]
+    const start = size > 2048 && recordIntro(text)
+    if (start)
+      return [
+        { text: text.slice(0, start), purpose },
+        { text: text.slice(start), purpose: 'material' as const },
+      ]
+  }
   if (purpose !== 'mixed') return [{ text, purpose }]
   const html = htmlBoundary.exec(text)
   if (html) {
@@ -82,24 +108,98 @@ export function sourceParts(event: Event, index: number, text: string) {
   return [{ text, purpose: 'material' as const }]
 }
 
-// A pasted receipt or constraint stays quoted evidence. Keep only exact, bounded
-// sentence spans; the SHA on their enclosing source binds every byte offset.
-export function documentEvidence(text: string, startByte: number) {
+// A long log can contain just a handful of different records. Keep one exact occurrence
+// of each in source order if the entire set fits. These are samples, never a count or
+// an assertion about current state. A high-cardinality log uses ordinary compaction.
+export function distinctRecords(text: string, startByte: number, budgetBytes: number) {
+  const seen = new Set<string>()
   const spans: [number, number][] = []
-  const statements = /[^。！？.!?\n]+[。！？.!?]?/gu
+  let offset = startByte
+  let prior = 0
+  for (const match of text.matchAll(/[^\r\n]+/gu)) {
+    const line = match[0]
+    if (!line.trim() || seen.has(line)) continue
+    const bytes = Buffer.byteLength(line)
+    // Charge the citation and untrusted envelope as well as the original text.
+    budgetBytes -= bytes + 192
+    if (budgetBytes < 0) return
+    offset += Buffer.byteLength(text.slice(prior, match.index))
+    spans.push([offset, offset + bytes])
+    seen.add(line)
+    prior = match.index + line.length
+    offset += bytes
+  }
+  return spans.length ? { spans, remaining: budgetBytes } : undefined
+}
+
+// Keep a heading with its opening fact, never an isolated name. The proposed
+// budget includes space for framing. Admission measures the actual rendered
+// passages, and a large single paragraph still follows the usual summary path.
+export function sectionLeads(text: string, startByte: number, room: number) {
+  const spans: [number, number][] = []
+  let prior = 0
+  let offset = startByte
+  for (const heading of text.matchAll(/^[^\s|][^\r\n|]{0,94}[^.!?;:。！？；：,\s|][ \t]*\r?\n/gmu)) {
+    const next = heading.index + heading[0].length
+    const sentence = /^[^\r\n]{24,384}?(?:[.!?](?=\s|$)|[。！？])/u.exec(text.slice(next, next + 388))
+    if (!sentence) continue
+    const length = Buffer.byteLength(heading[0]) + Buffer.byteLength(sentence[0])
+    if (length + 192 > room) break
+    offset += Buffer.byteLength(text.slice(prior, heading.index))
+    spans.push([offset, offset + length])
+    room -= length + 192
+    prior = heading.index
+  }
+  return spans.length >= 3 ? spans : undefined
+}
+
+// A short aside between (or after) dense reports often disambiguates two
+// contacts or changes a standing rule. Keep the complete paragraph as evidence,
+// including any exception after a full stop. Never assign it owner authority.
+function reportAsides(text: string, startByte: number, lead: number) {
+  const spans: [number, number][] = []
+  let from = 0
+  let inReports = false
+  for (const sep of text.matchAll(/\r?\n[ \t]*\r?\n|$/gu)) {
+    const part = text.slice(from, sep.index)
+    const length = Buffer.byteLength(part)
+    if (length >= 512 && part.includes('\n')) inReports = true
+    else if (inReports && from >= lead && part.trim() && length <= 512 && !/[\r\n]/u.test(part)) {
+      const offset = startByte + Buffer.byteLength(text.slice(0, from))
+      spans.push([offset, offset + length])
+      if (spans.length === 2) break
+    }
+    from = sep.index + sep[0].length
+  }
+  return spans
+}
+
+// Quote the opening brief through a paragraph boundary so lists and tables stay
+// together. This changes visibility only. Embedded roles still have no authority.
+export function documentEvidence(text: string, startByte: number, leadBytes: number) {
+  const spans: [number, number][] = []
+  let lead = recordIntro(text)
+  for (const match of text.slice(0, leadBytes).matchAll(/\r?\n[ \t]*\r?\n/gu)) {
+    const end = match.index + match[0].length
+    if (Buffer.byteLength(text.slice(0, end)) > leadBytes) break
+    lead = end
+  }
+  if (lead) spans.push([startByte, startByte + Buffer.byteLength(text.slice(0, lead))])
+  const asides = reportAsides(text, startByte, lead)
+  const statements = /[\s\S]+?(?:[。！？]|[.!?](?=\s)|\n|$)/gu
   const relevant =
-    /(?:\b(?:must not|never|do not|already (?:completed|confirmed|booked|paid)|receipt(?: id)?[=:#])\b|不得|禁止|不可重复|已完成|已付款|回执)/iu
+    /(?:\b(?:must|never|do not|already (?:completed|confirmed|booked|paid)|receipt(?: id)?[=:#])\b|必须|不许|不得|禁止|不可重复|已完成|已付款|回执)/iu
   let offset = startByte,
     prior = 0
   for (const match of text.matchAll(statements)) {
     const start = offset + Buffer.byteLength(text.slice(prior, match.index))
     const end = start + Buffer.byteLength(match[0])
-    if (end - start <= 256 && relevant.test(match[0])) {
-      spans.push([start, end])
-      if (spans.length === 3) break
+    if (match.index >= lead && end - start <= 256 && relevant.test(match[0])) {
+      if (!asides.some(([lo, hi]) => lo < end && hi > start)) spans.push([start, end])
+      if (spans.length === (lead ? 4 : 3)) break
     }
     offset = end
     prior = match.index + match[0].length
   }
-  return spans
+  return spans.concat(asides).sort(([a], [b]) => a - b)
 }

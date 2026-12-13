@@ -135,6 +135,15 @@ describe('session query tools', () => {
     expect(compacted).toMatch(
       /session self\ntitle: [^\n]*\nworkspace: [^\n]*\nmatch: \[alpha bridge\] repair/,
     )
+    const anchor = /session self\n[^\n]*\n[^\n]*\nmatch: [^\n]*\nevent: #(\d+) user\/message/.exec(compacted)
+    expect(anchor?.[1]).toBe('2')
+    expect(compacted).toContain('event: #2 user/message\nrecorded: t')
+    const entry = await sessionEventReadTool.execute(
+      { sessionId: 'self', seq: Number(anchor?.[1]) },
+      caller('/work/a'),
+    )
+    expect(text(entry)).toContain('alpha bridge repair')
+    expect(text(entry)).toContain('recorded: t')
     for (const query of ['blackthorn', 'foxglove']) {
       const result = await sessionSearchTool.execute({ query }, caller('/work/a'))
       expect(text(result)).toBe('No matching history.')

@@ -11,6 +11,7 @@ import {
   consumeAuxiliaryVisionDerivedText,
 } from './auxiliary-vision-derived-text.js'
 import { closeToolResultMessages } from './close-tool-results.js'
+import { confirmRepeatedReads } from './context-freshness.js'
 import type { Merged } from './contribute.js'
 import { assertNonce, sanitize, sanitizeJson, UNTRUSTED_RULE_SECTION, wrapUntrusted } from './envelope.js'
 import type { EnvelopeCache } from './envelope-cache.js'
@@ -41,6 +42,18 @@ export const TOOL_RECOVERY_SECTION = {
   source: 'core',
   text: 'When a tool rejects arguments, use its field-specific correction hint for a bounded retry. If it is disabled for this turn, stop calling it and reach the goal another way with the tools that remain. State material limitations honestly and never claim a failed operation succeeded.',
 } as const
+
+function toolGuidance(input: DeriveInput) {
+  if (input.history?.assembly !== 'layered' || input.kind !== 'turn' || !input.disclosed.length)
+    return TOOL_RECOVERY_SECTION
+  const match =
+    'Answer directly when the conversation suffices. Before calling a tool, check that its documented result and effects match the requested object, type, range, scope and units or supply a necessary intermediate step. Reject a near match that changes the problem. If no tool fits, do what you can in chat and explain any limitation. Ground each required argument in user input, authorized evidence or a documented default. Never invent values to make a tool fit. If essential inputs are still unknown, ask for the missing details only.'
+  // The offer controls wording only. Normal admission still checks the actual arguments.
+  const action = input.disclosed.every((t) => t.meta.isReadOnly && !t.meta.isDestructive)
+    ? 'For an explicitly requested lookup, use the supplied identifiers through normal approval. The first read can establish whether a record exists. Respect access and spending limits. Check previous receipts before any paid or one-time read and never repeat it for confirmation.'
+    : 'Return drafts and rewrites in chat. Deliver only on explicit request. Preserve the exact destination and any verbatim text. Check prior receipts before repeating an action.'
+  return { ...TOOL_RECOVERY_SECTION, text: match + ' ' + action + '\n\n' + TOOL_RECOVERY_SECTION.text }
+}
 
 export {
   assertNonce,
@@ -406,6 +419,23 @@ export function lastRuntimeContextText(surface: readonly SurfaceNode[]): string 
   return lastNoteText(surface, RUNTIME_CONTEXT_PREFIX)
 }
 
+/** Only these snapshot notes are rebuilt on the next request. Other runtime
+ * messages include nested tool outcomes and confirmations that cannot be replayed. */
+export function isRebuiltContextNote(node: SurfaceNode): boolean {
+  const e = node.event
+  if (e.type !== 'user/message' || e.origin !== 'system' || e.trust !== 'trusted') return false
+  const data = e.data as import('@agnes/protocol').UserMessage
+  const block = data.content[0]
+  return (
+    data.kind === 'runtime_context' &&
+    data.content.length === 1 &&
+    block?.type === 'text' &&
+    [RUNTIME_CONTEXT_PREFIX, HOOK_CONTEXT_PREFIX, LIVE_CONTEXT_PREFIX].some((prefix) =>
+      block.text.startsWith(prefix),
+    )
+  )
+}
+
 function lastNoteText(surface: readonly SurfaceNode[], prefix: string): string | null {
   for (let i = surface.length - 1; i >= 0; i--) {
     const node = surface[i]
@@ -488,7 +518,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   // its own example. Prepending it is also the order clamp — see UNTRUSTED_RULE_SECTION.
   const sections = [
     UNTRUSTED_RULE_SECTION,
-    TOOL_RECOVERY_SECTION,
+    toolGuidance(input),
     ...composeSystemPrompt(
       input.systemPrompt,
       input.merged.sections
@@ -521,11 +551,14 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
       ),
     input.toolCalls,
   )
-  for (const message of messages) {
-    const hint = input.history?.receiptHints?.get(message.seq)?.text
-    const block = message.content[0]
-    if (hint && block?.type === 'tool_result') block.text += '\n' + sanitize(hint)
-  }
+  // Layered turns append a freshness note. Keep previously sent receipts byte-identical.
+  if (input.kind === 'summary' || input.history?.assembly !== 'layered')
+    for (const message of messages) {
+      const hint = input.history?.receiptHints?.get(message.seq)?.text
+      const block = message.content[0]
+      if (hint && block?.type === 'tool_result') block.text += `\n${sanitize(hint)}`
+    }
+  else confirmRepeatedReads(input.history, messages)
   if (input.media !== undefined) validatePreparedMedia(messages, input.surface, input.media)
   let auxiliaryVisionBindingHash: string | undefined
   if (input.auxiliaryVision !== undefined) {

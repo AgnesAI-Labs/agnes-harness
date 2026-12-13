@@ -273,6 +273,64 @@ it('marks an assembled adapter as payload-accepting only when its registration d
   await root.fiber.dispose()
 })
 
+it('releases a cancelled stream before the adapter unloads even when next rejects a late terminal', async () => {
+  const root = new Context()
+  installModelAdapters(root)
+  let ready!: () => void
+  const started = new Promise<void>((resolve) => {
+    ready = resolve
+  })
+  let active = 0
+  root.providers.registerHost(
+    modelAdapterKind,
+    '@agnes/host',
+    definition({
+      create: () => ({
+        id: 'custom-wire',
+        routes: () => [],
+        models: () => [],
+        async *stream(_route, _request, { signal }) {
+          active++
+          try {
+            const abort = new Promise<void>((resolve) =>
+              signal.addEventListener('abort', () => resolve(), { once: true }),
+            )
+            ready()
+            await abort
+            yield {
+              type: 'error',
+              reason: 'aborted',
+              code: 'ABORTED',
+              message: 'cancelled',
+              retryable: false,
+            }
+          } finally {
+            active--
+          }
+        },
+      }),
+    }),
+  )
+  try {
+    const { adapter } = await root.modelAdapters.create('custom', { routes: [] })
+    const controller = new AbortController()
+    const stream = adapter.stream('custom', body(), {
+      signal: controller.signal,
+      toolNames: [],
+      sessionKey: 'fixture',
+      timeoutMs: { firstToken: 100, total: 100 },
+    })
+    const next = stream[Symbol.asyncIterator]().next()
+    await started
+    expect(active).toBe(1)
+    controller.abort()
+    await expect(next).rejects.toBe(controller.signal.reason)
+    expect(active).toBe(0)
+  } finally {
+    await root.fiber.dispose()
+  }
+})
+
 it('cleans up an instance whose asynchronous factory finishes after unregistering', async () => {
   const root = new Context()
   installModelAdapters(root)

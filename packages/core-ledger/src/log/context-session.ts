@@ -11,7 +11,7 @@ import {
   SUMMARY,
   splitContextRefBatch,
 } from './context-batch.js'
-import { contextReplayStorage } from './context-prefix.js'
+import { contextReplayStorage, verifyContextPrefix } from './context-prefix.js'
 import { RETENTION, type ToolRetentionData } from './context-retention.js'
 import { type ContextIdentity, checkCreation, optedIn, privateFields } from './context-storage.js'
 import { ContextLedgerView } from './context-view.js'
@@ -94,6 +94,20 @@ export function publicEvent(e: Event): Event {
   if (!privateFields(e)) return e
   const { ledgerContext: _, ...publicRow } = e as Event & { ledgerContext: unknown }
   return publicRow
+}
+
+/** Return the same public rows the verified prefix describes, without a second storage read.
+ * No page escapes if verification, cancellation or the session's seal check fails. */
+export async function readContextEvents(log: SessionLogImpl, cut: number, signal: AbortSignal) {
+  const check = log.forkCheck()
+  const pages: Event[][] = []
+  const prefix = await verifyContextPrefix(log.storage, log.key, cut, signal, (events) => {
+    check()
+    pages.push(events.map(publicEvent))
+  })
+  signal.throwIfAborted()
+  check()
+  return { prefix, pages }
 }
 
 export async function initializeContext(log: SessionLogImpl, state: State | undefined, o: OpenLogOptions) {

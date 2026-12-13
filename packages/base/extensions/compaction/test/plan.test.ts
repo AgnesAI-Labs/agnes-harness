@@ -48,9 +48,23 @@ describe('buildCompactionPlan', () => {
   })
 
   it('returns null when nothing can be summarized', () => {
-    expect(
-      buildCompactionPlan({ ...base, getSurface: () => [u(1), a(2)] }, { keepRecentTokens: 1000 }),
-    ).toBeNull()
+    const config = { keepRecentTokens: 1000 }
+    expect(buildCompactionPlan({ ...base, getSurface: () => [u(1), a(2)] }, config)).toBeNull()
+    expect(buildCompactionPlan(base, config)).toBeNull()
+    const structured = {
+      ...base,
+      structuredConversation: nodes.map(({ seq, type, tokensEstimate }) => ({
+        seq,
+        tokensEstimate,
+        kind: type === 'user/message' ? ('user' as const) : ('assistant' as const),
+        turn: Math.ceil(seq / 2),
+        data: {},
+        pinned: false,
+      })),
+    }
+    expect(buildCompactionPlan({ ...structured, reason: 'requested' }, config)).toBeNull()
+    const pinned = () => nodes.map((n) => ({ ...n, pinned: n.seq === 1 }))
+    expect(buildCompactionPlan({ ...structured, getSurface: pinned }, config)).toBeNull()
   })
 
   it('halves the retained window only for overflow', () => {

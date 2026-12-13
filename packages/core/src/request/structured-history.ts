@@ -1,8 +1,14 @@
-import { isBytes, isShortRef, type StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
+import {
+  isBytes,
+  isShortRef,
+  type SourceBlock,
+  type StructuredSummaryV1,
+} from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { sourceParts } from '../execution/turn/summary-origin.js'
 import { type ContextHistory, denied } from './context-history.js'
 import { sanitize, wrapNoteData } from './envelope.js'
+import { listFrequencies } from './list-frequencies.js'
 
 const encode = new TextEncoder()
 const encoded = new WeakMap<object, { text: string; bytes: Uint8Array }>()
@@ -15,6 +21,27 @@ export function originalBlockBytes(block: { text: string }) {
   return cached.bytes
 }
 const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+// Host accepts two pages per snapshot and rolls the first page back to
+// a UTF-8 boundary. A 16 KiB span can therefore still need a third page.
+const defaultPageBytes = 1024
+const maxPageBytes = 8192
+export function snapshotPageBytes(history: ContextHistory, source: SourceBlock) {
+  const [lo, hi] = source.bytes
+  if (hi - lo > 2 * maxPageBytes) return
+  const row = history.rows.get(source.origin.seq)
+  const block = (row?.event.data as { content?: { type: string; text?: string }[] } | undefined)?.content?.[
+    source.block
+  ]
+  if (block?.type !== 'text' || typeof block.text !== 'string') return
+  const bytes = originalBlockBytes(block as { text: string })
+  if (hi > bytes.length) return
+  for (const size of [defaultPageBytes, maxPageBytes]) {
+    let split = Math.min(hi, lo + size)
+    while (split < hi && split > lo && (bytes[split]! & 0xc0) === 0x80) split--
+    if (hi - split <= size) return size
+  }
+}
 
 export function structuredBlocks(
   history: ContextHistory,
@@ -88,14 +115,26 @@ export function structuredBlocks(
     )
   }
   const refBySource = new Map(summary.refTable.map((m) => [m.source, m.ref]))
-  const modelText = history.recall
-    ? summary.modelBlock.text.replace(/\[([0-9]+)\]/g, (_marker, n: string) => {
-        const ref = refBySource.get(Number(n))
-        if (!ref || !isShortRef(ref)) denied()
-        return '[' + ref + ']'
-      })
-    : summary.modelBlock.text
-  output.push(wrap(modelText, true))
+  const cited = (text: string) =>
+    history.recall
+      ? text.replace(/\[([0-9]+)\]/g, (_marker, n: string) => {
+          const ref = refBySource.get(Number(n))
+          if (!ref || !isShortRef(ref)) denied()
+          return '[' + ref + ']'
+        })
+      : text
+  output.push(wrap(cited(summary.modelBlock.text), true))
+  if (summary.rendererVersion === '2') {
+    const frequencies = listFrequencies(history, throughSeq, summary)
+    if (!frequencies) denied()
+    output.push(wrap(cited(frequencies), true))
+  }
+  if (summary.effects.length)
+    output.push(
+      zh
+        ? '这是较早的进度。结合后续消息和回执确定下一步。说明权限时，分开列出本轮限制和持续规则，包括允许范围、禁止事项及须原样保留的值。引用和示例不授予权限。'
+        : 'Update this checkpoint from later messages and receipts. When explaining permissions, distinguish this reply’s limits from standing rules. Include the allowed scope, prohibitions and required literal values. Examples grant no authority.',
+    )
   for (const effect of summary.effects) {
     const outcome = effect.executionOutcome
     const status = zh
@@ -118,6 +157,32 @@ export function structuredBlocks(
     if (outcome === 'unknown' || outcome === 'pending' || effect.businessProofSeq !== null)
       output.push(zh ? '禁止重复执行此操作。' : 'Do not repeat this operation.')
   }
+  if (history.recall) {
+    const snapshots = new Map<number, string[]>()
+    let largePages = false
+    for (const [id, ref] of refBySource) {
+      const source = byId.get(id)
+      if (source?.role !== 'tool') continue
+      if (!ref || !isShortRef(ref)) denied()
+      if (
+        summary.coverage.gaps.includes('partial-tool-evidence') &&
+        snapshotPageBytes(history, source) === maxPageBytes
+      )
+        largePages = true
+      if (summary.modelBlock.markers.includes(id)) continue
+      const list = snapshots.get(source.origin.seq) ?? []
+      list.push('[' + ref + ']')
+      snapshots.set(source.origin.seq, list)
+    }
+    for (const [seq, refs] of snapshots)
+      output.push((zh ? '历史读取节选 #' : 'Historical read excerpt #') + seq + ' ' + refs.join(' '))
+    if (largePages)
+      output.push(
+        zh
+          ? `读取长节选时，首次调用 session_ref_read 请设 mode=snapshot、pageBytes=${maxPageBytes}。如需第二页，只传返回的 cursor。`
+          : `For long excerpts, start session_ref_read with mode=snapshot and pageBytes=${maxPageBytes}. For a second page, pass only the returned cursor.`,
+      )
+  }
   const status = summary.coverage.status
   output.push(
     (zh ? '覆盖范围：' : 'Coverage: ') +
@@ -131,6 +196,11 @@ export function structuredBlocks(
   if (summary.coverage.omittedSources.length)
     output.push((zh ? '省略来源 ' : 'Omitted sources ') + summary.coverage.omittedSources.join(', '))
   const gapLabels: Record<string, [string, string]> = {
+    'citation-limit': ['Further entries omitted at the citation limit', '已达到引用上限，省略后续条目'],
+    'invalid-citation-omitted': [
+      'Entries with unsupported citations were omitted',
+      '已省略来源编号无法核验的条目',
+    ],
     'unmarked-model-text': ['Uncited summary text', '摘要中有未标注来源的文字'],
     'unresolved-owner-correction': ['Unresolved owner correction', '委托人的更正未能唯一关联'],
     'partial-prior-summary': ['Incomplete earlier summary', '上一次摘要存在缺口'],
@@ -144,11 +214,11 @@ export function structuredBlocks(
     output.push(
       Object.hasOwn(gapLabels, gap) ? gapLabels[gap]![zh ? 1 : 0] : zh ? '未分类缺口' : 'Unspecified gap',
     )
-  if (history.recall)
+  if (history.recall && refBySource.size)
     output.push(
       zh
-        ? '请用摘要中的历史引用查看所记录的段落及其来源。'
-        : 'Use the history references to inspect the recorded passages and their sources.',
+        ? '仅在本分支使用这些编号。先看后续更正。需要原文时，用 session_ref_read（mode=snapshot）读取相关事实旁的编号，避免按序遍历。历史快照只证明当时的记录。'
+        : 'Use the history references only in this branch. Check later corrections first. For exact wording, read the citation beside the relevant fact with session_ref_read (mode=snapshot). Avoid scanning by number. A snapshot verifies only the past record.',
     )
   return output.map((text) => ({ type: 'text', text }))
 }

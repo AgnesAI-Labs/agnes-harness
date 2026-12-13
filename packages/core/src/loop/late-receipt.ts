@@ -5,8 +5,7 @@ import type { EventInput } from '@agnes/core-common/types'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { CostLedger } from '@agnes/extension-api/seams'
-import type { TokenCounts } from '@agnes/protocol'
-import { measuredBuckets, type RawUsage } from '../child/summary-pricing.js'
+import { measuredBuckets, measuredCacheRead, type RawUsage } from '../child/summary-pricing.js'
 import { excludedAttempts, NOT_SENT } from '../orchestrator/context-paid-attempt.js'
 import type { SessionImpl } from '../step/session.js'
 import type { TicketDisposition } from './background-compaction-policy.js'
@@ -131,8 +130,12 @@ const spoolOwner = (ticket: Pick<ReceiptOwner, 'session' | 'incarnation' | 'lane
 function spool(s: SessionImpl) {
   return s.d.sideCallQuota as SessionImpl['d']['sideCallQuota'] & Partial<ReceiptSpool>
 }
-function spoolKey(row: PaidRow & { buckets?: TokenCounts }) {
-  return row.buckets ? JSON.stringify(['observed-buckets', row.attemptId]) : row.attemptId
+// A transport can supply totals, cache hits, then the full split. The store is
+// append-only for each evidence level until its corresponding receipt is settled.
+function spoolKey(row: PaidRow & Partial<RawUsage>) {
+  if (row.buckets) return JSON.stringify(['observed-buckets', row.attemptId])
+  if (measuredCacheRead(row) != null) return JSON.stringify(['observed-cache-read', row.attemptId])
+  return row.attemptId
 }
 export function keepRawReceipt(
   s: SessionImpl,
@@ -501,37 +504,44 @@ function supplementalUsage(rows: Event[], attempts: Event[], raw: readonly Event
     )
     if (identities.size > 1)
       throw new CoreError('E_RELATION', 'conflicting original physical summary evidence')
-    const split = observed.filter((u) => measuredBuckets(u.data as RawUsage) !== undefined)
-    if (
-      new Set(
-        split.map((u) =>
-          JSON.stringify(measuredBuckets(u.data as RawUsage), ['input', 'output', 'cacheRead', 'cacheWrite']),
-        ),
-      ).size > 1
-    )
+    const splits = new Set<string>()
+    const hits = new Set<number>()
+    let detail = -1
+    let add: EventInput | undefined
+    // Prior rows come first, so a repeated or less detailed frame adds no ledger row.
+    for (const [i, row] of observed.entries()) {
+      const usage = row.data as RawUsage
+      const buckets = measuredBuckets(usage)
+      const read = measuredCacheRead(usage)
+      if (read != null) hits.add(read)
+      if (buckets) {
+        hits.add(buckets.cacheRead)
+        splits.add(JSON.stringify(buckets, ['input', 'output', 'cacheRead', 'cacheWrite']))
+      }
+      const level = buckets ? 2 : read != null ? 1 : 0
+      if (level > detail) {
+        detail = level
+        if (i >= prior.length) add = row
+      }
+    }
+    if (splits.size > 1 || hits.size > 1)
       throw new CoreError('E_RELATION', 'conflicting physical usage buckets')
-    const richer = fresh.find((u) => measuredBuckets(u.data as RawUsage))
-    const add = !prior.length
-      ? (richer ?? fresh[0])
-      : !prior.some((u) => measuredBuckets(u.data as RawUsage)) && richer
     if (add) supplemental.push({ ...add, sourceEventSeqs: [attempt.seq] })
   }
   return supplemental
 }
 
 /** Why a foreground ticket that spent a paid attempt was not adopted, for its later disposition. */
-export async function recordSyncTicketEnd(
+export function syncTicketEnd(
   s: SessionImpl,
   ticket: Pick<CompactionTicket, 'incarnation'> & Parameters<typeof ticketId>[0],
   reason: DiscardReason,
 ) {
-  await s.append([
-    s.ev(
-      TICKET_AUDIT,
-      { incarnation: ticket.incarnation, ticketId: ticketId(ticket), reason, completed: 0, sync: true },
-      { ignorable: true },
-    ),
-  ])
+  return s.ev(
+    TICKET_AUDIT,
+    { incarnation: ticket.incarnation, ticketId: ticketId(ticket), reason, completed: 0, sync: true },
+    { ignorable: true },
+  )
 }
 
 /** May run after the source turn ended. The raw terminal can arrive after logical revocation.
@@ -705,15 +715,22 @@ export async function reconcileCompactionReceipt(
         }
       }
       for (const row of raw) {
-        const d = row.data as PaidRow
+        const d = row.data as PaidRow & RawUsage
         if (
           !usageOnly &&
           originSeq &&
           credits !== null &&
           ids.includes(d.attemptId) &&
           [...rows, ...extra].some((r) => accounted(r, d))
-        )
-          spool(s)?.ackReceipt?.(spoolOwner(ticket), seg.effectId, spoolKey(d), JSON.stringify(d))
+        ) {
+          const store = spool(s)
+          const body = JSON.stringify(d)
+          store?.ackReceipt?.(spoolOwner(ticket), seg.effectId, spoolKey(d), body)
+          // An earlier writer may have spooled this hit count under the plain key.
+          // Acknowledge only the identical body, never a different totals receipt.
+          if (!d.buckets && measuredCacheRead(d) != null)
+            store?.ackReceipt?.(spoolOwner(ticket), seg.effectId, d.attemptId, body)
+        }
       }
       return { credits }
     } catch (error) {

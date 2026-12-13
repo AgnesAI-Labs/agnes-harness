@@ -14,6 +14,7 @@ import {
   stopCompactionBudget,
   thresholdCheckpoint,
 } from '../../loop/background-threshold.js'
+import { primaryRecount } from '../../request/projected-primary.js'
 import { matchesCalibration } from '../../step/calibrate.js'
 
 export { acceptedThreshold } from '../../loop/background-threshold.js'
@@ -52,7 +53,7 @@ const STOP_END_REASONS = new Set<TurnEndReason>(['completed', 'blocked'])
  * whatever was appended after that request — so a long session's preflight cost stays bounded by
  * what changed since the last real count, instead of re-estimating the whole surface every step.
  */
-function tokensSince(s: SessionImpl, anchor: { seq: Seq; total: number } | null): number {
+export function tokensSince(s: SessionImpl, anchor: { seq: Seq; total: number } | null): number {
   let n = anchor?.total ?? 0
   for (const node of s.surface()) {
     if (anchor && node.seq <= anchor.seq) continue
@@ -90,17 +91,15 @@ export function currentCountAnchor(s: SessionImpl) {
  * usage anchor would not be "consulting a calibration," it would be re-estimating under a
  * different name.
  */
-export function compactionTriggerTokens(
-  s: SessionImpl,
-  wire?: import('@agnes/protocol').RequestBody,
-): number {
+export function contextTokenAnchor(s: SessionImpl, wire?: import('@agnes/protocol').RequestBody) {
   const anchor = currentCountAnchor(s)
-  return tokensSince(
-    s,
-    anchor && (!wire || matchesCalibration(s, wire, anchor))
-      ? { seq: anchor.seq as Seq, total: anchor.tokens }
-      : s.state.lastLedgerTokens,
-  )
+  return anchor && (!wire || matchesCalibration(s, wire, anchor))
+    ? { seq: anchor.seq as Seq, total: anchor.tokens }
+    : s.state.lastLedgerTokens
+}
+
+export function compactionTriggerTokens(s: SessionImpl, wire?: import('@agnes/protocol').RequestBody) {
+  return tokensSince(s, contextTokenAnchor(s, wire))
 }
 
 /** The most recent inference's cache-read/input token counts, when a ledger anchor exists. */
@@ -688,7 +687,9 @@ async function runCheckpoint(s: SessionImpl): Promise<StepOutcome> {
     s.preset.compaction.enabled &&
     (ph.thresholdCheckedSeq !== ph.triggerSeq ||
       installedCompaction(s)?.producer?.strictThreshold ||
-      installedCompaction(s)?.takeoverUnresolved(ph.triggerSeq))
+      // The foreground may have kept a newly measured original. Its pending send
+      // is checked on the final wire, not against the older usage that led here.
+      (installedCompaction(s)?.takeoverUnresolved(ph.triggerSeq) && !primaryRecount(s)))
   ) {
     const outcome = await thresholdCheckpoint(s, op, ph, stamp, admit)
     if (outcome) return outcome

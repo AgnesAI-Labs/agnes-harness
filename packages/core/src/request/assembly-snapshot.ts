@@ -2,7 +2,6 @@ import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostic
 import type { AssemblyPlan, StaticPrefix } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex, utf8 } from '@agnes/core-common/request/hash'
 import type { ModelRecord } from '@agnes/protocol'
-import { loadedToolNames } from '../execution/turn/tool-disclosure.js'
 import type { OpContext, SessionImpl } from '../step/session.js'
 import { observationFreshness } from './context-freshness.js'
 import type { ContextHistory } from './context-history.js'
@@ -10,6 +9,7 @@ import { layeredAssembly, usesLayeredAssembly } from './context-layers.js'
 import type { Merged, PromptSection } from './contribute.js'
 import type { DeriveOutput, RequestHeaderData } from './derive.js'
 import { sanitize } from './envelope.js'
+import { withHistoryCompanions } from './history-tools.js'
 import { modelSchemaBytes } from './tool-schema.js'
 
 /** The last observation in the same committed batch as its primary header.
@@ -81,18 +81,18 @@ export function planDisclosure(
   history: ContextHistory | undefined,
   merged: Merged,
   record: ModelRecord | undefined,
-  catalogText: string,
+  catalogSections: readonly PromptSection[],
   memoryRevision: string | undefined,
   visibleSeqs: readonly number[],
 ) {
   if (!usesLayeredAssembly(s) || !history) return
-  const freshness = observationFreshness(s.d.log, history, visibleSeqs, s.d.clock())
   const defs = ctx.snapshot.byName
   const candidates = merged.tools.filter((name) => defs.has(name))
   const codeOnly = s.preset.disclosure === 'code'
   const admitted = codeOnly ? candidates.filter((name) => name === 'run_code') : candidates
-  const loaded = loadedToolNames(s)
-  const catalog = sanitize(catalogText)
+  const freshness = observationFreshness(s.d.log, history, visibleSeqs, s.d.clock(), admitted)
+  const loaded = withHistoryCompanions(s, ctx, history, admitted, record)
+  const catalog = catalogSections.map((section) => ({ ...section, text: sanitize(section.text) }))
   const route = s.d.provider.describeRoute?.(ctx.model.route, ctx.model.model)
   const encoding = 'schema-epoch'
   const replayMode = record?.thinkingReplay ?? 'default'
@@ -114,7 +114,7 @@ export function planDisclosure(
           .map((x) => x.text)
           .join('\n\n'),
       ),
-      catalogBytes: utf8(catalog),
+      catalogBytes: utf8(catalog.length ? canonicalJson(catalog) : ''),
       schemas: Object.fromEntries(admitted.map((name) => [name, modelSchemaBytes(defs.get(name)!)])),
       admittedNames: Object.freeze(admitted),
       eagerNames: admitted.filter((name) => defs.get(name)!.meta.deferLoading !== true),
@@ -155,7 +155,7 @@ type Observation = {
   history?: ContextHistory
   plan: AssemblyPlan
   previous: StaticPrefix | null
-  catalog: string
+  catalog: readonly PromptSection[]
   encoding: string
   helpers?: readonly string[]
   deferred: readonly string[]

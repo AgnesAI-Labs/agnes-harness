@@ -8,7 +8,7 @@ import type { SessionImpl } from '../step/session.js'
 
 type Options = Parameters<Provider['infer']>[1]
 type Attempt = Parameters<NonNullable<Options['beforePhysicalSend']>>[0]
-type Terminal = Parameters<NonNullable<Options['observeTerminal']>>[0]
+type Terminal = Parameters<NonNullable<Options['observeTerminal']>>[0] & { cachedRead?: number | null }
 export type PaidBinding = { logicalId: string; segment: number }
 export const NOT_SENT = 'x/core/compaction-not-sent'
 export function excludedAttempts(rows: readonly Event[]) {
@@ -280,6 +280,8 @@ export class SummaryEvidence {
   private collect = (evidence: Terminal) => {
     const prior = this.terminal[0]
     if (this.terminal.some((raw) => canonicalJson(raw) === canonicalJson(evidence))) return
+    const priorHits = prior?.cachedRead ?? prior?.buckets?.cacheRead
+    const nextHits = evidence.cachedRead ?? evidence.buckets?.cacheRead
     // A finish-only frame and its cumulative usage frame describe one physical response.
     if (
       prior &&
@@ -294,17 +296,23 @@ export class SummaryEvidence {
         evidence.inputTotal === null ||
         prior.inputTotal === evidence.inputTotal) &&
       (prior.output === null || evidence.output === null || prior.output === evidence.output) &&
+      (priorHits == null || nextHits == null || priorHits === nextHits) &&
       (!prior.buckets ||
         !evidence.buckets ||
         canonicalJson(prior.buckets) === canonicalJson(evidence.buckets))
     ) {
+      // A complete split already proves the hit count. A matching partial frame
+      // must not rewrite its immutable spooled receipt.
+      if (prior.buckets && prior.finishReasons.length && completeUsage(prior) && !evidence.buckets) return
       const buckets = evidence.buckets ?? prior.buckets
+      const cachedRead = evidence.cachedRead ?? prior.cachedRead
       this.terminal[0] = structuredClone({
         ...evidence,
         finishReasons: evidence.finishReasons.length ? evidence.finishReasons : prior.finishReasons,
         inputTotal: evidence.inputTotal ?? prior.inputTotal,
         output: evidence.output ?? prior.output,
         ...(buckets ? { buckets } : {}),
+        ...(cachedRead == null ? {} : { cachedRead }),
       })
     } else this.terminal.push(structuredClone(evidence))
     this.onTerminal?.(this)
@@ -316,6 +324,9 @@ export class SummaryEvidence {
     },
     { observeLateUsage: this.collect },
   )
+  get sentHash() {
+    return this.associated() && this.attempts[0]?.sentHash
+  }
   get attemptPricing() {
     return this.attempts.length === 1 ? this.attempts[0]?.pricing : undefined
   }
@@ -323,7 +334,8 @@ export class SummaryEvidence {
     const last = this.terminal[0]
     return this.terminal.length === 1 &&
       this.attempts.length === 1 &&
-      last?.attemptId === this.attempts[0]?.attemptId
+      last?.attemptId === this.attempts[0]?.attemptId &&
+      (!last?.buckets || last.cachedRead == null || last.cachedRead === last.buckets.cacheRead)
       ? last
       : undefined
   }
@@ -377,7 +389,11 @@ export class SummaryEvidence {
       ? [
           s.ev(
             RECONCILED,
-            { effectId, ...raw, ...(raw.buckets ? { bucketSource: 'transport' } : {}) },
+            {
+              effectId,
+              ...raw,
+              ...(raw.buckets || raw.cachedRead != null ? { bucketSource: 'transport' } : {}),
+            },
             { ignorable: true },
           ),
         ]
