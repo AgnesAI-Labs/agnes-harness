@@ -1,22 +1,30 @@
-import type { StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
+import type { SourceBlock, StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { UserMessage } from '@agnes/protocol'
 import { classifySource } from '../execution/turn/summary-origin.js'
 import type { ContextHistory } from './context-history.js'
 import { sanitize } from './envelope.js'
 
-/** Renderer 2 adds bounded counts, never synthetic quotes or additional reference selections.
- * Accept one complete, cited plaintext source. Recheck it on replay, including after a fork. */
-export function listFrequencies(history: ContextHistory, throughSeq: number, summary: StructuredSummaryV1) {
-  if (summary.effects.length || !summary.coverage.gaps.includes('abridged-document')) return
-  const documents = summary.sourceBlocks.filter(
-    (b) => b.role === 'user' && b.purpose === 'material' && b.bytes[1] - b.bytes[0] > 8192,
-  )
-  const source = documents[0]
+// A short brief may end on the same line as a pasted series. Recognize the
+// boundary only at a sentence or line break. An isolated note after a blank
+// line is outside the series. Keep offsets into the original string.
+function dataLine(text: string) {
+  const tail = /\r?\n[ \t]*\r?\n/u.exec(text)
+  const end = tail?.index ?? text.length
+  if (Buffer.byteLength(text.slice(end)) > 512) return
+  const line = text.slice(0, end).trimEnd()
+  const boundary = /(?:(?<=[\p{L}\p{N}])[.!?:。！？：](?=\s)|\r?\n)[ \t]*/gu
+  let start = 0
+  for (const match of line.slice(0, 512).matchAll(boundary)) start = match.index + match[0].length
+  const body = line.slice(start).trimStart()
+  if (Buffer.byteLength(body) < 8192 || /[\r\n]/u.test(body)) return
+  const lead = line.slice(0, line.length - body.length)
+  if (Buffer.byteLength(lead) > 512 || /(?:^|\s)[\p{P}\p{S}]+(?=\s)/u.test(lead)) return
+  return { body, lead, end: line.length }
+}
+
+function sourceText(history: ContextHistory, throughSeq: number, source: SourceBlock) {
   if (
-    !source ||
-    documents.length !== 1 ||
-    !summary.modelBlock.markers.includes(source.id) ||
     source.block !== 0 ||
     source.bytes[0] !== 0 ||
     source.bytes[1] > 1024 * 1024 ||
@@ -25,16 +33,15 @@ export function listFrequencies(history: ContextHistory, throughSeq: number, sum
     return
   const row = history.rows.get(source.origin.seq)
   if (
-    !row ||
+    row?.event.type !== 'user/message' ||
     canonicalJson(row.origin) !== canonicalJson(source.origin) ||
     row.event.trust !== source.trust ||
-    row.event.actor.role !== 'owner' ||
-    classifySource(row.event, 0) !== 'owner-task'
+    row.event.actor.role !== 'owner'
   )
     return
   const { content } = row.event.data as UserMessage
   const block = content[0]
-  if (content.length !== 1 || block?.type !== 'text') return
+  if (content.length !== 1 || block?.type !== 'text' || block.reference) return
   const text = block.text
   if (
     Buffer.byteLength(text) !== source.bytes[1] ||
@@ -42,7 +49,26 @@ export function listFrequencies(history: ContextHistory, throughSeq: number, sum
     sanitize(text) !== text
   )
     return
+  const kind = classifySource(row.event, 0)
+  if (kind === 'material') return
+  const line = dataLine(text)
+  if (kind === 'mixed') {
+    // Only a separate trailing note can be mixed. Never count text from a
+    // transcript, quoted list, fenced block or role-prefixed data line.
+    if (!line) return
+    const data = {
+      ...(row.event.data as UserMessage),
+      content: [{ ...block, text: text.slice(0, line.end) }],
+    }
+    if (classifySource({ ...row.event, data }, 0) !== 'owner-task') return
+  }
+  return { text, kind, line }
+}
 
+const labelKind = (label: string) =>
+  /^\p{N}+$/u.test(label) ? 'number' : /^\p{L}+$/u.test(label) ? 'word' : 'code'
+
+function flatList(text: string) {
   // An optional single heading ends at the line break. Consume the entire remaining
   // input with one delimiter convention. Numbering must be consecutive from one.
   const body = text.replace(/^[^\r\n]{1,256}[:：][ \t]*\r?\n/u, '').trim()
@@ -60,19 +86,59 @@ export function listFrequencies(history: ContextHistory, throughSeq: number, sum
     if (!match || match[2] !== numbered || (numbered && match[1] !== String(total + 1))) return
     if (match[4] && delimiter(match[4]) !== separator) return
     const label = match[3]!
-    const kind = /^\p{N}+$/u.test(label) ? 'number' : /^\p{L}+$/u.test(label) ? 'word' : 'code'
+    const kind = labelKind(label)
     shape ??= kind
     if (kind !== shape) return
     counts.set(label, (counts.get(label) ?? 0) + 1)
     total++
     if (counts.size > 32768 || total > 262144) return
   }
-  if (total < 512 || total - counts.size < total / 4) return
+  return { counts, total }
+}
 
+// Fixed-width label streams can include repeated punctuation cells. Require
+// one consistent separator cell and consume the entire data line. Report the
+// range and the number of skipped cells, without interpreting their meaning.
+function labelSeries(line: NonNullable<ReturnType<typeof dataLine>>) {
+  const counts = new Map<string, number>()
+  let punctuation: string | undefined
+  let width: number | undefined
+  let shape: string | undefined
+  let skipped = 0
+  let total = 0
+  for (const [cell] of line.body.matchAll(/\S+/gu)) {
+    if (/^(\p{P})\1{0,7}$/u.test(cell)) {
+      punctuation ??= cell
+      if (punctuation !== cell) return
+      skipped++
+    } else {
+      if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,47}$/u.test(cell)) return
+      const kind = labelKind(cell)
+      shape ??= kind
+      const size = Array.from(cell).length
+      width ??= size
+      if (size !== width || shape !== kind) return
+      counts.set(cell, (counts.get(cell) ?? 0) + 1)
+      total++
+    }
+    if (counts.size > 32768 || total + skipped > 262144) return
+  }
+  if (skipped < 2) return
+  const start = Buffer.byteLength(line.lead)
+  return { counts, total, skipped, start, end: start + Buffer.byteLength(line.body) }
+}
+
+function table(
+  list: { counts: Map<string, number>; total: number },
+  room: number,
+  zh: boolean,
+  citation: string,
+) {
+  const { counts, total } = list
+  if (total < 512 || total - counts.size < total / 4) return
   // Keep whole frequency groups, including ties. Equal counts stay in first-seen order.
   const ordered = [...counts].sort((a, b) => b[1] - a[1])
   const entries: string[] = []
-  let room = Math.min(1024, Math.floor(source.bytes[1] / 16))
   for (const [label, count] of ordered) {
     const entry = `${label}=${count}`
     room -= Buffer.byteLength(entry) + 2
@@ -82,9 +148,70 @@ export function listFrequencies(history: ContextHistory, throughSeq: number, sum
   while (entries.length && ordered[entries.length - 1]![1] === ordered[entries.length]?.[1]) entries.pop()
   if (!entries.length) return
   const partial = entries.length < counts.size
-  const scope =
-    summary.language === 'zh'
-      ? `列表频次（区分大小写，按项计数）${total} 项，${partial ? `仅列出 ${entries.length} 种，共 ` : '全部 '}${counts.size} 种`
-      : `List frequencies (case-sensitive), ${total} items, ${partial ? `showing ${entries.length} of ` : 'all '}${counts.size} distinct ${counts.size === 1 ? 'value' : 'values'}`
-  return `${scope} [${source.id}]\n${entries.join(', ')}`
+  const scope = zh
+    ? `列表频次（区分大小写，按项计数）${total} 项，${partial ? `仅列出 ${entries.length} 种，共 ` : '全部 '}${counts.size} 种`
+    : `List frequencies (case-sensitive), ${total} items, ${partial ? `showing ${entries.length} of ` : 'all '}${counts.size} distinct ${counts.size === 1 ? 'value' : 'values'}`
+  return `${scope} ${citation}\n${entries.join(', ')}`
+}
+
+export function longMaterial(b: SourceBlock) {
+  return b.role === 'user' && b.purpose === 'material' && b.bytes[1] - b.bytes[0] > 8192
+}
+
+/** Renderer 2 adds bounded counts, never synthetic quotes or additional reference selections.
+ * Recheck every complete, cited plaintext source on replay, including after a fork. */
+export function listFrequencies(history: ContextHistory, throughSeq: number, summary: StructuredSummaryV1) {
+  return frequencyEvidence(history, throughSeq, summary)?.text
+}
+
+export function frequencyEvidence(history: ContextHistory, throughSeq: number, summary: StructuredSummaryV1) {
+  if (summary.effects.length || !summary.coverage.gaps.includes('abridged-document')) return
+  const documents = summary.sourceBlocks.filter(longMaterial)
+  if (!documents.length || documents.length > 8) return
+  const zh = summary.language === 'zh'
+  const tables: string[] = []
+  let brief: StructuredSummaryV1['coreQuotes'][number] | undefined
+  let bytes = 1024 * 1024
+  for (const source of documents) {
+    if (
+      !summary.modelBlock.markers.includes(source.id) &&
+      !summary.refTable.some((m) => m.source === source.id && m.ref)
+    )
+      continue
+    bytes -= source.bytes[1]
+    if (bytes < 0) return
+    const input = sourceText(history, throughSeq, source)
+    if (!input) return
+    const room = Math.min(Math.floor(1024 / documents.length), Math.floor(source.bytes[1] / 16))
+    const citation = `[${source.id}]`
+    if (input.kind === 'owner-task') {
+      const flat = flatList(input.text)
+      if (flat) {
+        const text = table(flat, room, zh, citation)
+        if (!text) return
+        tables.push(text)
+        continue
+      }
+    }
+    const series = input.line && labelSeries(input.line)
+    if (!series) return
+    if (
+      source === documents[0] &&
+      series.start &&
+      input.line?.lead.trim() &&
+      !summary.coreQuotes.some((q) => q.source === source.id && q.bytes[0] < series.start)
+    )
+      brief = { source: source.id, bytes: [0, series.start], reason: 'protected-evidence' }
+    const scope =
+      citation +
+      ` UTF-8 [${series.start},${series.end})` +
+      (zh ? `，排除 ${series.skipped} 个标点项` : `, excluding ${series.skipped} punctuation cells`)
+    const rendered = table(series, Math.floor(room / 2), zh, scope)
+    if (!rendered) return
+    tables.push(rendered)
+  }
+  if (!tables.length) return
+  if (documents.length > 1)
+    tables.unshift(zh ? '仅按所示来源分别计数。' : 'Counts are separate for each source shown.')
+  return { text: tables.join('\n'), brief }
 }

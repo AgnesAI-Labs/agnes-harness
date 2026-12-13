@@ -1341,8 +1341,22 @@ it('retains each distinct line of a repetitive log as untrusted evidence without
   expect(blocks.join('').match(/Worker alpha/g)).toHaveLength(1)
 })
 
-it.each(['spaces', 'numbered', 'comma', 'lines', 'broken numbering', 'mixed', 'mixed codes', 'tight'])(
-  'counts only complete flat lists on the admitted primary wire (%s)',
+const listFormats = [
+  'spaces',
+  'numbered',
+  'comma',
+  'lines',
+  'broken numbering',
+  'mixed',
+  'mixed codes',
+  'tight',
+  'series',
+  'mixed separators',
+  'quoted series',
+  'tight series',
+]
+it.each(listFormats)(
+  'counts uniform lists only when input and primary budget checks pass for %s',
   async (format) => {
     const output = 'The clerk recorded the inventory labels [1].'
     const { s, turn, compact, requests } = await isolatedSummary({
@@ -1355,7 +1369,9 @@ it.each(['spaces', 'numbered', 'comma', 'lines', 'broken numbering', 'mixed', 'm
         modelSnapshot: 'fixture-1',
         boundHash: wire.derivedHash,
         tokens:
-          format === 'tight' && wire.system && JSON.stringify(wire.messages).includes('List frequencies')
+          format.startsWith('tight') &&
+          wire.system &&
+          JSON.stringify(wire.messages).includes('List frequencies')
             ? 128000
             : offlineCount(wire),
       }),
@@ -1370,7 +1386,20 @@ it.each(['spaces', 'numbered', 'comma', 'lines', 'broken numbering', 'mixed', 'm
     if (format === 'mixed') labels[1000] = 'Check the delivered quantity.'
     if (format === 'mixed codes') labels[1000] = '123'
     const separator = format === 'spaces' ? ' ' : format === 'comma' ? ', ' : '\r\n'
-    await turn('The clerk recorded the following inventory labels:\n\n' + labels.join(separator))
+    if (format.endsWith('series') || format === 'mixed separators') {
+      const prefix = format === 'quoted series' ? '> ' : ''
+      const middle = format === 'mixed separators' ? '--' : '*'
+      await turn(
+        'The clerk recorded the following inventory labels:\n' +
+          prefix +
+          'AB10 * CD99 '.repeat(450) +
+          middle +
+          ' ' +
+          'AB10 * CD99 '.repeat(450) +
+          '\n\nPlease keep the original.',
+      )
+      await turn('Please retain both counts for comparison.')
+    } else await turn('The clerk recorded the following inventory labels:\n\n' + labels.join(separator))
     const [summary] = await compact('inventory')
     expect(summary!.modelBlock.text).toBe(output)
     expect(summary!.coverage.status).toBe('partial')
@@ -1381,7 +1410,13 @@ it.each(['spaces', 'numbered', 'comma', 'lines', 'broken numbering', 'mixed', 'm
       .messages.flatMap((m) =>
         m.content.flatMap((b) => (b.type === 'text' && b.text.includes('List frequencies') ? [b.text] : [])),
       )
-    if (['broken numbering', 'mixed', 'mixed codes', 'tight'].includes(format)) {
+    if (format === 'series') {
+      expect(table).toHaveLength(1)
+      expect(table[0]).toContain('AB10=900, CD99=900')
+      expect(table[0]).toContain('excluding 901 punctuation cells')
+      return
+    }
+    if (!['spaces', 'numbered', 'comma', 'lines'].includes(format)) {
       expect(table).toEqual([])
       expect(summary!.rendererVersion).toBe('1')
       return
