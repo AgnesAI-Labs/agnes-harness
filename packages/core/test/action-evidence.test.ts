@@ -113,6 +113,8 @@ it.each([
     )
     expect(notes).toContain('destination')
     expect(notes).toContain('exact wording')
+    expect(notes).toContain('verified source')
+    expect(notes).toContain('Defaults cannot')
     expect(notes).not.toContain('invented')
     await send(session, clarify)
     expect(executed).toEqual([post])
@@ -217,17 +219,32 @@ it.each(['visible', 'hidden', 'failed'] as const)(
   },
 )
 
-it('dispatches an ordinary layered write under its normal tool policy', async () => {
-  const run = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'written' }] }))
-  const { session } = await fixture([toolTurn('write_note', {}), textTurn('Note saved')], {
-    tool: writer([]),
-    action: roles,
-    readSource: writeTool(run),
-  })
-  await send(session, 'Use write_note for my note')
-  expect(run).toHaveBeenCalled()
-  expect(await lastText(session)).toContain('Note saved')
-})
+it.each([true, false])(
+  'uses the supplied relative path for an ordinary write (literal action also offered: %s)',
+  async (literal) => {
+    const received: unknown[] = []
+    const write = writeTool(async (input) => {
+      received.push(input)
+      return { content: [{ type: 'text', text: 'written' }] }
+    }) as ToolDef
+    const note = { ...write, parameters: Type.Object({ path: Type.String() }) }
+    const path = './notes/review.md'
+    const { session, fake } = await fixture(
+      [toolTurn('write_note', { path }), textTurn('Note saved')],
+      literal ? { tool: writer([]), action: roles, readSource: note } : { tool: note },
+    )
+    await send(session, `Use write_note to save the review at ${path}`)
+    expect(received).toEqual([{ path }])
+    expect(await lastText(session)).toContain('Note saved')
+    const guidance = JSON.stringify(fake.requests[0]!.messages)
+    expect(guidance.includes('Create requested drafts')).toBe(literal)
+    if (!literal) {
+      expect(guidance).toContain('relative paths')
+      expect(guidance).toContain('documented defaults')
+      expect(guidance).not.toContain('exact wording')
+    }
+  },
+)
 
 it.each([
   { complete: true, incompleteReceipt: false },

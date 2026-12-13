@@ -17,12 +17,16 @@ function registered(tool: ToolDef): tool is RegisteredTool {
   return 'disclosureIssue' in tool && 'definitionFingerprint' in tool && 'source' in tool
 }
 
-function needsInputs(tool: ToolDef) {
-  const { required, properties } = tool.modelParameters ?? tool.parameters
-  if (Array.isArray(required) && required.length > 0) return true
-  // A literal role can be optional in JSON Schema. Only consider roles the model sees.
+// A literal role can be optional in JSON Schema. Only consider roles the model sees.
+function literalInput(tool: ToolDef) {
   const roles = registered(tool) && tool.source.action
+  const { properties } = tool.modelParameters ?? tool.parameters
   return !!roles && [roles.target, roles.body].some((key) => Object.hasOwn(properties ?? {}, key))
+}
+
+function needsInputs(tool: ToolDef) {
+  const { required } = tool.modelParameters ?? tool.parameters
+  return (Array.isArray(required) && required.length > 0) || literalInput(tool)
 }
 
 // A describe can reveal required inputs for the first time. Compare the actual offers
@@ -55,28 +59,38 @@ function revealedInputs(history: ContextHistory, event: Event, tools: readonly T
 function recommendation(history: ContextHistory, tools: readonly ToolDef[], surface: readonly SurfaceNode[]) {
   const operations = tools.filter((tool) => !discovery(tool))
   if (!operations.length)
-    return 'If only the user can supply a missing target, preference or exact wording, ask for those details together before discovery. For a concrete task, choose search terms yourself.'
-  const localDraft =
-    operations.some(
-      ({ meta }) => !meta.isOpenWorld && !meta.outward && meta.paths?.some((p) => p.access === 'write'),
-    ) &&
+    return 'If a required choice is missing and only the user can make it, ask before discovery. For a clear task, choose your own search terms.'
+  const localWriter = operations.some(
+    ({ meta }) => !meta.isOpenWorld && !meta.outward && meta.paths?.some((p) => p.access === 'write'),
+  )
+  if (
+    localWriter &&
     surface.some(
       (n) =>
         n.kind === 'summary' &&
         history.summaries.get(n.seq)?.summary.effects.some((e) => e.executionOutcome === 'ok'),
     )
-  if (localDraft)
-    return 'If resuming a writing plan, use the latest instructions and receipts to find the next unfinished step. Within scope, draft from the brief without waiting for optional background. Respect the stopping point. Ask only for missing choices, facts, required sources or approval. Never invent exact wording or repeat completed or uncertain writes.'
-  const choice = 'Use tools only for a necessary step. If none fits, explain the gap.'
+  )
+    return 'When resuming a writing plan, use current instructions and receipts to find the next unfinished step. Within scope, draft from the brief without waiting for optional background. Respect required sources, exact wording, relative paths, approvals and stopping points. Never repeat completed or uncertain writes.'
+  const choice = 'Match the requested result, scope and units. Skip near matches.'
   const write = operations.some(({ meta }) => !meta.isReadOnly && !meta.isPresentational)
   if (!write && !operations.some(needsInputs)) return choice
-  const inputs = write
-    ? 'Create requested drafts within scope. If only the user can supply a missing destination, exact wording or approval, ask once before calling tools. Never substitute defaults for those choices. Skip completed writes and verify uncertain ones without repeating them.'
-    : 'If a required choice belongs to the user, ask for all missing choices in one reply before calling tools. Omit unspecified optional fields.'
   const lookup = operations.some(({ meta }) => meta.isReadOnly && !meta.isPresentational)
-    ? ' Use an authorized lookup for missing facts or source text with a clear target.'
+    ? ' Use an authorized lookup for missing facts or named sources.'
     : ''
-  return `${choice} ${inputs}${lookup}`
+  // An operation without a read-only guarantee need not be a delivery tool.
+  if (operations.some(literalInput))
+    return (
+      'Create requested drafts from the brief. For literal delivery use the chosen destination and exact wording from the user or their verified source. Defaults cannot supply either or grant approval. Ask once for missing decisions before acting. Never repeat completed or uncertain writes.' +
+      lookup
+    )
+  const inputs =
+    'Ask once before calling if a required choice is missing and only the user can make it. Act when ready.'
+  if (!write) return `${choice} ${inputs} Omit unspecified optional fields.${lookup}`
+  const options = localWriter
+    ? 'Draft from the brief when asked. Respect relative paths.'
+    : 'Never invent facts. Use documented defaults only for options. Resolve relative paths in context.'
+  return `${choice} ${inputs} ${options} Never repeat completed or uncertain writes.${lookup}`
 }
 
 export function toolSelectionNote(

@@ -383,7 +383,11 @@ it.each([4000, 4001])('uses the admitted model schema at %i estimated auto token
     return JSON.stringify(wire.messages.slice(split))
   })
   expect(notes[0]).toContain(eager ? 'required' : 'before discovery')
-  expect(notes[eager ? 0 : 1]).toContain('authorized lookup')
+  const selection = notes[eager ? 0 : 1]!
+  expect(selection).toContain('authorized lookup')
+  expect(selection).toContain('only the user')
+  expect(selection).toContain('near matches')
+  expect(selection).toContain('optional')
   expect(notes[1]).not.toContain('Choose the first account')
   expect(notes[1]!.includes('[tool selection]')).toBe(!eager)
   expect(notes[2]).not.toContain('[tool selection]')
