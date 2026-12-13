@@ -23,7 +23,6 @@ function attempt(policy: ResultPolicy, limit = 32768): RetentionAttempt {
     cut: false,
     ambiguous: false,
     incompleteEvidence: false,
-    isolationFailed: false,
   }
 }
 
@@ -78,13 +77,10 @@ it('keeps affordable serialized receipts at the single-item boundary and charges
   expect(remaining).toBeGreaterThanOrEqual(0)
 })
 
-it('retains the declared UTF-8 selection after private storage fails, with an independent undeclared arm', async () => {
+it('retains the declared UTF-8 selection without staging the raw result, with an independent undeclared arm', async () => {
   const line = 'ticket=中🙂"Ω\r'
   const raw = '头'.repeat(30000) + '\n' + line + '\n' + '尾'.repeat(30000)
   const declared = attempt(once)
-  declared.isolate = async () => {
-    throw new Error('offline')
-  }
   const view = await boundTyped(text(raw), declared)
   const spans = evidenceSpans(view, ['ticket'])
   expect(spans).toHaveLength(1)
@@ -96,7 +92,6 @@ it('retains the declared UTF-8 selection after private storage fails, with an in
   expect(bytes.toString()).toBe(line)
   expect(sha256Hex(bytes)).toBe(span!.spanSha)
   expect(block.text).not.toMatch(/artifact:\/\/|\uFFFD/)
-  expect(declared.isolationFailed).toBe(true)
   const repeated = attempt(once)
   const repeatedView = await boundTyped(text(line + '\n' + raw), repeated)
   const repeatedSpans = evidenceSpans(repeatedView, ['ticket'])
@@ -187,7 +182,7 @@ it('allocates actual space to mandatory lines before reserving an archive or app
   }
 })
 
-it('holds physical media and ledger costs across a paused source capture, hook replacement and cancellation', async () => {
+it('holds physical media and ledger costs across guarded delivery, hook replacement and cancellation', async () => {
   let remaining = 1400
   const make = () => ({
     ...attempt(once, 1200),
@@ -196,19 +191,8 @@ it('holds physical media and ledger costs across a paused source capture, hook r
       remaining -= n
     },
   })
-  let release!: () => void, entered!: () => void
-  const paused = new Promise<void>((r) => {
-      release = r
-    }),
-    started = new Promise<void>((r) => {
-      entered = r
-    })
   const a: RetentionAttempt = make(),
     b: RetentionAttempt = make()
-  a.isolate = async () => {
-    entered()
-    await paused
-  }
   const ac = new AbortController()
   const ctx = bindResultRetention({ signal: ac.signal }, a)
   const guard = Reflect.get(ctx, Symbol.for('agnes.context.resultGuard.v1'))
@@ -217,11 +201,8 @@ it('holds physical media and ledger costs across a paused source capture, hook r
     mime: 'image/png',
     ref: { sha256: 'f'.repeat(64), size: 600, mime: 'image/png' },
   }
-  const first = guard([media, ...text('x'.repeat(1400) + '\nticket=ABC')])
-  await started
+  const guarded = await guard([media, ...text('x'.repeat(1400) + '\nticket=ABC')])
   const second = await boundTyped(text('y'.repeat(900)), b)
-  release()
-  const guarded = await first
   const delivered = await boundTyped(guarded.content, a)
   expect(delivered).toContainEqual(media)
   expect(remaining).toBe(1400 - retentionCost(second, b) - retentionCost(delivered, a))

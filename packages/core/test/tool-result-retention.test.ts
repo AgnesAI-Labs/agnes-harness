@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -7,9 +7,11 @@ import { sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { ToolDef } from '@agnes/extension-api'
 import {
+  CONTEXT_SPILL_DATABASE,
   collectContextSpills,
   createContextSpillStore,
   createLocalArtifactReadStore,
+  createSpillProjection,
 } from '@agnes/host-artifacts'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { ContentBlock, Provider } from '@agnes/protocol'
@@ -165,6 +167,7 @@ async function run(
   for (const r of records) expect(log.contextToolRetention('main', r.sourceEventId, r.origin.seq)).toEqual(r)
   return {
     dir,
+    storage,
     session,
     log,
     receipts,
@@ -204,16 +207,7 @@ it('settles once without unreviewed bytes if private staging exceeds quota', asy
       }),
     },
   )
-  expect(stage.mock.calls[0]).toEqual([
-    expect.objectContaining({
-      session: 'k',
-      lane: 'main',
-      effectId: expect.any(String),
-      incarnation: expect.any(String),
-    }),
-    raw,
-  ])
-  expect(stage.mock.calls[0]?.[0]).not.toHaveProperty('resultId')
+  expect(stage).not.toHaveBeenCalled()
   expect(receipts).toHaveLength(1)
   expect(records[0]).toMatchObject({
     decision: 'unavailable',
@@ -224,6 +218,7 @@ it('settles once without unreviewed bytes if private staging exceeds quota', asy
   expect(records[0]!.stamp.evidence).toEqual([])
   expect(log.contextRefHighWater('main')).toBe(0)
   expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain('反复')
+  expect(JSON.stringify(requests.at(-1)?.messages)).toContain('Tool output unavailable')
   expect(JSON.stringify(receipts)).not.toContain('artifact://')
   expect(await log.scan({ type: 'x/core/artifact.registered', limit: 10 })).toEqual([])
   expect(
@@ -233,7 +228,7 @@ it('settles once without unreviewed bytes if private staging exceeds quota', asy
   ).toBe(true)
 })
 
-it('publishes only the post-hook view and never restores removed evidence from quarantine', async () => {
+it('publishes only the post-hook view without staging the raw result', async () => {
   const loopEvents = new LoopEventRegistry()
   loopEvents.on('after_tool_result', async () => ({
     result: { content: [{ type: 'text', text: 'Reviewed result.' }] },
@@ -247,7 +242,7 @@ it('publishes only the post-hook view and never restores removed evidence from q
       },
     }),
   })
-  expect(staged).toContain(raw)
+  expect(staged).toEqual([])
   expect(records[0]!.stamp.evidence).toEqual([])
   expect(records[0]!.stamp.archive).toBeNull()
   expect(JSON.stringify(receipts)).not.toContain('反复')
@@ -370,7 +365,7 @@ it('confirms only matching, visible complete file reads and retains each origina
     await import(new URL('../../base/extensions/tools-core/src/index.ts', import.meta.url).href)
   ).TOOLS_CORE as ToolDef[]
   const read = registered.find((t) => t.name === 'read')!
-  const file = `intro\n${'a rather long line from a configuration file\n'.repeat(500)}old value`
+  const file = `intro\n${'a rather long line from a configuration file\n'.repeat(360)}old value`
   const fsOps = testFsOps()
   let source = file
   fsOps.read = async () => {
@@ -378,12 +373,16 @@ it('confirms only matching, visible complete file reads and retains each origina
     return new TextEncoder().encode(source)
   }
   const path = 'config'
-  const check = () => toolTurn('read', { path })
+  const check = (input = 22000) => {
+    const call = toolTurn('read', { path })
+    call.find((e) => e.type === 'usage')!.tokens.input = input
+    return call
+  }
   const scripts = [
     check(),
     textTurn('first '.repeat(1600)),
     check(),
-    check(),
+    check(29000),
     toolTurn('read', { path, offset: 1 }),
     toolTurn('read', { path: 'copy' }),
     textTurn('checked'),
@@ -392,10 +391,11 @@ it('confirms only matching, visible complete file reads and retains each origina
     check(),
     textTurn('missing'),
   ]
+  const preset = presetDefaults()
   const { receipts, records, requests, log, session } = await run(
     read,
     scripts,
-    { fsOps },
+    { fsOps, preset: { ...preset, model: { ...preset.model, contextWindow: { primary: 32000 } } } },
     {
       builtin: true,
       drive: async (s) => {
@@ -427,7 +427,14 @@ it('confirms only matching, visible complete file reads and retains each origina
     expect(texts[i]!.length).toBeLessThan(texts[0]!.length / 10)
     expect(JSON.stringify(receipts[i]!.data)).toContain('old value')
     expect(log.contextRef('main', record.stamp.archive!)?.origin.seq).toBe(receipts[i]!.seq)
-    expect(texts[i]).toContain('[resource artifact://')
+    if (i === 1) expect(texts[i]).toContain('[resource artifact://')
+    else {
+      expect(record.viewComplete).toBe(false)
+      expect(texts[i]).toContain(record.stamp.archive)
+      expect(log.contextRef('main', record.stamp.archive!)?.spanSha).toBe(
+        log.contextRef('main', records[0]!.stamp.archive!)?.spanSha,
+      )
+    }
   }
   expect(texts[3]).toContain('old value')
   expect(texts[4]).toContain('old value')
@@ -462,6 +469,7 @@ it('confirms only matching, visible complete file reads and retains each origina
   )
   const reauthorized = requests.at(-1)!.messages.filter((m) => m.role === 'tool_result')
   expect(JSON.stringify(reauthorized[1])).toContain('old value')
+  expect(JSON.stringify(reauthorized[1])).not.toContain('same file version')
 })
 
 it('resolves the stamped alias to the verified final bytes in the receipt batch', async () => {
@@ -497,7 +505,7 @@ it('resolves the stamped alias to the verified final bytes in the receipt batch'
   expect(await log.scan({ type: 'x/core/artifact.registered', limit: 10 })).toEqual([])
 })
 
-it('uses the private channel inside the source guard when Host projects the tool context', async () => {
+it('keeps guarded evidence without staging unapproved memory text', async () => {
   // Load the public plugin entry independently, as a Host does. Its source belongs to a
   // separate TypeScript project, while this fixture drives the real Core invocation.
   const pluginEntry = new URL('../../base/extensions/tools-core/src/index.ts', import.meta.url)
@@ -541,7 +549,7 @@ it('uses the private channel inside the source guard when Host projects the tool
     viewComplete: false,
     stamp: { sourceVersion: 'v1' },
   })
-  expect(stage.mock.calls.map((call) => call[1])).toEqual([expect.stringContaining(raw)])
+  expect(stage).not.toHaveBeenCalled()
   expect(records[0]!.stamp.evidence).toHaveLength(1)
   expect(JSON.stringify(receipts[0]!.data)).toContain('反复')
   expect(await log.scan({ type: 'x/core/artifact.registered', limit: 10 })).toEqual([])
@@ -591,10 +599,13 @@ it('uses the exact Host selection for every receipt alias, inline block and subs
   const start = Buffer.byteLength('outside-start\n'),
     end = start + Buffer.byteLength(once)
   const tool = { ...onceTool(), name: 'present', execute }
+  const preset = presetDefaults()
+  const observe = toolTurn(tool.name, {})
+  observe.find((e) => e.type === 'usage')!.tokens.input = 29000
   const { receipts, records, log, requests } = await run(
     tool,
-    [toolTurn(tool.name, {}), textTurn('done')],
-    {},
+    [observe, textTurn('done')],
+    { preset: { ...preset, model: { ...preset.model, contextWindow: { primary: 32000 } } } },
     {
       review: (port) =>
         Object.assign(
@@ -607,6 +618,8 @@ it('uses the exact Host selection for every receipt alias, inline block and subs
     },
   )
   expect(execute).toHaveBeenCalledTimes(1)
+  expect(records[0]!.captureComplete).toBe(false)
+  expect(records[0]!.viewComplete).toBe(false)
   expect(JSON.stringify(receipts)).not.toContain('artifact://')
   expect(JSON.stringify(receipts)).not.toContain('outside-')
   expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain('outside-')
@@ -827,7 +840,7 @@ it('settles a real deferred public delivery once with the original policy and ch
   expect(log.contextRefHighWater('main')).toBe(0)
 })
 
-it('quarantines MCP aggregate and ripgrep row spills before the review, without registering readable roots', async () => {
+it('discards unreviewed MCP and ripgrep spills without staging bytes or registering readable roots', async () => {
   const entry = (path: string) => new URL('../../base/' + path, import.meta.url).href
   const { registerRemoteToolsStrict } = await import(entry('src/mcp/register.ts'))
   const defs: ToolDef[] = []
@@ -916,32 +929,13 @@ it('quarantines MCP aggregate and ripgrep row spills before the review, without 
       loopEvents.on('after_tool_result', async () => ({
         result: { content: [{ type: 'text', text: 'Reviewed.' }] },
       }))
-      let captured = ''
-      const { log, dir, receipts, requests } = await run(
-        tool,
-        [toolTurn(tool.name, {}), textTurn('done')],
-        { loopEvents },
-        {
-          review: (port) =>
-            Object.assign(port, {
-              stage: ((stage) => async (scope: Parameters<typeof stage>[0], text: string) => {
-                captured = text
-                await stage(scope, text)
-              })(port.stage!),
-            }),
-        },
-      )
-      expect(captured).toContain(tool === search ? 'hit-private-2' : 'mcp-private-2')
+      const { log, dir, receipts, requests } = await run(tool, [toolTurn(tool.name, {}), textTurn('done')], {
+        loopEvents,
+      })
+      expect(existsSync(join(dir, 'artifacts', CONTEXT_SPILL_DATABASE))).toBe(false)
       expect(JSON.stringify(receipts)).not.toContain('private-')
       expect(JSON.stringify(requests.at(-1))).not.toContain('private-')
       expect(await log.scan({ type: 'x/core/artifact.registered', limit: 10 })).toEqual([])
-      const store = createLocalArtifactReadStore({ dataDir: dir, maxArtifactBytes: 100000 })
-      await expect(
-        store.get(
-          { sha256: sha256Hex(captured), size: Buffer.byteLength(captured), mime: 'text/plain' },
-          new AbortController().signal,
-        ),
-      ).rejects.toThrow()
     }
     mediaOnly = true
     const ref = { sha256: sha256Hex(png), size: png.length, mime: 'image/png' }
@@ -1145,6 +1139,7 @@ it('delivers the source-capture notice and reports an unavailable required field
 
 it.each([
   [10, 19500],
+  [23000, 19500],
   // A primary request can use the compaction reserve when a threshold summary fails.
   // Its small receipts still fit beside the next 1000-token output in this 32k window.
   [25000, 2500],
@@ -1191,6 +1186,140 @@ it('protects a one-time observation and the next output when the compaction rese
   expect(Buffer.byteLength(JSON.stringify(receipt))).toBeLessThanOrEqual(available)
   expect(records[0]!.viewComplete).toBe(false)
   expect(records[0]!.stamp.evidence).toMatchObject([{ spanSha: sha256Hex(once) }])
+})
+
+it.each([18000, 28000])(
+  'retains a paid text observation before projecting it at %i input tokens',
+  async (input) => {
+    const phrase = 'The original receipt bears a blue triangle.'
+    const source = ('first line\n'.repeat(1300).slice(0, 13267) + '\n' + phrase + '\n').padEnd(24187, 'z')
+    const preset = presetDefaults()
+    const observe = toolTurn('lookup', {})
+    observe.find((e) => e.type === 'usage')!.tokens.input = input
+    const execute = vi.fn<ToolDef['execute']>(async () => ({ content: [{ type: 'text', text: source }] }))
+    const tool: ToolDef = {
+      ...onceTool(),
+      name: 'lookup',
+      meta: {
+        ...onceTool().meta,
+        replay: 'never',
+        resultPolicy: { volatility: 'transient', rereadCost: 'unavailable' },
+      },
+      execute,
+    }
+    const { records, receipts, log, requests, dir, storage } = await run(tool, [observe, textTurn('done')], {
+      preset: { ...preset, model: { ...preset.model, contextWindow: { primary: 32000 } } },
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+    const record = records[0]!
+    const entry = log.contextRef('main', record.stamp.archive!)!
+    expect(entry).toMatchObject({
+      objectKind: 'artifact',
+      objectDigest: sha256Hex(source),
+      spanSha: sha256Hex(source),
+      byteBounds: [0, Buffer.byteLength(source)],
+      origin: { eventId: receipts[0]!.id },
+    })
+    const projection = createSpillProjection(dir, storage, { refreshPages: true })
+    close.push(async () => projection.close())
+    const expected = {
+      cut: log.lastSeq,
+      digest: (await storage.integrityDigestAt(log.key, log.lastSeq))!,
+      incarnation: log.contextIdentity!.incarnation,
+      issuance: entry.issuance,
+    }
+    const page = (allow: boolean) =>
+      projection.readPage(
+        log.key,
+        'main',
+        entry.ref,
+        entry.version,
+        8192,
+        8192,
+        () => allow,
+        () => true,
+        expected,
+      )
+    expect(await page(false)).toEqual({ code: 'DENIED' })
+    expect(await page(true)).toMatchObject({ text: expect.stringContaining(phrase) })
+    expect(record.stamp.refresh).toBeNull()
+    expect(record.captureComplete).toBe(true)
+    expect(record.viewComplete).toBe(input === 18000)
+    const message = requests[1]!.messages.find((m) => m.role === 'tool_result')!
+    const text = (message.content[0] as { text: string }).text
+    if (input === 18000) expect(text).toContain(source)
+    else {
+      expect(text).not.toContain(phrase)
+      expect(text).toContain(record.stamp.archive)
+      expect(text).toContain('Partial tool output')
+      expect(JSON.stringify(receipts)).not.toContain(phrase)
+    }
+    expect((receipts[0]!.data as { deliveredBytes: number }).deliveredBytes).toBeGreaterThanOrEqual(
+      Buffer.byteLength(JSON.stringify(message)),
+    )
+    expect(await log.scan({ type: 'x/core/artifact.registered', limit: 10 })).toEqual([])
+  },
+)
+
+it('keeps a live JSON value intact and reports a missing field after an earlier success', async () => {
+  const preset = presetDefaults()
+  const live = JSON.stringify({ source: 'queue', description: 'a'.repeat(480), depth: 32 })
+  const missing = JSON.stringify({ source: 'queue' })
+  let index = 0
+  const tool: ToolDef = {
+    ...onceTool(),
+    name: 'inspect',
+    meta: {
+      ...onceTool().meta,
+      resultPolicy: { volatility: 'volatile', rereadCost: 'cheap', evidenceFields: ['depth'] },
+    },
+    execute: async () => ({ content: [{ type: 'text', text: index++ ? missing : live }] }),
+  }
+  const check = toolTurn(tool.name, {})
+  check.find((e) => e.type === 'usage')!.tokens.input = 30600
+  const { records, requests } = await run(tool, [check, toolTurn(tool.name, {}), textTurn('done')], {
+    preset: { ...preset, model: { ...preset.model, contextWindow: { primary: 32000 } } },
+  })
+  const observation = requests[1]!.messages.find((m) => m.role === 'tool_result')!
+  expect((observation.content[0] as { text: string }).text).toContain(live)
+  expect(records[0]!.viewComplete).toBe(true)
+  expect(records[1]!.decision).toBe('unavailable')
+  expect(JSON.stringify(requests[2]!.messages.slice(-1))).toContain('current value is unknown')
+})
+
+it('charges approved archives against the turn cap even when only excerpts were delivered before reopen', async () => {
+  const preset = presetDefaults()
+  const limit = 24500
+  const source = 'a'.repeat(24000)
+  const call = toolTurn('read', {})
+  call.find((e) => e.type === 'usage')!.tokens.input = 28000
+  const { receipts, records, log } = await run(
+    readTool(async () => ({ content: [{ type: 'text', text: source }] })),
+    [call, call, call, call, call, textTurn('done')],
+    {
+      preset: {
+        ...preset,
+        tools: { ...preset.tools, outputMaxBytes: limit },
+        model: { ...preset.model, contextWindow: { primary: 32000 } },
+      },
+    },
+    {
+      drive: async (s) => {
+        for (let i = 0; i < 60 && s.surface().filter((n) => n.kind === 'tool_result').length < 4; i++)
+          await s.step()
+        expect(s.surface().filter((n) => n.kind === 'tool_result')).toHaveLength(4)
+        await s.rehydrateTurn(s.op()!)
+        expect((await s.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+          'completed',
+        )
+      },
+    },
+  )
+  expect(records).toHaveLength(5)
+  const stored = records.map((r) => log.contextRef('main', r.stamp.archive!)!.objectSize)
+  expect(stored.slice(0, 4)).toEqual([24000, 24000, 24000, 24000])
+  expect(stored.reduce((sum, n) => sum + n, 0)).toBeLessThanOrEqual(4 * limit)
+  expect(receipts.every((r) => (r.data as { deliveredBytes: number }).deliveredBytes < 4000)).toBe(true)
 })
 
 it('restores the admitted policy when the same tool package changes its fields and volatility', async () => {

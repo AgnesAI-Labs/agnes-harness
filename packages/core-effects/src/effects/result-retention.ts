@@ -12,14 +12,11 @@ export type RetentionAttempt = {
   policy: ResultPolicy
   limit(): number
   charge(bytes: number): void
-  isolate?(text: string): Promise<void>
   wireCost?(content: Content): number
   prepareBudget?(): Promise<void>
   cut: boolean
   incompleteEvidence: boolean
   ambiguous: boolean
-  isolationFailed: boolean
-  rawCapture?: string
   observedAt?: string
   sourceVersion?: string
   captureComplete?: boolean
@@ -345,15 +342,26 @@ function select(
     head = excerpt(head, room, false).split('\n', 950).join('\n')
     tail = excerpt(tail, room, true).split('\n').slice(-950).join('\n')
   }
-  const merged = mandatory.length === 1 && mandatory[0]?.type === 'text' && !mapped.some((p) => p.json)
-  const preview = (n: number) => {
-    const prefix = excerpt(head, Math.ceil(n / 2), false)
+  const merged =
+    mandatory[0]?.type === 'text' &&
+    !mapped.some((p) => p.json) &&
+    (mandatory.length === 1 || (!mapped.length && mandatory.length === 1 + notices.length))
+  const preview = (n: number, lines = false) => {
+    let prefix = excerpt(head, Math.ceil(n / 2), false)
     const first = content[headId]
     const remaining =
       headId === tailId && first?.type === 'text' ? first.text.length - prefix.length : tail.length
-    const suffix = excerpt(tail, Math.min(Math.floor(n / 2), remaining), true)
+    let suffix = excerpt(tail, Math.min(Math.floor(n / 2), remaining), true)
+    if (lines && prefix.length < head.length && prefix.lastIndexOf('\n') > 0)
+      prefix = prefix.slice(0, prefix.lastIndexOf('\n'))
+    const nextLine = suffix.indexOf('\n') + 1
+    if (lines && suffix.length < tail.length && nextLine > 0 && nextLine < suffix.length)
+      suffix = suffix.slice(nextLine)
     const blocks = merged
-      ? [textBlock([prefix, (mandatory[0] as { text: string }).text, suffix].filter(Boolean).join('\n'))]
+      ? [
+          textBlock([prefix, (mandatory[0] as { text: string }).text, suffix].filter(Boolean).join('\n')),
+          ...mandatory.slice(1),
+        ]
       : [...mandatory, ...(prefix ? [textBlock(prefix)] : []), ...(suffix ? [textBlock(suffix)] : [])]
     return { blocks, prefix, suffix }
   }
@@ -364,7 +372,7 @@ function select(
     if (fits(preview(mid).blocks, room)) lo = mid
     else hi = mid - 1
   }
-  const { blocks: body, prefix, suffix } = preview(lo)
+  const { blocks: body, prefix, suffix } = preview(lo, true)
   if (prefix) represented.add(headId)
   if (suffix) represented.add(tailId)
   const shift = merged && prefix ? prefix.length + 1 : 0
@@ -393,48 +401,6 @@ function select(
     mapped.map((p) => ({ ...p, start: p.start + shift, end: p.end + shift })),
   )
   return { body, omitted: input.length - represented.size, cut: true }
-}
-
-const MAX_CAPTURE = 8 * 1024 * 1024
-async function isolate(a: RetentionAttempt, content: Content) {
-  if (!a.isolate || content.length > 4096) {
-    a.isolationFailed = true
-    return
-  }
-  let bytes = 0
-  for (const b of content) {
-    bytes += b.type === 'text' ? Buffer.byteLength(b.text) : encoded(b)
-    if (bytes > MAX_CAPTURE) {
-      a.isolationFailed = true
-      return
-    }
-  }
-  if (content.length !== 1 || content[0]?.type !== 'text') {
-    let serialized = 2
-    for (const [i, b] of content.entries()) {
-      serialized += encoded(b) + Number(i > 0)
-      if (serialized > MAX_CAPTURE) {
-        a.isolationFailed = true
-        return
-      }
-    }
-  }
-  const raw = content.length === 1 && content[0]?.type === 'text' ? content[0].text : JSON.stringify(content)
-  if (Buffer.byteLength(raw) > MAX_CAPTURE) {
-    a.isolationFailed = true
-    return
-  }
-  const sha = sha256Hex(raw)
-  if (a.rawCapture) {
-    if (a.rawCapture !== sha) a.isolationFailed = true
-    return
-  }
-  a.rawCapture = sha
-  try {
-    await a.isolate(raw)
-  } catch {
-    a.isolationFailed = true
-  }
 }
 
 function remember(a: RetentionAttempt, body: Content) {
@@ -473,8 +439,7 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
     if (transport?.original) rememberSourceRefs(a, transport.original)
     if (transport?.captureOnly && transport.original) {
       a.sourceViewComplete = false
-      await isolate(a, transport.original)
-      context.signal.throwIfAborted()
+      a.captureComplete = false
       return { content: [], cut: false, omitted: 0 }
     }
     for (const [sha, bytes] of transport?.media ?? [])
@@ -532,7 +497,6 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
     a.charge(charge - (a.reserved ?? 0))
     a.reserved = charge
     a.guarded = remember(a, body)
-    if (cut || transport?.original) await isolate(a, transport?.original ?? content)
     context.signal.throwIfAborted()
     return { content: body, cut, omitted }
   }
@@ -557,16 +521,42 @@ export async function boundTyped(content: Content, a: RetentionAttempt) {
   a.observedAt ??= a.now()
   const before = a.reserved ?? 0
   const limit = Math.min(a.singleLimit ?? Infinity, a.limit() + before)
-  const { body, cut } =
+  const body =
     a.guardedView === digest(content) && retentionCost(content, a) <= limit
-      ? { body: content, cut: false }
-      : select(content, a, limit, false, a.guarded, freshnessNote(a))
+      ? content
+      : select(content, a, limit, false, a.guarded, freshnessNote(a)).body
+  // A complete returned text is an observation of these bytes only. A tool's
+  // upstream truncation flags and version claims have their own authority.
+  if (
+    !a.cut &&
+    content.length === 1 &&
+    content[0]?.type === 'text' &&
+    body[0]?.type === 'text' &&
+    content[0].text === body[0].text
+  ) {
+    a.captureComplete ??= true
+    a.sourceViewComplete ??= a.captureComplete
+  }
   a.dispatchedView = digest(body)
   a.guarded = remember(a, body)
   a.allocated = retentionCost(body, a)
   a.charge(a.allocated - before)
   a.reserved = 0
-  if (cut && !a.rawCapture) await isolate(a, content)
+  return body
+}
+
+/** Project the reviewed bytes only. Newly exposed substrings must never mint a
+ * field proof, even if the approved range now starts on a field-like fragment. */
+export function projectRetention(content: Content, a: RetentionAttempt, limit: number) {
+  const prior = remember(a, content)
+  let end = content.length
+  while (end) {
+    const last = content[end - 1]!
+    if (last.type !== 'text' || !a.maintenance?.has(last.text)) break
+    end--
+  }
+  const { body } = select(content.slice(0, end), a, limit, false, prior, content.slice(end))
+  a.sourceViewComplete = false
   return body
 }
 

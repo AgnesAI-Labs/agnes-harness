@@ -1,14 +1,14 @@
 import type { AuthDep, Bytes } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import type { EventInput } from '@agnes/core-common/types'
-import { retentionCost, toLedgerContent } from '@agnes/core-effects/effects/tool-result'
+import { projectRetention, retentionCost, toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolResult } from '@agnes/extension-api'
 import type { ArtifactRef, ContentBlock } from '@agnes/protocol'
 import type { SessionImpl } from '../../step/session.js'
 import { approveReceiptArtifacts, reviewedArchive } from './context-artifact-approval.js'
 import { localDeliveryKeys, refIdentity } from './tool-artifacts.js'
-import { receiptAttempt } from './tool-result-records.js'
+import { receiptAttempt, receiptProjection } from './tool-result-records.js'
 import type { ToolSettlement } from './tool-settle.js'
 
 type Approval = Awaited<ReturnType<typeof approveReceiptArtifacts>>
@@ -89,6 +89,58 @@ async function unverifiedRefs(
   return unknown.values()
 }
 
+function projectSelection(state: NonNullable<Attempt>, content: ToolResult['content'], links: ArtifactRef[]) {
+  const projection = receiptProjection(state)
+  const prior = state.allocated ?? 0
+  const room = Math.min(
+    state.singleLimit ?? Infinity,
+    Math.max(prior, state.retainedBytes ?? 0) + state.limit(),
+  )
+  if (state.archiveFailed && content.every((b) => b.type === 'text' && state.maintenance?.has(b.text))) {
+    state.incompleteEvidence = true
+    const text = '[Tool output unavailable. No approved text was retained.]'
+    const notice = [{ type: 'text' as const, text }]
+    if (retentionCost(notice, state) <= room && projection.fits(notice)) {
+      state.maintenance = new Set(state.maintenance).add(text)
+      content = notice
+    }
+  }
+  for (const ref of links) {
+    const next = [...content, { type: 'ref' as const, ref }]
+    if (
+      next.length <= 256 &&
+      next.filter((b) => b.type !== 'text').length <= 64 &&
+      retentionCost(next, state) <= room &&
+      projection.fits(next)
+    )
+      content = next
+  }
+  delete state.retainedBytes
+  delete state.retainedViewComplete
+  const clipped = !projection.fits(content)
+  if (clipped) {
+    // Only an approved private selection may outlive its shorter wire view.
+    // Hold its byte charge through commit and recovery, independently of the
+    // measured model window and the public deliveredBytes field.
+    if (state.archiveDigest) {
+      state.retainedBytes = retentionCost(content, state)
+      const source = content[0]
+      state.retainedViewComplete =
+        !state.cut &&
+        !!state.captureComplete &&
+        !!state.sourceViewComplete &&
+        source?.type === 'text' &&
+        sha256Hex(source.text) === state.archiveDigest &&
+        content.slice(1).every((b) => b.type === 'text' && state.maintenance?.has(b.text))
+    }
+    content = projectRetention(content, state, Math.min(room, projection.remaining))
+  }
+  state.allocated = retentionCost(content, state)
+  state.charge(state.allocated - prior)
+  projection.reserve(content)
+  return { content, clipped }
+}
+
 export async function reviewToolOutput<T>(
   s: SessionImpl,
   settlement: ToolSettlement,
@@ -103,16 +155,10 @@ export async function reviewToolOutput<T>(
   const resolve = s.d.contextArtifactApproval
   const identity = s.d.log.contextIdentity
   const row = rows.find((e) => e.type === 'tool/result')
-  if (
-    !identity ||
-    !row ||
-    !deps?.length ||
-    failed ||
-    cancelled ||
-    result.isError ||
-    (verifier.data as { verdict?: string }).verdict !== 'pass'
-  )
-    return write()
+  if (!identity || !row || cancelled) return write()
+  const approved =
+    !!deps?.length && !failed && !result.isError && (verifier.data as { verdict?: string }).verdict === 'pass'
+  if (!approved && !state?.observedAt) return write()
   row.id ??= s.d.ids.ulid()
   const original = structuredClone(result)
   const originalRow = row.data as {
@@ -125,14 +171,18 @@ export async function reviewToolOutput<T>(
     ...(state?.sourceRefs?.values() ?? []),
     ...original.content.flatMap((b) => (b.type === 'text' ? [] : [b.ref])),
   ]
-  const authored = await approveReceiptArtifacts(s, row, effect.effectId, deps, sources)
+  const authored: Approval = approved
+    ? await approveReceiptArtifacts(s, row, effect.effectId, deps, sources)
+    : { evidence: [], selections: [], check() {} }
   const { visible, restricted, authoredEvidence } = permittedRanges(authored, state)
   const displayed = new Set(original.content.flatMap((b) => (b.type === 'text' ? [] : [b.ref.sha256])))
   const authoredRefs = new Set(sources.map((r) => r.sha256))
-  for (const ref of await unverifiedRefs(s, call, sources, authored)) restricted.add(ref.sha256)
+  if (approved) for (const ref of await unverifiedRefs(s, call, sources, authored)) restricted.add(ref.sha256)
+  const projection = state && receiptProjection(state)
+  const project = projection && !projection.fits(original.content)
   const texts = [...new Set(original.content.flatMap((b) => (b.type === 'text' && b.text ? [b.text] : [])))]
   const candidates = texts.filter((text) => {
-    if (visible.has(text)) return false
+    if (!approved || visible.has(text)) return false
     const sha = sha256Hex(text)
     if (authoredRefs.has(sha) || (restricted.size && !state?.maintenance?.has(text))) {
       // A pruned rendering can combine pieces of a restricted object. It has no independent
@@ -145,10 +195,13 @@ export async function reviewToolOutput<T>(
       state &&
       resolve?.withSettlement &&
       !state.maintenance?.has(text) &&
-      (Buffer.byteLength(text) > 8192 || state.cut)
+      (Buffer.byteLength(text) > 8192 || state.cut || project)
     )
   })
-  if (!visible.size && !candidates.length && !restricted.size) return write(rows, authored)
+  if (!project && !visible.size && !candidates.length && !restricted.size) {
+    projection?.reserve(original.content)
+    return write(rows, authored)
+  }
   const draft = {
     ...row,
     data: {
@@ -171,7 +224,7 @@ export async function reviewToolOutput<T>(
       const ref =
         link?.type === 'resource_link' &&
         draft.data.artifactRefs?.find((r) => link.uri === 'artifact://' + r.sha256)
-      if (ref && link) {
+      if (ref && link && deps?.length) {
         const selection = await reviewedArchive(
           s,
           effect.effectId,
@@ -215,26 +268,17 @@ export async function reviewToolOutput<T>(
           })
     }
     if (state) {
-      const prior = state.allocated ?? 0
-      const room = Math.min(state.singleLimit ?? Infinity, prior + state.limit())
-      for (const ref of links) {
-        const next = [...content, { type: 'ref' as const, ref }]
-        if (
-          next.length <= 256 &&
-          next.filter((b) => b.type !== 'text').length <= 64 &&
-          retentionCost(next, state) <= room
-        )
-          content = next
-      }
       if (evidence[0]) state.archiveDigest = evidence[0].artifact.objectSha
       else delete state.archiveDigest
       if (narrowed) {
         state.cut = true
+        state.captureComplete = false
         state.sourceViewComplete = false
       }
       state.proof = proof
-      state.allocated = retentionCost(content, state)
-      state.charge(state.allocated - prior)
+      const view = projectSelection(state, content, links)
+      content = view.content
+      narrowed ||= view.clipped
     }
     result.content = content
     if (narrowed) {

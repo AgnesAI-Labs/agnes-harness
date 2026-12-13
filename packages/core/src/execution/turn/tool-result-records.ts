@@ -74,11 +74,15 @@ type CallRetention = RetentionAttempt & {
   archiveFailed: boolean
   committed?: boolean
   live?: ToolResult
+  retainedBytes?: number
+  retainedViewComplete?: boolean
+  projectedTokens?: number
+  window(): { remaining: number; measured: boolean }
 }
 export type ReceiptWindow = { header: number; intent: number; limit: number; total: number }
 type TurnCosts = {
   calls: Map<string, CallRetention>
-  delivered: Map<number, { bytes: number; id: string }>
+  delivered: Map<number, { bytes: number; retained: number; id: string }>
   through: number
   frames: Map<string, number>
   sent?: {
@@ -94,15 +98,22 @@ const turnResults = new WeakMap<object, TurnCosts>()
 
 function deliveredCost(s: SessionImpl, event: Event) {
   const data = event.data as DeliveredResult
-  const stored =
-    data.deliveredBytes ??
-    (s.d.log.contextToolRetention(s.lane, event.id, event.seq) as { deliveredBytes?: number } | undefined)
-      ?.deliveredBytes
-  return typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0
-    ? data.content.some((b) => b.type === 'resource_link' && isImageResource(b))
-      ? Math.max(stored, historicalCost(s, event.origin, event.trust === 'untrusted', data))
-      : stored
-    : historicalCost(s, event.origin, event.trust === 'untrusted', data)
+  const record = s.d.log.contextToolRetention(s.lane, event.id, event.seq) as
+    | { deliveredBytes?: number; retainedBytes?: number }
+    | undefined
+  const stored = data.deliveredBytes ?? record?.deliveredBytes
+  const bytes =
+    typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0
+      ? data.content.some((b) => b.type === 'resource_link' && isImageResource(b))
+        ? Math.max(stored, historicalCost(s, event.origin, event.trust === 'untrusted', data))
+        : stored
+      : historicalCost(s, event.origin, event.trust === 'untrusted', data)
+  const retained = record?.retainedBytes
+  return {
+    bytes,
+    retained:
+      typeof retained === 'number' && Number.isSafeInteger(retained) ? Math.max(bytes, retained) : bytes,
+  }
 }
 
 async function collectTurnCosts(s: SessionImpl, state: TurnCosts) {
@@ -118,10 +129,35 @@ async function collectTurnCosts(s: SessionImpl, state: TurnCosts) {
     for (const event of page)
       state.delivered.set(event.seq, {
         id: (event.data as DeliveredResult).toolUseId,
-        bytes: deliveredCost(s, event),
+        ...deliveredCost(s, event),
       })
   }
   state.through = Math.max(state.through, through)
+}
+
+// The primary count covers the last rendered request. Estimate only the added text in
+// tokens. Keep framing, escaping and physical media at their conservative byte bound.
+function windowCost(blocks: readonly ContentBlock[], bytes: number) {
+  let cost = bytes
+  for (const b of blocks) if (b.type === 'text') cost += estimateTokens(b.text) - Buffer.byteLength(b.text)
+  return cost
+}
+
+/** Read the balance once at selection, then reserve the final view synchronously.
+ * Pending siblings hold their frames until they choose their own projections. */
+export function receiptProjection(a: CallRetention) {
+  const { remaining, measured } = a.window()
+  const cost = (content: ToolResult['content']) => {
+    const bytes = retentionCost(content, a)
+    return measured ? windowCost(toLedgerContent(content), bytes) : bytes
+  }
+  return {
+    remaining,
+    fits: (content: ToolResult['content']) => cost(content) <= remaining,
+    reserve(content: ToolResult['content']) {
+      a.projectedTokens = cost(content)
+    },
+  }
 }
 
 function retentionBudget(s: SessionImpl, toolUseId: string, measured?: ReceiptWindow) {
@@ -173,7 +209,7 @@ function retentionBudget(s: SessionImpl, toolUseId: string, measured?: ReceiptWi
     prepared ??= readRequest()
     await Promise.all([prepared, collectTurnCosts(s, state)])
   }
-  const room = () => {
+  const room = (purpose: 'admission' | 'retention' | 'projection' = 'admission') => {
     const target = request ?? fallback
     const window = contextWindowFor(s, target.route, target.model)
     // A verified primary can cross the compaction threshold after a failed summary.
@@ -196,21 +232,21 @@ function retentionBudget(s: SessionImpl, toolUseId: string, measured?: ReceiptWi
     // The turn cap includes delivered nested or compacted receipts. The route window
     // includes only the visible surface and already counts its text at the gate's estimate.
     for (const receipt of state.delivered.values()) {
-      spent += receipt.bytes
+      spent += receipt.retained
       delivered.add(receipt.id)
     }
     for (const node of s.surface()) {
       if (node.kind !== 'tool_result' || (node.seq < start && node.seq <= anchor)) continue
       const data = node.event.data as DeliveredResult
       const stored = state.delivered.get(node.seq)
-      const bytes = stored?.bytes ?? deliveredCost(s, node.event)
+      const { bytes, retained } = stored ?? deliveredCost(s, node.event)
       if (!stored && node.seq >= start) {
-        spent += bytes
+        spent += retained
         delivered.add(data.toolUseId)
       }
       if (node.seq > anchor) {
         const counted = data.content.reduce((n, b) => n + (b.type === 'text' ? estimateTokens(b.text) : 0), 0)
-        extra += Math.max(0, bytes - counted)
+        extra += Math.max(0, (current ? windowCost(data.content, bytes) : bytes) - counted)
       }
     }
     // A queued child already owns a future result, even if the writer reopened at the marker.
@@ -230,11 +266,23 @@ function retentionBudget(s: SessionImpl, toolUseId: string, measured?: ReceiptWi
         )
           pending += receiptWireCost(s, c.toolUseId, c.name, true)([])
     for (const [id, bytes] of state.frames) if (!delivered.has(id) && !state.calls.has(id)) pending += bytes
-    for (const [id, c] of state.calls)
-      if (!c.committed && !delivered.has(id)) pending += (c.allocated ?? 0) + (c.reserved ?? 0)
-    return Math.min(4 * limit - spent, available - extra) - pending
+    let retained = pending
+    for (const [id, c] of state.calls) {
+      if (c.committed || delivered.has(id)) continue
+      const bytes = (c.allocated ?? 0) + (c.reserved ?? 0)
+      retained += Math.max(bytes, c.retainedBytes ?? 0)
+      if (purpose === 'projection') {
+        if (id !== toolUseId) pending += c.projectedTokens ?? c.minimumFrame ?? bytes
+      } else pending += bytes
+    }
+    const capacity = 4 * limit - spent - retained
+    const tokens = available - extra - pending
+    if (purpose === 'retention') return capacity
+    if (purpose === 'projection') return tokens
+    return Math.min(capacity, tokens)
   }
-  return { limit, room, state, prepareBudget }
+  const window = () => ({ remaining: room('projection'), measured: !!request?.measured })
+  return { limit, room, state, prepareBudget, window }
 }
 
 // Physical sequence numbers are assigned at the drain head. The content-addressed region id
@@ -298,7 +346,7 @@ export function jobRetention(
   sourceKey: string,
   untrusted: boolean,
 ) {
-  const { limit, room, state, prepareBudget } = retentionBudget(s, toolUseId)
+  const { limit, room, state, prepareBudget, window } = retentionBudget(s, toolUseId)
   const attempt: CallRetention = {
     policy,
     sourceKey,
@@ -309,11 +357,11 @@ export function jobRetention(
     ambiguous: false,
     incompleteEvidence: false,
     archiveFailed: false,
-    isolationFailed: false,
     singleLimit: limit,
     now: () => new Date(s.d.clock()).toISOString(),
     prepareBudget,
     limit: room,
+    window,
     charge() {},
   }
   state.calls.set(toolUseId, attempt)
@@ -395,7 +443,7 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
       ? data.resultPolicy
       : undefined
   const policy = structuredClone(snapshot ?? unknownResultPolicy)
-  const { limit, room, state, prepareBudget } = retentionBudget(s, call.toolUseId)
+  const { limit, room, state, prepareBudget, window } = retentionBudget(s, call.toolUseId)
   const trustedSource =
     def?.source.trust === 'builtin' &&
     (def.packageIdentity === '@agnes/tools-core' ||
@@ -424,7 +472,6 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
           normalizedReadArgs: role.args,
         }
       : null
-  const stage = s.d.contextArtifactApproval?.stage
   const attempt: CallRetention = {
     policy,
     trustedSource,
@@ -435,29 +482,22 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
     ...(refresh ? { currentRead: call.name } : {}),
     declared: !!snapshot,
     cut: false,
-    isolationFailed: false,
     incompleteEvidence: false,
     ambiguous: false,
     archiveFailed: false,
     singleLimit: limit,
     now: () => new Date(s.d.clock()).toISOString(),
     prepareBudget,
+    window: () => {
+      const { remaining, measured } = window()
+      return { remaining: Math.max(remaining, attempt.minimumFrame ?? 0), measured }
+    },
     limit: () =>
-      Math.max(room(), -(attempt.allocated ?? 0) - (attempt.reserved ?? 0) + (attempt.minimumFrame ?? 0)),
+      Math.max(
+        room('retention'),
+        -(attempt.allocated ?? 0) - (attempt.reserved ?? 0) + (attempt.minimumFrame ?? 0),
+      ),
     charge() {},
-    ...(stage
-      ? {
-          isolate: async (text: string) => {
-            const phase = s.op()?.phase
-            const effectId =
-              phase?.kind === 'tools' &&
-              phase.batch.calls.find((c) => c.toolUseId === call.toolUseId && c.argsSeq === call.argsSeq)
-                ?.effectId
-            if (!effectId) throw new Error('tool capture lacks its pending effect')
-            await stage({ session: s.key, incarnation: identity.incarnation, lane: s.lane, effectId }, text)
-          },
-        }
-      : {}),
   }
   state.calls.set(call.toolUseId, attempt)
   return attempt
@@ -542,6 +582,7 @@ export function boundedDiagnostic(s: SessionImpl, id: string, result: ToolResult
   if (attempt) {
     attempt.reserved = 0
     attempt.allocated = deliveredBytes
+    attempt.projectedTokens = deliveredBytes
   } else state.frames.set(id, deliveredBytes)
   return { deliveredBytes }
 }
@@ -602,6 +643,8 @@ export function receiptAttempt(s: SessionImpl, toolUseId: string) {
 type RetentionRecord = {
   sourceEventId: string
   deliveredBytes: number
+  retainedBytes?: number
+  retainedViewComplete?: boolean
   decision: ReturnType<typeof retentionDecision>
   stamp: ResultStamp
   archiveState: 'verified' | 'failed' | 'absent'
@@ -655,6 +698,8 @@ export function retentionRecord(
   const record: RetentionRecord = {
     sourceEventId: row.id,
     deliveredBytes: attempt.allocated ?? Buffer.byteLength(JSON.stringify(data.content)),
+    ...(attempt.retainedBytes ? { retainedBytes: attempt.retainedBytes } : {}),
+    ...(verified && attempt.retainedViewComplete ? { retainedViewComplete: true } : {}),
     stamp,
     decision: retentionDecision(
       policy,
@@ -664,11 +709,7 @@ export function retentionRecord(
       Math.max(0, s.d.clock() - Date.parse(observedAt)),
       stamp.refresh !== null,
     ),
-    archiveState: verified
-      ? 'verified'
-      : attempt.archiveFailed || attempt.isolationFailed
-        ? 'failed'
-        : 'absent',
+    archiveState: verified ? 'verified' : attempt.archiveFailed ? 'failed' : 'absent',
     archiveEvidenceIndex: verified ? archiveIndex : null,
     captureComplete: attempt.captureComplete === true,
     spanComplete: !incomplete,
@@ -696,15 +737,23 @@ export function bindRetentionArchive(events: EventInput[], batch: number) {
   const row = events.find((e) => e.id === record.sourceEventId)
   const live = attempt.live
   if (!row || !live || !attempt.cut || live.content.length >= 256 || record.decision === 'unavailable') return
-  const content = [
-    ...live.content,
-    { type: 'text' as const, text: '[Approved historical excerpt ' + archive + '.]' },
-  ]
+  const label = record.retainedViewComplete ? 'Approved historical text' : 'Approved historical excerpt'
+  const content = [...live.content, { type: 'text' as const, text: '[' + label + ' ' + archive + '.]' }]
   const bytes = retentionCost(content, attempt)
   const prior = attempt.allocated ?? 0
-  if (bytes > Math.min(attempt.singleLimit ?? Infinity, prior + attempt.limit())) return
+  const projection = receiptProjection(attempt)
+  if (
+    bytes >
+      Math.min(
+        attempt.singleLimit ?? Infinity,
+        Math.max(prior, attempt.retainedBytes ?? 0) + attempt.limit(),
+      ) ||
+    !projection.fits(content)
+  )
+    return
   attempt.charge(bytes - prior)
   attempt.allocated = record.deliveredBytes = bytes
+  projection.reserve(content)
   live.content = content
   row.data = { ...(row.data as object), deliveredBytes: bytes, content: toLedgerContent(content) }
   const response = events.find((e) => e.type === 'x/core/tool-response')

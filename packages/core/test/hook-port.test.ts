@@ -695,7 +695,6 @@ describe('SessionHookPort.toolResult', () => {
         cut: false,
         ambiguous: false,
         incompleteEvidence: false,
-        isolationFailed: false,
         currentRead: 'read',
         sourceVersion: 'original-v1',
       }

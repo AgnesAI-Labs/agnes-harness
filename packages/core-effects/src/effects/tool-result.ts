@@ -43,6 +43,7 @@ export { declaredEvidence, evidenceSpans } from './result-evidence.js'
 export {
   boundTyped,
   finalRetention,
+  projectRetention,
   type RetentionAttempt,
   retentionCost,
   retentionDecision,
