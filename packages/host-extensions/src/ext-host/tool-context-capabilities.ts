@@ -61,14 +61,15 @@ function historyCapabilities(
       digest,
       purpose,
       current,
-      authorize: (...args) => !signal.aborted && v.authorize(...args),
-      authorizeEvent: (...args) => !signal.aborted && v.authorizeEvent(...args),
+      authorize: (...args) => current() && v.authorize(...args),
+      authorizeEvent: (...args) => current() && v.authorizeEvent(...args),
       verifyDelivery: async () => current() && (await v.verifyDelivery()) && current(),
       projectAuthorized: (project) =>
         live(signal, async () => {
           if (!current()) throw new Error('history authority unavailable')
           const hashes = await v.projectAuthorized((event) => {
             signal.throwIfAborted()
+            if (!current()) throw new Error('history authority unavailable')
             return project(event)
           })
           if (!current()) throw new Error('history authority unavailable')

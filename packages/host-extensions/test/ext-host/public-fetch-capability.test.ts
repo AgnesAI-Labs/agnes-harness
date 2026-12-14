@@ -86,7 +86,23 @@ it('keeps peer history tied to the original invocation and its Host grant', asyn
     authorize: () => true,
     authorizeEvent: () => true,
     verifyDelivery: async () => true,
-    projectAuthorized: async () => new Map<number, string>(),
+    projectAuthorized: async (
+      project: (event: {
+        type: string
+        ts: string | number
+        origin: string
+        trust: string
+        data: unknown
+      }) => string,
+    ) => {
+      const hashes = new Map<number, string>()
+      for (const seq of [1, 2])
+        hashes.set(
+          seq,
+          project({ type: 'user/message', ts: 't', origin: 'principal', trust: 'trusted', data: seq }),
+        )
+      return hashes
+    },
     physicalEvent: () => 'host only',
   }
   const source = {
@@ -114,14 +130,31 @@ it('keeps peer history tied to the original invocation and its Host grant', asyn
   expect(found?.session).toBe('other')
   expect(found).not.toHaveProperty('physicalEvent')
   expect(found).not.toHaveProperty('independent')
+  const origin = { session: 'other', incarnation: 'i2', lane: 'main' }
+  expect(found?.authorize(origin, 1)).toBe(true)
+  expect(found?.authorizeEvent(origin, 1, 'e1', 'd1', 'user/message')).toBe(true)
   expect(await found?.verifyDelivery()).toBe(true)
-  current = false
+  const seen: unknown[] = []
+  await expect(
+    found?.projectAuthorized((event) => {
+      seen.push(event.data)
+      current = false
+      return 'hash'
+    }),
+  ).rejects.toThrow()
+  expect(seen).toEqual([1])
   expect(found?.current()).toBe(false)
+  expect(view.authorize(origin, 1)).toBe(false)
+  expect(view.authorizeEvent(origin, 1, 'e1', 'd1', 'user/message')).toBe(false)
+  expect(found?.authorize(origin, 1)).toBe(false)
+  expect(found?.authorizeEvent(origin, 1, 'e1', 'd1', 'user/message')).toBe(false)
   expect(await found?.verifyDelivery()).toBe(false)
   await expect(found?.projectAuthorized(() => 'hash')).rejects.toThrow()
   current = true
   scope.abort()
   expect(found?.current()).toBe(false)
+  expect(found?.authorize(origin, 1)).toBe(false)
+  expect(found?.authorizeEvent(origin, 1, 'e1', 'd1', 'user/message')).toBe(false)
   expect(await found?.verifyDelivery()).toBe(false)
   await expect(view.independent!('other', 'i2', 4)).rejects.toThrow()
   await expect(found?.projectAuthorized(() => 'hash')).rejects.toThrow()
