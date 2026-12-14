@@ -167,13 +167,15 @@ The [Acme reference application](../../examples/acme/README.md) supplies a tool,
 
 ## Offer pages without application adoption
 
-To make a release's native pages and session panels available without taking over the workbench, set `supportsAdditiveUi: true` on the published profile client's descriptor. Declare its stable `client.id` and `lifetime: "profile"`. The application's only fields are `id` and `presentation.navigation.entries`. Give those entries the same owner-qualified pages as the client's `homeEntries`. Every entry must resolve to that one client.
+To add native sidebar pages and session panels without taking over the workbench or appearing in **Settings → Application**, omit `agnes.application` and set `supportsAdditiveUi: true` on one published profile client descriptor. Declare its stable `client.id`, `lifetime: "profile"`, and a non-empty list of unique `homeEntries`. No other client in the package may set `supportsAdditiveUi: true` or reuse those `homeEntries` IDs.
+
+Existing packages that keep a minimal `agnes.application` with only `id` and `presentation.navigation.entries` remain supported. Every navigation entry must match that single client's `homeEntries` using owner-qualified `package#page` references. Full applications that declare brand, home, skin, roles, workbench, or agents do not qualify for additive UI approval.
 
 Do not declare presentation roles, slots, legacy row IDs, or example pages on that client. Register the reviewed pages with `ctx.homeEntries.register` and optional session panels with `ctx.workbenchPanels.register`. The host admits these contributions after separate review. The declaration alone does not authorize code, and editable sources do not qualify. See [adding and revoking plugin interfaces](../guide/packages.md#add-plugin-interface).
 
 Approval leaves the current application, navigation choices, skin, and defaults in place. Clearing an application or its interface roles does not revoke these approvals.
 
-For a qualifying installed package, its **Agents** card opens the workbench once its interface is available. Before that, the card opens the plugin details for review instead of adopting the application. To adopt the whole application, use **Settings → Application**.
+Manage sidebar-only plugins that omit `agnes.application` from install review and plugin details. For a qualifying installed package that declares a minimal `agnes.application`, its **Agents** card opens the workbench once its interface is available, or opens plugin details for review before that. To adopt a full application, use **Settings → Application**.
 
 ## Before starting Acme
 

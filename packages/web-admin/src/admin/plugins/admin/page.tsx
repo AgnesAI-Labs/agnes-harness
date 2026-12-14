@@ -68,8 +68,8 @@ import { manageExample } from './example-parent.js'
 import {
   additivePreviewApi,
   additiveReviewChanged,
-  canEnableInstall,
   type ConfirmedAdditiveUi,
+  canEnableInstall,
   InstallFlow,
   operationFailure,
   resolvedPreviewMode,
@@ -140,6 +140,7 @@ export type PluginAdminOptions = Readonly<{
   runtime?: PluginRuntimeSource
   openAdditiveUiPage?: (packageId: string, pageId: string) => boolean
   hasDisplayedAdditiveUi?: (approval: AdditiveUiApproval) => boolean
+  displayedAdditiveUiPages?: (approval: AdditiveUiApproval) => readonly string[]
   schedules?: SchedulesApi
   candidateSessionTitle?: (key: string) => Promise<string | undefined>
   candidateSessionTurnTime?: (key: string, turn: number) => Promise<string | undefined>
@@ -171,10 +172,10 @@ export class PluginAdminPage {
         return page.#api
       },
       get candidateSessionTitle() {
-        return page.#candidateSessionTitle
+        return page.#options.candidateSessionTitle
       },
       get candidateSessionTurnTime() {
-        return page.#candidateSessionTurnTime
+        return page.#options.candidateSessionTurnTime
       },
       get confirmActionDisabled() {
         return page.#confirmActionDisabled
@@ -265,7 +266,7 @@ export class PluginAdminPage {
         return page.#reviewExample
       },
       get schedules() {
-        return page.#schedules
+        return page.#options.schedules
       },
       get sourceBusy() {
         return page.#source.busy
@@ -312,8 +313,9 @@ export class PluginAdminPage {
       get actualSlots() {
         return page.actualSlots
       },
-      openAdditiveUiPage: page.#openAdditiveUiPage,
-      hasDisplayedAdditiveUi: page.#hasDisplayedAdditiveUi,
+      openAdditiveUiPage: page.#options.openAdditiveUiPage,
+      hasDisplayedAdditiveUi: page.#options.hasDisplayedAdditiveUi,
+      displayedAdditiveUiPages: page.#options.displayedAdditiveUiPages,
       can: page.can.bind(page),
       canEffect: page.canEffect.bind(page),
       cancelOperation: page.cancelOperation.bind(page),
@@ -369,11 +371,7 @@ export class PluginAdminPage {
 
   readonly #runtime: PluginRuntimeSource | undefined
   readonly #lifetime = new AbortController()
-  readonly #openAdditiveUiPage: PluginAdminOptions['openAdditiveUiPage']
-  readonly #hasDisplayedAdditiveUi: PluginAdminOptions['hasDisplayedAdditiveUi']
-  readonly #schedules: SchedulesApi | undefined
-  readonly #candidateSessionTitle: PluginAdminOptions['candidateSessionTitle']
-  readonly #candidateSessionTurnTime: PluginAdminOptions['candidateSessionTurnTime']
+  readonly #options: PluginAdminOptions
   #runtimeStop: (() => void) | undefined
   readonly #locale: UiLocaleSource
   readonly #localeStop: () => void
@@ -390,11 +388,7 @@ export class PluginAdminPage {
     this.#listHost.tabIndex = 0
     this.actualSlots = options.actualSlots
     this.#runtime = options.runtime
-    this.#openAdditiveUiPage = options.openAdditiveUiPage
-    this.#hasDisplayedAdditiveUi = options.hasDisplayedAdditiveUi
-    this.#schedules = options.schedules
-    this.#candidateSessionTitle = options.candidateSessionTitle
-    this.#candidateSessionTurnTime = options.candidateSessionTurnTime
+    this.#options = { ...options }
     if (options.locale) {
       this.#locale = options.locale
       this.#localeStop = options.locale.subscribe(() => this.render())
@@ -812,11 +806,7 @@ export class PluginAdminPage {
       profile: context.profile,
       checked: candidate.checked,
       onChange: (checked) => {
-        if (
-          this.#additiveCandidate !== candidate ||
-          this.#flow.review?.busy ||
-          this.#confirmActionDisabled
-        )
+        if (this.#additiveCandidate !== candidate || this.#flow.review?.busy || this.#confirmActionDisabled)
           return
         candidate.checked = checked
         this.render()

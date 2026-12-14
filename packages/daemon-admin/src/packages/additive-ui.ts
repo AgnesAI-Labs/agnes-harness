@@ -126,16 +126,72 @@ function fixedSource(source: LockEntry['source'], sourceKind: string | undefined
   }
 }
 
+type ClientPart = Extract<PackageContributionSummary, { kind: 'client' }>
+type ContributionClient = {
+  part: PackageContributionSummary
+  client: NonNullable<Extract<PackageContributionSummary, { client?: unknown }>['client']>
+}
+
+function validateDeclaredClient(
+  id: string,
+  owner: ContributionClient,
+  clients: readonly ContributionClient[],
+  declaredPages?: readonly string[],
+) {
+  const { part, client } = owner
+  if (part.kind !== 'client' || !('authoredClientFields' in part)) return undefined
+  const authored = part.authoredClientFields
+  const homeIds = client.homeEntries?.map((entry) => entry.id) ?? []
+  const uniqueHomeIds = new Set(homeIds)
+  if (
+    client.lifetime !== 'profile' ||
+    client.supportsAdditiveUi !== true ||
+    !client.id ||
+    !authored ||
+    !authored.includes('id') ||
+    !authored.includes('lifetime') ||
+    authored.some((field) => !AUTHORED_FIELDS.has(field)) ||
+    clients.filter((other) => other.client.id === client.id).length !== 1 ||
+    !homeIds.length ||
+    homeIds.some((page) => !page) ||
+    uniqueHomeIds.size !== homeIds.length ||
+    clients.some(
+      (other) => other !== owner && other.client.homeEntries?.some((entry) => uniqueHomeIds.has(entry.id)),
+    )
+  )
+    return undefined
+  const pages = declaredPages ? [...declaredPages] : homeIds
+  if (declaredPages && (homeIds.length !== pages.length || !pages.every((page) => uniqueHomeIds.has(page))))
+    return undefined
+  return {
+    part: part satisfies ClientPart,
+    client,
+    pages,
+    rowId: clientModuleRowIdForContribution(id, part.id, clients.length, client.id),
+    moduleClientId: client.id,
+  }
+}
+
 function declaredClient(input: {
   id: string
   application?: ApplicationTemplate | undefined
   contributions: readonly PackageContributionSummary[]
 }) {
   const { id, application } = input
-  const presentation = application?.presentation
+  const clients: ContributionClient[] = input.contributions.flatMap((part) =>
+    'client' in part && part.client ? [{ part, client: part.client }] : [],
+  )
+  if (application === undefined) {
+    const owners = clients.filter(
+      ({ part, client }) => part.kind === 'client' && client.supportsAdditiveUi === true,
+    )
+    const owner = owners[0]
+    if (owners.length !== 1 || !owner) return undefined
+    return validateDeclaredClient(id, owner, clients)
+  }
+  const presentation = application.presentation
   const nav = presentation?.navigation
   if (
-    !application ||
     !presentation ||
     !nav?.entries?.length ||
     Object.keys(application).some((key) => key !== 'id' && key !== 'presentation') ||
@@ -146,40 +202,10 @@ function declaredClient(input: {
   const prefix = `${id}#`
   const pages = nav.entries.map((entry) => (entry.startsWith(prefix) ? entry.slice(prefix.length) : ''))
   if (pages.some((page) => !page) || new Set(pages).size !== pages.length) return undefined
-  const clients = input.contributions.flatMap((part) =>
-    'client' in part && part.client ? [{ part, client: part.client }] : [],
-  )
   const owners = clients.filter(({ client }) => client.homeEntries?.some((entry) => pages.includes(entry.id)))
   const owner = owners[0]
-  if (
-    owners.length !== 1 ||
-    !owner ||
-    owner.part.kind !== 'client' ||
-    !('authoredClientFields' in owner.part)
-  )
-    return undefined
-  const { part, client } = owner
-  const authored = part.authoredClientFields
-  if (
-    client.lifetime !== 'profile' ||
-    client.supportsAdditiveUi !== true ||
-    !client.id ||
-    !authored ||
-    !authored.includes('id') ||
-    !authored.includes('lifetime') ||
-    authored.some((field) => !AUTHORED_FIELDS.has(field)) ||
-    clients.filter((other) => other.client.id === client.id).length !== 1 ||
-    client.homeEntries?.length !== pages.length ||
-    !pages.every((page) => client.homeEntries?.some((entry) => entry.id === page))
-  )
-    return undefined
-  return {
-    part,
-    client,
-    pages,
-    rowId: clientModuleRowIdForContribution(id, part.id, clients.length, client.id),
-    moduleClientId: client.id,
-  }
+  if (owners.length !== 1 || !owner) return undefined
+  return validateDeclaredClient(id, owner, clients, pages)
 }
 
 export function declaredAdditiveBackend(row: InstalledPackage, rowId: string): readonly string[] | undefined {

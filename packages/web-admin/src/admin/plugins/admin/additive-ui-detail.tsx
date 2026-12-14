@@ -126,16 +126,18 @@ export function AdditiveUiDetail({
   const suspended =
     runtime?.revision === item.integrity && (runtime.phase === 'idle' || runtime.phase === 'stopping')
   const displayed =
-    approval &&
+    !!approval &&
     runtime?.phase === 'active' &&
     runtime.revision === item.integrity &&
     view.hasDisplayedAdditiveUi?.(approval) === true
   const prefix = `${packageId}#`
   const pages =
-    displayed && view.openAdditiveUiPage
-      ? (item.application?.presentation?.navigation?.entries ?? [])
-          .filter((ref) => ref.startsWith(prefix))
-          .map((ref) => ref.slice(prefix.length))
+    approval && displayed && view.openAdditiveUiPage
+      ? view.displayedAdditiveUiPages
+        ? [...view.displayedAdditiveUiPages(approval)]
+        : (item.application?.presentation?.navigation?.entries ?? [])
+            .filter((ref) => ref.startsWith(prefix))
+            .map((ref) => ref.slice(prefix.length))
       : []
   let status: string
   switch (read.kind) {
@@ -160,7 +162,11 @@ export function AdditiveUiDetail({
   }
 
   return (
-    <section data-testid="additive-ui-detail" className="agnes-settings-stack" aria-label={t('additive.title')}>
+    <section
+      data-testid="additive-ui-detail"
+      className="agnes-settings-stack"
+      aria-label={t('additive.title')}
+    >
       <h3>{t('additive.title')}</h3>
       <SettingsState tone={failed || read.kind === 'unavailable' ? 'error' : 'empty'}>
         {t(status)}

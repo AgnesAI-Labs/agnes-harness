@@ -13,10 +13,12 @@ import type {
   PackageAdminMethodName,
   PackageCatalogDescriptor,
   PackageCatalogPage,
+  PackageListResult,
   PackageOperation,
   PackageOperationReceipt,
 } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
+import { declaredAdditiveBackend } from '../src/packages/additive-ui.js'
 import { createClientModuleRegistry } from '../src/packages/client-modules.js'
 import { createPackageAdminService, type PackageAdminService } from '../src/packages/handler.js'
 import { FilePackageOperationStore } from '../src/packages/operations.js'
@@ -40,8 +42,35 @@ const handoff = {
   start: 'fixture.assist.start',
 }
 
-function fixture(slots: boolean, executeClientModuleHandoff?: ClientModuleHandoffDispatch) {
+type FixtureOptions = {
+  slots?: boolean
+  omitApplication?: boolean
+  application?: Record<string, unknown>
+  homeEntries?: readonly { id: string; placement: 'primary' | 'secondary' }[]
+  siblingClient?: Record<string, unknown>
+  executeClientModuleHandoff?: ClientModuleHandoffDispatch
+}
+
+function fixture(options: FixtureOptions = {}) {
+  const {
+    slots = false,
+    omitApplication = false,
+    application,
+    homeEntries = [{ id: 'fixture-page', placement: 'primary' }],
+    siblingClient,
+    executeClientModuleHandoff,
+  } = options
   const withHandoff = executeClientModuleHandoff !== undefined
+  const applicationBlock = omitApplication
+    ? {}
+    : {
+        application: application ?? {
+          id: 'fixture-panel',
+          presentation: {
+            navigation: { entries: homeEntries.map((entry) => `${packageId}#${entry.id}`) },
+          },
+        },
+      }
   const serviceBase = {
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     outputSchema: {},
@@ -120,10 +149,7 @@ function fixture(slots: boolean, executeClientModuleHandoff?: ClientModuleHandof
               },
             }
           : {}),
-        application: {
-          id: 'fixture-panel',
-          presentation: { navigation: { entries: [`${packageId}#fixture-page`] } },
-        },
+        ...applicationBlock,
       },
     }),
   )
@@ -141,7 +167,7 @@ function fixture(slots: boolean, executeClientModuleHandoff?: ClientModuleHandof
         supportsAdditiveUi: true,
         services: ['fixture.read'],
         requiresBackendRows: ['ext:fixture/sibling'],
-        homeEntries: [{ id: 'fixture-page', placement: 'primary' }],
+        homeEntries,
         ...(withHandoff ? { handoffs: [handoff] } : {}),
         ...(slots ? { slots: [] } : {}),
       },
@@ -154,6 +180,7 @@ function fixture(slots: boolean, executeClientModuleHandoff?: ClientModuleHandof
         id: 'sibling-panel',
         entry: './client.mjs',
         lifetime: 'profile',
+        ...siblingClient,
       },
     }),
   )
@@ -316,7 +343,7 @@ function fixture(slots: boolean, executeClientModuleHandoff?: ClientModuleHandof
 }
 
 it('keeps a marked archive discoverable through the legacy catalog projection', async () => {
-  const f = fixture(false)
+  const f = fixture()
   try {
     const installedMetadata = await f.manager.inspect(f.directory, f.source)
     expect(installedMetadata.contributions).toContainEqual(
@@ -343,206 +370,245 @@ it('keeps a marked archive discoverable through the legacy catalog projection', 
   }
 })
 
-it('binds a confirmed archive review to the one exact active client and retires it across same-byte re-enable', async () => {
-  const execute = vi.fn<ClientModuleHandoffDispatch>(async (_request, authorization) =>
-    authorization.withAuthorization(async () => ({
-      state: 'queued',
-      sessionId: 'named-session',
-      workspaceId: 'fixture-workspace',
-    })),
-  )
-  const f = fixture(false, execute)
-  const streamLifetime = new AbortController()
-  try {
-    vi.stubEnv('AGH_HOME', f.root)
-    const inspected = await f.run('_agnes/v1/packages.inspect', { source: f.source })
-    expect(inspected.preview).toMatchObject({ additiveUiEligible: true })
-    const { review } = await f.effect<AdditiveUiPreviewResult>('_agnes/v1/additiveUi.preview', {
-      packageId,
-      inspectOperationId: inspected.operationId,
-    })
-    expect(review).toMatchObject({ moduleClientId: 'fixture-panel', pages: ['fixture-page'] })
-    expect(review?.handoffs).toEqual([handoff])
-    if (!review || !inspected.preview?.capabilityHash) throw new Error('fixture missing its review')
-    expect(await f.approvals()).toEqual({ approvals: [] })
-    await expect(
-      f.effect(
-        '_agnes/v1/additiveUi.confirm',
-        { reviewId: review.id },
-        {
-          ...owner,
-          clientId: 'another-connection',
-        },
-      ),
-    ).rejects.toBeDefined()
-    await f.effect('_agnes/v1/additiveUi.confirm', { reviewId: review.id })
-    const installed = await f.run('_agnes/v1/packages.install', {
-      source: f.source,
-      expectedIntegrity: review.integrity,
-    })
-    expect(installed.state).toBe('completed')
-    const trust = await f.run('_agnes/v1/packages.trust', {
-      id: packageId,
-      expectedIntegrity: review.integrity,
-      capabilityHash: inspected.preview.capabilityHash,
-    })
-    expect(trust.state).toBe('completed')
-    const enabled = await f.run('_agnes/v1/packages.enable', {
-      id: packageId,
-      expectedInstalledIntegrity: review.integrity,
-      additiveUiReviewId: review.id,
-    })
-    expect(enabled).toMatchObject({
-      state: 'completed',
-      installed: { actual: 'running' },
-      additiveUi: {
-        status: 'approved',
-        approval: { rowId: review.rowId, moduleClientId: 'fixture-panel' },
-      },
-    })
-    const legacyJournal = readFileSync(f.operationJournal, 'utf8')
-    expect(legacyJournal).not.toContain('additiveUi')
-    expect(legacyJournal).not.toContain('supportsAdditiveUi')
-    expect(legacyJournal).not.toContain('authoredClientFields')
-    const legacyRead = await f.call<PackageOperation>('_agnes/v1/packages.operation.get', {
-      operationId: enabled.operationId,
-    })
-    expect(legacyRead.additiveUi).toBeUndefined()
-    f.restart()
-    expect(await f.approvals()).toMatchObject({ approvals: [{ rowId: review.rowId }] })
-    expect(
-      await f.call('_agnes/v1/packages.operation.get', {
-        operationId: enabled.operationId,
-        includeAdditiveUi: true,
-      }),
-    ).toMatchObject({ additiveUi: enabled.additiveUi })
-    const roster = await f.call<ClientModuleListAdditiveResult>('_agnes/v1/clientModules.listAdditive')
-    const member = roster.rows.find((row) => row.rowId === review.rowId)
-    expect(member?.documentAdmission?.kind).toBe('approved-additive')
-    expect(member?.services).toContain('fixture.read')
-    if (member?.documentAdmission?.kind !== 'approved-additive' || !member.revision)
-      throw new Error('missing approved stream row')
-    expect(member.handoffActions).toEqual(['assist'])
-    const handoffPost = {
-      rowId: member.rowId,
-      bindingDigest: member.documentAdmission.bindingDigest,
-      actionId: 'assist',
-      operationId: 'handoff-operation',
-      taskRef: 'accepted-task',
-    }
-    await expect(
-      f.call('_agnes/v1/clientModules.handoff', { ...handoffPost, actionId: 'unreviewed' }),
-    ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
-    await expect(
-      f.call('_agnes/v1/clientModules.handoff', { ...handoffPost, rowId: `web:${packageId}:sibling-panel` }),
-    ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
-    expect(execute).not.toHaveBeenCalled()
-    await expect(
-      f.call<ClientModuleHandoffResult>('_agnes/v1/clientModules.handoff', handoffPost),
-    ).resolves.toEqual({
-      state: 'queued',
-      sessionId: 'named-session',
-      workspaceId: 'fixture-workspace',
-    })
-    expect(execute).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        action: handoff,
-        actor: owner.principalId,
-        inventoryId: review.integrity,
-        locale: 'en',
-        generation: 7,
-      }),
-      expect.objectContaining({
-        prepare: expect.objectContaining({ proof: expect.objectContaining({ service: handoff.prepare }) }),
-        start: expect.objectContaining({ proof: expect.objectContaining({ service: handoff.start }) }),
-      }),
+it.each(['minimal-application', 'sidebar-only'] as const)(
+  'binds a confirmed archive review (%s) to the one exact active client and retires it across same-byte re-enable',
+  async (mode) => {
+    const sidebarOnly = mode === 'sidebar-only'
+    const homeEntries = sidebarOnly
+      ? ([
+          { id: 'fixture-page', placement: 'primary' },
+          { id: 'second-page', placement: 'secondary' },
+        ] as const)
+      : ([{ id: 'fixture-page', placement: 'primary' }] as const)
+    const expectedPages = homeEntries.map((entry) => entry.id)
+    const execute = vi.fn<ClientModuleHandoffDispatch>(async (_request, authorization) =>
+      authorization.withAuthorization(async () => ({
+        state: 'queued',
+        sessionId: 'named-session',
+        workspaceId: 'fixture-workspace',
+      })),
     )
-    const trackProof = createPackageUiStreamAuthority(f.directory, profile, streamLifetime.signal)
-    const proof = {
-      packageId,
-      rowId: member.rowId,
-      bindingDigest: member.documentAdmission.bindingDigest,
-      integrity: member.revision,
-    }
-    const releasedConsumer = new AbortController()
-    const released = trackProof(proof, releasedConsumer.signal)
-    const lease = trackProof(proof, streamLifetime.signal)
-    releasedConsumer.abort()
-    expect(() => released.assertCurrent()).toThrow()
-    expect(released.signal.aborted).toBe(true)
-    expect(lease.signal.aborted).toBe(false)
-    lease.assertCurrent()
-    const bridgeRequest = {
-      profile,
-      rowId: member.rowId,
-      bindingDigest: member.documentAdmission.bindingDigest,
-      extension: member.moduleName,
-      service: 'fixture.read',
-    }
-    for (const service of [handoff.prepare, handoff.start]) {
-      expect(member.services).not.toContain(service)
-      await expect(f.bridge({ ...bridgeRequest, service })).rejects.toMatchObject({
+    const f = fixture({
+      omitApplication: sidebarOnly,
+      homeEntries,
+      executeClientModuleHandoff: execute,
+    })
+    const streamLifetime = new AbortController()
+    try {
+      vi.stubEnv('AGH_HOME', f.root)
+      const inspected = await f.run('_agnes/v1/packages.inspect', { source: f.source })
+      expect(inspected.preview).toMatchObject({ additiveUiEligible: true })
+      if (sidebarOnly) expect(inspected.preview?.application).toBeUndefined()
+      const { review } = await f.effect<AdditiveUiPreviewResult>('_agnes/v1/additiveUi.preview', {
+        packageId,
+        inspectOperationId: inspected.operationId,
+      })
+      expect(review).toMatchObject({ moduleClientId: 'fixture-panel', pages: expectedPages })
+      expect(review?.handoffs).toEqual([handoff])
+      if (!review || !inspected.preview?.capabilityHash) throw new Error('fixture missing its review')
+      expect(await f.approvals()).toEqual({ approvals: [] })
+      await expect(
+        f.effect(
+          '_agnes/v1/additiveUi.confirm',
+          { reviewId: review.id },
+          {
+            ...owner,
+            clientId: 'another-connection',
+          },
+        ),
+      ).rejects.toBeDefined()
+      await f.effect('_agnes/v1/additiveUi.confirm', { reviewId: review.id })
+      const installed = await f.run('_agnes/v1/packages.install', {
+        source: f.source,
+        expectedIntegrity: review.integrity,
+      })
+      expect(installed.state).toBe('completed')
+      const trust = await f.run('_agnes/v1/packages.trust', {
+        id: packageId,
+        expectedIntegrity: review.integrity,
+        capabilityHash: inspected.preview.capabilityHash,
+      })
+      expect(trust.state).toBe('completed')
+      const enabled = await f.run('_agnes/v1/packages.enable', {
+        id: packageId,
+        expectedInstalledIntegrity: review.integrity,
+        additiveUiReviewId: review.id,
+      })
+      expect(enabled).toMatchObject({
+        state: 'completed',
+        installed: { actual: 'running' },
+        additiveUi: {
+          status: 'approved',
+          approval: { rowId: review.rowId, moduleClientId: 'fixture-panel' },
+        },
+      })
+      const listed = await f.call<PackageListResult>('_agnes/v1/packages.list', { includeAdditiveUi: true })
+      const listedRow = listed.packages.find((item) => item.id === packageId)
+      expect(listedRow).toMatchObject({ additiveUiEligible: true })
+      if (sidebarOnly) expect(listedRow?.application).toBeUndefined()
+      const legacyJournal = readFileSync(f.operationJournal, 'utf8')
+      expect(legacyJournal).not.toContain('additiveUi')
+      expect(legacyJournal).not.toContain('supportsAdditiveUi')
+      expect(legacyJournal).not.toContain('authoredClientFields')
+      const legacyRead = await f.call<PackageOperation>('_agnes/v1/packages.operation.get', {
+        operationId: enabled.operationId,
+      })
+      expect(legacyRead.additiveUi).toBeUndefined()
+      f.restart()
+      expect(await f.approvals()).toMatchObject({ approvals: [{ rowId: review.rowId }] })
+      expect(
+        await f.call('_agnes/v1/packages.operation.get', {
+          operationId: enabled.operationId,
+          includeAdditiveUi: true,
+        }),
+      ).toMatchObject({ additiveUi: enabled.additiveUi })
+      const roster = await f.call<ClientModuleListAdditiveResult>('_agnes/v1/clientModules.listAdditive')
+      const member = roster.rows.find((row) => row.rowId === review.rowId)
+      expect(member?.documentAdmission?.kind).toBe('approved-additive')
+      expect(member?.services).toContain('fixture.read')
+      if (member?.documentAdmission?.kind !== 'approved-additive' || !member.revision)
+        throw new Error('missing approved stream row')
+      expect(member.handoffActions).toEqual(['assist'])
+      const handoffPost = {
+        rowId: member.rowId,
+        bindingDigest: member.documentAdmission.bindingDigest,
+        actionId: 'assist',
+        operationId: 'handoff-operation',
+        taskRef: 'accepted-task',
+      }
+      await expect(
+        f.call('_agnes/v1/clientModules.handoff', { ...handoffPost, actionId: 'unreviewed' }),
+      ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      await expect(
+        f.call('_agnes/v1/clientModules.handoff', {
+          ...handoffPost,
+          rowId: `web:${packageId}:sibling-panel`,
+        }),
+      ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      expect(execute).not.toHaveBeenCalled()
+      await expect(
+        f.call<ClientModuleHandoffResult>('_agnes/v1/clientModules.handoff', handoffPost),
+      ).resolves.toEqual({
+        state: 'queued',
+        sessionId: 'named-session',
+        workspaceId: 'fixture-workspace',
+      })
+      expect(execute).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          action: handoff,
+          actor: owner.principalId,
+          inventoryId: review.integrity,
+          locale: 'en',
+          generation: 7,
+        }),
+        expect.objectContaining({
+          prepare: expect.objectContaining({ proof: expect.objectContaining({ service: handoff.prepare }) }),
+          start: expect.objectContaining({ proof: expect.objectContaining({ service: handoff.start }) }),
+        }),
+      )
+      const trackProof = createPackageUiStreamAuthority(f.directory, profile, streamLifetime.signal)
+      const proof = {
+        packageId,
+        rowId: member.rowId,
+        bindingDigest: member.documentAdmission.bindingDigest,
+        integrity: member.revision,
+      }
+      const releasedConsumer = new AbortController()
+      const released = trackProof(proof, releasedConsumer.signal)
+      const lease = trackProof(proof, streamLifetime.signal)
+      releasedConsumer.abort()
+      expect(() => released.assertCurrent()).toThrow()
+      expect(released.signal.aborted).toBe(true)
+      expect(lease.signal.aborted).toBe(false)
+      lease.assertCurrent()
+      const bridgeRequest = {
+        profile,
+        rowId: member.rowId,
+        bindingDigest: member.documentAdmission.bindingDigest,
+        extension: member.moduleName,
+        service: 'fixture.read',
+      }
+      for (const service of [handoff.prepare, handoff.start]) {
+        expect(member.services).not.toContain(service)
+        await expect(f.bridge({ ...bridgeRequest, service })).rejects.toMatchObject({
+          data: { code: 'CAPABILITY_DENIED' },
+        })
+      }
+      const gettingAdmission = f.bridge(bridgeRequest)
+      await expect(gettingAdmission).resolves.toMatchObject({
+        proof: { packageId, backendRows: ['ext:fixture/additive', 'ext:fixture/sibling'] },
+      })
+      const admission = await gettingAdmission
+      const invoker = { profile: { name: profile }, ordinaryConvergence: f.report } as unknown as Host
+      const service = {
+        owner: member.moduleName,
+        packageId,
+        integrity: member.revision,
+        capability: { name: 'fixture.read' },
+      }
+      const assertBridge = additiveServiceGuard(invoker, admission.proof)
+      assertBridge(service, 'client-web')
+      f.setDependencyActive(false)
+      await expect(admission.revalidate()).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      await expect(f.call('_agnes/v1/clientModules.handoff', handoffPost)).rejects.toMatchObject({
+        data: { code: 'HANDOFF_AUTHORITY_UNAVAILABLE' },
+      })
+      expect(() => assertBridge(service, 'client-web')).toThrow('CAPABILITY_DENIED')
+      f.setDependencyActive(true)
+      await expect(admission.revalidate()).resolves.toBeUndefined()
+      assertBridge(service, 'client-web')
+      await f.manager.setEnabled(f.directory, packageId, false)
+      await f.manager.setEnabled(f.directory, packageId, true)
+      await expect(f.call('_agnes/v1/clientModules.handoff', handoffPost)).rejects.toMatchObject({
         data: { code: 'CAPABILITY_DENIED' },
       })
+      expect(() => lease.assertCurrent()).toThrow('additive-ui-stream-refused')
+      expect(() => assertBridge(service, 'client-web')).toThrow('CAPABILITY_DENIED')
+      f.restart()
+      expect(await f.approvals()).toEqual({ approvals: [] })
+      const refreshed = await f.effect<AdditiveUiPreviewResult>('_agnes/v1/additiveUi.preview', { packageId })
+      expect(refreshed.review?.integrity).toBe(review.integrity)
+      expect(refreshed.review?.pages).toEqual(expectedPages)
+      const approved = await f.effect<{ approvalId: string }>('_agnes/v1/additiveUi.approve', {
+        reviewId: refreshed.review?.id,
+      })
+      if (sidebarOnly) {
+        expect(await f.effect('_agnes/v1/additiveUi.revoke', { approvalId: approved.approvalId })).toEqual({
+          revoked: true,
+        })
+        expect(await f.approvals()).toEqual({ approvals: [] })
+        const reapproved = await f.effect<AdditiveUiPreviewResult>('_agnes/v1/additiveUi.preview', {
+          packageId,
+        })
+        await f.effect('_agnes/v1/additiveUi.approve', { reviewId: reapproved.review?.id })
+      }
+      const manifest = join(f.sourceDirectory, 'package.json')
+      writeFileSync(
+        manifest,
+        readFileSync(manifest, 'utf8').replace('"version":"1.0.0"', '"version":"2.0.0"'),
+      )
+      execFileSync('tar', ['-czf', join(f.root, 'update.tgz'), '-C', f.root, 'package'])
+      const next = parseSource('file:./update.tgz')
+      const nextPreview = await f.manager.inspect(f.directory, next)
+      await f.manager.update(f.directory, packageId, next, { expectedIntegrity: nextPreview.integrity })
+      await f.manager.rollback(f.directory, packageId)
+      await f.manager.trust(f.directory, packageId, {
+        integrity: review.integrity,
+        capabilityHash: inspected.preview.capabilityHash,
+      })
+      await f.manager.setEnabled(f.directory, packageId, true)
+      f.restart()
+      expect(await f.approvals()).toEqual({ approvals: [] })
+    } finally {
+      streamLifetime.abort()
+      vi.unstubAllEnvs()
+      f.close()
     }
-    const gettingAdmission = f.bridge(bridgeRequest)
-    await expect(gettingAdmission).resolves.toMatchObject({
-      proof: { packageId, backendRows: ['ext:fixture/additive', 'ext:fixture/sibling'] },
-    })
-    const admission = await gettingAdmission
-    const invoker = { profile: { name: profile }, ordinaryConvergence: f.report } as unknown as Host
-    const service = {
-      owner: member.moduleName,
-      packageId,
-      integrity: member.revision,
-      capability: { name: 'fixture.read' },
-    }
-    const assertBridge = additiveServiceGuard(invoker, admission.proof)
-    assertBridge(service, 'client-web')
-    f.setDependencyActive(false)
-    await expect(admission.revalidate()).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
-    await expect(f.call('_agnes/v1/clientModules.handoff', handoffPost)).rejects.toMatchObject({
-      data: { code: 'HANDOFF_AUTHORITY_UNAVAILABLE' },
-    })
-    expect(() => assertBridge(service, 'client-web')).toThrow('CAPABILITY_DENIED')
-    f.setDependencyActive(true)
-    await expect(admission.revalidate()).resolves.toBeUndefined()
-    assertBridge(service, 'client-web')
-    await f.manager.setEnabled(f.directory, packageId, false)
-    await f.manager.setEnabled(f.directory, packageId, true)
-    await expect(f.call('_agnes/v1/clientModules.handoff', handoffPost)).rejects.toMatchObject({
-      data: { code: 'CAPABILITY_DENIED' },
-    })
-    expect(() => lease.assertCurrent()).toThrow('additive-ui-stream-refused')
-    expect(() => assertBridge(service, 'client-web')).toThrow('CAPABILITY_DENIED')
-    f.restart()
-    expect(await f.approvals()).toEqual({ approvals: [] })
-    const refreshed = await f.effect<AdditiveUiPreviewResult>('_agnes/v1/additiveUi.preview', { packageId })
-    expect(refreshed.review?.integrity).toBe(review.integrity)
-    await f.effect('_agnes/v1/additiveUi.approve', { reviewId: refreshed.review?.id })
-    const manifest = join(f.sourceDirectory, 'package.json')
-    writeFileSync(manifest, readFileSync(manifest, 'utf8').replace('"version":"1.0.0"', '"version":"2.0.0"'))
-    execFileSync('tar', ['-czf', join(f.root, 'update.tgz'), '-C', f.root, 'package'])
-    const next = parseSource('file:./update.tgz')
-    const nextPreview = await f.manager.inspect(f.directory, next)
-    await f.manager.update(f.directory, packageId, next, { expectedIntegrity: nextPreview.integrity })
-    await f.manager.rollback(f.directory, packageId)
-    await f.manager.trust(f.directory, packageId, {
-      integrity: review.integrity,
-      capabilityHash: inspected.preview.capabilityHash,
-    })
-    await f.manager.setEnabled(f.directory, packageId, true)
-    f.restart()
-    expect(await f.approvals()).toEqual({ approvals: [] })
-  } finally {
-    streamLifetime.abort()
-    vi.unstubAllEnvs()
-    f.close()
-  }
-})
+  },
+)
 
 it('does not treat explicitly authored empty slots or editable directories as additive candidates', async () => {
-  const f = fixture(true)
+  const f = fixture({ slots: true })
   try {
     const inspected = await f.run('_agnes/v1/packages.inspect', { source: f.source })
     expect(inspected.state).toBe('completed')
@@ -561,8 +627,131 @@ it('does not treat explicitly authored empty slots or editable directories as ad
   }
 })
 
+it.each([
+  {
+    name: 'two additive clients',
+    options: {
+      omitApplication: true,
+      siblingClient: { supportsAdditiveUi: true, homeEntries: [{ id: 'other-page', placement: 'primary' }] },
+    },
+  },
+  {
+    name: 'sibling duplicate home entry',
+    options: {
+      omitApplication: true,
+      siblingClient: { homeEntries: [{ id: 'fixture-page', placement: 'primary' }] },
+    },
+  },
+  {
+    name: 'empty home entries',
+    options: { omitApplication: true, homeEntries: [] },
+  },
+  {
+    name: 'forbidden slots field',
+    options: { omitApplication: true, slots: true },
+  },
+  {
+    name: 'full application declaration',
+    options: {
+      application: {
+        id: 'fixture-panel',
+        brand: { name: { en: 'Fixture' } },
+        presentation: { navigation: { entries: [`${packageId}#fixture-page`] } },
+      },
+    },
+  },
+] as const)(
+  'rejects invalid additive candidate without application eligibility ($name)',
+  async ({ options }) => {
+    const f = fixture(options)
+    try {
+      const inspected = await f.run('_agnes/v1/packages.inspect', { source: f.source })
+      expect(inspected.state).toBe('completed')
+      expect(inspected.preview?.blockers).toEqual([])
+      expect(inspected.preview?.additiveUiEligible).toBeUndefined()
+      expect(
+        await f.effect('_agnes/v1/additiveUi.preview', {
+          packageId,
+          inspectOperationId: inspected.operationId,
+        }),
+      ).toEqual({})
+    } finally {
+      f.close()
+    }
+  },
+)
+
+it('rejects duplicate homeEntries ids in both package inspection and additive client validation', async () => {
+  const f = fixture({
+    omitApplication: true,
+    homeEntries: [
+      { id: 'fixture-page', placement: 'primary' },
+      { id: 'fixture-page', placement: 'secondary' },
+    ],
+  })
+  try {
+    const inspected = await f.run('_agnes/v1/packages.inspect', { source: f.source })
+    expect(inspected.state).toBe('failed')
+    expect(
+      await f.effect('_agnes/v1/additiveUi.preview', {
+        packageId,
+        inspectOperationId: inspected.operationId,
+      }),
+    ).toEqual({})
+    expect(
+      declaredAdditiveBackend(
+        {
+          id: packageId,
+          directory: f.directory,
+          trusted: true,
+          enabled: true,
+          blockers: [],
+          verifiedRollbackTarget: null,
+          capabilityHash: 'a'.repeat(64),
+          contributions: [
+            {
+              kind: 'client',
+              id: 'fixture-row',
+              rowId: 'ext:fixture/additive',
+              path: './agnes.client.json',
+              authoredClientFields: ['entry', 'homeEntries', 'id', 'lifetime', 'supportsAdditiveUi'],
+              client: {
+                id: 'fixture-panel',
+                entry: './client.mjs',
+                lifetime: 'profile',
+                supportsAdditiveUi: true,
+                homeEntries: [
+                  { id: 'fixture-page', placement: 'primary' },
+                  { id: 'fixture-page', placement: 'secondary' },
+                ],
+              },
+            },
+          ],
+          entry: {
+            version: '1.0.0',
+            source: f.source,
+            integrity: `sha256-${'a'.repeat(64)}`,
+            trust: 'trusted',
+            license: 'MIT',
+            state: {
+              installed: '2026-12-14T00:00:00.000Z',
+              trusted: '2026-12-14T00:00:00.000Z',
+              enabled: true,
+            },
+            previous: null,
+            dependencies: {},
+          },
+        },
+        `web:${packageId}`,
+      ),
+    ).toBeUndefined()
+  } finally {
+    f.close()
+  }
+})
+
 it('keeps successful enable separate from failed active proof and requires a new decision after a revocation race', async () => {
-  const f = fixture(false)
+  const f = fixture()
   try {
     vi.stubEnv('AGH_HOME', f.root)
     const inspected = await f.run('_agnes/v1/packages.inspect', { source: f.source })

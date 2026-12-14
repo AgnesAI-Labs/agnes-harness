@@ -1,4 +1,4 @@
-import { resolvePluginMetadata } from '@agnes/protocol'
+import { type AdditiveUiApproval, resolvePluginMetadata } from '@agnes/protocol'
 import type { SkillFeedEntry } from '@agnes/resource-control-web/types'
 import { PluginRowConfiguration } from '@agnes/web-admin/admin/plugins/admin'
 import { sessionStartUrl } from '@agnes/web-admin/settings/runtime-panels'
@@ -44,6 +44,17 @@ import { useCapabilitySummaries } from './plugins/summaries.js'
 import { removeUserSkillForUpdate, useSkillMarket } from './plugins/use-skill-market.js'
 
 const noSkillsWorkspace = { subscribe: () => () => undefined, getSnapshot: () => undefined }
+
+function displayedAdditivePages(approval: AdditiveUiApproval): readonly string[] {
+  const prefix = `${approval.packageId}#`
+  return homeEntries
+    .additivePages()
+    .filter(
+      ({ entry, ref }) =>
+        ref.startsWith(prefix) && homeEntries.isApprovedPage(entry, approval.rowId, approval.approvedAt),
+    )
+    .map(({ entry }) => entry.id)
+}
 
 /** Drafts waiting for review, for the tab's number while another tab is showing. */
 function usePendingReviews(api: PluginView['api']) {
@@ -136,11 +147,9 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
       return true
     },
     hasDisplayedAdditiveUi(approval) {
-      return homeEntries.additivePages().some(({ entry, ref }) =>
-        ref.startsWith(`${approval.packageId}#`) &&
-        homeEntries.isApprovedPage(entry, approval.rowId, approval.approvedAt),
-      )
+      return displayedAdditivePages(approval).length > 0
     },
+    displayedAdditiveUiPages: displayedAdditivePages,
   })
   const configure = useSyncExternalStore(pluginUiConfiguration.subscribe, pluginUiConfiguration.getSnapshot)
   const admin = configure ? view?.state.context : undefined

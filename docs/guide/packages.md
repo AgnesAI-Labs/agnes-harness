@@ -151,7 +151,7 @@ For an eligible release, the Web install review offers **Add this plugin’s int
 - Clear the option to install and enable the plugin without approving its interface. **Install only** never approves an interface.
 - For an eligible plugin that is already active, open its details and choose **Review and add interface**. You do not need to reinstall it. An update does not inherit approval. If an update can activate the reviewed release, the review offers the option again with the checkbox cleared.
 
-On the official workbench, scroll the page list to reach more than eight entries. If an adopted application has no place for extra pages, open an approved page from the plugin details instead.
+On the official workbench, scroll the page list to reach more than eight entries. Sidebar-only plugins that omit `agnes.application` stay out of **Settings → Application**, and you can open their displayed pages from the sidebar or from plugin details. If an adopted application has no place for extra pages, open an approved page from the plugin details instead.
 
 The plugin can run even if AGH does not approve its interface. Check the plugin details for the approval and whether this tab has loaded the interface. To remove only the interface approval, choose **Revoke interface approval** in plugin details or open the separate `/?admin` recovery page. Reload affected workbench tabs after revoking; native code already running cannot be fully removed from an open document. Revoking does not disable the plugin, clear an [adopted application](../extend/applications.md), or change session data.
 
