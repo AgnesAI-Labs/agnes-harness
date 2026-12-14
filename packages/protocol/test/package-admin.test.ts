@@ -676,4 +676,17 @@ it('validates optional sharedTools on PackagePreview, PackageLock (and previous)
       },
     }).ok,
   ).toBe(false)
+  expect(
+    validateResolvedProfile({
+      ...profile,
+      packageSharedTools: { '@acme/suite': ['suite_lookup', 'suite_status'] },
+    }).ok,
+  ).toBe(true)
+  for (const sharedTools of invalidLists)
+    expect(
+      validateResolvedProfile({
+        ...profile,
+        packageSharedTools: { '@acme/suite': sharedTools },
+      }).ok,
+    ).toBe(false)
 })

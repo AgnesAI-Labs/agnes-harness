@@ -1136,4 +1136,23 @@ it('roundtrips sharedTools across lock, snapshot record, runtime snapshot, and v
   expect(pinned.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
   const workerSnapshots = await legacyMgr.runtimePluginSnapshots(profile)
   expect(workerSnapshots[0]?.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+
+  // Updating again preserves prior sharedTools on verifiedRollbackTarget and rollback RuntimeSnapshot.
+  manifest.version = '3.0.0'
+  manifest.agnes.sharedTools = ['snap_alpha']
+  writeFileSync(manifestFile, JSON.stringify(manifest))
+  const v3Preview = await legacyMgr.inspect(profile, source)
+  await legacyMgr.update(profile, id, source, { expectedIntegrity: v3Preview.integrity })
+  const v3Row = (await legacyMgr.inventory(profile)).packages[0]
+  if (!v3Row) throw new Error('missing v3 package')
+  await legacyMgr.trust(profile, id, {
+    integrity: v3Row.entry.integrity,
+    capabilityHash: v3Row.capabilityHash,
+  })
+  const v3Inventory = await legacyMgr.inventory(profile)
+  expect(v3Inventory.packages[0]?.verifiedRollbackTarget?.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+  const v3Sources = runtimePluginSnapshotsFromInventory(v3Inventory)
+  expect(v3Sources).toHaveLength(2)
+  expect(v3Sources[0]?.snapshot.sharedTools).toEqual(['snap_alpha'])
+  expect(v3Sources[1]?.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
 })

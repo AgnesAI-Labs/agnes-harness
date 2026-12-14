@@ -108,6 +108,7 @@ export function runtimePluginSnapshotsFromInventory(
             capabilityHash: previous.capabilityHash,
             directory: previous.directory,
             contributions: previous.contributions,
+            ...(previous.sharedTools ? { sharedTools: [...previous.sharedTools] } : {}),
           }),
           generation: 1,
           trusted: pkg.trusted,

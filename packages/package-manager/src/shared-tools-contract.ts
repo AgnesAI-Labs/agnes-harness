@@ -24,7 +24,7 @@ function rowAllowsTool(row: AgnesPluginManifestEntry, name: string): boolean {
   const prefix = tools?.prefix
   if (typeof prefix === 'string' && prefix.length > 0 && !name.startsWith(prefix)) return false
   const declared = tools?.names
-  if (declared && declared.length > 0 && !declared.includes(name)) return false
+  if (declared !== undefined && !declared.includes(name)) return false
   return true
 }
 

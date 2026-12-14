@@ -848,6 +848,11 @@ it('rejects invalid agnes.sharedTools declarations and enforces static capabilit
     { bundles, sharedTools: ['acme_one'] },
     { plugins: [prefixedPlugin], bundles, sharedTools: ['other_one'] },
     { plugins: [namedPlugin], bundles, sharedTools: ['acme_three'] },
+    {
+      plugins: [{ ...basicPlugin, capabilities: { tools: { prefix: 'acme_', names: [] } } }],
+      bundles,
+      sharedTools: ['acme_one'],
+    },
   ]
   for (const agnes of badCases) {
     pkg({ agnes })

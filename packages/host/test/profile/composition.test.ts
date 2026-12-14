@@ -931,6 +931,7 @@ it('exposes declared package sharedTools in ordinary sessions while keeping bund
   const compiled = profileForComposition(profile, ordinary)
   expect(compiled.compositionToolScope).toEqual(ordinary.toolScope)
   expect(validateResolvedProfile(compiled).ok).toBe(true)
+  expect(validateResolvedProfile(profile).ok).toBe(true)
   expect(checkSavedProfile(compiled)).toEqual(compiled)
   expect(checkSavedProfile(profile)).toEqual(profile)
 

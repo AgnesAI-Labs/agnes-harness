@@ -60,6 +60,7 @@ export type InstalledPackage = Readonly<{
     treeIntegrity: string
     directory: string
     contributions: readonly PackageContributionSummary[]
+    sharedTools?: readonly string[]
   }> | null
 }>
 export type InstalledInventory = Readonly<{
@@ -330,6 +331,7 @@ function* verifiedRollbackTarget(
     treeIntegrity: snapshot.treeIntegrity as string,
     directory: previousPackageDir(options, id),
     contributions: snapshot.contributions ?? [],
+    ...(snapshot.sharedTools ? { sharedTools: [...snapshot.sharedTools] } : {}),
   })
 }
 type InventoryOptions = Readonly<{
