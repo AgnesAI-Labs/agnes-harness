@@ -183,7 +183,7 @@ it('review: full access protects private paths and blind overwrites while admitt
           call: {
             toolUseId: '',
             name: 'edit',
-            args: { path: 'existing.txt', old_string: 'original', new_string: 'replacement' },
+            args: { path: 'existing.txt', edits: [{ old_text: 'original', new_text: 'replacement' }] },
             ordinal: 1,
           },
           via: 'native',
@@ -223,7 +223,7 @@ it('review: full access protects private paths and blind overwrites while admitt
         expect.objectContaining({
           isError: false,
           content: expect.arrayContaining([
-            { type: 'text', text: 'applied 1 edit(s) to existing.txt (+0 lines)' },
+            { type: 'text', text: 'applied 1 edit to existing.txt (+0 lines)' },
           ]),
         }),
       ]),

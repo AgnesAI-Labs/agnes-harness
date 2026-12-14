@@ -1,15 +1,17 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import { failureCode, fsFailure, toolFailure } from '../guards/feedback.js'
+import { missingPathFailure } from '../guards/missing-path.js'
 import { observe, UNKNOWN_VERSION, versionOf } from '../guards/observed.js'
 import { byteLength, describeFailure, parseSpillLocator, splitByBytes } from '../guards/output.js'
 import { declaredReference, normalizeWorkspacePath } from '../paths.js'
 import { artifactCursorPage } from './artifact-cursor-page.js'
 import { utf8Boundary } from './artifact-utf8.js'
 import { localImageMime, readLocalImage } from './local-image.js'
+import { readDirectory } from './read-directory.js'
 import { type PageEvidence, pageRows, sourcePageEvidence } from './read-page-evidence.js'
 import { saveAttachment } from './save-attachment.js'
-import { ReadParams } from './schemas.js'
+import { ReadModelParams, ReadParams } from './schemas.js'
 
 // Ceiling on how much of a file is pulled into memory for one call. Without it a single read of a
 // large file would both hold the whole file in the process and push the whole file into the
@@ -34,7 +36,31 @@ const WRAP_BYTES = 2048
 // output limit.
 const HINT_RESERVE = 120
 
+// A page holds this many lines unless the call asks for another number; the output limit in bytes
+// ends it earlier.
+const DEFAULT_LINE_LIMIT = 2000
+
+// How many closing lines an offset past the end is answered with.
+const TAIL_LINES = 100
+
 const dec = new TextDecoder('utf-8', { fatal: false })
+
+const MAGIC: readonly [string, string][] = [
+  ['%PDF-', 'PDF document'],
+  ['PK\x03\x04', 'ZIP archive or Office document'],
+  ['\x1f\x8b', 'gzip archive'],
+  ['\x7fELF', 'ELF executable'],
+  ['GIF8', 'GIF image'],
+  ['RIFF', 'RIFF container'],
+  ['SQLite format 3', 'SQLite database'],
+  ['\xcf\xfa\xed\xfe', 'Mach-O executable'],
+  ['\xca\xfe\xba\xbe', 'Mach-O or Java class file'],
+]
+
+function binaryKind(bytes: Uint8Array): string {
+  const head = String.fromCharCode(...bytes.subarray(0, 16))
+  return MAGIC.find(([magic]) => head.startsWith(magic))?.[1] ?? 'unrecognized format'
+}
 
 // Shared with every other tool that decodes a file, so they all draw the line in the same place. A
 // tool that decoded bytes this says are binary would hand the model replacement characters and, if
@@ -164,30 +190,38 @@ export async function loadSpilledLines(
   return { ok: true, lines, logical, starts, notes }
 }
 
-// One page of numbered lines: from `offset`, at most `limit` of them, and no more than fit the
-// output limit. When the limit of bytes ends the page early, the hint says where to continue. This
-// is the whole of what `read` hands back, for a file as for a stored output, so a result is never
-// cut into a head and a tail: the model reads on from the hint instead of losing the middle.
+// One page of numbered lines under a header that names the source and the range. The page starts at
+// `offset` (a negative one counts from the end), holds at most `limit` lines and no more than fit the
+// output limit. Whatever ends it early, the last line says where to continue, so a result is never cut
+// into a head and a tail. An offset past the end is answered with the closing lines and the total.
 function pageOfLines(
   maxBytes: number,
   spilled: { lines: Iterable<string>; notes: string },
+  label: string,
   offset: number,
   limit: number | undefined,
   what: 'file' | 'artifact',
   evidence: PageEvidence,
   observed?: { complete: boolean },
 ): ToolResult {
-  const { lines, notes } = spilled
-  const start = offset - 1
-  const budget = maxBytes - HINT_RESERVE - byteLength(notes)
-  const rows: string[] = []
+  const { notes } = spilled
+  // Counting from the end needs the total first; every other page is taken in one pass.
+  const lines = offset < 0 ? [...spilled.lines] : spilled.lines
+  const start = offset < 0 ? Math.max(0, (lines as string[]).length + offset) : Math.max(0, offset - 1)
+  const max = limit ?? DEFAULT_LINE_LIMIT
+  const budget = maxBytes - HINT_RESERVE - byteLength(notes) - byteLength(label)
+  let rows: string[] = []
+  const tail: string[] = []
   let used = 0
+  let first = start
   let at = start
   let total = 0
   let clipped = false
   for (const line of lines) {
     const index = total++
-    if (index < start || (limit !== undefined && index >= start + limit) || clipped) continue
+    tail.push(line)
+    if (tail.length > TAIL_LINES) tail.shift()
+    if (index < start || index >= start + max || clipped) continue
     const row = `${index + 1}\t${line}`
     const cost = byteLength(row) + 1
     // A page always holds at least one line. A line cannot outgrow the budget: it is at most the
@@ -200,30 +234,37 @@ function pageOfLines(
     used += cost
     at = index + 1
   }
-  if (observed) observed.complete = start === 0 && !clipped && at === total
-  if (start >= total)
-    return {
-      content: [
-        { type: 'text', text: `${notes}[no lines at offset ${offset}; the ${what} has ${total} lines]` },
-      ],
-    }
-  const hint = clipped
-    ? `\n[lines ${start + 1}-${at} of ${total}; call read again with offset=${at + 1} to continue]`
-    : ''
-  const pageEvidence = sourcePageEvidence(evidence, offset, at)
+  let pastEnd = ''
+  if (start >= total) {
+    rows = tail.map((line, i) => `${total - tail.length + i + 1}\t${line}`)
+    for (used = byteLength(rows.join('\n')); rows.length > 1 && used > budget; )
+      used -= byteLength(rows.shift()!) + 1
+    first = total - rows.length
+    at = total
+    pastEnd = `[offset ${offset} is past the end; the ${what} has ${total} lines, shown from line ${first + 1}]\n`
+  }
+  if (observed) observed.complete = first === 0 && at === total
+  const hint = at < total ? `\n[${total - at} more lines; continue with offset=${at + 1}]` : ''
+  const header = `${label}, lines ${first + 1}-${at} of ${total}\n`
+  const pageEvidence = sourcePageEvidence(evidence, first + 1, at)
   return {
-    content: [{ type: 'text', text: notes + rows.join('\n') + hint }],
+    content: [{ type: 'text', text: header + pastEnd + notes + rows.join('\n') + hint }],
     ...(pageEvidence.length ? { details: { pageEvidence } } : {}),
   }
 }
+
+const integer = (value: number | string | undefined) => (value === undefined ? undefined : Number(value))
 
 const READ_SCHEMES = ['artifact', 'session-file', 'session-image'] as const
 
 export const readTool = defineTool({
   name: 'read',
   description:
-    'Read an actual workspace file (relative paths use the session working directory), not packaged demo fixtures, with line numbers; offset and limit page through it. Also reads artifact:// truncated outputs. Read uploaded text files and PNG/JPEG images using session-file://message-seq/file-index; long lines wrap into paged rows. session-file://list lists saved attachments (offset/limit page entries). Local and uploaded single-frame PNG/JPEG files become model image input when vision is supported; inputs are limited to 20 MiB and 64 million pixels, and are downscaled to the active limits. Other binary files, PDF, audio and video may be unreadable. For image originals, use session-image://list, then session-image://message-seq/image-index; combine references as session-image://12/1,34/2. Originals count toward the model image limit; inspect them before claiming unseen details. Use save_to with one session original to create a new workspace file without overwriting; max_edge can lower the image size.',
+    'Read a file or list a directory. File output is paged; each line starts with its line number and a tab, which are not part of the file. Use offset and limit to page, and prefer one larger read to several small ones. A directory returns its entries one per line, with a trailing / on subdirectories. PNG and JPEG files are returned as images.',
   parameters: ReadParams,
+  // The model is shown path, offset and limit. The wider execution schema also takes a number
+  // written as a string, and the two fields session callers still pass for saved originals.
+  modelParameters: ReadModelParams,
   meta: {
     // Volatile values need a fresh read. An explicit expiry would also invalidate the historical snapshot.
     resultPolicy: { volatility: 'volatile', rereadCost: 'cheap' },
@@ -261,6 +302,11 @@ export const readTool = defineTool({
   async execute(args, ctx): Promise<ToolResult> {
     const reference = declaredReference(args.path, READ_SCHEMES)
     if (reference) args = { ...args, path: reference.uri }
+    const offset = integer(args.offset)
+    const limit = integer(args.limit)
+    // A continuation page masks more than a first page does, so a page counted from the end is
+    // treated as one.
+    const pageOffset = offset !== undefined && offset < 0 ? 2 : offset
     const evidence: PageEvidence = new Map()
     if (args.save_to !== undefined) return saveAttachment(args.path, args.save_to, ctx)
     if (args.path.startsWith('session-file://')) {
@@ -269,8 +315,8 @@ export const readTool = defineTool({
       try {
         const file = await ctx.session.readAttachment?.({
           path: args.path,
-          ...(args.offset === undefined ? {} : { offset: args.offset }),
-          ...(args.limit === undefined ? {} : { limit: args.limit }),
+          ...(offset === undefined || offset < 1 ? {} : { offset }),
+          ...(limit === undefined ? {} : { limit }),
           maxBytes: 100 * 1024 * 1024,
         })
         if (!file) throw new Error('This attachment is unavailable in the current session.')
@@ -306,14 +352,15 @@ export const readTool = defineTool({
           failure = 'binary content in decoded text; use a format-aware tool or request a text export'
           throw new Error('Binary content cannot be read as text.')
         }
-        const index = pageRows(text, args.offset, evidence)
+        const index = pageRows(text, pageOffset, evidence)
         if (!index.ok) return toolFailure(ctx, 'FS_ATTACHMENT_READ', index.message)
         const lines = attachmentLines(text, index.render)
         return pageOfLines(
           ctx.outputMaxBytes,
           { lines, notes: '' },
-          args.offset ?? 1,
-          args.limit,
+          args.path,
+          offset ?? 1,
+          limit,
           'file',
           evidence,
         )
@@ -341,29 +388,34 @@ export const readTool = defineTool({
           'FS_IMAGE_UNAVAILABLE',
           'Session image reloading is unavailable; ask for a supported image or use another available image tool.',
         )
-      return ctx.session.readImages(args)
+      return ctx.session.readImages({
+        path: args.path,
+        ...(offset === undefined ? {} : { offset }),
+        ...(limit === undefined ? {} : { limit }),
+        ...(args.max_edge === undefined ? {} : { max_edge: args.max_edge }),
+      })
     }
     if (args.path.startsWith('artifact://')) {
       const page = /^(artifact:\/\/[0-9a-f]{64}\?size=\d{1,16})&cursor=(\d{1,16})$/.exec(args.path)
       if (page) {
         const uri = page[1]!
         const ref = parseSpillLocator(uri)
-        const offset = Number(page[2])
-        if (!ref || ref.size > MAX_ARTIFACT_READ_BYTES || !Number.isSafeInteger(offset) || offset > ref.size)
+        const cursor = Number(page[2])
+        if (!ref || ref.size > MAX_ARTIFACT_READ_BYTES || !Number.isSafeInteger(cursor) || cursor > ref.size)
           return toolFailure(ctx, 'FS_ARTIFACT_READ', 'Invalid artifact cursor or size.')
         try {
           const bytes = await ctx.artifacts.get(ref)
-          if (isBinary(bytes) || bytes.length !== ref.size || utf8Boundary(bytes, offset) !== offset)
+          if (isBinary(bytes) || bytes.length !== ref.size || utf8Boundary(bytes, cursor) !== cursor)
             return toolFailure(ctx, 'FS_ARTIFACT_READ', 'Invalid text artifact or UTF-8 cursor.')
-          const { text, end, pageEvidence } = artifactCursorPage(ref, bytes, offset, ctx.outputMaxBytes)
+          const { text, end, pageEvidence } = artifactCursorPage(ref, bytes, cursor, ctx.outputMaxBytes)
           return {
             content: [{ type: 'text', text }],
             ...(pageEvidence.length ? { details: { pageEvidence } } : {}),
             structured: {
               pagedSource: true,
               total_bytes: ref.size,
-              offset,
-              length: end - offset,
+              offset: cursor,
+              length: end - cursor,
               next_cursor: end < bytes.length ? end : null,
               artifact_uri: uri,
             },
@@ -372,12 +424,12 @@ export const readTool = defineTool({
           return toolFailure(ctx, 'FS_ARTIFACT_READ', describeFailure(error))
         }
       }
-      const spilled = await loadSpilledLines(ctx, args.path, args.offset, evidence)
+      const spilled = await loadSpilledLines(ctx, args.path, pageOffset, evidence)
       if (!spilled.ok) return toolFailure(ctx, 'FS_ARTIFACT_READ', `read failed: ${spilled.message}`)
       // A page is already within the output limit, and it is not put back into the store: the text
       // it came from is what the model reads on from, by offset.
       return {
-        ...pageOfLines(ctx.outputMaxBytes, spilled, args.offset ?? 1, args.limit, 'artifact', evidence),
+        ...pageOfLines(ctx.outputMaxBytes, spilled, args.path, offset ?? 1, limit, 'artifact', evidence),
         structured: { pagedSource: true },
       }
     }
@@ -397,8 +449,11 @@ export const readTool = defineTool({
     } catch (e) {
       // Having been told the file is not there is what a session now knows of it. Keeping an older
       // version would leave a write that creates the file refused for a change the model has seen.
-      if ((e as { code?: string }).code === 'ENOENT') observe(ctx.session.key, abs, undefined)
-      return fsFailure(ctx, 'read', args.path, e)
+      const code = (e as { code?: string }).code
+      if (code === 'EISDIR') return readDirectory(ctx, args.path, target, abs, offset, limit)
+      if (code !== 'ENOENT') return fsFailure(ctx, 'read', args.path, e)
+      observe(ctx.session.key, abs, undefined)
+      return missingPathFailure(ctx, 'read', args.path)
     }
     if (localImageMime(bytes)) {
       if (bytes.length > MAX_READ_BYTES) {
@@ -414,7 +469,7 @@ export const readTool = defineTool({
       return toolFailure(
         ctx,
         'FS_BINARY',
-        `binary file (${bytes.byteLength} bytes); use shell tools or a format-aware tool to inspect it`,
+        `binary file (${bytes.byteLength} bytes, ${binaryKind(bytes)}); read shows text only. Inspect it in the shell with file or xxd.`,
       )
     // What this session has now seen of the file, taken from the whole of what came back and before
     // the cut below, so that `write` can refuse to replace it once it has changed. A page of a file
@@ -435,27 +490,31 @@ export const readTool = defineTool({
     // than wrapped into extra numbers; a shell command reaches the rest of it.
     const revision = await ctx.fs.revision?.(target)
     if (revision) notes = `[Memory revision: ${revision}]\n${notes}`
-    const index = pageRows(text, args.offset, evidence)
+    const index = pageRows(text, pageOffset, evidence)
     if (!index.ok) return toolFailure(ctx, 'FS_READ', index.message)
     const { render } = index
     let cursor = 0
+    // A carriage return before the line feed is the file's line ending, not text to show or to copy
+    // into an edit. `edit` puts it back when the file uses it.
     const logical = toLines(text)
-    const lines = logical.map((line) => {
+    const shown = logical.map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
+    const lines = shown.map((line, i) => {
       const safe = clipLine(line, (part) => render(part, cursor))
-      cursor += line.length + 1
+      cursor += logical[i]!.length + 1
       return safe
     })
     const observed = { complete: false }
     const page = pageOfLines(
       ctx.outputMaxBytes,
       { lines, notes },
-      args.offset ?? 1,
-      args.limit,
+      args.path,
+      offset ?? 1,
+      limit,
       'file',
       evidence,
       observed,
     )
-    const viewComplete = captureComplete && observed.complete && lines.every((line, i) => line === logical[i])
+    const viewComplete = captureComplete && observed.complete && lines.every((line, i) => line === shown[i])
     const sourceVersion = captureComplete ? capturedVersion : undefined
     return {
       structured: {

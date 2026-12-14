@@ -41,9 +41,11 @@ function emit(file: string, content: string): void {
 // a change too - the order is what the model is shown. One hash per bundled extension, each in its
 // own file, so a change to one extension's tools cannot silently move past the other's fixture.
 function emitExtension(hashFile: string, tools: typeof TOOLS_CORE): void {
-  for (const t of tools) emit(`${t.name}.json`, `${JSON.stringify(t.parameters, null, 2)}\n`)
+  // The model-facing schema where a tool has one: that, not the wider execution schema, is the contract.
+  const shown = (t: (typeof tools)[number]) => t.modelParameters ?? t.parameters
+  for (const t of tools) emit(`${t.name}.json`, `${JSON.stringify(shown(t), null, 2)}\n`)
   const canonical = JSON.stringify(
-    tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
+    tools.map((t) => ({ name: t.name, description: t.description, parameters: shown(t) })),
   )
   emit(hashFile, `${createHash('sha256').update(canonical).digest('hex')}\n`)
 }

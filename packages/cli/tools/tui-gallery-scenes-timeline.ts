@@ -131,8 +131,8 @@ export function laneCScenes(kit: Kit): Scene[] {
     path: 'src/parse.ts',
     edits: [
       {
-        oldText: 'function parse(input) {\n  const parts = input.split(",")\n  return parts\n}',
-        newText:
+        old_text: 'function parse(input) {\n  const parts = input.split(",")\n  return parts\n}',
+        new_text:
           'function parse(input: string) {\n  const parts = input.split(",").map((p) => p.trim())\n  if (parts.length === 0) return []\n  return parts\n}',
       },
     ],

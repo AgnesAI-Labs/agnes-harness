@@ -114,7 +114,7 @@ it.skipIf(!entry)(
     )
     provider.queueTool({
       name: 'edit',
-      args: { path: editedName, edits: [{ oldText: 'before', newText: 'after 中文' }] },
+      args: { path: editedName, edits: [{ old_text: 'before', new_text: 'after 中文' }] },
     })
     const clients: ReturnType<typeof createClient>[] = []
     let web: ChildProcess | undefined
@@ -256,7 +256,7 @@ it.skipIf(!entry)(
             : [],
         ),
       )
-      expect(toolResults).toContainEqual(expect.stringContaining('applied 1 edit(s)'))
+      expect(toolResults).toContainEqual(expect.stringContaining('applied 1 edit'))
       expect(await readFile(editedFile, 'utf8')).toBe('after 中文')
       expect(provider.requests.length).toBeGreaterThan(0)
       expect(provider.requests.some((request) => JSON.stringify(request.messages).includes(prompt))).toBe(

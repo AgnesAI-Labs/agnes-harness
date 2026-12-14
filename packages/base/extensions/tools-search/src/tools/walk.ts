@@ -1,6 +1,5 @@
 import type { FsEntry, ToolContext, ToolMeta, ToolResult } from '@agnes/extension-api'
-import { WORKSPACE_SECRET_DIRS } from '@agnes/protocol'
-import { displayPath } from '../../../tools-core/src/guards/feedback.js'
+import { allowed, DENIED_PATHS, pathDenial } from '../../../tools-core/src/guards/path-deny.js'
 import { normalizeWorkspacePath } from '../../../tools-core/src/paths.js'
 import { MAX_READ_BYTES } from '../../../tools-core/src/tools/read.js'
 
@@ -8,14 +7,10 @@ import { MAX_READ_BYTES } from '../../../tools-core/src/tools/read.js'
 // them are almost never what was asked for, and they are usually the bulk of the tree. Which ones
 // were passed over is reported with the results, because a search that quietly skips a directory
 // tells the caller there was nothing in it.
-export const DEFAULT_SKIP = new Set(['node_modules', '.git', 'dist', '.agnes-tmp'])
+// The path-deny rules live with the file tools, which apply the same ones when they name entries.
+export { allowed, DENIED_PATHS }
 
-// Workspace-relative paths a deployment's defaults refuse to open: the secret store, the seam
-// tables, the audit log and the session database. A tool that walks a tree has to keep out of them
-// by itself. The kernel's own check compares the string it was handed against these names, so a
-// walker that reaches them by absolute path never meets it, and one denial there is a credential
-// or an audit trail handed to a model.
-export const DENIED_PATHS = ['.git', ...WORKSPACE_SECRET_DIRS, 'secrets', 'tables', 'audit', 'sessions.db']
+export const DEFAULT_SKIP = new Set(['node_modules', '.git', 'dist', '.agnes-tmp'])
 
 // The meta the three search tools share. All eight keys are written out here rather than in each
 // tool, because they genuinely are the same answer: reading a tree changes nothing, costs nothing
@@ -43,13 +38,6 @@ export function toolError(text: string, code = 'FS_SEARCH_FAILED'): ToolResult {
   return { content: [{ type: 'text', text }], isError: true, details: { code } }
 }
 
-/** Lexical precheck only; the filesystem port independently enforces the session's access scope. */
-export function allowed(ctx: ToolContext, abs: string): boolean {
-  const w = normalizeWorkspacePath(abs, ctx.session.workspaceRoot)
-  if (!w.inside) return ctx.session.fullAccess === true
-  return !DENIED_PATHS.some((d) => w.rel === d || w.rel.startsWith(`${d}/`))
-}
-
 export async function searchRoot(ctx: ToolContext, path?: string) {
   const abs = normalizeWorkspacePath(path ?? ctx.cwd, ctx.cwd).abs
   if (!allowed(ctx, abs)) return abs
@@ -57,16 +45,8 @@ export async function searchRoot(ctx: ToolContext, path?: string) {
 }
 
 export function searchPathError(ctx: ToolContext, tool: string, path: string): ToolResult | undefined {
-  if (allowed(ctx, path)) return undefined
-  if (!normalizeWorkspacePath(path, ctx.session.workspaceRoot).inside)
-    return toolError(
-      `${tool} refused: path is outside the workspace. Select the target directory as the workspace (选择目标目录作为工作区) or ask the user to switch to Full permissions (完全权限).`,
-      'FS_OUTSIDE_WORKSPACE',
-    )
-  return toolError(
-    `${tool} refused: ${displayPath(ctx, path)} is denied by policy; choose an allowed path or ask the user to adjust access.`,
-    'E_FS_DENIED',
-  )
+  const denied = pathDenial(ctx, tool, path)
+  return denied && toolError(denied.text, denied.code)
 }
 
 export type WalkEntry = { rel: string; abs: string; kind: FsEntry['kind'] }

@@ -3,6 +3,7 @@ import { defineTool } from '@agnes/plugin-runtime'
 import type { LspSessions } from '../../../lsp/src/registry.js'
 import type { FileChangeRecorder } from '../file-change.js'
 import { failureCode, fsFailure } from '../guards/feedback.js'
+import { missingPathFailure } from '../guards/missing-path.js'
 import { withFileLock } from '../guards/mutation-queue.js'
 import { observe, observedVersion, UNKNOWN_VERSION, versionOf } from '../guards/observed.js'
 import { osWriteFailure } from '../guards/os-write-errors.js'
@@ -21,18 +22,19 @@ import {
 } from './hidden-paragraphs.js'
 import { withLspNote } from './lsp-note.js'
 import { isBinary, MAX_READ_BYTES } from './read.js'
-import { EditParams, parseEdits } from './schemas.js'
+import { EditParams } from './schemas.js'
 
 // Keep the BOM in the decoded text so an unrelated edit preserves it on writeback.
 const dec = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const enc = new TextEncoder()
 
-export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, logicalChanges = false) {
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions) {
   return defineTool({
     name: 'edit',
-    description: logicalChanges
-      ? 'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Put several edits to one file in one call. Edits apply in sequence to the intermediate content: a later edit sees earlier replacements. Combine repeated changes to the same region where possible. Each oldText must identify one location; include enough surrounding lines to make it unique. Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.'
-      : 'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Each oldText must identify one location in the current file content - include surrounding lines when a short string would match more than once - and the edits are applied in the order given. Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.',
+    description:
+      'Replace text in a file. Each old_text must match exactly one location in the current file; include surrounding lines to make it unique. Copy text from read output without the line-number prefix. Put all edits to one file in one call; they apply in order and later edits see the result of earlier ones. Nothing is written unless every edit applies.',
     parameters: EditParams,
     meta: {
       paths: [{ arg: 'path', access: 'write' }],
@@ -46,15 +48,16 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
       requiresApproval: 'destructive',
     },
     execute: async (args, ctx): Promise<ToolResult> => {
-      const { edits, index } = parseEdits(args)
-      if (!edits)
+      const { edits } = args
+      const same = edits.findIndex((e) => e.old_text === e.new_text)
+      if (same >= 0)
         return editFailure(
           ctx,
-          'FS_INVALID_EDIT',
+          'FS_EDIT_NO_CHANGE',
           'invalid_args',
-          index,
+          same,
           false,
-          'Supply an edits array or one old_string/new_string pair. Each edit needs one nonempty search string and one replacement.',
+          `edit ${same + 1}: old_text and new_text are identical, so there is nothing to change. Nothing was written; send the text you want in new_text.`,
         )
       // Keyed on the resolved path rather than on the argument: `a.ts` and `/work/proj/a.ts` are one
       // file, and two spellings taking two locks is the same as taking no lock at all.
@@ -72,18 +75,9 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
           bytes = read?.bytes ?? (await ctx.fs.read(target))
         } catch (e) {
           if (e instanceof TypeError) throw e
-          const result = await fsFailure(ctx, 'edit', args.path, e)
-          const feedback = {
-            category: 'invalid_args',
-            index: null,
-            written: false,
-            hint: 'Check the requested path and read access before retrying.',
-          }
-          return {
-            ...result,
-            content: [...result.content, { type: 'text', text: JSON.stringify(feedback) }],
-            structured: feedback,
-          }
+          return (e as { code?: string }).code === 'ENOENT'
+            ? missingPathFailure(ctx, 'edit', args.path)
+            : fsFailure(ctx, 'edit', args.path, e)
         }
         // Decoding bytes that are not text and writing the decoded form back replaces every invalid
         // sequence with U+FFFD, which destroys the file while reporting success.
@@ -111,11 +105,13 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
         }
         let text = original
         const planned: { oldText: string; newText: string; at: number }[] = []
+        const notes = new Set<string>()
         const normalize = usesCrlf(original) ? crlf : (value: string) => value
         for (const [i, e] of edits.entries()) {
-          const match = matchEdit(text, normalize(e.oldText), normalize(e.newText))
+          const match = matchEdit(text, normalize(e.old_text), normalize(e.new_text))
           const { count: n, lines, oldText, newText, at } = match
           planned.push({ oldText, newText, at })
+          if (match.note) notes.add(match.note)
           if (n === 0) {
             const seen = observedVersion(ctx.session.key, abs)
             const now = seen?.startsWith('sha256:')
@@ -129,13 +125,19 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
               i > 0 && original.includes(oldText)
                 ? ' Text already replaced by an earlier edit in this same call; later edits must target the intermediate content. Candidate excerpts below show that intermediate content, not the on-disk file.'
                 : ''
+            // A retry of an edit that already went through finds its old text gone and its new text
+            // there. A short replacement proves nothing: it is in most files anyway.
+            const applied =
+              newText.length >= 20 && text.includes(newText)
+                ? ' new_text is already in the file; this edit may already be applied.'
+                : ''
             return editFailure(
               ctx,
               'FS_EDIT_NOT_FOUND',
               'not_found',
               i,
               false,
-              `edit ${i + 1}: oldText not found.${stale}${earlier} No edits from this call were written; correct and resend the whole batch.\n${mismatchFeedback(text, oldText)}`,
+              `edit ${i + 1}: old_text not found.${applied}${stale}${earlier} No edits from this call were written; correct and resend the whole batch.\n${mismatchFeedback(text, oldText)}`,
             )
           }
           if (n > 1)
@@ -145,10 +147,19 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
               'ambiguous',
               i,
               false,
-              `edit ${i + 1}: ambiguous (${n} matches); match start lines: ${lines.join(', ')}${n > lines.length ? ' (first 20 shown)' : ''}. Include distinguishing surrounding lines in oldText. No edits from this call were written; resend the whole batch.`,
+              `edit ${i + 1}: old_text matches ${n} locations, starting at lines ${lines.join(', ')}${n > lines.length ? ' (first 20 shown)' : ''}. Include more surrounding lines so it matches exactly one. No edits from this call were written; resend the whole batch.`,
             )
           text = text.slice(0, at) + newText + text.slice(at + oldText.length)
         }
+        if (text === original)
+          return editFailure(
+            ctx,
+            'FS_EDIT_NO_CHANGE',
+            'invalid_args',
+            null,
+            false,
+            'edit refused: these edits leave the file exactly as it is. Nothing was written; read the current text and send the change you intend.',
+          )
         let exact: ExactOutcome | undefined
         try {
           if (currentVersion !== undefined && ctx.fs.writeVersioned)
@@ -205,12 +216,7 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
             }
             const hint =
               'edit failed while writing the batch; inspect the file with read and check write access before retrying. A backend failure may have written partial content.'
-            throw Object.assign(
-              new Error(
-                `${code}: ${JSON.stringify({ category: 'write_failed', index: null, written: 'unknown', hint })}`,
-              ),
-              { code },
-            )
+            throw Object.assign(new Error(`${code}: ${hint}`), { code })
           }
         }
         if (record)
@@ -223,7 +229,7 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
             // A completed write stays completed if a bounded review receipt cannot be recorded.
             ctx.log.warn('File review receipt unavailable', { operation: 'edit' })
           }
-        // An edit is never refused for a file that changed: its oldText must still match, which is
+        // An edit is never refused for a file that changed: its old_text must still match, which is
         // the check, and refusing here would make two sessions editing different parts of one file
         // fail each other. It does record what it wrote, so a later `write` of this session compares
         // against the file as this edit left it.
@@ -241,7 +247,7 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
           content: [
             {
               type: 'text',
-              text: `applied ${edits.length} edit(s) to ${args.path} (${delta >= 0 ? '+' : ''}${delta} lines)`,
+              text: `applied ${plural(edits.length, 'edit')} to ${args.path} (${delta >= 0 ? '+' : ''}${delta} lines${notes.size ? `; matched after ${[...notes].join(' and ')}` : ''})`,
             },
           ],
           details: { path: args.path, bytes: enc.encode(text).byteLength },

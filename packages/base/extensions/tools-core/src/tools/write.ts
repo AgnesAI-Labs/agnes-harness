@@ -2,26 +2,40 @@ import { type Bytes, supportsBoundCreate, type ToolResult } from '@agnes/extensi
 import { defineTool } from '@agnes/plugin-runtime'
 import type { LspSessions } from '../../../lsp/src/registry.js'
 import type { FileChangeRecorder } from '../file-change.js'
-import { fsFailure, notObservedText, shellWritePreview } from '../guards/feedback.js'
+import { fsFailure, notObservedText, scrubFeedback, shellWritePreview } from '../guards/feedback.js'
 import { withFileLock } from '../guards/mutation-queue.js'
 import { ABSENT, observe, observedVersion, UNKNOWN_VERSION, versionOf } from '../guards/observed.js'
 import { osWriteFailure } from '../guards/os-write-errors.js'
-import { looksTruncated } from '../guards/truncation.js'
-import { usesCrlf, writeContent } from '../line-endings.js'
+import { omissionPlaceholder } from '../guards/truncation.js'
+import { writeContent } from '../line-endings.js'
 import { normalizeWorkspacePath } from '../paths.js'
 import { isAttestedPreEffect } from './hidden-paragraphs.js'
 import { withLspNote } from './lsp-note.js'
-import { MAX_READ_BYTES } from './read.js'
+import { isBinary, MAX_READ_BYTES } from './read.js'
 import { WriteParams } from './schemas.js'
 
 const dec = new TextDecoder('utf-8', { ignoreBOM: true })
 const enc = new TextEncoder()
 
+const count = (n: number) => n.toLocaleString('en-US')
+
+// The opening lines of the file as it now is, for a write refused because the file changed. Enough
+// to see that it is different; reading it again is still what clears the refusal.
+function currentHead(bytes: Uint8Array, text: string): string {
+  if (bytes.length === 0 || isBinary(bytes)) return ''
+  const lines = text.split('\n')
+  if (lines.length > 1 && lines.at(-1) === '') lines.pop()
+  const head = lines
+    .slice(0, 10)
+    .map((line) => (line.length > 200 ? `${line.slice(0, 200)} [line cut]` : line.replace(/\r$/, '')))
+  return ` Current content begins (${count(text.length)} chars, first ${head.length} of ${lines.length} lines):\n${scrubFeedback(head.join('\n'))}`
+}
+
 export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) {
   return defineTool({
     name: 'write',
     description:
-      'Create or overwrite a file with the given content. For large generated files, first write a small valid scaffold with unique section markers, then fill the sections with multiple edit calls. Aim for at most 8 KiB of generated content per call to avoid model output truncation; do not generate a whole large file in one call. Read a nonempty file in this session before overwriting it, or use edit with a unique search string. Overwriting an existing file is destructive, and content that looks like a partial copy of what is already there is refused rather than written.',
+      'Create a file, or replace the entire content of an existing one. An existing file must have been read in this session and not changed since.',
     parameters: WriteParams,
     meta: {
       paths: [{ arg: 'path', access: 'write' }],
@@ -56,7 +70,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
           if (e instanceof TypeError) throw e
           // Only "the file is not there" means a new file. A permission error, a directory, or a
           // refusal from the sandbox arriving here as "no previous content" would switch the
-          // truncation guard off on precisely the reads that failed for a reason, and the overwrite
+          // read-first check off on precisely the reads that failed for a reason, and the overwrite
           // would go ahead against a file nobody could look at. Anything else is a failed call.
           if ((e as { code?: string }).code !== 'ENOENT')
             return fsFailure(ctx, 'write before writing', args.path, e)
@@ -91,7 +105,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
                   type: 'text',
                   text: preview
                     ? `write refused (stale read): the file changed. Nothing was written. A shell ran recently in this session. Read the file again before submitting merged content. Current file (JSON string):`
-                    : `write refused (stale read): ${args.path} ${seen === UNKNOWN_VERSION || now === undefined ? 'could not be verified since you last read it' : 'changed after you last read it'} - another session, a shell command or an external process modified it, and writing now would discard those changes. Read the file again, merge your intended change into the current content, then write; or use edit to change only the part you mean to.`,
+                    : `write refused (stale read): ${args.path} ${seen === UNKNOWN_VERSION || now === undefined ? 'could not be verified since you last read it' : 'changed after you last read it'} - another session, a shell command or an external process modified it, and writing now would discard those changes. Read the file again, merge your intended change into the current content, then write; or use edit to change only the part you mean to.${existed ? currentHead(oldBytes, old) : ''}`,
                 },
                 ...(preview ? [{ type: 'text' as const, text: preview }] : []),
               ],
@@ -102,18 +116,13 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
         }
         const content = writeContent(target, args.content, old)
         const after = enc.encode(content)
-        const t = looksTruncated(old, content, { allowShrink: args.allowShrink === true, path: target })
-        if (t.truncated)
+        const placeholder = omissionPlaceholder(old, content)
+        if (placeholder)
           return {
             content: [
               {
                 type: 'text',
-                // Only a size refusal can be confirmed; an unbalanced rewrite is not made whole by
-                // saying it was meant, so its message does not offer the flag.
-                text:
-                  t.kind === 'shrink'
-                    ? `write refused (truncation guard): ${t.reason}. Nothing was written. If the file is meant to shrink this much (a section deleted, a merge conflict resolved), resend the same write with allowShrink: true. If the rest of the file should stay, re-emit the full intended content, or use edit to change only the part you mean to.`
-                    : `write refused (truncation guard): ${t.reason}, which the original did not leave open - this is what a cut-off rewrite looks like. Nothing was written. Re-emit the full intended content, or use edit to change only the part you mean to.`,
+                text: `write refused: line ${placeholder.line} is a placeholder for omitted content (${JSON.stringify(scrubFeedback(placeholder.text))}). Nothing was written. Write the complete content of the file, or use edit to change only part of it.`,
               },
             ],
             isError: true,
@@ -199,7 +208,9 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
           content: [
             {
               type: 'text',
-              text: `${existed ? 'overwrote' : 'created'} ${args.path} (${content.length} chars${usesCrlf(content) ? ', CRLF line endings' : ''})`,
+              text: existed
+                ? `overwrote ${args.path} (${count(content.length)} chars, was ${count(old.length)})`
+                : `created ${args.path} (${count(content.length)} chars)`,
             },
           ],
           details: { path: args.path, bytes: after.byteLength },

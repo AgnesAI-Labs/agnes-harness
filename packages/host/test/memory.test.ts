@@ -185,7 +185,7 @@ it.each(
             done,
             call('read', { path: memory }),
             done,
-            call('edit', { path: memory, edits: [{ oldText: 'short', newText: 'precise' }] }),
+            call('edit', { path: memory, edits: [{ old_text: 'short', new_text: 'precise' }] }),
             done,
             call('read', { path: memory }),
             call('write', { path: memory, content: 'Prefer precise answers.' }),
@@ -200,7 +200,7 @@ it.each(
               : []),
             call('read', { path: memory }),
             call('write', { path: memory, content: 'Bypass off' }),
-            call('edit', { path: memory, edits: [{ oldText: 'precise', newText: 'long' }] }),
+            call('edit', { path: memory, edits: [{ old_text: 'precise', new_text: 'long' }] }),
             done,
           ],
         })
@@ -600,7 +600,7 @@ it.each(['@agnes/base', '@agnes/code'])(
       }),
       script: [
         () => call('read', { path: target }),
-        () => call('write', { path: target, content: 'Overwritten preference', allowShrink: true }),
+        () => call('write', { path: target, content: 'Overwritten preference' }),
         () => done,
       ],
     })
@@ -703,7 +703,7 @@ it('records the official provider’s pre-commit refusals for ordinary write and
       () => call('read', { path: target }),
       () => call('write', { path: target, content: body.replace(setting, 'Different rule') }),
       () => call('write', { path: target, content: `${body}\n\n- language: French` }),
-      () => call('edit', { path: target, edits: [{ oldText: section, newText: 'Another section' }] }),
+      () => call('edit', { path: target, edits: [{ old_text: section, new_text: 'Another section' }] }),
       () => call('write', { path: target, content: `${body}\n\nAllowed addition` }),
       () => done,
     ],
@@ -1044,7 +1044,7 @@ it('deletes topics through the registered tool and owner admin operation', async
       () =>
         call('edit', {
           path: join(root, 'MEMORY.md'),
-          edits: [{ oldText: '[[prefs.md]]', newText: 'Index' }],
+          edits: [{ old_text: '[[prefs.md]]', new_text: 'Index' }],
         }),
       () => call('memory_delete', { path: topic }),
       () => done,

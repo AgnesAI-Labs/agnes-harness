@@ -5,24 +5,16 @@
     "path": {
       "minLength": 1,
       "maxLength": 4096,
+      "description": "File or directory. Relative paths resolve against the workspace.",
       "type": "string"
-    },
-    "save_to": {
-      "minLength": 1,
-      "maxLength": 4096,
-      "type": "string"
-    },
-    "max_edge": {
-      "minimum": 8,
-      "maximum": 1456,
-      "type": "integer"
     },
     "offset": {
-      "minimum": 1,
+      "description": "First line to return, counted from 1. A negative value counts from the end.",
       "type": "integer"
     },
     "limit": {
       "minimum": 1,
+      "description": "Maximum number of lines or directory entries to return.",
       "type": "integer"
     }
   },

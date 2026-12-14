@@ -15,10 +15,13 @@ import { TOOLS_CORE } from '../src/index.js'
 const fixture = (name: string): string =>
   readFileSync(new URL(`../../../fixtures/tool-schemas/${name}`, import.meta.url), 'utf8')
 
+// What the model is shown: the model-facing schema where a tool has one, its parameters otherwise.
+const shown = (t: (typeof TOOLS_CORE)[number]) => t.modelParameters ?? t.parameters
+
 describe('tool schema snapshots', () => {
   for (const t of TOOLS_CORE) {
     it(`${t.name} parameters equal fixtures/tool-schemas/${t.name}.json`, () => {
-      expect(`${JSON.stringify(t.parameters, null, 2)}\n`).toBe(fixture(`${t.name}.json`))
+      expect(`${JSON.stringify(shown(t), null, 2)}\n`).toBe(fixture(`${t.name}.json`))
     })
   }
 
@@ -32,7 +35,7 @@ describe('tool schema snapshots', () => {
 
   it('has a stable combined hash that names no platform', () => {
     const canonical = JSON.stringify(
-      TOOLS_CORE.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
+      TOOLS_CORE.map((t) => ({ name: t.name, description: t.description, parameters: shown(t) })),
     )
     const shell = TOOLS_CORE.find((tool) => tool.name === 'shell')!
     expect(shell.parameters.properties.shell).toMatchObject({
@@ -56,7 +59,7 @@ describe('tool schema snapshots', () => {
                   Object.entries(tool.parameters.properties).filter(([name]) => name !== 'shell'),
                 ),
               }
-            : tool.parameters,
+            : shown(tool),
       })),
     )
     expect(withoutShellChoices).not.toMatch(/darwin|linux|win32|windows|posix|powershell|bash|zsh|cmd\.exe/i)

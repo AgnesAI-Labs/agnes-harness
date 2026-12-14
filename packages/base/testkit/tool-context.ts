@@ -147,6 +147,9 @@ export function fakeToolContext(opts: FakeToolContextOpts = {}): FakeToolContext
         const fail = readErrors.get(abs(p))
         if (fail) throw Object.assign(new Error(fail.message ?? 'read failed'), { code: fail.code })
         const b = mem.files.get(abs(p))
+        // A real filesystem refuses to open a directory as a file, and says so.
+        if (!b && [...mem.files.keys()].some((k) => k.startsWith(`${abs(p).replace(/\/$/, '')}/`)))
+          throw Object.assign(new Error('EISDIR: illegal operation on a directory'), { code: 'EISDIR' })
         if (!b) throw enoent(p)
         if (!o) return b
         const from = o.offset ?? 0

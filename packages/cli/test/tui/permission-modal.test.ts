@@ -179,7 +179,7 @@ it.each([
 
 const editInput = {
   path: 'a.ts',
-  edits: [{ oldText: 'one\ntwo', newText: 'one\n2' }],
+  edits: [{ old_text: 'one\ntwo', new_text: 'one\n2' }],
 }
 const editRequest: PermissionRequest = {
   sessionId: 's',
@@ -205,7 +205,7 @@ it('shows the change of an edit first, the raw input after it, and scope-stating
   expect(text).toContain('edit')
   expect(text).toContain('a.ts +1 -1')
   expect(text).toContain('2 - two')
-  expect(text.indexOf('2 - two')).toBeLessThan(text.indexOf('"oldText"'))
+  expect(text.indexOf('2 - two')).toBeLessThan(text.indexOf('"old_text"'))
   expect(text).toContain('原始输入')
   expect(text).toContain('[2] 本会话允许')
   expect(text).toContain('❯ [3] 拒绝') // the default is still the rejection
@@ -250,7 +250,7 @@ it('gives the modal and the parked card the same body for the same request', () 
   for (const row of ['a.ts +1 -1', '1   one', '2 - two', '2 + 2']) expect(cardRows).toContain(row)
   for (const row of ['a.ts +1 -1', '1   one', '2 - two', '2 + 2']) expect(modalRows).toContain(row)
   const card80 = cardRows.join('\n') // the raw subject stays, below the diff, under its own heading
-  expect(card80.indexOf('oldText')).toBeGreaterThan(card80.indexOf('── Raw input ──'))
+  expect(card80.indexOf('old_text')).toBeGreaterThan(card80.indexOf('── Raw input ──'))
   expect(card80.indexOf('── Raw input ──')).toBeGreaterThan(card80.indexOf('2 + 2'))
   modal.close()
 })

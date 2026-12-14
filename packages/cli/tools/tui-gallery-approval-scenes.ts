@@ -23,7 +23,7 @@ const typedLit =
 
 const EDIT_ARGS = {
   path: 'src/index.ts',
-  edits: [{ oldText: 'let retries = 1', newText: 'const retries = 3' }],
+  edits: [{ old_text: 'let retries = 1', new_text: 'const retries = 3' }],
 }
 
 export function approvalScenes(sid: string): Scene[] {

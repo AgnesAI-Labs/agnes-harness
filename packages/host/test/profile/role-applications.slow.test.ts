@@ -171,7 +171,7 @@ it.each(['devboard', 'pharma'] as const)(
                   : []),
                 ['write', { path: 'docs/SRS.md', content: 'Draft requirements from the plan.' }],
                 ['read', { path: 'docs/SRS.md' }],
-                ['edit', { path: 'docs/SRS.md', edits: [{ oldText: 'Draft', newText: 'Reviewed' }] }],
+                ['edit', { path: 'docs/SRS.md', edits: [{ old_text: 'Draft', new_text: 'Reviewed' }] }],
                 ...[
                   'docs/needs-human.md',
                   'docs/denied.md',

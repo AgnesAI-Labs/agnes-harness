@@ -137,8 +137,8 @@ describe('edit through the memory provider with a hidden paragraph', () => {
     const result = await run({
       path: index,
       edits: [
-        { oldText: 'Use pnpm.', newText: 'Use pnpm 10.' },
-        { oldText: 'Bottom line.', newText: 'Bottom line.\n\n<!-- expires_at: 2020-01-01 -->\nUpdated.' },
+        { old_text: 'Use pnpm.', new_text: 'Use pnpm 10.' },
+        { old_text: 'Bottom line.', new_text: 'Bottom line.\n\n<!-- expires_at: 2020-01-01 -->\nUpdated.' },
       ],
     })
     expect(result).toMatchObject({ isError: false })
@@ -162,10 +162,10 @@ describe('edit through the memory provider with a hidden paragraph', () => {
       const result = await run({
         path: index,
         edits: [
-          { oldText: 'Use pnpm.', newText: 'Use pnpm 10.' },
+          { old_text: 'Use pnpm.', new_text: 'Use pnpm 10.' },
           {
-            oldText: 'Bottom line.',
-            newText:
+            old_text: 'Bottom line.',
+            new_text:
               code === 'MEMORY_MARKER_CHANGED'
                 ? block('rvisible001', 'Bottom line.')
                 : 'Bottom line, updated.',
@@ -206,8 +206,8 @@ describe('edit through the memory provider with a hidden paragraph', () => {
             : {
                 path: index,
                 edits: [
-                  { oldText: 'Use pnpm.', newText: 'Use pnpm 10.' },
-                  { oldText: 'Bottom line.', newText: 'Edited bottom.' },
+                  { old_text: 'Use pnpm.', new_text: 'Use pnpm 10.' },
+                  { old_text: 'Bottom line.', new_text: 'Edited bottom.' },
                 ],
               },
           session,
@@ -248,7 +248,7 @@ describe('edit through the memory provider with a hidden paragraph', () => {
     const { run, index } = await setup(`${block('rvisible001', 'Prefer small PRs.')}Use pnpm.\n`)
     const result = await run({
       path: index,
-      edits: [{ oldText: 'Prefer small PRs.', newText: 'Prefer small, reviewed PRs.' }],
+      edits: [{ old_text: 'Prefer small PRs.', new_text: 'Prefer small, reviewed PRs.' }],
     })
     expect(result).toMatchObject({ isError: false })
     expect(await readFile(index, 'utf8')).toBe(
@@ -260,7 +260,7 @@ describe('edit through the memory provider with a hidden paragraph', () => {
     const { run, index } = await setup()
     const result = await run({
       path: index,
-      edits: [{ oldText: 'HIDDEN-PARAGRAPH-BODY', newText: 'x' }],
+      edits: [{ old_text: 'HIDDEN-PARAGRAPH-BODY', new_text: 'x' }],
     })
     expect(result).toMatchObject({ isError: true })
     expect(await readFile(index, 'utf8')).toBe(STORED)
@@ -277,10 +277,10 @@ describe('edit through the memory provider with a hidden paragraph', () => {
         throw error
       }
       await expect(writeTool.execute({ path, content: 'new' }, ctx)).rejects.toBe(error)
-      const edit = () => editTool.execute({ path, edits: [{ oldText: 'old', newText: 'new' }] }, ctx)
+      const edit = () => editTool.execute({ path, edits: [{ old_text: 'old', new_text: 'new' }] }, ctx)
       await expect(edit()).rejects.toMatchObject({
         code,
-        message: expect.stringContaining('"written":"unknown"'),
+        message: expect.stringContaining('may have written partial content'),
       })
       ctx.fs.write = async () => {
         throw Object.assign(new Error('hidden'), {
@@ -323,7 +323,7 @@ describe('edit through the memory provider with a hidden paragraph', () => {
       const result = await run(
         name === 'write'
           ? { path: index, content: stored.replace('Use pnpm.', 'Use npm.') }
-          : { path: index, edits: [{ oldText: 'Use pnpm.', newText: 'Use npm.' }] },
+          : { path: index, edits: [{ old_text: 'Use pnpm.', new_text: 'Use npm.' }] },
         provider,
       )
       expect(result).toMatchObject({ isError: true, code: 'TOOL_OUTCOME_UNKNOWN' })
@@ -347,7 +347,7 @@ describe('edit through the memory provider with a hidden paragraph', () => {
     const result = await run(
       name === 'write'
         ? { path: index, content: human.replace(oldText, newText) }
-        : { path: index, edits: [{ oldText, newText }] },
+        : { path: index, edits: [{ old_text: oldText, new_text: newText }] },
     )
     expect(result).toMatchObject({
       code: 'TOOL_REJECTED_BEFORE_EFFECT',

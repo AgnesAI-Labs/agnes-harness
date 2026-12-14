@@ -456,7 +456,7 @@ const editNode = (args: unknown, over: Partial<typeof node> = {}): typeof node =
   resultPreview: '{"path":"a.ts","bytes":3}',
   ...over,
 })
-const editArgs = { path: 'a.ts', edits: [{ oldText: 'one\ntwo', newText: 'one\n2\nthree' }] }
+const editArgs = { path: 'a.ts', edits: [{ old_text: 'one\ntwo', new_text: 'one\n2\nthree' }] }
 
 it('previews a result by screen rows: wide characters wrap first, then three rows and a remainder', () => {
   const wide = '中'.repeat(30) // 60 columns: three rows at width 24 (inner 20)

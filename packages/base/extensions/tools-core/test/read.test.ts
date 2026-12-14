@@ -1,4 +1,5 @@
 import { checkToolDef } from '@agnes/extension-api'
+import { Value } from '@sinclair/typebox/value'
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 import { type FakeToolContext, fakeToolContext } from '../../../testkit/tool-context.js'
@@ -13,6 +14,9 @@ import { MAX_ARTIFACT_READ_BYTES, MAX_READ_BYTES, readTool } from '../src/tools/
 
 const textOf = (r: { content: { type: string }[] }): string =>
   (r.content[0] as { type: 'text'; text: string }).text
+
+/** The page without the header line that names the source and the range. */
+const rowsOf = (r: { content: { type: string }[] }): string => textOf(r).replace(/^.*\n/, '')
 
 describe('read attachments', () => {
   it.each([
@@ -74,9 +78,10 @@ describe('read attachments', () => {
       expect(result.isError === true).toBe(rejected)
       if (['Office archive', 'PDF with a misleading MIME', 'archive'].includes(_label as string))
         expect(textOf(result)).toContain('document-reading tool')
-      if (_label === 'UTF-8' || _label === 'UTF-16') expect(textOf(result)).toBe('2\t第二行')
-      if (_label === 'CSV with an Excel MIME') expect(textOf(result)).toBe('2\t兔子,2')
-      if (_label === 'TSV with an Excel MIME') expect(textOf(result)).toBe('2\t兔子\t2')
+      const more = '\n[1 more lines; continue with offset=3]'
+      if (_label === 'UTF-8' || _label === 'UTF-16') expect(rowsOf(result)).toBe(`2\t第二行${more}`)
+      if (_label === 'CSV with an Excel MIME') expect(rowsOf(result)).toBe(`2\t兔子,2${more}`)
+      if (_label === 'TSV with an Excel MIME') expect(rowsOf(result)).toBe(`2\t兔子\t2${more}`)
       expect(base.calls.read).toEqual([])
     },
   )
@@ -250,31 +255,165 @@ describe('read', () => {
     })
   })
 
-  it('returns numbered lines and honours offset/limit', async () => {
+  it('shows the model path, offset and limit, each described, and one static description', () => {
+    expect(Object.keys(readTool.modelParameters?.properties ?? {})).toEqual(['path', 'offset', 'limit'])
+    for (const field of Object.values(readTool.modelParameters?.properties ?? {}))
+      expect((field as { description?: string }).description).toBeTruthy()
+    expect(readTool.description).toContain('each line starts with its line number and a tab')
+    expect(readTool.description).not.toMatch(/session-|save_to|max_edge|artifact/)
+  })
+
+  it('returns numbered lines under a header naming the path and range, and honours offset/limit', async () => {
     const ctx = ctxOf({ files: { 'a.txt': 'l1\nl2\nl3\nl4' } })
     const all = await readTool.execute({ path: 'a.txt' }, ctx)
-    expect(all.content[0]).toEqual({ type: 'text', text: '1\tl1\n2\tl2\n3\tl3\n4\tl4' })
+    expect(all.content[0]).toEqual({
+      type: 'text',
+      text: 'a.txt, lines 1-4 of 4\n1\tl1\n2\tl2\n3\tl3\n4\tl4',
+    })
     const part = await readTool.execute({ path: 'a.txt', offset: 2, limit: 2 }, ctx)
-    expect(part.content[0]).toEqual({ type: 'text', text: '2\tl2\n3\tl3' })
+    // A page ended by limit says where to continue, the same as one ended by the size of the output.
+    expect(textOf(part)).toBe('a.txt, lines 2-3 of 4\n2\tl2\n3\tl3\n[1 more lines; continue with offset=4]')
+    expect(textOf(await readTool.execute({ path: 'a.txt', offset: 3, limit: 2 }, ctx))).toBe(
+      'a.txt, lines 3-4 of 4\n3\tl3\n4\tl4',
+    )
+  })
+
+  it('stops a page at 2,000 lines when no limit is given', async () => {
+    const ctx = ctxOf({ outputMaxBytes: 65536, files: { 'a.txt': 'x\n'.repeat(2500) } })
+    const page = textOf(await readTool.execute({ path: 'a.txt' }, ctx))
+    expect(page.startsWith('a.txt, lines 1-2000 of 2500\n')).toBe(true)
+    expect(page.endsWith('\n[500 more lines; continue with offset=2001]')).toBe(true)
+  })
+
+  it('counts a negative offset from the end', async () => {
+    const ctx = ctxOf({ files: { 'a.txt': 'l1\nl2\nl3\nl4\n' } })
+    expect(textOf(await readTool.execute({ path: 'a.txt', offset: -2 }, ctx))).toBe(
+      'a.txt, lines 3-4 of 4\n3\tl3\n4\tl4',
+    )
+    expect(textOf(await readTool.execute({ path: 'a.txt', offset: -3, limit: 1 }, ctx))).toBe(
+      'a.txt, lines 2-2 of 4\n2\tl2\n[2 more lines; continue with offset=3]',
+    )
+    // Further back than the file is long is the whole file.
+    expect(rowsOf(await readTool.execute({ path: 'a.txt', offset: -99 }, ctx))).toBe(
+      '1\tl1\n2\tl2\n3\tl3\n4\tl4',
+    )
+  })
+
+  it('takes offset and limit written as strings, and still refuses what is not a number', async () => {
+    const ctx = ctxOf({ files: { 'a.txt': 'l1\nl2\nl3\nl4' } })
+    const args = { path: 'a.txt', offset: '2', limit: '1' }
+    expect(Value.Check(readTool.parameters, args)).toBe(true)
+    expect(rowsOf(await readTool.execute(args, ctx))).toBe('2\tl2\n[2 more lines; continue with offset=3]')
+    expect(rowsOf(await readTool.execute({ path: 'a.txt', offset: '-1' }, ctx))).toBe('4\tl4')
+    for (const bad of [{ offset: 'two' }, { limit: '0' }, { limit: 0 }, { offset: 1.5 }, { limit: '' }])
+      expect(Value.Check(readTool.parameters, { path: 'a.txt', ...bad })).toBe(false)
   })
 
   it('treats a trailing newline as ending the last line, not starting an empty one', async () => {
     const ctx = ctxOf({ files: { 'a.txt': 'l1\nl2\n', 'b.txt': 'l1\nl2\n\n' } })
-    expect(textOf(await readTool.execute({ path: 'a.txt' }, ctx))).toBe('1\tl1\n2\tl2')
+    expect(rowsOf(await readTool.execute({ path: 'a.txt' }, ctx))).toBe('1\tl1\n2\tl2')
     // A genuinely blank final line is still shown; only the terminator is dropped.
-    expect(textOf(await readTool.execute({ path: 'b.txt' }, ctx))).toBe('1\tl1\n2\tl2\n3\t')
+    expect(rowsOf(await readTool.execute({ path: 'b.txt' }, ctx))).toBe('1\tl1\n2\tl2\n3\t')
   })
 
-  it('keeps carriage returns instead of guessing at line endings', async () => {
-    const ctx = ctxOf({ files: { 'a.txt': 'l1\r\nl2\r\n' } })
-    expect(textOf(await readTool.execute({ path: 'a.txt' }, ctx))).toBe('1\tl1\r\n2\tl2\r')
+  it('leaves the carriage return of a CRLF line ending out of what it shows', async () => {
+    const ctx = ctxOf({ files: { 'a.txt': 'l1\r\nl2\r\n', 'b.txt': 'in\rside\r\n' } })
+    const r = await readTool.execute({ path: 'a.txt' }, ctx)
+    expect(rowsOf(r)).toBe('1\tl1\n2\tl2')
+    expect(r.structured).toMatchObject({ sourceObservation: { viewComplete: true } })
+    // Only the one that ends the line: a carriage return inside a line is content.
+    expect(rowsOf(await readTool.execute({ path: 'b.txt' }, ctx))).toBe('1\tin\rside')
   })
 
-  it('reports a range past the end of the file instead of returning nothing', async () => {
-    const ctx = ctxOf({ files: { 'a.txt': 'l1\nl2' } })
+  it('answers an offset past the end with the closing lines and the total, not an error', async () => {
+    const ctx = ctxOf({
+      files: { 'a.txt': 'l1\nl2', 'long.txt': Array.from({ length: 250 }, (_, i) => `r${i + 1}`).join('\n') },
+    })
     const r = await readTool.execute({ path: 'a.txt', offset: 9 }, ctx)
     expect(r.isError).toBeUndefined()
-    expect(textOf(r)).toBe('[no lines at offset 9; the file has 2 lines]')
+    expect(textOf(r)).toBe(
+      'a.txt, lines 1-2 of 2\n[offset 9 is past the end; the file has 2 lines, shown from line 1]\n1\tl1\n2\tl2',
+    )
+    const long = textOf(await readTool.execute({ path: 'long.txt', offset: 251 }, ctx))
+    expect(long.startsWith('long.txt, lines 151-250 of 250\n[offset 251 is past the end;')).toBe(true)
+    expect(long.endsWith('\n250\tr250')).toBe(true)
+    expect(long).toContain('\n151\tr151\n')
+    expect(long).not.toContain('\n150\tr150\n')
+  })
+
+  it('lists a directory: a header, one entry per line, marks for kinds, paging and no denied names', async () => {
+    const ctx = ctxOf({
+      files: { 'src/lib/x.ts': '', 'src/index.ts': '', 'src/b.ts': '', 'secrets/key.txt': '', 'top.txt': '' },
+      entries: { '/work/proj/src': [{ name: 'link', kind: 'symlink' }] },
+    })
+    const listed = await readTool.execute({ path: 'src' }, ctx)
+    expect(listed.isError).toBeUndefined()
+    expect(textOf(listed)).toBe('src/, entries 1-4 of 4\nb.ts\nindex.ts\nlib/\nlink@')
+    expect(textOf(await readTool.execute({ path: 'src/', offset: 2, limit: 2 }, ctx))).toBe(
+      'src/, entries 2-3 of 4\nindex.ts\nlib/\n[1 more entries; continue with offset=4]',
+    )
+    expect(textOf(await readTool.execute({ path: 'src', offset: -1 }, ctx))).toBe(
+      'src/, entries 4-4 of 4\nlink@',
+    )
+    const root = textOf(await readTool.execute({ path: '/work/proj' }, ctx))
+    expect(root).toBe(
+      '/work/proj/, entries 1-2 of 2\nsrc/\ntop.txt\n[1 entries not listed: denied by policy]',
+    )
+    const denied = await readTool.execute({ path: 'secrets' }, ctx)
+    expect(denied.isError).toBe(true)
+    expect(textOf(denied)).toContain('denied by policy')
+    expect(textOf(denied)).not.toContain('key.txt')
+    const outside = await readTool.execute(
+      { path: '/elsewhere' },
+      ctxOf({ files: { '/elsewhere/a.txt': '' } }),
+    )
+    expect(outside.details).toMatchObject({ code: 'FS_OUTSIDE_WORKSPACE' })
+    expect(textOf(outside)).not.toContain('a.txt')
+  })
+
+  it('shows 500 directory entries when no limit is given', async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 501 }, (_, i) => [`d/f${String(i).padStart(3, '0')}.txt`, '']),
+    )
+    const page = textOf(await readTool.execute({ path: 'd' }, ctxOf({ outputMaxBytes: 65536, files })))
+    expect(page.startsWith('d/, entries 1-500 of 501\n')).toBe(true)
+    expect(page.endsWith('\nf499.txt\n[1 more entries; continue with offset=501]')).toBe(true)
+  })
+
+  it('names the resolved path of a missing file, close names beside it, and what to do next', async () => {
+    const ctx = ctxOf({
+      files: {
+        'src/config.ts': '',
+        'src/config.test.ts': '',
+        'src/confg.ts': '',
+        'src/zzz.ts': '',
+        'src/unrelated.md': '',
+        'secrets/token.txt': '',
+      },
+    })
+    const next =
+      'Do not look for it outside the workspace; if none of these is the file, search with rg --files.'
+    const near = textOf(await readTool.execute({ path: 'src/confg.tsx' }, ctx))
+    expect(near).toBe(
+      `read failed (ENOENT): /work/proj/src/confg.tsx does not exist. Similar names in /work/proj/src: confg.ts, config.ts. ${next}`,
+    )
+    // A missing directory names the nearest level that exists and what is close to the missing one.
+    const deep = textOf(await readTool.execute({ path: 'scr/deep/config.ts' }, ctx))
+    expect(deep).toContain('/work/proj/scr/deep/config.ts does not exist.')
+    expect(deep).toContain('The nearest existing directory is /work/proj. Similar names in /work/proj: src.')
+    expect(deep.endsWith(next)).toBe(true)
+    // Names the path-deny rules refuse are never offered, beside the path or under a denied one.
+    expect(textOf(await readTool.execute({ path: 'secret' }, ctx))).not.toContain('secrets')
+    const inside = textOf(await readTool.execute({ path: 'secrets/token.tx' }, ctx))
+    expect(inside).not.toContain('token.txt')
+    expect(inside.endsWith(next)).toBe(true)
+    const outside = textOf(
+      await readTool.execute(
+        { path: '/elsewhere/nope.txt' },
+        ctxOf({ files: { '/elsewhere/note.txt': '' } }),
+      ),
+    )
+    expect(outside).not.toContain('note.txt')
   })
 
   it('reports missing file and binary file as errors', async () => {
@@ -285,13 +424,14 @@ describe('read', () => {
     const bin = await readTool.execute({ path: 'b.bin' }, ctx)
     expect(bin.isError).toBe(true)
     expect(bin.details).toMatchObject({ code: 'FS_BINARY' })
-    expect(bin.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('binary') })
-    expect(textOf(bin)).toContain('5 bytes')
+    expect(textOf(bin)).toBe(
+      'binary file (5 bytes, unrecognized format); read shows text only. Inspect it in the shell with file or xxd.',
+    )
+    const pdf = ctxOf({ files: { 'doc.pdf': '%PDF-1.7\n\u0000' } })
+    expect(textOf(await readTool.execute({ path: 'doc.pdf' }, pdf))).toContain('(10 bytes, PDF document)')
   })
 
   it.each([
-    ['ENOENT', 'path does not exist', 'use ls/find'],
-    ['EISDIR', 'directory', 'use ls'],
     ['ENOTDIR', 'not a directory', 'correct the path'],
     ['EACCES', 'permission denied', 'accessible path'],
     ['E_FS_DENIED', 'denied by file policy', 'allowed path'],
@@ -314,7 +454,7 @@ describe('read', () => {
     const result = await readTool.execute({ path }, ctxOf())
     expect(result.details).toMatchObject({ code: 'ENOENT' })
     expect(textOf(result)).toContain(path)
-    expect(textOf(result)).toContain('path does not exist')
+    expect(textOf(result)).toContain('does not exist')
     expect(textOf(result)).not.toContain('REDACTED')
     // A credential shape in the path is still withheld, digest segment or not.
     const leaky = await readTool.execute({ path: `${digest}/sk-live-abcdefghijklmnop.md` }, ctxOf())
@@ -377,11 +517,11 @@ describe('read', () => {
     const first = textOf(observed)
     expect(byteLength(first)).toBeLessThanOrEqual(outputLimits(8192).maxBytes)
     expect(first).not.toContain('[truncated')
-    const next = Number(/call read again with offset=(\d+) to continue\]$/.exec(first)?.[1])
+    const next = Number(/more lines; continue with offset=(\d+)\]$/.exec(first)?.[1])
     // The next page starts at the line after the last one shown: nothing is lost in between.
     expect(first).toContain(`${next - 1}\trow ${next - 1} `)
-    expect(textOf(await readTool.execute({ path: 'long.txt', offset: next, limit: 1 }, ctx))).toBe(
-      `${next}\t${lines[next - 1]}`,
+    expect(rowsOf(await readTool.execute({ path: 'long.txt', offset: next, limit: 1 }, ctx))).toContain(
+      `${next}\t${lines[next - 1]}\n[`,
     )
     expect(ctx.calls.artifacts).toHaveLength(0)
     // The page is as large as the context allows, not a fixed 8 KiB.
@@ -434,7 +574,7 @@ describe('read of an artifact the output guard stored', () => {
           .filter((l) => /^\d+\t/.test(l))
           .map((l) => l.replace(/^\d+\t/, '')),
       )
-      const next = /offset=(\d+) to continue\]$/.exec(text)
+      const next = /continue with offset=(\d+)\]$/.exec(text)
       if (!next) return rows
       offset = Number(next[1])
     }
@@ -457,9 +597,11 @@ describe('read of an artifact the output guard stored', () => {
   it('honours offset and limit and reports a range past the end', async () => {
     const ctx = ctxOf()
     const path = await store(ctx, 'a\nb\nc\nd')
-    expect(textOf(await readTool.execute({ path, offset: 2, limit: 2 }, ctx))).toBe('2\tb\n3\tc')
-    expect(textOf(await readTool.execute({ path, offset: 9 }, ctx))).toBe(
-      '[no lines at offset 9; the artifact has 4 lines]',
+    expect(textOf(await readTool.execute({ path, offset: 2, limit: 2 }, ctx))).toBe(
+      `${path}, lines 2-3 of 4\n2\tb\n3\tc\n[1 more lines; continue with offset=4]`,
+    )
+    expect(rowsOf(await readTool.execute({ path, offset: 9 }, ctx))).toBe(
+      '[offset 9 is past the end; the artifact has 4 lines, shown from line 1]\n1\ta\n2\tb\n3\tc\n4\td',
     )
   })
 

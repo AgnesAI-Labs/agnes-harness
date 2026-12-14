@@ -180,7 +180,7 @@ for (const locale of ['en', 'zh-CN'])
       for (const command of [
         `call read ${JSON.stringify({ path })}`,
         `call write ${JSON.stringify({ path, content: 'Forbidden replacement' })}`,
-        `call edit ${JSON.stringify({ path, edits: [{ oldText: 'precise', newText: 'forbidden' }] })}`,
+        `call edit ${JSON.stringify({ path, edits: [{ old_text: 'precise', new_text: 'forbidden' }] })}`,
       ]) {
         // Declared paths are refused by Core preflight before the file tool executes.
         const refused = await send(command)

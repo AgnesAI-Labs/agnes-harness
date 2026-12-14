@@ -52,9 +52,10 @@ export async function fsFailure(
 ): Promise<ToolResult> {
   const code = failureCode(error, 'FS_OPERATION_FAILED')
   const reasons: Record<string, string> = {
-    ENOENT: 'path does not exist; use ls/find to locate it or create a new file with write',
-    ENOTDIR: 'a path component is not a directory; use ls on its parent and correct the path',
-    EISDIR: 'path is a directory; use ls, then choose a file',
+    ENOENT:
+      'path does not exist; read its parent directory to check the name, or create a new file with write',
+    ENOTDIR: 'a path component is not a directory; read its parent directory and correct the path',
+    EISDIR: 'path is a directory; read it to list its entries, then choose a file',
     EACCES: 'permission denied; choose an accessible path or ask the user to adjust access',
     EPERM: 'permission denied; choose an accessible path or ask the user to adjust access',
     E_FS_DENIED:

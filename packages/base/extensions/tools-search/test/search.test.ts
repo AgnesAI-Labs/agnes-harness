@@ -579,7 +579,7 @@ describe('grep in an artifact the output guard stored', () => {
     expect(textOf(await grepTool.execute({ pattern: 'NEEDLE', literal: true, path: folded }, ctx))).toMatch(
       /:2:a+/,
     )
-    expect(textOf(await readTool.execute({ path: folded, offset: 2, limit: 1 }, ctx))).toMatch(/^2\ta+/)
+    expect(textOf(await readTool.execute({ path: folded, offset: 2, limit: 1 }, ctx))).toMatch(/\n2\ta+/)
     // Past the byte ceiling nothing was searched, and a bare "no matches" would claim otherwise.
     const large = await store(ctx, `${'a\n'.repeat(MAX_READ_BYTES / 2 + 10)}NEEDLE\n`)
     expect(textOf(await grepTool.execute({ pattern: 'NEEDLE', path: large }, ctx))).toContain(

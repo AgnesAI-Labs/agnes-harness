@@ -176,7 +176,7 @@ describe('Task 5 production workspace acceptance', () => {
       { name: 'read', args: { path } },
       { name: 'write', args: { path, content: 'after' } },
       { name: 'read', args: { path } },
-      { name: 'edit', args: { path, edits: [{ oldText: 'after', newText: 'edited' }] } },
+      { name: 'edit', args: { path, edits: [{ old_text: 'after', new_text: 'edited' }] } },
       { name: 'ls', args: { path: outside } },
       { name: 'find', args: { path: outside, pattern: '*.txt' } },
       { name: 'grep', args: { path: outside, pattern: 'edited' } },

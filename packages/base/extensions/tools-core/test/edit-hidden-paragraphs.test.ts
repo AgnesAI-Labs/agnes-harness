@@ -85,7 +85,7 @@ describe('edit on a memory file that hides paragraphs', () => {
       const { ctx, calls } = await observed({ writeCode: code, unattested: true })
       const path = 'memory/MEMORY.md'
       await expect(
-        editTool.execute({ path, edits: [{ oldText: 'alpha', newText: 'delta' }] }, ctx),
+        editTool.execute({ path, edits: [{ old_text: 'alpha', new_text: 'delta' }] }, ctx),
       ).rejects.toMatchObject({ code })
       await expect(
         writeTool.execute({ path, content: `alpha line\nbeta line\n${NOTICE}gamma changed\n` }, ctx),
@@ -100,14 +100,14 @@ describe('edit on a memory file that hides paragraphs', () => {
       {
         path: 'memory/MEMORY.md',
         edits: [
-          { oldText: 'alpha line', newText: 'alpha changed' },
-          { oldText: 'gamma line', newText: 'gamma changed' },
+          { old_text: 'alpha line', new_text: 'alpha changed' },
+          { old_text: 'gamma line', new_text: 'gamma changed' },
         ],
       },
       ctx,
     )
     expect(result.isError).toBeUndefined()
-    expect(textOf(result)).toContain('applied 2 edit(s)')
+    expect(textOf(result)).toContain('applied 2 edits')
     expect(calls).toEqual([
       ['alpha line', 'alpha changed'],
       ['gamma line', 'gamma changed'],
@@ -118,7 +118,7 @@ describe('edit on a memory file that hides paragraphs', () => {
   it('falls back as well when the rewrite would change the text of a managed paragraph', async () => {
     const { ctx, calls, stored } = await observed({ writeCode: 'MEMORY_PARAGRAPH_TEXT_CHANGED' })
     const result = await editTool.execute(
-      { path: 'memory/MEMORY.md', edits: [{ oldText: 'alpha line', newText: 'alpha changed' }] },
+      { path: 'memory/MEMORY.md', edits: [{ old_text: 'alpha line', new_text: 'alpha changed' }] },
       ctx,
     )
     expect(result.isError).toBeUndefined()
@@ -132,8 +132,8 @@ describe('edit on a memory file that hides paragraphs', () => {
       {
         path: 'memory/MEMORY.md',
         edits: [
-          { oldText: 'alpha line', newText: 'alpha step' },
-          { oldText: 'alpha step', newText: 'alpha final' },
+          { old_text: 'alpha line', new_text: 'alpha step' },
+          { old_text: 'alpha step', new_text: 'alpha final' },
         ],
       },
       ctx,
@@ -146,12 +146,12 @@ describe('edit on a memory file that hides paragraphs', () => {
   it('keeps what the session knows of the file, so a later edit needs no new read', async () => {
     const { ctx } = await observed()
     const first = await editTool.execute(
-      { path: 'memory/MEMORY.md', edits: [{ oldText: 'alpha line', newText: 'alpha 2' }] },
+      { path: 'memory/MEMORY.md', edits: [{ old_text: 'alpha line', new_text: 'alpha 2' }] },
       ctx,
     )
     expect(first.isError).toBeUndefined()
     const second = await editTool.execute(
-      { path: 'memory/MEMORY.md', edits: [{ oldText: 'beta line', newText: 'beta 2' }] },
+      { path: 'memory/MEMORY.md', edits: [{ old_text: 'beta line', new_text: 'beta 2' }] },
       ctx,
     )
     expect(second.isError).toBeUndefined()
@@ -164,8 +164,8 @@ describe('edit on a memory file that hides paragraphs', () => {
       {
         path: 'memory/MEMORY.md',
         edits: [
-          { oldText: 'alpha line', newText: 'alpha changed' },
-          { oldText: 'not in the view', newText: 'x' },
+          { old_text: 'alpha line', new_text: 'alpha changed' },
+          { old_text: 'not in the view', new_text: 'x' },
         ],
       },
       ctx,
@@ -179,7 +179,7 @@ describe('edit on a memory file that hides paragraphs', () => {
   it('cannot match text that only exists inside the hidden paragraph', async () => {
     const { ctx, calls } = await observed()
     const result = await editTool.execute(
-      { path: 'memory/MEMORY.md', edits: [{ oldText: 'SECRET-HIDDEN-TEXT', newText: 'x' }] },
+      { path: 'memory/MEMORY.md', edits: [{ old_text: 'SECRET-HIDDEN-TEXT', new_text: 'x' }] },
       ctx,
     )
     expect(result.isError).toBe(true)
@@ -199,9 +199,9 @@ describe('edit on a memory file that hides paragraphs', () => {
       {
         path: 'memory/MEMORY.md',
         edits: [
-          { oldText: 'alpha line', newText: 'alpha changed' },
-          { oldText: 'beta line', newText: 'beta changed' },
-          { oldText: 'gamma line', newText: 'gamma changed' },
+          { old_text: 'alpha line', new_text: 'alpha changed' },
+          { old_text: 'beta line', new_text: 'beta changed' },
+          { old_text: 'gamma line', new_text: 'gamma changed' },
         ],
       },
       ctx,
@@ -238,8 +238,8 @@ describe('edit on a memory file that hides paragraphs', () => {
     async ({ total, index, applied, notApplied }) => {
       const { ctx, stored } = await observed({ failMetadataAt: index + 1 })
       const edits = ['alpha', 'beta', 'gamma'].slice(0, total).map((word) => ({
-        oldText: `${word} line`,
-        newText: `${word} changed`,
+        old_text: `${word} line`,
+        new_text: `${word} changed`,
       }))
       const result = await editTool.execute({ path: 'memory/MEMORY.md', edits }, ctx)
       expect(result.isError).toBe(true)
@@ -268,9 +268,9 @@ describe('edit on a memory file that hides paragraphs', () => {
         {
           path: 'memory/MEMORY.md',
           edits: [
-            { oldText: 'alpha line', newText: 'alpha changed' },
-            { oldText: 'beta line', newText: 'beta changed' },
-            { oldText: 'gamma line', newText: 'gamma changed' },
+            { old_text: 'alpha line', new_text: 'alpha changed' },
+            { old_text: 'beta line', new_text: 'beta changed' },
+            { old_text: 'gamma line', new_text: 'gamma changed' },
           ],
         },
         ctx,
@@ -285,7 +285,7 @@ describe('edit on a memory file that hides paragraphs', () => {
     const before = stored()
     await expect(
       editTool.execute(
-        { path: 'memory/MEMORY.md', edits: [{ oldText: 'alpha line', newText: 'alpha changed' }] },
+        { path: 'memory/MEMORY.md', edits: [{ old_text: 'alpha line', new_text: 'alpha changed' }] },
         ctx,
       ),
     ).rejects.toMatchObject({ name: 'ToolPreEffectRefusal', code: 'MEMORY_APPROVAL_REJECTED' })
@@ -299,7 +299,7 @@ describe('edit on a memory file that hides paragraphs', () => {
       },
     })
     const result = await editTool.execute(
-      { path: 'memory/MEMORY.md', edits: [{ oldText: 'alpha line', newText: 'alpha changed' }] },
+      { path: 'memory/MEMORY.md', edits: [{ old_text: 'alpha line', new_text: 'alpha changed' }] },
       ctx,
     )
     expect(result.isError).toBe(true)
@@ -313,7 +313,7 @@ describe('edit on a memory file that hides paragraphs', () => {
     const { ctx } = await observed({ failCall: { 1: { message: leak } } })
     await expect(
       editTool.execute(
-        { path: 'memory/MEMORY.md', edits: [{ oldText: 'alpha line', newText: 'alpha changed' }] },
+        { path: 'memory/MEMORY.md', edits: [{ old_text: 'alpha line', new_text: 'alpha changed' }] },
         ctx,
       ),
     ).rejects.toThrow(/^FS_EDIT_REPLACE_FAILED: exact edit outcome unknown$/)
@@ -322,7 +322,7 @@ describe('edit on a memory file that hides paragraphs', () => {
   it('keeps the provider code when there is no exact replacement for a text change', async () => {
     const { ctx } = await observed({ withReplaceExact: false, writeCode: 'MEMORY_PARAGRAPH_TEXT_CHANGED' })
     const result = await editTool.execute(
-      { path: 'memory/MEMORY.md', edits: [{ oldText: 'alpha line', newText: 'alpha changed' }] },
+      { path: 'memory/MEMORY.md', edits: [{ old_text: 'alpha line', new_text: 'alpha changed' }] },
       ctx,
     )
     expect(result.details).toMatchObject({ code: 'MEMORY_PARAGRAPH_TEXT_CHANGED' })
@@ -332,7 +332,7 @@ describe('edit on a memory file that hides paragraphs', () => {
     const { ctx, stored } = await observed({ withReplaceExact: false })
     const before = stored()
     const result = await editTool.execute(
-      { path: 'memory/MEMORY.md', edits: [{ oldText: 'alpha line', newText: 'alpha changed' }] },
+      { path: 'memory/MEMORY.md', edits: [{ old_text: 'alpha line', new_text: 'alpha changed' }] },
       ctx,
     )
     expect(result.isError).toBe(true)
@@ -351,7 +351,10 @@ describe('edit on an ordinary file', () => {
       seen.push(args)
     }
     await readTool.execute({ path: 'a.txt' }, ctx)
-    const result = await editTool.execute({ path: 'a.txt', edits: [{ oldText: 'one', newText: 'ONE' }] }, ctx)
+    const result = await editTool.execute(
+      { path: 'a.txt', edits: [{ old_text: 'one', new_text: 'ONE' }] },
+      ctx,
+    )
     expect(result.isError).toBeUndefined()
     expect(seen).toEqual([])
     expect(new TextDecoder().decode(ctx.mem.files.get('/work/proj/a.txt'))).toBe('ONE\ntwo\n')
@@ -368,7 +371,7 @@ describe('edit on an ordinary file', () => {
       seen.push(args)
     }
     await readTool.execute({ path: 'a.txt' }, ctx)
-    const run = editTool.execute({ path: 'a.txt', edits: [{ oldText: 'one', newText: 'ONE' }] }, ctx)
+    const run = editTool.execute({ path: 'a.txt', edits: [{ old_text: 'one', new_text: 'ONE' }] }, ctx)
     if (code === 'EIO') await expect(run).rejects.toThrow('EIO')
     else expect((await run).details).toMatchObject({ code })
     expect(seen).toEqual([])

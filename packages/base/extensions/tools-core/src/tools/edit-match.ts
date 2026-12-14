@@ -49,12 +49,26 @@ function replacementLine(line: string, source: string, target: string, from?: st
   if (!removed) return prefix + line.trimStart()
 }
 
-// Only compare complete lines. Internal whitespace, quotes and relative block structure
-// carry meaning in source code. An empty search cannot establish an anchor.
-export function matchEdit(text: string, oldText: string, newText: string) {
+export type EditMatch = {
+  count: number
+  lines: number[]
+  at: number
+  oldText: string
+  newText: string
+  /** Set when the match needed more than whitespace: the success text names it. */
+  note?: string
+}
+
+const TOO_LARGE = (text: string, oldText: string) => text.length > 256 * 1024 || oldText.length > 8192
+
+// Layers 1 to 3. Exact text first; then complete lines, ignoring trailing whitespace; then complete
+// lines aligned on their common indentation, with the replacement aligned the same way. Internal
+// whitespace and relative block structure carry meaning in source code and are never ignored. An
+// empty search cannot establish an anchor.
+function matchLines(text: string, oldText: string, newText: string): EditMatch {
   const exact = matchLocations(text, oldText)
-  const result = { ...exact, at: text.indexOf(oldText), oldText, newText }
-  if (exact.count || !oldText.trim() || text.length > 256 * 1024 || oldText.length > 8192) return result
+  const result: EditMatch = { ...exact, at: text.indexOf(oldText), oldText, newText }
+  if (exact.count || !oldText.trim() || TOO_LARGE(text, oldText)) return result
   const endsLine = oldText.endsWith('\n')
   const wanted = oldText.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n')
   const rows = text.split('\n')
@@ -93,4 +107,61 @@ export function matchEdit(text: string, oldText: string, newText: string) {
     if (result.count) break
   }
   return result
+}
+
+const NUMBERED = /^[0-9]+\t/
+
+// Layer 4. `read` starts every line with its number and a tab. Text copied with them matches nothing,
+// so when every line of the search carries one, both the search and the replacement lose theirs.
+function withoutLineNumbers(
+  oldText: string,
+  newText: string,
+): { oldText: string; newText: string } | undefined {
+  const lines = oldText.split('\n')
+  if (lines.at(-1) === '') lines.pop()
+  if (!lines.length || !lines.every((line) => NUMBERED.test(line))) return undefined
+  const strip = (value: string) =>
+    value
+      .split('\n')
+      .map((line) => line.replace(NUMBERED, ''))
+      .join('\n')
+  return { oldText: strip(oldText), newText: strip(newText) }
+}
+
+// Layer 5. Each of these is replaced by one character, so an index in the folded text is the same
+// index in the original and the matched region can be cut out of the file as it stands.
+const FOLDS: readonly [RegExp, string][] = [
+  [/[\u2018\u2019\u201a\u201b\u2032]/g, "'"],
+  [/[\u201c\u201d\u201e\u201f\u2033]/g, '"'],
+  [/[\u2010-\u2015\u2212]/g, '-'],
+  [/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, ' '],
+]
+const fold = (value: string) => FOLDS.reduce((out, [from, to]) => out.replace(from, to), value)
+
+/**
+ * Where `oldText` is in `text`, by the first of five layers that finds it. A layer that finds it more
+ * than once ends the search as ambiguous: a later, looser layer never picks among the hits of an
+ * earlier one. The returned `oldText` is the region of the file to replace and `newText` what goes in
+ * its place; everything outside the region is left as it is.
+ */
+export function matchEdit(text: string, oldText: string, newText: string): EditMatch {
+  const direct = matchLines(text, oldText, newText)
+  if (direct.count || !oldText.trim() || TOO_LARGE(text, oldText)) return direct
+  const bare = withoutLineNumbers(oldText, newText)
+  if (bare?.oldText.trim()) {
+    const stripped = matchLines(text, bare.oldText, bare.newText)
+    if (stripped.count) return { ...stripped, note: 'removing line-number prefixes' }
+  }
+  const folded = fold(text)
+  const needle = fold(oldText)
+  const found = matchLocations(folded, needle)
+  if (!found.count) return direct
+  const at = folded.indexOf(needle)
+  return {
+    ...found,
+    at,
+    oldText: text.slice(at, at + needle.length),
+    newText,
+    note: 'normalizing quotes',
+  }
 }

@@ -30,8 +30,8 @@ export function diffInput(tool: string, args: unknown): DiffInput | undefined {
   if (tool !== 'edit' || !Array.isArray(a.edits)) return undefined
   const hunks = a.edits.flatMap((e: unknown): DiffHunk[] => {
     const r = record(e)
-    return typeof r?.oldText === 'string' && typeof r.newText === 'string'
-      ? [{ oldText: r.oldText, newText: r.newText }]
+    return typeof r?.old_text === 'string' && typeof r.new_text === 'string'
+      ? [{ oldText: r.old_text, newText: r.new_text }]
       : []
   })
   return hunks.length > 0 ? { path: a.path, wholeFile: false, hunks } : undefined

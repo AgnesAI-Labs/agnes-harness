@@ -7,12 +7,16 @@ const RECOVERY_HINT = {
   not_found:
     'Read the current range; later edits must target the intermediate content. Correct and resend the whole batch.',
   ambiguous:
-    'Include distinguishing surrounding lines so oldText matches exactly once; resend the whole batch.',
+    'Include distinguishing surrounding lines so old_text matches exactly once; resend the whole batch.',
   invalid_args: 'Check the requested path, text encoding and argument schema before retrying.',
   write_failed: 'Check write access and read the current file before retrying the batch.',
 }
 
-/** Index is zero-based; null means a file/batch-level failure, before a particular edit. */
+/**
+ * Index is zero-based; null means a file/batch-level failure, before a particular edit. The model
+ * reads the message, which already says what to do next. The category, index and hint are for
+ * programmatic callers and are not repeated in the content.
+ */
 export async function editFailure(
   ctx: ToolContext,
   code: string,
@@ -24,17 +28,11 @@ export async function editFailure(
 ): Promise<ToolResult> {
   const result = await toolFailure(ctx, code, message)
   const feedback = { category, index, written, hint: RECOVERY_HINT[category], ...extra }
-  return {
-    ...result,
-    // Standard model requests render content; structured also serves programmatic callers.
-    content: [...result.content, { type: 'text', text: JSON.stringify(feedback) }],
-    structured: feedback,
-    details: { code, ...feedback },
-  }
+  return { ...result, structured: feedback, details: { code, ...feedback } }
 }
 
 // Diagnostics never perform I/O or mutate text. Bound both input and candidate comparisons, even
-// for minified files or adversarial oldText. Exact replacement has its own unchanged semantics.
+// for minified files or adversarial old_text. Exact replacement has its own unchanged semantics.
 const MAX_FILE = 256 * 1024
 const MAX_NEEDLE = 8192
 const MAX_LINES = 20000
@@ -78,11 +76,11 @@ function grams(s: string): Set<string> {
 
 export function mismatchFeedback(text: string, oldText: string): string {
   if (text.length > MAX_FILE || oldText.length > MAX_NEEDLE)
-    return 'Candidate scan skipped (limit: 256 Ki characters per file, 8192 per oldText); use grep to locate the block, then read a small range.'
+    return 'Candidate scan skipped (limit: 256 Ki characters per file, 8192 per old_text); locate the block with a shell search, then read a small range.'
   const lines = text.split('\n')
   const wanted = oldText.split('\n')
   if (lines.length > MAX_LINES || wanted.length > 80)
-    return 'Candidate scan skipped (limit: 20000 file lines, 80 oldText lines); use grep, then read a small range.'
+    return 'Candidate scan skipped (limit: 20000 file lines, 80 old_text lines); locate the block with a shell search, then read a small range.'
   // Prefer an informative line over a common opener such as `if (` or `{`.
   const anchors = wanted.map(grams)
   const anchor = anchors.reduce((best, value, i) => (value.size > (anchors[best]?.size ?? 0) ? i : best), 0)
@@ -101,7 +99,7 @@ export function mismatchFeedback(text: string, oldText: string): string {
     if (candidates.length > MAX_CANDIDATES) candidates.pop()
   }
   if (!candidates.length)
-    return 'No close candidate found; use grep for a distinctive fragment, then read its surrounding lines.'
+    return 'No close candidate found; search for a distinctive fragment in the shell, then read its surrounding lines.'
   // Rank retained regions by the whole block too, so equal anchors with different surroundings
   // do not put unrelated blocks ahead of a close candidate. Only 12 bounded windows reach here.
   const blockTokens = grams(oldText)
@@ -131,5 +129,5 @@ export function mismatchFeedback(text: string, oldText: string): string {
       .join('\n')
     return `Candidate at line ${start + 1}: ${cause}. Actual text (JSON-escaped):\n${excerpt}`
   })
-  return `${reports.join('\n')}\nRead the indicated range if clipped; copy actual text exactly, without line numbers or JSON escaping, into oldText.`
+  return `${reports.join('\n')}\nRead the indicated range if clipped; copy actual text exactly, without line numbers or JSON escaping, into old_text.`
 }

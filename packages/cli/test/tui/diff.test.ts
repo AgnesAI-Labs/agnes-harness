@@ -21,8 +21,8 @@ it('diffs every edit of a call as its own hunk and counts the changed lines', ()
   const args = {
     path: 'a.ts',
     edits: [
-      { oldText: 'one\ntwo\nthree', newText: 'one\n2\nthree\nfour' },
-      { oldText: 'x', newText: 'y' },
+      { old_text: 'one\ntwo\nthree', new_text: 'one\n2\nthree\nfour' },
+      { old_text: 'x', new_text: 'y' },
     ],
   }
   const rows = draw('edit', args)
@@ -48,7 +48,7 @@ it('shows a write as all additions and ignores other tools and malformed argumen
     ' 2 + b',
   ])
   expect(diffInput('read', { path: 'a' })).toBeUndefined()
-  expect(diffInput('edit', { path: 'a', edits: [{ oldText: 1 }] })).toBeUndefined()
+  expect(diffInput('edit', { path: 'a', edits: [{ old_text: 1 }] })).toBeUndefined()
   expect(diffInput('write', 'nope')).toBeUndefined()
 })
 
@@ -56,7 +56,7 @@ it('folds long unchanged runs to three lines beside each change', () => {
   const rows = draw('edit', {
     path: 'a',
     edits: [
-      { oldText: `${lines(20)}\nOLD\n${lines(9, 'z')}`, newText: `${lines(20)}\nNEW\n${lines(9, 'z')}` },
+      { old_text: `${lines(20)}\nOLD\n${lines(9, 'z')}`, new_text: `${lines(20)}\nNEW\n${lines(9, 'z')}` },
     ],
   }).map((r) => r.trimEnd())
   expect(rows).toEqual([
@@ -74,7 +74,7 @@ it('folds long unchanged runs to three lines beside each change', () => {
   ])
   // A short run stays whole.
   expect(
-    draw('edit', { path: 'a', edits: [{ oldText: `${lines(8)}\nA`, newText: `${lines(8)}\nB` }] }),
+    draw('edit', { path: 'a', edits: [{ old_text: `${lines(8)}\nA`, new_text: `${lines(8)}\nB` }] }),
   ).toHaveLength(11)
 })
 
@@ -82,7 +82,7 @@ it('falls back to replacing the block for oversize hunks instead of hanging', ()
   const start = Date.now()
   const rows = draw('edit', {
     path: 'big',
-    edits: [{ oldText: lines(2000, 'o'), newText: lines(2000, 'n') }],
+    edits: [{ old_text: lines(2000, 'o'), new_text: lines(2000, 'n') }],
   })
   expect(Date.now() - start).toBeLessThan(3000)
   expect(rows[0]).toContain('+2000 -2000')
@@ -103,7 +103,12 @@ it('spells out bidi and zero-width characters in diff lines and keeps word marks
   const ansi = new TuiTheme('dark').ansi(createAnsi('256'))
   const mark = (s: string) => ansi.bold(ansi.underline(s))
   const edit = (oldText: string, newText: string) =>
-    renderDiff(diffInput('edit', { path: 'a', edits: [{ oldText, newText }] }) as never, 600, ansi, 'en')
+    renderDiff(
+      diffInput('edit', { path: 'a', edits: [{ old_text: oldText, new_text: newText }] }) as never,
+      600,
+      ansi,
+      'en',
+    )
   const rows = edit('if (user\u202E\u2066 == "admin") {', 'if (user\u202E\u2066 == "root") {').join('\n')
   expect(rows).not.toMatch(/[\u202E\u2066]/)
   expect(rows).toContain('user\\u{202E}\\u{2066} == "')
@@ -112,19 +117,19 @@ it('spells out bidi and zero-width characters in diff lines and keeps word marks
 
 it('paints removals and additions with the danger and success tones', () => {
   const ansi = new TuiTheme('dark').ansi(createAnsi('256'))
-  const input = diffInput('edit', { path: 'a', edits: [{ oldText: 'x', newText: 'y' }] })
+  const input = diffInput('edit', { path: 'a', edits: [{ old_text: 'x', new_text: 'y' }] })
   const rows = renderDiff(input as never, 40, ansi, 'en')
   expect(rows[1]).toContain(ansi.fg('danger', ' 1 - x'))
   expect(rows[2]).toContain(ansi.fg('success', ' 1 + y'))
 })
 
 it('computes the ops of a call once however often it is drawn, and spends one budget across its hunks', () => {
-  const edits = [{ oldText: 'p\nq', newText: 'p\nr' }]
+  const edits = [{ old_text: 'p\nq', new_text: 'p\nr' }]
   const before = diffWork.hunks
   for (const width of [40, 60, 40]) draw('edit', { path: 'same.ts', edits }, width)
   expect(diffWork.hunks - before).toBe(1)
   // Three hunks of 1000 x 1000 lines: the first two fit 2.5M cells together, the third falls back.
-  const hunk = (tag: string) => ({ oldText: lines(1000, `${tag}o`), newText: lines(1000, `${tag}n`) })
+  const hunk = (tag: string) => ({ old_text: lines(1000, `${tag}o`), new_text: lines(1000, `${tag}n`) })
   const many = { path: 'many', edits: [hunk('a'), hunk('b'), hunk('c')] }
   const start = Date.now()
   const rows = draw('edit', many)
@@ -137,7 +142,12 @@ it('marks the changed words of an edited line, and only on paired lines', () => 
   const ansi = new TuiTheme('dark').ansi(createAnsi('256'))
   const mark = (s: string) => ansi.bold(ansi.underline(s))
   const edit = (oldText: string, newText: string) =>
-    renderDiff(diffInput('edit', { path: 'a', edits: [{ oldText, newText }] }) as never, 600, ansi, 'en')
+    renderDiff(
+      diffInput('edit', { path: 'a', edits: [{ old_text: oldText, new_text: newText }] }) as never,
+      600,
+      ansi,
+      'en',
+    )
   const rows = edit('const total = price * 2', 'const total = cost * 2')
   expect(rows[1]).toContain(`const total = ${mark('price')} * 2`)
   expect(rows[2]).toContain(`const total = ${mark('cost')} * 2`)
@@ -156,7 +166,7 @@ it('draws a diff with hundreds of thousands of lines without overflowing the arg
 
 it('shows an edit that only adds or removes the final newline the way git does', () => {
   const edit = (oldText: string, newText: string) =>
-    draw('edit', { path: 'n', edits: [{ oldText, newText }] }).map((r) => r.trimEnd())
+    draw('edit', { path: 'n', edits: [{ old_text: oldText, new_text: newText }] }).map((r) => r.trimEnd())
   expect(edit('a\nb', 'a\nb\n')).toEqual([
     'n +1 -1',
     ' 1   a',

@@ -589,8 +589,8 @@ function replayMin(raw: string | undefined, fallback: number): number {
 // skipping `node_modules` under `walk()`'s `DEFAULT_SKIP`, a `shell` deny rule matching past its own
 // trailing content, a deny rule beating an allow rule for the same command regardless of table
 // order, `grep` with context lines, `grep` with `literal: true` over a pattern that is not valid
-// regex, a `todo` status transition across two calls, `write`'s truncation guard refusing an
-// unbalanced-delimiter rewrite that is not a size shrink, two `edit` calls landing on the same file
+// regex, a `todo` status transition across two calls, `write` reporting the previous size of
+// a rewrite that leaves the file shorter, two `edit` calls landing on the same file
 // across two turns, and `read`'s offset/limit paging past the end of the file; then to 36 for
 // ambiguous edit refusal, invalid-regex reporting, explicit grep/find result limits, and a missing
 // read. The floor is what

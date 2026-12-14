@@ -192,14 +192,14 @@ describe('through the write and edit tools', () => {
     await sleep(300)
     const again = await write.execute({ path: 'a.ts', content: 'let a = BAD\nlet b = BAD\n' }, ctx)
     expect(texts(again)).toEqual([
-      'overwrote a.ts (24 chars)',
+      'overwrote a.ts (24 chars, was 12)',
       'LSP found 2 errors in a.ts:\n1:9 bad word on line 1 (fake F1)\n2:9 bad word on line 2 (fake F1)',
     ])
     const fixed = await edit.execute(
-      { path: 'a.ts', edits: [{ oldText: 'BAD\nlet b = BAD', newText: '1\nlet b = 2' }] },
+      { path: 'a.ts', edits: [{ old_text: 'BAD\nlet b = BAD', new_text: '1\nlet b = 2' }] },
       ctx,
     )
-    expect(texts(fixed)).toEqual(['applied 1 edit(s) to a.ts (+0 lines)'])
+    expect(texts(fixed)).toEqual(['applied 1 edit to a.ts (+0 lines)'])
   })
 
   it('leaves the result alone when the server is too slow', async () => {
@@ -210,7 +210,7 @@ describe('through the write and edit tools', () => {
     await vi.waitFor(() => expect(harness.opened).toHaveLength(1))
     await sleep(300)
     expect(texts(await write.execute({ path: 'a.ts', content: 'BAD BAD\n' }, ctx))).toEqual([
-      'overwrote a.ts (8 chars)',
+      'overwrote a.ts (8 chars, was 4)',
     ])
   })
 })

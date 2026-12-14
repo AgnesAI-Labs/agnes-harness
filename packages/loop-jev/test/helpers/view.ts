@@ -50,9 +50,9 @@ export const BUILTIN_SCHEMAS: Record<string, JsonObject> = {
       edits: {
         type: 'array',
         minItems: 1,
-        items: object({ oldText: { type: 'string', minLength: 1 }, newText: { type: 'string' } }, [
-          'oldText',
-          'newText',
+        items: object({ old_text: { type: 'string', minLength: 1 }, new_text: { type: 'string' } }, [
+          'old_text',
+          'new_text',
         ]),
       },
     },

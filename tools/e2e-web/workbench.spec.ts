@@ -635,7 +635,10 @@ test('changed files review follows confirmed agent effects and preserves current
   if (!id) throw new Error('session required')
   const session = await client.session.load(id, { cwd: runtime.workspace })
   await toolResult(session, 'write')
-  await turn(page, 'call edit {"path":"review.ts","edits":[{"oldText":"answer = 1","newText":"answer = 2"}]}')
+  await turn(
+    page,
+    'call edit {"path":"review.ts","edits":[{"old_text":"answer = 1","new_text":"answer = 2"}]}',
+  )
   await toolResult(session, 'edit')
   const changed = await session.workspaceChanges({ path: 'review.ts' })
   expect(changed.unrecorded).toBe(false)
