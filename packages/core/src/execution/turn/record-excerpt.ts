@@ -129,7 +129,7 @@ async function tableExchange(
   if (!block || orig.length !== 1 || block.purpose !== 'material') return
   const layout = tableLayout(p.history, p.stamps.baseUpto, block, false)
   if (!layout?.exact) return
-  const issued = await issueStructured(s, p, { plan: local, replace }, true)
+  const issued = await issueStructured(s, p, { plan: local, replace }, 'fixed')
   if (!issued.citable.has(block.id)) return
   const replies = issued.blocks.filter((b) => b.origin.seq === reply.seq)
   const response = replies[0]

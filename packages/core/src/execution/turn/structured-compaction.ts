@@ -160,12 +160,16 @@ export function citationCapacity(issued: Issued) {
   return evidenceCapacity(evidence)
 }
 
+// Externally supplied text already has fixed citation numbers. A Core
+// excerpt chooses its own after regenerating the same approved source map.
+type SummarySource = 'model' | 'fixed' | 'recovery'
+
 export function planStructured(
   s: SessionImpl,
   p: Planning,
   a: Pick<Attempt, 'replace' | 'plan'>,
   boundary = p.stamps.baseUpto,
-  direct = false,
+  source: SummarySource = 'model',
 ) {
   if (
     p.active < 0 ||
@@ -176,7 +180,8 @@ export function planStructured(
   const { blocks: spans, sourceHash, expanded, originals } = sources(p, a.replace.seqs)
   // Published references and direct engine outputs keep their original
   // selections. Group fresh prose before issuing the model's citation map.
-  const blocks = !direct && !originals.size && !fitsEvidence(spans) ? dialogueBlocks(p.history, spans) : spans
+  const blocks =
+    source !== 'fixed' && !originals.size && !fitsEvidence(spans) ? dialogueBlocks(p.history, spans) : spans
   const basis = {
     ...p.stamps,
     session: s.key,
@@ -197,7 +202,7 @@ export function planStructured(
   const language = summaryLanguage(p, blocks, a.replace.end, a.plan.customInstructions)
   const spec: Omit<FrozenPlan, 'ticket' | 'mode'> = {
     language,
-    maxSummaryTokens: direct ? visible : Math.min(visible, a.plan.maxTokens),
+    maxSummaryTokens: source === 'model' ? Math.min(visible, a.plan.maxTokens) : visible,
     required: blocks.filter((b) => b.purpose === 'owner-task').map((b) => b.id),
   }
   const { approvals, protectedSpans } = receiptApprovals(p, blocks, expanded)
@@ -311,16 +316,16 @@ export async function issueStructured(
   s: SessionImpl,
   p: Planning,
   a: Pick<Attempt, 'replace' | 'plan'>,
-  direct = false,
+  source: SummarySource = 'model',
 ) {
-  const draft = planStructured(s, p, a, p.stamps.baseUpto, direct)
+  const draft = planStructured(s, p, a, p.stamps.baseUpto, source)
   const logicalId = hash([draft.basis.incarnation, s.lane, p.trigger])
   const issued = await prepareIssued(
     s,
     draft,
     s.contextWriter.issue({ ...draft.spec, mode: 'sync' }, draft.basis, logicalId),
   )
-  if (direct) directIssues.add(issued)
+  if (source !== 'model') directIssues.add(issued)
   return issued
 }
 export type Issued = {

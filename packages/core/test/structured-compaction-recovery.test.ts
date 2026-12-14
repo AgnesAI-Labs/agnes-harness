@@ -421,13 +421,15 @@ it.each([
   'dense citations',
   'dense citations with lower savings',
   'dense dialogue',
+  'dense manual rejected',
   'rejected request',
   'rejected alternatives',
   'only range',
   'only range over window',
 ])('finds room for a usable foreground summary before dispatch (%s)', async (pressure) => {
   const repeat = pressure === 'rejected alternatives'
-  const dialogue = pressure === 'dense dialogue'
+  const rejected = pressure === 'dense manual rejected'
+  const dialogue = pressure === 'dense dialogue' || rejected
   const dense = pressure.startsWith('dense ')
   const single = pressure.startsWith('only range')
   const scripts: Script[] = []
@@ -460,7 +462,7 @@ it.each([
     return { ...measured, tokens: removed ? 100_000 : fullInput }
   }
   const infer = provider.infer.bind(provider)
-  let malformed = !dense
+  let malformed = !dense || rejected
   provider.infer = async function* (wire, options) {
     if (wire.kind === 'summary') {
       const ids = [...JSON.stringify(wire.messages).matchAll(/\[(\d+)\] 消息/gu)]
@@ -476,6 +478,29 @@ it.each([
   const ask = async (text: string) => {
     vi.spyOn(session.compaction, 'shouldCompact').mockReturnValueOnce(true)
     await turn(session, text)
+  }
+  if (rejected) {
+    await compact(session, 'ordinary')
+    const [started] = await log.scan({ type: 'x/core/compaction-begin', limit: 1 })
+    const [result] = await log.scan({ type: 'x/core/context-summary', limit: 1 })
+    expect(fake.requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
+    expect(await log.scan({ type: 'x/core/compaction-usage', limit: 4 })).toHaveLength(1)
+    expect(started?.data).toMatchObject({ mode: 'elided' })
+    expect(result?.data).toMatchObject({
+      summary: {
+        modelBlock: { text: expect.stringContaining('已截断') },
+        coverage: { gaps: expect.arrayContaining(['deterministic-excerpt']) },
+      },
+    })
+    expect(await log.scan({ type: 'x/core/compaction-ticket-end', limit: 2 })).toMatchObject([
+      { data: { reason: 'invalid-output' } },
+    ])
+    await turn(session, '请继续。')
+    const visible = JSON.stringify(fake.requests.at(-1)?.messages)
+    for (const text of notes)
+      for (const sentence of text.split(/(?<=。)/u))
+        if (sentence.trim()) expect(visible).toContain(sentence.trim())
+    return
   }
   if (!dense) await ask('请继续核对之前的款项。')
   if (repeat) {

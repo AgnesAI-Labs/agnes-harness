@@ -518,12 +518,13 @@ async function recoverExcerpt(
     data: { ...(settlement.data as { effectId: string }), outcome: 'error' },
   }
   try {
-    const issued = await issueStructured(s, a.planning!, a, true)
+    const prior = a.issued
+    const source = prior?.attemptIds.length ? 'recovery' : 'fixed'
+    const issued = await issueStructured(s, a.planning!, a, source)
     let id = [...issued.citable].find((n) => issued.blocks[n - 1]?.role !== 'tool')
     // A prior summary has no direct leaf on the surface. Reuse only a
     // user quote from the same frozen input, already issued in this view
     // and offered to the failed draft. Quoted material retains its trust.
-    const prior = a.issued
     if (
       id === undefined &&
       prior?.attemptIds.length &&
@@ -701,7 +702,7 @@ export async function commitEngineReplacement(
   const replacement = summaryRange(replacementPlan, surface)
   const attempt: Attempt = { ...base, plan: replacementPlan, replace: replacement }
   if (base.planning && !attempt.issued)
-    attempt.issued = await issueStructured(s, base.planning, attempt, true)
+    attempt.issued = await issueStructured(s, base.planning, attempt, 'fixed')
   const text =
     attempt.issued && output.mode === 'elision'
       ? ((attempt.phase.reason === 'threshold' ? fileReadExcerpt(s, attempt.issued) : undefined) ??

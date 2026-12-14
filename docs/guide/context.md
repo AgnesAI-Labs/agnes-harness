@@ -102,6 +102,8 @@ If automatic compaction cannot find a safe split, the summary service fails, or 
 
 Repeated rows of IDs and numbers count once per consecutive layout when inferring the language of an ambiguous report. The text and citation ranges stay intact. If Core has no suitable summary language at an automatic checkpoint, it checks whether the original conversation and next reply still fit. If the window is too small, split the material or use a larger context window.
 
+If a paid draft cannot be used, a fallback excerpt can rebuild its approved sentence groups from the same sources. The rejected attempt stays recorded. The excerpt is marked as incomplete. Existing citations and numbers supplied by an engine retain their original meanings.
+
 ### Checking a source
 
 A citation identifies a source in the current session view. Document section numbers are separate. Unknown citations and entries beyond the citation limit can be omitted, and coverage is marked partial. When `scoped-v1` and the built-in history reader are available, use `session_ref_read` with `snapshot` to verify the cited passage and version. A snapshot establishes what was recorded then. An unverified current version cannot establish the live state.
