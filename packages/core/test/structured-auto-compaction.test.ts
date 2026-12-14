@@ -1226,12 +1226,14 @@ it.each(['structured-sync', 'structured-async'] as const)(
 )
 
 it.each([
-  [93, 'en'],
-  [185, 'en'],
-  [125, 'zh'],
+  [93, 'en', false],
+  [185, 'en', false],
+  [125, 'zh', false],
+  [46, 'en', true],
+  [62, 'zh', true],
 ] as const)(
   'keeps a compact reference document (%i observations per part, %s) verbatim when other history pays for it',
-  async (observations, language) => {
+  async (observations, language, withBackground) => {
     const zh = language === 'zh'
     const { s, turn, compact, requests, provider } = await isolatedSummary({
       output: zh ? '北站更换了传感器 [1]。' : 'The report records observations [1].',
@@ -1243,8 +1245,13 @@ it.each([
     const note = (
       zh ? '北站监测记录，水位保持稳定。' : 'Origin: West station. Water level remained stable. '
     ).repeat(observations)
-    const source = [note, zh ? '已更换传感器 BN-51。' : 'Sensor BN-51 was replaced.', note].join('\n')
+    const lead = withBackground ? (zh ? '请比较以下材料：\n\n' : 'Check the following excerpt:\r\n\r\n') : ''
+    const source = lead + [note, zh ? '已更换传感器 BN-51。' : 'Sensor BN-51 was replaced.', note].join('\n')
     await turn(source)
+    if (withBackground) {
+      const background = zh ? '归档记录「南站」无变动。' : 'Pasted message: "South station unchanged." '
+      await turn(background.repeat(115))
+    }
     await turn(zh ? '后续仍需核对这份原始报告。' : 'Keep the original report for later questions.')
     const [summary] = await compact('document')
     const labels = JSON.stringify(requests.find((r) => r.kind === 'summary')?.messages)
@@ -1259,6 +1266,7 @@ it.each([
       bytes: [0, Buffer.byteLength(source)],
       reason: 'protected-evidence',
     })
+    if (withBackground) expect(summary?.coverage.gaps).toContain('abridged-document')
     await turn(zh ? '何时更换传感器？' : 'When did the sensor change?')
     const text = requests
       .at(-1)!

@@ -26,7 +26,7 @@ import { contextWindowFor } from './gate.js'
 import { estimateTokens, resolveModel, surfaceToolCalls, wireInputUpperBound } from './inference.js'
 import { surfaceProducers } from './message-producers.js'
 import { citationAllowed, type Issued, measureMinimum } from './structured-compaction.js'
-import { documentOutline } from './summary-fidelity.js'
+import { documentOutline, verifiedSourceText } from './summary-fidelity.js'
 import { classifySource } from './summary-origin.js'
 
 function sourceLabels(issued: Issued, messages: MintedRequestBody['messages']) {
@@ -67,9 +67,22 @@ function sourceLabels(issued: Issued, messages: MintedRequestBody['messages']) {
 const summaryExcerpt =
   '先写正文能确认的资料主题。选一两处能说明核心事实、结论及适用条件的原句作简短摘记，逐句标材料编号。原句保留主语、时间、限定词和例外，不拼接不同段落，不补写原文没有的关系。用户的回复要求单列，另记续做时需要的进度、更正、限制与未决事项。'
 
-// A single reference document amid short exchanges can be cheaper to keep than
-// to reconstruct. Shortlist compact text at up to four bytes per token, then
-// measure the entire protected projection before promising verbatim access.
+// A short attachment can be the only document introduced separately among
+// several notes. The lead selects a quote, never a source of instructions.
+function shortReference(issued: Issued, material: Issued['blocks']) {
+  if (material.length <= 1) return material[0]
+  const introduced = material.filter((b) => {
+    if (b.block || b.bytes[0]) return false
+    const text = verifiedSourceText(issued.p.history, b)
+    const boundary = /\r?\n[ \t]*\r?\n/u.exec(text)
+    if (!boundary) return false
+    const lead = text.slice(0, boundary.index).trim()
+    return lead.length > 1 && /[：:]$/u.test(lead) && Buffer.byteLength(lead) <= 2048
+  })
+  if (introduced.length === 1) return introduced[0]
+}
+
+// Measure the entire protected projection before promising verbatim access.
 async function summaryBrief(s: SessionImpl, issued: Issued, first: number, shorter: boolean) {
   const zh = issued.plan.language === 'zh'
   // The preservation budget and the need to explain a document are
@@ -85,7 +98,8 @@ async function summaryBrief(s: SessionImpl, issued: Issued, first: number, short
   const documents = material.filter((b) => b.bytes[1] - b.bytes[0] > 8192)
   const work = issued.blocks.some((b) => b.role === 'tool')
   const room = () => Math.min(issued.plan.maxSummaryTokens, issued.proseRoom ?? issued.plan.maxSummaryTokens)
-  const single = !work && documents.length === 1 && documents[0]
+  const single =
+    !work && (documents.length === 1 ? documents[0] : !documents.length && shortReference(issued, material))
   const measureOptional = async () => {
     try {
       await measureMinimum(s, issued, first)
@@ -104,7 +118,7 @@ async function summaryBrief(s: SessionImpl, issued: Issued, first: number, short
       issued.verbatimDocument = single.id
       await measureOptional()
     }
-    if (!issued.verbatimDocument) {
+    if (!issued.verbatimDocument && documents.length) {
       const outline = documentOutline(issued, single, Math.min(16_384, 2 * room()))
       if (outline) {
         issued.documentOutline = outline
@@ -118,7 +132,9 @@ async function summaryBrief(s: SessionImpl, issued: Issued, first: number, short
   const limit = reading && !tabular ? (zh ? 1050 : 650) : zh ? 420 : 240
   const size = Math.min(limit, room() * (zh ? 0.45 : 0.3))
   const length = Math.max(1, Math.floor(shorter ? size / 2 : size))
-  const ids = documents.map((b) => '[' + b.id + ']').join(' ')
+  const ids = issued.verbatimDocument
+    ? '[' + issued.verbatimDocument + ']'
+    : documents.map((b) => '[' + b.id + ']').join(' ')
   const focus = () => {
     // A preserved original is useful for verification. A reader opening
     // just the summary still needs the conclusion and its qualifications.
