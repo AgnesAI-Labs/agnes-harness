@@ -28,7 +28,7 @@ const FAMILIES = [
   { family: 'dsh-model-picker-b', releases: ['v1', 'v2'], includeBroken: true },
   { family: 'dsh-tool-view', releases: ['v1', 'v2'], includeBroken: true },
 ] as const
-const FLAT_PLUGIN_EXAMPLES = ['hot-tool-plugin', 'hook-context-note'] as const
+const FLAT_PLUGIN_EXAMPLES = ['hot-tool-plugin'] as const
 
 export type LocalExamplesCatalog = Readonly<{
   read(input?: { offline?: boolean; signal?: AbortSignal }): Promise<CatalogRead>
