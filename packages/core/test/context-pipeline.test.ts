@@ -586,6 +586,7 @@ it('prioritizes visible corrections and locates omitted sources only with search
     question,
     'Only use the summary. ' + verify,
     'Do not search history. ' + verify,
+    'Do not search other history. ' + question,
     '不要回查。请核对原文，BX-5401 是什么？',
     'Verify the original. What was the gallery vermilion mural score?',
     'Verify the original. What was the northern gallery vermilion mural score for BX-5409?',
@@ -602,10 +603,16 @@ it('prioritizes visible corrections and locates omitted sources only with search
   expect(lastWire()).not.toContain('was 92')
   await ask('Verify the original. What about BX-5401?')
   expect(hint()).toContain(locator)
+  await ask(
+    'You may use only the original history references supplied in the summary to read evidence with session_ref_read in snapshot mode. Cite the reference(s) you used. Do not search other history. What about BX-5401?',
+  )
+  expect(hint()).toContain(locator)
   await ask('核对原文，BX-5407 呢？')
   const second = hint().match(/\[(r1\.\w+\.\d+)\]/)?.[1]
   expect(second, hint()).toBeDefined()
   expect(log.contextRef('main', second!)?.spanSha).toBe(sha256Hex(other))
+  await ask('请仅用摘要中的引用核对原文，不要检索其他历史。BX-5407 呢？')
+  expect(hint()).toContain(second)
   await ask('Verify the original. Where is BX-6903?')
   const split = hint().match(/\[(r1\.\w+\.\d+)\]/)?.[1]
   expect(split, hint()).toBeDefined()

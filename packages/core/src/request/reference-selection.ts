@@ -37,13 +37,13 @@ export function asksForSource(text: string) {
     .replace(/^\s*>[^\n]*/gmu, ' ')
     .replace(/"[^"]*"|“[^”]*”|「[^」]*」|‘[^’]*’|(?:^|\s)'[^'\n]*'/gu, ' ')
   if (
-    /\b(?:(?:only use|use only|based only on) (?:the )?(?:summary|visible messages)|without tools|no tools)\b|(?:只|仅)(?:凭|用|看|根据)(?:当前|现有)?(?:摘要|可见消息)|(?:不要|禁止|请勿)(?:使用工具|检索|回查)/iu.test(
+    /\b(?:(?:only use|use only|based only on) (?:the )?(?:summary(?!\s+references?\b)|visible messages)|without tools|no tools)\b|(?:只|仅)(?:凭|用|看|根据)(?:当前|现有)?(?:摘要(?!中?的?引用)|可见消息)|(?:不要|禁止|请勿)(?:使用工具|(?:检索|回查)(?!\s*(?:其他|其余|别处|额外|外部)))/iu.test(
       prose,
     )
   )
     return false
   if (
-    /\b(?:do not|don't|never|no|without)\s+(?:cite|verify|citations?|references?|search|look up|use (?:any )?tools)\b|(?:不必|不要|无需|不用|请勿|不需要)(?:引用|核对|给出出处|提供出处)/iu.test(
+    /\b(?:do not|don't|never|no|without)\s+(?:cite|verify|citations?|references?|use (?:any )?tools|(?:search|look up)(?!\s+(?:other|elsewhere|outside|additional|broader)\b))\b|(?:不必|不要|无需|不用|请勿|不需要)(?:引用|核对|给出出处|提供出处)/iu.test(
       prose,
     )
   )
