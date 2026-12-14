@@ -54,15 +54,7 @@ class RoutedProvider implements Provider {
     const models = [fakeModel({ route: 'gw', id: 'm1' })]
     this.parent = new ScriptedProvider({
       models,
-      scripts: [
-        ...['subagent_fork', 'subagent_spawn', 'subagent_list', 'subagent_collect'].map(
-          (name) => (req: RequestBody) => {
-            expect(req.tools.some((tool) => tool.name === 'tool_describe')).toBe(true)
-            return toolCall('tool_describe', { name })
-          },
-        ),
-        ...parent,
-      ],
+      scripts: parent,
       onExhausted: 'error',
     })
     this.child = new ScriptedProvider({ models, scripts: child, onExhausted: 'error' })
@@ -124,16 +116,7 @@ type ToolResult = {
 async function toolResults(session: HostSession): Promise<ToolResult[]> {
   const rows = await session.scan({ type: 'tool/result', limit: 50 })
   const calls = await session.scan({ type: 'tool/call', limit: 50 })
-  const discoveryIds = new Set(
-    calls.flatMap((row) => {
-      const call = row.data as { toolUseId: string; name: string }
-      return call.name === 'tool_describe' ? [call.toolUseId] : []
-    }),
-  )
   const results = rows.map((row) => row.data as ToolResult)
-  const descriptions = results.filter((result) => discoveryIds.has(result.toolUseId ?? ''))
-  expect(descriptions).toHaveLength(4)
-  for (const result of descriptions) expect(result.isError).not.toBe(true)
   const listIds = new Set(
     calls.flatMap((row) => {
       const call = row.data as { toolUseId: string; name: string }
@@ -142,9 +125,7 @@ async function toolResults(session: HostSession): Promise<ToolResult[]> {
   )
   for (const result of results.filter((result) => listIds.has(result.toolUseId ?? '')))
     expect(result.isError).not.toBe(true)
-  return results.filter(
-    (result) => !discoveryIds.has(result.toolUseId ?? '') && !listIds.has(result.toolUseId ?? ''),
-  )
+  return results.filter((result) => !listIds.has(result.toolUseId ?? ''))
 }
 
 const textOf = (result: ToolResult | undefined): string =>

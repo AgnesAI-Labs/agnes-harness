@@ -155,7 +155,7 @@ it('validates auxiliary routes against the live catalog and denies nonlocal writ
   local.conn.authKind = 'local'
   local.conn.credentialKind = 'local'
   const catalog = vi.fn(async () => [{ route: 'local', id: 'reviewer' }])
-  registerConfiguration(local, configuration, undefined, undefined, undefined, catalog)
+  registerConfiguration(local, configuration, undefined, undefined, catalog)
   const remote = endpoint(false, configuration)
   try {
     expect(await request(local, '_agnes/v1/config.modelSlots.get')).toMatchObject({ result: slots })
@@ -242,7 +242,7 @@ it('accepts enabled dedicated media accounts for image/video slots while still r
   local.conn.authKind = 'local'
   local.conn.credentialKind = 'local'
   const catalog = vi.fn(async () => [{ route: 'account-chat', id: 'gpt-4o' }])
-  registerConfiguration(local, configuration, undefined, undefined, undefined, catalog)
+  registerConfiguration(local, configuration, undefined, undefined, catalog)
   try {
     expect(
       await request(local, '_agnes/v1/config.modelSlots.save', {

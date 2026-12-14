@@ -61,7 +61,6 @@ describe('Computer Use artifact retention', () => {
   it('hands the private artifact store only to the Host-granted artifacts seam', () => {
     const retention = inspect(dataDir(), true)
     expect(retention.contextFor({})).toEqual({})
-    expect(retention.contextFor({ computerUse: true })).toEqual({})
   })
 
   it('never retains for a platform other than the one the process runs on', () => {
@@ -90,7 +89,6 @@ describe('Computer Use mount', () => {
     const { host, rollback } = mount(false, process.platform)
     expect(host.backend).toBeUndefined()
     expect(host.hostToolDispatch).toBeUndefined()
-    expect(host.extensionContext({ computerUse: true })).toEqual({})
     expect(host.status.status()).toEqual({ availability: expect.anything() })
     await rollback.unwind()
   })

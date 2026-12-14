@@ -96,4 +96,4 @@ inside an admitted callback. Declare the exact six `schedulingServiceCapabilitie
 manifest's `capabilities.services` and obtain their service lease grants. Official and third-party
 tools use the same checks, session ownership and workspace restrictions. The interface provides
 list/get/upsert/control/archive/runs; it does not replace the scheduling engine. See the
-[scheduling service contract](../../packages/base/extensions/schedule/README.md#scheduling-service).
+scheduling service contract.

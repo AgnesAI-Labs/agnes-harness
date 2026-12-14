@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { applyPlanCommand } from '@agnes/base/plan-mode'
 import { localPackageAdminAuthority, localWebSkinReadAuthority } from '@agnes/daemon-admin/packages/index'
 import { McpResourceStore, RESOURCE_ALL_PERMISSIONS } from '@agnes/daemon-admin/resources/index'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
@@ -62,7 +61,12 @@ it('owns settings and plan writes behind local admin and registered-workspace au
   await mkdir(cwd)
   await mkdir(join(home, 'data'))
   await writeFile(join(cwd, 'AGENTS.md'), 'Project rules')
-  const plan = vi.fn(async (input: { cwd: string; line: string }) => applyPlanCommand(input.cwd, input.line))
+  const plan = vi.fn(async (input: { cwd: string; line: string }) => {
+    if (!input.line.startsWith('/plan')) throw new Error('not a plan command')
+    return input.line === '/plan off'
+      ? { active: false, text: 'Plan mode is off' }
+      : { active: true, text: 'Plan mode is on: look first' }
+  })
   const service = createAppServerAdmin({
     plan,
     home,
@@ -106,10 +110,6 @@ it('owns settings and plan writes behind local admin and registered-workspace au
       result: { active: true, text: 'Plan mode is on: look first' },
     })
     expect(plan).toHaveBeenCalledWith({ cwd: await realpath(cwd), line: '/plan look first' })
-    expect(JSON.parse(await readFile(join(cwd, '.agh/plan-mode.json'), 'utf8'))).toMatchObject({
-      active: true,
-      instruction: 'look first',
-    })
     expect(await call('_agnes/v1/admin.plan', { cwd, line: '/plan off' })).toMatchObject({
       result: { active: false },
     })

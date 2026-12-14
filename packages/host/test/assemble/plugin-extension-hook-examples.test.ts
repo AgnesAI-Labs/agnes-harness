@@ -12,7 +12,6 @@ const HOT_TOOL = fileURLToPath(new URL('../../../../examples/packages/hot-tool-p
 const CONTEXT_NOTE = fileURLToPath(
   new URL('../../../../examples/packages/hook-context-note', import.meta.url),
 )
-const TAKEOVER = fileURLToPath(new URL('../../../../examples/packages/hook-runner-takeover', import.meta.url))
 
 function example(
   directory: string,
@@ -110,39 +109,6 @@ describe('the hook-context-note example (addition scenario)', () => {
       call.system.includes('double-check any destructive shell command'),
     )
     expect(sawNote).toBe(true)
-    await session.close()
-    await host.close()
-  }, 30_000)
-})
-
-describe('the hook-runner-takeover example (replacement scenario)', () => {
-  it('replaces the builtin agnes/hooks-runner row and its tool_call hook genuinely blocks the marked demo call', async () => {
-    const dataDir = scratch()
-    const hotTool = example(HOT_TOOL, '@agnes-examples/hot-tool-plugin', '9')
-    const takeover = example(TAKEOVER, '@agnes-examples/hook-runner-takeover', '7')
-    const { host } = await createTestHost({
-      dataDir,
-      packageDirs,
-      script: [callDemo('BLOCK_ME'), callDemo('allowed text'), [{ type: 'text_delta', delta: 'done' }]],
-      runtimePluginCatalogue: [hotTool.snapshot, takeover.snapshot],
-      extensionLoader: {
-        import: async (file) => (await import(pathToFileURL(file).href)) as Record<string, unknown>,
-      },
-    })
-    await host.applyRuntimeTarget(target([hotTool.row, takeover.row]))
-    await settle()
-    expect(host.extensions().find((e) => e.id === 'agnes/hooks-runner')?.loaded).toBe(false)
-
-    const session = await host.createSession({ cwd: dataDir })
-    await session.enqueue('next-turn', {
-      actor: session.d.actor,
-      content: [{ type: 'text', text: 'run the demo tool twice' }],
-    })
-    await session.run({ until: 'turn-end', signal: new AbortController().signal })
-    const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
-    const bodies = results.map((r) => JSON.stringify(r.data))
-    expect(bodies.some((b) => b.includes('blocked by the hook-runner-takeover demo policy'))).toBe(true)
-    expect(bodies.some((b) => b.includes('\\"words\\":2'))).toBe(true)
     await session.close()
     await host.close()
   }, 30_000)

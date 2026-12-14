@@ -70,7 +70,7 @@ Extension API 5.23.0 新增可选的只读 `MemoryFilePort.recall?(query)`（仅
 - 普通工具仅访问该会话目录。Host 禁止原始文件及进程操作访问官方记忆树，拒绝未隔离执行；例外是显式 `full-access` 权限且没有可用 OS 边界时，命令不经隔离执行，官方 provider 以提示报告带外文件改动。企业 provider 需等效保护自己的后端，不通过 shell 或未认证管理暴露可写远端端口。
 - 拒绝常见疑似凭据，说明检测局限；候选、索引、主题与回显记忆不进入诊断/遥测，只有结构计数、大小与写入来源。持久记忆不成为授权依据。
 
-官方 **remembering** Skill 是通过公开 Skills 服务注册的官方运行时贡献，指导普通文件工具，不建立逐条记忆管理 API。AGENTS.md 与权威知识源优先，会话历史仍由 session-query 搜索。上限、编辑与隐私见[用户指南](../guide/memory.zh-CN.md)，生命周期见[插件注册](quickstart.zh-CN.md)。
+官方 **remembering** Skill 是通过公开 Skills 服务注册的官方运行时贡献，指导普通文件工具，不建立逐条记忆管理 API。AGENTS.md 与权威知识源优先，会话历史仍由 session-query 搜索。上限、编辑与隐私见用户指南，生命周期见[插件注册](quickstart.zh-CN.md)。
 
 `open` 应保持轻量；可选的 `close()` 在会话工作排空或管理操作结束后释放延迟打开的资源。
 

@@ -2,7 +2,7 @@
 
 English | [简体中文](credentials.zh-CN.md)
 
-[Documentation](../README.md) · [MCP](mcp.md) · [Security](security.md)
+[Documentation](../README.md) · MCP · [Security](security.md)
 
 Generic credentials let a local administrator save an API key or token once and use its reference in MCP, plugin configuration, or webhook rules. The backend, SDK and Web credential editor support this workflow.
 

@@ -88,6 +88,6 @@ Keeping the trial home lets you return to sessions later. It may contain convers
 
 ## Next steps
 
-Add a [Skill](skills.md) to bring your team's methods into a task, start [plugin development](../develop/plugins.md) to connect business systems, or read [sessions and recovery](sessions.md) to continue existing work.
+Add a Skill to bring your team's methods into a task, start [plugin development](../develop/plugins.md) to connect business systems, or read [sessions and recovery](sessions.md) to continue existing work.
 
 Implementation: [configuration controller](../../packages/host-infrastructure/src/configuration.ts), [provider registry](../../packages/ai/src/adapters/pi/api-key-providers.ts), [Web model settings](../../packages/web-admin/src/settings.ts), [CLI arguments](../../packages/cli/src/args.ts).

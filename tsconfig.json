@@ -129,16 +129,10 @@
       "path": "packages/loop-default"
     },
     {
-      "path": "packages/loop-jev"
-    },
-    {
       "path": "packages/lexical-search"
     },
     {
       "path": "packages/history-index"
-    },
-    {
-      "path": "packages/knowledge-store"
     },
     {
       "path": "packages/core/tsconfig.test.json"
@@ -318,24 +312,6 @@
       "path": "packages/batch/tsconfig.test.json"
     },
     {
-      "path": "packages/loop-jev/tsconfig.test.json"
-    },
-    {
-      "path": "packages/package-manager/bundled-plugins/conversation-ui/tsconfig.sources.json"
-    },
-    {
-      "path": "packages/package-manager/bundled-plugins/navigation-ui/tsconfig.sources.json"
-    },
-    {
-      "path": "packages/package-manager/bundled-plugins/goal-ui/tsconfig.sources.json"
-    },
-    {
-      "path": "packages/package-manager/bundled-plugins/interaction-ui/tsconfig.sources.json"
-    },
-    {
-      "path": "packages/package-manager/bundled-plugins/browser/tsconfig.sources.json"
-    },
-    {
       "path": "packages/distribution"
     },
     {
@@ -343,24 +319,6 @@
     },
     {
       "path": "packages/judgment/tsconfig.test.json"
-    },
-    {
-      "path": "packages/judgment-ui"
-    },
-    {
-      "path": "packages/knowledge"
-    },
-    {
-      "path": "packages/knowledge/tsconfig.test.json"
-    },
-    {
-      "path": "packages/superagent"
-    },
-    {
-      "path": "packages/superagent-ui"
-    },
-    {
-      "path": "packages/superagent/tsconfig.test.json"
     }
   ]
 }

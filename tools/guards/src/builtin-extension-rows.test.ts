@@ -35,10 +35,10 @@ describe('builtin ext: row id list', () => {
     expect([...extRowIds()].sort()).toEqual(expected)
   })
 
-  it('reserves the retired MCP client while allowing the Host-owned Skills row', () => {
+  it('keeps the reserved resource rows out of the release extension list', () => {
     const resourceOwned = new Set(resourceOwnedIds())
     expect(resourceOwned.has('agnes/skills')).toBe(true)
-    expect(extRowIds()).toContain('agnes/skills')
+    expect(extRowIds()).not.toContain('agnes/skills')
     expect(extRowIds()).not.toContain('agnes/mcp-client')
   })
 })

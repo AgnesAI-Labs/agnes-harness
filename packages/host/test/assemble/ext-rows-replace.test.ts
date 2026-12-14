@@ -11,7 +11,7 @@ const packageDirs = {
   '@agnes/base': fileURLToPath(new URL('../../../base', import.meta.url)),
   '@agnes/code': fileURLToPath(new URL('../../../code', import.meta.url)),
 }
-const TOOLS_CORE = ['read', 'write', 'edit', 'shell', 'todo']
+const TOOLS_CORE = ['read', 'write', 'edit', 'shell']
 const VENDOR = '@acme/replacements'
 const SNAPSHOT_ID = `sha256-${'5'.repeat(64)}`
 const dirs: string[] = []
@@ -130,18 +130,7 @@ describe('a third-party row replaces a builtin ext: row', () => {
     for (const name of TOOLS_CORE) expect(toolNames(h)).not.toContain(name)
     expect(rowState(h, 'ext:agnes/tools-core')).toBe('active')
     // The other builtin ext: rows are untouched.
-    expect(h.host.extensions().find((e) => e.id === 'agnes/hooks-runner')?.loaded).toBe(true)
-    await h.host.close()
-  })
-
-  it('refuses to replace hooks-runner: a plugin row cannot register the hooks it declares', async () => {
-    const h = await host('ext:agnes/hooks-runner')
-    await expect(
-      h.host.applyRuntimeTarget(targetOf([replacementRow('ext:agnes/hooks-runner')])),
-    ).rejects.toThrow(/replacement of ext:agnes\/hooks-runner must register hooks/)
-    await settle()
-    // The refused candidate never mounted a replacement, so the builtin it aimed at is untouched.
-    expect(h.host.extensions().find((e) => e.id === 'agnes/hooks-runner')?.loaded).toBe(true)
+    expect(h.host.extensions().find((e) => e.id === 'agnes/privacy')?.loaded).toBe(true)
     await h.host.close()
   })
 

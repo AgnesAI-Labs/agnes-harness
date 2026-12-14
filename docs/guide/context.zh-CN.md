@@ -2,7 +2,7 @@
 
 [English](context.md) | 简体中文
 
-[文档](../README.zh-CN.md) · [Skills](skills.zh-CN.md) · [默认工具](../reference/default-tools.zh-CN.md)
+[文档](../README.zh-CN.md) · Skills · [默认工具](../reference/default-tools.zh-CN.md)
 
 打开 **设置 → 模型 → 运行配置 → 上下文**，查看已注册工作区的仓库规则、配置时钟或添加可信的 Skill 目录。会话绑定固定代码代际，这些文件作为实时资源读取。
 

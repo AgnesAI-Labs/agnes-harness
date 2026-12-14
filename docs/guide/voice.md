@@ -2,7 +2,7 @@
 
 English | [简体中文](voice.zh-CN.md)
 
-[Documentation](../README.md) · [Generic credentials](credentials.md) · [Use TypeSafe Jev for decision model calls](typesafe-jev.md) · [Network deployment](deployment.md) · [API and schemas](../reference/api.md)
+[Documentation](../README.md) · [Generic credentials](credentials.md) · Use TypeSafe Jev for decision model calls · [Network deployment](deployment.md) · [API and schemas](../reference/api.md)
 
 The Web conversation can take what you say and read what the agent answers. It has three functions, all built in and used through one **voice account**:
 

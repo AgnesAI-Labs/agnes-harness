@@ -521,7 +521,6 @@ describe('replaySwitchesOnOpen', () => {
   })
   it.each([
     ['standard', false],
-    ['minimal', false],
     ['standard', true],
   ] as const)(
     'compacts after a primary switch and reopen with %s (explicit summary: %s)',
@@ -558,7 +557,7 @@ describe('replaySwitchesOnOpen', () => {
       const options: TestHostOptions = {
         dataDir,
         presets: loadAllPresets(),
-        allowed: ['standard', 'minimal'],
+        allowed: ['standard'],
         disableSessionTitle: true,
         profileInputs: {
           user: {

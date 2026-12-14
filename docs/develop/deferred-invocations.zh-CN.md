@@ -2,7 +2,7 @@
 
 [English](deferred-invocations.md) | 简体中文
 
-[Intelligent UI](intelligent-ui.zh-CN.md) · [Loop 合同](plugins.zh-CN.md)
+Intelligent UI · [Loop 合同](plugins.zh-CN.md)
 
 生产方可将预校验的工具 invocation 入队，供 Loop 在下一个安全边界执行。该唯一通用公开合同位于 `@agnes/plugin-runtime/deferred-contract`，UI 动作、webhook 规则、schedule 均可使用。队列不接受可执行函数、权限决定或另一条 Agent 输入通道。Core 保持不变。
 

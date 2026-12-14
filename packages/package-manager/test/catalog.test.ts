@@ -238,7 +238,7 @@ describe('local example catalog', () => {
     const result = await catalog.read({ offline: true })
 
     expect(result.sources).toEqual([{ sourceId: 'local-examples', status: 'cached' }])
-    expect(result.entries).toHaveLength(29)
+    expect(result.entries).toHaveLength(28)
     expect(result.entries.map(({ id, version }) => `${id}@${version}`).sort()).toEqual([
       '@agnes-examples/client-multi-panel@1.0.0',
       '@agnes-examples/client-multi-panel@2.0.0',
@@ -255,7 +255,6 @@ describe('local example catalog', () => {
       '@agnes-examples/dsh-tool-view@1.0.0',
       '@agnes-examples/dsh-tool-view@2.0.0',
       '@agnes-examples/hook-context-note@1.0.0',
-      '@agnes-examples/hook-runner-takeover@1.0.0',
       '@agnes-examples/hot-service@1.0.0',
       '@agnes-examples/hot-service@1.1.0',
       '@agnes-examples/hot-tool-plugin@1.0.0',

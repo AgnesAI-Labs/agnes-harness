@@ -112,19 +112,9 @@ export function catalogDispatch(s: SessionImpl, def: RegisteredTool | undefined)
   }
 }
 
-/** The built-in discovery tool that can admit a catalog which is not in this request yet. */
-function isCatalogSearch(tool: RegisteredTool): boolean {
-  return (
-    tool.name === 'tool_search' &&
-    tool.source.trust === 'builtin' &&
-    tool.source.source === 'agnes/mcp-search' &&
-    tool.packageIdentity === '@agnes/base'
-  )
-}
-
 function turnHasMcpVisibility(turn: Turn): boolean {
   for (const tool of turn.snapshot.byName.values()) {
-    if (isMcpTool(tool) || isCatalogSearch(tool)) return true
+    if (isMcpTool(tool)) return true
   }
   return false
 }
@@ -191,50 +181,6 @@ export function canDescribeMcp(s: SessionImpl, serverId: string, name?: string):
   )
 }
 
-/**
- * Subscribe, then recheck. The callback runs when this server is not authorized, including immediately,
- * and stays quiet while it remains eligible. Later registry and filter changes both reach the same check.
- */
-function watchMcpCatalogAuthority(s: SessionImpl, serverId: string, onWithdrawn: () => void): () => void {
-  let stopped = false
-  const check = () => {
-    if (stopped || mcpCatalogAuthorized(s, serverId)) return
-    onWithdrawn()
-  }
-  const offTools = s.currentTools().onChange(check)
-  const offSettings = s.onSettingsChanged(check)
-  check()
-  return () => {
-    stopped = true
-    offTools()
-    offSettings()
-  }
-}
-
-/** Ports handed only to the attested built-in discovery tool. */
-export function searchCatalogAdmission(
-  s: SessionImpl,
-  name: string,
-  def: RegisteredTool,
-): {
-  admitMcpCatalog?: (serverId: string, signal: AbortSignal) => Promise<void>
-  authorizeMcpCatalog?: (serverId: string, name?: string) => boolean
-  watchMcpCatalog?: (serverId: string, onWithdrawn: () => void) => () => void
-} {
-  if (
-    (name !== 'tool_search' && name !== 'tool_describe') ||
-    def.source.trust !== 'builtin' ||
-    def.source.source !== 'agnes/mcp-search' ||
-    def.packageIdentity !== '@agnes/base'
-  )
-    return {}
-  return {
-    admitMcpCatalog: (serverId, signal) => admitTurnMcpCatalog(s, serverId, signal),
-    authorizeMcpCatalog: (serverId, name) => canDescribeMcp(s, serverId, name),
-    watchMcpCatalog: (serverId, onWithdrawn) => watchMcpCatalogAuthority(s, serverId, onWithdrawn),
-  }
-}
-
 function merge(
   snapshot: RegistrySnapshot,
   additions: readonly RegisteredTool[],
@@ -282,14 +228,10 @@ function trustedTurnRows(rows: readonly { origin?: string; trust?: string; data?
  * Undefined when this turn already has a baseline, has no open operation, or has nothing to record.
  * The caller writes it in the same transaction as the model request.
  */
-export async function turnMcpBaselineEvent(
-  s: SessionImpl,
-  catalogCanPublish = false,
-): Promise<EventInput | undefined> {
+export async function turnMcpBaselineEvent(s: SessionImpl): Promise<EventInput | undefined> {
   const turn = s.turn
   const op = s.op()
-  if (!turn || !op || (!turnHasMcpVisibility(turn) && !catalogCanPublish && !frozenMcpCatalogScope(s)))
-    return undefined
+  if (!turn || !op || (!turnHasMcpVisibility(turn) && !frozenMcpCatalogScope(s))) return undefined
   const rows = trustedTurnRows(
     await scanAll((query) => s.d.log.scan(query), {
       type: BASELINE,

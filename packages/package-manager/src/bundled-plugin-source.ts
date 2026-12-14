@@ -3,63 +3,6 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 declare const AGNES_PACKAGED_BUILTINS: boolean | undefined
-export const BUNDLED_SKILL_HELPER_REF = 'file:./bundled-plugins/skill-helper'
-
-export const BUNDLED_HELPERS = Object.freeze([
-  {
-    name: 'skill-helper',
-    id: '@agnes/skill-helper',
-    version: '0.3.2',
-    license: 'MIT',
-    ref: BUNDLED_SKILL_HELPER_REF,
-  },
-  {
-    name: 'mcp-helper',
-    id: '@agnes/mcp-helper',
-    version: '0.1.2',
-    license: 'Apache-2.0',
-    ref: 'file:./bundled-plugins/mcp-helper',
-  },
-  {
-    name: 'plugin-helper',
-    id: '@agnes/plugin-helper',
-    version: '0.2.53',
-    license: 'Apache-2.0',
-    ref: 'file:./bundled-plugins/plugin-helper',
-  },
-  ...['goal-ui', 'interaction-ui', 'navigation-ui', 'conversation-ui'].map((name) => ({
-    name,
-    id: `@agnes/${name}`,
-    version: name === 'interaction-ui' ? '0.1.3' : name === 'goal-ui' ? '0.1.2' : '0.1.1',
-    license: 'Apache-2.0',
-    ref: `file:./bundled-plugins/${name}`,
-    optionalUnderCeiling: true,
-  })),
-  {
-    name: 'deliverables-ui',
-    id: '@agnes/deliverables-ui',
-    version: '0.1.9',
-    license: 'Apache-2.0',
-    ref: 'file:./bundled-plugins/deliverables-ui',
-    optionalUnderCeiling: true,
-  },
-  {
-    name: 'document-reader',
-    id: '@agnes/document-reader',
-    version: '0.1.5',
-    license: 'Apache-2.0',
-    ref: 'file:./bundled-plugins/document-reader',
-  },
-  {
-    name: 'browser',
-    id: '@agnes/browser',
-    version: '0.1.25',
-    license: 'Apache-2.0',
-    ref: 'file:./bundled-plugins/browser',
-    optionalUnderCeiling: true,
-  },
-])
-
 type BundledPackage = {
   name: string
   id: string
@@ -71,67 +14,15 @@ type BundledPackage = {
   build?: string
 }
 
-/** Shipped discovery choices; never auto-installed or enabled in profiles. */
-export const OPTIONAL_BUNDLED_PACKAGES: readonly BundledPackage[] = Object.freeze([
-  {
-    name: 'jev-loop',
-    id: '@agnes/jev-loop',
-    version: '0.1.4',
-    license: 'Apache-2.0',
-    ref: 'file:./bundled-plugins/jev-loop',
-    // index.mjs is generated from packages/loop-jev and is not committed.
-    sourcePath: 'package-manager/bundled-plugins/jev-loop',
-    build: 'pnpm --filter @agnes/package-manager build:jev-payload',
-  },
-  {
-    name: 'judgment',
-    id: '@agnes/judgment',
-    version: '0.1.8',
-    license: 'Apache-2.0',
-    ref: 'file:./bundled-plugins/judgment',
-    sourcePath: 'package-manager/bundled-plugins/judgment',
-    build: 'pnpm --filter @agnes/package-manager build:judgment-payload',
-  },
-  {
-    name: 'knowledge',
-    id: '@agnes/knowledge',
-    version: '0.1.0',
-    license: 'Apache-2.0',
-    ref: 'file:./bundled-plugins/knowledge',
-    // index.mjs is generated from packages/knowledge and is not committed.
-    sourcePath: 'package-manager/bundled-plugins/knowledge',
-    build: 'pnpm --filter @agnes/package-manager build:knowledge-payload',
-  },
-])
+/** Shipped discovery choices; never auto-installed or enabled in profiles. None ship today. */
+export const OPTIONAL_BUNDLED_PACKAGES: readonly BundledPackage[] = Object.freeze([])
 
-/** Release-owned defaults; freshOnly additions never backfill an existing profile. */
+/** Release-owned defaults; freshOnly additions never backfill an existing profile. None ship today. */
 export const DEFAULT_ENABLED_BUNDLED_PACKAGES: readonly (BundledPackage & {
   freshOnly: boolean
   optionalUnderCeiling: boolean
   removable: boolean
-})[] = Object.freeze([
-  ...BUNDLED_HELPERS.map((helper) => ({
-    optionalUnderCeiling: false,
-    removable: false,
-    ...helper,
-    sourcePath: `package-manager/bundled-plugins/${helper.name}`,
-    freshOnly: false,
-  })),
-  {
-    name: 'superagent',
-    id: '@agnes/superagent',
-    version: '0.2.6',
-    // The payload is Apache-2.0; its NOTICE carries the MIT license of the ported code and of zod.
-    license: 'Apache-2.0',
-    ref: 'file:./bundled-plugins/superagent',
-    // index.mjs and the prompts, skills and locale folders are generated from packages/superagent.
-    sourcePath: 'package-manager/bundled-plugins/superagent',
-    build: 'pnpm --filter @agnes/package-manager build:superagent-payload',
-    freshOnly: false,
-    optionalUnderCeiling: true,
-    removable: true,
-  },
-])
+})[] = Object.freeze([])
 
 /** Resolve reserved release payloads independently of the caller's workspace. */
 export function bundledPluginSource(ref: string): { root: string; path: string } | undefined {

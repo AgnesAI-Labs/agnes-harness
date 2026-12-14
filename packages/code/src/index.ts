@@ -1,6 +1,5 @@
 // Root export surface of the product shell. Grows one block per task; test/boundary.test.ts pins it
 // in both directions, so adding a name here without adding it there fails.
-import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import { loadAllPresets } from './presets/load.js'
 
 export const PACKAGE_ID = '@agnes/code' as const
@@ -8,13 +7,10 @@ export const PACKAGE_ID = '@agnes/code' as const
 export {
   loadAllPresets,
   loadPreset,
-  MINIMAL_RL_SHA256,
   PRESET_NAMES,
   PRESETS_DIR,
   type PresetDoc,
   type PresetName,
-  readFrozenSha256,
-  verifyFrozenPreset,
 } from './presets/load.js'
 
 /** The named export the host reads when it assembles this package's recipes. */
@@ -43,7 +39,6 @@ export {
   validateSections,
 } from './prompts/sections.js'
 
-import codeModeExtension from './extensions/code-mode/index.js'
 import { createPromptOperation } from './extensions/code-mode/prompts.js'
 
 /**
@@ -54,9 +49,6 @@ import { createPromptOperation } from './extensions/code-mode/prompts.js'
  */
 export const operations = { prompts: createPromptOperation }
 
-/** Trusted factory table used by Host for both package-directory and SEA-embedded discovery. */
-export const ecosystem = { 'agnes/code-mode': () => extensionFactoryOf(codeModeExtension) } as const
-
 export {
   BRIDGE_METHODS,
   type BridgeMethod,
@@ -64,12 +56,6 @@ export {
   hasBridgeCode,
   toBridgeError,
 } from './extensions/code-mode/bridge.js'
-export {
-  CODE_MODE_EVENTS,
-  CODE_MODE_EXT_ID,
-  type CodeModeEvent,
-  default as codeModeExtension,
-} from './extensions/code-mode/index.js'
 export { type RunLimits, readLimits } from './extensions/code-mode/limits.js'
 export { type GuardedOutput, guardOutput } from './extensions/code-mode/output.js'
 export {

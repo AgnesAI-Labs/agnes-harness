@@ -33,7 +33,6 @@ import {
   isolateSessionOverlay,
   syncHotPolicyFromTarget,
 } from '@agnes/host-providers/runtime-hot-policy'
-import { pluginSnapshotIdentity } from '@agnes/host-providers/runtime-plugin-catalogue'
 import { sessionOverlayDesired } from '@agnes/host-providers/runtime-session-overlay'
 import { buildCompleteRuntimeTarget } from '@agnes/host-providers/runtime-target-builder'
 import { RuntimeTargetPublisher } from '@agnes/host-providers/runtime-target-publisher'
@@ -114,7 +113,6 @@ type SessionViews = Readonly<{
 /** The runtime each open session sees: the published generation's registries, composition-filtered. */
 function createSessionViews(
   ctx: AssemblyContext,
-  skillState: SkillState,
   publisher: Late<Publisher>,
   sessionChannelHub: ProcessServices['sessionChannelHub'],
 ): SessionViews {
@@ -131,7 +129,6 @@ function createSessionViews(
       cache: generationViews,
       hooks: session?.hooks ?? noopHooks,
       seed: { tools: kernel.tools, resources: kernel.resources },
-      ...(skillState.promptPreloader ? { runtimePromptPreloader: skillState.promptPreloader } : {}),
     })
     return {
       ...runtime,
@@ -411,7 +408,7 @@ export async function mountRuntimeTarget(
   const shared: Shared = {
     candidateMounting: false,
     publisher: publisherRef,
-    views: createSessionViews(ctx, input.skillState, publisherRef, input.proc.sessionChannelHub),
+    views: createSessionViews(ctx, publisherRef, input.proc.sessionChannelHub),
     extensionServices: {},
     intelligentUi: new Late('intelligent ui'),
   }

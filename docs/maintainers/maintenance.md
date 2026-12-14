@@ -26,7 +26,7 @@ Root [README.md](../../README.md) is the default English project overview; [READ
 | CLI, builds, background discovery | [Installation](../guide/install.md), [command reference](../reference/cli.md), both READMEs | Argument tests, full build, local process acceptance |
 | Model accounts and routes | [First run](../guide/quickstart.md), [configuration](../reference/configuration.md) | Configuration tests and separate real-provider checks |
 | Web, sessions, authentication | [Web](../guide/web.md), [sessions](../guide/sessions.md), [security](../guide/security.md) | Protocol tests and browser interaction |
-| Plugins, MCP, Skills | [Extensions](../develop/plugins.md), [MCP](../guide/mcp.md), [Skills](../guide/skills.md) | Examples, authorization, updates, and cleanup |
+| Plugins, MCP, Skills | [Extensions](../develop/plugins.md), MCP, Skills | Examples, authorization, updates, and cleanup |
 | Skins and interface contracts | [Skins](../develop/skins.md) | Tokens, region hooks, and package manifest checks |
 | Architecture, schemas, APIs | [Architecture](../develop/architecture.md), [API](../reference/api.md), generated package references | Call-chain review, generation checks, and consumer tests |
 | Support and releases | [Limitations](../reference/limitations.md), [capabilities](../reference/capabilities.md), [release](release.md) | Evidence for the specific version and environment |

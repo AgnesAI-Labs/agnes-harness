@@ -12,7 +12,7 @@ const packageDirs = {
   '@agnes/base': fileURLToPath(new URL('../../../base', import.meta.url)),
   '@agnes/code': fileURLToPath(new URL('../../../code', import.meta.url)),
 }
-const TOOLS_CORE = ['read', 'write', 'edit', 'shell', 'todo']
+const TOOLS_CORE = ['read', 'write', 'edit', 'shell']
 const dirs: string[] = []
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
@@ -44,8 +44,8 @@ describe('ext: rows on the tree', () => {
     await h.host.close()
   })
 
-  // Stage 2a (D98): hooks-runner and privacy left the resource slots for ordinary ext: rows.
-  it.each(['agnes/hooks-runner', 'agnes/privacy'])(
+  // Stage 2a (D98): privacy left the resource slots for ordinary ext: rows.
+  it.each(['agnes/privacy'])(
     '%s mounts as an ext: row in the tree and is supplied exactly once',
     async (extensionId) => {
       const h = await createTestHost({ dataDir: scratch(), packageDirs })
@@ -153,14 +153,6 @@ describe('ext: rows on the tree', () => {
       profileInputs: { user: { name: 'local-dev', computerUse: { enabled: false } } },
     })
     expect(h.host.extensionRows.current().map((r) => r.id)).not.toContain('ext:agnes/computer-use')
-    expect(h.host.ordinaryConvergence().ok).toBe(true)
-    await h.host.close()
-  })
-
-  it('mounts computer-use on the local-dev profile and still converges', async () => {
-    // local-dev enables Computer Use, so the row is built. Convergence must still succeed.
-    const h = await createTestHost({ dataDir: scratch(), packageDirs })
-    expect(h.host.extensionRows.current().map((r) => r.id)).toContain('ext:agnes/computer-use')
     expect(h.host.ordinaryConvergence().ok).toBe(true)
     await h.host.close()
   })

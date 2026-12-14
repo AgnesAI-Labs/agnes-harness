@@ -13,14 +13,8 @@ import type {
   Logger,
   PersistenceMetadataNamespace,
   SessionRef,
-  TaskScopeSource,
-  WorkflowRunSource,
 } from '@agnes/extension-api'
-import type { ComputerUseBackendProvider } from '../extensions/computer-use/src/backend.js'
-import type { ComputerUseToolOptions } from '../extensions/computer-use/src/tool.js'
 import type { EgressGate } from '../extensions/privacy/src/index.js'
-import type { ConnectRefinement } from '../extensions/refine/src/port.js'
-import type { SkillRuntimeDiscovery, SkillRuntimeInput } from '../extensions/skills/src/runtime.js'
 
 /**
  * What a seam implementation in this package is handed at assembly. base cannot import the host,
@@ -139,38 +133,6 @@ export type SeamProfileView = {
   preset: Record<string, unknown>
 }
 
-export interface SessionTasks {
-  watch(
-    session: SessionRef,
-    listener: (event: {
-      turn: number
-      reason: string
-      messages: Array<{ role: 'user' | 'assistant'; content: Array<{ type: 'text'; text: string }> }>
-    }) => void,
-  ): () => void
-  generate(
-    session: SessionRef,
-    input: {
-      turn: number
-      label: string
-      system: string
-      messages: Array<{ role: 'user' | 'assistant'; content: Array<{ type: 'text'; text: string }> }>
-    },
-    signal: AbortSignal,
-  ): Promise<string | undefined>
-  /**
-   * Bounded read-only review of the live conversation, allowed while a turn is running (unlike
-   * `generate`). Uses the verifier slot, else fast, never the primary model; about 300 output
-   * tokens; resolves `undefined` when no auxiliary model is configured, the session is closed, the
-   * budget refuses it or the deadline passes. `data` is untrusted text appended to the request.
-   */
-  review(
-    session: SessionRef,
-    input: { label: string; system: string; data: string; timeoutMs?: number },
-    signal: AbortSignal,
-  ): Promise<string | undefined>
-}
-
 /** The two primary-key child-control calls a subagent worktree binding needs, and nothing else. */
 export type ChildWorktreePort = Readonly<{
   lookupByKey: ChildControlStore['lookupByKey']
@@ -178,13 +140,6 @@ export type ChildWorktreePort = Readonly<{
 }>
 
 export type SeamInitContext = {
-  sessionTasks?: SessionTasks
-  searchProvider?: import('@agnes/extension-api').SearchProvider
-  mediaProvider?: import('@agnes/extension-api').MediaGenerationPort
-  /** Deployment grants, supplied only to the exact bundled hooks-runner factory. */
-  trustedHookCommands?: Readonly<{
-    allowsUnconfined(source: 'data' | 'workspace', configDigest: string, workspaceRoot?: string): boolean
-  }>
   secrets(ref: string): string
   adapters: SeamAdaptersView
   profile: SeamProfileView
@@ -203,11 +158,6 @@ export type SeamInitContext = {
   }>
   /** Host startup bound for a package seam factory. */
   seamTimeoutMs?: number
-  /** Host-owned resource snapshot; Base may consume it but cannot mutate discovery, desired, or trust. */
-  skillResources?: SkillRuntimeInput
-  /** Safe Skill descriptors for cross-extension discovery (agnes/mcp-search); cannot read a Skill
-   *  body. A live view: it follows the Skills generation agnes/skills currently serves. */
-  skillDiscovery?: SkillRuntimeDiscovery
   /** Host-owned fixed trajectory operation. The host supplies it only to agnes/privacy. */
   privacyTrajectory?: {
     previous(session: SessionRef, signal: AbortSignal): Promise<string | null>
@@ -218,28 +168,12 @@ export type SeamInitContext = {
       signal: AbortSignal,
     ): Promise<void>
   }
-  /** Supplied only to the exact trusted computer-use extension after platform driver admission. */
-  computerUseBackendProvider?: ComputerUseBackendProvider
-  computerUseOptions?: ComputerUseToolOptions
   /** Host-owned child-control port, supplied to every `@agnes/base`-owned context. Base strips it
    *  from every factory mounted through its `ecosystem` map except agnes/subagent (see
-   *  `mountEcosystem`). The MCP server row context and the isolated hooks-runner preparation are
-   *  Base-owned contexts that receive it unnarrowed and do not read it. */
+   *  `mountEcosystem`). */
   childControl?: ChildWorktreePort
   /** Present only after seam assembly; ecosystem extensions must not substitute adapters.exec. */
   sandbox?: SandboxSeam
-  /** Connects the refinement tools to the host's managed refinement; supplied only to agnes/refine. */
-  refinementRuns?: ConnectRefinement
-  /**
-   * Offers the session's current task to the host as a projection and its reader; supplied only to
-   * agnes/goal. Returns what withdraws the offer.
-   */
-  provideTaskScope?: (source: TaskScopeSource) => () => void
-  /**
-   * Offers the session's workflow runs to the host as a projection and its reader; supplied only to
-   * agnes/workflow. Returns what withdraws the offer.
-   */
-  provideWorkflowRuns?: (source: WorkflowRunSource) => () => void
 }
 
 export type SeamFactory<S = unknown> = (ctx: SeamInitContext) => Promise<S>

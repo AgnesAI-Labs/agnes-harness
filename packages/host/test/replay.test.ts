@@ -597,7 +597,7 @@ function replayMin(raw: string | undefined, fallback: number): number {
 // stops a case being deleted rather than fixed, so it is worth nothing if it stays below the corpus
 // - and it is the total of every lane's cases, never one lane's count, which is how a merge that
 // dropped half the corpus would still have passed it.
-const REPLAY_FLOOR = 36
+const REPLAY_FLOOR = 26
 
 /**
  * What the test host's own `standard` recipe says, restated here because a case that overrides the

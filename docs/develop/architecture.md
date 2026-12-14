@@ -14,7 +14,7 @@ Clients present state, the daemon manages sessions and the control plane, Host a
 
 ## Business agents and the runtime
 
-Business Loops, tools, model adapters and personas are replaceable plugins composed by Host. The official default Loop lives in [loop-default](../../packages/loop-default/src/index.ts), using public LoopContext ports; Core owns authorization, durable facts and recovery. [File memory](../guide/memory.md) stores learned preferences, while the ledger retains execution history.
+Business Loops, tools, model adapters and personas are replaceable plugins composed by Host. The official default Loop lives in [loop-default](../../packages/loop-default/src/index.ts), using public LoopContext ports; Core owns authorization, durable facts and recovery. File memory stores learned preferences, while the ledger retains execution history.
 
 Jev remains an exploratory structured-decision integration, without an installed Jev adapter.
 
@@ -88,7 +88,7 @@ This supports incremental updates for eligible changes. Transactions do not cove
 
 ## MCP and Skills
 
-The MCP control plane stores definitions, trust, and enablement. Session workers mount a Host `ext:` row per eligible server from resource snapshots. Startup and turn-boundary reloads use the same apply path; the dedicated resource-management service worker uses the manager. An OAuth server's connection reads the stored sign-in for every request; see [MCP runtime behavior](../guide/mcp.md#runtime-behavior-and-versions) for the call chain and limits.
+The MCP control plane stores definitions, trust, and enablement. Session workers mount a Host `ext:` row per eligible server from resource snapshots. Startup and turn-boundary reloads use the same apply path; the dedicated resource-management service worker uses the manager. An OAuth server's connection reads the stored sign-in for every request; see MCP runtime behavior for the call chain and limits.
 
 Skills combine disk/package resource governance with runtime Cordis contributions. The shared worker handles Skill scan/deletion commands, and Host's Skills row can refresh incrementally after resource changes. The session workspace determines visible disk Skills. This lifecycle differs from per-server MCP rows; do not assume each Skill source has its own Host row.
 

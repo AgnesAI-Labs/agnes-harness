@@ -1,29 +1,10 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import {
-  DEFAULT_EXCLUDE_DIRS,
-  isTestFile,
-  listPackages,
-  listSourceFiles,
-  presentationSourceFiles,
-  repoRoot,
-} from './repo.js'
+import { DEFAULT_EXCLUDE_DIRS, isTestFile, listPackages, listSourceFiles, repoRoot } from './repo.js'
 
 const root = repoRoot()
-// Bundled payloads are independent packages even though their sources live beneath package-manager.
-const bundledRoot = join(root, 'packages/package-manager/bundled-plugins')
-const packages = [
-  ...listPackages(root),
-  // Skip leftovers such as an ignored node_modules from a removed payload.
-  ...readdirSync(bundledRoot)
-    .filter((name) => existsSync(join(bundledRoot, name, 'package.json')))
-    .map((name) => {
-      const dir = join(bundledRoot, name)
-      const json = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, unknown>
-      return { name: String(json.name), dir, json }
-    }),
-].sort((a, b) => b.dir.length - a.dir.length)
+const packages = [...listPackages(root)].sort((a, b) => b.dir.length - a.dir.length)
 const ownerOf = (file: string) => packages.find((pkg) => file.startsWith(`${pkg.dir}${sep}`))
 const allow = JSON.parse(
   readFileSync(join(root, 'tools/guards/dependency-allowlist.json'), 'utf8'),
@@ -113,7 +94,6 @@ const LAYER: Record<string, number> = {
   '@agnes/worker-runtime': 8,
   '@agnes/resource-control-cli': 10,
   '@agnes/history-index': 0,
-  '@agnes/knowledge-store': 0.5, // Versioned knowledge base over the lexical kernel; no author API.
   '@agnes/extension-api': 1,
   '@agnes/git-worktree-contract': 1.5, // Pure Git worktree token so Host does not import Base.
   '@agnes/observability': 2, // Official telemetry consumes only public author contracts and OS primitives.
@@ -125,11 +105,6 @@ const LAYER: Record<string, number> = {
   '@agnes/core': 2,
   '@agnes/loop-default': 2, // First-party loop plugin consumes the author API.
   '@agnes/judgment': 2,
-  '@agnes/knowledge': 2, // Optional knowledge base plugin; its payload bundles the store and the search kernel.
-  '@agnes/judgment-ui': 5,
-  '@agnes/superagent': 4, // Bundled app plugin: consumes the public author contracts and the SDK client.
-  '@agnes/superagent-ui': 5, // Browser panel of the plugin: types of the plugin and the web client.
-  '@agnes/loop-jev': 2, // First-party Jev loop plugin consumes the author API.
 
   '@agnes/ai': 3,
   '@agnes/model-adapters': 4,
@@ -286,8 +261,6 @@ it('production source and manifests form declared, acyclic package graphs', () =
     const sourceFiles = listSourceFiles(pkg.dir, {
       excludeDirs: [...DEFAULT_EXCLUDE_DIRS, 'test', 'tests', 'testkit', 'fixtures', 'tools', 'scripts'],
     })
-    if (pkg.dir.startsWith(`${bundledRoot}${sep}`))
-      sourceFiles.push(...presentationSourceFiles(root).filter((file) => ownerOf(file) === pkg))
     for (const file of new Set(sourceFiles)) {
       if (ownerOf(file) !== pkg || isTestFile(file) || file.endsWith('vitest.config.ts')) continue
       for (const spec of importedModules(readFileSync(file, 'utf8'))) {
@@ -316,9 +289,6 @@ it('production source and manifests form declared, acyclic package graphs', () =
 })
 
 it('detects fixture back-edges, type queries and literal dynamic imports', () => {
-  // Nested plugin sources must be checked against their own manifest, not their container package.
-  for (const pkg of packages.filter((pkg) => pkg.dir.startsWith(`${bundledRoot}${sep}`)))
-    expect(ownerOf(join(pkg.dir, 'src', 'client.tsx'))?.name).toBe(pkg.name)
   expect(ownerOf(join(root, 'packages/package-manager/src/manager.ts'))?.name).toBe('@agnes/package-manager')
   expect(
     importedModules(`
@@ -364,8 +334,6 @@ it('keeps every command module outside core and extension-api', () => {
 // error-sanitization.
 describe('browser packages do not depend on backend capability packages', () => {
   const BROWSER_PACKAGES = new Set([
-    '@agnes/judgment-ui',
-    '@agnes/superagent-ui',
     '@agnes/web-client',
     '@agnes/web-ui',
     '@agnes/web-units',

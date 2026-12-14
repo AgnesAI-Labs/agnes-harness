@@ -350,12 +350,6 @@ async function packAuthors(root: string, env: NodeJS.ProcessEnv): Promise<string
       AGNES_BASE_PRESET_TEXT: JSON.stringify(
         await readFile(join(repo, 'packages/base/presets/base.yaml'), 'utf8'),
       ),
-      AGNES_CC_HOOK_MAP_TEXT: JSON.stringify(
-        await readFile(
-          join(repo, 'packages/base/extensions/hooks-runner/generated/cc-hook-map.json'),
-          'utf8',
-        ),
-      ),
     },
     bundle: true,
     platform: 'node',

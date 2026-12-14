@@ -20,9 +20,9 @@
 
 **工具。** Agent 只是缺一个操作，现有 Loop 能决定何时调用它，就写工具。从 [tool 模板](../../templates/tool/)开始，阅读[工具运行时与权限策略](tool-runtime.zh-CN.md)。结果值得单独一个面板时，加上 `ui`，改用 [tool-with-panel](../../templates/tool-with-panel/)。
 
-**技能。** 技能是写下来的做法，不是代码：它告诉 Agent 你的团队怎么完成一件事。自己用，一个文件夹就够了，见[技能](../guide/skills.zh-CN.md)。要让别人安装并收到更新，就用 [mcp-skills 模板](../../templates/mcp-skills/)打成包。
+**技能。** 技能是写下来的做法，不是代码：它告诉 Agent 你的团队怎么完成一件事。自己用，一个文件夹就够了，见技能。要让别人安装并收到更新，就用 [mcp-skills 模板](../../templates/mcp-skills/)打成包。
 
-**MCP。** 能力已经在别的系统或进程里时用 MCP。包可以带上连接定义，用户也可以手动添加服务。两种方式都不会自动启动或信任外部服务，见 [MCP 管理](../guide/mcp.zh-CN.md)。
+**MCP。** 能力已经在别的系统或进程里时用 MCP。包可以带上连接定义，用户也可以手动添加服务。两种方式都不会自动启动或信任外部服务，见 MCP 管理。
 
 **Loop、模型适配器和服务商。** 这几类是替换运行时的一部分，不是往上加东西。Loop 负责一轮对话的调度和状态（[业务工作流](workflow-loops.zh-CN.md)、[循环事件](loop-events.zh-CN.md)）。模型适配器翻译一种线上协议（[model-adapter 模板](../../templates/model-adapter/)）。其他服务商各占一个槽位：[压缩](compaction-engines.zh-CN.md)、[持久化](persistence.zh-CN.md)、[记忆](memory.zh-CN.md)、[子 Agent](child-agents.zh-CN.md)，以及沙箱、工具运行时和工具策略。安装只登记候选，不会切换运行中的会话。运行配置提供受支持的 Loop／模型选择；其他 provider 按各自的 profile 或 preset 契约选择，可在设置 → 高级 → 运行诊断 → 技术详情查看已登记类型。
 

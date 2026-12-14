@@ -56,13 +56,8 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | [Composer references](extend/references.md) | Pick workspace files and readable sessions as bounded context |
 | [Default context](guide/context.md) | Inspect live repository rules, time context and custom Skill roots |
 | [Feedback and reviewed growth](guide/feedback.md) | Rate messages and draft Skills for human review |
-| [Learned memory](guide/memory.md) | Control learned file preferences, approvals and privacy |
-| [Task experience (RSI)](guide/refinement.md) | Let a background review keep lessons for the rest of a session, withdraw them, and see what it costs |
 | [Official default tools](reference/default-tools.md) | Search, ask questions, present files, manage background jobs, and edit observed files |
 | [Web workbench](guide/web.md) | Create tasks, inspect history, and manage models and extensions |
-| [Built-in browser](guide/browser.md) | Share a web page with AGH, test local projects and take control |
-| [Programmatic tools and workflows](guide/code-workflows.md) | Run TypeScript cells and durable parallel child workflows |
-| [Code diagnostics (LSP)](guide/lsp.md) | Language-server errors after edits; which servers to install and the safety limits |
 | [Sessions and recovery](guide/sessions.md) | Continue tasks, export records, and handle interruptions |
 | [Plugin lifecycle](guide/packages.md) | Install, trust, enable, update, and remove plugins |
 | [Generic credentials](guide/credentials.md) | Save write-only API keys and manage their references |
@@ -70,11 +65,6 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | [Webhook triggers](guide/webhooks.md) | Start normal business-agent sessions from authenticated business events |
 | [Headless runs and replay](guide/headless.md) | Stream JSONL events, compare fixed model replies and run batches |
 | [Use a local model](guide/local-model.md) | Configure local OpenAI-compatible endpoints and discovery |
-| [Set up Agnes Sys1 for judgment](guide/judgment.md#configure-a-judgment-model-then-enable-detection) | Configure AGH's default judgment decision model and enable the features you want |
-| [Use TypeSafe Jev for decision model calls](guide/typesafe-jev.md) | Configure the built-in payload-only adapter that loop plugins call outside the conversation |
-| [Use the Jev agent loop](guide/jev-loop.md) | Install and configure the optional loop that lets TypeSafe Jev choose each step |
-| [Use the knowledge base](guide/knowledge.md) | Install the optional plugin that keeps versioned sources and claims the agent searches and cites |
-| [Judgment](guide/judgment.md) | Opt in to a check for replies that promise to act but end early; review what it sends |
 | [Talk to the agent](guide/voice.md) | Dictate with the microphone, hold a spoken conversation and have replies read aloud, through a voice account in the voice settings |
 | [Security and trust](guide/security.md) | Choose a working directory and understand authorization and execution boundaries |
 | [Sandbox providers](guide/sandbox-providers.md) | Select the process sandbox at startup and read declared capabilities |
@@ -85,7 +75,6 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | [Candidate review](extend/agent-built-plugins.md) | Review agent drafts, tests and permissions before publication |
 | [Provenance and MCP isolation](guide/security.md#package-provenance-and-source-policy) | Package sources, integrity and local MCP process boundaries |
 | [Network deployment and Linux](guide/deployment.md) | Outbound proxies, timeouts and Linux preparation |
-| [Superagent deployment](guide/superagent.md) | Configure the bundled GitHub and Feishu agent as a service: accounts, launchd and systemd units, disabling, clearing data and its security boundaries |
 | [App Server stdio](reference/app-server.md) | Build a client on the shared backend |
 | [Troubleshooting](guide/troubleshooting.md) | Use error codes and runtime state to choose the next diagnostic step |
 
@@ -109,7 +98,7 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 
 - **Scenarios and methods:** [FDE and use cases](guide/why-agh.md).
 - **Exact interfaces:** [CLI reference](reference/cli.md) · [Configuration](reference/configuration.md) · [API and schemas](reference/api.md).
-- **Side model calls:** [Agnes Sys1 judgment](guide/judgment.md#configure-a-judgment-model-then-enable-detection) · [TypeSafe Jev adapter](guide/typesafe-jev.md) · [Jev agent loop](guide/jev-loop.md) · [Voice input and read-aloud](guide/voice.md) · [Write a loop plugin](develop/plugins.md).
+- **Side model calls:** Agnes Sys1 judgment · TypeSafe Jev adapter · Jev agent loop · [Voice input and read-aloud](guide/voice.md) · [Write a loop plugin](develop/plugins.md).
 - **Support and feedback:** [Supported scope](reference/limitations.md) · [Feedback and development](develop/contributing.md) · [Security reports](../SECURITY.md).
 - **More development topics:** [Skins](develop/skins.md) · [Theme](develop/ui-theme.md) · [Build recovery](guide/build-recovery.md) · [Capability matrix](reference/capabilities.md).
 
@@ -131,4 +120,4 @@ Every page under `docs/` has English and Simplified Chinese editions. Use the la
 
 Frontend maintainers: [UI consistency](develop/ui-consistency.md), [UI registry APIs](develop/ui-extension-registries.md), [UI coverage](develop/ui-coverage.md), [terminology](develop/ui-glossary.md).
 
-Developer contract (proposed): [Intelligent UI contract](develop/intelligent-ui.md), including [UI data sources](develop/ui-data-source.md).
+Developer contract (proposed): Intelligent UI contract, including [UI data sources](develop/ui-data-source.md).

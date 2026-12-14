@@ -28,7 +28,7 @@ const cases = [
     `export function bind(trustedCommunity) { return trustedCommunity.package === '@agnes/base' }`,
   ],
   ['manifest identity', `const choice = 'tool-policy:default'`],
-  ['manifest export', `const name = 'codexChildAgentsPlugin'`],
+  ['manifest export', `const name = 'toolPolicyPlugin'`],
   // biome-ignore lint/suspicious/noTemplateCurlyInString: literal source for a template-fragment fixture
   ['template fragment', 'const prefix = `builtin:@agnes/base/${name}`'],
   ['regexp', 'const special = /^ext:agnes\\/mcp-[a-z]+$/.test(id)'],
@@ -224,7 +224,6 @@ describe('Host excludes official business identities/implementations; reviewed l
       'packages/host/src/example.ts',
       'packages/core/src/registry/tools.ts',
       'packages/daemon/src/supervisor/assembly-runtime.ts',
-      'packages/daemon-admin/src/packages/builtin-client-services.ts',
     ]) {
       const entries = withSourceTrees([file], (trees) => hostFindings(trees[0]!, path, catalogue))
       expect(entries.length, path).toBeGreaterThan(0)

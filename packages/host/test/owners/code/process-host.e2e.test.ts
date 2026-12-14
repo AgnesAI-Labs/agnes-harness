@@ -63,7 +63,6 @@ it.each([
       packages: {
         '@agnes/code': {
           presets: code.presets,
-          ecosystem: code.ecosystem,
           runtimes: code.runtimes,
           operations: code.operations,
         },
@@ -152,7 +151,6 @@ it.each([false, true])(
       packages: {
         '@agnes/code': {
           presets: code.presets,
-          ecosystem: code.ecosystem,
           runtimes: code.runtimes,
           operations: code.operations,
         },

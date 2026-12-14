@@ -142,25 +142,14 @@ describe('ToolContext subagent options', () => {
     const { context } = setup(fakeSeams(), fetch)
     await context.net.fetchPublic?.('https://example.com')
     expect(fetch).toHaveBeenCalledWith('https://example.com', { signal: context.signal, timeoutMs: 1000 })
-    const tool = {
-      name: 'web_fetch',
-      source: { source: 'agnes/tools-web', trust: 'builtin' },
-      packageIdentity: '@agnes/base',
-    }
-    for (const [definition, granted] of [
-      [tool, true],
-      [{ ...tool, packageIdentity: 'external' }, false],
-      [{ ...tool, name: 'other' }, false],
-    ] as const) {
-      const port = fetchPorts(fetch, definition).publicFetch
-      const bound = setup(fakeSeams(), port).context
-      await bound.net.fetchPublic?.('https://example.com', { publicHttpsRedirects: true } as never)
-      expect(fetch).toHaveBeenLastCalledWith('https://example.com', {
-        signal: bound.signal,
-        timeoutMs: 1000,
-        publicHttpsRedirects: granted,
-      })
-    }
+    const port = fetchPorts(fetch).publicFetch
+    const bound = setup(fakeSeams(), port).context
+    await bound.net.fetchPublic?.('https://example.com', { publicHttpsRedirects: true } as never)
+    expect(fetch).toHaveBeenLastCalledWith('https://example.com', {
+      signal: bound.signal,
+      timeoutMs: 1000,
+      publicHttpsRedirects: false,
+    })
     expect(setup().context.net.fetchPublic).toBeUndefined()
   })
   it.each(['parent', 'caller', 'default'] as const)(

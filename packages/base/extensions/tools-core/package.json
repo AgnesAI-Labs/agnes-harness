@@ -22,11 +22,7 @@
               "read",
               "write",
               "edit",
-              "shell",
-              "todo",
-              "update_plan",
-              "memory_recall",
-              "memory_delete"
+              "shell"
             ]
           },
           "hooks": [
@@ -40,13 +36,13 @@
         },
         "metadata": {
           "displayName": "Files and commands",
-          "summary": "Lets the agent read and edit files, run shell commands and maintain a task list.",
-          "description": "Lets the agent read and edit files, run shell commands and maintain a task list.",
+          "summary": "Lets the agent read and edit files and run shell commands.",
+          "description": "Lets the agent read and edit files and run shell commands.",
           "locales": {
             "zh-CN": {
               "displayName": "文件与命令",
-              "summary": "让 Agent 读写文件、执行 shell 命令并维护任务清单。",
-              "description": "让 Agent 读写文件、执行 shell 命令并维护任务清单。"
+              "summary": "让 Agent 读写文件并执行 shell 命令。",
+              "description": "让 Agent 读写文件并执行 shell 命令。"
             }
           }
         }

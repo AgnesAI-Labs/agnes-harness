@@ -83,4 +83,4 @@ pnpm exec vitest run tools/public-docs/examples.test.ts packages/host-extensions
 在插件清单的 `capabilities.services` 中声明完整且精确匹配的六项 `schedulingServiceCapabilities`，
 并获得对应服务的租约授权。官方和第三方工具采用同样的授权、会话归属及工作区检查。
 接口提供 list/get/upsert/control/archive/runs，不支持替换调度引擎。详见
-[调度服务合同](../../packages/base/extensions/schedule/README.md#scheduling-service)。
+调度服务合同。

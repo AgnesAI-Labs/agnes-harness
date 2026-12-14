@@ -3,16 +3,12 @@ import { hasChildControl, type SeamImplementations } from '@agnes/core'
 import type { PackageModule, SeamInitContext } from '@agnes/host-extensions/assemble/packages'
 import { bindSkillRuntimeToWorkspace } from '@agnes/host-extensions/resources/skill-preload'
 import type { SkillRuntimeInput } from '@agnes/host-extensions/resources/skills'
-import { createConfigurationService } from '@agnes/host-infrastructure'
-import type { ComputerUseHost } from '../computer-use/index.js'
-import { MediaService } from '../media/media-service.js'
 import type { AssemblyContext } from './context.js'
 import type { PackageSet } from './packages.js'
 import type { ProcessServices } from './process-services.js'
 import { createRefinementHost } from './refinement.js'
 import type { SeamContexts } from './seam-contexts.js'
 import type { SkillState } from './skills.js'
-import { trustedHookCommands } from './trusted-hooks.js'
 
 /**
  * What a bundled extension's factory is handed: the seam init context plus the few
@@ -23,11 +19,10 @@ export function createEcosystemContexts(
   proc: ProcessServices,
   seamContexts: SeamContexts,
   skillState: SkillState,
-  computerUse: ComputerUseHost,
   seams: SeamImplementations,
   pkgs: PackageSet,
 ) {
-  const { deps, workspaceRoot, workspaceInvocationFor } = ctx
+  const { deps, workspaceInvocationFor } = ctx
   const { publicationDispatch } = ctx.gates
   const { adapters } = proc
   const { baseContext } = seamContexts
@@ -53,16 +48,6 @@ export function createEcosystemContexts(
     skills: () => skillState.discovery,
     ...(deps.refinementSave ? { refinementSave: deps.refinementSave } : {}),
   })
-  const home = dirname(dirname(deps.profileDir))
-  const mediaPort =
-    deps.mediaProvider ??
-    new MediaService({
-      configuration: createConfigurationService({ home, profile: ctx.profile.name }),
-    }).asPort()
-  const hookCommands =
-    adapters.platform.os === 'win32'
-      ? trustedHookCommands(ctx.profile.commandHooks, workspaceRoot, adapters.platform.fs())
-      : undefined
   const buildEcosystemContext = (
     owner: string,
     extensionId: string,
@@ -79,22 +64,10 @@ export function createEcosystemContexts(
       sandbox: seams.sandbox,
       ...(grant.sessionTasks && sessionTasks.current ? { sessionTasks: sessionTasks.current } : {}),
       ...(grant.childControl && childControl ? { childControl } : {}),
-      ...(grant.searchProvider && deps.searchProvider ? { searchProvider: deps.searchProvider } : {}),
-      ...(grant.mediaProvider ? { mediaProvider: mediaPort } : {}),
-      ...(grant.trustedHookCommands && hookCommands ? { trustedHookCommands: hookCommands } : {}),
       ...(liveResources?.includes('skills') && skills ? { skillResources: skills } : {}),
-      ...(grant.skillDiscovery ? { skillDiscovery: skillState.discovery } : {}),
-      ...(grant.refinementSettings ? { refinementRuns: (planner) => refinement.connect(planner) } : {}),
-      ...(grant.taskScope
-        ? { provideTaskScope: (source) => refinement.provideTaskScope(extensionId, source) }
-        : {}),
-      ...(grant.workflowRuns
-        ? { provideWorkflowRuns: (source) => refinement.provideWorkflowRuns(extensionId, source) }
-        : {}),
       ...(grant.privacyTrajectory && privacyTrajectory.current
         ? { privacyTrajectory: privacyTrajectory.current }
         : {}),
-      ...computerUse.extensionContext(grant),
     }
   }
   const ecosystemContext = (owner: string, extensionId: string): SeamInitContext =>

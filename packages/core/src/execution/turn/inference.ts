@@ -96,7 +96,7 @@ import { modelVisibleTool, resolvedModelRecord, toolsForModel } from '../../step
 import { runSlot } from '../../step/reentry.js'
 import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step/session.js'
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
-import { hasClarificationCallback, isUnattended } from '../../step/turn-restore.js'
+import { isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
 import {
   beforePrimaryStep,
@@ -317,7 +317,7 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language, hasClarificationCallback(t)),
+          text: unattendedNote(language),
           delivery: 'live-note',
         },
       ],

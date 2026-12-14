@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { presetDefaults, readPreset } from '@agnes/core'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
-import { PACKAGE_NAME, parsePreset, presets, TOOLS_CORE, TOOLS_SEARCH, TOOLS_WEB } from '../src/index.js'
+import { PACKAGE_NAME, parsePreset, presets } from '../src/index.js'
 
 const text = readFileSync(new URL('../presets/base.yaml', import.meta.url), 'utf8')
 const doc = parse(text) as Record<string, unknown>
@@ -15,8 +15,6 @@ const doc = parse(text) as Record<string, unknown>
 const REQUIRED_KEYS = [
   'name',
   'tools',
-  'mcp',
-  'skills_roots',
   'compaction',
   'checkpoint',
   'budget',
@@ -25,9 +23,7 @@ const REQUIRED_KEYS = [
   'loop',
   'repair',
   'verifier',
-  'completion_gate',
   'subagent',
-  'harness',
   'telemetry',
   'recovery',
   'ext',
@@ -63,28 +59,6 @@ describe('presets/base.yaml', () => {
   it('carries no product opinion', () => {
     for (const k of PRODUCT_KEYS) expect(doc, k).not.toHaveProperty(k)
   })
-
-  // The base core inventory retains the original default eager tools. Tools-core also ships
-  // deferred memory tools (memory_recall, memory_delete), and tools-web registers optional
-  // web_search, advertised by product presets and requiring a search provider.
-  // Check both lists exactly so additions cannot disappear from either assertion.
-  it('names the default core tools and ships the optional web search tool', () => {
-    expect(doc.tools).toHaveProperty('core')
-    expect(TOOLS_WEB.map((tool) => tool.name)).toEqual(['web_fetch', 'web_search'])
-    expect(
-      TOOLS_CORE.filter((tool) => tool.meta.deferLoading === true)
-        .map((t) => t.name)
-        .sort(),
-    ).toEqual(['memory_delete', 'memory_recall'])
-    const shipped = [
-      ...TOOLS_CORE.filter((tool) => tool.meta.deferLoading !== true),
-      ...TOOLS_SEARCH,
-      TOOLS_WEB[0],
-    ]
-      .map((t) => t.name)
-      .sort()
-    expect([...(doc.tools as { core: string[] }).core].sort()).toEqual(shipped)
-  })
 })
 
 /**
@@ -109,11 +83,9 @@ describe('every key the kernel reads is spelled the way the kernel spells it', (
     'verifier.timeout_ms',
     'verifier.default_tier',
     'repair.timeout_ms',
-    'completion_gate.min_items',
     'compaction.enabled',
     'compaction.reserve_tokens',
     'compaction.keep_recent_tokens',
-    'compaction.agent_callable',
     'telemetry.invariants',
     'telemetry.timing',
     'recovery.unknown_child',
@@ -155,32 +127,9 @@ describe('every key the kernel reads is spelled the way the kernel spells it', (
       isolation: 'worktree',
       tools: {
         ...fromNothing.tools,
-        timeouts: {
-          web_fetch: 30000,
-          skill_helper_import: 240000,
-          shell: 600000,
-          job_output: 310000,
-          generate_image: 180000,
-          generate_video: 900000,
-        },
+        timeouts: { shell: 600000, job_output: 310000 },
       },
     })
-  })
-})
-
-describe('skills_roots ship unexpanded', () => {
-  // The tilde is the operator's home and nothing in this package knows whose. Joining one of these
-  // onto a path without expanding it creates a directory literally named `~`, which is a failure
-  // that works: it reads back correctly from the directory that made it and nowhere else. The
-  // strings are pinned here so a consumer landing later cannot quietly start treating them as paths.
-  it('are four tilde-rooted strings, and nothing in this package joins them onto anything', () => {
-    expect(doc.skills_roots).toEqual([
-      '~/.agh/skills',
-      '~/.agents/skills',
-      '~/.claude/skills',
-      '~/.codex/skills',
-    ])
-    for (const r of doc.skills_roots as string[]) expect(r.startsWith('~/'), r).toBe(true)
   })
 })
 

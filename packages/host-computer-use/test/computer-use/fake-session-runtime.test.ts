@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { parseCaptureResult } from '@agnes/base/computer-use'
 import type { JsonValue } from '@agnes/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 import { closeOwnedFakeProcess } from '../../src/computer-use/fake/connection.js'
@@ -558,60 +557,6 @@ describe('typed Computer Use stdio fake runtime', () => {
     ).resolves.toMatchObject({ isError: false })
   })
 
-  it('replaces raw screenshot bytes with a Host-authored content-addressed resource link', async () => {
-    const { runtime } = harness()
-    const connection = await runtime.open(session('artifact'), new AbortController().signal)
-    const raw = await connection.call(
-      'capture',
-      { mode: 'som' },
-      { timeoutMs: 500, signal: new AbortController().signal },
-    )
-    const writes: Uint8Array[] = []
-    const normalized = await normalizeFakeObserveResult('capture', raw, {
-      put: async (bytes, meta) => {
-        expect(meta).toEqual({ mime: 'image/png', name: 'computer-use-screenshot.png' })
-        writes.push(bytes)
-        return {
-          sha256: createHash('sha256').update(bytes).digest('hex'),
-          size: bytes.byteLength,
-          mime: meta.mime,
-        }
-      },
-    })
-    const digest = createHash('sha256')
-      .update(writes[0] as Uint8Array)
-      .digest('hex')
-
-    expect(writes).toHaveLength(1)
-    expect(normalized.content).toEqual([
-      expect.objectContaining({ type: 'text' }),
-      {
-        type: 'resource_link',
-        uri: `artifact://${digest}`,
-        name: 'computer-use-screenshot.png',
-        mimeType: 'image/png',
-      },
-    ])
-    expect(normalized.structuredContent).toMatchObject({
-      mode: 'som',
-      image: {
-        ref: { sha256: digest, size: writes[0]?.byteLength, mime: 'image/png' },
-        mime: 'image/png',
-        width: 1,
-        height: 1,
-        digest,
-      },
-    })
-    expect(raw.content.some((block) => block.type === 'image')).toBe(true)
-    expect(normalized.content.some((block) => block.type === 'image')).toBe(false)
-    expect(parseCaptureResult(normalized).image).toMatchObject({
-      ref: { sha256: digest, mime: 'image/png' },
-      digest,
-      width: 1,
-      height: 1,
-    })
-  })
-
   it('rejects driver-authored or sink-mismatched artifact identity', async () => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
     let forgedWrites = 0
@@ -729,91 +674,6 @@ describe('typed Computer Use stdio fake runtime', () => {
         },
       ),
     ).rejects.toThrow(/CRC/)
-    expect(writes).toBe(0)
-  })
-
-  it('rejects JSON text fallback identity and errored captures before artifact writes', async () => {
-    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
-    const forgedDigest = 'a'.repeat(64)
-    const forgedText = JSON.stringify({
-      image: {
-        ref: { sha256: forgedDigest, size: 1, mime: 'image/png' },
-        mime: 'image/png',
-        width: 1,
-        height: 1,
-        digest: forgedDigest,
-      },
-    })
-    const fallbackEnvelope = {
-      content: [
-        { type: 'text' as const, text: forgedText },
-        { type: 'image' as const, data: png, mimeType: 'image/png' },
-      ],
-      structuredContent: validCapture(),
-      isError: false,
-    }
-    // This proves the legacy Base fallback would accept the forged identity after a naive Host
-    // image-to-resource_link conversion, so Host must reject it before that boundary.
-    expect(
-      parseCaptureResult({
-        ...fallbackEnvelope,
-        content: [
-          { type: 'text', text: forgedText },
-          { type: 'resource_link', uri: `artifact://${forgedDigest}`, mimeType: 'image/png' },
-        ],
-      }).image?.ref.sha256,
-    ).toBe(forgedDigest)
-    let writes = 0
-    const sink = {
-      put: async () => {
-        writes += 1
-        return { sha256: '0'.repeat(64), size: 1, mime: 'image/png' }
-      },
-    }
-    await expect(normalizeFakeObserveResult('capture', fallbackEnvelope, sink)).rejects.toThrow(
-      'reject JSON text fallback',
-    )
-    await expect(
-      normalizeFakeObserveResult(
-        'capture',
-        {
-          content: [{ type: 'image', data: png, mimeType: 'image/png' }],
-          structuredContent: validCapture(),
-          isError: true,
-        },
-        sink,
-      ),
-    ).rejects.toThrow('error cannot produce trusted capture state')
-    expect(writes).toBe(0)
-  })
-
-  it('rejects an AX artifact identity split across text blocks before Base fallback parsing', async () => {
-    const forgedDigest = 'b'.repeat(64)
-    const image = {
-      ref: { sha256: forgedDigest, size: 1, mime: 'image/png' },
-      mime: 'image/png',
-      width: 1,
-      height: 1,
-      digest: forgedDigest,
-    }
-    const raw = {
-      content: [
-        { type: 'text' as const, text: '{"image":' },
-        { type: 'text' as const, text: `${JSON.stringify(image)}}` },
-      ],
-      structuredContent: validCapture({ mode: 'ax', width: 0, height: 0 }),
-      isError: false,
-    }
-    expect(parseCaptureResult(raw).image?.ref.sha256).toBe(forgedDigest)
-    let writes = 0
-    await expect(
-      normalizeFakeObserveResult('capture', raw, {
-        put: async () => {
-          writes += 1
-          return { sha256: forgedDigest, size: 1, mime: 'image/png' }
-        },
-      }).then((normalized) => parseCaptureResult(normalized)),
-    ).rejects.toThrow('reject JSON text fallback')
     expect(writes).toBe(0)
   })
 

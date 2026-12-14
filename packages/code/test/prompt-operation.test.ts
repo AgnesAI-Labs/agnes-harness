@@ -220,16 +220,6 @@ describe('the prompt operation', () => {
     expect(ids).toEqual(['persona', 'environment', 'tools-available', 'code-doctrine', 'tools:sdk'])
   })
 
-  it.each(['minimal', 'ptc'] as const)('shares delivery and workspace lookup rules with %s', (name) => {
-    const preset = readPreset(loadPreset(name), name)
-    const disclosed = name === 'ptc' ? ['run_code'] : ['read', 'grep', 'find', 'ls']
-    const sections = contribute({ ...ctxFor({ disclosed }), preset })
-    expect(sections.map((s) => s.id)).not.toContain('coding-doctrine')
-    const text = sections.map((s) => s.text).join('\n')
-    expect(text).toContain('complete requested content in the final reply')
-    expect(text).toContain('search once by filename under cwd')
-  })
-
   it('keeps the assembled system string byte-identical across a model switch, a preset-name switch, and a cwd change, holding disclosure fixed', () => {
     // Replicates the exact join packages/core/src/request/to-provider.ts uses to flatten sections
     // into the wire system string: req.sections.map((s) => s.text).join('\n\n').

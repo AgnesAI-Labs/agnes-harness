@@ -338,7 +338,6 @@ function registerSessionEndpoints(
     preferences,
     lister,
     effectivePackageAdmin,
-    publishChildEngines,
     profileApplication,
     sessionSelection,
     appServerAdmin,
@@ -349,7 +348,6 @@ function registerSessionEndpoints(
     o.configuration,
     profileApplication?.apply,
     profileApplication?.present,
-    publishChildEngines,
     async () => (await sessionSelection?.modelAdapters())?.flatMap((adapter) => adapter.models) ?? [],
   )
   registerAppServerAdmin(

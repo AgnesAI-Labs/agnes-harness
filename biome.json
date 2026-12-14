@@ -10,11 +10,6 @@
       "**",
       "!**/gen",
       "!**/generated",
-      "!packages/package-manager/bundled-plugins/goal-ui/src/client.js",
-      "!packages/package-manager/bundled-plugins/interaction-ui/src/client.js",
-      "!packages/package-manager/bundled-plugins/navigation-ui/src/client.js",
-      "!packages/package-manager/bundled-plugins/conversation-ui/src/client.js",
-      "!packages/package-manager/bundled-plugins/browser/src/client.js",
       "!**/dist",
       "!**/node_modules",
       "!docs",
@@ -59,16 +54,6 @@
           "a11y": {
             "useSemanticElements": "off",
             "noNoninteractiveElementToInteractiveRole": "off"
-          }
-        }
-      }
-    },
-    {
-      "includes": ["packages/superagent-ui/src/**"],
-      "linter": {
-        "rules": {
-          "suspicious": {
-            "noArrayIndexKey": "off"
           }
         }
       }

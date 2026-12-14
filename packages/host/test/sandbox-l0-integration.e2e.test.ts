@@ -1,35 +1,10 @@
-import { createHash } from 'node:crypto'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ScriptedProvider } from '@agnes/ai/testkit'
-import {
-  ecosystem as baseEcosystem,
-  memoryPlugin,
-  SHELL_SENTINEL,
-  sandboxImplementation,
-  sandboxWorkspaceProbe,
-} from '@agnes/base'
-import { type SandboxSeam, WORKSPACE_HOOK_SANDBOX } from '@agnes/core'
+import { SHELL_SENTINEL, sandboxImplementation, sandboxWorkspaceProbe } from '@agnes/base'
+import type { SandboxSeam } from '@agnes/core'
 import { fakeSeams, testFsPolicy } from '@agnes/core/testkit'
-import {
-  bundledExtensionManifest,
-  type ExtensionManifest,
-  type HookContext,
-  type HookEvent,
-  type HookHandler,
-  unavailableProjections,
-} from '@agnes/extension-api'
-import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { HostError } from '@agnes/host-common/errors'
 import { resolveProfile } from '@agnes/host-common/profile/resolve'
 import type { ProfileInputs } from '@agnes/host-common/profile/types'
@@ -45,14 +20,10 @@ import {
   type SessionWorkspaceRuntime,
   SessionWorkspaceRuntimeTable,
 } from '@agnes/host-infrastructure/session-workspace-runtime'
-import { normalizePluginExport } from '@agnes/plugin-runtime/host'
 import type { ModelRecord, RouteDecl } from '@agnes/protocol'
-import { windowsProcessStartTimeSync } from '@agnes/system-node'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openAdapters, toSeamAdapters } from '../src/runtime/adapters/index.js'
 import { type AssembleDeps, type Assembled, assemble } from '../src/runtime/assemble/assemble.js'
-import { trustedHookCommands } from '../src/runtime/assemble/trusted-hooks.js'
-import { readConfigurationProfileInputs } from '../src/runtime/profile/inputs.js'
 import { createSession } from '../src/runtime/sessions/session.js'
 import { attachTestSeamPlugins, seamFactories } from '../testkit/cordis-seams.js'
 
@@ -145,10 +116,7 @@ async function assembleWithSandbox(opts: {
   /** Built against the fixture's dataDir, since configured denies often name paths under it. */
   configuredDeny?: (dataDir: string) => string[]
   shellRequest?: string
-  hooksDeployment?: 'workspace' | 'data' | 'no-grant' | 'wrong-digest' | 'wrong-source' | 'wrong-root'
   workspace?: string
-  hookDelayMs?: number
-  memory?: boolean
   /** The base recipe's tool policy; `full-access` is what the explicit permission overlay selects. */
   toolPolicy?: string
   /** Every OS boundary probe fails, as in a container without bubblewrap. */
@@ -159,40 +127,6 @@ async function assembleWithSandbox(opts: {
   const homeDir = scratch('agnes-l0-home-')
   const hookFailures: unknown[] = []
   let init: SeamInitContext | undefined
-  let commandHooks:
-    | {
-        trustedUnconfined: Array<{
-          source: 'data' | 'workspace'
-          configDigest: string
-          workspaceRoot: string
-        }>
-      }
-    | undefined
-  if (opts.hooksDeployment) {
-    const marker = join(workspace, 'assembly-hook.json').replaceAll("'", "''")
-    const pidFile = join(workspace, 'assembly-hook.pid').replaceAll("'", "''")
-    const delay = opts.hookDelayMs
-      ? `[IO.File]::WriteAllText('${pidFile}', [string]$PID); Start-Sleep -Milliseconds ${opts.hookDelayMs};`
-      : ''
-    const command = `[IO.File]::WriteAllText('${marker}', [Console]::In.ReadToEnd()); ${delay} [Console]::Error.Write('装载链拒绝'); exit 2`
-    const bytes = JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command }] }] } })
-    const source = opts.hooksDeployment === 'data' ? 'data' : 'workspace'
-    const directory = source === 'data' ? dataDir : join(workspace, '.agh')
-    mkdirSync(directory, { recursive: true })
-    writeFileSync(join(directory, 'hooks.json'), bytes)
-    if (opts.hooksDeployment !== 'no-grant')
-      commandHooks = {
-        trustedUnconfined: [
-          {
-            source: opts.hooksDeployment === 'wrong-source' ? 'data' : source,
-            configDigest: `sha256-${createHash('sha256')
-              .update(opts.hooksDeployment === 'wrong-digest' ? `${bytes} ` : bytes)
-              .digest('hex')}`,
-            workspaceRoot: opts.hooksDeployment === 'wrong-root' ? dataDir : workspace,
-          },
-        ],
-      }
-  }
   const fakes = fakeSeams()
   const mods: Record<string, PackageModule> = {
     '@agnes/base': {
@@ -208,39 +142,6 @@ async function assembleWithSandbox(opts: {
             })
         : sandboxWorkspaceProbe,
       sandboxImplementation: opts.osBoundaryUnavailable ? () => 'implemented' : sandboxImplementation,
-      ...(opts.memory
-        ? {
-            plugins: [
-              {
-                declaration: {
-                  export: 'memoryPlugin',
-                  id: 'memory:file',
-                  apiRange: '^5.0.0',
-                  default: true,
-                  inject: ['providers'],
-                  provide: [],
-                  runtime: 'in-process' as const,
-                },
-                entry: normalizePluginExport(memoryPlugin),
-              },
-            ],
-          }
-        : {}),
-      ...(opts.hooksDeployment
-        ? {
-            ecosystem: { 'agnes/hooks-runner': baseEcosystem['agnes/hooks-runner'] },
-            embeddedExtensions: [
-              bundledExtensionManifest(
-                JSON.parse(
-                  readFileSync(
-                    new URL('../../base/extensions/hooks-runner/package.json', import.meta.url),
-                    'utf8',
-                  ),
-                ),
-              ) as ExtensionManifest,
-            ],
-          }
-        : {}),
       ...seamFactories(
         Object.fromEntries(
           SEAM_KEYS.map((n) => [
@@ -294,26 +195,10 @@ async function assembleWithSandbox(opts: {
       name: 'local-dev',
       // This suite deliberately exercises L0 through its synthetic standard recipe.
       presets: { default: 'standard', allowed: ['standard'] },
-      ...(commandHooks ? { commandHooks } : {}),
       provider: { package: '@agnes/ai', routes: [ROUTE] },
     },
   }
-  if (opts.hooksDeployment) {
-    const directory = join(homeDir, 'profiles', 'local-dev')
-    mkdirSync(directory, { recursive: true })
-    // JSON is valid YAML and avoids adding another serializer to the test fixture.
-    writeFileSync(join(directory, 'profile.yaml'), JSON.stringify(inputs.user))
-  }
-  const loadedInputs = opts.hooksDeployment
-    ? await readConfigurationProfileInputs({
-        home: homeDir,
-        workspaceRoot: workspace,
-        profile: 'local-dev',
-        agnesVersion: '0.1.0',
-        ...(inputs.lock ? { lock: inputs.lock } : {}),
-      })
-    : inputs
-  const profile = await resolveProfile(loadedInputs, {
+  const profile = await resolveProfile(inputs, {
     platform: { os: 'linux', arch: 'x64', capabilities: {} },
     agnesVersion: '0.1.0',
     now: '2026-09-09T00:00:00Z',
@@ -388,16 +273,10 @@ async function assembleWithSandbox(opts: {
 }
 
 describe('conditional native execution', () => {
-  it.runIf(process.platform === 'win32').each([
-    [false, false],
-    [false, true],
-    [true, false],
-    [true, true],
-  ])(
-    'memory=%s loopback=%s keeps the file fence and executes an authorized Windows command without OS isolation',
-    async (memory, loopbackServe) => {
+  it.runIf(process.platform === 'win32').each([[false], [true]])(
+    'loopback=%s keeps the file fence and executes an authorized Windows command without OS isolation',
+    async (loopbackServe) => {
       const f = await assembleWithSandbox({
-        memory,
         sandboxPreset: {
           level: 'L1',
           required: false,
@@ -681,61 +560,6 @@ describe('no backend: process creation default-denies, and the marker proves not
   })
 })
 
-describe('memory under an unavailable OS boundary', () => {
-  const fullAccess = { toolPolicy: 'full-access', sandboxPreset: { level: 'L0', on_unavailable: 'allow' } }
-  const printMarker = (marker: string) =>
-    process.platform === 'win32'
-      ? `[System.IO.File]::WriteAllText('${marker.replaceAll("'", "''")}', 'x')`
-      : `printf x > "${marker}"`
-
-  it('explicit full-access keeps memory installed and runs commands unconfined', async () => {
-    const f = await assembleWithSandbox({ ...fullAccess, memory: true, osBoundaryUnavailable: true })
-    try {
-      const marker = join(f.workspace, 'marker-full-access.txt')
-      const out = await f.seam.exec([SHELL_SENTINEL, printMarker(marker)], { cwd: f.workspace })
-      expect(out.code).toBe(0)
-      expect(existsSync(marker)).toBe(true)
-      expect(f.seam.enforcement()).toEqual({ level: 'partial', scope: ['file'] })
-      expect(f.a.providers.catalog().some((entry) => entry.kind === 'memory')).toBe(true)
-    } finally {
-      await f.a.rollback.unwind()
-    }
-  })
-
-  it('a deployment that requires the sandbox still refuses explicit full-access', async () => {
-    const err = await assembleWithSandbox({
-      toolPolicy: 'full-access',
-      sandboxPreset: { level: 'L0', on_unavailable: 'allow', required: true },
-      memory: true,
-      osBoundaryUnavailable: true,
-    }).catch((e: unknown) => e)
-    expect(code(err)).toBe('E_SANDBOX_WORKSPACE')
-  })
-
-  // `default` is the tool policy of the workspace-write permission.
-  it.each(['default', 'read-only'])(
-    'an unconfined recipe with the %s tool policy still refuses commands while memory is installed',
-    async (toolPolicy) => {
-      const f = await assembleWithSandbox({
-        toolPolicy,
-        sandboxPreset: { level: 'L0', on_unavailable: 'allow' },
-        memory: true,
-        osBoundaryUnavailable: true,
-      })
-      try {
-        const marker = join(f.workspace, 'marker-restricted.txt')
-        const err = await f.seam
-          .exec([SHELL_SENTINEL, printMarker(marker)], { cwd: f.workspace })
-          .catch((e: unknown) => e)
-        expect(code(err)).toBe('SANDBOX_UNAVAILABLE')
-        expect(existsSync(marker)).toBe(false)
-      } finally {
-        await f.a.rollback.unwind()
-      }
-    },
-  )
-})
-
 const actualSeatbelt = it.runIf(existsSync('/usr/bin/sandbox-exec'))
 actualSeatbelt(
   'executes through the real Seatbelt boundary before opening a required-L1 session',
@@ -763,30 +587,6 @@ actualSeatbelt(
         },
       )
       await session.close()
-    } finally {
-      await f.a.rollback.unwind()
-    }
-  },
-)
-
-actualSeatbelt(
-  'explicit full-access still denies the memory tree where Seatbelt can enforce it',
-  async () => {
-    const f = await assembleWithSandbox({
-      toolPolicy: 'full-access',
-      sandboxPreset: { level: 'L0', on_unavailable: 'allow' },
-      memory: true,
-    })
-    try {
-      expect(f.seam.enforcement()).toEqual({ level: 'full', scope: ['file', 'network', 'process'] })
-      const outside = join(f.homeDir, 'full-access-outside.txt')
-      expect((await f.seam.exec(['/usr/bin/touch', outside], { cwd: f.workspace })).code).toBe(0)
-      expect(existsSync(outside)).toBe(true)
-      const memoryRoot = join(f.dataDir, 'memory')
-      mkdirSync(memoryRoot, { recursive: true })
-      const tampered = join(memoryRoot, 'shell.md')
-      expect((await f.seam.exec(['/usr/bin/touch', tampered], { cwd: f.workspace })).code).not.toBe(0)
-      expect(existsSync(tampered)).toBe(false)
     } finally {
       await f.a.rollback.unwind()
     }
@@ -938,312 +738,3 @@ async function resolveProfileForBind() {
     },
   )
 }
-
-// Real Host file/exec adapters and real Base sandbox/Hook factory; only the extension API event
-// registration is captured here. Exact factory-only grant injection has a separate assembly test.
-describe
-  .runIf(process.platform === 'win32')
-  .each(['5.1', ...(process.env.AGNES_TEST_PWSH ? [process.env.AGNES_TEST_PWSH] : [])])(
-  'trusted Hook with real PowerShell %s',
-  (shellRequest) => {
-    it.each([0, 2, 7, 'timeout', 'cancel'] as const)(
-      'preserves Hook result %s through the policy-bound seam',
-      async (exitCode) => {
-        const f = await assembleWithSandbox({
-          shellRequest,
-          sandboxPreset: { level: 'L1', required: false, on_unavailable: 'allow-if-unimplemented' },
-        })
-        try {
-          const marker = join(f.workspace, 'hook-input.json')
-          const quote = (value: string) => `'${value.replaceAll("'", "''")}'`
-          const pidFile = join(f.workspace, 'hook.pid')
-          const finish =
-            exitCode === 'timeout' || exitCode === 'cancel'
-              ? `[IO.File]::WriteAllText(${quote(pidFile)}, [string]$PID); Start-Sleep -Seconds 30`
-              : `exit ${exitCode}`
-          const command = `[IO.File]::WriteAllText(${quote(marker)}, [Console]::In.ReadToEnd()); [Console]::Error.Write('中文拒绝'); ${finish}`
-          const bytes = JSON.stringify({
-            hooks: {
-              PreToolUse: [
-                { hooks: [{ type: 'command', command, timeout: exitCode === 'cancel' ? 10 : 2 }] },
-              ],
-            },
-          })
-          const configDigest = `sha256-${createHash('sha256').update(bytes).digest('hex')}`
-          const capability = trustedHookCommands(
-            { trustedUnconfined: [{ source: 'workspace', configDigest, workspaceRoot: f.workspace }] },
-            f.workspace,
-            f.a.adapters.platform.fs(),
-          )
-          const handlers = new Map<HookEvent, HookHandler<HookEvent>>()
-          const api = {
-            registerHook: (event: HookEvent, handler: HookHandler<HookEvent>) => {
-              handlers.set(event, handler)
-              return () => handlers.delete(event)
-            },
-            events: { append: async () => 1 },
-            ctx: { log: f.init.log },
-          } as unknown as ExtensionAPI
-          const factory = (trusted: boolean) =>
-            baseEcosystem['agnes/hooks-runner']({
-              ...f.init,
-              sandbox: f.seam,
-              ...(trusted && capability ? { trustedHookCommands: capability } : {}),
-            })
-          const controller = new AbortController()
-          // What the Host hands each invocation: the workspace hook file it read, and the sandbox
-          // bound to that workspace. Permission is decided against exactly this snapshot.
-          const context = {
-            session: {
-              key: '会话中文🙂',
-              lane: 'main',
-              workspaceRoot: f.workspace,
-              turn: 2,
-              step: 3,
-            },
-            projections: unavailableProjections,
-            replayed: false,
-            signal: controller.signal,
-            lease: { expiresAt: '2099-01-01T00:00:00.000Z', scope: {}, budget: { remaining: 10 } },
-            log: f.init.log,
-            platform: {
-              shell: 'posix',
-              fs: { caseSensitive: true, pathSep: '/' },
-              terminal: { color: false },
-            },
-            workspaceHooks: {
-              workspaceDigest: configDigest,
-              policyRevision: 'test',
-              hooks: Object.entries(JSON.parse(bytes).hooks).flatMap(([event, groups]) =>
-                (groups as Array<Record<string, unknown>>).map((group) => ({ event, ...group })),
-              ),
-            },
-            [WORKSPACE_HOOK_SANDBOX]: f.seam,
-          } as unknown as HookContext
-          const call = () =>
-            handlers.get('tool_call')?.(
-              { name: 'shell', args: { command: '中文 空格 "quotes"' } } as never,
-              context,
-            )
-          // Without the deployment's grant the Hook loads but refuses to run the command unconfined.
-          const untrusted = await factory(false)(api)
-          try {
-            await expect(call()).rejects.toThrow(/explicit trusted permission/)
-            expect(existsSync(marker)).toBe(false)
-          } finally {
-            if (typeof untrusted === 'function') await untrusted()
-          }
-          expect(handlers.size).toBe(0)
-          const dispose = await factory(true)(api)
-          try {
-            expect(f.a.adapters.powerShell?.version).toMatch(shellRequest === '5.1' ? /^5\.1\./ : /^7\./)
-            if (!handlers.get('tool_call')) throw new Error('missing tool_call registration')
-            const pending = call()
-            if (exitCode === 2)
-              await expect(pending).resolves.toMatchObject({ allow: false, reason: '中文拒绝' })
-            else if (exitCode === 0) await expect(pending).resolves.toEqual({ allow: true })
-            else if (exitCode === 'cancel') {
-              const rejected = expect(pending).rejects.toThrow(/hook subprocess failed with exit/)
-              try {
-                await expect.poll(() => existsSync(pidFile), { timeout: 5000 }).toBe(true)
-                const pid = Number(readFileSync(pidFile, 'utf8'))
-                expect(windowsProcessStartTimeSync(pid)).toBeTypeOf('string')
-                controller.abort()
-                await rejected
-                expect(windowsProcessStartTimeSync(pid)).toBeNull()
-              } finally {
-                controller.abort()
-                await rejected
-              }
-            } else if (exitCode === 'timeout') {
-              await expect(pending).rejects.toThrow('hook subprocess timed out')
-              const pid = Number(readFileSync(pidFile, 'utf8'))
-              expect(pid).toBeGreaterThan(0)
-              expect(windowsProcessStartTimeSync(pid)).toBeNull()
-            } else await expect(pending).rejects.toThrow('hook subprocess failed with exit 7')
-            expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({
-              session_id: context.session.key,
-              hook_event_name: 'PreToolUse',
-              cwd: f.workspace,
-              args: { command: '中文 空格 "quotes"' },
-            })
-          } finally {
-            if (typeof dispose === 'function') await dispose()
-          }
-        } finally {
-          await f.a.rollback.unwind()
-        }
-      },
-      30_000,
-    )
-  },
-)
-
-// The embedded manifest follows the release assembly route: no captured API and no manual grant
-// injection. Profile resolution, extension selection/registration and session hook dispatch are real.
-// The hooks-runner row always loads; whether a command may run unconfined is decided on each
-// invocation, against the configuration snapshot that invocation actually read.
-describe
-  .runIf(process.platform === 'win32')
-  .each(['5.1', ...(process.env.AGNES_TEST_PWSH ? [process.env.AGNES_TEST_PWSH] : [])])(
-  'Host-managed trusted Hook with PowerShell %s',
-  (shellRequest) => {
-    /** Opens a bound session on the fixture's workspace and asks its hooks about one shell call. */
-    const toolCallVerdict = async (f: Fixture) => {
-      const session = await createSession(
-        f.profile,
-        f.a,
-        { key: f.binding.sessionKey, binding: f.binding },
-        undefined,
-        {
-          runtime: f.runtime,
-          lifecycle: f.table.lifecycle(f.binding.sessionKey),
-          children: f.table,
-          invocation: f.table.invocation(f.binding.sessionKey),
-        },
-      )
-      const started = performance.now()
-      try {
-        return await session.hooks.toolCall({
-          toolUseId: 'real-hook-1',
-          name: 'shell',
-          args: { command: '中文 "quotes"' },
-          meta: {
-            isReadOnly: false,
-            isDestructive: false,
-            isConcurrencySafe: false,
-            isOpenWorld: true,
-            replay: 'never',
-            costHint: undefined,
-            deferLoading: false,
-            requiresApproval: 'always',
-          },
-          actor: session.d.actor,
-          taint: false,
-          resolvedPolicy: {
-            isReadOnly: false,
-            isDestructive: false,
-            replay: 'never',
-            requiresApproval: 'always',
-            approvalScopes: [],
-            policyVersion: 'static-v1',
-          },
-          executionDomain: 'workspace',
-          definitionFingerprint: 'a'.repeat(64),
-          policyHash: 'b'.repeat(64),
-        })
-      } finally {
-        f.hookElapsedMs = Math.round(performance.now() - started)
-        await session.close()
-      }
-    }
-    const refused = { allow: false, reason: 'hook execution failed' }
-
-    it('identifies a native Hook deadline separately from refusal and drains its process', async () => {
-      const f = await assembleWithSandbox({
-        shellRequest,
-        hooksDeployment: 'workspace',
-        hookDelayMs: 3000,
-        memory: true,
-        sandboxPreset: { level: 'L1', required: false, on_unavailable: 'allow-if-unimplemented' },
-      })
-      try {
-        expect(await toolCallVerdict(f)).toEqual(refused)
-        const pidFile = join(f.workspace, 'assembly-hook.pid')
-        const started = existsSync(pidFile)
-        const diagnostic = JSON.stringify({ elapsedMs: f.hookElapsedMs, started, failures: f.hookFailures })
-        expect(f.hookFailures, diagnostic).toEqual([
-          expect.objectContaining({ event: 'tool_call', failure: 'timeout' }),
-        ])
-        // Startup shares the event budget. Whether it reached the script or not, no success is
-        // reported. If the script wrote its PID, verify the real process has already been reaped.
-        if (started) {
-          const pid = Number(readFileSync(pidFile, 'utf8'))
-          expect(pid).toBeGreaterThan(0)
-          expect(windowsProcessStartTimeSync(pid)).toBeNull()
-        }
-      } finally {
-        await f.a.rollback.unwind()
-      }
-    })
-
-    it.each(['allow', 'allow-if-unimplemented'])(
-      'keeps required isolation stronger than a valid deployment grant with %s',
-      async (onUnavailable) => {
-        // No process backend exists, so a required sandbox refuses the workspace runtime before any
-        // session, and so any Hook, can exist; the grant does not change that.
-        await expect(
-          assembleWithSandbox({
-            shellRequest,
-            hooksDeployment: 'workspace',
-            sandboxPreset: { level: 'L1', required: true, on_unavailable: onUnavailable },
-          }),
-        ).rejects.toMatchObject({ code: 'E_SANDBOX_WORKSPACE' })
-      },
-    )
-    it('does not let a valid grant override the default unconfined-execution denial', async () => {
-      const f = await assembleWithSandbox({ shellRequest, hooksDeployment: 'workspace' })
-      try {
-        const marker = join(f.workspace, 'assembly-hook.json')
-        expect(await toolCallVerdict(f)).toEqual(refused)
-        expect(existsSync(marker)).toBe(false)
-      } finally {
-        await f.a.rollback.unwind()
-      }
-    })
-
-    it.each(
-      (['allow', 'allow-if-unimplemented'] as const).flatMap((onUnavailable) =>
-        (['workspace', 'data', 'no-grant', 'wrong-digest', 'wrong-source', 'wrong-root'] as const).map(
-          (hooksDeployment) => ({ onUnavailable, hooksDeployment }),
-        ),
-      ),
-    )(
-      'runs or skips $hooksDeployment through the real Host with $onUnavailable',
-      async ({ hooksDeployment, onUnavailable }) => {
-        const f = await assembleWithSandbox({
-          shellRequest,
-          hooksDeployment,
-          // Exercise the real memory provider alongside the new Windows policy.
-          memory: onUnavailable === 'allow-if-unimplemented',
-          sandboxPreset: {
-            level: onUnavailable === 'allow-if-unimplemented' ? 'L1' : 'L0',
-            required: false,
-            on_unavailable: onUnavailable,
-          },
-        })
-        try {
-          const status = f.a.extensionStatus().find((entry) => entry.id === 'agnes/hooks-runner')
-          const allowed = hooksDeployment === 'workspace' || hooksDeployment === 'data'
-          expect(status).toMatchObject({ loaded: true })
-          expect(f.a.kernel.hooks.snapshot('agnes/hooks-runner').entries('tool_call')).toHaveLength(1)
-          const marker = join(f.workspace, 'assembly-hook.json')
-          expect(existsSync(marker)).toBe(false)
-          const verdict = await toolCallVerdict(f)
-          const diagnostic = JSON.stringify({
-            elapsedMs: f.hookElapsedMs,
-            commandStarted: existsSync(marker),
-            failures: f.hookFailures,
-          })
-          if (!allowed) {
-            // Untrusted workspace code is omitted by the loader; the tool continues without it.
-            expect(verdict).toEqual({ allow: true })
-            expect(existsSync(marker)).toBe(false)
-            return
-          }
-          expect(verdict, diagnostic).toEqual({ allow: false, reason: '装载链拒绝' })
-          const input = JSON.parse(readFileSync(marker, 'utf8')) as { cwd: string }
-          expect(input).toMatchObject({
-            hook_event_name: 'PreToolUse',
-            toolUseId: 'real-hook-1',
-            args: { command: '中文 "quotes"' },
-          })
-          // The session names its workspace by the canonical root, which on Windows expands 8.3 names.
-          expect(realpathSync.native(input.cwd)).toBe(realpathSync.native(f.workspace))
-        } finally {
-          await f.a.rollback.unwind()
-        }
-      },
-    )
-  },
-)

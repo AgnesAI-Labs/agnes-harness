@@ -56,26 +56,10 @@ describe('expectToolMetaComplete', () => {
 })
 
 describe('usedCapabilities reads call sites, not every word in the file', () => {
-  it('finds the eight tools and shutdown hook tools-core defines, and no slots', () => {
+  it('finds the four tools and shutdown hook tools-core defines, and no slots', () => {
     const used = usedCapabilities(fileURLToPath(new URL('../extensions/tools-core/src', import.meta.url)))
-    expect([...used.tools].sort()).toEqual([
-      'edit',
-      'memory_delete',
-      'memory_recall',
-      'read',
-      'shell',
-      'todo',
-      'update_plan',
-      'write',
-    ])
+    expect([...used.tools].sort()).toEqual(['edit', 'read', 'shell', 'write'])
     expect([...used.hooks]).toEqual(['shutdown'])
-    expect([...used.slots]).toEqual([])
-  })
-
-  it('finds the three tools tools-search defines, and no hooks or slots', () => {
-    const used = usedCapabilities(fileURLToPath(new URL('../extensions/tools-search/src', import.meta.url)))
-    expect([...used.tools].sort()).toEqual(['find', 'grep', 'ls'])
-    expect([...used.hooks]).toEqual([])
     expect([...used.slots]).toEqual([])
   })
 
@@ -121,7 +105,7 @@ describe('usedCapabilities reads call sites, not every word in the file', () => 
 
 describe('expectManifestMatchesCode', () => {
   it('accepts every extension this package bundles', () => {
-    for (const name of ['tools-core', 'tools-search', 'principals-local', 'artifacts-local'])
+    for (const name of ['tools-core', 'principals-local', 'artifacts-local'])
       expect(() =>
         expectManifestMatchesCode(fileURLToPath(new URL(`../extensions/${name}`, import.meta.url))),
       ).not.toThrow()

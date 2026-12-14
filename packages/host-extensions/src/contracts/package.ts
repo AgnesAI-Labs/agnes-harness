@@ -8,11 +8,9 @@ import type {
   InspectRequest,
   Operation,
   RefinementOutcome,
-  RefinementPlanner,
   SandboxExecBackend,
   SandboxSeam,
   SandboxWorkspaceBackend,
-  SeamName,
   WorkspaceHookSandbox,
 } from '@agnes/core'
 import type {
@@ -23,17 +21,12 @@ import type {
   Logger,
   PersistenceProvider,
   SandboxProvider,
-  TaskScopeSource,
-  WorkflowRunSource,
 } from '@agnes/extension-api'
 import type { ExtensionAPI, ExtensionFactory } from '@agnes/extension-api/host'
 import type { PrivacyTrajectoryCapability } from '@agnes/host-artifacts/trajectory-contract'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
-import type { ResolvedProfile } from '@agnes/host-common/profile/types'
-import type { ComputerUseBackendProvider } from '@agnes/host-computer-use/computer-use/windows-driver-backend'
 import type { AgnesPluginManifestEntry, RuntimePluginSnapshot } from '@agnes/package-manager'
 import type { PackageSnapshotCandidateRef, VerifiedRowEntry } from '@agnes/plugin-runtime/host'
-import type { JsonValue } from '@agnes/protocol'
 import type { SkillRuntimeInput } from '@agnes/resource-control-runtime'
 import type { SeamAdapters } from './adapters.js'
 
@@ -90,12 +83,6 @@ export interface SessionTasks {
 
 export type SeamInitContext = {
   sessionTasks?: SessionTasks
-  searchProvider?: import('@agnes/extension-api').SearchProvider
-  mediaProvider?: import('@agnes/extension-api').MediaGenerationPort
-  /** Deployment grants, supplied only to the exact bundled hooks-runner factory. */
-  trustedHookCommands?: Readonly<{
-    allowsUnconfined(source: 'data' | 'workspace', configDigest: string, workspaceRoot?: string): boolean
-  }>
   secrets(ref: string): string
   adapters: SeamAdapters
   profile: SeamProfileView
@@ -116,21 +103,8 @@ export type SeamInitContext = {
   seamTimeoutMs?: number
   /** Privileged resource snapshot, supplied only to the bundled skills ecosystem factory. */
   skillResources?: BoundSkillRuntimeInput
-  /** Safe descriptors, supplied to agnes/mcp-search without Skill-body access. A live view of the
-   *  Skills generation agnes/skills currently serves. */
-  skillDiscovery?: SkillRuntimeDiscovery
   /** Host-owned fixed operation, populated only for the exact agnes/privacy factory. */
   privacyTrajectory?: PrivacyTrajectoryCapability
-  /** Exact trusted computer-use extension only; never supplied to another package or extension. */
-  computerUseBackendProvider?: ComputerUseBackendProvider
-  computerUseOptions?: Readonly<{
-    captureAfterMode?: 'som' | 'vision' | 'ax'
-    autoCaptureAfterActions?: boolean
-    maxImageDimension?: number
-    maxBytesPerImage?: number
-    maxCapturesPerHour?: number
-    maxRecentPerSession?: number
-  }>
   /** Primary-key child-control calls for subagent worktree binding, supplied only to `@agnes/base`. */
   childControl?: Readonly<{
     lookupByKey: ChildControlStore['lookupByKey']
@@ -138,23 +112,6 @@ export type SeamInitContext = {
   }>
   /** Available to ecosystem extensions after the seam phase, never a raw exec substitute. */
   sandbox?: SandboxSeam
-  /**
-   * Connects the refinement tools to Core's managed refinement, supplied only where the release
-   * grants it: the plugin hands over its planner and gets each session's runs, found by session key
-   * and lane. Core offers the tools only to sessions that run task experience.
-   */
-  refinementRuns?: (planner: RefinementPlanner) => RefinementRunsPort
-  /**
-   * Offers the session's current task to the host as one of the plugin's projections and a reader of
-   * its state; supplied only to the plugin that owns tasks. Returns what withdraws the offer.
-   */
-  provideTaskScope?: (source: TaskScopeSource) => () => void
-  /**
-   * Offers the session's workflow runs to the host as one of the plugin's projections and a reader of
-   * its state, so a finished run can be kept as a skill; supplied only to the plugin that runs
-   * workflows. Returns what withdraws the offer.
-   */
-  provideWorkflowRuns?: (source: WorkflowRunSource) => () => void
 }
 
 /**

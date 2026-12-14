@@ -50,13 +50,8 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | [输入框引用](extend/references.zh-CN.md) | 选择工作区文件和可读历史会话，注入有界上下文 |
 | [默认上下文](guide/context.zh-CN.md) | 查看实时仓库规则、时间上下文与自定义 Skill 目录 |
 | [反馈与人工评审成长](guide/feedback.zh-CN.md) | 评价消息并起草待人工评审的 Skill |
-| [学习记忆](guide/memory.zh-CN.md) | 管理文件偏好、审批与隐私 |
-| [任务经验（RSI）](guide/refinement.zh-CN.md) | 让后台复盘为会话之后的轮次留下经验，撤回经验，查看费用 |
 | [官方默认工具](reference/default-tools.zh-CN.md) | 搜索、问答、交付文件、管理后台任务及修改已读取文件 |
 | [Web 工作台](guide/web.zh-CN.md) | 创建任务、查看历史、管理模型与扩展 |
-| [内置浏览器](guide/browser.zh-CN.md) | 与 AGH 共用网页、测试本地项目和人工接管 |
-| [程序化工具与工作流](guide/code-workflows.zh-CN.md) | TypeScript cell 与持久并行子任务工作流 |
-| [代码诊断（LSP）](guide/lsp.zh-CN.md) | 编辑后的语言服务器错误；需要安装的服务器与安全限制 |
 | [会话与恢复](guide/sessions.zh-CN.md) | 继续任务、导出记录、处理中断 |
 | [插件生命周期](guide/packages.zh-CN.md) | 安装、信任、启用、更新与移除插件 |
 | [通用凭据](guide/credentials.zh-CN.md) | 保存只写 API key 并管理配置引用 |
@@ -64,11 +59,6 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | [Webhook 触发器](guide/webhooks.zh-CN.md) | 通过认证的业务事件创建普通业务 Agent 会话 |
 | [无界面运行与回放](guide/headless.zh-CN.md) | JSONL 事件、固定模型回复比较和批量输入 |
 | [使用本地模型](guide/local-model.zh-CN.md) | 本地 OpenAI-compatible endpoint 和模型发现 |
-| [配置 Agnes Sys1 判断模型](guide/judgment.zh-CN.md#配置判断模型再打开检测) | 配置 AGH 默认的判断决策模型，按需开启判断功能 |
-| [使用 TypeSafe Jev 做决策模型调用](guide/typesafe-jev.zh-CN.md) | 配置内置的只接受 payload 的适配器，供循环插件在对话之外调用 |
-| [使用 Jev Agent Loop](guide/jev-loop.zh-CN.md) | 安装并配置由 TypeSafe Jev 选择每一步的可选循环 |
-| [使用知识库](guide/knowledge.zh-CN.md) | 安装可选插件，按版本保存来源和论断，供 Agent 检索并引用 |
-| [判断插件](guide/judgment.zh-CN.md) | 手动开启意外收工检测，了解发送内容及限制 |
 | [和智能体说话](guide/voice.zh-CN.md) | 通过语音设置里的语音账户，用话筒听写、进行语音对话并让回复被朗读出来 |
 | [安全与信任](guide/security.zh-CN.md) | 选择工作目录，理解授权和执行边界 |
 | [沙箱提供者](guide/sandbox-providers.zh-CN.md) | 在启动时选择进程沙箱，并阅读声明的能力 |
@@ -79,7 +69,6 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | [候选审阅](extend/agent-built-plugins.zh-CN.md) | 核对 Agent 草稿、测试与权限后发布 |
 | [来源与 MCP 隔离](guide/security.zh-CN.md#package-provenance-and-source-policy) | 安装来源、完整性与本地 MCP 进程边界 |
 | [网络部署与 Linux](guide/deployment.zh-CN.md) | 出站代理、超时与 Linux 准备 |
-| [Superagent 部署](guide/superagent.zh-CN.md) | 配置内置的 GitHub 与飞书智能体作为服务运行：账号、launchd 与 systemd 单元、停用、清除数据与安全边界 |
 | [App Server stdio](reference/app-server.zh-CN.md) | 通过共享后台集成自己的客户端 |
 | [排错](guide/troubleshooting.zh-CN.md) | 从错误码和运行状态定位下一步 |
 
@@ -101,7 +90,7 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 
 - **场景与方法**：[FDE 与应用场景](guide/why-agh.zh-CN.md)。
 - **精确接口**：[命令参考](reference/cli.zh-CN.md) · [配置参考](reference/configuration.zh-CN.md) · [API 与 Schema](reference/api.zh-CN.md)。
-- **决策模型调用**：[Agnes Sys1 判断](guide/judgment.zh-CN.md#配置判断模型再打开检测) · [TypeSafe Jev 适配器](guide/typesafe-jev.zh-CN.md) · [Jev Agent Loop](guide/jev-loop.zh-CN.md) · [语音输入与朗读](guide/voice.zh-CN.md) · [编写循环插件](develop/plugins.zh-CN.md)。
+- **决策模型调用**：Agnes Sys1 判断 · TypeSafe Jev 适配器 · Jev Agent Loop · [语音输入与朗读](guide/voice.zh-CN.md) · [编写循环插件](develop/plugins.zh-CN.md)。
 - **支持与反馈**：[支持范围](reference/limitations.zh-CN.md) · [反馈与开发协作](develop/contributing.zh-CN.md) · [安全报告](../SECURITY.md)。
 - **更多开发主题**：[皮肤开发](develop/skins.zh-CN.md) · [主题](develop/ui-theme.zh-CN.md) · [构建恢复](guide/build-recovery.zh-CN.md) · [能力清单](reference/capabilities.zh-CN.md)。
 
@@ -119,4 +108,4 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 
 前端维护：[UI 一致性](develop/ui-consistency.zh-CN.md)、[UI 注册接口](develop/ui-extension-registries.zh-CN.md)、[UI 能力覆盖](develop/ui-coverage.zh-CN.md)、[术语表](develop/ui-glossary.zh-CN.md)。
 
-开发者合同（待实现）：[Intelligent UI 合同](develop/intelligent-ui.zh-CN.md)，其中包括 [UI 数据源](develop/ui-data-source.zh-CN.md)。
+开发者合同（待实现）：Intelligent UI 合同，其中包括 [UI 数据源](develop/ui-data-source.zh-CN.md)。

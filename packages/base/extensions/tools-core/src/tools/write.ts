@@ -1,6 +1,5 @@
 import { type Bytes, supportsBoundCreate, type ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
-import type { LspSessions } from '../../../lsp/src/registry.js'
 import type { FileChangeRecorder } from '../file-change.js'
 import { fsFailure, notObservedText, scrubFeedback, shellWritePreview } from '../guards/feedback.js'
 import { withFileLock } from '../guards/mutation-queue.js'
@@ -10,7 +9,6 @@ import { omissionPlaceholder } from '../guards/truncation.js'
 import { writeContent } from '../line-endings.js'
 import { normalizeWorkspacePath } from '../paths.js'
 import { isAttestedPreEffect } from './hidden-paragraphs.js'
-import { withLspNote } from './lsp-note.js'
 import { isBinary, MAX_READ_BYTES } from './read.js'
 import { WriteParams } from './schemas.js'
 
@@ -31,7 +29,7 @@ function currentHead(bytes: Uint8Array, text: string): string {
   return ` Current content begins (${count(text.length)} chars, first ${head.length} of ${lines.length} lines):\n${scrubFeedback(head.join('\n'))}`
 }
 
-export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) {
+export function createWriteTool(record?: FileChangeRecorder) {
   return defineTool({
     name: 'write',
     description:
@@ -216,7 +214,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
           details: { path: args.path, bytes: after.byteLength },
         }
       })
-      return wrote.text === undefined ? result : withLspNote(lsp, ctx, abs, wrote.text, result)
+      return result
     },
   })
 }

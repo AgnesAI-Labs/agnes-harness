@@ -24,7 +24,7 @@
 
 工具为已有循环增加操作。循环通过 [LoopContext](../../packages/extension-api/src/loop.ts) 端口负责调度与状态。适配器把线协议转换为[模型适配器合同](../../packages/extension-api/src/model-adapter.ts)的事件。前端面板有独立浏览器生命周期，通过客户端描述文件声明插槽。
 
-MCP 包不会自动启动、安装或信任外部服务器。修改定义、启动目标服务器，再按 [MCP 管理](../guide/mcp.zh-CN.md)操作。Skills 提供方法说明而非工具实现，参阅 [Skills](../guide/skills.zh-CN.md)。适配器模板只产生确定性的开发回复，真实推理前必须替换实现。
+MCP 包不会自动启动、安装或信任外部服务器。修改定义、启动目标服务器，再按 MCP 管理操作。Skills 提供方法说明而非工具实现，参阅 Skills。适配器模板只产生确定性的开发回复，真实推理前必须替换实现。
 
 [渠道桥接入开发手册](channel-bridge-integration.zh-CN.md)：独立 IM 插件的公开合同、配置、消息与附件、绑定和验收。
 

@@ -68,10 +68,6 @@ it('reads built-in projections from where the previous turn left them, however l
     // incrementally from their cached cursor, reading only a small fraction of the ledger.
     expect(first.rows).toBeGreaterThan(0)
     for (const sample of [first, second, third]) expect(sample.rows).toBeLessThan(first.ledger / 4)
-    // The time context still sees the turn that ended before each later turn.
-    const requests = provider.calls.map((request) => JSON.stringify(request))
-    expect(requests[0]).toContain('unavailable (first turn)')
-    for (const request of requests.slice(1)) expect(request).toMatch(/preceding turn ended: \d+ seconds/)
   } finally {
     await host.close()
   }

@@ -20,9 +20,9 @@ A plugin is one package. It is the only unit a person installs, upgrades, trusts
 
 **Tool.** Use a tool when the agent needs one more operation and the existing loop can decide when to call it. Start from the [tool template](../../templates/tool/) and read [Tool runtime and policies](tool-runtime.md). Add `ui` and start from [tool-with-panel](../../templates/tool-with-panel/) when the result deserves its own panel.
 
-**Skills.** A skill is written instruction, not code: it tells the agent how your team does a task. For your own use, a folder is enough; see [Skills](../guide/skills.md). Package it with the [mcp-skills template](../../templates/mcp-skills/) when other people should install it and receive updates.
+**Skills.** A skill is written instruction, not code: it tells the agent how your team does a task. For your own use, a folder is enough; see Skills. Package it with the [mcp-skills template](../../templates/mcp-skills/) when other people should install it and receive updates.
 
-**MCP.** Use MCP when the capability already lives in another system or process. A package can carry the connection definition; a person can also add a server by hand. Neither starts or trusts an external server automatically; see [MCP management](../guide/mcp.md).
+**MCP.** Use MCP when the capability already lives in another system or process. A package can carry the connection definition; a person can also add a server by hand. Neither starts or trusts an external server automatically; see MCP management.
 
 **Loop, model adapter and providers.** These replace part of the runtime rather than add to it. A loop owns scheduling and state for a turn ([Business workflows](workflow-loops.md), [Loop events](loop-events.md)). A model adapter translates one wire protocol ([model-adapter template](../../templates/model-adapter/)). Other providers fill one slot each: [compaction](compaction-engines.md), [persistence](persistence.md), [memory](memory.md), [child agents](child-agents.md), the sandbox, the tool runtime and the tool policy. Installation registers a candidate; it does not switch a running session. Run configuration exposes supported Loop/model choices. Other provider selections use their profile or preset contracts; inspect registered kinds under Settings → Advanced → Run diagnostics → Technical details.
 

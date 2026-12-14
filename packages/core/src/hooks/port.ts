@@ -453,10 +453,7 @@ export class SessionHookPort implements HookPort {
   }
 
   hasCompactionInterceptor(): boolean {
-    // The bundled hooks runner observes PreCompact and always returns HOOK_UNHANDLED.
-    return this.snapshot()
-      .entries('before_compact')
-      .some(({ meta }) => meta.trust !== 'builtin' || meta.pluginRowId !== 'ext:agnes/hooks-runner')
+    return this.snapshot().entries('before_compact').length > 0
   }
 
   hasContextHooks(): boolean {

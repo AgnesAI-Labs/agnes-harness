@@ -77,27 +77,9 @@ export interface DecisionAnswerContext {
   readonly category: 'human'
   authorize(snapshot: DecisionSnapshot): void | Promise<void>
 }
-function clarificationWindow(
-  spec: DecisionSpec,
-  source: Pick<DecisionSource, 'owner' | 'sourcePackage'>,
-): number | undefined {
-  if (
-    source.owner !== 'agnes/interaction' ||
-    source.sourcePackage !== '@agnes/base' ||
-    spec.purpose !== 'interaction.clarify'
-  )
-    return undefined
-  const subject = spec.subject
-  const ms = subject && typeof subject === 'object' && !Array.isArray(subject) ? subject.timeoutMs : undefined
-  return typeof ms === 'number' && Number.isInteger(ms) && ms > 0 && ms <= 60000 ? ms : 60000
-}
-
 function decisionDeadline(value: DecisionSnapshot): number {
   const request = value.request
-  const ttl = request.expiresAt === null ? Infinity : Date.parse(request.expiresAt)
-  const window = clarificationWindow(request.spec, request)
-  // Old clarification rows stored the generic approval TTL. Preserve their original question deadline.
-  return window === undefined ? ttl : Math.min(ttl, Date.parse(request.createdAt) + window)
+  return request.expiresAt === null ? Infinity : Date.parse(request.expiresAt)
 }
 
 function fail(message: string): never {
@@ -354,9 +336,7 @@ export class DecisionCommands {
       !this.due(value) ||
       value.consumption ||
       value.invalidation ||
-      (value.result &&
-        (value.result.reason !== 'answered' ||
-          clarificationWindow(value.request.spec, value.request) !== undefined))
+      (value.result && value.result.reason !== 'answered')
     )
       return value
     const at = new Date(this.s.clock()).toISOString()
@@ -434,9 +414,7 @@ export class DecisionCommands {
           requestedBy: detached(this.s.actor),
           lane: this.s.lane,
           createdAt: new Date(now).toISOString(),
-          expiresAt: new Date(
-            now + Math.min(this.s.ttlMs, clarificationWindow(spec, source) ?? Infinity),
-          ).toISOString(),
+          expiresAt: new Date(now + this.s.ttlMs).toISOString(),
         },
         result: null,
         answerCommand: null,

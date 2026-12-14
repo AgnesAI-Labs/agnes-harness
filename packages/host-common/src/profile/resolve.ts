@@ -326,21 +326,6 @@ export async function resolveProfile(inputs: ProfileInputs, env: ResolveEnv): Pr
         detail: { field: 'providers.persistence', effect: 'restart-required' },
       })
   const layers = collectLayers(inputs)
-  if (
-    env.platform.os === 'win32' &&
-    inputs.builtin === 'local-dev' &&
-    !layers.some((layer) => layer.layer !== 'builtin' && layer.manifest.presets !== undefined)
-  ) {
-    const local = layers.find((layer) => layer.layer === 'builtin' && layer.manifest.name === 'local-dev')
-    if (local)
-      local.manifest = {
-        ...local.manifest,
-        presets: {
-          default: 'standard',
-          allowed: ['standard', 'standard-windows', 'minimal'],
-        },
-      }
-  }
   for (const l of layers) {
     const relocated = relocatedSelection(l.manifest)
     if (relocated) throw new HostError('E_PROFILE_FRAGMENT_KEY', relocated, { source: { layer: l.layer } })

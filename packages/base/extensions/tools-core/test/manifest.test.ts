@@ -38,7 +38,7 @@ describe('tools-core manifest', () => {
           return () => {}
         },
       } as unknown as ExtensionAPI
-      const plugin = createToolsCoreExtension(new ShellJobs(), undefined, {
+      const plugin = createToolsCoreExtension(new ShellJobs(), {
         tools: enabled ? { shell_observation_ms: 10_000 } : {},
       })
       const dispose = await extensionFactoryOf(plugin)(api)
@@ -58,16 +58,7 @@ describe('tools-core manifest', () => {
   it('declares the core tool names with no prefix', () => {
     expect(manifest.id).toBe('agnes/tools-core')
     expect(manifest.capabilities.tools.prefix).toBe('')
-    expect(manifest.capabilities.tools.names).toEqual([
-      'read',
-      'write',
-      'edit',
-      'shell',
-      'todo',
-      'update_plan',
-      'memory_recall',
-      'memory_delete',
-    ])
+    expect(manifest.capabilities.tools.names).toEqual(['read', 'write', 'edit', 'shell'])
   })
 
   it('claims only the capabilities these tools use', () => {

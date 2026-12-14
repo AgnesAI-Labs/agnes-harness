@@ -2,7 +2,7 @@
 
 English | [简体中文](ui-data-source.zh-CN.md)
 
-[Intelligent UI contract](intelligent-ui.md#ui-data-sources)
+Intelligent UI contract
 
 This page is the index for the UI data-source contract. The full rules are in that section. Kind, provider and instance types, the result enum and the failure codes live in `@agnes/intelligent-ui-contract`. The package depends only on `@agnes/extension-api` and `@agnes/protocol`. There is no separate data-source package,, and the kind is its own token.
 

@@ -2,7 +2,7 @@
 
 English | [简体中文](context.zh-CN.md)
 
-[Documentation](../README.md) · [Skills](skills.md) · [Default tools](../reference/default-tools.md)
+[Documentation](../README.md) · Skills · [Default tools](../reference/default-tools.md)
 
 Open **Settings → Models → Run configuration → Context** to inspect repository rules for a registered workspace, configure the clock, or add trusted Skill directories. Code stays pinned to the session generation; these files are live resources.
 

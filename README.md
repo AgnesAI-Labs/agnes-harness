@@ -77,14 +77,14 @@ What it is not, so you can choose the right trial:
 
 <h2 id="architecture">Architecture: brain, cerebellum, memory and body</h2>
 
-AGH brings together model reasoning, structured judgments, persistent task context and physical capabilities. **Agnes Sys1** is Agnes's own judgment model and the default choice when adding a decision model in AGH. Configure it and enable the judgment features you want, such as checking whether a session title still fits or whether a reply ended before carrying out a promised step. [Set up Agnes Sys1](docs/guide/judgment.md#configure-a-judgment-model-then-enable-detection).
+AGH brings together model reasoning, structured judgments, persistent task context and physical capabilities. **Agnes Sys1** is Agnes's own judgment model and the default choice when adding a decision model in AGH. Configure it and enable the judgment features you want, such as checking whether a session title still fits or whether a reply ended before carrying out a promised step. Set up Agnes Sys1.
 
 ![AGH architecture with LLM as the brain, Agnes Sys1 as the cerebellum, Harness as the memory, and MHS as the body. One runtime supports enterprise FDE delivery and MHS device integration.](docs/assets/architecture.svg)
 
 | Role | What it means in AGH | Current scope |
 | --- | --- | --- |
 | **LLM / brain** | Understand requests, reason about the task and propose actions | Model accounts and model-adapter plugins |
-| **Agnes Sys1 / cerebellum** | Answers structured questions from task context to support judgment features | Default side-model adapter with domestic test and international gateway presets ([setup](docs/guide/judgment.md#configure-a-judgment-model-then-enable-detection)) |
+| **Agnes Sys1 / cerebellum** | Answers structured questions from task context to support judgment features | Default side-model adapter with domestic test and international gateway presets (setup) |
 | **Harness / memory** | Session history, task state, execution records and reusable methods in Skills | The runtime itself: it runs, records, recovers and governs execution |
 | **MHS / body** | Connect device capabilities so tasks can read physical state and request actions | Official plugin; integration in progress |
 
@@ -98,7 +98,7 @@ Follow the request path and source ownership in the [architecture guide](docs/de
 
 The agent needs your order lookup, your knowledge base, your internal API. Writing that into the agent itself means forking it for every customer.
 
-In AGH, package a business loop, tools, model adapters, persona and Skills into one installable plugin, or connect an existing service through [MCP](docs/guide/mcp.md). Each session gets the capabilities it selected; a support agent's tools do not appear in an unrelated session. Installing a plugin shows its version, source, integrity digest, capabilities and license before anything runs. Business events can start work too: opt-in [GitHub and generic webhook triggers](docs/guide/webhooks.md) open ordinary sessions under the normal policy.
+In AGH, package a business loop, tools, model adapters, persona and Skills into one installable plugin, or connect an existing service through MCP. Each session gets the capabilities it selected; a support agent's tools do not appear in an unrelated session. Installing a plugin shows its version, source, integrity digest, capabilities and license before anything runs. Business events can start work too: opt-in [GitHub and generic webhook triggers](docs/guide/webhooks.md) open ordinary sessions under the normal policy.
 
 <p align="center">
   <img src="docs/assets/readme/plugins.webp" alt="Installing a plugin in the Web workbench: inspect the source, review integrity, capabilities and license, confirm enabling, then the agent calls the new demo_text_stats tool and its inputs and structured output are recorded" width="100%" />
@@ -140,7 +140,7 @@ Ask the agent to draft a Skill or plugin, test it, then review its files and per
   <img src="docs/assets/readme/candidate-review.webp" alt="The agent drafts a refund_window plugin, runs its six tests and submits it; under Plugins, To review, a person reads its files and permissions, then approves and publishes it" width="100%" />
 </p>
 
-[Run the growing-skills demo](examples/demos/growing-skills/README.md) · [Candidate review](docs/extend/agent-built-plugins.md) · [Skills](docs/guide/skills.md) · [Memory](docs/guide/memory.md)
+[Run the growing-skills demo](examples/demos/growing-skills/README.md) · [Candidate review](docs/extend/agent-built-plugins.md) · Skills · Memory
 
 ### 6. Each role needs its own screen
 
@@ -253,7 +253,7 @@ AGH is a developer preview.
 | Plugin upgrades that keep running sessions on their pinned code | Available |
 | Agent-drafted Skills and plugins with human review | Available |
 | Webhook triggers, voice in the dialog | Available, opt-in |
-| Agnes Sys1 judgment | Available with the optional [Judgment plugin](docs/guide/judgment.md) |
+| Agnes Sys1 judgment | Available with the optional Judgment plugin |
 | MHS device integration | Official plugin, integration in progress |
 | Command sandbox and execution constraints | Platform-dependent |
 | Platforms | macOS and Linux have maintained checks; Windows is not yet tested end to end |

@@ -2,13 +2,12 @@ import { dirname } from 'node:path'
 import {
   type Kernel,
   type RefinementDeps,
-  type RefinementPlanner,
   type RefinementSettingsView,
   type RefinementTriggerSink,
   refinementFacade,
 } from '@agnes/core'
 import type { MemorySession } from '@agnes/extension-api'
-import type { SeamInitContext, SkillRuntimeDiscovery } from '@agnes/host-extensions/assemble/packages'
+import type { SkillRuntimeDiscovery } from '@agnes/host-extensions/assemble/packages'
 import type { HostDecisionOwner } from '@agnes/host-extensions/profile/runtime'
 import { RefinementSettingsStore } from '@agnes/host-infrastructure/refinement-settings'
 import type { RefinementSettingsSnapshot } from '@agnes/protocol'
@@ -24,8 +23,6 @@ import { userMemory } from '../refinement/user-memory.js'
 import { workspaceMemory } from '../refinement/workspace-memory.js'
 import { createWorkspaceRefs } from '../refinement/workspace-refs.js'
 import { createWorkspaceSave } from '../refinement/workspace-save.js'
-
-type RefinementRunsPort = ReturnType<NonNullable<SeamInitContext['refinementRuns']>>
 
 const OFF: RefinementSettingsSnapshot = { settings: { enabled: false, mode: 'manual' }, revision: '' }
 
@@ -62,7 +59,6 @@ export function createRefinementHost(
     }
   }
   let kernel: Kernel | undefined
-  let planner: RefinementPlanner | undefined
   const settings = (): RefinementSettingsView => {
     const now = read()
     return { enabled: now.settings.enabled, mode: now.settings.mode, revision: now.revision }
@@ -167,7 +163,8 @@ export function createRefinementHost(
   const refinement: RefinementDeps = {
     ...refinementModel(store, clock),
     settings,
-    planner: () => planner,
+    // No planner ships: managed refinement stays idle until one is connected.
+    planner: () => undefined,
     taskScope,
     workspace: routed,
     workspaceRefs,
@@ -188,28 +185,6 @@ export function createRefinementHost(
           .catch(() => undefined)
     },
   }
-  const runs: RefinementRunsPort = Object.freeze({
-    // The tools speak for the model only: a save they ask for is always the model's (a `model` trigger).
-    propose: async (at, proposal, options) => {
-      const session = sessionOf(at.key, at.lane)
-      if (!session) return { refused: 'unavailable' as const }
-      return refinementFacade(session).propose(proposal, options?.saveTo ? { saveTo: options.saveTo } : {})
-    },
-    // The model asks about the work so far: the trigger falls at the last committed row.
-    request: async (at, request) => {
-      const session = sessionOf(at.key, at.lane)
-      if (!session) return { refused: 'unavailable' as const }
-      const focus = request.focus === undefined ? {} : { focus: request.focus }
-      const saveTo = request.saveTo ? { saveTo: request.saveTo } : {}
-      return refinementFacade(session).request({ kind: 'model', seq: session.lastSeq, ...focus, ...saveTo })
-    },
-    // Read-only, and only ever the session the tool ran in: Core reads that session's own entries.
-    inspect: async (at, request) => {
-      const session = sessionOf(at.key, at.lane)
-      return session ? refinementFacade(session).inspect(request) : { refused: 'unavailable' as const }
-    },
-  })
-
   return {
     /** Saved task experience per workspace: registry, memory validity view, reconciliation, saves. */
     workspace,
@@ -224,14 +199,6 @@ export function createRefinementHost(
     bindDecisions(source: NonNullable<typeof decisions>) {
       decisions = source
     },
-    /** The refine plugin hands over its planner and gets the session runs its tools call. */
-    connect(p: RefinementPlanner): RefinementRunsPort {
-      planner = p
-      return runs
-    },
-    provideTaskScope: offered.provideTaskScope,
-    /** The plugin that runs workflows offers its run records; the returned function withdraws the offer. */
-    provideWorkflowRuns: offered.provideWorkflowRuns,
   }
 }
 

@@ -29,12 +29,6 @@ describe('preset matrix through the host resolver', () => {
   // Parent fields survive the merge while standard supplies the product's request-credit cap.
   it('standard inherits the keys base owns and overrides the one it disagrees about', () => {
     const { doc } = resolvePreset('standard', docs)
-    expect(doc.skills_roots).toEqual([
-      '~/.agh/skills',
-      '~/.agents/skills',
-      '~/.claude/skills',
-      '~/.codex/skills',
-    ])
     expect(doc.checkpoint).toEqual({ keep: 200, max_file_bytes: 10485760 })
     expect(doc.loop).toEqual({ repeat_threshold: 3, no_progress_steps: 4 })
     expect(toPresetView(doc).progressCheck).toEqual({ everySteps: 0 })
@@ -57,105 +51,6 @@ describe('preset matrix through the host resolver', () => {
     const { doc } = resolvePreset('standard', docs)
     expect(toPresetView(doc).approval.onUnavailable).toBe('deny')
     expect(toPresetView(doc, { limits: { 'approval.park': 1 } }).approval.onUnavailable).toBe('park')
-  })
-
-  // The merge claim Task 5 could not make: claw states only `on_unavailable`, and the rule it never
-  // mentions has to arrive from standard intact. A missing key and a key that merges correctly are
-  // indistinguishable from the file, which is why this lives here and not beside the recipe.
-  it('claw keeps the workspace allow rule through map-deep-merge', () => {
-    const { doc } = resolvePreset('claw', docs)
-    const approval = doc.approval as {
-      command_policy: Array<{ tool: string; action: string; argv: string }>
-      on_unavailable: string
-      timeout_ms: number
-    }
-    const inherited = resolvePreset('standard', docs).doc.approval as typeof approval
-    expect(approval.command_policy).toEqual(inherited.command_policy)
-    expect(approval.command_policy).toContainEqual(
-      expect.objectContaining({ tool: 'edit|write', action: 'allow' }),
-    )
-    // Deep merge, not replacement: claw's own key wins and base's sibling keys survive beside it.
-    expect(approval.on_unavailable).toBe('park')
-    expect(approval.timeout_ms).toBe(60000)
-    // Unattended tasks also keep running until completion, cancellation or failure.
-    expect(toPresetView(doc).budget.maxSteps).toBeNull()
-    expect(toPresetView(doc).depthLimit).toBe(3)
-  })
-
-  it('channel replaces the section list rather than appending to it, and inherits the rest', () => {
-    const { doc, chain } = resolvePreset('channel', docs)
-    expect(chain).toEqual(['base', 'standard', 'channel'])
-    expect((doc.model as { prompt_sections: string[] }).prompt_sections).toEqual([
-      'persona',
-      'environment',
-      'tools-available',
-      'coding-doctrine',
-      'channel-style',
-    ])
-    // An array under an array replaces it; the surrounding map still merges, so standard's routes
-    // and contract are still there beside the replaced list.
-    expect((doc.model as { contract_id: string }).contract_id).toBe('agnes-model-contract@v1')
-    expect(Object.keys((doc.model as { route: Record<string, unknown> }).route).sort()).toEqual([
-      'escalation',
-      'fast',
-      'primary',
-      'verifier',
-    ])
-    expect(doc.tools).toEqual({
-      core: [
-        'read',
-        'write',
-        'edit',
-        'shell',
-        'grep',
-        'find',
-        'ls',
-        'todo',
-        'update_plan',
-        'web_fetch',
-        'web_search',
-        'ask_user_question',
-        'ui_guide',
-        'ui_render',
-        'ui_update',
-        'ui_close',
-        'ui_submit',
-        'present',
-        'generate_image',
-        'generate_video',
-        'job_output',
-        'job_list',
-        'job_kill',
-        'schedule_create',
-        'schedule_list',
-        'schedule_update',
-        'schedule_delete',
-      ],
-      timeout_ms: 120000,
-      output_max_bytes: 32768,
-      timeouts: {
-        web_fetch: 30000,
-        skill_helper_import: 240000,
-        shell: 600000,
-        job_output: 310000,
-        generate_image: 180000,
-        generate_video: 900000,
-      },
-    })
-  })
-
-  it('minimal-rl resolves standalone: no base keys leak in', () => {
-    const r = resolvePreset('minimal-rl', docs)
-    expect(r.chain).toEqual(['minimal-rl'])
-    expect((r.doc.tools as { core: string[] }).core).toEqual(['shell', 'edit'])
-    // base has four roots; the baseline explicitly declares none, and nothing merges them in.
-    expect(r.doc.skills_roots).toEqual([])
-    // Keys only base declares must be absent entirely, not merely empty.
-    for (const key of ['checkpoint', 'loop', 'repair', 'recovery', 'ext'])
-      expect(r.doc, key).not.toHaveProperty(key)
-    expect(toPresetView(r.doc).depthLimit).toBe(1)
-    // The frozen baseline keeps the 120 s every tool had: base's longer shell limit does not leak in.
-    expect(toPresetView(r.doc).tools.timeouts).toEqual({})
   })
 
   // Hard rule: the frozen baseline may not be extended. A recipe that did would change what the
@@ -184,27 +79,5 @@ describe('preset matrix through the host resolver', () => {
       expect(resolvePreset(name, docs).hash, name).toBe(resolvePreset(name, docs).hash)
     const hashes = RECIPES.map((n) => resolvePreset(n, docs).hash)
     expect(new Set(hashes).size).toBe(RECIPES.length)
-  })
-})
-
-/**
- * A debt this file found and cannot pay. `claw` and `channel` ship, and no factory Profile template
- * can select either. local-dev also allows `minimal`. Enterprise allows `standard` and the sandbox
- * permission presets.
- * Host's profile resolver still defaults to `[standard]`. Both recipes are therefore reachable only
- * by a deployment that names them in its own Profile.
- *
- * Not fixed here: which templates ship is a product decision, and what an unattended template should
- * look like is not settled. The check is written so it fails the day a template does allow one -
- * which is the day this note has to be deleted rather than quietly outliving its subject.
- */
-describe('recipes no factory Profile template can select yet', () => {
-  it('claw and channel are still unreachable from the shipped templates', () => {
-    expect(PRESET_NAMES).toContain('claw')
-    expect(PRESET_NAMES).toContain('channel')
-    for (const name of ['claw', 'channel']) {
-      // Selecting them requires a Profile that names them; nothing in this package can.
-      expect(() => resolvePreset(name, docs), name).not.toThrow()
-    }
   })
 })

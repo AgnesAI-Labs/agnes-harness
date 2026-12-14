@@ -2,7 +2,7 @@
 
 English | [简体中文](deferred-invocations.zh-CN.md)
 
-[Intelligent UI](intelligent-ui.md) · [Loop contracts](plugins.md)
+Intelligent UI · [Loop contracts](plugins.md)
 
 A producer can enqueue a pre-validated tool invocation for execution at a Loop's next safe boundary. This is one public, plugin-agnostic contract in `@agnes/plugin-runtime/deferred-contract`; UI actions, webhook rules and schedules can use it. The queue does not accept executable functions, permission decisions or another Agent input channel. Core is unchanged.
 

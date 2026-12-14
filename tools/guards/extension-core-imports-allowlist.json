@@ -8,15 +8,9 @@
   "packages/base/extensions/artifacts-local/src/recent-metadata.ts",
   "packages/base/extensions/artifacts-local/src/retention-selector.ts",
   "packages/base/extensions/artifacts-local/src/seam.ts",
-  "packages/base/extensions/hooks-runner/src/index.ts",
   "packages/base/extensions/sandbox/src/backend-runtime.ts",
   "packages/base/extensions/sandbox/src/policy.ts",
   "packages/base/extensions/sandbox/src/workspace-probe.ts",
-  "packages/base/extensions/subagent-acp/src/provider.ts",
-  "packages/base/extensions/subagent-claude-code/src/provider.ts",
-  "packages/base/extensions/subagent-codex/src/provider.ts",
-  "packages/base/extensions/subagent-sdk/src/oneshot.ts",
-  "packages/base/extensions/subagent-sdk/src/provider.ts",
   "packages/base/extensions/subagent/src/index.ts",
   "packages/base/extensions/subagent/src/tools.ts"
 ]

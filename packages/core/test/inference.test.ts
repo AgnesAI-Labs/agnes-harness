@@ -874,37 +874,6 @@ describe('Inference segment', () => {
     expect(session.pendingEffects()).toEqual([])
   })
 
-  it('records an empty MCP baseline with the request when catalog search can admit a cold server', async () => {
-    const registry = new ToolRegistry()
-    const base = readTool(async () => ({ content: [{ type: 'text', text: 'none' }] })) as ToolDef
-    registry.add(
-      {
-        ...base,
-        name: 'tool_search',
-        description: 'Search tools',
-        parameters: Type.Object(
-          { query: Type.String({ minLength: 1, maxLength: 256 }) },
-          { additionalProperties: false },
-        ),
-      },
-      { source: 'agnes/mcp-search', trust: 'builtin', packageIdentity: '@agnes/base' },
-    )
-    const { session, log } = await primed([textTurn('hello world')], registry)
-    expect(await session.runInference()).toEqual({ phase: 'checkpoint' })
-    const types = (await log.scan({ fromSeq: 6, limit: 20 })).map((event) => event.type)
-    expect(types.slice(0, 5)).toEqual([
-      'x/core/context-breakdown',
-      'x/core/mcp-catalog-baseline',
-      'step/start',
-      'request/header',
-      'effect/intent',
-    ])
-    expect((await log.scan({ type: 'x/core/mcp-catalog-baseline', limit: 5 }))[0]?.data).toMatchObject({
-      tools: [],
-    })
-    await session.close()
-  })
-
   it('persists a per-turn section token breakdown alongside the request header', async () => {
     const { session, log } = await primed([textTurn('hello world')])
     await session.runInference()
@@ -1089,89 +1058,6 @@ describe('Inference segment', () => {
     expect(await session.runToolsPhase()).toEqual({ phase: 'checkpoint' })
     expect(execute).toHaveBeenCalledTimes(1)
     expect(await log.scan({ type: 'x/core/tool-definition-drift', limit: 5 })).toHaveLength(0)
-  })
-
-  it('resumes a query-only tool_search call and still parks an unrelated schema change', async () => {
-    const meta = {
-      isReadOnly: true,
-      isDestructive: false,
-      isConcurrencySafe: true,
-      isOpenWorld: false,
-      replay: 'safe' as const,
-      costHint: {},
-      deferLoading: false,
-      requiresApproval: 'never' as const,
-    }
-    const provenance = {
-      source: 'agnes/mcp-search',
-      trust: 'builtin' as const,
-      packageIdentity: '@agnes/base',
-      packageVersion: '1.2.3',
-    }
-    const schema = (maxLength: number, source: boolean) =>
-      Type.Object(
-        {
-          query: Type.String({ minLength: 1, maxLength }),
-          ...(source ? { source: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })) } : {}),
-        },
-        { additionalProperties: false },
-      )
-    const define = (parameters: ReturnType<typeof schema>, execute: ToolDef['execute']): ToolDef => ({
-      name: 'tool_search',
-      description: 'Search tools',
-      parameters,
-      meta,
-      execute,
-    })
-    const legacyRegistry = new ToolRegistry()
-    legacyRegistry.add(
-      define(schema(256, false), async () => ({ content: [{ type: 'text', text: 'old' }] })),
-      provenance,
-    )
-    const legacy = await primed([toolTurn('tool_search', { query: 'lookup' })], legacyRegistry)
-    expect(await legacy.session.runInference()).toEqual({ phase: 'tools' })
-    const saved = legacy.session.op()
-    if (saved?.phase.kind !== 'tools') throw new Error('missing tools phase')
-    const oldFingerprint = saved.phase.batch.calls[0]?.definitionFingerprint
-    if (!oldFingerprint) throw new Error('missing fingerprint')
-    const stored = await copyLedger(legacy)
-    const driftedStore = await copyLedger(legacy)
-    await legacy.session.close()
-
-    const execute = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'found' }] }))
-    const current = new ToolRegistry()
-    current.add(define(schema(256, true), execute), provenance)
-    const resumed = await openSession({
-      provider: fakeProvider([textTurn('after')]),
-      registry: current,
-      storage: stored,
-      key: 'k',
-      writerRunId: 'reopened',
-    })
-    await resumed.session.resume()
-    const resumedCall = resumed.session.op()
-    if (resumedCall?.phase.kind !== 'tools') throw new Error('missing tools phase')
-    expect(resumedCall.phase.batch.calls[0]?.definitionFingerprint).toBe(oldFingerprint)
-    expect(current.resolve('tool_search')?.definitionFingerprint).not.toBe(oldFingerprint)
-    expect(await resumed.session.runToolsPhase()).toEqual({ phase: 'checkpoint' })
-    expect(execute).toHaveBeenCalledTimes(1)
-    expect(await resumed.log.scan({ type: 'x/core/tool-definition-drift', limit: 5 })).toHaveLength(0)
-    await resumed.session.close()
-
-    const driftedExecute = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'no' }] }))
-    const drifted = new ToolRegistry()
-    drifted.add(define(schema(128, true), driftedExecute), provenance)
-    const changed = await openSession({
-      provider: fakeProvider([textTurn('after')]),
-      registry: drifted,
-      storage: driftedStore,
-      key: 'k',
-      writerRunId: 'drifted',
-    })
-    await changed.session.resume()
-    expect(await changed.session.runToolsPhase()).toEqual({ phase: 'terminal', reason: 'parked' })
-    expect(driftedExecute).not.toHaveBeenCalled()
-    await changed.session.close()
   })
 
   it('parks before hooks, approval, or execution when op.state carries a coherently rehashed policy that disagrees with the ledger', async () => {
@@ -2840,29 +2726,6 @@ it.each(['primary', 'custom'])(
     expect(context[0]).toBeLessThan(16384)
   },
 )
-
-it('restores only the bundled question tool for an unattended clarification callback', async () => {
-  const registry = new ToolRegistry()
-  const read = readTool() as ToolDef
-  registry.add(
-    { ...read, name: 'ask_user_question', meta: { ...read.meta, requiresUser: true } },
-    { source: 'agnes/interaction', trust: 'builtin', packageIdentity: '@agnes/base' },
-  )
-  registry.add(
-    { ...read, name: 'ui_render', meta: { ...read.meta, requiresUser: true } },
-    { source: 'other', trust: 'builtin' },
-  )
-  const provider = fakeProvider([textTurn('done')])
-  const { session } = await openSession({ provider, registry })
-  await session.enqueue('next-turn', {
-    content: [{ type: 'text', text: 'Choose' }],
-    actor: { ...actor, attrs: { interaction: 'unattended', clarificationCallback: 'available' } },
-  })
-  await session.acceptInput()
-  await session.rehydrateTurn(session.op() as never)
-  expect(session.turn?.snapshot.byName.has('ask_user_question')).toBe(true)
-  expect(session.turn?.snapshot.byName.has('ui_render')).toBe(false)
-})
 
 it('withdraws the admitted browser before a queued call and the next request', async () => {
   const registry = new ToolRegistry()

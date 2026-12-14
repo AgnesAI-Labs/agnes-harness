@@ -16,12 +16,12 @@ import {
   skillResourceIdAt,
   skillRoots,
   workspaceSkillKey,
-} from '../../extensions/skills/src/discover.js'
+} from '../../src/skills/discover.js'
 import {
   MAX_DESCRIPTION_LENGTH,
   MAX_NAME_LENGTH,
   parseSkillFrontmatter,
-} from '../../extensions/skills/src/frontmatter.js'
+} from '../../src/skills/frontmatter.js'
 
 const bytes = new TextEncoder()
 const workspaceRoot = (path: string, workspace = '/work'): SkillRoot => ({
@@ -332,7 +332,7 @@ describe('skill discovery', () => {
     )
     expect(scan.ok).toBe(true)
     if (!scan.ok) return
-    const { skillSha256 } = await import('../../extensions/skills/src/frontmatter.js')
+    const { skillSha256 } = await import('../../src/skills/frontmatter.js')
     expect(scan.candidates[0]?.revision).toBe(skillSha256(source))
     expect(scan.candidates[0]?.files).toBeUndefined()
   })

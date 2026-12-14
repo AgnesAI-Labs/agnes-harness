@@ -4,12 +4,7 @@ import { estimateRequestTokens } from '@agnes/extension-api/host'
 import type { RequestBody as WireBody } from '@agnes/protocol'
 import { releaseTreeReservation, treePermitOf } from '../../child/runtime-budget.js'
 import { assemblyObservation } from '../../request/assembly-snapshot.js'
-import {
-  type DeriveOutput,
-  headerEquals,
-  type RequestHeaderData,
-  requestPendingMcpCatalog,
-} from '../../request/derive.js'
+import { type DeriveOutput, headerEquals, type RequestHeaderData } from '../../request/derive.js'
 import { type ExperienceStamp, markExperienceCommitted } from '../../request/experience.js'
 import { experienceCommitCheck } from '../../request/experience-dispatch.js'
 import { committedRequestRows } from '../../request/prefix-commit.js'
@@ -120,9 +115,7 @@ export async function commitInferenceDispatch(
   const headerEvent = writesHeader ? s.ev('request/header', header) : undefined
   const permit = treePermitOf(s, wire)
   const pre: EventInput[] = [
-    ...(await turnMcpBaselineEvent(s, requestPendingMcpCatalog(out.request)).then((event) =>
-      event ? [event] : [],
-    )),
+    ...(await turnMcpBaselineEvent(s).then((event) => (event ? [event] : []))),
     s.ev('step/start', { turn: op.meta.turn, step }),
     ...(permit
       ? [

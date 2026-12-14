@@ -3,11 +3,6 @@ import { COMMAND_ACTIONS, type CommandRule, checkCommandRule } from '@agnes/host
 import { describe, expect, it } from 'vitest'
 
 describe('checkCommandRule', () => {
-  it('accepts both shipped Windows absolute-path rules at session open', () => {
-    const approval = loadPreset('standard-windows').approval as { command_policy: CommandRule[] }
-    expect(approval.command_policy).toHaveLength(2)
-    for (const rule of approval.command_policy) expect(checkCommandRule(rule)).toBeUndefined()
-  })
   const why = (rule: CommandRule): string => {
     try {
       checkCommandRule(rule)

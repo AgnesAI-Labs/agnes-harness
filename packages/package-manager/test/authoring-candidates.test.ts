@@ -325,67 +325,6 @@ it.each(['trust failed', 'reviewed bytes changed'] as const)(
     expect(publish).toHaveBeenCalledOnce()
   },
 )
-it.each(['tool', 'skill'])(
-  'publishes a reviewed %s package and preserves publication guidance after reopening',
-  async (kind) => {
-    const s = setup()
-    let inputFiles = files
-    if (kind === 'skill') {
-      const { createSkillCandidate } = (await import(
-        new URL('../bundled-plugins/skill-helper/src/candidate.mjs', import.meta.url).href
-      )) as { createSkillCandidate: (args: unknown, checked: unknown, ctx: unknown) => Promise<unknown> }
-      await createSkillCandidate(
-        { name: 'review' },
-        [
-          {
-            path: 'SKILL.md',
-            content: Buffer.from(
-              '---\r\nname: 复核助手\r\ndescription: 检查已批准的变更\r\ndisable-model-invocation: true\r\n---\r\nReviewed instructions',
-            ),
-          },
-          { path: 'references/example.md', content: Buffer.from('approved reference') },
-          { path: 'scripts/read.mjs', content: Buffer.from('export const reviewed = true;\n') },
-        ],
-        {
-          pluginManage: {
-            request: async (input: { files: typeof files }) => {
-              inputFiles = input.files
-              return {}
-            },
-          },
-        },
-      )
-    }
-    const r = await review(s, 'draft', inputFiles)
-    const published = await s.candidates.decide(
-      s.profile,
-      r.candidateId,
-      'owner',
-      r.candidateHash,
-      r.reviewHash!,
-      true,
-      async (source, value) => {
-        await s.manager.install(s.profile, source, {
-          expectedIntegrity: value.candidateHash,
-          installer: 'agent',
-        })
-      },
-    )
-    expect(published.state).toBe('published')
-    if (kind === 'skill') {
-      const installed = (await s.manager.inventory(s.profile)).packages[0]
-      expect(installed?.contributions).toEqual([
-        { kind: 'skill', id: 'agh-skill-review/main', path: './skills/review/SKILL.md' },
-      ])
-      expect(installed?.capabilityHash).toBe(r.preview?.capabilityHash)
-    }
-    expect(published.message).toContain('new sessions')
-    expect(published.message).toContain('existing sessions keep their pins')
-    expect(new AuthoringCandidates(s.manager, s.runner).show(s.profile, r.candidateId, 'owner').message).toBe(
-      published.message,
-    )
-  },
-)
 it('detects installed baseline changes and damaged immutable snapshots before any publication', async () => {
   const s = setup()
   const r = await review(s),

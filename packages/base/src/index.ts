@@ -64,19 +64,6 @@ export {
   type RecentArtifactMetadataSnapshot,
 } from '../extensions/artifacts-local/src/recent-metadata.js'
 export { buildCompactionPlan } from '../extensions/compaction/src/plan.js'
-export { toolDescribeTool, toolSearchTool } from '../extensions/mcp-search/src/search-tools.js'
-export {
-  type McpCatalogHub,
-  type McpCatalogHubContext,
-  mcpCatalogHubFor,
-} from '../extensions/mcp-server/src/catalog-hub.js'
-export { type McpServerExtensionDeps, mcpServerExtension } from '../extensions/mcp-server/src/extension.js'
-export { type McpServerOpener, mcpServerConfigFromDefinition } from '../extensions/mcp-server/src/opener.js'
-export {
-  type ConnectionStatusEvent,
-  RECONNECT_DEFAULTS as MCP_RECONNECT_DEFAULTS,
-  type ReconnectPolicy as McpReconnectPolicy,
-} from '../extensions/mcp-server/src/supervisor.js'
 export {
   allowsContent,
   allowsUpload,
@@ -97,30 +84,6 @@ export {
   type SandboxWorkspaceProbeInput,
   sandboxWorkspaceProbe,
 } from '../extensions/sandbox/src/workspace-probe.js'
-export {
-  discoverPackageSkill,
-  discoverSkillRoot,
-  locateSkillEntry,
-  type SkillCandidate as DiscoveredSkillCandidate,
-  type SkillFile,
-  type SkillFileKind,
-  type SkillFs,
-  type SkillInvocation,
-  type SkillRoot,
-  type SkillRootDir,
-  type SkillRootFailure,
-  type SkippedSkillEntry,
-  skillResourceIdAt,
-  skillRoots,
-  workspaceSkillKey,
-} from '../extensions/skills/src/discover.js'
-// Skill discovery is a pure, bounded parser used by the worker resource bridge. Keeping this
-// public Base seam prevents daemon composition from reimplementing file limits/frontmatter rules.
-export {
-  collectPackageSkillFiles,
-  decodePackageSkillFiles,
-  packageSkillLoadError,
-} from '../extensions/skills/src/package-assets.js'
 // The tools each bundled extension defines, for anything that needs the definitions themselves
 // rather than the registry the extension host fills from them - the schema snapshot generator, a
 // preset test that checks this package's full tool surface against what it actually ships, and the
@@ -134,10 +97,7 @@ export {
   subagentForkToolWithDeps,
   subagentSpawnTool,
 } from '../extensions/subagent/src/index.js'
-export { SHELL_SENTINEL, TOOLS_CORE } from '../extensions/tools-core/src/index.js'
-export { TOOLS_SEARCH } from '../extensions/tools-search/src/index.js'
-export { ripgrepPath } from '../extensions/tools-search/src/tools/rg-path.js'
-export { TOOLS_WEB } from '../extensions/tools-web/src/index.js'
+export { ripgrepPath, SHELL_SENTINEL, TOOLS_CORE } from '../extensions/tools-core/src/index.js'
 export {
   type ActivationRecord as ComputerUseActivationRecord,
   activateLockedPackage,
@@ -165,12 +125,9 @@ export {
 } from './computer-use/locked-package-archive.js'
 export {
   childControlWorktreePersist,
-  createEcosystemExtensions,
   ecosystem,
-  type HooksRunnerEcosystemDeps,
   readSubagentLimits,
 } from './ecosystem.js'
-export { isolatedEcosystem } from './hooks-isolation.js'
 export { catalogInfoOf, type McpCatalogInfo } from './mcp/catalog-info.js'
 export type { McpServerConfig } from './mcp/config.js'
 export { connectMcp, type McpHttpAuthorizer, type McpSdkDeps } from './mcp/connect.js'
@@ -207,6 +164,18 @@ export {
   mcpResourceToolName,
   READ_MCP_RESOURCE,
 } from './mcp/resources.js'
+export {
+  type McpCatalogHub,
+  type McpCatalogHubContext,
+  mcpCatalogHubFor,
+} from './mcp/server/catalog-hub.js'
+export { type McpServerExtensionDeps, mcpServerExtension } from './mcp/server/extension.js'
+export { type McpServerOpener, mcpServerConfigFromDefinition } from './mcp/server/opener.js'
+export {
+  type ConnectionStatusEvent,
+  RECONNECT_DEFAULTS as MCP_RECONNECT_DEFAULTS,
+  type ReconnectPolicy as McpReconnectPolicy,
+} from './mcp/server/supervisor.js'
 export type {
   ChildWorktreePort,
   HostExec,
@@ -223,6 +192,30 @@ export type {
   TableHandle,
 } from './seam-init.js'
 export { BASE_SEAM_PROVIDERS, seamProvidersPlugin } from './seam-providers.js'
+export {
+  discoverPackageSkill,
+  discoverSkillRoot,
+  locateSkillEntry,
+  type SkillCandidate as DiscoveredSkillCandidate,
+  type SkillFile,
+  type SkillFileKind,
+  type SkillFs,
+  type SkillInvocation,
+  type SkillRoot,
+  type SkillRootDir,
+  type SkillRootFailure,
+  type SkippedSkillEntry,
+  skillResourceIdAt,
+  skillRoots,
+  workspaceSkillKey,
+} from './skills/discover.js'
+// Skill discovery is a pure, bounded parser used by the worker resource bridge. Keeping this
+// public Base seam prevents daemon composition from reimplementing file limits/frontmatter rules.
+export {
+  collectPackageSkillFiles,
+  decodePackageSkillFiles,
+  packageSkillLoadError,
+} from './skills/package-assets.js'
 
 /**
  * The preset documents this package delivers, by name. `base` is the root every shipped recipe
@@ -248,43 +241,6 @@ export {
   resolveCompactionQualityConfig,
 } from '../extensions/compaction/src/engine.js'
 export { sandboxToolPolicies } from '../extensions/sandbox/src/tool-policies.js'
-export {
-  ACP_CHILD_CAPABILITIES,
-  ACP_CHILD_PROVIDER_ID,
-  type AcpChildAgentOptions,
-  acpChildAgentProvider,
-  acpChildAgentsPlugin,
-} from '../extensions/subagent-acp/src/index.js'
-export {
-  CLAUDE_CODE_CHILD_CAPABILITIES,
-  CLAUDE_CODE_CHILD_PROVIDER_ID,
-  type ClaudeCodeChildEngineConfig,
-  claudeCodeChildAgentProvider,
-  claudeCodeChildAgentsPlugin,
-  DEFAULT_CLAUDE_CODE_CHILD_ENGINE,
-} from '../extensions/subagent-claude-code/src/index.js'
-export {
-  CODEX_CHILD_CAPABILITIES,
-  CODEX_CHILD_PROVIDER_ID,
-  type CodexChildEngineConfig,
-  codexChildAgentProvider,
-  codexChildAgentsPlugin,
-  DEFAULT_CODEX_CHILD_ENGINE,
-} from '../extensions/subagent-codex/src/index.js'
-export {
-  type ChildEngineSettings,
-  childEnginePlugins,
-  childEngineSettingsError,
-  DEFAULT_SDK_CHILD_ENGINE,
-  DISABLED_CHILD_ENGINES,
-  parseChildEngineSettings,
-  readChildEngineSettings,
-  SDK_CHILD_CAPABILITIES,
-  SDK_CHILD_PROVIDER_ID,
-  type SdkChildEngineConfig,
-  sdkChildAgentProvider,
-  sdkChildAgentsPlugin,
-} from '../extensions/subagent-sdk/src/index.js'
 
 import type { ProviderPluginContext } from '@agnes/extension-api'
 import { defaultLoopFactory } from '@agnes/loop-default'
@@ -296,7 +252,6 @@ export const defaultLoopPlugin = {
   },
 }
 
-export { fileMemoryRoots, isMemoryPreEffectRefusal, memoryPlugin } from '@agnes/memory-file'
 export { observabilityPlugin } from '@agnes/observability'
 export {
   type ContextConfig,
@@ -307,6 +262,4 @@ export {
   readContextConfig,
   writeContextConfig,
 } from '../extensions/context-rules/src/index.js'
-export { planModePlugin } from '../extensions/plan-mode/src/index.js'
 export { referenceResolversPlugin } from '../extensions/references/src/index.js'
-export { rememberingPlugin } from './memory/index.js'

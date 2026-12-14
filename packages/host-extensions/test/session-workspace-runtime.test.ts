@@ -5,9 +5,7 @@ import {
   createSessionWorkspaceRuntime,
   SessionWorkspaceRuntimeTable,
 } from '@agnes/host-infrastructure/session-workspace-runtime'
-import type { SkillRuntimeInput } from '@agnes/resource-control-runtime'
 import { describe, expect, it } from 'vitest'
-import { bindSkillRuntimeToWorkspace, createSkillPromptPreloader } from '../src/resources/skill-preload.js'
 
 const fs: FsOps = {
   read: async () => new Uint8Array(),
@@ -185,71 +183,6 @@ describe('createSessionWorkspaceRuntime', () => {
     ).rejects.toThrow('hooks failed')
     expect(events).toEqual(['fence', 'workspace'])
     await manager.revoke()
-  })
-})
-
-describe('workspace resource consumers', () => {
-  it('keeps an in-flight Skill call on A leased while B continues independently', async () => {
-    const eventsA: string[] = []
-    const eventsB: string[] = []
-    const builtA = await runtime('session-a', eventsA)
-    const builtB = await runtime('session-b', eventsB)
-    const table = new SessionWorkspaceRuntimeTable()
-    await table.open(builtA.value.binding, async () => builtA.value)
-    await table.open(builtB.value.binding, async () => builtB.value)
-    const resources: SkillRuntimeInput = {
-      list: () => [
-        {
-          kind: 'skill',
-          resourceId: 'skill:review',
-          name: 'review',
-          description: 'review',
-          revision: 'a'.repeat(64),
-          sourceIdentity: { scope: 'workspace', rootKey: 'workspace-agnes', sourceId: 'source' },
-          priority: 1,
-          resolution: { winner: true, shadowed: [] },
-          trust: 'trusted',
-          desired: 'enabled',
-          actual: 'ready',
-          stale: false,
-        },
-      ],
-      read: (_id, session) => ({ ok: true, content: `loaded:${session.sessionKey}` }),
-      readFile: () => ({ ok: false, code: 'NOT_FOUND' }),
-    }
-    const resolve = (key: string) => table.invocation(key)
-    const bound = bindSkillRuntimeToWorkspace(resources, resolve)
-    const preload = createSkillPromptPreloader(resources, resolve)
-    let entered!: () => void
-    let release!: () => void
-    const started = new Promise<void>((resolveStarted) => {
-      entered = resolveStarted
-    })
-    const held = new Promise<void>((resolveHeld) => {
-      release = resolveHeld
-    })
-    const activeA = bound.runInWorkspace('session-a', async () => {
-      entered()
-      await held
-      return 'done'
-    })
-    await started
-    const closeA = table.close('session-a')
-    expect(() => bound.runInWorkspace('session-a', async () => undefined)).toThrow('E_WORKSPACE_REQUIRED')
-    await expect(
-      preload({ sessionKey: 'session-b', prompt: 'Use the review Skill.' }),
-    ).resolves.toMatchObject({
-      note: expect.stringContaining('loaded:session-b'),
-    })
-    expect(eventsA).not.toContain('workspace')
-    expect(eventsB).not.toContain('workspace')
-    release()
-    await expect(activeA).resolves.toBe('done')
-    await closeA
-    expect(eventsA.filter((event) => event === 'workspace')).toHaveLength(1)
-    expect(eventsB).not.toContain('workspace')
-    await table.close('session-b')
-    await Promise.all([builtA.readiness.revoke(), builtB.readiness.revoke()])
   })
 })
 

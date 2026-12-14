@@ -16,110 +16,24 @@ const docs: Record<string, PresetDoc> = Object.fromEntries(
       }),
   ),
 )
-/** Merged documents of every recipe captured on the code before the permission split. */
-const golden = JSON.parse(
-  readFileSync(new URL('./fixtures/preset-legacy-merged.json', import.meta.url), 'utf8'),
-) as Record<string, { hash: string; doc: PresetDoc }>
-
-/** An explicit default policy and an absent policy select the same provider. */
-const withoutDefaultPolicy = (doc: PresetDoc): PresetDoc => {
-  const copy = structuredClone(doc) as PresetDoc & { providers?: Record<string, { provider?: string }> }
-  if (copy.providers?.['tool-policy']?.provider === 'default') {
-    delete copy.providers['tool-policy']
-    if (Object.keys(copy.providers).length === 0) delete copy.providers
-  }
-  return copy
-}
-
-describe('permission overlays preserve real recipe documents', () => {
-  const names = Object.keys(golden).filter((name) => name !== 'base')
-
-  it.each(names)('%s preserves the legacy document except for explicit product revisions', (name) => {
-    const resolved = resolvePreset(name, docs)
-    const expected = golden[name]!.doc
-    // minimal sat on L0 with allow; it now takes the permission's L1. That is the one intended change.
-    const intended =
-      name === 'minimal' ? { sandbox: { level: 'L1', on_unavailable: 'allow-if-unimplemented' } } : {}
-    const want = withoutDefaultPolicy(expected) as Record<string, unknown>
-    const got = withoutDefaultPolicy(resolved.doc) as Record<string, unknown>
-    if (name !== 'minimal-rl') {
-      // The default permission's overlay now states the Windows write mode, which the legacy document
-      // predates. Check it is the one added field, then compare the rest as before.
-      const sandbox = got.sandbox as Record<string, unknown>
-      expect(sandbox.windows_mode).toBe('write-restricted')
-      delete sandbox.windows_mode
-      // job_output waits up to five minutes, so base gives it a limit that leaves room after the wait.
-      const timeouts = (got.tools as { timeouts: Record<string, number> }).timeouts
-      expect(timeouts.job_output).toBe(310_000)
-      delete timeouts.job_output
-      // Media generation gives its two tools their own limits: an image may take three minutes,
-      // a video fifteen.
-      expect(timeouts.generate_image).toBe(180_000)
-      expect(timeouts.generate_video).toBe(900_000)
-      delete timeouts.generate_image
-      delete timeouts.generate_video
-      // Parallel subagent orchestration raised the standard/base fan-out cap from 4 to 16.
-      const subagent = got.subagent as { max_fan_out?: number } | undefined
-      const wantSubagent = want.subagent as { max_fan_out?: number } | undefined
-      if (wantSubagent?.max_fan_out === 4 && subagent?.max_fan_out === 16) subagent.max_fan_out = 4
-    }
-    if (name !== 'minimal-rl') {
-      // Compaction now follows primary; tool discovery is a prompt section and UI has a guide.
-      // Transform only these reviewed fields, then compare the complete document as before.
-      const model = want.model as { route: Record<string, unknown>; prompt_sections: string[] }
-      expect(model.route.compaction).toEqual({ route: 'default', model: 'default' })
-      delete model.route.compaction
-      const environment = model.prompt_sections.indexOf('environment')
-      expect(environment).toBeGreaterThanOrEqual(0)
-      model.prompt_sections.splice(environment + 1, 0, 'tools-available')
-      const core = (want.tools as { core: string[] }).core
-      const todo = core.indexOf('todo')
-      if (todo >= 0) core.splice(todo + 1, 0, 'update_plan')
-      const ask = core.indexOf('ask_user_question')
-      if (ask >= 0) core.splice(ask + 1, 0, 'ui_guide')
-      // Recipes that offer `present` now offer the media generation tools right after it.
-      const present = core.indexOf('present')
-      if (present >= 0) core.splice(present + 1, 0, 'generate_image', 'generate_video')
-    }
-    if (name === 'minimal') {
-      // The tool allowlist moved from a composition entry to the preset's own `tools.allow`.
-      expect(got.tools).toMatchObject({ allow: ['read', 'grep', 'find', 'ls'] })
-      delete (got.tools as Record<string, unknown>).allow
-      delete want.composition
-      expect(got.sandbox).toMatchObject(intended.sandbox as object)
-      delete got.sandbox
-      delete want.sandbox
-      // minimal inherits base (no command table) and now takes the permission's.
-      delete got.approval
-      delete want.approval
-      delete got.subagent
-      delete want.subagent
-    }
-    expect(got).toEqual(want)
-  })
-
-  it('keeps the frozen baseline untouched and permission-less', () => {
-    const resolved = resolvePreset('minimal-rl', docs)
-    expect(resolved.hash).toBe(golden['minimal-rl']!.hash)
-    expect(resolved.permission).toBeUndefined()
-  })
-})
+docs.confined = { name: 'confined', extends: 'standard', sandbox: { required: true } }
+docs.alt = { name: 'alt', extends: 'standard', budget: { max_steps: 10 } }
+docs['own-table'] = { name: 'own-table', extends: 'standard', approval: { command_policy: [] } }
 
 describe('resolving a recipe under a chosen permission', () => {
   it('layers the overlay after the recipe and reports the permission', () => {
-    const ptc = resolvePreset('ptc', docs, { permission: 'read-only' })
+    const ptc = resolvePreset('standard', docs, { permission: 'read-only' })
     expect(ptc.permission).toBe('read-only')
     expect(ptc.view.permission).toBe('read-only')
     expect((ptc.doc.providers as { 'tool-policy': { provider: string } })['tool-policy'].provider).toBe(
       'read-only',
     )
-    expect(ptc.doc.disclosure).toBe('code')
     expect(validatePreset(ptc.doc)).toMatchObject({ ok: true })
   })
 
   it('gives the same permission fields to every recipe, whatever it extends', () => {
     for (const permission of ['read-only', 'workspace-write', 'full-access'] as const) {
-      const fields = ['standard', 'ptc', 'channel', 'minimal'].map((name) => {
+      const fields = ['standard', 'alt'].map((name) => {
         const doc = resolvePreset(name, docs, { permission }).doc as Record<string, Record<string, unknown>>
         return {
           policy: doc.providers?.['tool-policy'],
@@ -134,11 +48,11 @@ describe('resolving a recipe under a chosen permission', () => {
   })
 
   it('is deterministic about which document it hashes', () => {
-    expect(resolvePreset('ptc', docs, { permission: 'read-only' }).hash).not.toBe(
-      resolvePreset('ptc', docs, { permission: 'workspace-write' }).hash,
+    expect(resolvePreset('standard', docs, { permission: 'read-only' }).hash).not.toBe(
+      resolvePreset('standard', docs, { permission: 'workspace-write' }).hash,
     )
-    expect(resolvePreset('ptc', docs).hash).toBe(
-      resolvePreset('ptc', docs, { permission: 'workspace-write' }).hash,
+    expect(resolvePreset('standard', docs).hash).toBe(
+      resolvePreset('standard', docs, { permission: 'workspace-write' }).hash,
     )
   })
 
@@ -151,15 +65,15 @@ describe('resolving a recipe under a chosen permission', () => {
   )
 
   it('refuses a level for a recipe that carries its own table', () => {
-    expect(() => resolvePreset('standard-windows', docs, { permission: 'read-only' })).toThrow(
+    expect(() => resolvePreset('own-table', docs, { permission: 'read-only' })).toThrow(
       'carries its own permission settings',
     )
-    expect(resolvePreset('standard-windows', docs).permission).toBeUndefined()
+    expect(resolvePreset('own-table', docs).permission).toBeUndefined()
   })
 
   it('never lets an overlay lower a required sandbox to L0', () => {
-    expect(() => resolvePreset('claw', docs, { permission: 'full-access' })).toThrow('requires sandbox')
-    expect(resolvePreset('claw', docs, { permission: 'read-only' }).doc.sandbox).toMatchObject({
+    expect(() => resolvePreset('confined', docs, { permission: 'full-access' })).toThrow('requires sandbox')
+    expect(resolvePreset('confined', docs, { permission: 'read-only' }).doc.sandbox).toMatchObject({
       required: true,
       level: 'L1',
     })
@@ -199,7 +113,7 @@ describe('resolving a recipe under a chosen permission', () => {
       }),
     ).not.toThrow()
     // The recipe's own required isolation survives the overlay's windows_mode.
-    expect(resolvePreset('claw', docs, { permission: 'workspace-write' }).doc.sandbox).toMatchObject({
+    expect(resolvePreset('confined', docs, { permission: 'workspace-write' }).doc.sandbox).toMatchObject({
       required: true,
       windows_mode: 'write-restricted',
     })
@@ -245,7 +159,7 @@ describe('a recipe that names its own tool policy provider', () => {
         },
       ]),
     )
-    const resolved = resolvePreset('ptc', selected, { permission: 'read-only' })
+    const resolved = resolvePreset('standard', selected, { permission: 'read-only' })
     expect(resolved.permission).toBe('read-only')
     expect((resolved.doc.providers as { 'tool-policy': { provider: string } })['tool-policy'].provider).toBe(
       'acme.deployment',

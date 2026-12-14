@@ -7,48 +7,11 @@ following material retains its original notices and license terms:
 - Cordis and Cosmokit, vendored in packages/cordis and packages/cosmokit:
   Copyright (c) 2021-present Shigma. MIT License. The corresponding LICENSE
   and VENDORED.md files are retained in each package.
-- Portions of packages/base/extensions/tools-web,
-  packages/host-infrastructure/src/adapters/public-fetch, and the Windows workspace
+- Portions of packages/host-infrastructure/src/adapters/public-fetch, and the Windows workspace
   write grant and restricted launch token in packages/system-node
   (native/windows-acl*.h, native/process-restricted.h, src/windows-acl.ts):
   Copyright (c) 2026 DeepSeek. MIT License. See the local
   DEEPSEEK-LICENSE.txt files and source-file notices.
-- Computer Use adaptation in packages/base/extensions/computer-use:
-  Copyright (c) 2025 Nous Research. MIT License. See the local NOTICE for
-  provenance, changes, and the full license text.
-- Jev agent loop in packages/loop-jev, shipped as the optional bundled package in
-  packages/package-manager/bundled-plugins/jev-loop (its bundle is generated from the source):
-  portions adapted from JevLoop (https://github.com/parkavenue9639/jevloop, commit 61e7994).
-  Copyright 2026 JevLoop contributors. Apache License 2.0. See packages/loop-jev/NOTICE for
-  provenance and changes; the bundled package carries an identical NOTICE, and packaged builds
-  also include it as THIRD-PARTY-NOTICES/jevloop.txt.
-- Knowledge base plugin in packages/knowledge, shipped as the optional bundled package in
-  packages/package-manager/bundled-plugins/knowledge (its bundle is generated from the source):
-  src/html/render.ts and src/html/depth.ts are copies of the tools-web converter; depth.ts is
-  adapted from DeepSeek Harness, Copyright (c) 2026 DeepSeek, MIT License (see
-  packages/knowledge/DEEPSEEK-LICENSE.txt and the source-file notice). The bundle also
-  contains turndown (MIT), @mixmark-io/domino (BSD-2-Clause) and @joplin/turndown-plugin-gfm
-  (MIT); the bundled package's NOTICE carries their full license texts.
-- Bundled Skill Helper in packages/package-manager/bundled-plugins/skill-helper:
-  Copyright (c) 2026 2812348473. MIT License. See its local LICENSE.
-- Superagent in packages/superagent: ported from dsh-superagent
-  (https://github.com/deepseek-ai/dsh-superagent-prototype, commit
-  8c32a9dc5d72c033816c6a8110b37f40cf94fba4). Copyright (c) 2026 DeepSeek Harness
-  Team. MIT License. The package keeps the original license in LICENSE-MIT, and
-  each copied source file carries an "Adapted from dsh-superagent (MIT)" header;
-  the packaged prompts, skills and locale files are read verbatim and carry none.
-  The package also depends on zod (MIT); see third-party/runtime-dependencies.json.
-- Bundled Document Reader in packages/package-manager/bundled-plugins/document-reader:
-  its own code is Apache-2.0. Pinned PDF, Word, ZIP and offline OCR dependencies
-  retain their upstream licenses; the plugin payload includes THIRD-PARTY-NOTICES.
-  See its README.md and third-party/build-dependencies.json for provenance.
-- Browser presentation plugins in packages/package-manager/bundled-plugins:
-  build-generated NOTICE files list dependencies embedded in each client. Shared
-  protocol validation and UI dependencies are supplied by the Web platform vendor
-  build, whose THIRD-PARTY-NOTICES retains their upstream license texts.
-- Legacy DOC test fixture in packages/package-manager/test/fixtures/document-reader:
-  Copyright (c) 2016-2021 Stuart Watt. MIT License. The source revision and LICENSE
-  are retained alongside the fixture.
 - XMarkdown in the generated Web UI vendor and stylesheet:
   Copyright (c) 2015-present Ant UED. MIT License. The build copies its
   license to web/THIRD-PARTY-NOTICES/ant-design-x-markdown.txt.

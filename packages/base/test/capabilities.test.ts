@@ -19,8 +19,9 @@ import { expectManifestMatchesCode, usedCapabilities } from '../testkit/assertio
 const extensionsDir = fileURLToPath(new URL('../extensions', import.meta.url))
 const names = readdirSync(extensionsDir)
   .filter((e) => statSync(join(extensionsDir, e)).isDirectory())
-  // This module is an ordinary provider plugin, declared in agnes.plugins instead of a legacy manifest.
-  .filter((e) => e !== 'references')
+  // references is an ordinary provider plugin declared in agnes.plugins; compaction is a library
+  // with no manifest of its own.
+  .filter((e) => e !== 'references' && e !== 'compaction')
   .sort()
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {

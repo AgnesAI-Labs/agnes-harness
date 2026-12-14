@@ -82,32 +82,3 @@ export function listSourceFiles(
   for (const base of typeof dir === 'string' ? [dir] : dir) walk(base)
   return out.sort()
 }
-
-/** Handwritten presentation sources use the same fences as TS. Generated clients are byte-budgeted. */
-export const PRESENTATION_NAMES = [
-  'judgment',
-  'superagent',
-  'browser',
-  'conversation-ui',
-  'navigation-ui',
-  'interaction-ui',
-  'goal-ui',
-  'deliverables-ui',
-] as const
-/** The presentations whose source package lives beside their backend; the others are written in their payload. */
-export const PRESENTATION_SOURCES = {
-  judgment: 'packages/judgment-ui/src',
-  superagent: 'packages/superagent-ui/src',
-} as const
-export function presentationSourceFiles(root: string): string[] {
-  return PRESENTATION_NAMES.flatMap((name) =>
-    listSourceFiles(
-      name in PRESENTATION_SOURCES
-        ? join(root, PRESENTATION_SOURCES[name as keyof typeof PRESENTATION_SOURCES])
-        : join(root, 'packages/package-manager/bundled-plugins', name),
-      {
-        extensions: [...SOURCE_EXTENSIONS, '.js', '.mjs'],
-      },
-    ),
-  ).filter((file) => !file.replaceAll('\\', '/').endsWith('/src/client.js'))
-}

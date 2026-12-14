@@ -185,11 +185,6 @@
     "includes": ["const managedMcp = input.mcpRows", "mcpEntries: Object.freeze"]
   },
   {
-    "path": "packages/base/src/ecosystem.ts",
-    "includes": ["'agnes/mcp-search'", "mcpCatalogHubFor(init)"],
-    "excludes": ["'agnes/mcp-client'"]
-  },
-  {
     "path": "packages/daemon/src/supervisor/socket-paths.ts",
     "includes": [
       "UNIX_SOCKET_PATH_BYTES = 103",
@@ -257,33 +252,6 @@
     "path": "packages/loop-default/src/index.ts",
     "includes": ["from '@agnes/extension-api'", "checkpointMode: 'ledger'"],
     "excludes": ["from '@agnes/core'", "WeakMap"]
-  },
-  {
-    "path": "packages/package-manager/src/bundled-plugin-source.ts",
-    "includes": [
-      "OPTIONAL_BUNDLED_PACKAGES",
-      "id: '@agnes/jev-loop'",
-      "ref: 'file:./bundled-plugins/jev-loop'"
-    ]
-  },
-  {
-    "path": "packages/package-manager/bundled-plugins/jev-loop/package.json",
-    "includes": ["\"name\": \"@agnes/jev-loop\"", "\"id\": \"ext:agnes.jev/loop\""],
-    "excludes": ["\"default\": false"]
-  },
-  {
-    "path": "packages/package-manager/src/bundled-plugin-source.ts",
-    "includes": ["id: '@agnes/knowledge'", "ref: 'file:./bundled-plugins/knowledge'"]
-  },
-  {
-    "path": "packages/package-manager/bundled-plugins/knowledge/package.json",
-    "includes": ["\"name\": \"@agnes/knowledge\"", "\"id\": \"ext:agnes.knowledge/main\""],
-    "excludes": ["\"default\": false"]
-  },
-  {
-    "path": "packages/loop-jev/src/factory.ts",
-    "includes": ["from '@agnes/extension-api'", "checkpointMode: 'driver'"],
-    "excludes": ["from '@agnes/core'"]
   },
   {
     "path": "packages/package-manager/src/plugin-manifest.ts",

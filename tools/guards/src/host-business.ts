@@ -271,7 +271,6 @@ export function hostInventory(root: string): { files: number; findings: HostFind
     join(root, 'packages/daemon/src/supervisor/assembly-runtime.ts'),
     join(root, 'packages/daemon/src/supervisor/model-adapter-lookup.ts'),
     join(root, 'packages/daemon/src/supervisor/model-catalog-read.ts'),
-    join(root, 'packages/daemon-admin/src/packages/builtin-client-services.ts'),
   ]
   const findings = withSourceTrees(files, (trees) =>
     trees.flatMap((tree, index) =>

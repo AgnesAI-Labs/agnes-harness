@@ -3,8 +3,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TOOLS_CORE } from '../extensions/tools-core/src/index.js'
-import { TOOLS_SEARCH } from '../extensions/tools-search/src/index.js'
-import { TOOLS_WEB } from '../extensions/tools-web/src/index.js'
 
 /**
  * Writes the on-disk copy of what the model is shown for each tool this package bundles: the
@@ -51,8 +49,6 @@ function emitExtension(hashFile: string, tools: typeof TOOLS_CORE): void {
 }
 
 emitExtension('HASH', TOOLS_CORE)
-emitExtension('HASH-tools-search', TOOLS_SEARCH)
-emitExtension('HASH-tools-web', TOOLS_WEB)
 
 if (stale > 0) {
   console.error(`${stale} tool schema snapshot(s) out of date; run: pnpm --filter @agnes/base gen`)

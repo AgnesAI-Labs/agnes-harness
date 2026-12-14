@@ -4,15 +4,7 @@ import { freezeData } from './integrity.js'
 export type HostCapabilityGrant = Readonly<{
   sessionTasks?: true
   childControl?: true
-  searchProvider?: true
-  mediaProvider?: true
-  trustedHookCommands?: true
-  skillDiscovery?: true
   privacyTrajectory?: true
-  refinementSettings?: true
-  taskScope?: true
-  workflowRuns?: true
-  computerUse?: true
   privateArtifactStore?: true
   contextBlocking?: true
   isolatedHooks?: true
@@ -41,37 +33,8 @@ export const HOST_CAPABILITY_GRANTS: readonly HostGrantDeclaration[] = freezeDat
     packageId: '@agnes/base',
     memoryPreEffectProof: true,
     package: { sessionTasks: true, childControl: true },
-    extensions: {
-      'agnes/tools-web': { searchProvider: true },
-      'agnes/media-gen': { mediaProvider: true },
-      'agnes/hooks-runner': {
-        trustedHookCommands: true,
-        contextBlocking: true,
-        isolatedHooks: true,
-        governanceHooks: true,
-      },
-      'agnes/mcp-search': { skillDiscovery: true },
-      'agnes/privacy': { privacyTrajectory: true, governanceHooks: true },
-      'agnes/computer-use': { computerUse: true },
-      'agnes/refine': { refinementSettings: true },
-      'agnes/goal': { taskScope: true },
-      'agnes/workflow': { workflowRuns: true },
-    },
+    extensions: { 'agnes/privacy': { privacyTrajectory: true, governanceHooks: true } },
     seams: { artifacts: { privateArtifactStore: true } },
-  },
-  {
-    packageId: '@agnes/judgment',
-    package: {},
-    extensions: {
-      'ext:agnes.judgment/main': { sideCall: true, sessionWork: true, autoTitle: true, hookTimeoutMs: 15000 },
-    },
-    seams: {},
-  },
-  {
-    packageId: '@agnes/superagent',
-    package: {},
-    extensions: { 'ext:agnes.superagent/main': { bundledApp: true } },
-    seams: {},
   },
 ])
 

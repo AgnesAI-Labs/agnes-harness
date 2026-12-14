@@ -2,12 +2,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { expect, it } from 'vitest'
-import { isTestFile, listSourceFiles, presentationSourceFiles, repoRoot } from './repo.js'
+import { isTestFile, listSourceFiles, repoRoot } from './repo.js'
 import { segmentedPresentationViolations } from './segmented-controls.js'
 import { controlPresentationCounts, newControlPresentationViolations } from './ui-controls.js'
 
 function segmentedErrors(root: string) {
-  return [...new Set([...listSourceFiles(join(root, 'packages')), ...presentationSourceFiles(root)])]
+  return listSourceFiles(join(root, 'packages'))
     .map((file) => file.split(sep).join('/'))
     .filter(
       (file) =>
@@ -53,12 +53,9 @@ it('keeps existing call sites explicit and forbids new raw controls or colours o
   const baseline = JSON.parse(
     readFileSync(join(root, 'tools/guards/ui-controls-baseline.json'), 'utf8'),
   ) as Record<string, Record<string, number>>
-  const files = [
-    ...new Set([
-      ...listSourceFiles(join(root, 'packages'), { extensions: ['.ts', '.tsx', '.css', '.html', '.mjs'] }),
-      ...presentationSourceFiles(root),
-    ]),
-  ]
+  const files = listSourceFiles(join(root, 'packages'), {
+    extensions: ['.ts', '.tsx', '.css', '.html', '.mjs'],
+  })
   const errors = files
     .map((file) => file.split(sep).join('/'))
     .filter((file) => !isTestFile(file) && !file.includes('/web-ui/') && !/\/(?:test|tests)\//.test(file))
@@ -94,19 +91,19 @@ it('reserves segmented presentation for fixed 2–5 short choices and permits de
     expect(segmentedPresentationViolations(source), source).not.toEqual([])
   const fixture = mkdtempSync(join(tmpdir(), 'agh-segmented-sources-'))
   try {
-    const directory = join(fixture, 'packages/package-manager/bundled-plugins/deliverables-ui/src')
+    const directory = join(fixture, 'packages/fixture-ui/src')
     mkdirSync(directory, { recursive: true })
-    for (const extension of ['ts', 'js', 'mjs'])
+    for (const extension of ['ts'])
       writeFileSync(
         join(directory, `review-segmented.${extension}`),
         "import { createElement } from 'react'\nimport { Segmented } from '@agnes/web-ui'\n" +
           "export const reviewSegmented = () => createElement(Segmented, {options:[{value:'a'},{value:'b'},{value:'c'},{value:'d'},{value:'e'},{value:'f'}]})\n",
       )
     const errors = segmentedErrors(fixture)
-    expect(errors).toHaveLength(3)
-    for (const extension of ['ts', 'js', 'mjs'])
+    expect(errors).toHaveLength(1)
+    for (const extension of ['ts'])
       expect(errors).toContain(
-        `packages/package-manager/bundled-plugins/deliverables-ui/src/review-segmented.${extension}:3: Segmented requires 2–5 fixed options (found 6)`,
+        `packages/fixture-ui/src/review-segmented.${extension}:3: Segmented requires 2–5 fixed options (found 6)`,
       )
   } finally {
     rmSync(fixture, { recursive: true, force: true })

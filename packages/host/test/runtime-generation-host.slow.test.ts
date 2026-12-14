@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ScriptedProvider } from '@agnes/ai/testkit'
-import { defaultLoopPlugin, memoryPlugin } from '@agnes/base'
+import { defaultLoopPlugin } from '@agnes/base'
 import { defaultIds, type EventInput, hasChildControl, MemoryStorage, SessionLogImpl } from '@agnes/core'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { CompositionSessionStore } from '@agnes/host-providers/profile/composition-state'
@@ -21,15 +21,9 @@ import {
 import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
 import { createPluginRow, normalizePluginExport } from '@agnes/plugin-runtime/host'
 import type { DecisionSnapshot } from '@agnes/protocol'
-import {
-  createSkillCandidateRegistry,
-  restoreSkillGeneration,
-  type SkillGenerationSnapshot,
-} from '@agnes/resource-control-runtime'
 import { expect, it, vi } from 'vitest'
 import { answeredDecision, pendingDecision } from '../../core-ledger/testkit/decision.js'
 import { assertMigrationSettled } from '../src/runtime/generation/migration-state.js'
-import { createGenerationSkills } from '../src/runtime/generation/resources.js'
 import { pinnedBindings } from '../src/runtime/generation/seam-pins.js'
 import { hostInspectionSource } from '../src/runtime/lifecycle/host-facade.js'
 import { createTestHost } from '../testkit/index.js'
@@ -165,7 +159,6 @@ it('keeps an in-flight turn on old plugin code across update, close and cold res
             inject: ['loops'],
             entry: defaultLoopPlugin,
           },
-          { export: 'memoryPlugin', id: 'memory:file', inject: ['providers'], entry: memoryPlugin },
         ].map(({ entry, ...declaration }) => ({
           declaration: {
             ...declaration,
@@ -279,7 +272,6 @@ it('keeps an in-flight turn on old plugin code across update, close and cold res
     await expect(host.applyRuntimeTarget(target(one))).resolves.toMatchObject({ ok: true })
     const a = await host.createSession({ key: 'session-a', cwd: root })
     const kernelAdmission = host.kernel.session
-    expect(a.currentTools().resolve('skill_read')).toBeDefined()
     const firstId = a.pluginGenerationId
     await a.enqueue('next-turn', { actor: a.d.actor, content: [{ type: 'text', text: 'run the old code' }] })
     const inFlight = a.run({ until: 'turn-end', signal: new AbortController().signal })
@@ -297,13 +289,6 @@ it('keeps an in-flight turn on old plugin code across update, close and cold res
     await expect(host.applyRuntimeTarget(target(one))).resolves.toMatchObject({ ok: true })
     await expect(host.applyRuntimeTarget(target(two))).resolves.toMatchObject({ ok: true })
     const b = await host.createSession({ key: 'session-b', cwd: root })
-    // Compositions can own different Hosts. Inspect the bound session's public memory view.
-    const pinnedMemory = required(a.d.memory)
-    const inspectedMemory = required(host.memory(root, a.key))
-    expect(inspectedMemory.root).toBe(pinnedMemory.root)
-    expect(await inspectedMemory.inspect()).toEqual(await pinnedMemory.inspect())
-    expect(a.currentTools().resolve('skill_read')).toBeDefined()
-    expect(b.currentTools().resolve('skill_read')).toBeDefined()
     expect(a.pluginGenerationId).toBe(firstId)
     const oldRuntime = required(host.sessionRuntime)(a.key)
     const newerId = required(oldRuntime.generation?.newer?.id)
@@ -1258,187 +1243,6 @@ it('keeps an in-flight turn on old plugin code across update, close and cold res
     rmSync(root, { recursive: true, force: true })
   }
 }, 30_000)
-
-it('keeps code pins while reading live Skills after refresh and cold resume', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'agnes-generation-skills-'))
-  let host: Awaited<ReturnType<typeof createTestHost>>['host'] | undefined
-  // Disk resources own the reconstructible facade revision; runtime contributions own their plugin rows.
-  const view = async (body: string) => {
-    const registry = createSkillCandidateRegistry({
-      barrier: { quiesce: async (_id, publish) => publish({}) },
-    })
-    const candidate = {
-      resourceId: `skill/workspace/workspace-agnes/${'a'.repeat(64)}`,
-      name: 'pinned',
-      description: 'Pinned instructions',
-      revision: (body === 'old body' ? 'a' : body === 'new body' ? 'b' : 'c').repeat(64),
-      capabilityHash: 'c'.repeat(64),
-      sourceIdentity: {
-        scope: 'workspace' as const,
-        rootKey: 'workspace-agnes' as const,
-        sourceId: 'a'.repeat(64),
-      },
-      priority: 500,
-      body,
-    }
-    registry.replaceRoot('workspace-agnes', [candidate])
-    registry.setControl({
-      desired: [{ resourceId: candidate.resourceId, state: 'enabled' }],
-      trust: [
-        {
-          resourceId: candidate.resourceId,
-          revision: candidate.revision,
-          capabilityHash: candidate.capabilityHash,
-          state: 'trusted',
-        },
-      ],
-    })
-    await registry.activate('disk-fixture', async () => undefined)
-    return registry.snapshot()
-  }
-  const options = {
-    dataDir: root,
-    script: [],
-    disableSessionTitle: true,
-    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
-    runtimePluginSources: async () => [],
-  }
-  try {
-    host = (await createTestHost({ ...options, skillResources: await view('old body') })).host
-    const a = await host.createSession({ key: 'skills-old', cwd: root })
-    await host.refreshSkillRow(await view('new body'))
-    const b = await host.createSession({ key: 'skills-new', cwd: root })
-    expect(b.pluginGenerationId).toBe(a.pluginGenerationId)
-    const read = (session: typeof a) =>
-      required(session.currentTools().resolve('skill_read')).execute({ name: 'pinned' }, {
-        signal: new AbortController().signal,
-        session: {
-          key: session.key,
-          lane: session.lane,
-          workspaceRoot: root,
-          toolUseId: 'skills',
-          depth: 0,
-          generationDepth: 0,
-        },
-      } as never)
-    expect(await read(a)).toMatchObject({ content: [{ text: expect.stringContaining('new body') }] })
-    expect(await read(b)).toMatchObject({ content: [{ text: expect.stringContaining('new body') }] })
-    const lastGoodTarget = required(host.runtimeTargetSnapshot?.())
-    expect(lastGoodTarget.resource.rows['ext:agnes/skills']).not.toBeNull()
-    await host.close()
-    host = (await createTestHost({ ...options, skillResources: await view('current unrelated body') })).host
-    expect(host.runtimeTargetSnapshot?.()?.resource.rows['ext:agnes/skills']?.liveResourceRevision).not.toBe(
-      lastGoodTarget.resource.rows['ext:agnes/skills']?.liveResourceRevision,
-    )
-    // Cold worker boot replays the daemon's last-good target after assembling current resources.
-    expect((await host.applyRuntimeTarget(lastGoodTarget)).publication?.ok).toBe(true)
-    const jobs = host.extensionRows.prepare({ extensionId: 'agnes/jobs', entryRevision: 'jobs-v2' })
-    // Publishing code rows must keep the current Skills importer, even with a stale resource row.
-    expect(
-      (
-        await host.extensionRows.apply([
-          ...host.extensionRows
-            .current()
-            .filter((row) => row.id !== jobs.id && row.id !== 'ext:agnes/skills'),
-          jobs,
-          required(lastGoodTarget.resource.rows['ext:agnes/skills'] ?? undefined),
-        ])
-      ).publication?.ok,
-    ).toBe(true)
-    const resumed = await host.createSession({ key: 'skills-old', cwd: root })
-    expect(resumed.pluginGenerationId).toBe(a.pluginGenerationId)
-    expect(await read(resumed)).toMatchObject({
-      content: [{ text: expect.stringContaining('current unrelated body') }],
-    })
-  } finally {
-    await host?.close()
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-it('reads live scoped Skills without granting another session its directories', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'agnes-generation-workspace-'))
-  const empty: SkillGenerationSnapshot = { version: 1, listed: [], entries: [] }
-  let selected = empty
-  const view = (name: string): SkillGenerationSnapshot => {
-    const directory = join(root, name)
-    mkdirSync(directory)
-    writeFileSync(join(directory, 'SKILL.md'), name)
-    const actual: SkillGenerationSnapshot['listed'][number] = {
-      kind: 'skill',
-      resourceId: `skill/workspace/workspace-agnes/${'a'.repeat(64)}`,
-      name,
-      description: name,
-      revision: 'b'.repeat(64),
-      sourceIdentity: { scope: 'workspace', rootKey: 'workspace-agnes', sourceId: 'a'.repeat(64) },
-      priority: 500,
-      resolution: { winner: true, shadowed: [] },
-      trust: 'trusted',
-      desired: 'enabled',
-      actual: 'ready',
-      stale: false,
-    }
-    return {
-      version: 1,
-      listed: [actual],
-      entries: [{ resourceId: actual.resourceId, actual, body: name, directory, files: [] }],
-    }
-  }
-  const views = new Map([
-    ['a', view('first')],
-    ['b', view('second')],
-  ])
-  const original = {
-    ...restoreSkillGeneration(empty),
-    list: () => restoreSkillGeneration(selected).list(),
-    read: (...args: Parameters<ReturnType<typeof restoreSkillGeneration>['read']>) =>
-      restoreSkillGeneration(selected).read(...args),
-    generationSnapshot: () => selected,
-    async scopeWorkspace<T>(key: string, _session: string, invoke: () => Promise<T>) {
-      selected = required(views.get(key))
-      try {
-        return await invoke()
-      } finally {
-        selected = empty
-      }
-    },
-  }
-  try {
-    const runtime = createGenerationSkills(original)
-    expect(runtime.input.readRoots?.()).toEqual([])
-    const own = join(root, 'first')
-    await runtime.input.scopeWorkspace?.('a', 'a', async () => {
-      expect(runtime.input.readRoots?.()).toEqual([own])
-      expect(
-        runtime.input.read(required(required(views.get('a')).listed[0]).resourceId, { sessionKey: 'a' }),
-      ).toMatchObject({ ok: true, content: expect.stringContaining('first') })
-      expect(
-        runtime.input.read(required(required(views.get('a')).listed[0]).resourceId, { sessionKey: 'b' }),
-      ).toEqual({
-        ok: false,
-        code: 'UNAUTHORIZED',
-      })
-    })
-    views.set('a', required(views.get('b')))
-    await runtime.input.scopeWorkspace?.('a', 'a', async () => {
-      expect(runtime.input.readRoots?.()).toEqual([join(root, 'second')])
-      expect(
-        runtime.input.read(required(required(views.get('a')).listed[0]).resourceId, { sessionKey: 'a' }),
-      ).toMatchObject({ ok: true, content: expect.stringContaining('second') })
-    })
-    const cold = createGenerationSkills(undefined)
-    await cold.input.scopeWorkspace?.('a', 'a', async () => {
-      expect(
-        cold.input.read(required(required(views.get('a')).listed[0]).resourceId, { sessionKey: 'a' }),
-      ).toEqual({
-        ok: false,
-        code: 'UNAUTHORIZED',
-      })
-    })
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
 
 it('reports disposal failure without reusing the sealed container, and can cold resume its durable pin', async () => {
   const root = mkdtempSync(join(tmpdir(), 'agnes-generation-dispose-'))

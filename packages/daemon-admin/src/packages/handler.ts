@@ -13,7 +13,7 @@ import type {
   PackageSource,
 } from '@agnes/package-manager'
 import { AuthoringCandidates, parseSource, publicPluginFailureReason } from '@agnes/package-manager'
-import { decodeRuntimeTargetArtifact, type RuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
+import type { RuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
 import {
   type AuthoringCandidate,
   type AuthoringFile,
@@ -56,7 +56,6 @@ import { classifyPackageContributions } from '../package-readiness.js'
 import { pluginTreeList } from '../plugin-tree-surface.js'
 import { type Applications, createApplications } from './applications.js'
 import { createAuthoringTestRunner, runAuthoringTests } from './authoring-tests.js'
-import { callBuiltinClientQuery } from './builtin-client-services.js'
 import { queryCatalog, sortCatalog } from './catalog-query.js'
 import {
   type ClientModuleRegistry,
@@ -1167,8 +1166,6 @@ class Service implements PackageAdminService {
   private async clientModulesCallService(
     params: ClientModuleServiceCallParams,
   ): Promise<ExtensionCallResult> {
-    const builtin = callBuiltinClientQuery(params, this.options.clientServiceCall)
-    if (builtin) return builtin
     const directory = await this.options.profileDirectory(params.profile)
     const inventory = await this.options.manager.inventory(directory, { fresh: true })
     const roster = await this.clientModules.list({

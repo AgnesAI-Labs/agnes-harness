@@ -8,7 +8,7 @@ English | [简体中文](web.zh-CN.md)
 
 The Web workbench brings tasks, history, and administration into one local interface. Configure a model using the [quickstart](quickstart.md), then use this guide to understand task state, everyday management, and connections.
 
-The [built-in browser](browser.md) plugin adds a switchable live Browser panel for web tasks and local-project testing. AGH and the panel operate the same backend page, with session isolation and explicit human takeover.
+The built-in browser plugin adds a switchable live Browser panel for web tasks and local-project testing. AGH and the panel operate the same backend page, with session isolation and explicit human takeover.
 
 <a id="启动与连接"></a>
 
@@ -164,7 +164,7 @@ On narrow screens, select timeline events from the record list. The chart remain
 
 For [voice input, voice conversation and read-aloud](voice.md), open **Settings → General → Voice** and add a voice model under **Voice models**. Speech uses that account’s provider; the conversation still uses its selected chat model.
 
-[Task experience](refinement.md) is off by default. Save the company service key, confirm the review model and turn on learning on the sidebar’s **RSI** page, and it applies to the sessions opened from then on. In such a session, `/refine [focus]` in the message box asks for a background review of the session, and each review gets a status line in the conversation. Expand an applied review to see the changed entries or **Withdraw** the review. Next to a memory, prompt or skill entry, choose **Save to workspace**. Memory and prompt entries also offer **Save to user memory**. Use `/refine --workspace [focus]` or `/refine --user [focus]` to request the corresponding saves when starting the review. Each save gets its own line. Saves that wait for approval appear in **Needs attention** under **Task experience**, saved paragraphs are managed in **Settings → General → Personalization → Memory → Memory files**, and saved skills under **Saved skills** on the **RSI** page.
+Task experience is off by default. Save the company service key, confirm the review model and turn on learning on the sidebar’s **RSI** page, and it applies to the sessions opened from then on. In such a session, `/refine [focus]` in the message box asks for a background review of the session, and each review gets a status line in the conversation. Expand an applied review to see the changed entries or **Withdraw** the review. Next to a memory, prompt or skill entry, choose **Save to workspace**. Memory and prompt entries also offer **Save to user memory**. Use `/refine --workspace [focus]` or `/refine --user [focus]` to request the corresponding saves when starting the review. Each save gets its own line. Saves that wait for approval appear in **Needs attention** under **Task experience**, saved paragraphs are managed in **Settings → General → Personalization → Memory → Memory files**, and saved skills under **Saved skills** on the **RSI** page.
 
 ## Everyday management
 
@@ -174,7 +174,7 @@ Settings manages model accounts and appearance; the Plugins page manages plugins
 
 Computer Use shows driver status, system permissions, diagnostics, and maintenance progress. Switching settings pages keeps progress monitoring active. When the pane is replaced or reloaded, it reads the latest operation without resubmitting it. Removing the pane stops local monitoring; use Cancel explicitly to request backend cancellation and wait for confirmation. A connection error or a long wait does not confirm completion or cancellation.
 
-To add MCP, describe the integration in chat and supply a service address or connection details, then inspect it in settings. New services must be trusted and enabled in sequence; see [MCP integration](mcp.md). Use the SecretRef configuration flow for credentials.
+To add MCP, describe the integration in chat and supply a service address or connection details, then inspect it in settings. New services must be trusted and enabled in sequence; see MCP integration. Use the SecretRef configuration flow for credentials.
 
 The URL's `session` parameter selects the session. Once a session opens, one-time example launch parameters are removed so refresh restores the current conversation. After a refresh or brief disconnection, the SDK reloads the projection from the backend without automatically resending business requests. If reconnection fails, inspect `daemon status`. After a daemon restart, open the normal URL printed by the current `serve` process. A running `serve` re-attaches by itself to a restarted daemon of the same home, profile and Web origin: while it waits, admin requests report the backend as unavailable (HTTP 503) rather than failing as internal, and the page reloads once the daemon is back. It never starts a daemon and refuses one with a different identity or Web origin; restart `serve` in that case. Local mode does not need to restore a startup token from sessionStorage.
 

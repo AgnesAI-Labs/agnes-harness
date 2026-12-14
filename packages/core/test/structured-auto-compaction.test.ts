@@ -3609,12 +3609,6 @@ it.each(['allowed', 'receipt before adoption', 'count refused', 'stale intent'])
       refreshOnRequest: true,
     }))
     engine.on('context', context, { source: 'agnes/test', trust: 'trusted' })
-    const observer = vi.fn(() => HOOK_UNHANDLED as never)
-    engine.on('before_compact', observer, {
-      source: 'agnes/hooks-runner',
-      pluginRowId: 'ext:agnes/hooks-runner',
-      trust: 'builtin',
-    })
     const port = installContextPort(s, engine)
     await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
     await prepareProjectionContext(s)
@@ -3622,7 +3616,6 @@ it.each(['allowed', 'receipt before adoption', 'count refused', 'stale intent'])
     scheduler.start({ input: 930, window: 1000, reserve: 60 }, true)
     await scheduler.wait()
     expect(context).toHaveBeenCalledTimes(1)
-    expect(observer).not.toHaveBeenCalled()
     if (!refused) {
       expect(scheduler.jobState).toBe('ready')
       expect(await log.scan({ type: 'x/core/context-summary', limit: 2 })).toHaveLength(0)
@@ -3635,7 +3628,6 @@ it.each(['allowed', 'receipt before adoption', 'count refused', 'stale intent'])
         expect(s.op()?.phase.kind).toBe('checkpoint')
       }
       expect(await scheduler.apply()).toMatchObject({ kind: 'applied' })
-      expect(observer).toHaveBeenCalledOnce()
       if (interleave) {
         const [receipt] = await log.scan({ type: 'tool/result', order: 'desc', limit: 1 })
         expect(log.contextRef('main', formatShortRef(high + 1, 1))?.origin.seq).toBe(receipt!.seq)

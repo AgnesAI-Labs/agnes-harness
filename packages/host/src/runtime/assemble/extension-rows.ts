@@ -175,9 +175,6 @@ function admittedExtensionIds(ctx: AssemblyContext, input: ExtensionRowsInput): 
   }
   const extRowIds: string[] = []
   for (const extensionId of declaredExtensionIds) {
-    // The Computer Use gate is a supply condition, not a grant condition: when it is off there is
-    // nothing to load, so no row is built.
-    if (extensionId === RELEASE_DEFAULTS.computerUseExtension && !ctx.profile.computerUse.enabled) continue
     const found = findBundledExtension(extensionId)
     if (!found) continue
     if (admitsExtensionRow(found)) extRowIds.push(extensionId)

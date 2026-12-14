@@ -43,16 +43,10 @@ describe('delivered preset schema conformance', () => {
   it('includes all delivered recipes and validates exact YAML and merged documents', () => {
     expect(Object.keys(docs).sort()).toEqual([
       'base',
-      'channel',
-      'claw',
-      'minimal',
-      'minimal-rl',
       'permission-full-access',
       'permission-read-only',
       'permission-workspace-write',
-      'ptc',
       'standard',
-      'standard-windows',
     ])
     for (const [name, doc] of Object.entries(docs)) {
       const before = JSON.stringify(doc)

@@ -2,7 +2,7 @@
 
 [English](ui-data-source.md) | 简体中文
 
-[Intelligent UI 合同](intelligent-ui.zh-CN.md#ui-数据源)
+Intelligent UI 合同
 
 本页是 UI 数据源合同的索引。完整规则在该节。Kind、provider 与实例类型、结果枚举和失败码位于 `@agnes/intelligent-ui-contract`。该包只依赖 `@agnes/extension-api` 与 `@agnes/protocol`。没有单独的数据源包，该 kind 是它自己的 token。
 

@@ -77,14 +77,14 @@ AGH 是面向 Forward Deployed Engineering（FDE）的开源智能体框架：�
 
 <h2 id="architecture">架构：大脑、小脑、记忆与身体</h2>
 
-AGH 把模型推理、结构化判断、持久任务上下文和物理能力接到同一套运行时。**Agnes Sys1** 是 Agnes 自研的判断模型，也是 AGH 新增决策模型时的默认选择。配置后可按需开启判断功能，例如检查标题是否仍贴合当前任务，以及检测回复是否在执行承诺的操作前就结束了。[配置 Agnes Sys1](docs/guide/judgment.zh-CN.md#配置判断模型再打开检测)。
+AGH 把模型推理、结构化判断、持久任务上下文和物理能力接到同一套运行时。**Agnes Sys1** 是 Agnes 自研的判断模型，也是 AGH 新增决策模型时的默认选择。配置后可按需开启判断功能，例如检查标题是否仍贴合当前任务，以及检测回复是否在执行承诺的操作前就结束了。配置 Agnes Sys1。
 
 ![AGH 架构中，LLM 是大脑、Agnes Sys1 是小脑、Harness 是记忆、MHS 是身体。同一套运行时支撑企业 FDE 交付与 MHS 设备接入。](docs/assets/architecture.zh-CN.svg)
 
 | 角色 | 在 AGH 中意味着什么 | 当前范围 |
 | --- | --- | --- |
 | **LLM / 大脑** | 理解请求、推理任务、提出行动建议 | 模型账户与模型适配器插件 |
-| **Agnes Sys1 / 小脑** | 根据任务上下文回答结构化问题，供各项判断功能使用 | 默认旁路适配器，提供国内测试与国际网关预设（[配置指南](docs/guide/judgment.zh-CN.md#配置判断模型再打开检测)） |
+| **Agnes Sys1 / 小脑** | 根据任务上下文回答结构化问题，供各项判断功能使用 | 默认旁路适配器，提供国内测试与国际网关预设（配置指南） |
 | **Harness / 记忆** | 会话历史、任务状态、执行记录，以及沉淀在 Skills 中的可复用方法 | 运行时本身：负责执行、记录、恢复与治理 |
 | **MHS / 身体** | 连接设备能力，让任务读取物理状态、请求设备动作 | 官方插件，接入中 |
 
@@ -98,7 +98,7 @@ AGH 把模型推理、结构化判断、持久任务上下文和物理能力接�
 
 Agent 需要调用你的订单查询、知识库、内部接口。如果把这些写进 Agent 本身，每接一个客户就得改一版。
 
-在 AGH 里，把业务运行方式、工具、模型适配器、角色与 Skills 打包成一个可安装的插件，或通过 [MCP](docs/guide/mcp.zh-CN.md) 连接已有服务。每个会话只获得所选能力，客服 Agent 的工具不会出现在无关会话中。安装前会先展示版本、来源、完整性摘要、能力与许可证。业务事件也能驱动 Agent：显式启用 [GitHub 与通用 Webhook 触发器](docs/guide/webhooks.zh-CN.md)，在正常策略下启动普通会话。
+在 AGH 里，把业务运行方式、工具、模型适配器、角色与 Skills 打包成一个可安装的插件，或通过 MCP 连接已有服务。每个会话只获得所选能力，客服 Agent 的工具不会出现在无关会话中。安装前会先展示版本、来源、完整性摘要、能力与许可证。业务事件也能驱动 Agent：显式启用 [GitHub 与通用 Webhook 触发器](docs/guide/webhooks.zh-CN.md)，在正常策略下启动普通会话。
 
 <p align="center">
   <img src="docs/assets/readme/plugins.zh-CN.webp" alt="在 Web 工作台安装插件：检查来源，核对完整性、能力与许可，确认启用，随后 Agent 调用新工具 demo_text_stats，其输入与结构化输出都被记录" width="100%" />
@@ -140,7 +140,7 @@ CLI、Web 与 SDK 共享同一套后台会话。在终端用 `/resume <id>` 恢�
   <img src="docs/assets/readme/candidate-review.zh-CN.webp" alt="Agent 起草 refund_window 插件、运行测试并提交；在插件的待审阅里，人查看文件与权限后批准发布" width="100%" />
 </p>
 
-[运行技能成长演示](examples/demos/growing-skills/README.zh-CN.md) · [候选审阅](docs/extend/agent-built-plugins.zh-CN.md) · [Skills](docs/guide/skills.zh-CN.md) · [记忆](docs/guide/memory.zh-CN.md)
+[运行技能成长演示](examples/demos/growing-skills/README.zh-CN.md) · [候选审阅](docs/extend/agent-built-plugins.zh-CN.md) · Skills · 记忆
 
 ### 6. 不同岗位需要不同的界面
 
@@ -253,7 +253,7 @@ AGH 当前为开发者预览。
 | 插件升级时，进行中的会话保留原版本代码 | 可用 |
 | Agent 起草 Skill 与插件，人工审阅后发布 | 可用 |
 | Webhook 触发、对话框语音 | 可用，需显式开启 |
-| Agnes Sys1 判断 | 通过可选的[判断插件](docs/guide/judgment.zh-CN.md)使用 |
+| Agnes Sys1 判断 | 通过可选的判断插件使用 |
 | MHS 设备接入 | 官方插件，接入中 |
 | 命令沙箱与执行约束 | 取决于平台 |
 | 平台 | macOS 与 Linux 有持续维护的检查；Windows 尚未完成端到端验证 |

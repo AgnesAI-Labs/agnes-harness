@@ -38,13 +38,11 @@ it('requires a version change when a previously bundled package changes shipped 
     ...git('diff', '--name-only', base, '--').split('\n'),
     ...git('ls-files', '--others', '--exclude-standard').split('\n'),
   ]
-  const bundledRoot = 'packages/package-manager/bundled-plugins'
   // Read the release-owned literal example list; guards do not load the application runtime.
   const source = readFileSync(join(root, 'packages/package-manager/src/bundled-plugin-source.ts'), 'utf8')
   const declaration = source.slice(source.indexOf('export const BUNDLED_EXAMPLES'))
   const literals = new Set([...declaration.matchAll(/'([^']+)'/g)].map((match) => match[1]))
   const directories = [
-    ...readdirSync(join(root, bundledRoot)).map((name) => `${bundledRoot}/${name}`),
     ...readdirSync(join(root, 'examples'), { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && literals.has(entry.name))
       .flatMap((family) =>

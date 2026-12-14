@@ -20,7 +20,7 @@
 | CLI、构建、后台发现 | [安装](../guide/install.zh-CN.md)、[命令参考](../reference/cli.zh-CN.md)、两份 README | 参数测试、完整构建、本地进程验收 |
 | 模型账号与路由 | [首次运行](../guide/quickstart.zh-CN.md)、[配置](../reference/configuration.zh-CN.md) | 配置测试，并单独验证真实提供方 |
 | Web、会话、认证 | [Web](../guide/web.zh-CN.md)、[会话](../guide/sessions.zh-CN.md)、[安全](../guide/security.zh-CN.md) | 协议测试与浏览器交互 |
-| 插件、MCP、Skills | [扩展](../develop/plugins.zh-CN.md)、[MCP](../guide/mcp.zh-CN.md)、[Skills](../guide/skills.zh-CN.md) | 示例、授权、更新与清理 |
+| 插件、MCP、Skills | [扩展](../develop/plugins.zh-CN.md)、MCP、Skills | 示例、授权、更新与清理 |
 | 皮肤与界面契约 | [皮肤](../develop/skins.zh-CN.md) | Token、区域 hook 与包清单检查 |
 | 架构、schema、API | [架构](../develop/architecture.zh-CN.md)、[API](../reference/api.zh-CN.md)、包内生成参考 | 调用链复核、生成检查与使用方测试 |
 | 支持与发布 | [限制](../reference/limitations.zh-CN.md)、[能力矩阵](../reference/capabilities.zh-CN.md)、[发布](release.zh-CN.md) | 对应版本与环境的验证证据 |

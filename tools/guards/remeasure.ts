@@ -6,7 +6,7 @@ import { dirname, join, relative } from 'node:path'
 import { countLines } from './src/count-lines.js'
 import { FUNCTION_LIMIT, functionKey, functionMeasurements } from './src/function-size.js'
 import { assertBudgetNonIncrease, assertMaintainerBudgetChange } from './src/protected-allowances.js'
-import { isTestFile, listSourceFiles, presentationSourceFiles, repoRoot } from './src/repo.js'
+import { isTestFile, listSourceFiles, repoRoot } from './src/repo.js'
 import { matchesScopeKey } from './src/scope-key.js'
 
 const MAX_FILE_LINES = 800
@@ -31,11 +31,7 @@ for (const key of Object.keys(report)) {
 }
 
 const measuredFiles = Object.fromEntries(
-  [
-    ...listSourceFiles(join(root, 'packages')),
-    ...listSourceFiles(join(root, 'tools')),
-    ...presentationSourceFiles(root),
-  ]
+  [...listSourceFiles(join(root, 'packages')), ...listSourceFiles(join(root, 'tools'))]
     .filter((file) => !isTestFile(file))
     .map((file) => [relative(root, file).replaceAll('\\', '/'), countLines(readFileSync(file, 'utf8'))]),
 )

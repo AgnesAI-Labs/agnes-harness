@@ -150,10 +150,6 @@ jobs:
       local-linux: ${{ needs.local-linux.outputs.artifact }}
       macos-matrix: ${{ needs.static.outputs.macos-matrix }}
       linux-matrix: ${{ needs.static.outputs.linux-matrix }}
-  browser-acceptance:
-    needs: changes
-    if: needs.changes.outputs.web == 'true'
-    uses: ./.github/workflows/browser.yml
   web-result:
     name: Web E2E gate
     needs: [changes, static, linux-fast, heavy, web]
@@ -300,20 +296,6 @@ jobs:
         with: { node-version-file: .node-version, cache: pnpm }
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm run doctor:toolchain
-      - run: pnpm --filter @agnes/cli build:runtime
-      - run: pnpm --filter @agnes/daemon build:runtime
-      # This source-level Host test loads native seams outside the packaged extension runner, and
-      # Vitest's global setup requires both native products (tools/native-test-setup.mjs).
-      - name: build source native modules for assembly acceptance
-        if: runner.os == 'macOS'
-        run: |
-          pnpm --filter @agnes/host build:native
-          pnpm --filter @agnes/system-node build:native
-      - name: exercise opt-in assembly with packaged runtime
-        if: runner.os == 'macOS'
-        run: pnpm exec vitest run packages/host/test/assemble/enabled-packages.test.ts
-        env:
-          AGNES_TEST_RUNTIME_DIRECTORY: packages/cli/dist/agnes-runtime
       - run: pnpm --filter @agnes/cli pack --pack-destination .agnes-tmp/packs
       - run: pnpm --filter @agnes/daemon pack --pack-destination .agnes-tmp/packs
       - name: verify source tree is unchanged
@@ -388,7 +370,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [changes, static, native-linux, native-macos, native-windows, local-linux, local-macos, local-windows, linux-fast, check, windows-check-result, heavy, windows-acl, runtime-package, sea, web, web-result, browser-acceptance]
+    needs: [changes, static, native-linux, native-macos, native-windows, local-linux, local-macos, local-windows, linux-fast, check, windows-check-result, heavy, windows-acl, runtime-package, sea, web, web-result]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

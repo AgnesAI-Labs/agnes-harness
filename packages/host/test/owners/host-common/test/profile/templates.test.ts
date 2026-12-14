@@ -26,7 +26,7 @@ describe('templates', () => {
       'verifier',
     ])
     expect(t.packages?.map((p) => p.id)).toEqual(['@agnes/ai', '@agnes/base', '@agnes/code'])
-    expect(t.presets).toEqual({ default: 'standard', allowed: ['standard', 'minimal', 'ptc'] })
+    expect(t.presets).toEqual({ default: 'standard', allowed: ['standard'] })
     expect(t.permissions).toEqual({
       default: 'workspace-write',
       allowed: ['read-only', 'workspace-write', 'full-access'],

@@ -25,9 +25,6 @@
       "path": "../plugin-runtime"
     },
     {
-      "path": "../history-index"
-    },
-    {
       "path": "../observability"
     },
     {

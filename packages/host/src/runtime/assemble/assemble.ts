@@ -109,7 +109,7 @@ async function mountTree(ctx: AssemblyContext, { pkgs, proc, presets }: Foundati
     rollback: ctx.rollback,
   })
   ctx.say('seams.assembled', { seams: ctx.profile.seams, fsDigest: proc.adapters.fs.fence().digest })
-  const ecosystem = createEcosystemContexts(ctx, proc, seamContexts, skillState, computerUse, seams, pkgs)
+  const ecosystem = createEcosystemContexts(ctx, proc, seamContexts, skillState, seams, pkgs)
   return {
     seamContexts,
     workspaceRuntime,

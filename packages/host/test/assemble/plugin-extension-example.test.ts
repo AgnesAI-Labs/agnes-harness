@@ -154,7 +154,8 @@ it('preserves request availability through the production ordinary plugin bridge
       // Host removes image-incompatible tools before Core freezes the catalog.
       expect(states).toMatchObject([
         ['availability_probe', { status: 'offered' }],
-        ['later', { status: 'deferred' }],
+        // No discovery tool ships, so a deferred tool cannot be loaded in this request.
+        ['later', { status: 'unavailable' }],
         ['image_only', { status: 'unavailable', reason: 'catalog' }],
         ['outside', { status: 'unavailable', reason: 'catalog' }],
       ])

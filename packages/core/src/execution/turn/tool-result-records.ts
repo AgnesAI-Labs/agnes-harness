@@ -491,10 +491,7 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
       def.meta.isReadOnly &&
       !def.meta.isDestructive &&
       !def.source.action &&
-      (bundledHistoryTool(def.source.source, def.source.trust, def.packageIdentity, call.name) ||
-        (call.name === 'tool_describe' &&
-          def.source.source === 'agnes/mcp-search' &&
-          def.packageIdentity === '@agnes/base')),
+      bundledHistoryTool(def.source.source, def.source.trust, def.packageIdentity, call.name),
     wireCost: receiptWireCost(s, call.toolUseId, call.name, call.resolvedPolicy.isOpenWorld !== false),
     archiveDisplay: !!s.d.contextArtifactApproval?.withSettlement,
     sourceKey,

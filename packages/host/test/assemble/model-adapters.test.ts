@@ -481,7 +481,7 @@ async function fixture(selected: string, missingCredential = false, withBuiltinR
                 ...(bundledExtensionManifest(
                   JSON.parse(
                     readFileSync(
-                      new URL('../../../base/extensions/tools-web/package.json', import.meta.url),
+                      new URL('../../../base/extensions/tools-core/package.json', import.meta.url),
                       'utf8',
                     ),
                   ),
@@ -699,7 +699,7 @@ it('keeps contributed models callable after builtin mounting and a later ordinar
   })
   try {
     expect(assembled.runtimeTargetSnapshot().tree.rows).toContainEqual(
-      expect.objectContaining({ id: 'ext:agnes/tools-web' }),
+      expect.objectContaining({ id: 'ext:agnes/tools-core' }),
     )
     await expect.poll(() => module.observations.cleaned).toBe(true)
     module.observations.cleaned = false

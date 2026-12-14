@@ -10,13 +10,11 @@
     "./worker": "./src/worker/main.ts"
   },
   "files": [
-    "src",
-    "dist/agnes-runtime"
+    "src"
   ],
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc -b",
-    "build:runtime": "tsx ../base/tools/package-isolation-runtime.ts --output dist/agnes-runtime"
+    "typecheck": "tsc -b"
   },
   "dependencies": {
     "@agnes/host": "workspace:*",

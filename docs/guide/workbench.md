@@ -26,7 +26,7 @@ Opening a file adds a tab above the preview, and the tree stays beside it. Selec
 
 ## Read workflow results
 
-Workflow cards distinguish child-authored reports from backend execution receipts. Worktree outputs remain in the child's workspace; they are not merged into the main workspace automatically. Inspect current member status and receipt availability before claiming integration. See [programmatic workflows](code-workflows.md).
+Workflow cards distinguish child-authored reports from backend execution receipts. Worktree outputs remain in the child's workspace; they are not merged into the main workspace automatically. Inspect current member status and receipt availability before claiming integration. See programmatic workflows.
 
 Use [execution evidence](fact-chain.md) to inspect an existing request/tool/artifact relation. File paths and matching digests alone do not prove causality.
 

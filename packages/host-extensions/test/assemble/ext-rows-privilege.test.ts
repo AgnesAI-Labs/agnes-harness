@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ResolvedPackage } from '@agnes/host-common/profile/types'
-import { HOST_CAPABILITY_GRANTS } from '@agnes/package-manager'
+import { HOST_CAPABILITY_GRANTS, RELEASE_HOOK_RANKS } from '@agnes/package-manager'
 import { createPluginRow } from '@agnes/plugin-runtime/host'
 import { afterEach, describe, expect, it } from 'vitest'
 import { pinHostCapabilities, pinHostCapabilitiesAsync } from '../../src/assemble/host-grants.js'
@@ -14,13 +14,14 @@ const roots: string[] = []
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
-const ids = [
-  'agnes/tools-web',
-  'agnes/hooks-runner',
-  'agnes/computer-use',
-  'agnes/privacy',
-  'agnes/mcp-search',
-] as const
+const ids = ['agnes/privacy'] as const
+const PRIVACY_GRANT = {
+  sessionTasks: true,
+  childControl: true,
+  privacyTrajectory: true,
+  governanceHooks: true,
+  hookRank: RELEASE_HOOK_RANKS.get('ext:agnes/privacy'),
+}
 function fixture(override: Partial<ResolvedPackage> = {}) {
   const parent = join(tmpdir(), 'agh-real-eval')
   mkdirSync(parent, { recursive: true })
@@ -53,46 +54,12 @@ describe('verified ext: row privilege grants', () => {
       sourcePackage: '@agnes/base',
       verify: h.module.isMemoryPreEffectRefusal,
     })
-    expect(h.grants()).toEqual([
-      { sessionTasks: true, childControl: true, searchProvider: true, hookRank: 3 },
-      {
-        sessionTasks: true,
-        childControl: true,
-        trustedHookCommands: true,
-        contextBlocking: true,
-        isolatedHooks: true,
-        governanceHooks: true,
-        hookRank: 16,
-      },
-      { sessionTasks: true, childControl: true, computerUse: true, hookRank: 14 },
-      {
-        sessionTasks: true,
-        childControl: true,
-        privacyTrajectory: true,
-        governanceHooks: true,
-        hookRank: 17,
-      },
-      { sessionTasks: true, childControl: true, skillDiscovery: true, hookRank: 19 },
-    ])
-    // The task scope goes to the goal plugin alone; the refine plugin gets the refinement switch.
-    expect(h.authority.extension(h.pkg.id, 'agnes/goal', h.modules.get(h.pkg.id))).toMatchObject({
-      taskScope: true,
-    })
-    expect(h.authority.extension(h.pkg.id, 'agnes/refine', h.modules.get(h.pkg.id))).not.toHaveProperty(
-      'taskScope',
-    )
-    for (const id of ['agnes/goals', 'agnes/goal/x', 'goal', 'agnes/Goal'])
-      expect(h.authority.extension(h.pkg.id, id, h.modules.get(h.pkg.id)), id).not.toHaveProperty('taskScope')
-    // The workflow run records go to the workflow plugin alone.
-    expect(h.authority.extension(h.pkg.id, 'agnes/workflow', h.modules.get(h.pkg.id))).toMatchObject({
-      workflowRuns: true,
-    })
-    for (const id of ['agnes/workflows', 'agnes/workflow/x', 'workflow', 'agnes/goal', 'agnes/refine'])
+    expect(h.grants()).toEqual([PRIVACY_GRANT])
+    for (const id of ['agnes/privacy/x', 'privacy', 'agnes/Privacy', 'agnes/tools-core'])
       expect(h.authority.extension(h.pkg.id, id, h.modules.get(h.pkg.id)), id).not.toHaveProperty(
-        'workflowRuns',
+        'privacyTrajectory',
       )
-    expect(h.authority.extension('@acme/package', 'agnes/workflow', { id: '@acme/package' })).toEqual({})
-    expect(h.authority.extension('@acme/package', 'agnes/goal', { id: '@acme/package' })).toEqual({})
+    expect(h.authority.extension('@acme/package', 'agnes/privacy', { id: '@acme/package' })).toEqual({})
     expect(h.authority.seam(h.pkg.id, 'artifacts', h.modules.get(h.pkg.id))).toEqual({
       privateArtifactStore: true,
     })
@@ -106,7 +73,7 @@ describe('verified ext: row privilege grants', () => {
     expect(linked.extension(h.pkg.id, ids[0], h.module)).toEqual({})
     const image = { id: h.pkg.id }
     linked.bind(new Map([[h.pkg.id, image]]))
-    expect(linked.extension(h.pkg.id, ids[0], image)).toMatchObject({ searchProvider: true })
+    expect(linked.extension(h.pkg.id, ids[0], image)).toMatchObject({ privacyTrajectory: true })
     const alternate = fixture({ id: '@acme/release' })
     const declaration = HOST_CAPABILITY_GRANTS[0]
     if (!declaration) throw new Error('missing release declaration')
@@ -117,12 +84,7 @@ describe('verified ext: row privilege grants', () => {
       [{ ...declaration, packageId: alternate.pkg.id }],
     )
     other.bind(alternate.modules)
-    expect(other.extension(alternate.pkg.id, ids[2], alternate.module)).toEqual({
-      sessionTasks: true,
-      childControl: true,
-      computerUse: true,
-      hookRank: 14,
-    })
+    expect(other.extension(alternate.pkg.id, ids[0], alternate.module)).toEqual(PRIVACY_GRANT)
   })
   it.each([
     { trust: 'trusted', source: 'file:./spoof' },
@@ -174,7 +136,7 @@ describe('verified ext: row privilege grants', () => {
     expect(ids.map((id) => cold.extension(h.pkg.id, id, h.module))).toEqual(official)
     const mixed = await pin([h.pkg], new Map([[h.pkg.id, h.directory]]), [
       retained,
-      createPluginRow({ ...rowInput, id: 'ext:agnes/hooks-runner', entryRevision: 'custom' }),
+      createPluginRow({ ...rowInput, id: 'ext:agnes/privacy', entryRevision: 'custom' }),
     ])
     mixed.bind(h.modules)
     expect(ids.map((id) => mixed.extension(h.pkg.id, id, h.module))).toEqual(ids.map(() => ({})))
@@ -234,7 +196,7 @@ describe('verified ext: row privilege grants', () => {
     const other = { ...h.pkg, id: '@agnes/code' }
     const factory = () => () => undefined
     const isolated = async () => ({ data: {}, capability: async () => undefined })
-    Object.assign(h.module, { ecosystem: { [ids[1]]: factory }, isolatedEcosystem: { [ids[1]]: isolated } })
+    Object.assign(h.module, { ecosystem: { [ids[0]]: factory }, isolatedEcosystem: { [ids[0]]: isolated } })
     const borrowed = { ...h.module, id: other.id }
     h.modules.set(other.id, borrowed)
     const authority = pinHostCapabilities(
@@ -245,15 +207,15 @@ describe('verified ext: row privilege grants', () => {
       ]),
     )
     authority.bind(h.modules)
-    expect(authority.extension(h.pkg.id, ids[1], h.module)).toMatchObject({ isolatedHooks: true })
-    expect(authority.extension(other.id, ids[1], borrowed)).toEqual({})
-    expect(authority.extension(h.pkg.id, ids[1], borrowed)).toEqual({})
+    expect(authority.extension(h.pkg.id, ids[0], h.module)).toMatchObject({ privacyTrajectory: true })
+    expect(authority.extension(other.id, ids[0], borrowed)).toEqual({})
+    expect(authority.extension(h.pkg.id, ids[0], borrowed)).toEqual({})
     expect(authority.seam(other.id, 'artifacts', borrowed)).toEqual({})
-    h.module.ecosystem![ids[1]] = () => () => undefined
-    expect(authority.extension(h.pkg.id, ids[1], h.module)).toEqual({})
-    h.module.ecosystem![ids[1]] = factory
-    h.module.isolatedEcosystem![ids[1]] = async () => ({ data: {}, capability: async () => undefined })
-    expect(authority.extension(h.pkg.id, ids[1], h.module)).toEqual({})
+    h.module.ecosystem![ids[0]] = () => () => undefined
+    expect(authority.extension(h.pkg.id, ids[0], h.module)).toEqual({})
+    h.module.ecosystem![ids[0]] = factory
+    h.module.isolatedEcosystem![ids[0]] = async () => ({ data: {}, capability: async () => undefined })
+    expect(authority.extension(h.pkg.id, ids[0], h.module)).toEqual({})
   })
 
   it('refuses a file loader directory symlink before and after swapping its target', () => {
@@ -263,10 +225,10 @@ describe('verified ext: row privilege grants', () => {
     symlinkSync(replacement.directory, link, directoryLinkType)
     const authority = pinHostCapabilities([h.pkg], new Map([[h.pkg.id, link]]))
     authority.bind(h.modules)
-    expect(authority.extension(h.pkg.id, ids[2], h.module)).toEqual({})
+    expect(authority.extension(h.pkg.id, ids[0], h.module)).toEqual({})
     unlinkSync(link)
     symlinkSync(h.directory, link, directoryLinkType)
-    expect(authority.extension(h.pkg.id, ids[2], h.module)).toEqual({})
+    expect(authority.extension(h.pkg.id, ids[0], h.module)).toEqual({})
   })
 
   it('does not let named exports declare an executable code image', () => {
@@ -290,10 +252,10 @@ describe('verified ext: row privilege grants', () => {
     (entryRevision) => {
       const h = fixture()
       const retained = createPluginRow({
-        id: 'ext:agnes/hooks-runner',
-        plugin: 'builtin:@agnes/base/hooks-runner',
+        id: 'ext:agnes/privacy',
+        plugin: 'builtin:@agnes/base/privacy',
         snapshotDigest: 'host-ext-row:v1',
-        exportName: 'agnes/hooks-runner',
+        exportName: 'agnes/privacy',
         entryRevision,
         extrasRevision: 'none',
         mountRevision: 'host-ext-row:v1',
@@ -301,7 +263,7 @@ describe('verified ext: row privilege grants', () => {
       writeFileSync(join(h.directory, 'index.js'), 'export const identity = 2\n')
       const restored = pinHostCapabilities([h.pkg], new Map([[h.pkg.id, h.directory]]), [retained])
       restored.bind(h.modules)
-      expect.soft(restored.extension(h.pkg.id, ids[1], h.module)).toEqual({})
+      expect.soft(restored.extension(h.pkg.id, ids[0], h.module)).toEqual({})
       expect(restored.seam(h.pkg.id, 'artifacts', h.module)).toEqual({})
     },
   )

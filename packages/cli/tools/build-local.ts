@@ -32,35 +32,19 @@ import { xSurface } from '../../../tools/web-x-surface.mjs'
 import { beginRuntimeDirectory } from '../../base/tools/runtime-directory.js'
 import { buildInfo } from './build-info.mjs'
 import { bundledManifests } from './bundled-manifests.mjs'
-import { copyBundledExamples, copyBundledPlugins } from './bundled-payload.js'
+import { copyBundledExamples } from './bundled-payload.js'
 import { copyPluginPackRuntime } from './plugin-pack-runtime.js'
 import { PUBLIC_PACKAGE_VERSION } from './release-version.mjs'
 import { copyRipgrep } from './ripgrep.js'
 import { copySystemRuntime, withBuiltSystemRuntime } from './windows-runtime.js'
 
-export { copyBundledExamples, copyBundledPlugins } from './bundled-payload.js'
+export { copyBundledExamples } from './bundled-payload.js'
 
 const cliRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const repoPackages = join(cliRoot, '..')
 const webRoot = join(repoPackages, 'web')
 const require = createRequire(import.meta.url)
-const computerUseNoticeSource = join(repoPackages, 'base', 'extensions', 'computer-use', 'NOTICE')
-const computerUseNoticeRelative = join('THIRD-PARTY-NOTICES', 'computer-use-hermes.txt')
-const jevLoopNoticeSource = join(repoPackages, 'loop-jev', 'NOTICE')
-const jevLoopNoticeRelative = join('THIRD-PARTY-NOTICES', 'jevloop.txt')
 const isDarwin = (): boolean => process.platform === 'darwin' // guards-allow-platform: target native
-
-export async function copyComputerUseNotice(outputDirectory: string): Promise<void> {
-  const destination = join(outputDirectory, computerUseNoticeRelative)
-  await mkdir(dirname(destination), { recursive: true })
-  await copyFile(computerUseNoticeSource, destination)
-}
-
-export async function copyJevLoopNotice(outputDirectory: string): Promise<void> {
-  const destination = join(outputDirectory, jevLoopNoticeRelative)
-  await mkdir(dirname(destination), { recursive: true })
-  await copyFile(jevLoopNoticeSource, destination)
-}
 
 const bundleJitiTransform: Plugin = {
   name: 'bundle-jiti-transform',
@@ -133,25 +117,15 @@ async function runtimeDefines(version: string, distribution: string): Promise<Re
   const base = join(repoPackages, 'base')
   const code = join(repoPackages, 'code')
   const ai = join(repoPackages, 'ai')
-  const [
-    profileTemplates,
-    codePresets,
-    codePrompts,
-    conformanceFixtures,
-    hookMap,
-    baseExtensions,
-    codeExtensions,
-    minimalSha,
-  ] = await Promise.all([
-    textMap(join(repoPackages, 'package-manager', 'templates'), 'yaml'),
-    textMap(join(code, 'presets'), 'yaml'),
-    textMap(join(code, 'prompts'), 'md'),
-    textMap(join(ai, 'fixtures', 'conformance'), 'jsonl'),
-    readFile(join(base, 'extensions', 'hooks-runner', 'generated', 'cc-hook-map.json'), 'utf8'),
-    extensionManifests(base),
-    extensionManifests(code),
-    readFile(join(code, 'presets', 'minimal-rl.sha256'), 'utf8'),
-  ])
+  const [profileTemplates, codePresets, codePrompts, conformanceFixtures, baseExtensions, codeExtensions] =
+    await Promise.all([
+      textMap(join(repoPackages, 'package-manager', 'templates'), 'yaml'),
+      textMap(join(code, 'presets'), 'yaml'),
+      textMap(join(code, 'prompts'), 'md'),
+      textMap(join(ai, 'fixtures', 'conformance'), 'jsonl'),
+      extensionManifests(base),
+      extensionManifests(code),
+    ])
   return {
     AGNES_BUILD_INFO: JSON.stringify(buildInfo(join(repoPackages, '..'), version, distribution)),
     AGNES_VERSION: JSON.stringify(version),
@@ -160,10 +134,8 @@ async function runtimeDefines(version: string, distribution: string): Promise<Re
     AGNES_COMPOSED_WORKER: 'true',
     AGNES_PACKAGED_BUILTINS: 'true',
     AGNES_BASE_PRESET_TEXT: JSON.stringify(await readFile(join(base, 'presets', 'base.yaml'), 'utf8')),
-    AGNES_CC_HOOK_MAP_TEXT: JSON.stringify(hookMap),
     AGNES_PROFILE_TEMPLATE_TEXTS: JSON.stringify(profileTemplates),
     AGNES_CODE_PRESET_TEXTS: JSON.stringify(codePresets),
-    AGNES_CODE_MINIMAL_SHA256: JSON.stringify(minimalSha.trim()),
     AGNES_CODE_PROMPT_TEXTS: JSON.stringify(codePrompts),
     AGNES_CONFORMANCE_FIXTURE_TEXTS: JSON.stringify(conformanceFixtures),
     AGNES_BASE_EXTENSION_MANIFESTS: JSON.stringify(baseExtensions),
@@ -345,14 +317,13 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
 
 async function buildLocal(
   out: string,
-  { version, payloadVersion, distribution }: ReturnType<typeof resolveBuildMetadata>,
+  { version, distribution }: ReturnType<typeof resolveBuildMetadata>,
   nativeOutput?: string,
 ): Promise<void> {
   const webOut = join(out, 'web')
   await mkdir(join(out, 'native'), { recursive: true })
   await copyRipgrep(out)
-  await copyBundledPlugins(out, payloadVersion)
-  await copyBundledExamples(out, payloadVersion)
+  await copyBundledExamples(out)
   const defines = await runtimeDefines(version, distribution)
   await copyPluginPackRuntime(out, { define: defines, plugins: [bundleJitiTransform] })
 
@@ -377,8 +348,6 @@ async function buildLocal(
       }),
     )
   await collectThirdPartyNotices(cliRoot, out, backendBuilds)
-  await copyComputerUseNotice(out)
-  await copyJevLoopNotice(out)
   await copySystemRuntime(repoPackages, out, nativeOutput)
   const linux = process.platform === 'linux' // guards-allow-platform: native PTY build target
   if (isDarwin() || linux) {

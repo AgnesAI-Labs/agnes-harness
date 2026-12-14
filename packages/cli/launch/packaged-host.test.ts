@@ -75,26 +75,6 @@ describe('packaged host wiring', () => {
     )
   })
 
-  it('discovers the default loop, tool policy and shipped base seam plugins in a packaged worker', async () => {
-    const module = readPackagedBuiltinExports('@agnes/base', 'worker.mjs', await import('@agnes/base'))
-
-    expect(module.plugins?.map(({ declaration }) => declaration)).toEqual(AGNES_BASE_PLUGIN_DECLARATIONS)
-    expect(module.plugins?.map(({ declaration }) => declaration.id)).toEqual([
-      'tool-policy:default',
-      'observability:otel',
-      'seam-providers:default',
-      'loop:agnes.default',
-      'child-agent:codex',
-      'child-agent:claude-code',
-      'child-agent:sdk',
-      'memory:file',
-      'skills:remembering',
-      'reference-resolvers:default',
-      'service:plan-mode',
-    ])
-    expect(module.plugins?.every(({ entry }) => typeof entry.prepared === 'object')).toBe(true)
-  })
-
   it('keeps ai undeclared and code limited to its shipped prompt plugin', async () => {
     const [aiExports, codeExports] = await Promise.all([import('@agnes/ai'), import('@agnes/code')])
     const ai = readPackagedBuiltinExports('@agnes/ai', 'worker.mjs', aiExports)
@@ -141,33 +121,6 @@ describe('packaged host wiring', () => {
     const options = createHost.mock.calls[0]?.[1]
     expect(options?.skillResources).toBe(skillResources)
     expect(options?.skillInstall).toBe(skillInstall)
-  })
-
-  it('assembles a packaged Host when no Skill runtime is present', async () => {
-    const { home, profile, entryFile } = await packagedHome()
-    const configuration = createConfigurationService({ home, profile: profile.name })
-    const engines = await configuration.childEngines()
-    await configuration.saveChildEngines({
-      ...engines,
-      engines: {
-        ...engines.engines,
-        codex: {
-          ...engines.engines.codex,
-          enabled: true,
-          command: process.execPath,
-          args: ['fake-codex.mjs'],
-          allow: [process.execPath],
-        },
-      },
-    })
-    await createPackagedHost(profile, prompter, { home, cwd: home, entryFile })
-    expect(createHost).toHaveBeenCalledOnce()
-    const options = createHost.mock.calls[0]?.[1]
-    expect(options).not.toHaveProperty('skillResources')
-    expect(options?.ordinaryPluginLayers?.deployment?.['child-agent:codex']).toMatchObject({
-      enabled: true,
-      config: { command: process.execPath, args: ['fake-codex.mjs'], allow: [process.execPath] },
-    })
   })
 
   it('keeps Host compatibility stable across releases and uses a versioned extension cache', async () => {

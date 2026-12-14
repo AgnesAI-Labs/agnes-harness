@@ -3,13 +3,11 @@ import { createServer, type Server as HttpServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { PassThrough } from 'node:stream'
 import { deflateSync } from 'node:zlib'
-import { boundToolResult } from '@agnes/core-effects/effects/tool-dispatch'
 import { checkToolDef, type ResourceEntry, type ToolDef } from '@agnes/extension-api'
 import type { Context } from '@agnes/plugin-runtime'
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MAX_READ_BYTES, readTool } from '../../extensions/tools-core/src/tools/read.js'
-import { grepTool } from '../../extensions/tools-search/src/tools/grep.js'
+import { MAX_READ_BYTES } from '../../extensions/tools-core/src/tools/read.js'
 import { McpCallError } from '../../src/mcp/call-error.js'
 import { connectMcp, MAX_MCP_REDIRECTS, type McpSdkDeps } from '../../src/mcp/connect.js'
 import { mcpPublicToolName } from '../../src/mcp/naming.js'
@@ -457,98 +455,6 @@ describe('registerRemoteToolsStrict', () => {
       isError: true,
       content: [{ text: expect.stringContaining('invalid content') }],
     })
-  })
-
-  it('bounds a call total across many small blocks, the shape a database- or KB-backed server returns', async () => {
-    // Every block here sits comfortably under the single-block limit on its own -- this is the
-    // enterprise MCP shape (many database rows, many knowledge-base hits), not a crafted edge case --
-    // so a per-block-only guard would let the whole 700KB response through uncut.
-    const manyRowsConn = connection()
-    manyRowsConn.callTool = async () => ({
-      content: Array.from({ length: 100 }, (_, i) => ({
-        type: 'text' as const,
-        text: `row ${i} ${'x'.repeat(7000)}`,
-      })),
-    })
-    const manyRowsState = fakeApi()
-    await registerRemoteToolsStrict(manyRowsState.api, manyRowsConn, stdio)
-    const ctx = ctxOf()
-    const guarded = await (manyRowsState.tools[0] as ToolDef).execute({}, ctx)
-    const total = modelVisibleTextBytes(guarded.content)
-    expect(total).toBeLessThanOrEqual(CALL_OUTPUT_LIMIT_BYTES)
-    // The full hundred rows are still reachable through the artifact store, not just dropped.
-    expect(guarded.content.some((b) => b.type === 'ref')).toBe(true)
-    // ... and reachable the way the model reaches them: by the locator the note shows, ?size=
-    // included. A digest prefix is not something read or grep can use.
-    const noteText = guarded.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')
-    const locator = /artifact:\/\/[0-9a-f]{64}\?size=\d+/.exec(noteText)?.[0] as string
-    expect(locator).toBeDefined()
-    const first = await readTool.execute({ path: locator }, ctx)
-    expect(first.isError).toBeUndefined()
-    expect((first.content[0] as { text: string }).text).toContain('row 0')
-    // One block per line: each marker line starts its own line, so grep reports a match at its own
-    // row and a page of read does not run two blocks together.
-    const stored = ctx.calls.artifacts.map((a) => new TextDecoder().decode(a.bytes))
-    const lines = (stored.find((text) => text.startsWith('=== text block 1 of 100 ')) as string).split('\n')
-    expect(lines.slice(0, 4)).toEqual([
-      `=== text block 1 of 100 (${'row 0 '.length + 7000} bytes) ===`,
-      `row 0 ${'x'.repeat(7000)}`,
-      `=== text block 2 of 100 (${'row 1 '.length + 7000} bytes) ===`,
-      `row 1 ${'x'.repeat(7000)}`,
-    ])
-    const hit = await grepTool.execute({ pattern: 'row 99 ', path: locator }, ctx)
-    expect(hit.isError).toBeUndefined()
-    expect((hit.content[0] as { text: string }).text).toContain('row 99')
-  })
-
-  it('a tool result between 1x and 4x output_max_bytes keeps the tool omission note and its full text is stored', async () => {
-    // Core cuts every tool result at one output_max_bytes. A tool-layer call limit above that let
-    // these three blocks through whole, so Core cut them with no way back to the rest.
-    const conn = connection()
-    conn.callTool = async () => ({
-      content: Array.from({ length: 3 }, (_, i) => ({
-        type: 'text' as const,
-        text: `row ${i} ${'x'.repeat(7000)}`,
-      })),
-    })
-    const state = fakeApi()
-    await registerRemoteToolsStrict(state.api, conn, stdio)
-    const ctx = ctxOf()
-    const result = await (state.tools[0] as ToolDef).execute({}, ctx)
-    const shown = boundToolResult(result, SMALL)
-    const text = shown.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')
-    expect(text).toContain('[omitted 2 of 3 text content blocks')
-    expect(text).not.toContain('[output truncated')
-    expect(modelVisibleTextBytes(shown.content)).toBeLessThanOrEqual(SMALL)
-    const locator = /artifact:\/\/[0-9a-f]{64}\?size=\d+/.exec(text)?.[0] as string
-    expect(locator).toBeDefined()
-    const hit = await grepTool.execute({ pattern: 'row 2 ', path: locator }, ctx)
-    expect(hit.isError).toBeUndefined()
-    expect((hit.content[0] as { text: string }).text).toContain('row 2')
-  })
-
-  it('a first text block over the call limit is shown cut to fit, not dropped for the omission note', async () => {
-    const conn = connection()
-    conn.callTool = async () => ({
-      content: [
-        { type: 'text' as const, text: `head ${'a'.repeat(20_000)}` },
-        { type: 'text' as const, text: 'second block' },
-      ],
-    })
-    const state = fakeApi()
-    await registerRemoteToolsStrict(state.api, conn, stdio)
-    const ctx = ctxOf()
-    const result = await (state.tools[0] as ToolDef).execute({}, ctx)
-    const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')
-    expect(text).toContain(`head ${'a'.repeat(6000)}`)
-    expect(text).toContain('[omitted 1 of 2 text content blocks')
-    expect(text).not.toContain('second block')
-    expect(modelVisibleTextBytes(result.content)).toBeLessThanOrEqual(SMALL)
-    // The full set is stored once, and nothing else is.
-    expect(ctx.calls.artifacts).toHaveLength(1)
-    const locator = /artifact:\/\/[0-9a-f]{64}\?size=\d+/.exec(text)?.[0] as string
-    const hit = await grepTool.execute({ pattern: 'second block', path: locator }, ctx)
-    expect((hit.content[0] as { text: string }).text).toContain('second block')
   })
 
   it('keeps only what read can give back of an oversized result, and says what was left out', async () => {

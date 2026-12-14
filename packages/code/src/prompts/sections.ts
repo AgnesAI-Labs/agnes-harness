@@ -46,25 +46,14 @@ export function validateSections(specs: ReadonlyArray<PromptSectionSpec>): Reado
 export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSections([
   { id: 'persona', order: 1, source: 'file', owner: 'code' },
   { id: 'environment', order: 110, source: 'dynamic', owner: 'code' },
-  { id: 'workflow:receipts', order: 113, source: 'dynamic', owner: 'base' },
   { id: 'tools-available', order: 115, source: 'dynamic', owner: 'code' },
   // Background jobs that ended since the model was last told, from the official jobs extension.
   { id: 'jobs:completed', order: 117, source: 'dynamic', owner: 'base' },
-  // Configured MCP servers still connecting or failed, from the official MCP search extension.
-  { id: 'mcp:readiness', order: 118, source: 'dynamic', owner: 'base' },
-  { id: 'mcp:tool-review', order: 119, source: 'dynamic', owner: 'base' },
   // Live repository rules contributed by the official context-rules extension.
   { id: 'agents-md', order: 120, source: 'dynamic', owner: 'base' },
   { id: 'coding-doctrine', order: 130, source: 'file', owner: 'code' },
   { id: 'code-doctrine', order: 140, source: 'file', owner: 'code' },
   { id: 'tools:sdk', order: 150, source: 'dynamic', owner: 'code' },
-  // Skill routing catalog. It is a context-hook section, not additionalContext: the shared
-  // additionalContext channel is capped at 8192 characters (UTF-16 units) by the hook schema.
-  { id: 'skills', order: 160, source: 'dynamic', owner: 'base' },
-  { id: 'plan-mode', order: 162, source: 'dynamic', owner: 'base' },
-  { id: 'persistent-goal', order: 164, source: 'dynamic', owner: 'base' },
-  { id: 'clock', order: 166, source: 'dynamic', owner: 'base' },
-  { id: 'session-query', order: 168, source: 'dynamic', owner: 'base' },
   { id: 'channel-style', order: 170, source: 'file', owner: 'code' },
 ])
 

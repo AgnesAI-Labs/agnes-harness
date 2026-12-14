@@ -128,7 +128,6 @@ export type ComputerUseHost = Readonly<{
   /** The Kernel's dispatch port for Computer Use tool calls; absent exactly when `backend` is. */
   hostToolDispatch: HostToolDispatchPort | undefined
   /** Seam-context fields for an extension row that holds the Computer Use grant, or none. */
-  extensionContext(grant: HostCapabilityGrant): Partial<SeamInitContext>
   /** The live collector, once one has been started. */
   artifactGc(): ComputerUseArtifactGcRuntime | undefined
 }>
@@ -176,27 +175,5 @@ export function mountComputerUse(input: {
     status: lazy.controls,
     hostToolDispatch: backend ? createComputerUseHostDispatchPort() : undefined,
     artifactGc: () => collector,
-    extensionContext: (grant) =>
-      grant.computerUse && backend
-        ? {
-            // Extension unload calls provider.dispose(). The lazy runtime's dispose closes the
-            // host-lifetime driver, so a row reload would make later sessions fail closed.
-            computerUseBackendProvider: {
-              acquire: (...args) => backend.acquire(...args),
-              release: (...args) => backend.release(...args),
-              setPermissionMode: (...args) => backend.setPermissionMode(...args),
-              status: () => backend.status(),
-              dispose: async () => undefined,
-            },
-            computerUseOptions: {
-              captureAfterMode: 'som' as const,
-              autoCaptureAfterActions: true,
-              maxImageDimension: profile.computerUse.capture.maxImageDimension,
-              maxBytesPerImage: profile.computerUse.capture.maxBytesPerImage,
-              maxCapturesPerHour: profile.computerUse.capture.maxCapturesPerHour,
-              maxRecentPerSession: profile.computerUse.retention.maxRecentPerSession,
-            },
-          }
-        : {},
   }
 }

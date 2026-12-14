@@ -2,7 +2,7 @@
 
 [English](credentials.md) | 简体中文
 
-[文档](../README.zh-CN.md) · [MCP](mcp.zh-CN.md) · [安全](security.zh-CN.md)
+[文档](../README.zh-CN.md) · MCP · [安全](security.zh-CN.md)
 
 本地管理员可以保存一次 API key 或 token，然后在 MCP、插件配置和 webhook 规则中使用其引用。后端、SDK 和 Web 凭据编辑器均已支持这条链路。
 

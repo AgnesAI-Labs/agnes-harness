@@ -8,7 +8,6 @@ import {
 } from '@agnes/package-manager'
 import { expect, it, vi } from 'vitest'
 import {
-  copyBundledExamples,
   parseBuildArgs,
   resolveBuildMetadata,
   resolveBuildTarget,
@@ -162,30 +161,3 @@ it.each([
     await rm(root, { recursive: true, force: true })
   }
 })
-
-it.each(['0.0.0', '0.1.0-alpha.0', PUBLIC_PACKAGE_VERSION, '1.2.3'])(
-  'pins a copied synthetic example to its shipped parent version for build %s',
-  async (version) => {
-    const root = await mkdtemp(join(tmpdir(), 'agh-bundle-parent-'))
-    try {
-      const parent = DEFAULT_ENABLED_BUNDLED_PACKAGES.find((pkg) => pkg.name === 'plugin-helper')
-      if (!parent) throw new Error('Missing bundled parent')
-      const source = bundledPluginSource(parent.ref)
-      if (!source) throw new Error('Missing bundled parent source')
-      const sourceFile = join(source.root, source.path, 'package.json')
-      const declared = await readFile(sourceFile, 'utf8')
-      await copyFile(sourceFile, join(root, 'package.json'))
-      await stampBundledPackageVersion(root, version)
-      await copyBundledExamples(root, version)
-      const shipped = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
-      const example = JSON.parse(
-        await readFile(join(root, 'bundled-examples/fixtures/parent-example/package.json'), 'utf8'),
-      )
-      expect(shipped.version).toBe(version === '1.2.3' ? version : parent.version)
-      expect(example.dependencies[parent.id]).toBe(shipped.version)
-      expect(await readFile(sourceFile, 'utf8')).toBe(declared)
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
-  },
-)

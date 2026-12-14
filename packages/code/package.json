@@ -10,9 +10,6 @@
     "./presets/*": "./presets/*"
   },
   "agnes": {
-    "extensions": [
-      "./src/extensions/code-mode"
-    ],
     "plugins": [
       {
         "id": "system-prompt:default",
@@ -28,8 +25,7 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc -b",
-    "gen": "tsx tools/freeze.ts"
+    "typecheck": "tsc -b"
   },
   "peerDependencies": {
     "@agnes/extension-api": "workspace:*",

@@ -31,8 +31,8 @@ For CSS and token customization, see [skin development](skins.md).
 | What you want to add | Starting point | What to verify |
 | --- | --- | --- |
 | An agent-callable capability | [Backend tool plugin](backend.md) | Arguments, tool record, and structured result |
-| Task methods and background knowledge | [Workspace Skill](../guide/skills.md) | Source, trust, and use in a session |
-| An existing external tool service | [MCP integration](../guide/mcp.md) | Connection, catalog, and authorized tool calls |
+| Task methods and background knowledge | Workspace Skill | Source, trust, and use in a session |
+| An existing external tool service | MCP integration | Connection, catalog, and authorized tool calls |
 | A workbench interface | [Frontend panel](frontend.md) | Mounting, version updates, and restoration after unload |
 | An interface that reads business results | [Full-stack integration](fullstack.md) | Constrained service queries in the current session |
 

@@ -32,17 +32,12 @@ files.sort((a, b) => modulePath(a).localeCompare(modulePath(b)))
 const read = (f: string): string => readFileSync(f, 'utf8')
 // This existing function normalizes Skill names and user prose, never filesystem paths.
 // Only its exact reviewed body is exempt; other calls in the same file remain forbidden.
-const skillNormalizer = String.raw`function normalized(value: string): string {
-  return value.normalize('NFKC').trim().replace(/\s+/gu, ' ')
-}`
 const installNameNormalizer = "item.name.trim().normalize('NFKC').toLowerCase()"
 const pathGuardInput = (file: string, text: string): string => {
   const source = text.replaceAll('\r\n', '\n')
   if (file === join(ownerSrc('host-extensions'), 'resources', 'skill-install-content.ts'))
     return source.replace(installNameNormalizer, '')
-  return file === join(ownerSrc('host-extensions'), 'resources', 'skill-preload.ts')
-    ? source.replace(skillNormalizer, '')
-    : source
+  return source
 }
 
 describe('host boundaries', () => {
@@ -147,41 +142,11 @@ describe('host boundaries', () => {
         expression: ".normalize('NFC')",
       },
       { file: 'host-extensions/resources/skill-install-content.ts', expression: ".normalize('NFKC')" },
-      { file: 'host-extensions/resources/skill-preload.ts', expression: ".normalize('NFKC')" },
       // isConfigPath folds only to widen a protective match (it can take always-allow away, never
       // admit a path); the fence's own decisions still match the path as given.
       { file: 'host-infrastructure/adapters/fs.ts', expression: ".normalize('NFKC')" },
     ])
     for (const f of files) expect(read(f), f).not.toMatch(/\bdecodeURI(?:Component)?\s*\(/)
-  })
-  it('limits the lexical exception to the reviewed function and its name/prose callers', () => {
-    const file = join(ownerSrc('host-extensions'), 'resources', 'skill-preload.ts')
-    const source = read(file).replaceAll('\r\n', '\n')
-    expect(source).toContain(skillNormalizer)
-    expect(source.match(/\bnormalized\([^)]*\)/g)).toEqual([
-      'normalized(value: string)',
-      'normalized(name)',
-      'normalized(prompt)',
-    ])
-    const forbidden = /\.normalize\(\s*['"]NFK?[CD]['"]/
-    expect(pathGuardInput(file, skillNormalizer)).not.toMatch(forbidden)
-    expect(pathGuardInput(join(src, 'adapters', 'fs.ts'), skillNormalizer)).toMatch(forbidden)
-    expect(pathGuardInput(file, `${skillNormalizer}\npath.normalize('NFKC')`)).toMatch(forbidden)
-    expect(pathGuardInput(file, skillNormalizer.replace('value.normalize', 'path.normalize'))).toMatch(
-      forbidden,
-    )
-    expect(pathGuardInput(file, `${skillNormalizer}\n${skillNormalizer}`)).toMatch(forbidden)
-    // Reviewed install-name collision checks normalize catalog names, never paths.
-    const installFile = join(ownerSrc('host-extensions'), 'resources', 'skill-install-content.ts')
-    expect(read(installFile)).toContain(installNameNormalizer)
-    expect(pathGuardInput(installFile, read(installFile))).not.toMatch(forbidden)
-    expect(pathGuardInput(installFile, installNameNormalizer.replace('item.name', 'item.path'))).toMatch(
-      forbidden,
-    )
-    expect(pathGuardInput(file, installNameNormalizer)).toMatch(forbidden)
-    expect(pathGuardInput(installFile, `${installNameNormalizer}\n${installNameNormalizer}`)).toMatch(
-      forbidden,
-    )
   })
   it('that ban would fire on the spellings it is written to catch', () => {
     // The inverse pin: a guard that matches nothing passes on an empty regex just as happily.

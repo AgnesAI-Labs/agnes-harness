@@ -10,9 +10,6 @@ import type { SessionImpl, TurnMemory } from './session.js'
 import { turnTimeLimit } from './time-limit.js'
 import { liveTurn } from './turn-view.js'
 
-const callbackTurns = new WeakSet<TurnMemory>()
-export const hasClarificationCallback = (turn: TurnMemory) => callbackTurns.has(turn)
-
 /** Turn attendance is rebuilt from its persisted trigger on recovery. */
 const unattendedTurns = new WeakMap<TurnMemory, 'refuse' | 'notify' | undefined>()
 
@@ -27,9 +24,7 @@ export function attend(turn: TurnMemory, source: TurnTrigger | Pick<Actor, 'attr
   const input = source && 'attrs' in source ? { actor: source } : source
   const refuse = isUnattendedRefuse(input)
   if (!refuse && !unattendedInput(input?.actor)) return turn
-  const callback = input?.actor?.attrs?.clarificationCallback === 'available'
-  const narrowed = { ...turn, snapshot: toolsForAttendance(turn.snapshot, true, callback) }
-  if (callback) callbackTurns.add(narrowed)
+  const narrowed = { ...turn, snapshot: toolsForAttendance(turn.snapshot, true) }
   unattendedTurns.set(
     narrowed,
     refuse ? 'refuse' : input?.actor?.attrs?.unattendedApproval === 'notify' ? 'notify' : undefined,

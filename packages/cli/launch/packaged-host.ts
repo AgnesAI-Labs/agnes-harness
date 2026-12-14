@@ -5,7 +5,6 @@ import {
   createLoader,
   HostError,
   type HostOptions,
-  loadChildEnginePluginLayers,
   type PackageLoader,
   type PackageModule,
   type Prompter,
@@ -37,8 +36,7 @@ export const AGNES_BASE_PLUGIN_DECLARATIONS = Object.freeze(
         export: 'toolPolicyPlugin',
         apiRange: '^5.0.0',
         id: 'tool-policy:default',
-        inject: ['providers', 'planMode'],
-        optionalInject: ['planMode'],
+        inject: ['providers'],
         runtime: 'in-process',
         default: true,
       },
@@ -152,86 +150,12 @@ export const AGNES_BASE_PLUGIN_DECLARATIONS = Object.freeze(
         apiRange: '^5.0.0',
       },
       {
-        export: 'codexChildAgentsPlugin',
-        id: 'child-agent:codex',
-        inject: ['providers'],
-        runtime: 'in-process',
-        default: false,
-        apiRange: '^5.0.0',
-      },
-      {
-        export: 'claudeCodeChildAgentsPlugin',
-        id: 'child-agent:claude-code',
-        inject: ['providers'],
-        runtime: 'in-process',
-        default: false,
-        apiRange: '^5.0.0',
-      },
-      {
-        export: 'sdkChildAgentsPlugin',
-        id: 'child-agent:sdk',
-        inject: ['providers'],
-        runtime: 'in-process',
-        default: false,
-        apiRange: '^5.0.0',
-      },
-      {
-        id: 'memory:file',
-        export: 'memoryPlugin',
-        inject: ['providers'],
-        runtime: 'in-process',
-        default: true,
-        apiRange: '^5.0.0',
-      },
-      {
-        id: 'skills:remembering',
-        export: 'rememberingPlugin',
-        inject: ['skills'],
-        runtime: 'in-process',
-        default: true,
-        apiRange: '^5.0.0',
-      },
-      {
         id: 'reference-resolvers:default',
         export: 'referenceResolversPlugin',
         inject: ['providers'],
         runtime: 'in-process',
         default: true,
         apiRange: '^5.0.0',
-      },
-      {
-        id: 'service:plan-mode',
-        export: 'planModePlugin',
-        inject: ['providers', 'services'],
-        provide: ['planMode'],
-        runtime: 'in-process',
-        default: true,
-        apiRange: '^5.0.0',
-        capabilities: {
-          services: [
-            {
-              name: 'plan.status',
-              kind: 'query',
-              inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-              outputSchema: { type: 'object', additionalProperties: true },
-              timeoutMs: 10000,
-              maxResultBytes: 1048576,
-            },
-            {
-              name: 'plan.command',
-              kind: 'effect',
-              inputSchema: {
-                type: 'object',
-                properties: { line: { type: 'string', maxLength: 8192, pattern: '^\\s*/plan(?:\\s|$)' } },
-                required: ['line'],
-                additionalProperties: false,
-              },
-              outputSchema: { type: 'object', additionalProperties: true },
-              timeoutMs: 10000,
-              maxResultBytes: 1048576,
-            },
-          ],
-        },
       },
     ] satisfies readonly Readonly<AgnesPluginManifestEntry>[]
   ).map((entry) => {
@@ -346,7 +270,6 @@ export async function createPackagedHost(
   >,
 ) {
   const { home, cwd, entryFile, ...resources } = options
-  const ordinaryPluginLayers = await loadChildEnginePluginLayers({ home, profile: profile.name })
   return createHost(profile, {
     dataDir: profile.dataDir,
     profileDir: join(home, 'profiles', profile.name),
@@ -357,6 +280,5 @@ export async function createPackagedHost(
     log: { debug() {}, info() {}, warn() {}, error() {} },
     ...packagedPackages(profile, home, entryFile),
     ...resources,
-    ...(ordinaryPluginLayers ? { ordinaryPluginLayers } : {}),
   })
 }

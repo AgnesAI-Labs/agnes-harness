@@ -2,7 +2,7 @@
 
 [English](voice.md) | 简体中文
 
-[文档](../README.zh-CN.md) · [通用凭据](credentials.zh-CN.md) · [使用 TypeSafe Jev 做决策模型调用](typesafe-jev.zh-CN.md) · [网络部署](deployment.zh-CN.md) · [API 与 Schema](../reference/api.zh-CN.md)
+[文档](../README.zh-CN.md) · [通用凭据](credentials.zh-CN.md) · 使用 TypeSafe Jev 做决策模型调用 · [网络部署](deployment.zh-CN.md) · [API 与 Schema](../reference/api.zh-CN.md)
 
 Web 对话框可以听你说话，也可以把智能体的回答读出来。三项功能都是内置的，通过同一个**语音账户**使用：
 

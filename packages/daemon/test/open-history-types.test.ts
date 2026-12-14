@@ -40,10 +40,7 @@ describe('history types each consumer is read for', () => {
   })
 
   it('covers every type run progress folds', () => {
-    const body = functionBody(
-      source('base/extensions/schedule/src/run-progress.ts'),
-      'export function observeProgress',
-    )
+    const body = functionBody(source('base/src/schedule/run-progress.ts'), 'export function observeProgress')
     expect(comparedTypes(body, 'event').length).toBeGreaterThanOrEqual(4)
     for (const type of comparedTypes(body, 'event')) expect(RUN_PROGRESS_EVENT_TYPES, type).toContain(type)
   })
@@ -67,7 +64,7 @@ describe('history types each consumer is read for', () => {
   })
 
   it('has both progress observers skip every type outside the list before touching state', () => {
-    for (const file of ['base/extensions/schedule/src/catalog.ts', 'daemon-admin/src/webhooks/service.ts']) {
+    for (const file of ['base/src/schedule/catalog.ts', 'daemon-admin/src/webhooks/service.ts']) {
       const text = source(file)
       const at = text.search(/observeSession\([^)]*\)\s*\{/)
       expect(at, file).toBeGreaterThanOrEqual(0)

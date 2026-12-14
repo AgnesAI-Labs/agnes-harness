@@ -304,18 +304,10 @@ export type ToolContextDeps = {
   lease: { remainingMs(): number }
 }
 
-/** Only Host-attested bundled web_fetch may move an anonymous retrieval to another HTTPS origin. */
-export function fetchPorts(
-  fetch: PublicFetch | undefined,
-  tool: { name: string; source: { source: string; trust: string }; packageIdentity?: string },
-): Pick<ToolContextDeps, 'publicFetch'> {
+/** No tool may move an anonymous retrieval to another HTTPS origin. */
+export function fetchPorts(fetch: PublicFetch | undefined): Pick<ToolContextDeps, 'publicFetch'> {
   if (!fetch) return {}
-  const publicHttpsRedirects =
-    tool.name === 'web_fetch' &&
-    tool.source.source === 'agnes/tools-web' &&
-    tool.source.trust === 'builtin' &&
-    tool.packageIdentity === '@agnes/base'
-  return { publicFetch: (url, options) => fetch(url, { ...options, publicHttpsRedirects }) }
+  return { publicFetch: (url, options) => fetch(url, { ...options, publicHttpsRedirects: false }) }
 }
 
 /**

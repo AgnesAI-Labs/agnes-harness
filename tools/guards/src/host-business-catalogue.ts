@@ -89,13 +89,7 @@ export function businessCatalogue(root: string): BusinessCatalogue {
   for (const pkg of listPackages(root)) {
     if (pkg.json.agnes) readManifest(join(pkg.dir, 'package.json'))
   }
-  // These manifests are the release-owned distribution payload catalogue, including optional ones.
-  const bundled = join(root, 'packages/package-manager/bundled-plugins')
-  for (const name of readdirSync(bundled)) {
-    const file = join(bundled, name, 'package.json')
-    if (existsSync(file)) readManifest(file)
-  }
-  if (visited.size < 30 || !tokens.has('agnes/computer-use') || !exports.has('codexChildAgentsPlugin'))
+  if (visited.size < 8 || !tokens.has('agnes/tools-core') || !exports.has('toolPolicyPlugin'))
     throw new Error('Incomplete official manifest catalogue')
   return { tokens, exports, manifests: visited.size }
 }

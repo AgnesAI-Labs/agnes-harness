@@ -14,12 +14,9 @@ import { parsePreset } from '../src/presets/load.js'
 const KNOWN_PRESET_KEYS = [
   'name',
   'extends',
-  'surfaces',
   'model',
   'disclosure',
   'tools',
-  'mcp',
-  'skills_roots',
   'compaction',
   'checkpoint',
   'budget',
@@ -28,15 +25,11 @@ const KNOWN_PRESET_KEYS = [
   'loop',
   'repair',
   'verifier',
-  'completion_gate',
   'subagent',
-  'harness',
   'telemetry',
   'recovery',
   'deferred',
   'ext',
-  'ext_ui',
-  'hooks',
   'locale',
   'code_runtime',
   'providers',
@@ -44,19 +37,7 @@ const KNOWN_PRESET_KEYS = [
 
 // The keys `standard` declares, exactly. A variant recipe declares a subset of the same vocabulary
 // and inherits the rest, so only the root product recipe can be pinned this way.
-const STANDARD_KEYS = [
-  'name',
-  'extends',
-  'surfaces',
-  'model',
-  'disclosure',
-  'tools',
-  'mcp',
-  'budget',
-  'subagent',
-  'ext_ui',
-  'hooks',
-]
+const STANDARD_KEYS = ['name', 'extends', 'model', 'disclosure', 'budget', 'subagent']
 
 /**
  * The shape check every shipped recipe is held to, in one place so two describes cannot drift into
@@ -203,40 +184,9 @@ describe('standard.yaml', () => {
   // 'object'` would not notice. The two marked below decide how much a single turn may spend and
   // whether a subagent gets its own tree, so they are pinned for a safety reason, not a tidiness one.
   it('pins the default values, not merely the presence of the keys that hold them', () => {
-    expect(doc.surfaces).toEqual(['cli', 'sdk', 'acp', 'daemon'])
     expect(doc.disclosure).toBe('standard')
-    expect(doc.tools).toEqual({
-      core: [
-        'read',
-        'write',
-        'edit',
-        'shell',
-        'grep',
-        'find',
-        'ls',
-        'todo',
-        'update_plan',
-        'web_fetch',
-        'web_search',
-        'ask_user_question',
-        'ui_guide',
-        'ui_render',
-        'ui_update',
-        'ui_close',
-        'ui_submit',
-        'present',
-        'generate_image',
-        'generate_video',
-        'job_output',
-        'job_list',
-        'job_kill',
-        'schedule_create',
-        'schedule_list',
-        'schedule_update',
-        'schedule_delete',
-      ],
-    })
-    expect(doc.mcp).toEqual({ defer: true })
+    // No tool allow-list: the tools are whatever the bundled extensions register.
+    expect(doc.tools).toBeUndefined()
     // The permission is not the recipe's: sandbox, approval table and subagent isolation come from the
     // overlay (checked below), so the recipe states none of them.
     expect(doc.sandbox).toBeUndefined()
@@ -244,8 +194,6 @@ describe('standard.yaml', () => {
     // Spend ceiling for one request. Widening it costs money silently; nothing else asserts it.
     expect(doc.budget).toEqual({ per_request_cap: 4000, max_steps: null })
     expect(doc.subagent).toEqual({ max_depth: 1, max_fan_out: 16 })
-    expect(doc.ext_ui).toEqual({ input: 'prompt', unattended: 'decline' })
-    expect(doc.hooks).toEqual(['session_start', 'tool_call', 'tool_result', 'format_deviation'])
   })
 
   // The seam between this file and the prompt order table: a typo in `prompt_sections` names a
@@ -313,7 +261,6 @@ describe('standard.yaml', () => {
       'tools-available',
       'coding-doctrine',
     ])
-    expect((doc.model as { contract_id: string }).contract_id).toBe('agnes-model-contract@v1')
   })
 
   // Each slot is a route target object, not a bare string: the routing vocabulary belongs to the ai
@@ -321,7 +268,7 @@ describe('standard.yaml', () => {
   // host resolves against the deployment's own adapter list — a product recipe never names a
   // concrete provider or model.
   it('routes name ai routes, never concrete models', () => {
-    for (const name of ['standard', 'minimal']) {
+    for (const name of ['standard']) {
       const route = (loadPreset(name).model as { route: Record<string, unknown> }).route
       expect(Object.keys(route).sort(), name).toEqual(['escalation', 'fast', 'primary', 'verifier'])
       for (const [slot, target] of Object.entries(route))
@@ -384,12 +331,6 @@ describe('standard.yaml', () => {
   it('is reachable through the named export the host reads', () => {
     expect(PRESET_NAMES).toEqual([
       'standard',
-      'claw',
-      'channel',
-      'minimal-rl',
-      'standard-windows',
-      'minimal',
-      'ptc',
       'permission-read-only',
       'permission-workspace-write',
       'permission-full-access',
@@ -411,72 +352,6 @@ describe('standard.yaml', () => {
     expect(() => parsePreset('name: hybrid\n', 'standard')).toThrow(/declares name=hybrid/)
     expect(() => parsePreset('extends: base\n', 'standard')).toThrow(/declares name=undefined/)
     expect(() => parsePreset('- a\n- b\n', 'standard')).toThrow(/is not a mapping/)
-  })
-})
-
-// Two variant recipes. Everything asserted here is a field the file itself declares: what the
-// omitted fields become after the merge is Task 7's matrix, against the real resolver, because the
-// merge does not happen in this package and an inheritance claim made without running it is a claim
-// about a document nobody produced.
-describe('claw', () => {
-  const doc = expectPresetShape('claw')
-
-  it('parks instead of denying, and never fakes an approval', () => {
-    expect(doc.approval).toEqual({ on_unavailable: 'park' })
-    // No `timeout_ms: 0`. It reads as "never time out" and behaves as "time out at once", and a
-    // timed-out approval is a rejection: the knob written to wait would have refused everything.
-    // The host refuses that document now; this pins that the recipe does not carry it.
-    expect((doc.approval as Record<string, unknown>).timeout_ms).toBeUndefined()
-  })
-
-  // What this asserts is what the file says. That the host really refuses to open a session on a
-  // platform without L1 is asserted where a host exists to refuse it, in
-  // packages/host/test/shipped-presets.test.ts.
-  it('declares the L1 sandbox requirement', () => {
-    expect(doc.sandbox).toEqual({ required: true })
-  })
-
-  // What is asserted here is only that the file does not restate the rule. That the inherited rule
-  // survives the merge is Task 7's, and it is a different claim: a missing key and a key that
-  // merges correctly look identical from here.
-  it('does not restate command_policy', () => {
-    expect((doc.approval as Record<string, unknown>).command_policy).toBeUndefined()
-  })
-
-  it('removes the step ceiling and raises subagent depth for unattended runs', () => {
-    expect(doc.budget).toEqual({ per_request_cap: 4000, max_steps: null })
-    expect(doc.subagent).toEqual({ max_depth: 2, max_fan_out: 16 })
-    expect(doc.surfaces).toEqual(['daemon', 'sdk'])
-    // No cli and no acp: both are somebody sitting in front of the run, which is what this recipe
-    // is defined by the absence of.
-    expect(doc.surfaces).not.toContain('cli')
-    expect(doc.surfaces).not.toContain('acp')
-  })
-
-  it('declares no harness block', () => {
-    expect(doc.harness).toBeUndefined()
-  })
-})
-
-describe('channel', () => {
-  const doc = expectPresetShape('channel')
-
-  it('adds channel-style last and parks approvals into the group card', () => {
-    expect((doc.model as { prompt_sections: string[] }).prompt_sections).toEqual([
-      'persona',
-      'environment',
-      'tools-available',
-      'coding-doctrine',
-      'channel-style',
-    ])
-    expect(doc.approval).toEqual({ on_unavailable: 'park' })
-    expect(doc.surfaces).toEqual(['daemon'])
-    expect(doc.subagent).toEqual({ max_depth: 1, max_fan_out: 2 })
-    expect(doc.ext_ui).toEqual({ input: 'prompt', unattended: 'decline' })
-  })
-
-  it('does not restate command_policy either', () => {
-    expect((doc.approval as Record<string, unknown>).command_policy).toBeUndefined()
   })
 })
 

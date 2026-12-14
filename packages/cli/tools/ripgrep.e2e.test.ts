@@ -13,7 +13,7 @@ it('delivers the pinned search binary and licenses beside a bundle without node_
     await build({
       stdin: {
         contents:
-          "import { ripgrepPath } from './packages/base/extensions/tools-search/src/tools/rg-path.ts'; import { execFileSync } from 'node:child_process'; console.log(execFileSync(ripgrepPath(), ['--version'], { encoding: 'utf8' }));",
+          "import { ripgrepPath } from './packages/base/extensions/tools-core/src/rg-path.ts'; import { execFileSync } from 'node:child_process'; console.log(execFileSync(ripgrepPath(), ['--version'], { encoding: 'utf8' }));",
         resolveDir: process.cwd(),
       },
       outfile: join(root, 'search.mjs'),

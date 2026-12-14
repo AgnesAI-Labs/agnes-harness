@@ -116,7 +116,7 @@ case that tries.
 
 ## The count gate
 
-`AGNES_REPLAY_MIN` (default 36, matching `REPLAY_FLOOR` in `packages/host/test/replay.test.ts`) is
+`AGNES_REPLAY_MIN` (default 26, matching `REPLAY_FLOOR` in `packages/host/test/replay.test.ts`) is
 the floor the runner enforces, counted across **both**
 fixture directories: this one and `packages/host/test/fixtures/replay/`, which holds the cases that
 need the runner to kill a host and bring a second one up, and the ones that run the recipes

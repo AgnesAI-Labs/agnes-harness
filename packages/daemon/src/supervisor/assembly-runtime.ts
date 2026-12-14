@@ -12,20 +12,9 @@ import {
   reconcileDesiredWebRows,
 } from '@agnes/daemon-foundation/composite-desired'
 import { workspaceIdFor } from '@agnes/daemon-foundation/storage/workspaces'
-import type { PublishChildEngines } from '@agnes/daemon-rpc/local/methods/config'
 import { coordinateSurfacesOnBoot } from '@agnes/daemon-surfaces/surfaces/boot-coordination'
-import {
-  composeSecrets,
-  compositionSurfaceAllowed,
-  createSecretsEnv,
-  createSecretsFile,
-  overlayChildEngineTarget,
-} from '@agnes/host'
-import {
-  isConfigurationOnlyPackage,
-  isRuntimePackageEligible,
-  releaseChildEngineOwner,
-} from '@agnes/package-manager'
+import { composeSecrets, compositionSurfaceAllowed, createSecretsEnv, createSecretsFile } from '@agnes/host'
+import { isConfigurationOnlyPackage, isRuntimePackageEligible } from '@agnes/package-manager'
 import type { RuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
 import { HARNESS_VERSION } from '@agnes/protocol'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
@@ -100,7 +89,7 @@ export async function initializeRuntime(
       { ...state, packageRuntime, ...surfaces, ...activation },
       lifetime,
     )
-    const { surfaceController, pinCoordinator, publishChildEngines } = surfaces
+    const { surfaceController, pinCoordinator } = surfaces
     const { compositeActivation, compositePins, revertFailedDesired, localPluginWatcher } = activation
     void revertFailedDesired?.()
     const readyPackageAdmin: NonNullable<AssemblyBase['o']['packageAdmin']> =
@@ -152,13 +141,12 @@ export async function initializeRuntime(
           }
     packageRuntime.embeddedAdmin?.initialize(readyPackageAdmin.service)
     const effectivePackageAdmin = o.packageAdmin ?? readyPackageAdmin
-    return { effectivePackageAdmin, surfaceController, localPluginWatcher, publishChildEngines }
+    return { effectivePackageAdmin, surfaceController, localPluginWatcher }
   }
   return {
     effectivePackageAdmin: o.packageAdmin,
     surfaceController: undefined,
     localPluginWatcher: undefined,
-    publishChildEngines: undefined,
   }
 }
 
@@ -187,27 +175,6 @@ async function openRuntimeSurfaces(state: PackageInput, lifetime: AssemblyLifeti
       })
     : undefined
   await pinCoordinator?.recover()
-  const childEngineOwner = releaseChildEngineOwner(o.profile.packages)
-  const publishChildEngines: PublishChildEngines | undefined =
-    runtimeStore && pinCoordinator && runtimeTargetProbe && childEngineOwner
-      ? (() => {
-          const store = runtimeStore
-          const coordinator = pinCoordinator
-          const probe = runtimeTargetProbe
-          const integrity = childEngineOwner.integrity
-          return async (engines) => {
-            try {
-              const previous = store.desired()
-              if (!previous) return 'restart-required'
-              const artifact = overlayChildEngineTarget(previous, engines, integrity)
-              if (artifact.digest !== previous.digest) await coordinator.publish(artifact, probe)
-              return 'new-sessions'
-            } catch {
-              return 'restart-required'
-            }
-          }
-        })()
-      : undefined
   if (runtimeStore)
     packageRuntime.references?.initialize(
       createCompositeReferenceFacts(
@@ -270,7 +237,7 @@ async function openRuntimeSurfaces(state: PackageInput, lifetime: AssemblyLifeti
     signal: new AbortController().signal,
   })
 
-  return { packageProfileDirectory, surfaceInventory, pinCoordinator, surfaceController, publishChildEngines }
+  return { packageProfileDirectory, surfaceInventory, pinCoordinator, surfaceController }
 }
 
 function startLocalPluginWatcher(

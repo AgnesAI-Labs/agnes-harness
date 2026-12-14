@@ -1,10 +1,9 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { listPackages, PRESENTATION_NAMES, presentationSourceFiles, repoRoot } from './repo.js'
+import { listPackages, repoRoot } from './repo.js'
 
 const root = repoRoot()
-const presentationSources = presentationSourceFiles(root)
 
 /**
  * External UI libraries (antd, @ant-design/*) may only be imported inside packages/web-ui.
@@ -46,10 +45,7 @@ function* sourceFiles(dir: string): Generator<string> {
 function violationsFor(pkgDir: string): string[] {
   const src = join(pkgDir, 'src')
   const out: string[] = []
-  const files = new Set([
-    ...(statSync(src, { throwIfNoEntry: false })?.isDirectory() ? sourceFiles(src) : []),
-    ...presentationSources.filter((file) => file.startsWith(`${pkgDir}${sep}`)),
-  ])
+  const files = statSync(src, { throwIfNoEntry: false })?.isDirectory() ? sourceFiles(src) : []
   for (const file of files) {
     const text = readFileSync(file, 'utf8')
     for (const m of text.matchAll(IMPORT_RE)) {
@@ -82,13 +78,7 @@ it('also fences private library entry points and dynamic imports', () => {
 describe('external UI libraries are only imported by the web-ui component layer', () => {
   it('antd / @ant-design imports appear only in packages/web-ui', () => {
     const offenders: string[] = []
-    for (const pkg of [
-      ...listPackages(root),
-      ...PRESENTATION_NAMES.map((name) => ({
-        name: `@agnes/${name}`,
-        dir: join(root, 'packages/package-manager/bundled-plugins', name),
-      })),
-    ]) {
+    for (const pkg of listPackages(root)) {
       if (pkg.name === ALLOWED_PKG) continue
       offenders.push(...violationsFor(pkg.dir).map((v) => `${pkg.name}: ${v}`))
     }

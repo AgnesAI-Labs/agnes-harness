@@ -283,7 +283,7 @@ export async function createKernel(
 ) {
   const { deps, rollback, clock, activationBarrier } = ctx
   const { publicationDispatch, quietState } = ctx.gates
-  const { proc, presets, providerStage, operations, runtimeTarget, skillState, computerUse } = input
+  const { proc, presets, providerStage, operations, runtimeTarget, computerUse } = input
   const { discoveredResources, extensionLeases } = input
   const { adapters } = proc
   const { models, view } = providerStage
@@ -421,7 +421,6 @@ export async function createKernel(
     ...(deps.requestMedia !== undefined
       ? { imageInputTokenFallback: createProductionImageInputTokenFallback() }
       : {}),
-    ...(skillState.promptPreloader ? { runtimePromptPreloader: skillState.promptPreloader } : {}),
     workspacePublication: publicationDispatch,
     approvalGrants: input.approvalGrants,
     // A spawned child's run is its own turn: activation waits for it, and one started while an

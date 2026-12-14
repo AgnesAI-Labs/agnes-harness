@@ -13,10 +13,7 @@ AGH 项目自有代码采用 **Apache License 2.0**，完整条款见根目录 [
 相关许可与声明可在仓内查阅：
 
 - [Cordis LICENSE](../../packages/cordis/LICENSE) 与 [Cosmokit LICENSE](../../packages/cosmokit/LICENSE)。
-- [tools-web 第三方许可](../../packages/base/extensions/tools-web/DEEPSEEK-LICENSE.txt)。
 - [public-fetch 第三方许可](../../packages/host-infrastructure/src/adapters/public-fetch/DEEPSEEK-LICENSE.txt)。
-- [Computer Use NOTICE](../../packages/base/extensions/computer-use/NOTICE)。
-- [Skill Helper LICENSE](../../packages/package-manager/bundled-plugins/skill-helper/LICENSE)。
 - [ACP Schema 来源与许可](../../packages/protocol/schema/acp/UPSTREAM.md)。
 
 使用或再分发相关内容时，请遵守其适用条款，保留随附的许可证、版权及归属声明。单独分发示例包或构建产物时，还需核对其中实际包含的依赖、素材及许可文本；发行前的核对步骤见[发布检查](release.zh-CN.md)。

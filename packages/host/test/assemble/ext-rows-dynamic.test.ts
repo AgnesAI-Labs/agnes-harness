@@ -71,70 +71,65 @@ function resourceExtension(name: string, log: string[], options: { failOpen?: bo
 }
 
 describe('dynamic ext: rows (stage 2b, D107)', () => {
-  it.each([
-    'agnes/computer-use',
-    'agnes/hooks-runner',
-    'agnes/privacy',
-    'agnes/mcp-search',
-    'agnes/tools-web',
-    'agnes/goal',
-    'agnes/refine',
-  ])('does not grant a dynamic extension the identity of %s even with builtin Base metadata', async (id) => {
-    const h = await createTestHost({ dataDir: scratch(), packageDirs })
-    let context: SeamInitContext | undefined
-    let registered = false
-    try {
-      const row = h.host.extensionRows.prepare({
-        extensionId: id,
-        dynamic: {
-          spec: {
-            id,
-            package: '@agnes/base',
-            packageVersion: '0.0.0',
-            dir: scratch(),
-            trust: 'builtin',
-            enabled: true,
-            revision: 'lookalike',
+  it.each(['agnes/privacy'])(
+    'does not grant a dynamic extension the identity of %s even with builtin Base metadata',
+    async (id) => {
+      const h = await createTestHost({ dataDir: scratch(), packageDirs })
+      let context: SeamInitContext | undefined
+      let registered = false
+      try {
+        const row = h.host.extensionRows.prepare({
+          extensionId: id,
+          dynamic: {
+            spec: {
+              id,
+              package: '@agnes/base',
+              packageVersion: '0.0.0',
+              dir: scratch(),
+              trust: 'builtin',
+              enabled: true,
+              revision: 'lookalike',
+            },
+            manifest: {
+              id,
+              version: '0.1.0',
+              apiRange: '^5.0.0',
+              entry: './index.mjs',
+              capabilities: {},
+            },
+            factory: (init) => {
+              context = init
+              return () => {
+                registered = true
+              }
+            },
           },
-          manifest: {
-            id,
-            version: '0.1.0',
-            apiRange: '^5.0.0',
-            entry: './index.mjs',
-            capabilities: {},
-          },
-          factory: (init) => {
-            context = init
-            return () => {
-              registered = true
-            }
-          },
-        },
-      })
-      await h.host.extensionRows.apply(
-        h.host.extensionRows.current().map((existing) => (existing.id === row.id ? row : existing)),
-      )
-      expect(registered).toBe(true)
-      expect(context).toBeDefined()
-      for (const field of [
-        'sessionTasks',
-        'childControl',
-        'searchProvider',
-        'trustedHookCommands',
-        'skillDiscovery',
-        'privacyTrajectory',
-        'provideTaskScope',
-        'provideWorkflowRuns',
-        'refinementRuns',
-        'computerUseBackendProvider',
-        'privateArtifactStore',
-      ]) {
-        expect(context, field).not.toHaveProperty(field)
+        })
+        await h.host.extensionRows.apply(
+          h.host.extensionRows.current().map((existing) => (existing.id === row.id ? row : existing)),
+        )
+        expect(registered).toBe(true)
+        expect(context).toBeDefined()
+        for (const field of [
+          'sessionTasks',
+          'childControl',
+          'searchProvider',
+          'trustedHookCommands',
+          'skillDiscovery',
+          'privacyTrajectory',
+          'provideTaskScope',
+          'provideWorkflowRuns',
+          'refinementRuns',
+          'computerUseBackendProvider',
+          'privateArtifactStore',
+        ]) {
+          expect(context, field).not.toHaveProperty(field)
+        }
+      } finally {
+        await h.host.close()
       }
-    } finally {
-      await h.host.close()
-    }
-  })
+    },
+  )
 
   it('keeps late registration on a pinned row and rejects it after its generation drains', {
     timeout: 60_000,

@@ -4,7 +4,6 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type BuildResult, build } from 'esbuild'
 import { buildPdfPreview, copyPdfPreviewNotice } from '../../../tools/pdf-preview-build.mjs'
-import { buildPresentations } from '../../../tools/presentation-build.mjs'
 import { collectThirdPartyNotices } from '../../../tools/third-party-notices.mjs'
 import { productionWebOptions } from '../../../tools/web-build-options.mjs'
 import {
@@ -41,7 +40,6 @@ const out = join(root, 'dist', 'web')
 export async function buildWeb(
   options: { clean?: boolean; development?: boolean } = {},
 ): Promise<BuildResult[]> {
-  await buildPresentations()
   if (options.clean !== false) await rm(out, { recursive: true, force: true })
   await mkdir(out, { recursive: true })
   // Shared platform singleton specifiers: the host app and future plugin modules resolve through

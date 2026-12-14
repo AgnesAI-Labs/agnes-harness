@@ -16,10 +16,6 @@ import {
   validateAgainst,
 } from '@agnes/protocol'
 
-export type PublishChildEngines = (
-  engines: ChildEnginesSnapshot['engines'],
-) => Promise<'new-sessions' | 'restart-required'>
-
 function childEngineConfiguration(
   service: ConfigurationService,
 ): ChildEnginesConfigurationService | undefined {
@@ -36,7 +32,6 @@ export function registerConfiguration(
   service?: ConfigurationService,
   applied?: (snapshot: ConfigSnapshot) => Promise<ConfigSnapshot>,
   present?: (snapshot: ConfigSnapshot) => ConfigSnapshot,
-  publishChildEngines?: PublishChildEngines,
   modelSlotCatalog?: () => Promise<readonly { route?: string; id: string }[]>,
 ): void {
   let restartRevision: number | undefined
@@ -226,15 +221,7 @@ export function registerConfiguration(
   endpoint.register('_agnes/v1/config.childEngines.save', (params, context) =>
     invoke(context, async (configuration) => {
       const saved = await requireChildEngines(configuration).saveChildEngines(params as ChildEnginesSnapshot)
-      let effect: 'new-sessions' | 'restart-required' = 'restart-required'
-      if (publishChildEngines) {
-        try {
-          effect = await publishChildEngines(saved.engines)
-        } catch {
-          effect = 'restart-required'
-        }
-      }
-      return { ...saved, effect }
+      return { ...saved, effect: 'restart-required' as const }
     }),
   )
 }

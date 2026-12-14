@@ -59,14 +59,13 @@ import type { ChainStep, SessionImpl, StepOutcome } from '../../step/session.js'
 import { summarizeCall } from '../../step/summarize-call.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
-import { hasClarificationCallback } from '../../step/turn-restore.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
 import { actionDispatchGuard, actionSendAuthorization } from './action-evidence.js'
 import { bindSettlementAttempt, executeWithReceipt } from './action-outcome.js'
 import { contextReceipt } from './context-receipt.js'
 import { submittedForCall } from './deferred.js'
 import { deferredMarker } from './deferred-marker.js'
-import { catalogDispatch, searchCatalogAdmission, visibleCatalog } from './mcp-catalog.js'
+import { catalogDispatch, visibleCatalog } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
 import { type NestedPark, parkOutcome } from './nested-parks.js'
@@ -1248,12 +1247,10 @@ export async function approveAndExecute(
             ...(memory && workspace ? { memory } : {}),
             ...(workspace ? { workspace } : {}),
             netFetch: s.d.netFetch,
-            ...fetchPorts(s.d.publicFetch, def),
-            ...(hasClarificationCallback(t) ? { clarificationCallback: true as const } : {}),
+            ...fetchPorts(s.d.publicFetch),
             log: s.d.logger,
             invoke: invokeNested,
             discloseTool: (name, signal) => discloseTool(s, name, signal, call.argsSeq),
-            ...searchCatalogAdmission(s, call.name, def),
             ...(bundledHistoryTool(def.source.source, def.source.trust, def.packageIdentity, call.name) &&
             s.d.bindHistoryTool
               ? { historyTool: s.d.bindHistoryTool(s.d.log, s.lane, call.name, ac.signal) }

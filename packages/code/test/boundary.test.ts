@@ -102,9 +102,6 @@ describe('code package boundary', () => {
     const mod = await import('../src/index.js')
     expect(Object.keys(mod).sort()).toEqual([
       'BRIDGE_METHODS',
-      'CODE_MODE_EVENTS',
-      'CODE_MODE_EXT_ID',
-      'MINIMAL_RL_SHA256',
       'PACKAGE_ID',
       'PRESETS_DIR',
       'PRESET_NAMES',
@@ -114,13 +111,11 @@ describe('code package boundary', () => {
       'RunCodeParams',
       'annotate',
       'applyVars',
-      'codeModeExtension',
       'createBridge',
       'createPromptOperation',
       'createRunCodeTool',
       'createSdkRenderer',
       'defaultSystemPrompt',
-      'ecosystem',
       'environmentFacts',
       'guardOutput',
       'hasBridgeCode',
@@ -130,7 +125,6 @@ describe('code package boundary', () => {
       'operations',
       'presets',
       'pythonBinding',
-      'readFrozenSha256',
       'readLimits',
       'renderEnvironment',
       'renderPersona',
@@ -146,7 +140,6 @@ describe('code package boundary', () => {
       'systemPromptPlugin',
       'toBridgeError',
       'validateSections',
-      'verifyFrozenPreset',
     ])
   })
 
@@ -158,7 +151,6 @@ describe('code package boundary', () => {
     expect(names).toEqual([
       'BridgeHandler',
       'BridgeMethod',
-      'CodeModeEvent',
       'DoctorCheck',
       'DoctorSection',
       'EnvironmentFacts',

@@ -21,11 +21,11 @@ Use this page to decide whether AGH fits your trial or integration. It distingui
 | Rollback | Bounded previous-version retention; not a full version archive. Revoked/deleted snapshots are not automatically revived |
 | Plugin removal | Disabling/removing stops new code bindings; saved sessions retain referenced snapshots until authorized migration or deletion. Cleanup is covered by process/browser fixtures; validate deployment-specific plugins and external effects |
 | Long-running operation | Built-in, managed, and ordinary row leases now follow row lifetime, fixing the old default 24-hour expiry. Writer leases remain separate. Workload-specific stability and resource use still require [verification](../maintainers/verification.md) |
-| MCP session calls | Startup and turn reload use per-server rows. OAuth servers need a sign-in (`agh mcp login ID` or the web MCP page). See [MCP runtime behavior](../guide/mcp.md#runtime-behavior-and-versions) |
+| MCP session calls | Startup and turn reload use per-server rows. OAuth servers need a sign-in (`agh mcp login ID` or the web MCP page). See MCP runtime behavior |
 | Skills | Permanent deletion and same-name priority overrides are implemented. Deletion has no undo/cancellation and can partially fail with persistent markers. Package/runtime files cannot be deleted individually; runtime priority overrides are refused |
 | Hooks / extension migration | 16 hook categories through ctx.hooks; ordinary filesystem backend entries require agnes.plugins with apiRange. Legacy third-party agnes.extensions entries are refused |
 | Models | Provider catalogs and contracts determine capabilities. Automated documentation demos use local model fixtures; external-model quality and tool selection need separate verification |
-| Programmatic tools | Local macOS/Linux PTC is supported; Windows and remote execution are unavailable. Stateless CPython is experimental; see [code workflows](../guide/code-workflows.md) |
+| Programmatic tools | Local macOS/Linux PTC is supported; Windows and remote execution are unavailable. Stateless CPython is experimental; see code workflows |
 | Computer Use | Linux admission is disabled in the pinned driver lock; installing a desktop does not enable it. Windows driver admission is separate from full Windows product and command-sandbox acceptance |
 | Desktop / system integration | No desktop client, system-login startup registration, or automatic updates |
 | Domain / enterprise | Business APIs, identity, data, and deployment policies need scenario-specific integration and acceptance; see [FDE](../guide/why-agh.md) |

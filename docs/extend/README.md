@@ -24,7 +24,7 @@ Choose the smallest starter that owns your behavior. All five [templates](../../
 
 Tools add operations to an existing loop. Loops own scheduling and state through [LoopContext](../../packages/extension-api/src/loop.ts) ports. Adapters translate wire protocols into the [model-adapter contract](../../packages/extension-api/src/model-adapter.ts). Panels have a separate browser lifecycle and declare slots through client descriptors.
 
-An MCP bundle does not automatically start, install or trust an external server. Edit its definition, start the intended server and follow [MCP management](../guide/mcp.md). Skills provide instructions rather than tool implementation; see [Skills](../guide/skills.md). The adapter starter emits a deterministic development reply; replace it before real inference.
+An MCP bundle does not automatically start, install or trust an external server. Edit its definition, start the intended server and follow MCP management. Skills provide instructions rather than tool implementation; see Skills. The adapter starter emits a deterministic development reply; replace it before real inference.
 
 [Channel bridge integration manual](channel-bridge-integration.md): independent IM contracts, configuration, messages/media, binding and acceptance.
 

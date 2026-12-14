@@ -2,9 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ecosystem as baseEcosystem } from '@agnes/base'
 import { systemPromptPlugin } from '@agnes/code'
-import { WORKSPACE_HOOK_SANDBOX, type WorkspaceHookSandbox } from '@agnes/core'
 import { normalizePluginExport } from '@agnes/plugin-runtime/host'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHost } from '../src/runtime/lifecycle/host.js'
@@ -150,67 +148,6 @@ describe('createHost', () => {
       expect(audit.events.filter((e) => e.kind === 'host.closed')).toHaveLength(1)
     },
   )
-  it('keeps the workspace invocation alive through a real shutdown hook, then revokes it', async () => {
-    const dataDir = tmp()
-    let entered!: () => void
-    let finish!: () => void
-    const hookEntered = new Promise<void>((resolve) => {
-      entered = resolve
-    })
-    const hookGate = new Promise<void>((resolve) => {
-      finish = resolve
-    })
-    let hookEnforcement: ReturnType<WorkspaceHookSandbox['enforcement']> | undefined
-    const { host } = await createTestHost({
-      dataDir,
-      packageDirs: { '@agnes/base': baseDir },
-      packages: {
-        '@agnes/base': {
-          ecosystem: {
-            ...baseEcosystem,
-            'agnes/hooks-runner': (init) => {
-              const inner = baseEcosystem['agnes/hooks-runner'](init)
-              return (api) => {
-                const dispose = inner(api)
-                const stop = api.registerHook('shutdown', async (_payload, context) => {
-                  const sandbox = (
-                    context as typeof context & {
-                      [WORKSPACE_HOOK_SANDBOX]: WorkspaceHookSandbox
-                    }
-                  )[WORKSPACE_HOOK_SANDBOX]
-                  hookEnforcement = sandbox.enforcement()
-                  entered()
-                  await hookGate
-                })
-                return () => {
-                  stop()
-                  return Promise.resolve(dispose).then((cleanup) => {
-                    if (typeof cleanup === 'function') cleanup()
-                  })
-                }
-              }
-            },
-          },
-        },
-      },
-    })
-    const session = await host.createSession({ cwd: dataDir })
-    const invocation = session.d.workspaceInvocation
-    if (!invocation) throw new Error('missing workspace invocation')
-
-    const closing = host.close()
-    await hookEntered
-    expect(hookEnforcement).toEqual({ level: 'full', scope: ['file', 'network', 'process'] })
-    await expect(invocation.run(async (view) => view.hookSandbox().enforcement())).resolves.toEqual({
-      level: 'full',
-      scope: ['file', 'network', 'process'],
-    })
-    finish()
-    await closing
-    await expect(
-      Promise.resolve().then(() => invocation.run(async (view) => view.hookSandbox().enforcement())),
-    ).rejects.toMatchObject({ code: 'E_WORKSPACE_CLOSED' })
-  })
   it.each([false, true])(
     'close claims a session opening before the kernel publishes it (composition=%s)',
     async (composition) => {

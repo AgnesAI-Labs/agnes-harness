@@ -1,10 +1,7 @@
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { SkillRuntimeDiscovery } from '@agnes/host-extensions/assemble/packages'
-import {
-  bindSkillRuntimeToWorkspace,
-  createSkillPromptPreloader,
-} from '@agnes/host-extensions/resources/skill-preload'
+import { bindSkillRuntimeToWorkspace } from '@agnes/host-extensions/resources/skill-preload'
 import { safeSkillReadRoots } from '@agnes/host-extensions/resources/skill-read-roots'
 import type { SkillRuntimeInput } from '@agnes/host-extensions/resources/skills'
 import { skillRuntimeOwnerMatches } from '@agnes/resource-control-runtime'
@@ -31,7 +28,6 @@ export type SkillState = {
   readonly liveInput: SkillRuntimeInput
   /** Search discovery follows the currently published live Skills source. */
   readonly discovery: SkillRuntimeDiscovery
-  readonly promptPreloader: ReturnType<typeof createSkillPromptPreloader> | undefined
 }
 
 export function createSkillState(ctx: AssemblyContext, proc: ProcessServices): SkillState {
@@ -82,9 +78,6 @@ export function createSkillState(ctx: AssemblyContext, proc: ProcessServices): S
         ).runInWorkspace(sessionKey, invoke)
       },
     }),
-    promptPreloader: deps.skillResources
-      ? createSkillPromptPreloader(() => state.preload, workspaceInvocationFor, publicationDispatch)
-      : undefined,
   }
   const readContext = { homeDir: deps.homeDir ?? homedir(), agnesHome: dirname(dataDir), dataDir }
   proc.skillReadRoots.current = (sessionKey) => {

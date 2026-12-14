@@ -297,47 +297,6 @@ const chatProvider = {
 const denied = (fn: () => unknown) =>
   expect(fn).toThrow(expect.objectContaining({ code: AGNES_ERRORS.CAPABILITY_DENIED }))
 
-it('package with the bundledApp host grant gets bundledApp with a platform-chosen stateDirectory', async () => {
-  const app = await harness({})
-  const grant = app.init().bundledApp
-  expect(grant, 'the whitelisted bundled package receives the grant').toBeDefined()
-  if (!grant) return
-  expect(grant.stateDirectory.startsWith(join(app.dataDir, 'bundled-apps'))).toBe(true)
-  expect(statSync(grant.stateDirectory).isDirectory()).toBe(true)
-  if (process.platform !== 'win32') expect(statSync(grant.stateDirectory).mode & 0o077).toBe(0)
-  expect(app.leases).toHaveLength(1)
-  expect(grant.client).toBe(app.leases[0]?.client)
-  expect(app.leases[0]?.context).toMatchObject({
-    stateDirectory: grant.stateDirectory,
-    clientId: expect.stringContaining(SUPERAGENT.id),
-  })
-  expect(() => grant.assertCurrent()).not.toThrow()
-  const identity = app.leases[0]!.context
-  expect(identity).toMatchObject({ integrity: expect.any(String), incarnation: expect.any(String) })
-  const owner = `plugin/${sha256Hex(SUPERAGENT.row).slice(0, 16)}`
-  await expect(
-    app.managed.currentValue(owner, 'app', identity.integrity!, identity.incarnation),
-  ).resolves.toEqual(await app.handle.get())
-  // Channel access is wired by the channel runtime; until then every call is refused.
-  denied(() => grant.channels.subscribe('feishu', ['chat'], () => {}))
-  await expect(grant.channels.listChats('feishu')).rejects.toMatchObject({
-    code: AGNES_ERRORS.CAPABILITY_DENIED,
-  })
-  // The production release declaration whitelists exactly this package.
-  expect(
-    HOST_CAPABILITY_GRANTS.filter((declaration) =>
-      [declaration.package, ...Object.values(declaration.extensions)].some((grant) => grant.bundledApp),
-    ).map((declaration) => declaration.packageId),
-  ).toEqual([SUPERAGENT.id])
-  // The directory is stable for the same package across restarts.
-  await app.managed.publish('upgrade', true)
-  await app.handle.get()
-  expect(app.init().bundledApp?.stateDirectory).toBe(grant.stateDirectory)
-  await expect(
-    app.managed.currentValue(owner, 'app', identity.integrity!, identity.incarnation),
-  ).rejects.toMatchObject({ code: AGNES_ERRORS.CAPABILITY_DENIED })
-})
-
 it('in-process plugins without the grant get no bundledApp', async () => {
   // Judgment holds other Host grants through the same release path, but not bundledApp.
   const judgment = await harness({ identity: JUDGMENT })
@@ -362,26 +321,6 @@ it('a tree whose integrity differs from the release digest gets no bundledApp', 
   const app = await harness({ fixture, installed: tampered })
   expect(app.init().bundledApp).toBeUndefined()
   expect(app.leases).toEqual([])
-})
-
-it('grant is fenced on disable and on generation change', async () => {
-  const disabled = await harness({})
-  const grant = disabled.init().bundledApp
-  if (!grant) throw new Error('grant missing')
-  await disabled.row.dispose()
-  await disabled.managed.publish('disable')
-  denied(() => grant.assertCurrent())
-  expect(disabled.leases[0]?.closed, 'disable closes the client connection').toBe(true)
-  expect(() => disabled.leases[0]?.context.assertCurrent()).toThrow()
-
-  const upgraded = await harness({})
-  const old = upgraded.init().bundledApp
-  if (!old) throw new Error('grant missing')
-  upgraded.retire()
-  await upgraded.managed.publish('upgrade')
-  denied(() => old.assertCurrent())
-  expect(upgraded.leases[0]?.closed, 'generation change closes the client connection').toBe(true)
-  await expect(upgraded.handle.get()).rejects.toThrow()
 })
 
 it('grant cannot be supplied by package code or configuration', async () => {
@@ -414,88 +353,6 @@ it('grant cannot be supplied by package code or configuration', async () => {
   const grant = granted.init().bundledApp
   expect(grant?.stateDirectory).not.toBe(forged.stateDirectory)
   expect(grant?.client).toBe(granted.leases[0]?.client)
-})
-
-it('channels reach the channel host', async () => {
-  // The channel runtime of a channel row attaches its running instance to the hub it is handed,
-  // as the channel bridge does; the bundled app reaches that instance only through its grant.
-  const hub = new BundledAppChannelHub()
-  const bridges: BundledAppChannelBridge[] = []
-  const sent: unknown[] = []
-  const runtime: ChannelRuntimeFactory = async (_provider, init, context) => {
-    const bridge = context.subscriptions
-    if (!bridge) throw new Error('the channel runtime was not handed the bundled-app hub')
-    bridges.push(bridge)
-    const unlink = bridge.attach('team', {
-      connected: () => true,
-      capabilities: () => ({
-        edit: false,
-        card: false,
-        thread: true,
-        attachment: false,
-        read: { chats: true },
-      }),
-      send: async (target, message) => {
-        sent.push([target, message])
-        return { chatId: target.chatId, messageId: 'sent-1' }
-      },
-      reads: () => ({ listChats: async () => ({ chats: [{ id: 'group-a', name: 'Team' }] }) }),
-      bound: () => false,
-      occupied: () => false,
-    })
-    init.onShutdown(async () => {
-      unlink()
-      return { state: 'settled' }
-    })
-    init.ready()
-    return { status: () => ({ provider: 'sample', instances: [] }) } as unknown as ChannelRuntime
-  }
-  const app = await harness({ channel: { hub, runtime } })
-  const grant = app.init().bundledApp
-  if (!grant) throw new Error('grant missing')
-  // The channel row starts beside the app, and nothing above waits for it.
-  await vi.waitFor(() => expect(bridges).toHaveLength(1))
-
-  const bridge = bridges[0]!
-  // A whole instance is named by its channel plugin's row id.
-  const whole = grant.channels.claimInstance({ pluginId: CHAT.rowId, instanceId: 'team' }, () => {})
-  expect(bridge.claimedInstance('team')).toBe(true)
-  whole.release()
-  expect(bridge.claimedInstance('team')).toBe(false)
-  const received: string[] = []
-  grant.channels.subscribe('team', ['group-a'], (event) => received.push(event.eventId))
-  expect(bridge.claimed('team', 'group-a')).toBe(true)
-  bridge.deliver('team', {
-    kind: 'message',
-    eventId: 'event-1',
-    messageId: 'message-1',
-    accountId: 'account',
-    text: 'hello',
-    attachments: [],
-    at: '2026-11-14T00:00:00.000Z',
-    chat: { id: 'group-a', type: 'group' },
-    sender: { userId: 'user', raw: {} },
-    mentions: { bot: false, replyToBot: false, quoteBot: false },
-  })
-  expect(received).toEqual(['event-1'])
-  expect(await grant.channels.listChats('team')).toEqual([{ id: 'group-a', name: 'Team' }])
-  await expect(
-    grant.channels.send('team', { chatId: 'group-a' }, { blocks: [{ kind: 'text', markdown: 'on it' }] }),
-  ).resolves.toEqual({ chatId: 'group-a', messageId: 'sent-1' })
-  expect(sent).toHaveLength(1)
-  // Undeclared reads stay refused through the grant.
-  await expect(grant.channels.listMembers('team', 'group-a')).rejects.toMatchObject({
-    code: AGNES_ERRORS.CAPABILITY_DENIED,
-  })
-
-  // Disabling the bundled app ends its claim and its channel access.
-  await app.row.dispose()
-  await app.managed.publish('disable')
-  expect(bridge.claimed('team', 'group-a')).toBe(false)
-  denied(() => grant.channels.subscribe('team', ['group-b'], () => {}))
-  await expect(grant.channels.listChats('team')).rejects.toMatchObject({
-    code: AGNES_ERRORS.CAPABILITY_DENIED,
-  })
 })
 
 /** A service whose shutdown records what its grant allows while it runs. */
@@ -532,124 +389,10 @@ function recordingShutdown(
   }
 }
 
-it('keeps the grant and its client usable for the shutdown, then fences and closes it', async () => {
-  for (const change of ['disable', 'upgrade'] as const) {
-    const seen: Record<string, unknown>[] = []
-    let leases: { closed: boolean; context: BundledAppClientContext }[] = []
-    const inits: ProfileManagedInit[] = []
-    const app = await harness({ definition: recordingShutdown(seen, () => leases, inits) })
-    leases = app.leases
-    const grant = inits[0]?.bundledApp
-    if (!grant) throw new Error('grant missing')
-    if (change === 'disable') await app.row.dispose()
-    else app.retire()
-    await app.managed.publish(change)
-    // During the shutdown the service is no longer current, but its grant and client still work.
-    expect(seen, change).toEqual([
-      { reason: change, grant: true, connect: true, signal: false, closed: false },
-    ])
-    // Once the shutdown returned, the grant is fenced and the connection closed.
-    denied(() => grant.assertCurrent())
-    expect(app.leases[0]?.closed).toBe(true)
-    expect(app.leases[0]?.context.signal.aborted).toBe(true)
-    expect(() => app.leases[0]?.context.assertCurrent()).toThrow()
-  }
-})
-
-it('refuses the grant of a retired app until its shutdown begins, when a publication waits for an earlier one', async () => {
-  // The second instance is still starting when the next publication retires it: that publication aborts its
-  // lifetime at once, but stops it only once the start returns, which the gate holds. The app is still current.
-  let release: () => void = () => {}
-  const gate = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const seen: Record<string, unknown>[] = []
-  let leases: { closed: boolean; context: BundledAppClientContext }[] = []
-  const inits: ProfileManagedInit[] = []
-  const recording = recordingShutdown(seen, () => leases.slice(-1), inits)
-  const app = await harness({
-    definition: {
-      async start(init: ProfileManagedInit) {
-        const value = await recording.start(init)
-        if (inits.length === 2) await gate
-        return value
-      },
-    },
-  })
-  leases = app.leases
-  await app.managed.publish('upgrade', true)
-  await vi.waitFor(() => expect(inits).toHaveLength(2))
-  const grant = inits[1]?.bundledApp
-  if (!grant) throw new Error('grant missing')
-  grant.assertCurrent()
-  const retiring = app.managed.publish('upgrade', true)
-  try {
-    // Retired but not yet told to shut down: neither the grant nor its client may act or reconnect.
-    denied(() => grant.assertCurrent())
-    expect(() => app.leases[1]?.context.assertCurrent()).toThrow()
-    await expect(grant.channels.listChats('team')).rejects.toMatchObject({
-      code: AGNES_ERRORS.CAPABILITY_DENIED,
-    })
-  } finally {
-    release()
-    await retiring
-  }
-  // Its shutdown, when it came, still had the grant; afterwards the grant is closed for good.
-  expect(seen.at(-1)).toMatchObject({ grant: true, connect: true, signal: false, closed: false })
-  denied(() => grant.assertCurrent())
-  expect(app.leases[1]?.closed).toBe(true)
-})
-
-it('stops a bundled app at once when a target drops its row, and starts it again when a later one keeps it', async () => {
-  const seen: Record<string, unknown>[] = []
-  let leases: { closed: boolean; context: BundledAppClientContext }[] = []
-  const app = await harness({ definition: recordingShutdown(seen, () => leases) })
-  leases = app.leases
-  // A target that keeps the row changes nothing.
-  await app.managed.retireDropped([{ id: SUPERAGENT.row }])
-  expect(seen).toEqual([])
-  expect(app.managed.statuses(SUPERAGENT.id).map((row) => row.state)).toEqual(['ready'])
-  // A target without the row stops the service before any publication, as a disable, with its grant usable.
-  await app.managed.retireDropped([{ id: 'ext:other/main' }, { id: SUPERAGENT.row, disabled: true }])
-  expect(seen).toEqual([{ reason: 'disable', grant: true, connect: true, signal: false, closed: false }])
-  expect(app.leases[0]?.closed).toBe(true)
-  await expect(app.handle.get()).rejects.toThrow()
-  // If the row stays after all (the target was not applied), the next publication starts the service again.
-  await app.managed.publish()
-  await app.handle.get()
-  expect(app.leases).toHaveLength(2)
-  expect(app.leases[1]?.closed).toBe(false)
-})
-
 it('leaves resources without the bundled-app grant to the publication', async () => {
   const judgment = await harness({ identity: JUDGMENT })
   await judgment.managed.retireDropped([])
   expect(await judgment.handle.get()).toBeDefined()
-})
-
-it('stops a package without the grant, and an upgraded bundled app, only when the publication retires them', async () => {
-  // A package without the grant whose row a target drops: the target's early stop leaves it running.
-  const seen: Record<string, unknown>[] = []
-  const judgment = await harness({ identity: JUDGMENT, definition: recordingShutdown(seen, () => []) })
-  await judgment.managed.retireDropped([{ id: 'ext:other/main' }])
-  expect(seen).toEqual([])
-  expect(judgment.managed.statuses(JUDGMENT.id).map((row) => row.state)).toEqual(['ready'])
-  await judgment.row.dispose()
-  await judgment.managed.publish('disable')
-  expect(seen.map((entry) => entry.reason)).toEqual(['disable'])
-
-  // A bundled app whose row the target keeps, as an upgrade does: it stops when the new generation's
-  // publication retires it, not before.
-  const upgraded: Record<string, unknown>[] = []
-  let leases: { closed: boolean; context: BundledAppClientContext }[] = []
-  const app = await harness({ definition: recordingShutdown(upgraded, () => leases) })
-  leases = app.leases
-  await app.managed.retireDropped([{ id: SUPERAGENT.row }])
-  expect(upgraded).toEqual([])
-  expect(app.leases[0]?.closed).toBe(false)
-  app.retire()
-  await app.managed.publish('upgrade')
-  expect(upgraded).toEqual([{ reason: 'upgrade', grant: true, connect: true, signal: false, closed: false }])
 })
 
 it('starts a service again on a publication with the same definitions once its failure backoff passed', async () => {

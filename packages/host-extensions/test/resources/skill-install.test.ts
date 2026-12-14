@@ -12,9 +12,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { discoverSkillRoot, skillRoots } from '@agnes/base'
-import { BUNDLED_SKILL_HELPER_REF, bundledPluginSource } from '@agnes/package-manager'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSkillInstaller, type SkillInstallAuthority } from '../../src/resources/skill-install.js'
 import type { SkillInstallInvocation } from '../../src/resources/skill-install-port.js'
@@ -363,105 +361,6 @@ describe('controlled Skill installer', () => {
       s.prepare({ action: 'prepare-bundle', sourceDirectory: s.source, scope: 'user', enable: true }),
     ).rejects.toThrow('SKILL_FILE_REFUSED')
   })
-  it.each(['workspace', 'user'] as const)(
-    'statically prepares authored instructions in %s and installs after exactly one content-bound confirmation',
-    async (scope) => {
-      const s = setup()
-      const input = {
-        action: 'prepare-content' as const,
-        name: 'math-teacher',
-        scope,
-        enable: true,
-        files: [
-          {
-            path: 'SKILL.md',
-            content: '---\nname: 数学老师skill\ndescription: Explain mathematics\n---\nTeach step by step.\n',
-          },
-          { path: 'references/examples.md', content: '# Examples\n1 + 1 = 2' },
-          { path: 'references/lesson.json', content: '{"answer":2}' },
-        ],
-      }
-      const helperSource = bundledPluginSource(BUNDLED_SKILL_HELPER_REF)
-      if (!helperSource) throw Error('missing shipped helper')
-      const helperDirectory = join(helperSource.root, helperSource.path)
-      const manifest = JSON.parse(readFileSync(join(helperDirectory, 'package.json'), 'utf8'))
-      expect(manifest.exports).toBe('./index.mjs')
-      const { createTools } = await import(pathToFileURL(join(helperDirectory, manifest.exports)).href)
-      const helperContext = { session: { depth: 0 }, signal: s.signal, skillInstall: { request: s.prepare } }
-      const create = createTools().find((tool: { name: string }) => tool.name === 'skill_helper_create')
-      const install = createTools().find((tool: { name: string }) => tool.name === 'skill_helper_install')
-      // Only the real controlled install port is supplied: no plugin manager, FS staging or exec port.
-      const { structured: p } = await create.execute(
-        { name: input.name, files: input.files, ...(scope === 'user' ? { scope } : {}) },
-        helperContext,
-      )
-      expect(p).toMatchObject({
-        state: 'prepared',
-        name: '数学老师skill',
-        description: 'Explain mathematics',
-        files: ['SKILL.md', 'references/examples.md', 'references/lesson.json'],
-        fileCount: 3,
-      })
-      expect(s.authority.ask).not.toHaveBeenCalled()
-      const first = input.files[0]
-      if (!first) throw Error('missing fixture document')
-      first.content = 'mutated after static validation'
-      await install.execute({ action: 'commit', proposalId: p.proposalId }, helperContext)
-      const result = await s.done(p.proposalId)
-      expect(result).toMatchObject({ state: 'ready', revision: p.revision, effective: 'next-turn' })
-      expect(s.authority.ask).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining('files ["SKILL.md","references/examples.md","references/lesson.json"]'),
-        p.digest,
-        expect.any(AbortSignal),
-      )
-      expect(vi.mocked(s.authority.ask).mock.calls[0]?.[0]).toContain('Explain mathematics')
-      const installed =
-        scope === 'workspace'
-          ? join(s.workspace, '.agh', 'skills', 'math-teacher')
-          : join(s.home, 'skills', 'math-teacher')
-      expect(readdirSync(installed).sort()).toEqual(['SKILL.md', 'references'])
-      expect(readFileSync(join(installed, 'SKILL.md'), 'utf8')).toContain('Teach step by step.')
-      const installedRoot = skillRoots({
-        workspaceRoot: s.workspace,
-        agnesHomeDir: s.home,
-        osHomeDir: s.home,
-      }).find((root) => root.rootKey === (scope === 'workspace' ? 'workspace-agnes' : 'user-agnes'))
-      if (!installedRoot) throw Error('missing fixture root')
-      const scan = await discoverSkillRoot(
-        {
-          async list(path) {
-            return readdirSync(path, { withFileTypes: true }).map((entry) => ({
-              name: entry.name,
-              kind: entry.isDirectory() ? ('dir' as const) : ('file' as const),
-            }))
-          },
-          async stat(path) {
-            const { statSync } = await import('node:fs')
-            const value = statSync(path)
-            return { kind: value.isDirectory() ? 'dir' : 'file', size: value.size, mtimeMs: value.mtimeMs }
-          },
-          async read(path) {
-            return readFileSync(path)
-          },
-        },
-        installedRoot,
-      )
-      expect(scan.ok && scan.candidates).toEqual([
-        expect.objectContaining({ name: p.name, revision: p.revision }),
-      ])
-      expect(
-        JSON.parse(readFileSync(join(s.root, 'receipts', `${p.proposalId}.json`), 'utf8')).origin,
-      ).toMatchObject({
-        sessionKey: 'session',
-        packageId: '@fixture/install',
-        snapshotId: 'snapshot',
-        toolUseId: 'tool',
-      })
-      expect(
-        JSON.parse(readFileSync(join(s.root, 'receipts', `${p.proposalId}.json`), 'utf8')).review,
-      ).toMatchObject({ principalId: 'local-user', digest: p.digest, at: expect.any(String) })
-    },
-  )
 
   it.each([
     ['missing description', '---\nname: demo\n---\nBody', 'SKILL.md'],

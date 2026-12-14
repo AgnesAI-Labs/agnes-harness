@@ -1,6 +1,5 @@
 import type { ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
-import type { LspSessions } from '../../../lsp/src/registry.js'
 import type { FileChangeRecorder } from '../file-change.js'
 import { failureCode, fsFailure } from '../guards/feedback.js'
 import { missingPathFailure } from '../guards/missing-path.js'
@@ -20,7 +19,6 @@ import {
   refusalCode,
   replaceOneByOne,
 } from './hidden-paragraphs.js'
-import { withLspNote } from './lsp-note.js'
 import { isBinary, MAX_READ_BYTES } from './read.js'
 import { EditParams } from './schemas.js'
 
@@ -30,7 +28,7 @@ const enc = new TextEncoder()
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions) {
+export function createEditTool(record?: FileChangeRecorder) {
   return defineTool({
     name: 'edit',
     description:
@@ -253,7 +251,7 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions) {
           details: { path: args.path, bytes: enc.encode(text).byteLength },
         }
       })
-      return wrote.text === undefined ? result : withLspNote(lsp, ctx, abs, wrote.text, result)
+      return result
     },
   })
 }

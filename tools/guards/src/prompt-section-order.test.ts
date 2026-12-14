@@ -40,7 +40,7 @@ const root = repoRoot()
 const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   id: string
   order: number
-  owner: 'code' | 'base' | 'core' | 'superagent' | 'knowledge'
+  owner: 'code' | 'base' | 'core'
 }> = [
   // packages/core/src/request/envelope.ts's UNTRUSTED_RULE_SECTION. Prepended ahead of every sorted
   // section rather than sorted in with them, but it still occupies order 0 in the same numbering
@@ -54,7 +54,6 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'core:computer-use-model', order: 111, owner: 'core' },
   // Live repository guidance supplied by the official context-rules extension.
   { id: 'core:child-receipts', order: 112, owner: 'core' },
-  { id: 'workflow:receipts', order: 113, owner: 'base' },
   // packages/core/src/execution/turn/turn-limits.ts: a live note, delivered at the tail.
   { id: 'core:turn-limits', order: 114, owner: 'core' },
   { id: 'tools-available', order: 115, owner: 'code' },
@@ -63,32 +62,17 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'core:unattended-run', order: 116, owner: 'core' },
   // The jobs extension's live note naming background jobs that ended since the model was told.
   { id: 'jobs:completed', order: 117, owner: 'base' },
-  // The MCP search extension's live note naming configured servers still connecting or failed.
-  { id: 'mcp:readiness', order: 118, owner: 'base' },
-  { id: 'mcp:tool-review', order: 119, owner: 'base' },
   { id: 'agents-md', order: 120, owner: 'base' },
   { id: 'core:permissions', order: 121, owner: 'core' },
   { id: 'core:session-rules', order: 122, owner: 'core' },
-  // The knowledge base plugin's live note: titles of the workspace's trusted sources.
-  { id: 'knowledge:index', order: 123, owner: 'knowledge' },
   { id: 'memory:index', order: 131, owner: 'core' },
   { id: 'coding-doctrine', order: 130, owner: 'code' },
   { id: 'code-doctrine', order: 140, owner: 'code' },
   { id: 'tools:sdk', order: 150, owner: 'code' },
   { id: 'core:deferred-tools', order: 155, owner: 'core' },
-  { id: 'skills', order: 160, owner: 'base' },
-  { id: 'plan-mode', order: 162, owner: 'base' },
-  { id: 'persistent-goal', order: 164, owner: 'base' },
-  { id: 'clock', order: 166, owner: 'base' },
   { id: 'core:context-permission', order: 167, owner: 'core' },
-  { id: 'session-query', order: 168, owner: 'base' },
-  // The knowledge base plugin's fixed rules for answering from its results.
-  { id: 'knowledge', order: 169, owner: 'knowledge' },
   { id: 'channel-style', order: 170, owner: 'code' },
   // packages/core/src/loop/request-options.ts: a loop's own system text, after everything else.
-  // packages/superagent's context hook: its prompt section after channel style, and its one live note right after it.
-  { id: 'superagent:policy', order: 180, owner: 'superagent' },
-  { id: 'superagent-notices', order: 181, owner: 'superagent' },
   { id: 'loop:system', order: 1000, owner: 'core' },
   // A context hook's additionalContext travels as a tail note, not a section.
 ]
@@ -147,35 +131,6 @@ describe('prompt section order table has one claimant per order, across both con
     for (const s of CANONICAL_PROMPT_SECTIONS)
       if (s.owner === 'base') expect(seenBaseIds.has(s.id), s.id).toBe(true)
   })
-
-  // Plugin packages that register context-hook sections: each may write only the rows the table
-  // gives it, at their orders, and must keep writing every one of them.
-  it.each([
-    ['superagent', 'packages/superagent/src'],
-    ['knowledge', 'packages/knowledge/src'],
-  ] as const)(
-    'packages/%s registers its context-hook sections at the orders the table gives them',
-    (owner, dir) => {
-      const byId = new Map(CANONICAL_PROMPT_SECTIONS.map((s) => [s.id, s]))
-      const seen = new Set<string>()
-      for (const f of listSourceFiles(join(root, dir))) {
-        if (isTestFile(f)) continue
-        const text = readFileSync(f, 'utf8')
-        if (!/hooks\.register\(\s*['"]context['"]/.test(text)) continue
-        for (const { id, order } of extract(HOOK_SECTION_RE, text)) {
-          const row = byId.get(id)
-          expect(
-            row?.owner,
-            `${relative(root, f)} writes section '${id}' that the table does not give it`,
-          ).toBe(owner)
-          expect(order, `${relative(root, f)} writes '${id}' at order ${order}`).toBe(row?.order)
-          seen.add(id)
-        }
-      }
-      for (const s of CANONICAL_PROMPT_SECTIONS)
-        if (s.owner === owner) expect(seen.has(s.id), s.id).toBe(true)
-    },
-  )
 
   it('every literal section in packages/core/src claims its canonical row', () => {
     const byId = new Map(CANONICAL_PROMPT_SECTIONS.map((s) => [s.id, s]))

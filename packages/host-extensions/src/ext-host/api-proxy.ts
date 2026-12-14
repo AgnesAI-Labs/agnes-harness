@@ -76,9 +76,6 @@ export function buildExtensionAPI(input: Options): ExtensionAPI {
     packageIdentity: input.packageIdentity,
     packageVersion: input.packageVersion,
     ...(input.executionBinding ? { executionBinding: input.executionBinding } : {}),
-    ...(input.trust === 'builtin' && input.hostGrants?.computerUse
-      ? { executionDomain: 'host-computer-use' as const }
-      : {}),
   })
   const log = Object.freeze({
     debug: input.log.debug.bind(input.log),

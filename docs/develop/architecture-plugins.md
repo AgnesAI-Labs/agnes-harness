@@ -204,7 +204,7 @@ Feedback is the first feature on this path: one provider per profile, a new inst
 
 Intelligent UI is a generation-scoped, single provider per session. Host and the official plugin share the kind token from `@agnes/intelligent-ui-contract`. Tools bind it with `providers.bindOwn`. User actions and reads enter through the session port, which admits the authenticated actor and resolves SC1 delivery from the durable action fact. Result keys stay exact (`ui-result:`).
 
-UI data sources are a separate kind, `ui-data-source`, from that same contract package. Cardinality is multi, instance scope is request, and scope is generation. A session binds one source by provider id. The kind is its own token, and its ports stay empty. The rules are in [UI data sources](intelligent-ui.md#ui-data-sources).
+UI data sources are a separate kind, `ui-data-source`, from that same contract package. Cardinality is multi, instance scope is request, and scope is generation. A session binds one source by provider id. The kind is its own token, and its ports stay empty. The rules are in UI data sources.
 
 Git worktrees are one workspace-scoped provider for each canonical workspace. Host and the bundled subagent share `gitWorktreeKind` from `@agnes/git-worktree-contract`. Host registers that provider; plugins cannot. The subagent binds it with `providers.bindOwn` during a tool call. Git metadata stays in host-infrastructure, and the subagent does not receive a shell or argv port.
 

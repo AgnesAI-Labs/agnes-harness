@@ -28,6 +28,7 @@ docs.confined = {
   sandbox: { level: 'L1', required: true, on_unavailable: 'deny' },
 }
 docs.default = { name: 'default', extends: 'standard' }
+docs.alt = { name: 'alt', extends: 'standard' }
 const recipes = Object.keys(docs).filter((name) => !name.startsWith('permission-'))
 
 const roots: string[] = []
@@ -58,20 +59,20 @@ const startRow = async (session: { scan: (q: object) => Promise<Array<{ data: un
 describe('a session opens under a recipe and a permission, and keeps both', () => {
   it('runs ptc under read-only, records it, and restores it when reopened', async () => {
     const { host, dataDir, options } = await open()
-    const session = await host.createSession({ cwd: dataDir, preset: 'ptc', permission: 'read-only' })
+    const session = await host.createSession({ cwd: dataDir, preset: 'standard', permission: 'read-only' })
     const key = session.key
-    expect(session.preset.name).toBe('ptc')
+    expect(session.preset.name).toBe('standard')
     expect(session.preset.permission).toBe('read-only')
     expect(session.toolPolicy().id).toBe('read-only')
     await expect(session.setYolo(true, session.d.actor)).rejects.toThrow('requires a new session')
     expect(session.yolo).toBe(false)
-    expect(await startRow(session)).toMatchObject({ preset: 'ptc', permission: 'read-only' })
+    expect(await startRow(session)).toMatchObject({ preset: 'standard', permission: 'read-only' })
     await session.close()
     await host.close()
     // A fresh host and no options: the recorded level, not the default, decides.
     const second = (await createTestHost(options)).host
     const reopened = await second.createSession({ key, cwd: dataDir })
-    expect(reopened.preset.name).toBe('ptc')
+    expect(reopened.preset.name).toBe('standard')
     expect(reopened.preset.permission).toBe('read-only')
     expect(reopened.toolPolicy().id).toBe('read-only')
     await reopened.close()
@@ -79,7 +80,7 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
   })
 
   it.each(
-    ['standard', 'minimal', 'ptc'].flatMap((preset) =>
+    ['standard'].flatMap((preset) =>
       (['read-only', 'workspace-write', 'full-access'] as const).map((permission) => ({
         preset,
         permission,
@@ -126,7 +127,7 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
         }
         const before = session.permissionContext
         await session.setPreset(
-          host.validatePresetSwitch(preset === 'standard' ? 'minimal' : 'standard', session.key).view,
+          host.validatePresetSwitch(preset === 'standard' ? 'alt' : 'standard', session.key).view,
         )
         expect(session.permissionContext).toMatchObject({
           policy: permission,
@@ -143,7 +144,11 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
   it('binds a cold resume to the requested lower tool policy and restores the original next time', async () => {
     const { host, dataDir } = await open()
     try {
-      const session = await host.createSession({ cwd: dataDir, preset: 'ptc', permission: 'workspace-write' })
+      const session = await host.createSession({
+        cwd: dataDir,
+        preset: 'standard',
+        permission: 'workspace-write',
+      })
       const key = session.key
       const originalToolPolicy = session.toolPolicy().id
       const request = { key, cwd: dataDir, permission: 'read-only', resumePermission: 'local-test-turn' }
@@ -187,7 +192,7 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
 
   it('refuses to reopen a stored session under another level instead of ignoring the request', async () => {
     const { host, dataDir, options } = await open()
-    const session = await host.createSession({ cwd: dataDir, preset: 'ptc', permission: 'full-access' })
+    const session = await host.createSession({ cwd: dataDir, preset: 'standard', permission: 'full-access' })
     const key = session.key
     await session.close()
     await host.close()
@@ -204,30 +209,12 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
     await second.close()
   })
 
-  it('reopens a session that switched to a recipe fixing its own permission', async () => {
-    const { host, dataDir, options } = await open()
-    const session = await host.createSession({
-      cwd: dataDir,
-      preset: 'standard',
-      permission: 'workspace-write',
-    })
-    const key = session.key
-    await session.setPreset(host.validatePresetSwitch('standard-windows', key).view)
-    await session.close()
-    await host.close()
-    const second = (await createTestHost(options)).host
-    const reopened = await second.createSession({ key, cwd: dataDir })
-    expect(reopened.preset.name).toBe('standard-windows')
-    await reopened.close()
-    await second.close()
-  })
-
   it('follows the deployment permission for real recipes, including a recipe named default', async () => {
     const { host, dataDir } = await open()
     const cases = [
       ['default', 'workspace-write'],
-      ['ptc', 'workspace-write'],
-      ['minimal', 'workspace-write'],
+      ['standard', 'workspace-write'],
+      ['alt', 'workspace-write'],
     ] as const
     for (const [preset, permission] of cases) {
       const session = await host.createSession({ key: `recipe-${preset}`, cwd: dataDir, preset })
@@ -253,7 +240,7 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
     'keeps %s across a recipe switch and refuses a live level change through Host',
     async (permission) => {
       const { host, dataDir, options } = await open()
-      const session = await host.createSession({ cwd: dataDir, preset: 'ptc', permission })
+      const session = await host.createSession({ cwd: dataDir, preset: 'standard', permission })
       const key = session.key
       const next = host.validatePresetSwitch('standard', key)
       expect(next.permission).toBe(permission)
@@ -294,12 +281,12 @@ describe('sessionSelection', () => {
   const profile = { presets: { default: 'standard', allowed: [] } } as unknown as ResolvedProfile
   it('lets a child inherit both from its parent', () => {
     expect(
-      sessionSelection(profile, { parent: { name: 'ptc', permission: 'read-only' }, preset: 'minimal' }),
-    ).toEqual({ name: 'ptc', permission: 'read-only' })
+      sessionSelection(profile, { parent: { name: 'standard', permission: 'read-only' }, preset: 'alt' }),
+    ).toEqual({ name: 'standard', permission: 'read-only' })
   })
   it('uses the deployment default for an omitted permission whether or not a recipe is named', () => {
-    expect(sessionSelection(profile, { preset: 'ptc', defaultPermission: 'read-only' })).toEqual({
-      name: 'ptc',
+    expect(sessionSelection(profile, { preset: 'standard', defaultPermission: 'read-only' })).toEqual({
+      name: 'standard',
       fallback: 'read-only',
     })
     expect(sessionSelection(profile, {})).toEqual({ name: 'standard', fallback: 'workspace-write' })
@@ -314,9 +301,13 @@ describe('sessionSelection', () => {
   })
   it('turns the follow-default marker into the deployment default and refuses unknown levels', () => {
     expect(
-      sessionSelection(profile, { preset: 'ptc', permission: 'default', defaultPermission: 'read-only' }),
-    ).toEqual({ name: 'ptc', fallback: 'read-only' })
-    expect(() => sessionSelection(profile, { preset: 'ptc', permission: 'root' })).toThrow(
+      sessionSelection(profile, {
+        preset: 'standard',
+        permission: 'default',
+        defaultPermission: 'read-only',
+      }),
+    ).toEqual({ name: 'standard', fallback: 'read-only' })
+    expect(() => sessionSelection(profile, { preset: 'standard', permission: 'root' })).toThrow(
       'unknown permission',
     )
   })
@@ -376,7 +367,11 @@ it.each(['read-only', 'workspace-write'] as const)(
   async (permission) => {
     const { host, dataDir } = await open()
     try {
-      const original = await host.createSession({ cwd: dataDir, preset: 'ptc', permission: 'full-access' })
+      const original = await host.createSession({
+        cwd: dataDir,
+        preset: 'standard',
+        permission: 'full-access',
+      })
       const key = original.key
       await original.close()
       const scoped = await host.createSession({
@@ -396,7 +391,11 @@ it.each(['read-only', 'workspace-write'] as const)(
 it('closes an acquired writer after a cold permission retirement read fails and retries on the same Host', async () => {
   const { host, dataDir } = await open()
   try {
-    const initial = await host.createSession({ cwd: dataDir, preset: 'ptc', permission: 'workspace-write' })
+    const initial = await host.createSession({
+      cwd: dataDir,
+      preset: 'standard',
+      permission: 'workspace-write',
+    })
     const key = initial.key,
       receipt = 'cold-recovery-fixture'
     const storage = initial.d.log.storage

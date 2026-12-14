@@ -49,8 +49,6 @@ describe('unattended run policy', () => {
     expect(policy).toContain('submit the tool call to the configured permission policy')
     expect(policy).toContain('required tool or capability is unavailable')
     expect(policy).toContain('stop and report the missing capability')
-    expect(policy).toContain('Do not repeatedly call tool_search or tool_describe')
-    expect(policy).toContain('search session history for a workaround')
   })
 
   it('places the stop conditions before completion of clear, reversible work', () => {

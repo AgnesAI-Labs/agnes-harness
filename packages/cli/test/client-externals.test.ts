@@ -5,7 +5,7 @@ import { CLIENT_PLATFORM_IMPORTS } from '@agnes/protocol'
 import { build } from 'esbuild'
 import { expect, it } from 'vitest'
 import { assertClientExternals, clientImportMap } from '../../../tools/web-client-externals.mjs'
-import { copyBundledExamples, copyBundledPlugins } from '../tools/build-local.js'
+import { copyBundledExamples } from '../tools/build-local.js'
 import { checkPackagedClientModules } from '../tools/client-module-check.js'
 
 it.each(['@agnes/web-ui', '@agnes/web-client', 'react/jsx-runtime'])(
@@ -57,7 +57,6 @@ it('ships client packages whose external imports all resolve, and refuses a brok
   try {
     const imports = clientImportMap()
     for (const specifier of CLIENT_PLATFORM_IMPORTS) expect(imports[specifier]).toBeTruthy()
-    await copyBundledPlugins(output)
     await copyBundledExamples(output)
     const payload = join(output, 'synthetic-client')
     await mkdir(join(payload, 'client/assets/textures'), { recursive: true })

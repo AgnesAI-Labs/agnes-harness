@@ -29,60 +29,6 @@
       "consumers": ["packages/web-ui"]
     },
     {
-      "name": "@hyzyla/pdfium",
-      "version": "2.1.13",
-      "license": "MIT",
-      "source": "https://github.com/hyzyla/pdfium",
-      "purpose": "Bundle PDF text extraction and rasterization into the document-reader plugin.",
-      "rationale": "Ships a platform-independent WASM engine without Office or native Node addons.",
-      "consumers": ["packages/package-manager/bundled-plugins/document-reader"]
-    },
-    {
-      "name": "@tesseract.js-data/chi_sim",
-      "version": "1.0.0",
-      "license": "MIT (npm packaging); Apache-2.0 (upstream traineddata)",
-      "source": "https://github.com/naptha/tessdata",
-      "purpose": "Bundle a local Chinese/English OCR model in the document-reader plugin.",
-      "rationale": "Allows offline scanned-document reading without sending documents to an OCR service.",
-      "consumers": ["packages/package-manager/bundled-plugins/document-reader"]
-    },
-    {
-      "name": "@tesseract.js-data/eng",
-      "version": "1.0.0",
-      "license": "MIT (npm packaging); Apache-2.0 (upstream traineddata)",
-      "source": "https://github.com/naptha/tessdata",
-      "purpose": "Bundle an optional local English OCR model in the document-reader plugin.",
-      "rationale": "Provides language selection using the same offline worker and asset packaging.",
-      "consumers": ["packages/package-manager/bundled-plugins/document-reader"]
-    },
-    {
-      "name": "tesseract-wasm",
-      "version": "0.11.0",
-      "license": "BSD-2-Clause",
-      "source": "https://github.com/robertknight/tesseract-wasm",
-      "purpose": "Bundle SIMD and fallback OCR WASM engines in the document-reader plugin.",
-      "rationale": "Runs OCR inside a cancellable Node worker with identical Windows and macOS code.",
-      "consumers": ["packages/package-manager/bundled-plugins/document-reader"]
-    },
-    {
-      "name": "word-extractor",
-      "version": "1.0.4",
-      "license": "MIT",
-      "source": "https://github.com/morungos/node-word-extractor",
-      "purpose": "Bundle DOC and DOCX plain-text extraction in the document-reader plugin.",
-      "rationale": "Covers legacy Word files without invoking a platform-specific Office executable.",
-      "consumers": ["packages/package-manager/bundled-plugins/document-reader"]
-    },
-    {
-      "name": "yauzl",
-      "version": "3.4.0",
-      "license": "MIT",
-      "source": "https://github.com/thejoshwolfe/yauzl",
-      "purpose": "Bundle bounded ZIP metadata inspection and selected-entry reading in the document-reader plugin.",
-      "rationale": "Reads archive bytes without extracting user-selected paths onto disk.",
-      "consumers": ["packages/package-manager/bundled-plugins/document-reader"]
-    },
-    {
       "name": "@biomejs/biome",
       "version": "2.5.12",
       "license": "MIT OR Apache-2.0",
@@ -108,11 +54,7 @@
       "purpose": "Type declarations for React 18 used by the web workbench and the web-client module author API.",
       "rationale": "Type-only companion of the pinned react dependency; same version line.",
       "consumers": [
-        "packages/judgment-ui",
-        "packages/package-manager/bundled-plugins/browser",
-        "packages/package-manager/bundled-plugins/goal-ui",
         "packages/resource-control-web",
-        "packages/superagent-ui",
         "packages/web",
         "packages/web-admin",
         "packages/web-client",
@@ -130,8 +72,6 @@
       "purpose": "Type declarations for react-dom 18 used by the web workbench and web-client.",
       "rationale": "Type-only companion of the pinned react-dom dependency; same version line.",
       "consumers": [
-        "packages/judgment-ui",
-        "packages/superagent-ui",
         "packages/web",
         "packages/web-admin",
         "packages/web-client",
@@ -140,15 +80,6 @@
         "packages/web-ui",
         "packages/web-units"
       ]
-    },
-    {
-      "name": "@types/turndown",
-      "version": "5.0.6",
-      "license": "MIT",
-      "source": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/turndown",
-      "purpose": "Type declarations for the Turndown HTML-to-Markdown converter.",
-      "rationale": "Keeps the public-page rendering integration checked against the installed Turndown API.",
-      "consumers": ["packages/base", "packages/knowledge"]
     },
     {
       "name": "@types/ws",
@@ -245,15 +176,6 @@
       "purpose": "Accessible DOM queries and user interaction events for frontend component tests.",
       "rationale": "Verifies the run-status capsule through rendered labels, focus and controls in the existing DOM test environment.",
       "consumers": ["."]
-    },
-    {
-      "name": "playwright-core",
-      "version": "1.63.0",
-      "license": "Apache-2.0",
-      "source": "https://github.com/microsoft/playwright",
-      "purpose": "Build-time source of the complete Playwright runtime copied into the browser plugin distribution, where it operates session-isolated pages shared by AGH tools and the workbench.",
-      "rationale": "Declared as a development dependency for packaging; the copied runtime and its licenses ship with the plugin and retain the pinned engine and CDP support.",
-      "consumers": ["packages/package-manager/bundled-plugins/browser"]
     }
   ]
 }

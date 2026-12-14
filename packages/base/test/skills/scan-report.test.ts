@@ -8,7 +8,7 @@ import {
   type SkillFs,
   type SkillRoot,
   skillRoots,
-} from '../../extensions/skills/src/discover.js'
+} from '../../src/skills/discover.js'
 
 // Native spellings, as `skillRoots` resolves and `discoverSkillRoot` joins them on this platform.
 const custom = resolve('/private/secret-custom')

@@ -152,9 +152,9 @@ describe('context hook wire prefix', () => {
           '@agnes/base': {
             ecosystem: {
               ...baseEcosystem,
-              'agnes/hooks-runner':
-                (_init: Parameters<(typeof baseEcosystem)['agnes/hooks-runner']>[0]) =>
-                (api: Parameters<ReturnType<(typeof baseEcosystem)['agnes/hooks-runner']>>[0]) =>
+              'agnes/context-rules':
+                (_init: Parameters<(typeof baseEcosystem)['agnes/context-rules']>[0]) =>
+                (api: Parameters<ReturnType<(typeof baseEcosystem)['agnes/context-rules']>>[0]) =>
                   api.registerHook('context', () => {
                     hookCalls++
                     return { additionalContext: contextText }

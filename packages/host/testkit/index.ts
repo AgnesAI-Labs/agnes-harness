@@ -2,13 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ScriptedProvider } from '@agnes/ai/testkit'
-import {
-  ecosystem as BASE_ECOSYSTEM,
-  isolatedEcosystem as BASE_ISOLATED_ECOSYSTEM,
-  buildCompactionPlan,
-  defaultLoopPlugin,
-  isMemoryPreEffectRefusal,
-} from '@agnes/base'
+import { ecosystem as BASE_ECOSYSTEM, buildCompactionPlan, defaultLoopPlugin } from '@agnes/base'
 import type {
   ApprovalAnswer,
   ApprovalRequest,
@@ -332,9 +326,7 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
               subagent: { ...(BASE_PRESET.subagent ?? {}), tree_budget_credits: o.treeBudgetCredits },
             },
     },
-    isMemoryPreEffectRefusal,
     ecosystem: BASE_ECOSYSTEM,
-    isolatedEcosystem: BASE_ISOLATED_ECOSYSTEM,
     buildCompactionPlan,
   }
   Object.assign(testSeams(base), {

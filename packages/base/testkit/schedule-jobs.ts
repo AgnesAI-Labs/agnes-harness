@@ -1,4 +1,4 @@
-import type { ScheduleJobs } from '../extensions/schedule/src/catalog.js'
+import type { ScheduleJobs } from '../src/schedule/catalog.js'
 
 /** A queued job as the schedule catalog sees it. `payload` and `schedule` are JSON strings, like the SQL row. */
 export type MemoryScheduleJob = {

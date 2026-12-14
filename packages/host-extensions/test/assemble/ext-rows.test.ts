@@ -9,9 +9,8 @@ import {
   EXT_ROW_MOUNT_REVISION,
 } from '../../src/assemble/ext-rows.js'
 
-it('keeps the early Skills hook rank when Skills is also an ordinary builtin row id', () => {
-  expect(BUILTIN_HOOK_RANKS.get('ext:agnes/skills')).toBe(0)
-  expect(BUILTIN_HOOK_RANKS.get('ext:agnes/tools-core')).toBe(1)
+it('ranks every builtin row id, tools-core first', () => {
+  expect(BUILTIN_HOOK_RANKS.get('ext:agnes/tools-core')).toBe(0)
   expect(BUILTIN_HOOK_RANKS.size).toBe(EXT_ROW_EXTENSION_IDS.size)
 })
 
@@ -172,7 +171,7 @@ describe('composeExtensionRowTarget', () => {
     })
   const live = () =>
     buildRuntimeTarget({
-      rows: [row('examples/third-party'), row('ext:agnes/skills'), row('ext:agnes/tools-core')],
+      rows: [row('examples/third-party'), row('ext:agnes/privacy'), row('ext:agnes/tools-core')],
       resources: { mcp: [], skills: { probe: 'live-resource' } },
       resourceRevision: 'b'.repeat(64),
       compositeRevision: 'c'.repeat(64),
@@ -203,7 +202,7 @@ describe('composeExtensionRowTarget', () => {
       mountRevision: 'test',
     })
     const published = buildRuntimeTarget({
-      rows: [replacement, row('ext:agnes/skills')],
+      rows: [replacement, row('ext:agnes/privacy')],
       resources: { mcp: [], skills: {} },
       resourceRevision: 'b'.repeat(64),
       compositeRevision: 'c'.repeat(64),

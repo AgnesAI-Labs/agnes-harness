@@ -107,15 +107,26 @@ describe('the shipped presets, loaded from disk', () => {
     }
   })
 
-  // `claw` says `sandbox.required: true`, and the whole meaning of that word is that the host will
-  // not open a session when the platform cannot provide it: an unattended run has no operator to
-  // notice that the isolation it assumed is missing. The recipe declaring the key is one claim; the
-  // host acting on it is the other, and only this one is evidence.
-  it('refuses to open claw on a platform that cannot provide L1, and opens explicit full-access on the same one', async () => {
+  // A recipe that says `sandbox.required: true` must not open when the platform cannot provide the
+  // isolation. No shipped recipe declares it, so a fixture recipe carries the claim through the
+  // real assembly.
+  it('refuses to open a sandbox-required recipe on a platform that cannot provide L1, and opens explicit full-access on the same one', async () => {
     const dataDir = tmp()
-    const t = await hostFor(dataDir, 'claw', { 'sandbox.l1': 'unavailable' })
+    const t = await createTestHost({
+      dataDir,
+      presets: {
+        ...(codePresets as Record<string, PresetDoc>),
+        confined: { name: 'confined', extends: 'standard', sandbox: { required: true } },
+      },
+      packages: {
+        '@agnes/base': { presets: basePresets as Record<string, PresetDoc> },
+        '@agnes/code': { runtimes },
+      },
+      allowed: [...RECIPES, 'confined'],
+      platformCaps: { 'sandbox.l1': 'unavailable' },
+    })
     try {
-      await expect(t.host.createSession({ cwd: dataDir, preset: 'claw' })).rejects.toMatchObject({
+      await expect(t.host.createSession({ cwd: dataDir, preset: 'confined' })).rejects.toMatchObject({
         code: 'E_PRESET_UNSUPPORTED',
         detail: { capability: 'sandbox.l1' },
       })

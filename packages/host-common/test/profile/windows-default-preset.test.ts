@@ -13,7 +13,7 @@ describe('Windows builtin default preset selection', () => {
     const profile = await resolveProfile({ builtin: 'local-dev' }, env(os))
     expect(profile.presets).toEqual({
       default: 'standard',
-      allowed: os === 'win32' ? ['standard', 'standard-windows', 'minimal'] : ['standard', 'minimal', 'ptc'],
+      allowed: ['standard'],
     })
     // The permission is its own choice and does not change with the platform.
     expect(profile.permissions).toEqual({
@@ -32,7 +32,7 @@ describe('Windows builtin default preset selection', () => {
     const profile = await resolveProfile(inputs, env('win32'))
     expect(profile.presets).toEqual({
       default: 'standard',
-      allowed: ['standard', 'minimal', 'ptc'],
+      allowed: ['standard'],
       ...presets,
     })
     expect(inputs).toEqual(before)
@@ -48,7 +48,7 @@ describe('Windows builtin default preset selection', () => {
     )
     expect(profile.presets).toEqual({
       default: 'standard',
-      allowed: ['standard', 'standard-windows', 'minimal'],
+      allowed: ['standard'],
     })
   })
   it('does not change enterprise defaults or waive workspace verification', async () => {

@@ -221,19 +221,9 @@ describe('dbh M-14 (second source): daemon composition via runAgnesd with the re
     // Control: the daemon's own scope profile is served.
     const ownProfile = await call({ profile: 'enterprise' })
     expect(ownProfile).toMatchObject({ ok: { packages: expect.any(Array) } })
-    // Default packages must respect this profile's ceiling instead of preventing daemon boot.
+    // No package ships enabled by default.
     if (!('ok' in ownProfile)) throw new Error('Enterprise package inventory unavailable')
-    expect((ownProfile.ok as PackageListResult).packages.map((pkg) => pkg.id)).toEqual([
-      '@agnes/conversation-ui',
-      '@agnes/deliverables-ui',
-      '@agnes/document-reader',
-      '@agnes/goal-ui',
-      '@agnes/interaction-ui',
-      '@agnes/mcp-helper',
-      '@agnes/navigation-ui',
-      '@agnes/plugin-helper',
-      '@agnes/skill-helper',
-    ])
+    expect((ownProfile.ok as PackageListResult).packages.map((pkg) => pkg.id)).toEqual([])
 
     const r = await run(['package', 'status'], { AGNES_PROFILE: 'enterprise' })
     const sent = { profile: r.sent[0]?.[1] }

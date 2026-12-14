@@ -3,12 +3,9 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { isSkillBundleIgnored, skillBundleFileKind } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
-import { collectSkillFiles } from '../../extensions/skills/src/assets.js'
-import type { SkillFs } from '../../extensions/skills/src/discover.js'
-import {
-  collectPackageSkillFiles,
-  decodePackageSkillFiles,
-} from '../../extensions/skills/src/package-assets.js'
+import { collectSkillFiles } from '../../src/skills/assets.js'
+import type { SkillFs } from '../../src/skills/discover.js'
+import { collectPackageSkillFiles, decodePackageSkillFiles } from '../../src/skills/package-assets.js'
 
 describe('Skill attachment canonical path boundaries', () => {
   it('roundtrips real package attachments and rejects damaged private transport', async () => {

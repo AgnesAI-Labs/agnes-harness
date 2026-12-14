@@ -1,37 +1,24 @@
 import type { Disposer, ToolDef } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
 import { type ShellJobs, standaloneShellJobs } from '../../jobs/src/registry.js'
-import { type LspSessions, standaloneLsp } from '../../lsp/src/registry.js'
 import { type FileChangeRecorder, fileChangeReceipt } from './file-change.js'
 import { withStaleWriteHint } from './guards/feedback.js'
 import { forgetShellActivity } from './guards/observed.js'
 import { createEditTool, editTool } from './tools/edit.js'
-import { memoryDeleteTool } from './tools/memory-delete.js'
-import { memoryRecallTool } from './tools/memory-recall.js'
 import { readTool } from './tools/read.js'
 import { createShellTool, shellTool } from './tools/shell.js'
-import { todoTool, updatePlanTool } from './tools/todo.js'
 import { createWriteTool, writeTool } from './tools/write.js'
 
 // Keep this list in manifest registration order for the public schema snapshots.
-export const TOOLS_CORE: readonly ToolDef[] = [
-  readTool,
-  withStaleWriteHint(writeTool),
-  editTool,
-  shellTool,
-  todoTool,
-  updatePlanTool,
-  memoryRecallTool,
-  memoryDeleteTool,
-]
+export const TOOLS_CORE: readonly ToolDef[] = [readTool, withStaleWriteHint(writeTool), editTool, shellTool]
 
 // The placeholder the shell tool puts at the head of its argv, re-exported so the deployment's
 // sandbox implementation can substitute an interpreter for it without importing a tool module.
+export { ripgrepPath } from './rg-path.js'
 export { SHELL_SENTINEL } from './tools/shell.js'
 
 export function createToolsCoreExtension(
   jobs: ShellJobs = standaloneShellJobs,
-  lsp: LspSessions = standaloneLsp,
   preset: Record<string, unknown> = {},
 ) {
   const observationMs = (preset.tools as { shell_observation_ms?: number } | undefined)?.shell_observation_ms
@@ -44,13 +31,9 @@ export function createToolsCoreExtension(
       }
       const tools = [
         readTool,
-        withStaleWriteHint(createWriteTool(record, lsp)),
-        createEditTool(record, lsp),
+        withStaleWriteHint(createWriteTool(record)),
+        createEditTool(record),
         createShellTool(jobs, observationMs),
-        todoTool,
-        updatePlanTool,
-        memoryRecallTool,
-        memoryDeleteTool,
       ]
       const disposers = tools.map((t) => plugin.tools.register(t))
       disposers.push(

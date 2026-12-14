@@ -142,59 +142,6 @@ it('shares the system prefix across two sessions in the same workspace', async (
   }
 })
 
-it.each(['standard', 'hybrid', 'code'] as const)(
-  'sends the real prompt operation SDK only in the %s tier',
-  async (disclosure) => {
-    const dataDir = scratch()
-    const provider = fakeProvider([textTurn('done')], HOST_PARSER_VERSION)
-    const { host } = await createTestHost({
-      dataDir,
-      provider,
-      packageDirs: {
-        '@agnes/base': fileURLToPath(new URL('../../../../../base/', import.meta.url)),
-        '@agnes/code': CODE_PACKAGE_DIR,
-      },
-      packages: { '@agnes/code': { operations } },
-      // standard deliberately traverses the test host's actual default preset.
-      ...(disclosure === 'standard'
-        ? {}
-        : {
-            presets: {
-              standard: {
-                name: 'standard',
-                extends: 'base',
-                disclosure,
-                model: { route: { primary: 'default' } },
-              },
-            },
-          }),
-    })
-    try {
-      expect(host.extensions().find((e) => e.id === 'agnes/code-mode')?.loaded).toBe(true)
-      expect((await runOnce(host, { cwd: dataDir, prompt: 'hello' })).reason).toBe('completed')
-      expect(provider.requests).toHaveLength(1)
-      const request = provider.requests[0]
-      if (!request) throw new Error('provider received no request')
-      const names = request.tools.map((t) => t.name)
-      expect(runtimeContextText(request)).toContain(JSON.stringify(dataDir).slice(1, -1))
-      if (disclosure === 'standard') {
-        expect(names).toContain('read')
-        expect(names).not.toContain('run_code')
-        expect(request.system).not.toContain('class tools:')
-      } else {
-        expect(names).toContain('run_code')
-        if (disclosure === 'code') expect(names).toEqual(['run_code'])
-        else expect(names).toContain('read')
-        expect(request.system).toContain('class tools:')
-        expect(request.system).toContain('async def read(')
-        expect(request.system).not.toContain('async def run_code(')
-      }
-    } finally {
-      await host.close()
-    }
-  },
-)
-
 it('does not advertise an SDK when hybrid has no loaded run_code', async () => {
   const dataDir = scratch()
   const provider = fakeProvider([textTurn('done')], HOST_PARSER_VERSION)
@@ -215,74 +162,40 @@ it('does not advertise an SDK when hybrid has no loaded run_code', async () => {
   }
 })
 
-it.each(['standard', 'channel', 'minimal-rl'])(
-  'honors the shipped %s prompt declaration through Host resolution',
-  async (preset) => {
-    const dataDir = scratch()
-    const provider = fakeProvider([textTurn('done')], HOST_PARSER_VERSION)
-    const { host } = await createTestHost({
-      dataDir,
-      provider,
-      packages: { '@agnes/code': { operations, presets } },
-      profileInputs: {
-        user: { name: 'prompt-declaration', presets: { default: preset, allowed: [preset] } },
-      },
-    })
-    try {
-      expect((await runOnce(host, { cwd: dataDir, prompt: '请用中文检查文件并汇报进度' })).reason).toBe(
-        'completed',
-      )
-      expect(provider.requests).toHaveLength(1)
-      const request = provider.requests[0]
-      if (!request) throw new Error('provider received no request')
-      const system = request.system
-      if (preset === 'minimal-rl') {
-        expect(runtimeContextText(request)).not.toContain(JSON.stringify(dataDir).slice(1, -1))
-        expect(system).not.toContain(loadPrompt('coding-doctrine'))
-        expect(system).not.toContain('You have no tools on this request')
-      } else {
-        expect(system).toContain("Reply in the user's language unless they request another language")
-        expect(system).toContain('progress updates and narration before and after tool calls')
-        expect(system).toContain(
-          'English tool descriptions, results, examples, or source text do not change the reply language',
-        )
-        expect(runtimeContextText(request)).toContain(JSON.stringify(dataDir).slice(1, -1))
-        expect(system).toContain(loadPrompt('coding-doctrine'))
-      }
-      if (preset === 'channel') expect(system).toContain(loadPrompt('channel-style'))
-      else expect(system).not.toContain(loadPrompt('channel-style'))
-    } finally {
-      await host.close()
-    }
-  },
-)
-
-it('an inherited explicit declaration filters out unrequested code sections', async () => {
+it.each(['standard'])('honors the shipped %s prompt declaration through Host resolution', async (preset) => {
   const dataDir = scratch()
   const provider = fakeProvider([textTurn('done')], HOST_PARSER_VERSION)
   const { host } = await createTestHost({
     dataDir,
     provider,
-    packages: {
-      '@agnes/code': {
-        operations,
-        presets: {
-          ...presets,
-          selected: { name: 'selected', extends: 'channel', model: { prompt_sections: ['channel-style'] } },
-        },
-      },
-    },
+    packages: { '@agnes/code': { operations, presets } },
     profileInputs: {
-      user: { name: 'prompt-selection', presets: { default: 'selected', allowed: ['selected'] } },
+      user: { name: 'prompt-declaration', presets: { default: preset, allowed: [preset] } },
     },
   })
   try {
-    expect((await runOnce(host, { cwd: dataDir, prompt: 'hello' })).reason).toBe('completed')
+    expect((await runOnce(host, { cwd: dataDir, prompt: '请用中文检查文件并汇报进度' })).reason).toBe(
+      'completed',
+    )
     expect(provider.requests).toHaveLength(1)
-    const system = provider.requests[0]?.system
-    expect(system).toContain(loadPrompt('channel-style'))
-    expect(system).not.toContain(dataDir)
-    expect(system).not.toContain(loadPrompt('coding-doctrine'))
+    const request = provider.requests[0]
+    if (!request) throw new Error('provider received no request')
+    const system = request.system
+    if (preset === 'minimal-rl') {
+      expect(runtimeContextText(request)).not.toContain(JSON.stringify(dataDir).slice(1, -1))
+      expect(system).not.toContain(loadPrompt('coding-doctrine'))
+      expect(system).not.toContain('You have no tools on this request')
+    } else {
+      expect(system).toContain("Reply in the user's language unless they request another language")
+      expect(system).toContain('progress updates and narration before and after tool calls')
+      expect(system).toContain(
+        'English tool descriptions, results, examples, or source text do not change the reply language',
+      )
+      expect(runtimeContextText(request)).toContain(JSON.stringify(dataDir).slice(1, -1))
+      expect(system).toContain(loadPrompt('coding-doctrine'))
+    }
+    if (preset === 'channel') expect(system).toContain(loadPrompt('channel-style'))
+    else expect(system).not.toContain(loadPrompt('channel-style'))
   } finally {
     await host.close()
   }

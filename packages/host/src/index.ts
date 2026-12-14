@@ -541,11 +541,6 @@ export {
 export { detachPersistedSessionChannels } from './runtime/assemble/channel-state.js'
 export { ChildAgentRegistry, childAgentCatalog } from './runtime/assemble/child-agents.js'
 export {
-  childEnginePluginLayers,
-  loadChildEnginePluginLayers,
-  overlayChildEngineTarget,
-} from './runtime/children/child-engine-layers.js'
-export {
   type ChildCandidate,
   listChildCandidates,
   maintenanceTick,

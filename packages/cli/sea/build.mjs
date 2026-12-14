@@ -16,7 +16,6 @@ import { NODE_MEMORY_FLAGS } from '@agnes/system-node/node-flags'
 import { build } from 'esbuild'
 import postject from 'postject'
 import { checkGlibc } from '../../../tools/native/check-glibc.mjs'
-import { presentationEntries, verifyPresentation } from '../../../tools/presentation-build.mjs'
 import { buildInfo } from '../tools/build-info.mjs'
 import { bundledManifests } from '../tools/bundled-manifests.mjs'
 import { PUBLIC_PACKAGE_VERSION } from '../tools/release-version.mjs'
@@ -59,10 +58,6 @@ const profileTemplates = textMap(join(workspace, 'package-manager', 'templates')
 const codePresets = textMap(join(workspace, 'code', 'presets'), 'yaml')
 const codePrompts = textMap(join(workspace, 'code', 'prompts'), 'md')
 const conformanceFixtures = textMap(join(workspace, 'ai', 'fixtures', 'conformance'), 'jsonl')
-const hookMap = readFileSync(
-  join(workspace, 'base', 'extensions', 'hooks-runner', 'generated', 'cc-hook-map.json'),
-  'utf8',
-)
 const extensionManifests = bundledManifests
 const baseExtensionManifests = extensionManifests(join(workspace, 'base'))
 const codeExtensionManifests = extensionManifests(join(workspace, 'code'))
@@ -119,12 +114,8 @@ async function buildSea(name, entry, destination) {
       AGNES_BASE_PRESET_TEXT: JSON.stringify(
         readFileSync(join(workspace, 'base', 'presets', 'base.yaml'), 'utf8'),
       ),
-      AGNES_CC_HOOK_MAP_TEXT: JSON.stringify(hookMap),
       AGNES_PROFILE_TEMPLATE_TEXTS: JSON.stringify(profileTemplates),
       AGNES_CODE_PRESET_TEXTS: JSON.stringify(codePresets),
-      AGNES_CODE_MINIMAL_SHA256: JSON.stringify(
-        readFileSync(join(workspace, 'code', 'presets', 'minimal-rl.sha256'), 'utf8').trim(),
-      ),
       AGNES_CODE_PROMPT_TEXTS: JSON.stringify(codePrompts),
       AGNES_CONFORMANCE_FIXTURE_TEXTS: JSON.stringify(conformanceFixtures),
       AGNES_BASE_EXTENSION_MANIFESTS: JSON.stringify(baseExtensionManifests),
@@ -200,14 +191,10 @@ for (const name of [
   'worker-main.mjs',
   'web',
   'THIRD-PARTY-NOTICES',
-  'bundled-plugins',
-  'bundled-plugin-digests.json',
   'bundled-examples',
   'ripgrep',
 ])
   cpSync(join(local, name), join(out, name), { recursive: true })
-for (const name of Object.keys(presentationEntries))
-  await verifyPresentation(join(out, 'bundled-plugins', name))
 if (existsSync(join(local, 'native'))) cpSync(join(local, 'native'), join(out, 'native'), { recursive: true })
 cpSync(
   join(local, 'node_modules', '@agnes', 'system-node'),

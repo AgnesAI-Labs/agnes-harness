@@ -22,20 +22,12 @@ describe('prompt section order table', () => {
     expect(PROMPT_SECTIONS.map((s) => [s.id, s.order])).toEqual([
       ['persona', 1],
       ['environment', 110],
-      ['workflow:receipts', 113],
       ['tools-available', 115],
       ['jobs:completed', 117],
-      ['mcp:readiness', 118],
-      ['mcp:tool-review', 119],
       ['agents-md', 120],
       ['coding-doctrine', 130],
       ['code-doctrine', 140],
       ['tools:sdk', 150],
-      ['skills', 160],
-      ['plan-mode', 162],
-      ['persistent-goal', 164],
-      ['clock', 166],
-      ['session-query', 168],
       ['channel-style', 170],
     ])
     expect(sectionOrder('code-doctrine')).toBe(140)
@@ -53,18 +45,7 @@ describe('prompt section order table', () => {
 
   it('records who supplies each section, and registers the other packages only to reserve an order', () => {
     const byOwner = (owner: string) => PROMPT_SECTIONS.filter((s) => s.owner === owner).map((s) => s.id)
-    expect(byOwner('base')).toEqual([
-      'workflow:receipts',
-      'jobs:completed',
-      'mcp:readiness',
-      'mcp:tool-review',
-      'agents-md',
-      'skills',
-      'plan-mode',
-      'persistent-goal',
-      'clock',
-      'session-query',
-    ])
+    expect(byOwner('base')).toEqual(['jobs:completed', 'agents-md'])
     expect(byOwner('code')).toEqual([
       'persona',
       'environment',
@@ -190,7 +171,7 @@ const PROMPT_TEXT: Record<string, string> = {
     'Before delivering, reconcile internal contradictions (including dates, times and totals) against the source and correct your output. Do not infer unstated facts from related information. When the source makes the answer clear, complete the correction yourself; ask the user only for a genuinely unresolved decision.',
   ].join('\n'),
   'tools-available': [
-    'Use only tools offered in this request. When a capability is missing, use tool_search if offered, then tool_describe to load a matching deferred tool for subsequent requests. If the first search is inconclusive, try at most one more query with different keywords specific to the action. For plugin or Skill authoring, search for the version-matched authoring guide first, then describe the tools it recommends. Discovery grants no execution permission. If the capability is unavailable or still undiscovered, stop searching for it. Explain what is missing and complete independent parts of the request. Do not guess tool names or search past sessions for a capability. Filesystem, command and network access require the corresponding tools.',
+    'Use only tools offered in this request. If a capability is unavailable, explain what is missing and complete independent parts of the request. Do not guess tool names. Filesystem, command and network access require the corresponding tools.',
     '',
     'One response can carry several tool calls. Put independent calls, such as reads, searches and status checks, in the same response: read-only calls run together, and the rest run in the order given. Join dependent shell steps that need no inspection in between into one command (`&&` or a short script). Use a separate response only when the next step depends on reading a result.',
   ].join('\n'),
@@ -304,13 +285,9 @@ describe('prompt rendering', () => {
     for (const v of Object.values(facts)) expect(text, v).toContain(v)
   })
 
-  it('requires offered tools and discovers missing schemas without granting permission', () => {
+  it('requires offered tools and reports a missing capability', () => {
     const text = renderTools(['read', 'shell'])
     expect(text).toContain('Use only tools offered in this request')
-    expect(text).toContain('tool_search if offered, then tool_describe')
-    expect(text).toContain('Discovery grants no execution permission.')
-    expect(text).toContain('at most one more query with different keywords specific to the action')
-    expect(text).toContain('stop searching for it')
     expect(text).toContain('complete independent parts of the request')
     expect(text).toContain('Filesystem, command and network access require the corresponding tools.')
     expect(text).toContain(
