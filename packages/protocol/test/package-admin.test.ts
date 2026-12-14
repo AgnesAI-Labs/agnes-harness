@@ -14,10 +14,12 @@ import {
   projectAdditiveClientModuleRows,
   projectClientModuleRows,
   validateAgainst,
+  validateLockfile,
   validateMethod,
   validatePackageAdminCall,
   validatePackageAdminData,
   validatePackageCatalogSnapshotVersion,
+  validateResolvedProfile,
 } from '../src/index.js'
 import { runFixtureFiles } from '../tools/conformance-core.js'
 
@@ -559,4 +561,119 @@ it('keeps indexed version projections closed and requires compatibility only on 
   ]) {
     expect(validatePackageAdminData('PackageCatalogPage', page([invalid])).ok).toBe(false)
   }
+})
+
+it('validates optional sharedTools on PackagePreview, PackageLock (and previous), and compositionToolScope', () => {
+  const preview = valid('PackagePreview')
+  expect(validatePackageAdminData('PackagePreview', preview).ok).toBe(true)
+  expect(
+    validatePackageAdminData('PackagePreview', { ...preview, sharedTools: ['acme_alpha', 'acme_beta'] }).ok,
+  ).toBe(true)
+  const invalidLists: unknown[] = [
+    [],
+    ['dup', 'dup'],
+    ['1bad'],
+    ['bad-name'],
+    [''],
+    ['a'.repeat(65)],
+    Array.from({ length: 129 }, (_, i) => `tool_${i}`),
+    [42],
+  ]
+  for (const sharedTools of invalidLists)
+    expect(validatePackageAdminData('PackagePreview', { ...preview, sharedTools }).ok).toBe(false)
+
+  const task20 = readFileSync(new URL('../fixtures/configs/task20.jsonl', import.meta.url), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { id: string; payload: Record<string, unknown> })
+  const lockfile = structuredClone(task20.find((row) => row.id === 'Lockfile-full')?.payload) as {
+    packages: Record<string, Record<string, unknown>>
+  }
+  const npmEntry = lockfile.packages['@agnes/base']!
+  const fileEntry: Record<string, unknown> = {
+    ...structuredClone(npmEntry),
+    source: { type: 'file', ref: 'file:./local' },
+  }
+  delete fileEntry.releasedAt
+
+  for (const entry of [npmEntry, fileEntry]) {
+    const withShared = structuredClone(lockfile)
+    withShared.packages['@agnes/base'] = {
+      ...structuredClone(entry),
+      sharedTools: ['fixture_read'],
+      previous: {
+        version: '0.0.9',
+        integrity: entry.integrity,
+        sharedTools: ['fixture_legacy'],
+      },
+    }
+    expect(validateLockfile(withShared).ok).toBe(true)
+
+    for (const sharedTools of invalidLists) {
+      const badCurrent = structuredClone(lockfile)
+      badCurrent.packages['@agnes/base'] = { ...structuredClone(entry), sharedTools }
+      expect(validateLockfile(badCurrent).ok).toBe(false)
+
+      const badPrevious = structuredClone(lockfile)
+      badPrevious.packages['@agnes/base'] = {
+        ...structuredClone(entry),
+        previous: { version: '0.0.9', integrity: entry.integrity, sharedTools },
+      }
+      expect(validateLockfile(badPrevious).ok).toBe(false)
+    }
+  }
+
+  const profile = structuredClone(task20.find((row) => row.id === 'ResolvedProfile-full')?.payload) as Record<
+    string,
+    unknown
+  >
+  expect(
+    validateResolvedProfile({
+      ...profile,
+      compositionToolScope: {
+        bundlePackages: ['@acme/suite'],
+        activePackages: [],
+      },
+    }).ok,
+  ).toBe(true)
+  expect(
+    validateResolvedProfile({
+      ...profile,
+      compositionToolScope: {
+        bundlePackages: ['@acme/suite'],
+        activePackages: [],
+        sharedTools: { '@acme/suite': ['suite_lookup', 'suite_status'] },
+      },
+    }).ok,
+  ).toBe(true)
+  for (const sharedTools of invalidLists)
+    expect(
+      validateResolvedProfile({
+        ...profile,
+        compositionToolScope: {
+          bundlePackages: ['@acme/suite'],
+          activePackages: [],
+          sharedTools: { '@acme/suite': sharedTools },
+        },
+      }).ok,
+    ).toBe(false)
+  expect(
+    validateResolvedProfile({
+      ...profile,
+      compositionToolScope: {
+        bundlePackages: ['@acme/suite'],
+        activePackages: [],
+        extra: true,
+      },
+    }).ok,
+  ).toBe(false)
+  expect(
+    validateResolvedProfile({
+      ...profile,
+      compositionToolScope: {
+        bundlePackages: ['@acme/suite'],
+        sharedTools: { '@acme/suite': ['suite_lookup'] },
+      },
+    }).ok,
+  ).toBe(false)
 })

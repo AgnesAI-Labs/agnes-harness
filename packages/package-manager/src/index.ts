@@ -108,6 +108,7 @@ export {
   type RuntimeGenerationResourceInput,
   type RuntimeGenerationResourceSnapshot,
 } from './runtime-snapshots-resources.js'
+export * from './shared-tools-contract.js'
 export { selectSkillSource } from './skill-source.js'
 export * from './skin-assets.js'
 export * from './sources.js'

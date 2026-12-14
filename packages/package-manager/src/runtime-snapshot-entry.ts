@@ -35,6 +35,7 @@ export function recordEntry(record: SnapshotRecord): LockEntry {
     ...(record.metadata ? { metadata: structuredClone(record.metadata) } : {}),
     ...(record.agents ? { agents: structuredClone(record.agents) } : {}),
     ...(record.application ? { application: structuredClone(record.application) } : {}),
+    ...(record.sharedTools ? { sharedTools: [...record.sharedTools] } : {}),
     ...(record.declaredCapabilities === undefined
       ? {}
       : { declaredCapabilities: structuredClone(record.declaredCapabilities) }),
@@ -72,6 +73,7 @@ export function recordFromEntry(packageId: string, entry: LockEntry): SnapshotRe
     ...(entry.metadata ? { metadata: structuredClone(entry.metadata) } : {}),
     ...(entry.agents ? { agents: structuredClone(entry.agents) } : {}),
     ...(entry.application ? { application: structuredClone(entry.application) } : {}),
+    ...(entry.sharedTools ? { sharedTools: [...entry.sharedTools] } : {}),
     ...(entry.declaredCapabilities === undefined
       ? {}
       : { declaredCapabilities: structuredClone(entry.declaredCapabilities) }),

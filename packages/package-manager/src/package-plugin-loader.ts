@@ -85,6 +85,7 @@ export function runtimePluginSnapshotsFromInventory(
           contributions: pkg.contributions,
           ...(pkg.entry.agents ? { agents: pkg.entry.agents } : {}),
           ...(pkg.entry.application ? { application: pkg.entry.application } : {}),
+          ...(pkg.entry.sharedTools ? { sharedTools: [...pkg.entry.sharedTools] } : {}),
         }),
         generation: 1,
         trusted: pkg.trusted,

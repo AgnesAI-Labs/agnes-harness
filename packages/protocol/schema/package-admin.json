@@ -1191,6 +1191,19 @@
             "$ref": "extension-manifest.json#/$defs/DeclaredAgent"
           }
         },
+        "sharedTools": {
+          "description": "Package-level tools that remain visible to sessions even when none of the package's bundles are active.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+          }
+        },
         "mcpRequirements": {
           "description": "Each MCP connection the package's bundles require and whether this profile has it configured, enabled and trusted now. Given only when the Host could read its MCP connections; it never blocks install.",
           "type": "array",

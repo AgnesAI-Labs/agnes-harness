@@ -55,6 +55,16 @@ system-input wake path, without owner-identity input or additional approval auth
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.30.0
+
+- Bundle-bearing plugin packages may declare optional package-level `agnes.sharedTools` (1 to 128
+  unique tool names matching `^[A-Za-z_][A-Za-z0-9_]{0,63}$`). Declared shared tools are statically
+  validated against tool-injecting plugin capability declarations, sealed into `capabilityHash`,
+  persisted across lockfile and runtime snapshots, and remain visible in session tool scopes even
+  when none of the package's bundles are active.
+- Built-in `skill_read` and `skill_read_file` tools return structured JSON outputs alongside their
+  readable text.
+
 ## 5.29.0
 
 - Reviewed additive UI task handoffs provide optional `ServiceContext.handoff` only to the

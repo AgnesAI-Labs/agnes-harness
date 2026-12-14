@@ -37,6 +37,7 @@ import {
   parseAgnesPluginProvides,
 } from './plugin-manifest.js'
 import { checkCancelled, type OperationOptions } from './ports.js'
+import { parsePackageSharedTools } from './shared-tools-contract.js'
 import { resolveSkins } from './skin-assets.js'
 import { type FetchedSource, hashDirectory, type PackageSource } from './sources.js'
 
@@ -278,6 +279,7 @@ export function inspectVerifiedTree(
           'provides',
           'application',
           'bundles',
+          'sharedTools',
           'hostProvidedExternals',
         ].includes(k),
     )
@@ -518,6 +520,15 @@ export function inspectVerifiedTree(
   } catch (error) {
     invalid(error instanceof Error ? error.message : 'application')
   }
+  let sharedTools: readonly string[] | undefined
+  try {
+    sharedTools = parsePackageSharedTools(String(pkg.name), metadata.sharedTools, {
+      plugins,
+      hasBundles: bundles !== undefined,
+    })
+  } catch {
+    invalid('shared-tools')
+  }
   contributions.sort((a, b) => compare(`${a.kind}:${a.id}`, `${b.kind}:${b.id}`))
   if (new Set(contributions.map((c) => `${c.kind}:${c.id}`)).size !== contributions.length)
     invalid('duplicate-contribution')
@@ -540,8 +551,14 @@ export function inspectVerifiedTree(
   if (input.source.type === 'workspace')
     blockers.push({ code: 'policy', references: ['use-trust-workspace'] })
   const capabilityDiff = diff(contributions, input.previous, String(pkg.name), fetched.dependencies)
-  const currentAtoms = new Set(capabilityAtoms(declaredCapabilities)),
-    previousAtoms = new Set(capabilityAtoms(input.previous?.declaredCapabilities))
+  const currentAtoms = new Set([
+      ...capabilityAtoms(declaredCapabilities),
+      ...(sharedTools ?? []).map((name) => `sharedTools:${name}`),
+    ]),
+    previousAtoms = new Set([
+      ...capabilityAtoms(input.previous?.declaredCapabilities),
+      ...(input.previous?.sharedTools ?? []).map((name) => `sharedTools:${name}`),
+    ])
   capabilityDiff.added.push(...difference(currentAtoms, previousAtoms))
   capabilityDiff.removed.push(...difference(previousAtoms, currentAtoms))
   const warnings = previewWarnings(fetched, pkg.license, capabilityDiff, input.previous !== undefined)
@@ -564,6 +581,7 @@ export function inspectVerifiedTree(
     preflight,
     ...(application ? { application } : {}),
     ...(agents.length ? { agents } : {}),
+    ...(sharedTools ? { sharedTools: [...sharedTools] } : {}),
     contributions,
     presentation: presentPluginRows(plugins, {
       packageId: String(pkg.name),
@@ -582,6 +600,7 @@ export function inspectVerifiedTree(
       contributions,
       agents,
       ...(application ? { application } : {}),
+      ...(sharedTools ? { sharedTools } : {}),
       dependencies: fetched.dependencies,
       ...(declaredCapabilities === undefined ? {} : { declaredCapabilities }),
     }),
