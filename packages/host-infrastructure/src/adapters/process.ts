@@ -61,6 +61,7 @@ export async function openLocalProcess(
     stderr = new StringDecoder('utf8')
   let ended = false
   let groupReleased = false
+  let released = false
   let stoppedProcesses: number | undefined, cleanupError: Error | undefined
   let drain: ReturnType<typeof setTimeout> | undefined,
     detachedOutput = false
@@ -85,6 +86,7 @@ export async function openLocalProcess(
     settle = resolve
   })
   const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (released) return
     ended = true
     emit({ stream: 'stdout', text: stdout.end() })
     emit({ stream: 'stderr', text: stderr.end() })
@@ -98,6 +100,8 @@ export async function openLocalProcess(
   }
   child.once('exit', (code, signal) => {
     request.onExit?.()
+    // A released tree is no longer the Host's to clean up.
+    if (released) return
     if (!windows && !request.pty && child.pid)
       try {
         stoppedProcesses = stopProcessGroup(child.pid)
@@ -167,6 +171,28 @@ export async function openLocalProcess(
     }
   }
   let closing: Promise<void> | undefined
+  // The tree keeps running. Closing the Host's read ends would make its next write fail (SIGPIPE,
+  // EPIPE), so a detached drain takes over both pipes before the Host lets go of its own copies.
+  const release = async () => {
+    if (ended || released || closing) return
+    released = true
+    clearTimeout(drain)
+    try {
+      spawn('/bin/sh', ['-c', 'cat <&3 >/dev/null & cat >/dev/null; wait'], {
+        stdio: [child.stdout!, 'ignore', 'ignore', child.stderr!],
+        detached: true,
+      })
+        .on('error', () => undefined)
+        .unref()
+    } catch {
+      // Without a drain the tree still runs; a write after the Host exits fails as it did before.
+    }
+    for (const stream of [child.stdout, child.stderr, child.stdin, control])
+      (stream as { destroy?(): void } | null | undefined)?.destroy?.()
+    child.unref()
+    ended = true
+    settle({ code: null, released: true })
+  }
   const handle: SandboxProcess = {
     ...(request.stdin === undefined ? {} : { stdinSealed: true }),
     ...(child.pid ? { pid: child.pid } : {}),
@@ -189,6 +215,7 @@ export async function openLocalProcess(
       await write(control!, `resize ${columns} ${rows}\n`)
     },
     signal,
+    ...(windows || request.pty ? {} : { release }),
     close() {
       closing ??= (async () => {
         await signal('SIGKILL')

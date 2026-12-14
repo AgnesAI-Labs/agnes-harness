@@ -9,7 +9,7 @@ import { validateMethod } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createShellTool } from '../../tools-core/src/tools/shell.js'
-import { createJobTools } from '../src/index.js'
+import { createJobTools, jobHooks } from '../src/index.js'
 import { legacyProcess } from '../src/legacy-process.js'
 import { createPtyTools } from '../src/pty-tools.js'
 import { ShellJobs } from '../src/registry.js'
@@ -282,6 +282,64 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       expect(plain.details).toMatchObject({ status: 'failed', code: 1 })
     } finally {
       await jobs.dispose()
+    }
+  })
+  // FrontierHarness service tasks: `agh -p` started the server the task asked for, said it would be
+  // left running, and closing the session at exit killed it before the verifier connected. Jobs an
+  // unattended turn listed as still running are now let go at close; anything else is still stopped.
+  it('lets the jobs an unattended turn listed outlive session close, and still stops the rest', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('kept')
+    ctx.sandbox.openProcess = (request) => openLocalProcess({ ...request, cwd: request.cwd ?? ctx.cwd })
+    const dir = mkdtempSync(join(tmpdir(), 'agh-kept-'))
+    const shell = createShellTool(jobs)
+    const hooks = jobHooks(jobs)
+    const hook = { session: ctx.session, signal: new AbortController().signal, unattended: true }
+    const pid = (name: string) => Number(readFileSync(join(dir, name), 'utf8'))
+    const alive = (value: number) => {
+      try {
+        process.kill(value, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const pids: number[] = []
+    try {
+      // Detached by the command itself in the session shell, and one that keeps writing to its output.
+      await shell.execute({ command: `nohup sleep 300 >/dev/null 2>&1 & echo $! > ${dir}/a.pid` }, ctx)
+      Object.assign(ctx.session, { toolUseId: 'b' })
+      await shell.execute(
+        {
+          command: `(while :; do echo tick; sleep 0.1; done) & echo $! > ${dir}/b.pid; wait`,
+          background: true,
+        },
+        ctx,
+      )
+      await vi.waitFor(() => expect(pid('a.pid') && pid('b.pid')).toBeGreaterThan(0))
+      pids.push(pid('a.pid'), pid('b.pid'))
+      const stopping = { turn: 1, step: 2, proposedReason: 'completed' as const }
+      expect(await hooks.turn_stopping(stopping, hook as never)).toMatchObject({ action: 'continue' })
+      // Started after the list: the model was never told it would be left running.
+      Object.assign(ctx.session, { toolUseId: 'c' })
+      await shell.execute({ command: `sleep 300 & echo $! > ${dir}/c.pid; wait`, background: true }, ctx)
+      await vi.waitFor(() => expect(pid('c.pid')).toBeGreaterThan(0))
+      pids.push(pid('c.pid'))
+      await hooks.shutdown({ reason: 'close' } as never, hook as never)
+      expect(jobs.list(ctx)).toEqual([])
+      await vi.waitFor(() => expect(alive(pid('c.pid'))).toBe(false))
+      // Well past the Host letting go of its pipes, the writer has not died of a closed one.
+      await new Promise((done) => setTimeout(done, 1500))
+      expect([alive(pid('a.pid')), alive(pid('b.pid'))]).toEqual([true, true])
+    } finally {
+      for (const value of pids)
+        try {
+          process.kill(value, 'SIGKILL')
+        } catch {
+          /* already gone */
+        }
+      await jobs.dispose()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
   // A daemon such as nginx forks, moves to its own session and keeps the command's stderr. The
