@@ -1,8 +1,10 @@
+import { type EvalTweak, presetDefaults } from '@agnes/core-common/step/preset'
 import type { ToolDef } from '@agnes/extension-api'
 import type { ToolResult as LedgerToolResult } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
+import { normalizeEvalArgAliases } from '../src/step/eval-arg-aliases.js'
 import { noopHooks } from '../src/step/session.js'
 import { toolArgumentError } from '../src/step/tool-args.js'
 import { fakeProvider, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
@@ -26,11 +28,12 @@ async function check(
   limit?: number,
   pauseAfterFailures?: number,
   isReadOnly = false,
+  bench: { name?: string; evalTweaks?: readonly EvalTweak[] } = {},
 ) {
   const reached: string[] = []
   const registry = new ToolRegistry()
   const def: ToolDef = {
-    name: 'checked',
+    name: bench.name ?? 'checked',
     description: 'schema-checked',
     parameters: schema,
     modelParameters: Type.Object({}, { additionalProperties: true }),
@@ -67,10 +70,14 @@ async function check(
     },
   })
   const provider = fakeProvider(scripts ?? [toolTurn('checked', args), textTurn('handled')])
+  const base = presetDefaults()
   const { session, log, storage } = await openSession({
     provider,
     registry,
     seams,
+    ...(bench.evalTweaks
+      ? { preset: { ...base, tools: { ...base.tools, evalTweaks: bench.evalTweaks } } }
+      : {}),
     hooks: {
       ...noopHooks,
       toolCall: async () => {
@@ -280,6 +287,61 @@ describe('tool argument boundary', () => {
     ])
     expect(await out.session.decisions.list()).toEqual([])
     await out.session.close()
+  })
+  // FrontierHarness bench build: models wrote edit's oldText/newText and Claude Code's
+  // run_in_background; two such slips disabled edit for the whole `agh -p` run.
+  it('maps the edit and shell aliases only for those tools, keeping a standard key the model also sent', () => {
+    expect(normalizeEvalArgAliases('edit', { path: 'f', oldText: 'a', newText: 'b' })).toEqual({
+      path: 'f',
+      old_string: 'a',
+      new_string: 'b',
+    })
+    expect(normalizeEvalArgAliases('edit', { old_string: 'a', oldText: 'x', new_string: 'b' })).toEqual({
+      old_string: 'a',
+      new_string: 'b',
+    })
+    expect(normalizeEvalArgAliases('shell', { command: 'ls', run_in_background: false })).toEqual({
+      command: 'ls',
+      background: false,
+    })
+    const other = { oldText: 'a' }
+    expect(normalizeEvalArgAliases('write', other)).toBe(other)
+    expect(normalizeEvalArgAliases('edit', 'raw')).toBe('raw')
+  })
+  it.each([
+    [['arg-aliases'] as EvalTweak[], undefined],
+    [[] as EvalTweak[], 'TOOL_ARGS_INVALID'],
+  ])('runs an edit sent with oldText/newText when eval_tweaks is %j', async (evalTweaks, code) => {
+    const schema = Type.Object(
+      { old_string: Type.String(), new_string: Type.String() },
+      { additionalProperties: false },
+    )
+    const out = await check(
+      {},
+      schema,
+      [toolTurn('edit', { oldText: 'a', newText: 'b' }), textTurn('done')],
+      undefined,
+      undefined,
+      false,
+      { name: 'edit', evalTweaks },
+    )
+    expect(out.results[0]?.code).toBe(code)
+    expect(out.reached.includes('execute')).toBe(code === undefined)
+  })
+  it('allows five invalid calls before disabling a tool when arg-aliases is on', async () => {
+    const out = await check(
+      {},
+      parameters,
+      [...Array.from({ length: 6 }, () => toolTurn('checked', {})), textTurn('done')],
+      undefined,
+      undefined,
+      false,
+      { evalTweaks: ['arg-aliases'] },
+    )
+    expect(out.results.map((r) => r.code)).toEqual([
+      ...Array(5).fill('TOOL_ARGS_INVALID'),
+      'TOOL_ARGS_EXHAUSTED',
+    ])
   })
   it('never disables a read-only tool: each invalid call gets its error and a valid one still runs', async () => {
     const out = await check(

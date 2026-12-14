@@ -1,5 +1,6 @@
 import type { ToolCallState } from '@agnes/core-common/step/op-state'
 import type { EventInput } from '@agnes/core-common/types'
+import { normalizeEvalArgAliases } from '../../step/eval-arg-aliases.js'
 import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { toolArgumentFeedback } from '../../step/tool-args.js'
 import { toolCallPayload } from '../../step/tool-call.js'
@@ -15,9 +16,11 @@ export function planModelToolCalls(
   truncated: boolean,
   events: EventInput[],
 ) {
+  const aliases = s.preset.tools.evalTweaks.includes('arg-aliases')
   const batch = (truncated ? [] : calls).map((c) => {
     const ordinal = t.ordinal++
-    return { ...c, ordinal, toolUseId: s.d.ids.toolUseId(ordinal) }
+    const args = aliases ? normalizeEvalArgAliases(c.name, c.args) : c.args
+    return { ...c, args, ordinal, toolUseId: s.d.ids.toolUseId(ordinal) }
   })
   const planned: ToolCallState[] = []
   const refusedCalls: EventInput[] = []
