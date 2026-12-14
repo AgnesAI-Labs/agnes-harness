@@ -41,7 +41,11 @@ function jobReceipt(
   }
 }
 
-export function createJobTools(jobs: ShellJobs) {
+/** Bench build only (`tools.eval_tweaks` compact-job-list): one line per job instead of raw JSON. */
+const compactLine = (view: ShellJobView) =>
+  `${view.id} ${view.status} exit=${view.code ?? '-'} ${view.command.replace(/\s+/g, ' ').slice(0, 80)}`
+
+export function createJobTools(jobs: ShellJobs, opts: Readonly<{ compactList?: boolean }> = {}) {
   const meta = {
     isReadOnly: true,
     isDestructive: false,
@@ -66,7 +70,9 @@ export function createJobTools(jobs: ShellJobs) {
         const views = jobs.list(ctx)
         return guardedResult(
           ctx,
-          JSON.stringify(views.map(({ stdout, stderr, ...view }) => ({ ...view, ...jobReceipt(view) }))),
+          opts.compactList
+            ? views.map(compactLine).join('\n') || 'No jobs.'
+            : JSON.stringify(views.map(({ stdout, stderr, ...view }) => ({ ...view, ...jobReceipt(view) }))),
           { jobs: views.map(jobReceipt) },
         )
       },
@@ -240,11 +246,13 @@ export function jobHooks(jobs: ShellJobs) {
   }
 }
 
-export function createJobsExtension(jobs: ShellJobs) {
+export function createJobsExtension(jobs: ShellJobs, preset: Record<string, unknown> = {}) {
+  const tweaks = (preset.tools as { eval_tweaks?: readonly string[] } | undefined)?.eval_tweaks
+  const compactList = tweaks?.includes('compact-job-list') === true
   return defineAgnesPlugin({
     inject: ['tools', 'hooks'],
     apply(plugin: Context) {
-      const disposers = [...createJobTools(jobs), ...createPtyTools(jobs)].map((tool) =>
+      const disposers = [...createJobTools(jobs, { compactList }), ...createPtyTools(jobs)].map((tool) =>
         plugin.tools.register(tool),
       )
       const hooks = jobHooks(jobs)

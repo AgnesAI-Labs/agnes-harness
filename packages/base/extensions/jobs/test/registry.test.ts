@@ -621,6 +621,28 @@ it('runs a model command with its input at /dev/null, so a prompt fails instead 
   }
 })
 
+// FrontierHarness bench build: job_list returned raw JSON with session ids, pids and progress
+// samples (11 KB median). compact-job-list gives one line per job; structured stays the same.
+it('lists one line per job when the bench compact-job-list switch is on', async () => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'compact' })
+  fakeProcesses(tool)
+  const text = (result: ToolResult) => (result.content[0] as { text: string }).text
+  const [compact] = createJobTools(jobs, { compactList: true })
+  const [full] = createJobTools(jobs)
+  try {
+    expect(text(await compact!.execute({}, tool))).toBe('No jobs.')
+    const server = await jobs.start('python3 -m http.server 8080', tool.cwd, tool)
+    expect(text(await compact!.execute({}, tool))).toBe(
+      `${server.id} running exit=- python3 -m http.server 8080`,
+    )
+    expect((await compact!.execute({}, tool)).structured).toEqual((await full!.execute({}, tool)).structured)
+    expect(text(await full!.execute({}, tool)).startsWith('[')).toBe(true)
+  } finally {
+    await jobs.dispose()
+  }
+})
+
 // query-optimize: jobs an unattended run started kept running after its answer and slowed whatever
 // ran next. Nobody tells a server the task needs from a leftover reliably, so the model is shown
 // what is still running, once, and decides; an attended turn is left alone.
