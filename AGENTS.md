@@ -20,6 +20,14 @@ Use the [source map](docs/develop/source-map.md) to locate the owning module. Pr
 4. Run checks appropriate to the affected behavior. Report the commands, results, failures and untested environments accurately.
 5. Review the final diff before committing. Commit, push and publish only within the user's or maintainer's authorization.
 
+## Local AGH deployments
+
+Use the existing `~/.agh` for every local AGH launch, deployment and restart from this project, across
+branches and worktrees. Set `AGH_HOME="$HOME/.agh"` for the Web launcher and daemon and reuse the
+existing profile, model accounts, sessions and settings. Only create or switch to a separate home
+when the user explicitly requests it. If the existing home cannot be used, report the issue and
+preserve its contents.
+
 ## Build and checks
 
 The development/CI Node patch is owned by the project lead in `.node-version`; `engines.node` in
@@ -42,8 +50,9 @@ Use this entry for installs and builds too (`install --frozen-lockfile`, `--filt
 Verification reports must record actual `process.version` (the entry also prints `process.execPath`).
 Developer/AI windows must not change global environments or independently bump toolchain versions.
 The lead checks patch updates periodically, applies security fixes promptly in a separate maintenance
-change, and evaluates major upgrades separately. Reused daemons retain their original runtime:
-verify only in isolated homes and stop/restart only the instance you own after an upgrade.
+change, and evaluates major upgrades separately. Use isolated homes for automated tests and
+disposable fixtures. Reused daemons retain their original runtime. After an upgrade, restart
+only the instance you own or the one the user explicitly asks you to restart.
 
 Existing commands (replace their leading `pnpm` with the entry above):
 
