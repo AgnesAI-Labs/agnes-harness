@@ -649,13 +649,18 @@ function structuredCandidates(s: SessionImpl, p: Planning, initial: Attempt, pre
     if (unchangedSummary && failure.detail?.recovery === 'window') throw unchangedSummary
     throw failure
   }
-  return { automatic, prior, prepare, finish }
+  return { automatic, prior, prepare, finish, hasFallback: () => !!fallback }
 }
 
 async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attempt, offer?: CutOffer) {
   const { from, end, through, subrange, completedEnds, nextCut, smallerCut, expand, preferCitations } =
     compactionCuts(s, p, initial, offer)
-  const { automatic, prior, prepare, finish } = structuredCandidates(s, p, initial, preferCitations)
+  const { automatic, prior, prepare, finish, hasFallback } = structuredCandidates(
+    s,
+    p,
+    initial,
+    preferCitations,
+  )
   const expected = (err: unknown): err is CoreError =>
     err instanceof CoreError && (err.code === 'E_BUDGET' || err.code === 'E_ENVELOPE')
   // Compare projections before dispatch, never after a paid draft that a
@@ -784,18 +789,20 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
       if (mid < hi && direction !== 'shorter') intervals.push([mid + 1, hi])
     }
   }
-  const shorten = (start: number, limit: number) => {
-    const cuts: [number, number][] = []
-    // Search the actual completed turns. Halving a mixed list can land
-    // between a question and its answer and halve the range again without
-    // measuring any legal alternative.
-    const closed = preferCitations ? completedEnds() : undefined
-    for (let i = start; i <= limit; i++) {
-      if (closed && !closed.has(p.surface[i]!.seq)) continue
-      const kept = p.surface[i + 1]?.kind
-      if (kept === 'user' || kept === 'assistant') cuts.push([start, i])
+  const shorten = async (start: number, limit: number) => {
+    const collect = (closed?: ReturnType<typeof completedEnds>) => {
+      const cuts: [number, number][] = []
+      for (let i = start; i <= limit; i++) {
+        if (closed && !closed.has(p.surface[i]!.seq)) continue
+        if (p.surface[i + 1]?.kind === 'user' || p.surface[i + 1]?.kind === 'assistant') cuts.push([start, i])
+      }
+      return cuts
     }
-    return search(cuts)
+    if (preferCitations) {
+      const whole = await search(collect(completedEnds()))
+      if (whole || hasFallback()) return whole
+    }
+    return search(collect())
   }
   if (
     failure.detail?.recovery === 'persistence' ||

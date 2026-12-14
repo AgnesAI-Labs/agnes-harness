@@ -131,6 +131,7 @@ export function prepareCompaction(
     if (!cut) return null
     const start = input.conversation.findIndex((n) => n.seq === cut.summarizeRange[0])
     const end = input.conversation.findIndex((n) => n.seq === cut.summarizeRange[1])
+    if (start < 0 || end < start) return null
     const selected = input.conversation.slice(start, end + 1)
     if (input.beforeCompact.reason === 'threshold' && input.contextPipeline.results === 'typed') {
       // Leave previous summaries intact. Preserve the complete conversation

@@ -97,10 +97,11 @@ export function fileReadExcerpt(s: SessionImpl, issued: Issued) {
     const bytes = Buffer.from(file.text)
     if (bytes.length < 8192) return
     const head = bytes.indexOf(10)
-    const tail = bytes.lastIndexOf(10) + 1
+    const tailEnd = bytes.length > 0 && bytes[bytes.length - 1] === 10 ? bytes.length - 1 : bytes.length
+    const tail = tailEnd > 0 ? bytes.lastIndexOf(10, tailEnd - 1) + 1 : 0
     const spans: (readonly [number, number])[] = []
     if (head > 0 && head <= 512) spans.push([0, head])
-    if (tail > 0 && tail < bytes.length && bytes.length - tail <= 512) spans.push([tail, bytes.length])
+    if (tail > 0 && tail < tailEnd && tailEnd - tail <= 512) spans.push([tail, tailEnd])
     previews.set(body.id, spans)
     citations.push('[' + body.id + ']')
   }

@@ -131,10 +131,13 @@ async function tableExchange(
   if (!layout?.exact) return
   const issued = await issueStructured(s, p, { plan: local, replace }, 'fixed')
   if (!issued.citable.has(block.id)) return
+  const finalLayout =
+    issued.plan.language === 'zh' ? tableLayout(p.history, p.stamps.baseUpto, block, true) : layout
+  if (!finalLayout?.exact) return
   const replies = issued.blocks.filter((b) => b.origin.seq === reply.seq)
   const response = replies[0]
   if (!response || replies.length !== 1 || replyText(p.history, response) !== ack.text) return
-  const { head, end } = layout
+  const { head, end } = finalLayout
   const reason = 'protected-evidence' as const
   issued.recordQuotes = []
   if (head) issued.recordQuotes.push({ source: block.id, bytes: [0, head], reason })

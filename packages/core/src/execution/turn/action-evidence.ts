@@ -72,6 +72,7 @@ function replayMandate(
       row.origin !== 'principal' ||
       row.trust !== 'trusted' ||
       !object(row.data) ||
+      row.data.system !== undefined ||
       row.data.kind === 'runtime_context'
     )
       continue
@@ -81,6 +82,7 @@ function replayMandate(
       row.actor.role !== 'owner' ||
       !object(block) ||
       block.type !== 'text' ||
+      block.reference !== undefined ||
       typeof block.text !== 'string'
     ) {
       const ordinaryOwnerInput =

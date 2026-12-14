@@ -1,10 +1,22 @@
 import { formatShortRef, type SourceBlock } from '@agnes/core-common/context-pipeline'
 import { canonicalJson } from '@agnes/core-common/request/hash'
+import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ContextRefBatchData } from '@agnes/protocol/gen/context-pipeline'
+import { isRebuiltContextNote } from '../../request/derive.js'
 import { sanitize } from '../../request/envelope.js'
 import { abridgedMaterials, materialText, replyText } from '../../request/reply-location.js'
 import { verifiedQuotes } from '../../request/structured-history.js'
 import type { Issued } from './structured-compaction.js'
+
+export function fallbackCitationId(issued: Issued, prior?: Issued) {
+  const notes = new Set(issued.p.surface.filter(isRebuiltContextNote).map((node: SurfaceNode) => node.seq))
+  const citable = [...issued.citable].filter((n) => {
+    const block = issued.blocks[n - 1]
+    return !!block && block.role !== 'tool' && !notes.has(block.origin.seq)
+  })
+  return (prior ? citable.find((n) => prior.citable.has(n)) : undefined) ?? citable[0]
+}
+
 import type { summaryFacts } from './summary-fidelity.js'
 
 /** The model may leave a retained instruction out of its prose. Make the exact

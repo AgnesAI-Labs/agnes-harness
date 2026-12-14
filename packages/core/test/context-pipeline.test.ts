@@ -607,11 +607,17 @@ it('prioritizes visible corrections and locates omitted sources only with search
     'You may use only the original history references supplied in the summary to read evidence with session_ref_read in snapshot mode. Cite the reference(s) you used. Do not search other history. What about BX-5401?',
   )
   expect(hint()).toContain(locator)
+  await ask(
+    "Based only on the summary's references, cite the reference(s) used. Do not search any other history. What about BX-5401?",
+  )
+  expect(hint()).toContain(locator)
   await ask('核对原文，BX-5407 呢？')
   const second = hint().match(/\[(r1\.\w+\.\d+)\]/)?.[1]
   expect(second, hint()).toBeDefined()
   expect(log.contextRef('main', second!)?.spanSha).toBe(sha256Hex(other))
   await ask('请仅用摘要中的引用核对原文，不要检索其他历史。BX-5407 呢？')
+  expect(hint()).toContain(second)
+  await ask('只用摘要提供的引用核对原文，不要检索外部历史。BX-5407 呢？')
   expect(hint()).toContain(second)
   await ask('Verify the original. Where is BX-6903?')
   const split = hint().match(/\[(r1\.\w+\.\d+)\]/)?.[1]

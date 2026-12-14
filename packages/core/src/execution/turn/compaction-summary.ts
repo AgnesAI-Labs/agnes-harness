@@ -831,7 +831,12 @@ async function retryStructuredLength(
     if (error instanceof CoreError && error.code === 'E_BUDGET') return first
     throw error
   }
-  segment.issued = retry.issued
-  segment.frozen = retry.frozen
-  return summarize(s, plan, retry, calls, target, prefix, first, signal)
+  try {
+    return await summarize(s, plan, retry, calls, target, prefix, first, signal)
+  } finally {
+    if (retry.issued.attemptIds.length > 0) {
+      segment.issued = retry.issued
+      segment.frozen = retry.frozen
+    }
+  }
 }

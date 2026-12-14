@@ -149,7 +149,7 @@ export function summaryLanguage(
     inferred = promptLanguage(text)
     // A long owner prompt is stored as material. Preserve its language veto, without
     // treating a quoted material directive as the owner's choice of renderer.
-    if (plain) requestedLanguage(text, excluded)
+    if (plain && event.actor.role === 'owner') requestedLanguage(text, excluded)
     // A translated name or unit in a long attachment can make the whole block
     // ambiguous. Its separate introductory paragraph still supplies a language
     // hint, without turning instructions inside the attachment into owner rules.
@@ -160,7 +160,13 @@ export function summaryLanguage(
         inferred ??= promptLanguage(lead)
         // A title in the source language can dominate script detection. Honor
         // only a separate, plain owner request before the document starts.
-        if (!explicit && b.bytes[0] === 0 && b.block === 0 && /[：:]\s*$/u.test(lead)) {
+        if (
+          !explicit &&
+          event.actor.role === 'owner' &&
+          b.bytes[0] === 0 &&
+          b.block === 0 &&
+          /[：:]\s*$/u.test(lead)
+        ) {
           const preface = { ...data, content: [{ ...data.content[0]!, text: lead }] }
           if (classifySource({ ...event, data: preface }, 0) === 'owner-task')
             explicit = requestedLanguage(lead, excluded)

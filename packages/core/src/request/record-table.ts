@@ -90,11 +90,7 @@ export function recordTable(...args: Parameters<typeof tableLayout>) {
   return tableLayout(...args)?.text
 }
 
-export function verifiedTable(
-  history: ContextHistory,
-  through: number,
-  summary: StructuredSummaryV1 | Stored.StructuredSummaryV1,
-) {
+function tableSource(summary: StructuredSummaryV1 | Stored.StructuredSummaryV1) {
   const documents = summary.sourceBlocks.filter(longMaterial)
   const source = documents[0]
   if (
@@ -106,7 +102,40 @@ export function verifiedTable(
       !summary.refTable.some((m) => m.source === source.id && m.ref))
   )
     return
-  return recordTable(history, through, source, summary.language === 'zh')
+  return source
+}
+
+export function verifiedTable(
+  history: ContextHistory,
+  through: number,
+  summary: StructuredSummaryV1 | Stored.StructuredSummaryV1,
+) {
+  const source = tableSource(summary)
+  if (!source) return
+  return recordTable(history, through, source, /^zh(?:-|$)/iu.test(summary.language))
+}
+
+function hasUnquotedMatchOutside(
+  text: string,
+  term: string,
+  tableStart: number,
+  tableEnd: number,
+  quoted: readonly (readonly [number, number])[],
+) {
+  const identifier = /^[A-Za-z0-9_-]+$/u.test(term)
+  const part = /[A-Za-z0-9_-]/u
+  const length = Buffer.byteLength(term)
+  let previous = 0
+  let offset = 0
+  for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + 1)) {
+    if (identifier && (part.test(text[at - 1] ?? '') || part.test(text[at + term.length] ?? ''))) continue
+    offset += Buffer.byteLength(text.slice(previous, at))
+    previous = at
+    const end = offset + length
+    if (offset >= tableStart && end <= tableEnd) continue
+    if (!quoted.some(([lo, hi]) => lo <= offset && end <= hi)) return true
+  }
+  return false
 }
 
 // Repeat only a unique cell match from the table already rendered on the
@@ -119,10 +148,17 @@ export function matchingTableRow(
   seq: number,
   term: string,
 ) {
-  if (summary.sourceBlocks.find(longMaterial)?.origin.seq !== seq) return
-  const table = verifiedTable(history, through, summary)
-  if (!table) return
-  const [, pattern, ...rows] = table.split('\n')
+  const source = tableSource(summary)
+  if (!source || source.origin.seq !== seq) return
+  const layout = tableLayout(history, through, source, /^zh(?:-|$)/iu.test(summary.language))
+  const doc = layout && completeDocument(history, through, source)
+  if (!layout || !doc) return
+  const quoted = summary.coreQuotes.flatMap((q) =>
+    q.source === source.id && isBytes(q.bytes) ? [q.bytes] : [],
+  )
+  if (hasUnquotedMatchOutside(doc.text, term, layout.head, layout.end, quoted)) return
+  const [, pattern, ...rows] = layout.text.split('\n')
+  if (!pattern || hasUnquotedMatchOutside(pattern, term, -1, -1, [])) return
   const matches = rows.filter((row) => row.split('\t').includes(term))
   if (matches.length === 1) return pattern + '\n' + matches[0]
 }

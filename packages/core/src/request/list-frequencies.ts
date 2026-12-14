@@ -228,14 +228,14 @@ export function numberedFrequencies(
   }
   if (!/^1[.)][ \t]/u.test(runs[0]!)) return
   const list = flatList(runs.join(' '))
-  return list && table(list, 1024, summary.language === 'zh', scopes.join(', '))
+  return list && table(list, 1024, /^zh(?:-|$)/iu.test(summary.language), scopes.join(', '))
 }
 
 export function frequencyEvidence(history: ContextHistory, throughSeq: number, summary: StructuredSummaryV1) {
   if (summary.effects.length || !summary.coverage.gaps.includes('abridged-document')) return
   const documents = summary.sourceBlocks.filter(longMaterial)
   if (!documents.length || documents.length > 8) return
-  const zh = summary.language === 'zh'
+  const zh = /^zh(?:-|$)/iu.test(summary.language)
   const tables: string[] = []
   let brief: StructuredSummaryV1['coreQuotes'][number] | undefined
   let bytes = 1024 * 1024
@@ -278,7 +278,7 @@ export function frequencyEvidence(history: ContextHistory, throughSeq: number, s
     tables.push(rendered)
   }
   if (!tables.length) return
-  if (documents.length > 1)
+  if (tables.length > 1)
     tables.unshift(zh ? '仅按所示来源分别计数。' : 'Counts are separate for each source shown.')
   return { text: tables.join('\n'), brief }
 }

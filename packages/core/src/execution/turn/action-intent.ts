@@ -168,10 +168,13 @@ export function requestsAction(text: string, tools: readonly RegisteredTool[]): 
 }
 
 export function readOnlyInput(row: Event) {
-  const blocks = object(row.data) && row.data.content
+  if (!object(row.data) || row.data.system !== undefined) return false
+  const blocks = row.data.content
   if (!Array.isArray(blocks) || !blocks.length) return false
   const texts = blocks.map((b) =>
-    object(b) && b.type === 'text' && typeof b.text === 'string' ? b.text : undefined,
+    object(b) && b.type === 'text' && b.reference === undefined && typeof b.text === 'string'
+      ? b.text
+      : undefined,
   )
   return texts.every((t): t is string => t !== undefined) && texts.every(explicitReadOnly)
 }

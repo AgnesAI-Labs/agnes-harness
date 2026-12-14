@@ -108,7 +108,9 @@ async function summaryBrief(s: SessionImpl, issued: Issued, first: number, short
       delete issued.documentOutline
       if (
         !(error instanceof CoreError && error.code === 'E_BUDGET') ||
-        (!error.detail?.cut && error.detail?.recovery !== 'primary-window')
+        (!error.detail?.cut &&
+          error.detail?.recovery !== 'primary-window' &&
+          error.detail?.requestBytes !== 'oversize')
       )
         throw error
     }

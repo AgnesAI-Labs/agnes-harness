@@ -39,6 +39,7 @@ import {
   type ProducedSummary,
   structuredReplace,
 } from './structured-compaction.js'
+import { fallbackCitationId } from './summary-quote-refs.js'
 
 function failedPhase(
   s: SessionImpl,
@@ -525,7 +526,7 @@ async function recoverExcerpt(
       prior?.attemptIds.length &&
       issued.plan.ticket.sourceHash === prior.plan.ticket.sourceHash &&
       issued.plan.ticket.authEpoch === prior.plan.ticket.authEpoch
-    let id = [...issued.citable].find((n) => issued.blocks[n - 1]?.role !== 'tool')
+    let id = fallbackCitationId(issued, sameSources ? prior : undefined)
     // A prior summary has no direct leaf on the surface. Reuse only a
     // user quote from the same frozen input, already issued in this view
     // and offered to the failed draft. Quoted material retains its trust.
