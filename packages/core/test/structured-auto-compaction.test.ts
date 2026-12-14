@@ -873,31 +873,40 @@ it.each(['automatic', 'small saving', 'larger costs more', 'hook', 'oversized ac
   },
 )
 
-it('keeps separate constraints and corrections inside otherwise shareable prose', async () => {
-  const { turn, compact, requests } = await isolatedSummary({
-    response: 'The worksheets are ready for review. '.repeat(280),
-    output: 'The owner requested a review. [1]',
-  })
-  const first = 'The approved sample size is 361 units.'
-  const revised = 'Correction: change the approved sample size from 361 units to 248 units.'
-  const hold = 'Do not release the worksheets.'
-  const tasks = Array.from({ length: 144 }, (_, i) => `Inspect worksheet ${i + 1}.`)
-  tasks.splice(32, 0, first)
-  tasks.splice(72, 0, hold)
-  tasks.splice(112, 0, revised)
-  const original = 'Respond in English. ' + tasks.join(' ')
-  await turn(original)
-  const [summary] = await compact('paragraphs')
-  expect(summary).toBeDefined()
-  const bytes = Buffer.from(original)
-  const quotes = summary!.coreQuotes.map((q) => ({ ...q, text: bytes.subarray(...q.bytes).toString() }))
-  expect(quotes.map((q) => q.text).join('')).toBe(original)
-  expect(quotes.find((q) => q.text.trim() === hold)?.reason).toBe('owner-constraint')
-  const before = quotes.find((q) => q.text.trim() === first)
-  expect(before).toBeDefined()
-  expect(quotes.find((q) => q.text.trim() === revised)?.supersedes).toBe(before!.source)
-  expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
-})
+it.each([' ', '\n', '\r\n'])(
+  'keeps separate constraints and corrections in prose separated by %j',
+  async (gap) => {
+    const { turn, compact, requests } = await isolatedSummary({
+      response: 'The worksheets are ready for review. '.repeat(280),
+      output: 'The owner requested a review. [1]',
+    })
+    const first = 'The approved sample size is 361 units.'
+    const revised = 'Correction: change the approved sample size from 361 units to 248 units.'
+    const hold = 'Do not release the worksheets.'
+    const tasks = Array.from({ length: 144 }, (_, i) => `Inspect worksheet ${i + 1}.`)
+    tasks.splice(32, 0, first)
+    tasks.splice(72, 0, hold)
+    tasks.splice(112, 0, revised)
+    const lines: string[] = []
+    for (let i = 0; i < tasks.length; i += 8) lines.push(tasks.slice(i, i + 8).join(' '))
+    const original = 'Respond in English. ' + lines.join(gap)
+    await turn(original)
+    const [summary] = await compact('paragraphs')
+    expect(summary).toBeDefined()
+    const bytes = Buffer.from(original)
+    const quotes = summary!.coreQuotes.map((q) => ({ ...q, text: bytes.subarray(...q.bytes).toString() }))
+    expect(quotes.map((q) => q.text).join('')).toBe(original)
+    if (gap !== ' ') {
+      expect(quotes.some((q) => q.text.includes('Inspect worksheet 1. Inspect worksheet 2.'))).toBe(true)
+      for (const q of quotes) expect(q.text.trim()).not.toMatch(/[\r\n]/u)
+    }
+    expect(quotes.find((q) => q.text.trim() === hold)?.reason).toBe('owner-constraint')
+    const before = quotes.find((q) => q.text.trim() === first)
+    expect(before).toBeDefined()
+    expect(quotes.find((q) => q.text.trim() === revised)?.supersedes).toBe(before!.source)
+    expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
+  },
+)
 
 it('binds an English correction to the original sentence and field within a single user block', async () => {
   const { turn, compact, requests } = await isolatedSummary({ output: 'The count changed [2].' })

@@ -150,7 +150,9 @@ export function dialogueBlocks(history: ContextHistory, blocks: SourceBlock[]) {
     // A constraint or correction keeps its own identity without preventing
     // the independent prose on either side from sharing a citation.
     let paragraph = first.purpose === 'owner-task' && independentSentence(history, first)
-    while (paragraph && end < blocks.length) {
+    // A line break closes this group. Joining past it would disqualify
+    // every otherwise compact line of a multi-line list.
+    while (paragraph && !paragraph.endsWith('\n') && end < blocks.length) {
       const next = blocks[end]!
       if (
         next.purpose !== first.purpose ||
