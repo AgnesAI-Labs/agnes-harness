@@ -24,6 +24,12 @@ import type { ShellJobs, ShellJobView } from './registry.js'
 const COMMAND_FAILED =
   'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
 
+/** Bench build only (`tools.eval_tweaks`): drop the retry advice; say plainly what a timeout did. */
+export type ShellTweaks = Readonly<{ noRetryHint?: boolean; shortText?: boolean }>
+/** What a foreground timeout did and the two ways to give a long command its time. */
+export const timeoutNote = (waitMs: number) =>
+  `[timed out after ${waitMs}ms: the command was killed. For a command that needs longer, rerun it with a larger timeoutMs, or start it with background:true and wait with job_output.]`
+
 /** A job that reached its capture limit kept only part of its output; the guard says so. */
 export const captured = (job: { status: string; capture?: CaptureBounds | undefined }) => ({
   ...(job.capture
@@ -89,6 +95,7 @@ export async function runShellJob(
   },
   ctx: ToolContext,
   observationMs?: number,
+  tweaks: ShellTweaks = {},
 ): Promise<ToolResult> {
   let id: string | undefined
   try {
@@ -147,7 +154,9 @@ export async function runShellJob(
         jobs.acknowledge(ctx, id)
         const text = capped
           ? `${commandOutput(job)}\n${notes.join('\n')}\n[${deadlineStop(ctx, waitMs)}; job ${id} and its process group were killed. ${DEADLINE_ADVICE}]`
-          : `${commandOutput(job)}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
+          : tweaks.shortText
+            ? `${commandOutput(job)}\n${notes.join('\n')}\n${timeoutNote(waitMs)}`
+            : `${commandOutput(job)}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
         const details = {
           ...shellFields(ctx, job, 124, true),
           jobId: id,
@@ -207,7 +216,7 @@ export async function runShellJob(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 || tweaks.noRetryHint ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
         { stderr: capturedStream(job, 'stderr'), fields: details, capture: job.capture, ...captured(job) },
       )),
       ...(code === 0 ? {} : { isError: true }),

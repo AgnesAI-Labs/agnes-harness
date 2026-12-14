@@ -53,6 +53,29 @@ describe('tools-core manifest', () => {
       }
     },
   )
+  it('gives shell the short bench description only when the preset names short-shell-text', async () => {
+    const shellOf = async (preset: Record<string, unknown>) => {
+      const tools = new Map<string, ToolDef>()
+      const api = {
+        registerHook: () => () => {},
+        registerTool: (tool: ToolDef) => {
+          tools.set(tool.name, tool)
+          return () => {}
+        },
+      } as unknown as ExtensionAPI
+      const dispose = await extensionFactoryOf(createToolsCoreExtension(new ShellJobs(), undefined, preset))(
+        api,
+      )
+      if (typeof dispose === 'function') await dispose()
+      return tools.get('shell')?.description ?? ''
+    }
+    const short = await shellOf({ tools: { eval_tweaks: ['short-shell-text'], timeout_ms: 90_000 } })
+    expect(short).toContain('default 90 s')
+    expect(short.length).toBeLessThanOrEqual(600)
+    expect(await shellOf({ tools: { eval_tweaks: ['no-retry-hint'] } })).toBe(
+      TOOLS_CORE.find((tool) => tool.name === 'shell')?.description,
+    )
+  })
   it('declares the core tool names with no prefix', () => {
     expect(manifest.id).toBe('agnes/tools-core')
     expect(manifest.capabilities.tools.prefix).toBe('')

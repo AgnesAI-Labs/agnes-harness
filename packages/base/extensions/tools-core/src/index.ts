@@ -36,6 +36,14 @@ export function createToolsCoreExtension(
 ) {
   const logicalChanges = (preset.tools as { logical_changes?: boolean } | undefined)?.logical_changes ?? false
   const observationMs = (preset.tools as { shell_observation_ms?: number } | undefined)?.shell_observation_ms
+  // Bench build only: the eval-harness changes this preset turns on (`tools.eval_tweaks`).
+  const presetTools = preset.tools as { eval_tweaks?: readonly string[]; timeout_ms?: number } | undefined
+  const tweak = (name: string) => presetTools?.eval_tweaks?.includes(name) === true
+  const shellTweaks = {
+    noRetryHint: tweak('no-retry-hint'),
+    shortText: tweak('short-shell-text'),
+    ...(presetTools?.timeout_ms ? { defaultTimeoutMs: presetTools.timeout_ms } : {}),
+  }
   return defineAgnesPlugin({
     inject: ['tools', 'hooks', 'eventLog'],
     apply(plugin: Context) {
@@ -47,7 +55,7 @@ export function createToolsCoreExtension(
         readTool,
         withStaleWriteHint(createWriteTool(record, lsp)),
         createEditTool(record, lsp, logicalChanges),
-        createShellTool(jobs, observationMs),
+        createShellTool(jobs, observationMs, shellTweaks),
         todoTool,
         updatePlanTool,
         memoryRecallTool,
