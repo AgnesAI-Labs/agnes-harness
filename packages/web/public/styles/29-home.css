@@ -12,8 +12,10 @@
   .home-entries--additive {
     --home-visible-rows: 8;
     max-height: calc(
-      var(--home-visible-rows) * var(--home-entry-height) +
-      (var(--home-visible-rows) - 1) * var(--s2)
+      var(--home-visible-rows) *
+      var(--home-entry-height) +
+      (var(--home-visible-rows) - 1) *
+      var(--s2)
     );
     grid-auto-rows: var(--home-entry-height);
     overscroll-behavior-y: contain;
@@ -727,6 +729,18 @@
   }
   .profile-attention-dialog .approval-actions {
     margin-top: var(--s4);
+  }
+  .profile-review-fields > div {
+    display: grid;
+    grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+    gap: var(--s8);
+    padding-block: var(--s4);
+    overflow-wrap: anywhere;
+  }
+  .profile-review-fields dd {
+    margin: 0;
+    font-weight: 500;
+    unicode-bidi: plaintext;
   }
   .profile-decision-expiry {
     color: var(--agnes-text-secondary);

@@ -57,3 +57,7 @@ const dispose = ctx.workbenchPanels.register({
 ## 提供标准界面角色
 
 profile client 在 descriptor 中声明 `presentationRoles: ["deliverables"]`（也可选择 `navigation`、`conversation`、`composer`、`goal`、`interaction`），使用稳定的 `client.id`，再通过 scoped client facade 注册对应角色。管理员在 **设置 → 应用 → 高级界面选择** 中预览并选择。安装或注册不会自动选中，无需声明应用；可以只替换单个角色并保留当前应用的品牌和其他默认值。详见[应用指南](../extend/applications.zh-CN.md)。
+
+### 操作审批摘要
+
+受控服务可在已固定的 `presentation.reviewFields` 中提供最多 16 项纯文本。每项 `label` 最多 80 字符，`value` 最多 512 字符，支持语言映射。只使用已核实的非敏感字段。原始修订标识保留在技术详情中，审批范围和校验不变。

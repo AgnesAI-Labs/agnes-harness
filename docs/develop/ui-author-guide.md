@@ -71,3 +71,7 @@ facade. Use a stable `client.id`. An administrator chooses the implementation in
 Application → Advanced interface choices**, after a consent preview. Installing or registering a
 provider does not select it. No application declaration is required; choices can override one role
 while preserving the adopted application's brand and other defaults. See [applications](../extend/applications.md).
+
+### Approval summary
+
+A service may supply up to 16 plain text entries in its bound `presentation.reviewFields`. Each entry accepts a localized or plain `label` (80 characters) and `value` (512 characters). Use verified non-sensitive fields only. Technical details retain the revision. Approval scope and enforcement stay unchanged.
