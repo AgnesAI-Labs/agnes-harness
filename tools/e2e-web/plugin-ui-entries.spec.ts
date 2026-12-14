@@ -410,7 +410,11 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
 
 const packSidebarFixture = promisify(execFile)
 
-async function additiveSidebarFixture(workspace: string, number: number) {
+async function additiveSidebarFixture(
+  workspace: string,
+  number: number,
+  options: { omitApplication?: boolean } = {},
+) {
   const id = `sidebar-fixture-${number}`
   const packageId = `@fixture/${id}`
   const clientId = `${id}-client`
@@ -433,7 +437,9 @@ async function additiveSidebarFixture(workspace: string, number: number) {
         { id: rowId, export: 'main', apiRange: '^5.0.0', runtime: 'in-process', capabilities: { ui: true } },
       ],
       clientDescriptors: [{ rowId, path: './agnes.client.json' }],
-      application: { id, presentation: { navigation: { entries: [`${packageId}#${id}`] } } },
+      ...(options.omitApplication
+        ? {}
+        : { application: { id, presentation: { navigation: { entries: [`${packageId}#${id}`] } } } }),
     },
   }
   const descriptor = { client: { id: clientId, entry: './client.mjs', lifetime: 'profile', supportsAdditiveUi: true, homeEntries } }
@@ -686,5 +692,63 @@ test.describe('official additive sidebar', () => {
       await expectRoster(survivors, keptReceipts)
       await expect.poll(installed).toEqual(expectedInstalled)
     })
+  })
+
+  test('approves a sidebar-only plugin omitting application, keeps it out of Application settings, and opens or revokes it from plugin detail', async ({
+    page,
+    runtime,
+  }) => {
+    test.setTimeout(120_000)
+    await page.setViewportSize(desktop)
+    const client = await runtime.connect()
+    const sidebarOnly = await additiveSidebarFixture(runtime.workspace, 99, { omitApplication: true })
+    const preview = await install(client, sidebarOnly.path)
+    expect('application' in preview).toBe(false)
+    await install(client, 'examples/acme')
+
+    const apps = await client.request('_agnes/v1/applications.get', { profile })
+    expect(apps.candidates.map((candidate) => candidate.packageId)).toContain('@acme/operations')
+    expect(apps.candidates.map((candidate) => candidate.packageId)).not.toContain(sidebarOnly.packageId)
+
+    await openWorkspace(page, runtime)
+    await homePage(page, 'plugins')
+    await settled(page)
+    const detail = page.getByTestId('additive-ui-detail')
+    const confirm = page.locator('#plugin-confirm')
+    await page
+      .locator(`.plugin-row[data-plugin-id="${sidebarOnly.packageId}"] .plugin-details-button`)
+      .click()
+    await expect(detail).toBeVisible()
+    await detail.getByRole('button', { name: 'Review and add interface', exact: true }).click()
+    await expect(confirm).toContainText(`${sidebarOnly.packageId} · 1.0.0`)
+    await confirm.getByRole('button', { name: 'Allow this plugin UI to run', exact: true }).click()
+    await expect(detail.getByTestId('additive-ui-revoke')).toBeVisible()
+
+    const openPage = detail.getByRole('button', { name: `Open ${sidebarOnly.id}`, exact: true })
+    await expect(openPage).toBeVisible()
+    await openPage.click()
+    await expect(page.getByText(sidebarOnly.content, { exact: true })).toBeVisible()
+    await expect(page.getByTestId(`home-entry-${sidebarOnly.id}`)).toHaveAttribute('aria-current', 'page')
+
+    await settings(page)
+    await section(page, 'application')
+    const settingsDialog = page.getByRole('dialog')
+    await expect(
+      settingsDialog.getByRole('heading', { name: 'Available applications', exact: true }),
+    ).toBeVisible()
+    await expect(settingsDialog.getByText('Preview its changes before adopting.', { exact: true })).toBeVisible()
+    await expect(settingsDialog.getByText(sidebarOnly.packageId)).toHaveCount(0)
+    await expect(settingsDialog.getByText(sidebarOnly.label)).toHaveCount(0)
+    await closeSettings(page)
+
+    await homePage(page, 'plugins')
+    await page
+      .locator(`.plugin-row[data-plugin-id="${sidebarOnly.packageId}"] .plugin-details-button`)
+      .click()
+    await expect(detail).toBeVisible()
+    await detail.getByTestId('additive-ui-revoke').click()
+    await confirm.getByRole('button', { name: 'Revoke interface approval', exact: true }).click()
+    await expect(detail).toContainText('Interface approval revoked.')
+    await expect(page.getByTestId(`home-entry-${sidebarOnly.id}`)).toHaveCount(0)
   })
 })
