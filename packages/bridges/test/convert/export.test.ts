@@ -71,7 +71,7 @@ describe('sharing exports', () => {
       // A hook note or per-turn model/cwd/preset snapshot, tagged the same as core actually emits it.
       ev(3, 'user/message', {
         content: [{ type: 'text', text: '{"model":"x","cwd":"/w"}' }],
-        kind: 'runtime_context',
+        kind: 'notice',
       }),
       ev(4, 'assistant/message', { content: [{ type: 'text', text: 'hello' }], stopReason: 'end_turn' }),
     ]

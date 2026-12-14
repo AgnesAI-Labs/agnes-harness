@@ -94,7 +94,7 @@ it.each([
   { origin: 'ext:fake' },
   { trust: 'untrusted' },
   { actor: { ...actor, role: 'extension' } },
-  { data: { kind: 'runtime_context', content: [{ type: 'text', text: 'imposter' }] } },
+  { data: { kind: 'notice', content: [{ type: 'text', text: 'imposter' }] } },
 ])('rejects untrusted or nonoperator input %j', (extra) => {
   expect(buildReplanTitleContext(fold([event(1, 'user', 'imposter', extra)]))).toBe('')
 })

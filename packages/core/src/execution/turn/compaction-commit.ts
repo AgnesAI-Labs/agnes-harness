@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { ticketId } from '@agnes/core-common/context-pipeline'
 import { type OpStateObj, type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
@@ -446,7 +447,7 @@ async function recoverThreshold(
       ? '摘要不可用，本轮已保留原文。'
       : 'Summary unavailable. The original conversation has been retained.'
   const note = s.ev('user/message', {
-    kind: 'runtime_context',
+    kind: 'notice',
     content: [{ type: 'text', text: notice }],
   })
   const pending: SurfaceNode = {
@@ -551,7 +552,7 @@ async function recoverExcerpt(
         const data = event.data as UserMessage
         return (
           !data.system &&
-          data.kind !== 'runtime_context' &&
+          !isHarnessNote(data.kind) &&
           ref &&
           quoted.has(ref) &&
           prior.citable.has(b.id) &&

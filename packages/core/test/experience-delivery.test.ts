@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { HarnessEntry } from '@agnes/core-ledger/reduce/shapes'
@@ -96,7 +97,7 @@ async function noteRows(log: Opened['log']): Promise<NoteRow[]> {
   for (const row of await log.scan({ type: 'user/message', limit: 500 })) {
     const data = row.data as { kind?: string; content?: Array<{ text?: unknown }> }
     const texts = (data.content ?? []).map((block) => String(block.text))
-    if (data.kind === 'runtime_context' && texts[0]?.startsWith(EXPERIENCE_PREFIX))
+    if (isHarnessNote(data.kind) && texts[0]?.startsWith(EXPERIENCE_PREFIX))
       out.push({ trust: row.trust, origin: row.origin, texts })
   }
   return out
@@ -413,7 +414,7 @@ describe('refinement experience delivery', () => {
     const note = (text: string) =>
       ({
         type: 'user/message',
-        data: { kind: 'runtime_context', content: [{ type: 'text', text }] },
+        data: { kind: 'notice', content: [{ type: 'text', text }] },
       }) as never
     const snapshot = note(`${EXPERIENCE_PREFIX}${REFINEMENT_GUIDANCE}`)
     const out = withExperienceRows(session, { notes: [snapshot] }).notes

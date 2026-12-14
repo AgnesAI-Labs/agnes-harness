@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { artifactUri, toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import type { ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
@@ -339,7 +340,7 @@ it('acknowledges only reminder sequences included in a delivery, even across ano
   await settleToolGate(session, 1)
   await settleToolGate(session, 1)
   const notices = (await log.scan({ type: 'user/message', limit: 10 })).filter(
-    (row) => (row.data as { kind?: string }).kind === 'runtime_context',
+    (row) => isHarnessNote((row.data as { kind?: string }).kind),
   )
   expect(notices.map((n) => n.sourceEventSeqs)).toEqual([[first.firstSeq], [second]])
 })

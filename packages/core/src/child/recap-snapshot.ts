@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { externalChildren } from '@agnes/core-child-control/child/directory'
 import { projectChildStatus } from '@agnes/core-child-control/child/status-projection'
 import { requireChildControl } from '@agnes/core-child-control/child/store'
@@ -443,7 +444,7 @@ export async function sessionRecapLocale(parent: SessionImpl): Promise<RecapLoca
   for (const row of rows) {
     if (row.origin === 'system') continue
     const data = row.data as { kind?: string; content?: { type: string; text?: string }[] }
-    if (data.kind === 'runtime_context') continue
+    if (isHarnessNote(data.kind)) continue
     const detected = promptLanguage(textBlocks(data))
     if (detected) return normalizeRecapLocale(detected)
   }

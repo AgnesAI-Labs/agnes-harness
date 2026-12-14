@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import { processReceipt } from '@agnes/core-effects/effects/tool-dispatch'
@@ -204,7 +205,7 @@ export function toMessage(
     // the header is still the harness's own words and is scrubbed, not enveloped.
     const nestedHeader =
       node.event.origin === 'system' &&
-      d.kind === 'runtime_context' &&
+      isHarnessNote(d.kind) &&
       blocks[0]?.type === 'text' &&
       [NESTED_RESULT_PREFIX, HOOK_DATA_PREFIX, EXPERIENCE_PREFIX].some((prefix) =>
         String(blocks[0]?.text).startsWith(prefix),
@@ -299,7 +300,7 @@ export function pendingHookData(surface: readonly SurfaceNode[], text?: string):
     )
       continue
     const data = node.event.data as { kind?: unknown; content?: unknown }
-    if (data.kind !== 'runtime_context') continue
+    if (!isHarnessNote(data.kind)) continue
     const [header, body] = blocksOf(data.content)
     if (header?.type === 'text' && String(header.text).startsWith(HOOK_DATA_PREFIX))
       return body?.text === text ? undefined : text

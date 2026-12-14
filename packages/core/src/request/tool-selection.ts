@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ToolDef } from '@agnes/extension-api'
 import type { ToolCall, ToolResult, UserMessage } from '@agnes/protocol'
@@ -119,11 +120,11 @@ export function toolSelectionNote(
   const end = surface.findLastIndex((node) => !rebuilt(node))
   if (end < 0) return
   const input = revealedChoice(history, surface, end, tools)
-    ? surface.findLast((n) => n.kind === 'user' && (n.event.data as UserMessage).kind !== 'runtime_context')
+    ? surface.findLast((n) => n.kind === 'user' && !isHarnessNote((n.event.data as UserMessage).kind))
         ?.event
     : surface[end]!.event
   if (input?.type !== 'user/message' || input.origin !== 'principal' || input.trust !== 'trusted') return
   const data = input.data as UserMessage
-  if (data.system || data.kind === 'runtime_context') return
+  if (data.system || isHarnessNote(data.kind)) return
   return { prefix: '[tool selection]\n', text: withNoteLanguage(recommendation(history, tools, surface)) }
 }

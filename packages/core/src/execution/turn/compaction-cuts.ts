@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { CoreError } from '@agnes/core-common/types'
 import type { ContentBlock } from '@agnes/protocol'
 import { isRebuiltContextNote } from '../../request/derive.js'
@@ -76,7 +77,7 @@ function plainDialogue(node: Attempt['replace']['nodes'][number], p: Planning, i
     block?.type !== 'text' ||
     block.reference ||
     data.system ||
-    data.kind === 'runtime_context' ||
+    isHarnessNote(data.kind) ||
     node.event.trust !== 'trusted' ||
     initial.argsTokens.has(node.seq) ||
     p.history.rows.get(node.seq)?.origin.incarnation !== p.history.incarnation

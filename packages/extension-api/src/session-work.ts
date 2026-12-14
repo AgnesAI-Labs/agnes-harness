@@ -7,7 +7,7 @@ export type SessionWorkMessage = Readonly<{
   role: 'user' | 'assistant'
   origin: 'principal' | 'system' | 'model'
   attribution: 'operator' | 'agent' | 'system'
-  kind?: 'prompt' | 'steer' | 'follow_up' | 'runtime_context'
+  kind?: 'prompt' | 'steer' | 'follow_up' | 'context' | 'task' | 'notice'
   stopReason?: 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'error'
   text: string
   thinking?: string

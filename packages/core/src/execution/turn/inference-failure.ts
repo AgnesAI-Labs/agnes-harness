@@ -10,7 +10,7 @@ import type { ModelExecution } from '../model-execution.js'
 /** Retry feedback contains no discarded model text or executable tool calls. */
 export function interruptedRequestNote(s: SessionImpl, code: string): EventInput {
   return s.ev('user/message', {
-    kind: 'runtime_context',
+    kind: 'notice',
     content: [
       {
         type: 'text',

@@ -766,3 +766,4 @@ export {
 export { HARNESS_VERSION } from './version.js'
 export * from './voice.js'
 export * from './worker-generation.js'
+export * from './harness-message.js'

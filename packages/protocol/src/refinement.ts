@@ -1,3 +1,4 @@
+import { isHarnessNote } from './harness-message.js'
 import type { RefinementSettings } from '../gen/ts/agnes-v1.js'
 
 /** Refinement is opt-in: a profile without saved settings has it off, in manual mode. */
@@ -19,7 +20,7 @@ const TASK_EXPERIENCE_PLACEHOLDER = '[task experience note omitted]'
  * origin, can use it: only the harness writes `runtime_context`.
  */
 export function lessonNotePlaceholder(data: unknown): string | undefined {
-  if (data === null || typeof data !== 'object' || (data as { kind?: unknown }).kind !== 'runtime_context')
+  if (data === null || typeof data !== 'object' || !isHarnessNote((data as { kind?: unknown }).kind))
     return undefined
   const content = (data as { content?: unknown }).content
   const block = Array.isArray(content) ? content[0] : undefined

@@ -352,7 +352,7 @@ async function reopenAfterReconciliation(s: SessionImpl, snapshot: DecisionSnaps
               : `The outcome of ${tool} was unknown. The user confirmed that ${tool} did not happen; check the current state before trying again.`,
           },
         ],
-        kind: 'runtime_context',
+        kind: 'notice',
       }),
     ],
     (cur, seq) => {

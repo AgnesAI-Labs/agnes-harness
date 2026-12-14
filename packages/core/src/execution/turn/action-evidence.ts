@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import type { AssistantMessage } from '@agnes/protocol'
@@ -73,7 +74,7 @@ function replayMandate(
       row.trust !== 'trusted' ||
       !object(row.data) ||
       row.data.system !== undefined ||
-      row.data.kind === 'runtime_context'
+      isHarnessNote(row.data.kind)
     )
       continue
     const closed = mandate && mandate.event.id === reported && row.data.kind !== 'steer'

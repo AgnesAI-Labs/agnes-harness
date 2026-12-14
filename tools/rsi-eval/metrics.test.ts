@@ -168,7 +168,7 @@ const aghSession = [
   row(
     3,
     'user/message',
-    { kind: 'runtime_context', content: [{ type: 'text', text: 'Add function beta and run the tests' }] },
+    { kind: 'notice', content: [{ type: 'text', text: 'Add function beta and run the tests' }] },
     { origin: 'system' },
   ),
   row(4, 'tool/call', { name: 'shell', toolUseId: 't1', args: { command: 'make test' } }),

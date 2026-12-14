@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
@@ -76,7 +77,7 @@ export function elideSpan(
       step = undefined
       summary = texts(node).join('\n')
     } else if (node.kind === 'user') {
-      if (data?.kind === 'runtime_context') continue
+      if (isHarnessNote(data?.kind)) continue
       step = undefined
       const own = node.event.origin === 'principal' && node.event.trust === 'trusted'
       const text = `[user] ${cut(texts(node).join('\n'), TEXT_MAX)}`

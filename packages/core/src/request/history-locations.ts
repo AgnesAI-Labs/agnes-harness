@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { type Bytes, isBytes } from '@agnes/core-common/context-pipeline'
 import type { Event } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
@@ -25,7 +26,7 @@ function literal(event: Event) {
   const block = content[0]
   if (
     system ||
-    kind === 'runtime_context' ||
+    isHarnessNote(kind) ||
     content.length !== 1 ||
     block?.type !== 'text' ||
     block.reference ||
@@ -112,7 +113,7 @@ function locations(history: ContextHistory, surface: readonly SurfaceNode[], bef
     if (seq >= before) continue
     if (event?.type !== 'user/message' || event.origin !== 'principal' || event.trust !== 'trusted') continue
     const { content, kind, system } = event.data as UserMessage
-    if (system || kind === 'runtime_context') continue
+    if (system || isHarnessNote(kind)) continue
     for (const [index, block] of content.entries()) {
       if (block.type !== 'text' || block.reference) continue
       remaining -= block.text.length
@@ -139,7 +140,7 @@ function visibleSource(surface: readonly SurfaceNode[], trigger: number, query: 
     if (seq >= trigger || event.trust !== 'trusted') continue
     if (kind === 'user' && event.origin === 'principal') {
       const input = event.data as UserMessage
-      if (input.system || input.kind === 'runtime_context') continue
+      if (input.system || isHarnessNote(input.kind)) continue
     } else if (kind !== 'assistant' || event.origin !== 'model') continue
     for (const block of (event.data as UserMessage | AssistantMessage).content) {
       if (block.type !== 'text' || 'reference' in block) continue
@@ -187,7 +188,7 @@ export async function historyLocationNote(
     if (
       event.type === 'user/message' &&
       event.origin === 'principal' &&
-      (event.data as UserMessage).kind !== 'runtime_context'
+      !isHarnessNote((event.data as UserMessage).kind)
     )
       return
     if (event.type === 'tool/call' && (event.data as { name: string }).name !== 'tool_describe')

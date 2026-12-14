@@ -97,7 +97,7 @@ const note = (text: string, data?: string): SurfaceNode => {
       type: 'user/message',
       // Core's header first; the entry lines, when there are any, ride the second block.
       data: {
-        kind: 'runtime_context',
+        kind: 'notice',
         content: [{ type: 'text', text }, ...(data ? [{ type: 'text', text: data }] : [])],
       },
       actor,

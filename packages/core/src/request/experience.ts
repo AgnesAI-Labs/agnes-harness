@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import type { EventInput, Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
@@ -318,7 +319,7 @@ export function visibleExperience(surface: readonly SurfaceNode[]): {
     // control); no other writer puts this prefix first on a system note of either trust.
     if (node.event.origin !== 'system') continue
     const data = node.event.data as { kind?: unknown; content?: unknown }
-    if (data.kind !== 'runtime_context') continue
+    if (!isHarnessNote(data.kind)) continue
     const text = block(data.content, 0)
     if (!text.startsWith(EXPERIENCE_PREFIX)) continue
     const head = text.slice(EXPERIENCE_PREFIX.length)
@@ -351,7 +352,7 @@ export function recentConversationText(surface: readonly SurfaceNode[]): string 
     const node = surface[i]
     if (!node || (node.kind !== 'user' && node.kind !== 'assistant')) continue
     const data = node.event.data as { kind?: unknown; content?: unknown }
-    if (data.kind === 'runtime_context') continue
+    if (isHarnessNote(data.kind)) continue
     const text = messageText(data.content)
     if (text) parts.push(text)
   }
@@ -364,7 +365,7 @@ function currentRequestText(surface: readonly SurfaceNode[]): string {
     const node = surface[i]
     if (!node || node.kind !== 'user') continue
     const data = node.event.data as { kind?: unknown; content?: unknown }
-    if (data.kind === 'runtime_context') continue
+    if (isHarnessNote(data.kind)) continue
     const text = messageText(data.content)
     if (text) return text.slice(-RECENT_CHARS)
   }

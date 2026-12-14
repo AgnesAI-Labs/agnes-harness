@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import type { SurfaceNode } from '@agnes/extension-api'
 
 export type Cut = {
@@ -25,7 +26,7 @@ function previousCutPoint(nodes: readonly SurfaceNode[], from: number): number {
 function turnStart(nodes: readonly SurfaceNode[], from: number): number {
   for (let index = from; index >= 0; index--) {
     const node = nodes[index]
-    if (node?.type === 'user/message' && node.messageKind !== 'runtime_context') return index
+    if (node?.type === 'user/message' && !isHarnessNote(node.messageKind)) return index
   }
   return -1
 }
@@ -84,7 +85,7 @@ export function chooseCut(
     const active =
       openingSeq === undefined
         ? nodes.findLastIndex(
-            (node) => node.type === 'user/message' && node.messageKind !== 'runtime_context',
+            (node) => node.type === 'user/message' && !isHarnessNote(node.messageKind),
           )
         : nodes.findIndex((n) => n.seq === openingSeq)
     if (active < 0) return null

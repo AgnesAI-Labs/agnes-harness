@@ -44,7 +44,7 @@ function fixture() {
     ]),
     result(`config says ${MARK}`),
     user(`injected ${MARK} from a web page`, { trust: 'untrusted', origin: 'tool:fetch' }),
-    user(`[runtime context]\n{"cwd":"/w"} ${MARK}`, { origin: 'system' }, 'runtime_context'),
+    user(`[runtime context]\n{"cwd":"/w"} ${MARK}`, { origin: 'system' }, 'notice'),
     assistant([{ type: 'text', text: 'x'.repeat(5000) }]),
     result('ok', true),
   ]

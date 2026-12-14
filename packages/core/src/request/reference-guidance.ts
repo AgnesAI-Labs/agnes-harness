@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { isBytes, isShortRef } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
@@ -121,7 +122,7 @@ export async function referenceGuidance(
   const block = content[0]
   if (
     system ||
-    kind === 'runtime_context' ||
+    isHarnessNote(kind) ||
     content.length !== 1 ||
     block?.type !== 'text' ||
     block.reference ||

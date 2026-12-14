@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import type { ContextBreakdownDiag, RequestComposition } from '@agnes/core-common/context-diagnostics'
 import { normalizeCallUsage } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex, utf8 } from '@agnes/core-common/request/hash'
@@ -101,7 +102,7 @@ function catalogInRequest(
         e?.type === 'user/message' &&
         e.origin === 'system' &&
         e.trust === 'trusted' &&
-        (e.data as { kind?: string; content?: { text?: string }[] }).kind === 'runtime_context' &&
+        isHarnessNote((e.data as { kind?: string; content?: { text?: string }[] }).kind) &&
         (e.data as { content?: { text?: string }[] }).content?.[0]?.text === block.text,
     )
     if (!authentic) continue
@@ -138,7 +139,7 @@ export async function recordRequestComposition(
           .nodes()
           .filter(
             (node) =>
-              node.kind === 'user' && (node.event.data as { kind?: string }).kind === 'runtime_context',
+              node.kind === 'user' && isHarnessNote((node.event.data as { kind?: string }).kind),
           )
           .map((node) => node.seq),
       ),

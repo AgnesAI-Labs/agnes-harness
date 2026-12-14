@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
 import { expect, it, vi } from 'vitest'
 import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
@@ -19,7 +20,7 @@ function usePlanner(
 ) {
   const planner = new CompactionRunner({
     plan: async ({ getSurface }) => {
-      const nodes = getSurface().filter((n) => n.messageKind !== 'runtime_context')
+      const nodes = getSurface().filter((n) => !isHarnessNote(n.messageKind))
       const boundary = nodes.findIndex((n) => n.seq === through)
       const keep = nodes.findIndex((n, i) => n.pinned || (boundary >= 0 && i > boundary))
       const [first, last, kept] = [

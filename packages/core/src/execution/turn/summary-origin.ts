@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import type { SourceBlock } from '@agnes/core-common/context-pipeline'
 import type { Event } from '@agnes/core-common/types'
 import type { UserMessage } from '@agnes/protocol'
@@ -41,7 +42,7 @@ export function classifySource(event: Event, index: number): SourceBlock['purpos
   const block = data.content[index]
   if (
     data.system ||
-    data.kind === 'runtime_context' ||
+    isHarnessNote(data.kind) ||
     block?.type !== 'text' ||
     block.reference ||
     /^\s*\/compact(?:\s|$)/u.test(block.text)

@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import { normalizeWorkspacePath } from '@agnes/core-common/workspace-path'
@@ -314,7 +315,7 @@ async function settle(s: SessionImpl, fromSeq: number, signal: AbortSignal): Pro
         (r) =>
           r.trust === 'trusted' &&
           r.origin === 'system' &&
-          (r.data as { kind?: string }).kind === 'runtime_context',
+          isHarnessNote((r.data as { kind?: string }).kind),
       )
       .flatMap((r) => r.sourceEventSeqs ?? []),
   )
@@ -334,7 +335,7 @@ async function settle(s: SessionImpl, fromSeq: number, signal: AbortSignal): Pro
           s.ev(
             'user/message',
             {
-              kind: 'runtime_context',
+              kind: 'notice',
               content: [
                 {
                   type: 'text',

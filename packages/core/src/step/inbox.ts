@@ -22,7 +22,7 @@ export type EnqueueMsg = {
   actor: Actor
   commandId?: string
   admissionId?: string
-  kind?: 'prompt' | 'steer' | 'follow_up'
+  kind?: 'prompt' | 'steer' | 'follow_up' | 'task'
   titleLocale?: 'en' | 'zh-CN'
   trust?: 'trusted' | 'untrusted'
   /** Backend-owned provenance; system inputs are always untrusted. Never accepted from RPC payloads. */
@@ -152,4 +152,6 @@ export const TRIGGER: Record<NonNullable<EnqueueMsg['kind']>, 'prompt' | 'steer'
   prompt: 'prompt',
   steer: 'steer',
   follow_up: 'follow_up',
+  // A task report opens a turn the way a follow-up does.
+  task: 'follow_up',
 }

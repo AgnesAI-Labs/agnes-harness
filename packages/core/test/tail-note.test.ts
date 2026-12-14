@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { defaultIds } from '@agnes/core-common/ids'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event } from '@agnes/core-common/types'
@@ -132,7 +133,7 @@ const replyText = (events: readonly InferenceEvent[]) =>
   events.flatMap((event) => (event.type === 'text_delta' ? [event.delta] : [])).join('')
 const noteRows = (rows: Event[]) =>
   rows.filter(
-    (row) => row.type === 'user/message' && (row.data as { kind?: unknown }).kind === 'runtime_context',
+    (row) => row.type === 'user/message' && isHarnessNote((row.data as { kind?: unknown }).kind),
   )
 
 /** Sends one prepared request and commits the model's reply as the loop's assistant message. */
@@ -230,7 +231,7 @@ describe('a tail note on a loop request', () => {
         expect(rows[at - 1]).toMatchObject({
           origin: 'system',
           trust: 'trusted',
-          data: { kind: 'runtime_context', content: [{ type: 'text', text: `note ${n + 1}` }] },
+          data: { kind: 'notice', content: [{ type: 'text', text: `note ${n + 1}` }] },
         })
       }
       const stamps = headers.map((at) => rows[at]?.data as RequestHeaderData)

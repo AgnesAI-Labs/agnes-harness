@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { homedir } from 'node:os'
 import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { projectTreeSpend, scanAll, scanPages } from '@agnes/host'
@@ -41,7 +42,7 @@ function publicEvent(row: EventEnvelope, memoryPrivate: boolean): EventEnvelope 
     !memoryPrivate &&
     (row.type === 'user/message' || row.type === 'assistant/message') &&
     !data?.system &&
-    data?.kind !== 'runtime_context'
+    !isHarnessNote(data?.kind)
   ) {
     const content =
       data?.content?.flatMap((block) =>

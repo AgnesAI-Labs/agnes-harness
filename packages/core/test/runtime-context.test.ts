@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { describe, expect, it } from 'vitest'
@@ -33,7 +34,7 @@ const snapshots = (rows: Array<{ data: unknown }>): string[] => {
   const out: string[] = []
   for (const row of rows) {
     const data = row.data as { kind?: unknown; content?: Array<{ text?: unknown }> }
-    if (data.kind !== 'runtime_context') continue
+    if (!isHarnessNote(data.kind)) continue
     const text = data.content?.[0]?.text
     if (typeof text === 'string' && text.startsWith('[runtime context]')) out.push(text)
   }
@@ -77,7 +78,7 @@ describe('runtime context notification', () => {
     await ask()
     const notes = (await opened.log.scan({ type: 'user/message', limit: 100 })).filter((row) => {
       const data = row.data as { kind?: string; content?: Array<{ text?: string }> }
-      return data.kind === 'runtime_context' && data.content?.[0]?.text?.startsWith('[live context ')
+      return isHarnessNote(data.kind) && data.content?.[0]?.text?.startsWith('[live context ')
     })
     expect(notes).toHaveLength(2)
     expect(new Set(provider.requests.map((request) => request.system)).size).toBe(1)

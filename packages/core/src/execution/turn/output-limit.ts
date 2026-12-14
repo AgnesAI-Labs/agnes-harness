@@ -79,7 +79,7 @@ export async function appendContinuation(
   rows.push(
     s.ev(continuation, { step: op.step, thinkingOnly: !text.trim() }, { ignorable: true }),
     s.ev('user/message', {
-      kind: 'runtime_context',
+      kind: 'notice',
       content: [
         {
           type: 'text',

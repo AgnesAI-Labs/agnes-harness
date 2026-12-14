@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
@@ -439,7 +440,7 @@ describe('local endpoint: ACP round trip', () => {
     const header = /^\[live context [a-f0-9]{64}\]\ncore:unattended-run\nUnattended run\n/
     const notes = messages.flatMap((row) => {
       const data = row.data as { kind?: string; content?: Array<{ text?: string }> }
-      if (row.origin !== 'system' || data.kind !== 'runtime_context') return []
+      if (row.origin !== 'system' || !isHarnessNote(data.kind)) return []
       const text = data.content?.[0]?.text ?? ''
       const marker = header.exec(text)?.[0]
       return marker ? [{ seq: row.seq, marker, body: text.slice(marker.length) }] : []

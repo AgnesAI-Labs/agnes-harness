@@ -107,7 +107,7 @@ describe('createDefaultCompactionEngine', () => {
 describe('prepareCompaction and delivered experience notes', () => {
   const note = (seq: number, header: string, body: string) =>
     node(seq, 'user', 300, {
-      kind: 'runtime_context',
+      kind: 'notice',
       content: [
         { type: 'text', text: header },
         { type: 'text', text: body },
@@ -158,7 +158,7 @@ describe('prepareCompaction and delivered experience notes', () => {
     const plain = [
       node(1, 'user', 100, { content: 'hello' }),
       node(2, 'user', 100, {
-        kind: 'runtime_context',
+        kind: 'notice',
         content: [{ type: 'text', text: '[hook context]\nCurrent time' }],
       }),
       node(3, 'user', 100, {

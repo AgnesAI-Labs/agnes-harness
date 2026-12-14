@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { PromptSection } from './contribute.js'
@@ -15,7 +16,7 @@ function visibleNote(node: SurfaceNode) {
   if (node.event.origin !== 'system' || node.event.trust !== 'trusted') return undefined
   const data = node.event.data as { kind?: unknown; content?: Array<{ type?: string; text?: string }> }
   const text = data.content?.[0]?.text
-  return data.kind === 'runtime_context' && typeof text === 'string' ? text : undefined
+  return isHarnessNote(data.kind) && typeof text === 'string' ? text : undefined
 }
 
 /** Core items use a fixed title and can supply the current turn's language when they are cleared. */

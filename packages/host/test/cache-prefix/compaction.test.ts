@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { closeSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -67,7 +68,7 @@ function compactPlan(payload: HookPayloadMap['before_compact'], split: boolean) 
   const triggerIndex = split
     ? nodes.findLastIndex(
         (node, index) =>
-          node.type === 'user/message' && node.messageKind !== 'runtime_context' && index < nodes.length - 1,
+          node.type === 'user/message' && !isHarnessNote(node.messageKind) && index < nodes.length - 1,
       )
     : -1
   const end = nodes[split ? triggerIndex - 1 : nodes.length - 2]
@@ -275,7 +276,7 @@ describe('real provider wire compaction prefix', () => {
             const first = nodes.findLastIndex(
               (node, index) =>
                 node.type === 'user/message' &&
-                node.messageKind !== 'runtime_context' &&
+                !isHarnessNote(node.messageKind) &&
                 index < nodes.length - 1,
             )
             const start = nodes[first]

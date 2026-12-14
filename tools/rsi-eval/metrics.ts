@@ -290,7 +290,7 @@ export const parseAghSession = (jsonl: string, task: EvalTask, sessionIndex: num
     }
     if (!isMainLane(row.lane)) continue
     if (row.type === 'user/message') {
-      if (data.kind === 'runtime_context' || row.origin === 'system') continue
+      if (data.kind === 'context' || data.kind === 'notice' || row.origin === 'system') continue
       const text = contentText(data.content).trim()
       const next = prompts.findIndex((p, k) => k > lastOpened && p.text.trim() === text)
       const window = windows[next]

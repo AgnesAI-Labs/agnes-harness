@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { type ContentBlock, type EventEnvelope, toAcpPrompt } from '@agnes/protocol'
 import type { ToolKind } from '@agnes/protocol/gen/acp'
 
@@ -57,7 +58,7 @@ export function toSessionUpdate(
       // notice - agent_message_chunk and agent_thought_chunk both claim the words as the model's, which
       // would misattribute this exactly as badly as user_message_chunk does - so this gets the same
       // "no representation on this surface" treatment as the other UINode-consuming renderers.
-      if (d.kind === 'runtime_context') return null
+      if (isHarnessNote(d.kind)) return null
       return {
         sessionUpdate: 'user_message_chunk',
         payload: {
@@ -110,7 +111,7 @@ export function toSessionUpdate(
 export function toSessionUpdates(event: EventEnvelope, options: { replay?: boolean } = {}) {
   if (event.type === 'user/message') {
     const data = event.data as { kind?: string; content?: ContentBlock[] }
-    if (data.kind === 'runtime_context') return []
+    if (isHarnessNote(data.kind)) return []
     const content = toAcpPrompt(data.content ?? [])
     return content.map((block) => ({ sessionUpdate: 'user_message_chunk', payload: { content: block } }))
   }

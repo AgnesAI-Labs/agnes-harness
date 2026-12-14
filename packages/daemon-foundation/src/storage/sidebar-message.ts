@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { applicationWorkText, type EventEnvelope } from '@agnes/protocol'
 
 /** A short label from the first visible user input, without opening a conversation. */
@@ -24,7 +25,7 @@ export function sidebarMessageTime(event: EventEnvelope): number | undefined {
     content?: { type?: string; text?: string }[]
   } | null
   if (!data || !Array.isArray(data.content)) return undefined
-  const user = event.type === 'user/message' && data.kind !== 'runtime_context'
+  const user = event.type === 'user/message' && !isHarnessNote(data.kind)
   const assistant =
     event.type === 'assistant/message' || (event.type === 'assistant/output' && data.state === 'interrupted')
   if (!user && !assistant) return undefined

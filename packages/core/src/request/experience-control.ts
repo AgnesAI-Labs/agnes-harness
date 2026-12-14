@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { HarnessEntry } from '@agnes/core-ledger/reduce/shapes'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
@@ -155,7 +156,7 @@ export function surfaceRefs(surface: readonly SurfaceNode[]): {
   for (const node of surface) {
     if (node.kind !== 'user' || node.event.type !== 'user/message' || node.event.origin !== 'system') continue
     const data = node.event.data as { kind?: unknown; content?: unknown }
-    if (data.kind !== 'runtime_context') continue
+    if (!isHarnessNote(data.kind)) continue
     // A note is read by its first block, Core's own words; entry text only ever rides the second.
     const head = block(data.content, 0)
     if (!head.startsWith(EXPERIENCE_PREFIX)) continue

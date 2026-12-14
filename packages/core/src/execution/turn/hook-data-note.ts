@@ -21,7 +21,7 @@ export function pendingHookDataRow(
         { type: 'text', text: `${HOOK_DATA_PREFIX}${HOOK_DATA_HEADER}` },
         { type: 'text', text: data },
       ],
-      kind: 'runtime_context',
+      kind: 'notice',
     },
     { trust: 'untrusted' },
   )

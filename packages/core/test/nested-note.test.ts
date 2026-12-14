@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { HostToolDispatchPort } from '@agnes/core-effects/effects/tool-dispatch'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
@@ -169,7 +170,7 @@ async function ledgerNotes(log: Awaited<ReturnType<typeof openSession>>['log']) 
   return rows.flatMap((row) => {
     const data = row.data as { kind?: string; content?: Array<{ type: string; text?: string }> }
     const blocks = (data.content ?? []).flatMap((b) => (b.type === 'text' ? [b.text ?? ''] : []))
-    return data.kind === 'runtime_context' && (blocks[0] ?? '').startsWith(PREFIX) ? [blocks] : []
+    return isHarnessNote(data.kind) && (blocks[0] ?? '').startsWith(PREFIX) ? [blocks] : []
   })
 }
 

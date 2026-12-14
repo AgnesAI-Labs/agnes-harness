@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import type { SourceBlock } from '@agnes/core-common/context-pipeline'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import type { UserMessage } from '@agnes/protocol'
@@ -138,7 +139,7 @@ export function summaryLanguage(
     // Runtime and hook context notes are written by the harness in its own language, not the owner's.
     const event = history.rows.get(b.origin.seq)!.event
     const data = event.data as UserMessage
-    if (data.kind === 'runtime_context' || data.system) continue
+    if (isHarnessNote(data.kind) || data.system) continue
     const plain = classifySource(event, b.block) === 'owner-task'
     if (newer && (event.actor.role !== 'owner' || b.bytes[0] !== 0)) continue
     const text = verifiedSourceText(history, b)

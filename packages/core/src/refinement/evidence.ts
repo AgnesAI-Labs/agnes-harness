@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event, Seq } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
@@ -62,7 +63,7 @@ function argsOf(args: unknown): string {
 const isRequest = (row: Event) => {
   if (row.type !== 'user/message') return false
   const d = row.data as { kind?: unknown; system?: unknown } | null
-  return d?.kind !== 'runtime_context' && d?.system === undefined
+  return !isHarnessNote(d?.kind) && d?.system === undefined
 }
 
 /**

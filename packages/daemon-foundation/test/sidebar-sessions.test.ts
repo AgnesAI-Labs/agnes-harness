@@ -68,7 +68,7 @@ it('projects only visible messages, compares UTC instants, and never regresses d
         }),
         event(7, 'user/message', '2026-10-17T00:00:00Z', {
           content: [{ type: 'text', text: 'hidden context' }],
-          kind: 'runtime_context',
+          kind: 'notice',
         }),
       ].entries()) {
         index.observe('s', row as EventEnvelope)
@@ -378,7 +378,7 @@ it('lists untitled sessions from their first visible prompt after reopening stor
       visible: [
         {
           ...prompt(2, 'private runtime context'),
-          data: { kind: 'runtime_context', content: [{ type: 'text', text: 'private runtime context' }] },
+          data: { kind: 'notice', content: [{ type: 'text', text: 'private runtime context' }] },
         },
         { ...prompt(3, 'side lane'), lane: 'side' },
         prompt(

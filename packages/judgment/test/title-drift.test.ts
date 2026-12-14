@@ -210,7 +210,7 @@ it('counts only live operator prompts with an existing generated title and consu
       role: 'user',
       origin: 'system',
       attribution: 'system',
-      kind: 'runtime_context',
+      kind: 'notice',
       text: 'runtime task',
     },
   })

@@ -76,7 +76,7 @@ describe('toSessionUpdate', () => {
   it('does not disguise a runtime_context notice as a user_message_chunk, live or on replay', () => {
     const e = ev('user/message', {
       content: [{ type: 'text', text: '{"model":"x","cwd":"/repo"}' }],
-      kind: 'runtime_context',
+      kind: 'notice',
     })
     expect(toSessionUpdate(e)).toBeNull()
     expect(toSessionUpdate(e, { replay: true })).toBeNull()
@@ -91,7 +91,7 @@ describe('toSessionUpdate', () => {
         },
         { type: 'text', text: 'ran' },
       ],
-      kind: 'runtime_context',
+      kind: 'notice',
     })
     expect(toSessionUpdate(e)).toBeNull()
     expect(toSessionUpdate(e, { replay: true })).toBeNull()

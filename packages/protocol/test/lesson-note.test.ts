@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { lessonNotePlaceholder } from '../src/refinement.js'
 
 describe('lessonNotePlaceholder', () => {
-  const data = (head: string) => ({ kind: 'runtime_context', content: [{ type: 'text', text: head }] })
+  const data = (head: string) => ({ kind: 'notice', content: [{ type: 'text', text: head }] })
 
   it('stands in for the experience note', () => {
     expect(lessonNotePlaceholder(data('[task-experience]\nTask experience update'))).toBe(

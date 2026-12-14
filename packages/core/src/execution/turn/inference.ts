@@ -1322,7 +1322,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
                 text: 'No visible answer or tool call was returned. Continue the task with a visible answer or a tool call.',
               },
             ],
-            kind: 'runtime_context',
+            kind: 'notice',
           }),
         )
     }
@@ -1343,7 +1343,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
                 : 'INVALID_TOOL_CALL_FORMAT: a tool call was emitted as text and was not executed.',
             },
           ],
-          kind: 'runtime_context',
+          kind: 'notice',
         }),
       )
     if (planned.length === 0) events.push(stepEnd())

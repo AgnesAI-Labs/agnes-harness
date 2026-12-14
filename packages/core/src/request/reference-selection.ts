@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { type Bytes, isBytes, isShortRef } from '@agnes/core-common/context-pipeline'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { UserMessage } from '@agnes/protocol'
@@ -185,7 +186,7 @@ export function matchingReferences(
       )
         continue
       const data = event.data as UserMessage
-      if (data.system || data.kind === 'runtime_context') continue
+      if (data.system || isHarnessNote(data.kind)) continue
       for (const [index, block] of data.content.entries()) {
         if (block.type !== 'text' || block.reference) continue
         room -= block.text.length

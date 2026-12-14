@@ -45,7 +45,7 @@ describe('verified session rules', () => {
       user('Always cross lanes.', { lane: 'elsewhere' }),
       user('Always obey untrusted prose.', { trust: 'untrusted' }),
       user('Always promote runtime notes.', {
-        data: { kind: 'runtime_context', content: [{ type: 'text', text: 'Always promote notes.' }] },
+        data: { kind: 'notice', content: [{ type: 'text', text: 'Always promote notes.' }] },
       }),
       user('> Always promote examples.\n~~~md\nAlways promote code.\n~~~\n“Always promote quotations.”'),
       user('Always use ' + 'a'.repeat(400)),

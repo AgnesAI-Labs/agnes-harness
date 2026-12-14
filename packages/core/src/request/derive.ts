@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson, sha256Hex, utf8 } from '@agnes/core-common/request/hash'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
@@ -339,7 +340,7 @@ export function assertThinking(level: string): void {
  * The first line of the runtime-context message: written by the derivation below, read back by the
  * scan beside it.
  *
- * `kind: 'runtime_context'` alone does not identify this message. Three other places send a harness
+ * `kind: 'notice'` alone does not identify this message. Three other places send a harness
  * note on that same message kind -- the stop gate's two "keep going" notes and the truncated-output
  * notice -- and a note is not a snapshot of the environment. The event's data cannot carry a
  * discriminator of its own: the protocol shape is closed, with a closed `kind` enum, so the marker
@@ -409,7 +410,7 @@ export function isRebuiltContextNote(node: SurfaceNode): boolean {
   const data = e.data as import('@agnes/protocol').UserMessage
   const block = data.content[0]
   return (
-    data.kind === 'runtime_context' &&
+    isHarnessNote(data.kind) &&
     data.content.length === 1 &&
     block?.type === 'text' &&
     [RUNTIME_CONTEXT_PREFIX, HOOK_CONTEXT_PREFIX, LIVE_CONTEXT_PREFIX].some((prefix) =>
@@ -423,7 +424,7 @@ function lastNoteText(surface: readonly SurfaceNode[], prefix: string): string |
     const node = surface[i]
     if (node === undefined || node.kind !== 'user' || node.event.type !== 'user/message') continue
     const data = node.event.data as { kind?: unknown; content?: unknown }
-    if (data.kind !== 'runtime_context') continue
+    if (!isHarnessNote(data.kind)) continue
     const text = textOf(blocksOf(data.content))
     if (text.startsWith(prefix)) return text
   }
@@ -456,7 +457,7 @@ function noteEvent(text: string, data?: string): EventInput {
     origin: 'system',
     trust: data === undefined ? 'trusted' : 'untrusted',
     actor: { id: 'system', org: 'local', role: 'system', deptPath: [], attrs: {} },
-    data: { content, kind: 'runtime_context' },
+    data: { content, kind: 'notice' },
   }
 }
 
@@ -646,7 +647,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
             const data = node.event.data as { kind?: unknown; content?: unknown }
             const text = textOf(blocksOf(data.content))
             return (
-              data.kind === 'runtime_context' &&
+              isHarnessNote(data.kind) &&
               text.startsWith(note.prefix) &&
               text.slice(note.prefix.length).split('\n', 1)[0] === key
             )

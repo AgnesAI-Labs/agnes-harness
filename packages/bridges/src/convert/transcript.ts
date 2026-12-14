@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import type {
   AssistantMessage,
   ContentBlock,
@@ -46,7 +47,7 @@ export function toTranscript(events: EventEnvelope[]): Transcript {
         // never typed by the operator. Neither export format has a turn kind for a harness-internal
         // notice, and both treat every 'user' item as a real human turn, so this is left out of the
         // transcript entirely rather than fabricating one.
-        if (data.kind === 'runtime_context') break
+        if (isHarnessNote(data.kind)) break
         items.push({
           kind: 'user',
           text: textOf(data.content),

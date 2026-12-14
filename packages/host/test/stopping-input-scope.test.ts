@@ -58,7 +58,7 @@ it('ignores plugin follow-ups and runtime context, while cancellation still prop
   const f = fixture()
   await withStoppingInputSignal(f.session, async (signal) => {
     f.enqueue({ ...human, kind: 'follow_up', actor: { role: 'extension' } })
-    f.enqueue({ ...human, kind: 'runtime_context' })
+    f.enqueue({ ...human, kind: 'notice' })
     f.enqueue({ ...human, origin: 'system' })
     expect(signal.aborted).toBe(false)
     f.ac.abort()

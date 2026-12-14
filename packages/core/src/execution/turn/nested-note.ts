@@ -57,7 +57,7 @@ export function nestedOutcomeNote(
         { type: 'text', text: `${NESTED_RESULT_PREFIX}${header}` },
         ...(preview ? [{ type: 'text', text: preview }] : []),
       ],
-      kind: 'runtime_context',
+      kind: 'notice',
     },
     preview && n.trust ? { trust: n.trust } : {},
   )
@@ -76,7 +76,7 @@ export function outerFailureNote(
         text: `${NESTED_RESULT_PREFIX}${n.parent} ended with ${n.code} after these nested calls had results: ${calls}. Check the current state before running them again.`,
       },
     ],
-    kind: 'runtime_context',
+    kind: 'notice',
   })
 }
 

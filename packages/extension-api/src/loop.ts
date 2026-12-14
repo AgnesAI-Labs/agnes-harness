@@ -160,7 +160,7 @@ export interface LoopJobStatus {
 export interface LoopInput {
   id: string
   turnId: number
-  kind: 'prompt' | 'steer' | 'follow_up'
+  kind: 'prompt' | 'steer' | 'follow_up' | 'task'
   trust: 'trusted' | 'untrusted'
   actor: Actor
   content: readonly ContentBlock[]

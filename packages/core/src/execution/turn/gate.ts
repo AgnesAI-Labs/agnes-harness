@@ -387,7 +387,7 @@ async function builtinStopGate(s: SessionImpl, _resume: GateResume): Promise<Ste
   const hook = await s.hooks.turnStopping({ turn: op.meta.turn, step: op.step, proposedReason: 'completed' })
   if (hook.action === 'continue') {
     await s.transition(
-      [s.ev('user/message', { content: [{ type: 'text', text: hook.note }], kind: 'runtime_context' })],
+      [s.ev('user/message', { content: [{ type: 'text', text: hook.note }], kind: 'notice' })],
       withPhase(op, { kind: 'checkpoint', continuation: 'need_assistant', triggerSeq: op.meta.triggerSeq }),
     )
     return { phase: 'checkpoint' }
@@ -523,7 +523,7 @@ async function builtinStopGate(s: SessionImpl, _resume: GateResume): Promise<Ste
       ...repairEvents(seq),
       ...extra,
       s.ev('user/message', {
-        kind: 'runtime_context',
+        kind: 'notice',
         content: [
           {
             type: 'text',
@@ -580,7 +580,7 @@ export async function stopGate(s: SessionImpl, resume: GateResume = 'continue'):
   await s.transition(
     [
       ...effects,
-      s.ev('user/message', { content: [{ type: 'text', text: out.note }], kind: 'runtime_context' }),
+      s.ev('user/message', { content: [{ type: 'text', text: out.note }], kind: 'notice' }),
     ],
     withPhase(op, { kind: 'checkpoint', continuation: 'need_assistant', triggerSeq: op.meta.triggerSeq }),
   )

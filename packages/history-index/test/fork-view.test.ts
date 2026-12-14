@@ -112,7 +112,7 @@ it('uses a single physical document for nested forks, bounds all event reads and
     event('reports', 2, 'user/message', body('北站 复核地点 样本柜 A12'))
     event('reports', 3, 'user/message', body('南站 交接地点 样本柜 B13'))
     event('reports', 4, 'user/message', body('wronglane'), 'elsewhere')
-    event('reports', 5, 'user/message', { ...body('systemnote'), kind: 'runtime_context' })
+    event('reports', 5, 'user/message', { ...body('systemnote'), kind: 'notice' })
     event('reports', 6, 'tool/result', body('toolrecord'))
     event('reports', 7, 'user/message', {
       content: [

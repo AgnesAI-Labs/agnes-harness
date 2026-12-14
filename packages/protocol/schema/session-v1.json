@@ -538,7 +538,24 @@
         "system": { "$ref": "#/$defs/SystemInput" },
         "deliveredBy": { "$ref": "#/$defs/InputDeliverer" },
         "content": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/ContentBlock" } },
-        "kind": { "enum": ["prompt", "steer", "follow_up", "runtime_context"] },
+        "kind": {
+          "enum": ["prompt", "steer", "follow_up", "context", "task", "notice"],
+          "description": "prompt, steer and follow_up are input. context, task and notice are the messages the harness writes into the conversation: session state, a background task's report, and a problem with the run."
+        },
+        "told": {
+          "type": "array",
+          "maxItems": 256,
+          "description": "On a context message: each entry it states and the hash of the value stated, so a later request sends only what the visible log has not said.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["entry", "hash"],
+            "properties": {
+              "entry": { "type": "string", "minLength": 1, "maxLength": 4096 },
+              "hash": { "type": "string", "maxLength": 64 }
+            }
+          }
+        },
         "titleLocale": { "enum": ["en", "zh-CN"] }
       }
     },
@@ -1957,7 +1974,7 @@
         },
         "titleLocale": { "enum": ["en", "zh-CN"] },
         "kind": {
-          "enum": ["prompt", "steer", "follow_up"]
+          "enum": ["prompt", "steer", "follow_up", "task"]
         },
         "origin": { "enum": ["principal", "system"] },
         "trust": {

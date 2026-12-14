@@ -313,7 +313,7 @@ describe('the evidence snapshot', () => {
         { origin: 'principal' },
       ),
       row('user/message', {
-        kind: 'runtime_context',
+        kind: 'notice',
         content: [{ type: 'text', text: '[task-experience]\nnote' }],
       }),
       row('assistant/message', {

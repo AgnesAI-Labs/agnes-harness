@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError, type Event, type Seq } from '@agnes/core-common/types'
@@ -659,7 +660,7 @@ export class UIProjectionCell {
     switch (event.type) {
       case 'user/message': {
         const message = data as UserMessage
-        if (message.kind === 'runtime_context') {
+        if (isHarnessNote(message.kind)) {
           // Hook notices and per-request fact snapshots ride the user/message
           // channel for ordering, but were never typed by the operator — keep
           // them out of the 'user' node kind so renderers don't disguise them

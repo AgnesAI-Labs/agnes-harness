@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { CoreError } from '@agnes/core-common/types'
 import type { CompactionOutput } from '@agnes/extension-api'
 import type { AssistantMessage, UserMessage } from '@agnes/protocol'
@@ -95,7 +96,7 @@ async function tableExchange(
     ack = answer.content[0]
   if (
     q.system ||
-    q.kind === 'runtime_context' ||
+    isHarnessNote(q.kind) ||
     q.content.length !== 1 ||
     doc?.type !== 'text' ||
     doc.reference ||

@@ -41,7 +41,7 @@ it('keeps the latest genuine prompt and final text, using real tool-use stop rea
   expect(s.reply).toEqual({ seq: 2, text: 'I will run it', hasTools: true })
   s = p.apply(
     s,
-    event(3, 'user/message', { kind: 'runtime_context', content: content('reminder') }, { origin: 'system' }),
+    event(3, 'user/message', { kind: 'notice', content: content('reminder') }, { origin: 'system' }),
   )
   expect(s.request?.seq).toBe(1)
   s = p.apply(s, prompt(4, 'new task'))
@@ -88,7 +88,7 @@ it('ignores extension, runtime-context and system goal commands', () => {
   expect(
     p.apply(
       initial,
-      event(1, 'user/message', { kind: 'runtime_context', content: content('/goal create task') }),
+      event(1, 'user/message', { kind: 'notice', content: content('/goal create task') }),
     ).goalSources,
   ).toEqual([])
 })

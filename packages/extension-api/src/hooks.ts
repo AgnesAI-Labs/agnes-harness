@@ -32,7 +32,7 @@ export type SurfaceNode = {
   type: 'user/message' | 'assistant/message' | 'tool/result' | 'summary'
   pinned?: boolean
   /** Distinguishes actual input from automatic runtime notes on user/message nodes. */
-  messageKind?: 'prompt' | 'steer' | 'follow_up' | 'runtime_context'
+  messageKind?: 'prompt' | 'steer' | 'follow_up' | 'context' | 'task' | 'notice'
   tokensEstimate?: number
 }
 export type ReadonlyRequestView = {

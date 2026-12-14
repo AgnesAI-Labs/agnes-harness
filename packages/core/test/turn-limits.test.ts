@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { defaultLoopFactory } from '@agnes/loop-default'
 import { describe, expect, it, vi } from 'vitest'
@@ -18,7 +19,7 @@ async function limitNotes(log: Log): Promise<string[]> {
   const rows = await log.scan({ type: 'user/message', limit: 1000 })
   return rows
     .map((row) => row.data as { kind?: string; content?: Array<{ text?: string }> })
-    .filter((data) => data.kind === 'runtime_context')
+    .filter((data) => isHarnessNote(data.kind))
     .map((data) => data.content?.[0]?.text ?? '')
     .filter((text) => NOTE.test(text))
     .map((text) => text.replace(NOTE, ''))
@@ -67,7 +68,7 @@ const ENGLISH = noteLanguageLine('English')
 /** How many Core notes the ledger holds in all: every `runtime_context` message row. */
 async function noteRows(log: Log): Promise<number> {
   const rows = await log.scan({ type: 'user/message', limit: 1000 })
-  return rows.filter((row) => (row.data as { kind?: string }).kind === 'runtime_context').length
+  return rows.filter((row) => isHarnessNote((row.data as { kind?: string }).kind)).length
 }
 
 describe('turn limits the model is told about', () => {

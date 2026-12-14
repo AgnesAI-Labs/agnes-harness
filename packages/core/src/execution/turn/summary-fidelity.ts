@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import type { SourceBlock, StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Event } from '@agnes/core-common/types'
@@ -203,7 +204,7 @@ function protectedQuotes(issued: Issued, gaps: Set<string>) {
       if (
         b.block === 0 &&
         event.origin === 'system' &&
-        (event.data as UserMessage).kind === 'runtime_context' &&
+        isHarnessNote((event.data as UserMessage).kind) &&
         verifiedSourceText(issued.p.history, b).startsWith(NESTED_RESULT_PREFIX)
       ) {
         quotes.push({ source: b.id, bytes: b.bytes, reason: 'protected-evidence' })

@@ -1,3 +1,4 @@
+import { isHarnessNote } from '@agnes/protocol'
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import type { Event, Seq } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
@@ -54,7 +55,7 @@ function fresh(to: Seq): Tally {
 
 function noteText(e: Event): string | undefined {
   const data = e.data as { kind?: unknown; content?: Array<{ text?: unknown }> } | null
-  const text = data?.kind === 'runtime_context' ? data.content?.[0]?.text : undefined
+  const text = isHarnessNote(data?.kind) ? data.content?.[0]?.text : undefined
   return typeof text === 'string' ? text : undefined
 }
 

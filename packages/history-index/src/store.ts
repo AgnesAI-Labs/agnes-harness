@@ -699,7 +699,7 @@ export class HistoryIndex {
       ? `AND seq ${earlier ? '>=' : '<='} ? AND type IN ('user/message','assistant/message')
          AND derived = 0 AND truncated = 0 AND text <> ''
          AND CASE WHEN json_valid(body) THEN
-           coalesce(json_extract(body,'$.kind'),'') <> 'runtime_context'
+           coalesce(json_extract(body,'$.kind'),'') not in ('context','notice')
            AND coalesce(json_extract(body,'$.system'),0) = 0
            AND coalesce(json_extract(body,'$.stopReason'),'end_turn') = 'end_turn'
            AND CASE json_type(body,'$.content')

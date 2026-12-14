@@ -682,7 +682,7 @@
           "enum": ["next-step", "next-turn"]
         },
         "kind": {
-          "enum": ["prompt", "steer", "follow_up"]
+          "enum": ["prompt", "steer", "follow_up", "task"]
         },
         "content": {
           "type": "array",

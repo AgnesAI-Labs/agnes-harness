@@ -86,7 +86,7 @@ describe('chooseCut', () => {
   })
 
   it('starts the turn at the actual input, not at runtime notes written after it', () => {
-    const note = (seq: number) => ({ ...u(seq), messageKind: 'runtime_context' as const })
+    const note = (seq: number) => ({ ...u(seq), messageKind: 'notice' as const })
     // One turn only: the prompt, then runtime notes, then a long tool loop. No earlier history.
     const single = [u(1), note(2), note(3), a(4), r(5), a(6), r(7), a(8), r(9)]
     expect(chooseCut(single, 250)).toEqual({ keepFromSeq: 8, summarizeRange: [1, 7], inProgressTail: true })
