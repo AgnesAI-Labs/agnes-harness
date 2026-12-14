@@ -40,6 +40,14 @@ export {
 } from '@agnes/core-child-control/child/status-projection'
 export type { ChildControlStore } from '@agnes/core-child-control/child/store'
 export { hasChildControl, recoverCreatingChildAttempts } from '@agnes/core-child-control/child/store'
+export {
+  allocateTaskId,
+  childTaskId,
+  childTasks,
+  forgetTaskIds,
+  isTaskId,
+  taskChildKey,
+} from '@agnes/core-child-control/child/task-ids'
 export type {
   AppendChildEventInput,
   AppendChildEventResult,
@@ -266,8 +274,6 @@ export {
 export {
   ChildNoticeCoalescer,
   deliverCoalescedChildCompletion,
-  POLL_WAIT_LADDER_MS,
-  pollWaitMetadata,
 } from './child/notice-coalescer.js'
 export { ChildLifecycleControls, childControls } from './child/pause-control.js'
 export type { InProcessChildBackend, ResidentStart, ResidentTurn } from './child/provider.js'

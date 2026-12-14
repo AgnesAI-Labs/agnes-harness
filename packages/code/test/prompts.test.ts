@@ -23,7 +23,6 @@ describe('prompt section order table', () => {
       ['persona', 1],
       ['environment', 110],
       ['tools-available', 115],
-      ['jobs:completed', 117],
       ['agents-md', 120],
       ['coding-doctrine', 130],
       ['code-doctrine', 140],
@@ -45,7 +44,7 @@ describe('prompt section order table', () => {
 
   it('records who supplies each section, and registers the other packages only to reserve an order', () => {
     const byOwner = (owner: string) => PROMPT_SECTIONS.filter((s) => s.owner === owner).map((s) => s.id)
-    expect(byOwner('base')).toEqual(['jobs:completed', 'agents-md'])
+    expect(byOwner('base')).toEqual(['agents-md'])
     expect(byOwner('code')).toEqual([
       'persona',
       'environment',

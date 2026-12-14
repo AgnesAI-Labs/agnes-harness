@@ -11,6 +11,5 @@
   "packages/base/extensions/sandbox/src/backend-runtime.ts",
   "packages/base/extensions/sandbox/src/policy.ts",
   "packages/base/extensions/sandbox/src/workspace-probe.ts",
-  "packages/base/extensions/subagent/src/index.ts",
   "packages/base/extensions/subagent/src/tools.ts"
 ]

@@ -8,4 +8,4 @@ Official definitions use the public extension tool context. `write` can create a
 
 `read` pages a file under a header naming the path and range, lists a directory, and ends a cut page with the offset to continue from. A missing path is answered with the resolved path and close names beside it.
 
-`shell` uses the session jobs registry for explicit background and foreground-timeout continuation. Shutdown hooks clean jobs even when tools-core is loaded alone. See [default tools](../../../../docs/reference/default-tools.md) for job controls, paging and limits.
+`shell` runs every command through the session jobs registry; see the [jobs extension](../jobs/README.md) for output files, background tasks and `stop`. Shutdown hooks clean jobs even when tools-core is loaded alone.

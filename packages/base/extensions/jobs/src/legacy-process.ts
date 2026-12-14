@@ -47,6 +47,7 @@ export async function legacyProcess(
   ctx: Pick<ToolContext, 'signal' | 'sandbox'> & Partial<Pick<ToolContext, 'cwd'>>,
   raw: string[],
   cwd: string,
+  extraEnv: Record<string, string> = {},
 ): Promise<SandboxProcess> {
   const windows = process.platform === 'win32' // guards-allow-platform: process group backend
   if (windows) throw new Error('SANDBOX_UNAVAILABLE: Windows requires the Host process port')
@@ -60,6 +61,7 @@ export async function legacyProcess(
   }
   for (const key of ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'TEMP', 'TMP'])
     if (process.env[key] !== undefined) env[key] = process.env[key]!
+  Object.assign(env, extraEnv)
   const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
   let ended = false,
     killed = false,

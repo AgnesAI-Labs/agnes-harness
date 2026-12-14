@@ -2,7 +2,8 @@ import type { CostLedger, EventEnvelope, UISpan, UITurn, UITurnUsage } from '@ag
 import { ToolReviewFact, validateAgainst } from '@agnes/protocol'
 import { clipUtf16 as clip } from './clip.js'
 
-export const SUBAGENT_TOOL_NAMES = new Set(['subagent_fork', 'subagent_spawn'])
+/** The tool that starts a child agent; its call carries the child's span. */
+export const SUBAGENT_TOOL_NAME = 'agent'
 
 export type TraceFoldState = {
   root: UISpan
@@ -98,7 +99,7 @@ function ensureTool(
   }
   const span = register(state, makeSpan(`span:tool:${toolUseId}`, 'tool', name, event, { toolUseId }))
   parent.children.push(span)
-  if (SUBAGENT_TOOL_NAMES.has(name)) {
+  if (name === SUBAGENT_TOOL_NAME) {
     const nested = register(state, makeSpan(`span:subagent:${toolUseId}`, 'subagent', name, event))
     span.children.push(nested)
   }
@@ -367,10 +368,6 @@ function applyTraceEventInner(state: TraceFoldState, event: EventEnvelope): void
         outcome === 'ok' ? 'completed' : outcome === 'aborted' ? 'cancelled' : 'failed'
       const durationMs = typeof data.durationMs === 'number' ? data.durationMs : undefined
       closeSpan(span, event, status, durationMs)
-      if (span.kind === 'tool' && SUBAGENT_TOOL_NAMES.has(span.name) && span.name === 'subagent_fork') {
-        const nested = span.children.find((child) => child.kind === 'subagent')
-        if (nested) closeSpan(nested, event, status, durationMs)
-      }
       return
     }
     case 'tool/result': {
@@ -391,8 +388,6 @@ function applyTraceEventInner(state: TraceFoldState, event: EventEnvelope): void
           : undefined
       const nested = span.children.find((child) => child.kind === 'subagent')
       if (nested && childKey) nested.childSessionKey = clip(childKey, 512)
-      if (nested && span.name === 'subagent_fork' && nested.endSeq === undefined)
-        closeSpan(nested, event, failed ? 'failed' : 'completed')
       return
     }
     case 'subagent/cost': {
@@ -429,7 +424,7 @@ export function closeTurnTrace(
 ): UISpan {
   const status = spanStatusForTurn(reason)
   walk(state.root, (span) => {
-    if (span.kind === 'subagent' && span.name === 'subagent_spawn' && span.endSeq === undefined) return
+    if (span.kind === 'subagent' && span.name === SUBAGENT_TOOL_NAME && span.endSeq === undefined) return
     if (span.endSeq === undefined && span !== state.root) closeSpan(span, event, status)
   })
   closeSpan(state.root, event, status)

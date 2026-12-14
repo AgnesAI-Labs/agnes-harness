@@ -5,7 +5,13 @@ import { expandShell } from '../src/sandbox-seam.js'
 
 it('expands each dialect while preserving the complete command as one argument', () => {
   const command = `printf '%s' 'a b;中文'\nprintf done`
-  expect(expandShell(['$SHELL', command], 'posix')).toEqual(['sh', '-c', command])
+  // A launcher runs the command with bash, and with sh where bash is not installed.
+  expect(expandShell(['$SHELL', command], 'posix')).toEqual([
+    'sh',
+    '-c',
+    'command -v bash >/dev/null 2>&1 && exec bash --noprofile --norc -c "$0"; exec sh -c "$0"',
+    command,
+  ])
   expect(expandShell(['$SHELL', command], 'powershell')).toEqual(['pwsh', '-NoProfile', '-Command', command])
 })
 it('returns an independent copy for ordinary argv without interpreting metacharacters', () => {

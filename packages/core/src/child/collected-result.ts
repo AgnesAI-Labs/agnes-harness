@@ -54,6 +54,9 @@ function batchChildSummary(child: BatchChildEntry): string {
 }
 
 export function buildCompletionBatch(children: readonly BatchChildEntry[]): {
+  /** What the model reads: every child's notice in full. */
+  text: string
+  /** The same, cut to the session schema's summary limit. */
   summary: string
   presentation: NonNullable<SystemInput['presentation']>
 } {
@@ -73,8 +76,10 @@ export function buildCompletionBatch(children: readonly BatchChildEntry[]): {
       : items.length > 0 && items.every((item) => item.status === 'cancelled')
         ? 'cancelled'
         : 'completed'
+  const text = children.map(batchChildSummary).join('\n')
   return {
-    summary: clipText(children.map(batchChildSummary).join('\n'), 2048),
+    text,
+    summary: clipText(text, 2048),
     presentation: {
       kind: 'child-completed',
       status,
@@ -149,7 +154,7 @@ export function pruneChildFromInbox(
             const rebuilt = buildCompletionBatch(remaining)
             next.push({
               ...item,
-              content: [{ type: 'text', text: rebuilt.summary }],
+              content: [{ type: 'text', text: rebuilt.text }],
               system: {
                 ...item.system,
                 data: { ...(data as Record<string, JsonValue>), children: remaining },

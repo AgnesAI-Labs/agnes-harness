@@ -1,261 +1,213 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { failureCode, shellFailure } from '../../tools-core/src/guards/feedback.js'
 import { noteShellActivity } from '../../tools-core/src/guards/observed.js'
-import { type CaptureBounds, guardedCommandResult, shellFields } from '../../tools-core/src/guards/output.js'
+import { byteLength, cutHead, cutTail, shellFields } from '../../tools-core/src/guards/output.js'
 import {
-  commandNotes,
-  DEADLINE_ADVICE,
   DETACHED_OUTPUT_NOTE,
-  deadlineStop,
   deadlineWait,
-  deadlineYield,
-  FOREGROUND_WAIT_MAX_MS,
-  jobToolsHint,
-  shellGuidance,
+  sandboxDenialNote,
   shellSetupFailure,
-  signalNote,
-  timeoutGuidance,
+  stoppedProcessesNote,
 } from '../../tools-core/src/shell-guidance.js'
 import { OUTPUT_OMITTED } from './output-capture.js'
 import type { ShellJobs, ShellJobView } from './registry.js'
 
-// The same advice the tools-core shell gives. The command's stdout and [stderr] are already above
-// it, so it points there: sending the model to job_output for a finished command only repeats them.
-const COMMAND_FAILED =
-  'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
+/** The longest a call may ask to wait, in seconds; a longer request waits this long. */
+export const TIMEOUT_MAX_S = 600
+/** A result shows at most this many lines of output; the byte limit is the call's own. */
+export const OUTPUT_MAX_LINES = 2000
+/** Room left in a result for the lines written after the output. */
+const NOTES_RESERVE_BYTES = 1024
+/** How much of a task's output its result carries when it is delivered or the task is stopped. */
+export const TASK_TAIL_BYTES = 4096
+const TASK_TAIL_LINES = 100
 
-/** A job that reached its capture limit kept only part of its output; the guard says so. */
-export const captured = (job: { status: string; capture?: CaptureBounds | undefined }) => ({
-  ...(job.capture
-    ? {
-        captureLimitBytes:
-          job.capture.kind === 'prefix-tail'
-            ? (job.capture.stdoutLimitBytes ?? 0) + (job.capture.stderrLimitBytes ?? 0)
-            : job.capture.limitCodeUnits,
-        captureTailComplete: true,
-      }
-    : {}),
-  ...(job.status === 'running' ? { captureOpen: true } : {}),
-})
+type Captured = Pick<ShellJobView, 'stdout' | 'omittedAt' | 'outputBytes' | 'logPath'>
 
-type CapturedStreams = {
-  stdout: string
-  stderr: string
-  truncated: boolean
-  incompleteStreams?: Partial<Record<'stdout' | 'stderr', boolean>>
-  startsMidLine?: Partial<Record<'stdout' | 'stderr', boolean>>
-  omittedAt?: Partial<Record<'stdout' | 'stderr', number>>
-}
-
-/** One stream as a result shows it: a line the capture cut, or one that may still grow, is marked. */
-export function capturedStream(job: CapturedStreams, key: 'stdout' | 'stderr', markOpen = true) {
-  if (!markOpen && !job.truncated) return job[key]
-  const marker = '[Incomplete captured line] '
-  const mark = (part: string, startsMidLine: boolean | undefined, incomplete: boolean) => {
-    const text = startsMidLine && part ? marker + part : part
-    if (!text || text.endsWith('\n') || !incomplete) return text
-    const start = text.lastIndexOf('\n') + 1
-    return text.startsWith(marker, start) ? text : text.slice(0, start) + marker + text.slice(start)
+/** Whole lines from the start of `text` within both limits; a first line over the limit is cut inside. */
+function headLines(text: string, maxBytes: number, maxLines: number): string {
+  const cut = cutHead(text, maxBytes)
+  const whole = cut.length === text.length ? cut : cut.slice(0, cut.lastIndexOf('\n') + 1) || cut
+  let end = 0
+  for (let line = 0; line < maxLines && end < whole.length; line++) {
+    const next = whole.indexOf('\n', end)
+    end = next < 0 ? whole.length : next + 1
   }
-  const incomplete = job.incompleteStreams?.[key] ?? job.truncated
-  const cut = job.omittedAt?.[key]
-  if (cut === undefined) return mark(job[key], job.startsMidLine?.[key], incomplete)
-  // Both lines next to the omission were cut by the capture, whatever the rest of the stream holds.
-  return (
-    mark(job[key].slice(0, cut), job.startsMidLine?.[key], true) +
-    OUTPUT_OMITTED +
-    mark(job[key].slice(cut + OUTPUT_OMITTED.length), true, incomplete)
-  )
+  return whole.slice(0, end)
 }
 
-export function commandOutput(job: CapturedStreams, markOpen = true) {
-  return (
-    capturedStream(job, 'stdout', markOpen) +
-    (job.stderr ? '\n[stderr]\n' + capturedStream(job, 'stderr', markOpen) : '')
-  )
+/** Whole lines from the end of `text` within both limits; a last line over the limit is cut inside. */
+function tailLines(text: string, maxBytes: number, maxLines: number): string {
+  const cut = cutTail(text, byteLength(text) - maxBytes)
+  const whole = cut.length === text.length ? cut : cut.slice(cut.indexOf('\n') + 1) || cut
+  let start = whole.length
+  for (let line = 0; line < maxLines && start > 0; line++)
+    start = start < 2 ? 0 : whole.lastIndexOf('\n', start - 2) + 1
+  return whole.slice(start)
 }
+
+/** The parts of the output on either side of what the in-memory capture dropped. */
+function capturedEnds(job: Captured): [first: string, last: string] {
+  const cut = job.omittedAt?.stdout
+  return cut === undefined
+    ? [job.stdout, job.stdout]
+    : [job.stdout.slice(0, cut), job.stdout.slice(cut + OUTPUT_OMITTED.length)]
+}
+
+const endLine = (text: string) => (text && !text.endsWith('\n') ? `${text}\n` : text)
+
+/**
+ * A command's output as its result shows it: all of it within the limits, otherwise its beginning
+ * and end cut on line boundaries around one line that says how much is missing and where all of it is.
+ */
+export function boundedOutput(job: Captured, maxBytes: number, maxLines = OUTPUT_MAX_LINES): string {
+  const whole = job.omittedAt?.stdout === undefined
+  if (whole && byteLength(job.stdout) <= maxBytes && job.stdout.split('\n').length <= maxLines + 1)
+    return endLine(job.stdout)
+  const [first, last] = capturedEnds(job)
+  const head = headLines(first, Math.floor(maxBytes / 2), Math.floor(maxLines / 2))
+  const tail = tailLines(last, Math.floor(maxBytes / 2), Math.floor(maxLines / 2))
+  const omitted = job.outputBytes - byteLength(head) - byteLength(tail)
+  return `${endLine(head)}[${omitted.toLocaleString('en-US')} bytes omitted; full output: ${job.logPath}]\n${endLine(tail)}`
+}
+
+/** The end of a task's output and where all of it is, as a delivered result or a stop shows it. */
+export function taskTail(job: Captured, maxBytes = TASK_TAIL_BYTES): string {
+  const tail = tailLines(capturedEnds(job)[1], maxBytes, TASK_TAIL_LINES)
+  return `${endLine(tail)}${job.logPath ? `[full output: ${job.logPath}]` : ''}`
+}
+
+/** `1.2`, `34.0`: seconds with one decimal. */
+const seconds = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1)
+/** How long a job ran, or has run so far, in whole seconds. */
+export const ranSeconds = (job: Pick<ShellJobView, 'startedAt' | 'endedAt'>) =>
+  Math.round(Math.max(0, (job.endedAt ?? Date.now()) - job.startedAt) / 1000)
+
+const text = (value: string): ToolResult['content'] => [{ type: 'text', text: value }]
 
 export async function runShellJob(
   jobs: ShellJobs,
-  args: {
-    command: string
-    cwd?: string
-    background?: boolean
-    timeoutMs?: number
-    timeoutToBackground?: boolean
-    persistent?: boolean
-    shell?: import('./persistent-shell.js').ShellName
-    sessionId?: string
-  },
+  args: { command: string; timeout?: number; background?: boolean },
   ctx: ToolContext,
-  observationMs?: number,
 ): Promise<ToolResult> {
-  let id: string | undefined
+  let started: ShellJobView | undefined
   try {
-    // An opt-in preset shell_observation_ms yields long foreground commands into background jobs
-    // unless the caller explicitly asks for termination (timeoutToBackground: false). Without it,
-    // foreground timeouts terminate the process group unless timeoutToBackground: true is requested.
-    const continues =
-      args.timeoutToBackground === true || (observationMs !== undefined && args.timeoutToBackground !== false)
-    const implicit =
-      ctx.platform.shell === 'posix' &&
-      !args.background &&
-      !continues &&
-      args.persistent !== false &&
-      (args.shell === undefined || args.shell === 'bash')
-    const start = () => jobs.start(args.command, args.cwd ?? ctx.cwd, ctx, args.shell)
-    let started: ShellJobView
-    if (implicit || args.persistent || args.sessionId || (args.shell && args.persistent !== false)) {
-      try {
-        started = await jobs.startPersistent(args.command, args.cwd, ctx, args.shell, args.sessionId)
-      } catch (error) {
-        // A missing default executable is safe to fall back from only before the command was sent.
-        if (
-          !implicit ||
-          args.shell ||
-          args.sessionId ||
-          args.persistent ||
-          (error as NodeJS.ErrnoException).code !== 'ENOENT'
-        )
-          throw error
-        started = await start()
-      }
-    } else started = await start()
-    id = started.id
-    const notes = shellGuidance(ctx, args.command)
-    const requested = args.timeoutMs
-    // In a turn with a time limit the foreground wait also stops short of the turn's deadline; a
-    // background job is not waited on, so nothing is cut down for it.
-    const ownWaitMs = Math.min(
-      typeof requested === 'number' && Number.isInteger(requested) && requested > 0
-        ? requested
-        : (ctx.defaultTimeoutMs ?? 120000),
-      Math.max(1, ctx.timeoutMs - 25),
-    )
-    // A wait whose process continues also ends at a fixed bound, whatever the turn has left; one that
-    // kills its process at the timeout keeps the time it asked for.
-    const boundedMs = continues ? Math.min(ownWaitMs, observationMs ?? FOREGROUND_WAIT_MAX_MS) : ownWaitMs
-    const { waitMs, capped } = args.background
-      ? { waitMs: ownWaitMs, capped: false }
-      : deadlineWait(ctx, boundedMs, { continues })
-    let job = args.background ? started : await jobs.wait(ctx, id, waitMs, { foreground: true })
+    started = await jobs.start(args.command, ctx)
+    const id = started.id
     noteShellActivity(ctx.session.key)
-    const hint = jobToolsHint(ctx, id)
-    if (job.status === 'running' && job.foregroundCode === undefined) {
-      if (!args.background && !continues) {
-        job = await jobs.kill(ctx, id)
-        jobs.acknowledge(ctx, id)
-        const text = capped
-          ? `${commandOutput(job)}\n${notes.join('\n')}\n[${deadlineStop(ctx, waitMs)}; job ${id} and its process group were killed. ${DEADLINE_ADVICE}]`
-          : `${commandOutput(job)}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
-        const details = {
-          ...shellFields(ctx, job, 124, true),
-          jobId: id,
-          code: capped ? 'SHELL_TURN_DEADLINE' : 'SHELL_TIMEOUT',
-        }
-        return {
-          ...(await guardedCommandResult(ctx, text, {
-            stderr: capturedStream(job, 'stderr'),
-            fields: details,
-            capture: job.capture,
-            ...captured(job),
-          })),
-          isError: true,
-        }
-      }
-      const details = {
-        ...shellFields(ctx, job, null, false),
-        jobId: id,
-        status: 'running',
-        ...(started.sessionId ? { sessionId: started.sessionId } : {}),
-      }
+    if (args.background) {
+      const task = jobs.background(ctx, id)
       return {
-        ...(await guardedCommandResult(
-          ctx,
-          `${commandOutput(job)}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started${args.background ? '' : capped ? ` (foreground wait ${deadlineYield(ctx, waitMs, ownWaitMs)}; the same process continues)` : boundedMs < ownWaitMs ? ` (foreground wait stopped at ${waitMs}ms, the most one call waits (requested ${ownWaitMs}ms); the same process continues)` : ` (foreground wait reached ${waitMs}ms; the same process continues)`}; ${hint}${capped ? `. ${DEADLINE_ADVICE}` : ''}`,
-          { stderr: capturedStream(job, 'stderr'), fields: details, capture: job.capture, ...captured(job) },
-        )),
+        content: text(
+          `[background task ${task.taskId} started. Its result will be delivered when it ends; do not wait or poll. Log: ${task.logPath}. To end it early: stop ${task.taskId}]`,
+        ),
+        details: { jobId: id, taskId: task.taskId as string, status: 'running' },
       }
     }
-    // The command has ended. Its code is the job's, or its own while what it backgrounded still runs.
-    const rawCode = job.status === 'running' ? (job.foregroundCode as number) : job.code
-    const fields = shellFields(ctx, job, rawCode, false)
-    const code = fields.exitCode
-    // This result tells the model how the job ended; a completion notice would only repeat it.
-    if (job.status !== 'running') jobs.acknowledge(ctx, id)
-    const ended =
-      job.status === 'failed' && job.signal
-        ? `\n${signalNote(ctx.platform.shell === 'posix' ? '' : args.command, job.signal)}`
+    const requested = args.timeout ?? (ctx.defaultTimeoutMs ?? 120_000) / 1000
+    const capped =
+      requested > TIMEOUT_MAX_S
+        ? `[timeout ${requested}s is over the maximum; ${TIMEOUT_MAX_S}s was used]\n`
         : ''
-    const kept =
-      job.status === 'running'
-        ? `\n[processes this command started in the background (with & or nohup) keep running as background job ${id}; ${hint}]`
-        : ''
-    const outputNotes = commandNotes(ctx, job.signal ? -1 : (code ?? -1), job.stdout, job.stderr)
-    if (job.detachedOutput) outputNotes.push(DETACHED_OUTPUT_NOTE)
+    // The wait also ends before the call's own limit and, in a turn with a time limit, well before
+    // the turn's deadline. The command is never stopped by it.
+    const { waitMs } = deadlineWait(
+      ctx,
+      Math.min(Math.min(requested, TIMEOUT_MAX_S) * 1000, Math.max(1, ctx.timeoutMs - 25)),
+    )
+    const job = await jobs.wait(ctx, id, waitMs, { foreground: true })
+    const output = boundedOutput(job, Math.max(0, ctx.outputMaxBytes - NOTES_RESERVE_BYTES))
+    if (job.status === 'running' && job.foregroundCode === undefined) {
+      const task = jobs.background(ctx, id)
+      const waited = waitMs % 1000 === 0 ? String(waitMs / 1000) : seconds(waitMs)
+      const details = {
+        ...shellFields(ctx, { ...job, stderr: '' }, null, false),
+        jobId: id,
+        taskId: task.taskId as string,
+        status: 'running',
+      }
+      return {
+        content: text(
+          `${output}${capped}[still running after ${waited}s; now background task ${task.taskId}. Its result will be delivered when it ends; do not wait or poll. Log: ${task.logPath}. To end it early: stop ${task.taskId}]`,
+        ),
+        details,
+        structured: details,
+      }
+    }
+    // The command has ended. Its code is the job's, or its own while what it left running still runs.
+    const left = job.status === 'running'
+    const fields = shellFields(
+      ctx,
+      { ...job, stderr: '' },
+      left ? (job.foregroundCode as number) : job.code,
+      false,
+    )
+    const notes = [
+      stoppedProcessesNote(job.stoppedProcesses),
+      sandboxDenialNote(ctx, fields.signal ? -1 : (fields.exitCode ?? -1), job.stdout),
+      job.detachedOutput ? DETACHED_OUTPUT_NOTE : undefined,
+    ].filter((note) => note !== undefined)
+    const elapsed = seconds((job.endedAt ?? Date.now()) - job.startedAt)
+    const exit = `[exit ${fields.exitCode ?? 'unknown'}${fields.signal ? `, ended by ${fields.signal}` : ''} in ${elapsed}s]`
+    let kept = ''
+    let taskId: string | undefined
+    if (left) {
+      const task = jobs.background(ctx, id)
+      taskId = task.taskId
+      kept = `\n[processes left running are background task ${taskId}. Log: ${task.logPath}. To end it: stop ${taskId}]`
+    } else jobs.acknowledge(ctx, id) // This result says how the job ended; no notice is due for it.
+    // A sandbox refusal is the one outcome the harness reports as a failed call; an exit status,
+    // whatever it is, is the command's own result.
+    const denied = job.sandboxDenial !== undefined
     const details = {
       ...fields,
       jobId: id,
+      ...(taskId ? { taskId } : {}),
       status: job.status,
-      code,
-      ...(job.sessionId ? { sessionId: job.sessionId } : {}),
+      ...(denied ? { code: 'SHELL_EXIT' } : {}),
     }
     return {
-      ...(await guardedCommandResult(
-        ctx,
-        `${shellGuidance(ctx, args.command, job.stoppedProcesses)
-          .map((note) => `${note}\n`)
-          .join(
-            '',
-          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
-        { stderr: capturedStream(job, 'stderr'), fields: details, capture: job.capture, ...captured(job) },
-      )),
-      ...(code === 0 ? {} : { isError: true }),
+      content: text(`${output}${notes.map((note) => `${note}\n`).join('')}${capped}${exit}${kept}`),
+      providerExecuted: true,
+      exitCode: fields.exitCode,
+      signal: fields.signal,
+      timedOut: false,
+      details,
+      structured: details,
+      ...(denied ? { isError: true } : {}),
     }
   } catch (e) {
-    if (id && ctx.signal.aborted) await jobs.kill(ctx, id)
-    // Once the job has an id the command is running or has run, so whatever failed after that was
+    if (started && ctx.signal.aborted) {
+      await jobs.kill(ctx, started.id)
+      jobs.acknowledge(ctx, started.id)
+      return shellFailure(ctx, 'SHELL_CANCELLED', 'the call was cancelled and the command was stopped')
+    }
+    // Once the job exists the command is running or has run, so whatever failed after that was
     // reading its result. Saying it could not start would invite running it a second time.
-    else if (id)
+    if (started)
       return shellFailure(
         ctx,
         'SHELL_JOB_UNREAD',
-        `command started as job ${id}, but its result could not be read; it may still be running or may have finished. Check job_output for ${id} or job_list before running it again.`,
+        `the command started, but its result could not be read; it may still be running or may have finished. Its output is in ${started.logPath}; check it before running the command again.`,
       )
-    if (!id && (e as { code?: string }).code === 'SANDBOX_UNAVAILABLE')
+    if ((e as { code?: string }).code === 'SANDBOX_UNAVAILABLE')
       return shellFailure(
         ctx,
         'SHELL_JOB_BACKEND_UNAVAILABLE',
-        'command backend unavailable; run a foreground command or ask the user to configure the jobs backend.',
+        'this session has no command backend, so the command did not run; tell the user.',
       )
     const setup = await shellSetupFailure(ctx, e)
     if (setup) return setup
-    const message = e instanceof Error ? e.message : ''
-    const reason: [string, string] =
-      message.startsWith('SHELL_BUSY:') || message === 'shell is busy'
-        ? [
-            'SHELL_BUSY',
-            'persistent shell is busy; wait for its running job with job_output before submitting another command',
-          ]
-        : message === 'unsupported shell; choose bash, zsh or pwsh'
-          ? ['SHELL_INVALID_INTERPRETER', 'unsupported interpreter; choose bash, zsh or pwsh']
-          : message === 'shell session is closed or is not a persistent shell' ||
-              message === 'persistent shell has exited'
-            ? [
-                'SHELL_SESSION_CLOSED',
-                'persistent shell is closed; omit sessionId and start a new persistent shell',
-              ]
-            : message.startsWith('session job limit reached')
-              ? [
-                  'SHELL_JOB_LIMIT',
-                  'session job limit reached; use job_list and stop an unneeded running job with job_kill',
-                ]
-              : message === 'job cwd must be readable'
-                ? ['SHELL_CWD_UNREADABLE', 'cwd must be readable; use ls to choose an accessible directory']
-                : [
-                    'SHELL_JOB_FAILED',
-                    'command could not be started or continued; inspect job_list/job_output and current state, then choose an accessible cwd and supported interpreter',
-                  ]
-    return shellFailure(ctx, failureCode(e, reason[0]), reason[1])
+    return e instanceof Error && e.message.startsWith('session job limit reached')
+      ? shellFailure(
+          ctx,
+          'SHELL_JOB_LIMIT',
+          'too many commands are running in this session, so the command did not start; stop a background task that is no longer needed, then run it again.',
+        )
+      : shellFailure(
+          ctx,
+          failureCode(e, 'SHELL_JOB_FAILED'),
+          'the command could not be started; check that the workspace directory still exists, then run it again.',
+        )
   }
 }

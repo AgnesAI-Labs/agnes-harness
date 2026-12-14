@@ -76,12 +76,12 @@ async function bigWebSession() {
   await parent.append([
     parent.ev('turn/start', { turn: 1, trigger: 'prompt' }),
     parent.ev('step/start', { turn: 1, step: 1 }),
-    parent.ev('tool/call', { toolUseId, name: 'subagent_spawn', args: { task: 'big' }, ordinal: 0 }),
+    parent.ev('tool/call', { toolUseId, name: 'agent', args: { task: 'big' }, ordinal: 0 }),
     parent.ev('effect/intent', {
       effectId: `eff-${toolUseId}`,
       kind: 'tool',
       replay: 'never',
-      tool: { toolUseId, name: 'subagent_spawn' },
+      tool: { toolUseId, name: 'agent' },
     }),
     parent.ev('effect/settled', { effectId: `eff-${toolUseId}`, outcome: 'ok', durationMs: 7 }),
     parent.ev('tool/result', {
@@ -198,7 +198,7 @@ describe('web patches of a session with many children', () => {
         parent.ev('step/start', { turn: n, step: 1 }),
         parent.ev('tool/call', {
           toolUseId,
-          name: 'subagent_spawn',
+          name: 'agent',
           args: { task: `task ${n}` },
           ordinal: 0,
         }),
@@ -206,7 +206,7 @@ describe('web patches of a session with many children', () => {
           effectId: `eff-${toolUseId}`,
           kind: 'tool',
           replay: 'never',
-          tool: { toolUseId, name: 'subagent_spawn' },
+          tool: { toolUseId, name: 'agent' },
         }),
         parent.ev('effect/settled', { effectId: `eff-${toolUseId}`, outcome: 'ok', durationMs: 7 }),
         parent.ev('tool/result', {

@@ -165,10 +165,10 @@ describe('child completion notice', () => {
         const messages = await parent.scan({ type: 'user/message', limit: 10 })
         const handoffs = messages
           .filter((row) => row.origin === 'system')
-          .map((row) => (row.data as { system?: SystemInput }).system)
-          .filter((system) => system?.source === 'agnes/child')
+          .map((row) => row.data as { system?: SystemInput; content: { text: string }[] })
+          .filter((data) => data.system?.source === 'agnes/child')
         expect(handoffs).toHaveLength(1)
-        expect(handoffs[0]?.data).toEqual({
+        expect(handoffs[0]?.system?.data).toMatchObject({
           childKey: child.key,
           dispatchSeq,
           laneId: parent.lane,
@@ -176,7 +176,13 @@ describe('child completion notice', () => {
           status: 'completed',
           result: capsule,
         })
-        expect(handoffs[0]?.summary).toBe(`Child ${child.key} (completed):\n${capsule}`)
+        const taskId = (handoffs[0]?.system?.data as { taskId?: string } | undefined)?.taskId
+        expect(handoffs[0]?.content).toEqual([
+          {
+            type: 'text',
+            text: `<harness kind="task" id="${taskId}" status="completed" steps="1">\n${capsule}\n</harness>`,
+          },
+        ])
         expect(
           (await parent.scan({ type: 'assistant/message', order: 'desc', limit: 1 }))[0]?.data,
         ).toMatchObject({ content: [{ type: 'text', text: 'final answer' }] })
@@ -245,7 +251,6 @@ describe('child completion notice', () => {
               data: {
                 childKey: child.key,
                 state,
-                isShortfall: true,
                 stateRevision: (await store.lookupByKey(child.key))!.stateRevision,
               },
             },
@@ -260,13 +265,12 @@ describe('child completion notice', () => {
     const k = kernel()
     try {
       const parent = await k.session('parent', sessionOpts)
-      parent.preset = {
-        ...parent.preset,
-        tools: { ...parent.preset.tools, timeoutMs: mode === 'timeout' ? 30 : 10000 },
-      }
+      // The wait is bounded by the turn's own time limit, not by a tool timeout.
+      parent.preset = { ...parent.preset, tools: { ...parent.preset.tools, timeoutMs: 1 } }
       await parent.enqueue('next-turn', {
         actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
         content: [{ type: 'text', text: 'join child' }],
+        timeLimitMs: mode === 'timeout' ? 300 : 60_000,
       })
       await parent.acceptInput()
       await parent.d.children.create({
@@ -542,7 +546,6 @@ describe('child completion notice', () => {
       expect(notice?.summary).toContain('child says hi')
       if (role) {
         expect(notice?.data).toMatchObject({ role })
-        expect(notice?.summary).toContain('由 读者 处理')
       }
       expect(await parent.acceptInput()).toBe(true)
       expect(parent.lastTurnNumber()).toBe(1)
@@ -780,8 +783,8 @@ describe('child completion notice', () => {
     await child.run('more').catch(() => undefined)
     const failed = notices(parent).find((notice) => (notice.data as { status?: string }).status === 'failed')
     expect(failed?.summary.length).toBeLessThanOrEqual(2048)
+    expect(failed?.summary).toMatch(/^<harness kind="task" id="t\d+" status="failed" steps="1">\n/)
     expect(failed?.summary).toContain(`failed: AUTH (${'m'.repeat(299)}…).`)
-    expect(failed?.summary).toContain('Call subagent_collect')
     await k.close()
   })
 
@@ -805,6 +808,37 @@ describe('child completion notice', () => {
     const [notice] = notices(parent)
     expect(notice?.data).toMatchObject({ status: 'completed', truncated: true })
     expect(JSON.stringify(notice)).not.toMatch(loneSurrogate)
+    // What the model reads is the whole message, past the limits the display fields are cut to.
+    const delivered = (parent.latest('inbox') as { items: { content: { text: string }[] }[] }).items[0]
+    expect(delivered?.content[0]?.text).toBe(
+      `<harness kind="task" id="${(notice?.data as { taskId?: string } | undefined)?.taskId}" status="completed" steps="1">\n${text}\n</harness>`,
+    )
+    await k.close()
+  })
+
+  it('keeps the head and tail of a result past the output limit and says what the middle lost', async () => {
+    // An emoji sits across each cut, 50 characters from either end.
+    const face = '\u{1F600}'
+    const text = `${'h'.repeat(49)}${face}${'m'.repeat(500)}${face}${'t'.repeat(49)}`
+    const provider = Object.assign(fakeProvider([textTurn(text)]), { models: () => [catalogue()] })
+    const k = kernel(new MemoryStorage(), provider)
+    const parent = await k.session('parent', sessionOpts)
+    parent.preset = { ...parent.preset, tools: { ...parent.preset.tools, outputMaxBytes: 100 } }
+    const child = await parent.d.children.create({
+      parent: parent.key,
+      cwd: '/w',
+      input: 'work',
+      resident: true,
+      parentEffectId: 'background',
+    })
+    await child.run('work')
+    const [item] = (parent.latest('inbox') as { items: { content: { text: string }[] }[] }).items
+    const body = item?.content[0]?.text ?? ''
+    const id = /id="(t\d+)"/.exec(body)?.[1]
+    expect(body).toBe(
+      `<harness kind="task" id="${id}" status="completed" steps="1">\n${'h'.repeat(49)}\n[504 characters omitted here; ask for a specific part with agent id="${id}"]\n${'t'.repeat(49)}\n</harness>`,
+    )
+    expect(body).not.toMatch(loneSurrogate)
     await k.close()
   })
 
@@ -1123,8 +1157,9 @@ describe('child completion notice', () => {
         status: 'failed',
         label: 'task A / task B',
       })
-      expect(before?.system?.summary).toContain('task A')
-      expect(before?.system?.summary).toContain('task B')
+      expect(before?.content[0]?.text).toMatch(
+        /^<harness kind="task" id="t\d+" status="failed" steps="1">\nThe child agent failed: AUTH \(bad key\)\. .*\n<\/harness>\n<harness kind="task" id="t\d+" status="completed" steps="1">\nchild B succeeded\n<\/harness>$/,
+      )
       const originalBatchCommandId = before?.commandId
       const bBefore = (
         before?.system?.data as
@@ -1154,7 +1189,6 @@ describe('child completion notice', () => {
         resultSeq: bBefore?.resultSeq,
       })
       expect(after?.system?.summary).toContain('child B succeeded')
-      expect(after?.system?.summary).not.toContain('task A')
       expect(after?.system?.summary).not.toContain('AUTH')
       expect(after?.content[0]?.text).toBe(after?.system?.summary)
 
@@ -1166,99 +1200,6 @@ describe('child completion notice', () => {
       // Collecting B empties the batch item completely.
       await collectContext(parent).collect(childB.key)
       expect(readBatch()).toEqual([])
-    } finally {
-      await k.close()
-    }
-  })
-
-  it('tracks uncollected ready children per turn identity and waiting_approval revision', async () => {
-    const storage = new MemoryStorage()
-    const k = kernel(storage)
-    try {
-      const parent = await k.session('parent', sessionOpts)
-      const child = await parent.d.children.createWithKind!('spawn', {
-        parent: parent.key,
-        cwd: '/w',
-        input: 'resident turns',
-        parentEffectId: 'receipt-turns',
-        resident: true,
-      })
-
-      // Turn 1 ready -> listed -> collected -> unlisted.
-      await child.run('resident turns')
-      expect(await childReceiptNarrative(parent)).toContain(`- ${child.key} [idle] resident turns`)
-      await collectContext(parent).collect(child.key)
-      expect(await childReceiptNarrative(parent)).not.toContain('Uncollected ready children')
-
-      // Turn 2 ready -> must reappear despite Turn 1 ACK; untrusted ACK must not suppress it.
-      await child.run('follow up')
-      const turn2Snap = await parent.d.children.inspect?.(child.key)
-      await parent.append([
-        parent.ev(
-          'x/core/child-result-collected',
-          {
-            childKey: child.key,
-            commandId: turn2Snap?.completionId,
-            resultSeq: turn2Snap?.completionSeq,
-          },
-          { origin: 'ext:fixture', trust: 'untrusted', ignorable: true },
-        ),
-      ])
-      expect(await childReceiptNarrative(parent)).toContain(`- ${child.key} [idle] resident turns`)
-
-      // Collect Turn 2 -> unlisted again.
-      await collectContext(parent).collect(child.key)
-      expect(await childReceiptNarrative(parent)).not.toContain('Uncollected ready children')
-
-      // Later waiting_approval revision must still be listed despite earlier turn ACKs.
-      const store = requireChildControl(storage)
-      const idleRow = (await store.lookupByKey(child.key))!
-      expect(await store.casState(child.key, idleRow.stateRevision, 'running', { maxFanOut: 4 })).toBe(true)
-      const runningRow = (await store.lookupByKey(child.key))!
-      expect(await store.casState(child.key, runningRow.stateRevision, 'waiting_approval')).toBe(true)
-      expect(await childReceiptNarrative(parent)).toContain(
-        `- ${child.key} [waiting_approval] resident turns`,
-      )
-
-      // P2-#17: explicit collect records a revision-scoped observation receipt suppressing the same revision.
-      const approvalCollect = await collectContext(parent).collect(child.key, { wait: false })
-      expect(approvalCollect).toMatchObject({ childKey: child.key, status: 'waiting_approval' })
-      expect(approvalCollect).not.toHaveProperty('completionId')
-      expect(await childReceiptNarrative(parent)).not.toContain('Uncollected ready children')
-
-      // A newer waiting_approval revision must remind again, and untrusted observation cannot suppress it.
-      const waitRow1 = (await store.lookupByKey(child.key))!
-      expect(await store.casState(child.key, waitRow1.stateRevision, 'running', { maxFanOut: 4 })).toBe(true)
-      const runningRow2 = (await store.lookupByKey(child.key))!
-      expect(await store.casState(child.key, runningRow2.stateRevision, 'waiting_approval')).toBe(true)
-      const waitRow2 = (await store.lookupByKey(child.key))!
-      await parent.append([
-        parent.ev(
-          'x/core/child-state-observed',
-          { childKey: child.key, state: 'waiting_approval', stateRevision: waitRow2.stateRevision },
-          { origin: 'ext:fixture', trust: 'untrusted', ignorable: true },
-        ),
-      ])
-      expect(await childReceiptNarrative(parent)).toContain(
-        `- ${child.key} [waiting_approval] resident turns`,
-      )
-      await collectContext(parent).collect(child.key, { wait: false })
-      expect(await childReceiptNarrative(parent)).not.toContain('Uncollected ready children')
-
-      // Observation receipt must never acknowledge a future completion turn.
-      expect(await store.casState(child.key, waitRow2.stateRevision, 'running', { maxFanOut: 4 })).toBe(true)
-      const runningRow3 = (await store.lookupByKey(child.key))!
-      expect(await store.casState(child.key, runningRow3.stateRevision, 'idle')).toBe(true)
-      const childSession = k.get(child.key)!
-      await childSession.append([
-        childSession.ev('turn/start', { turn: 3, trigger: 'prompt' }),
-        childSession.ev('assistant/message', {
-          content: [{ type: 'text', text: 'turn 3' }],
-          stopReason: 'end_turn',
-        }),
-        childSession.ev('turn/end', { reason: 'completed', lastAssistantSeq: null }),
-      ])
-      expect(await childReceiptNarrative(parent)).toContain(`- ${child.key} [idle] resident turns`)
     } finally {
       await k.close()
     }

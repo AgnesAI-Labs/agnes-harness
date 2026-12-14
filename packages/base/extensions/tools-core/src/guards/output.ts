@@ -91,8 +91,6 @@ export type GuardOptions = CaptureScope & {
   collapse?: boolean
   stderr?: string
   pagedSource?: boolean
-  captureOpen?: boolean
-  captureTailComplete?: boolean
   captureLimitBytes?: number
 }
 
@@ -136,7 +134,7 @@ export function cutHead(text: string, endBytes: number): string {
   return decoder.decode(bytes.subarray(0, end))
 }
 
-function cutTail(text: string, startBytes: number): string {
+export function cutTail(text: string, startBytes: number): string {
   const bytes = encoder.encode(text)
   if (startBytes <= 0) return decoder.decode(bytes)
   let start = Math.min(startBytes, bytes.length)
@@ -354,8 +352,6 @@ type SourceGuard = ((
     original?: ToolResult['content']
     captureOnly?: boolean
     captureLimitBytes?: number
-    captureOpen?: boolean
-    captureTailComplete?: boolean
     notice?: string
   },
 ) => Promise<{
@@ -370,13 +366,7 @@ async function typedText(guard: SourceGuard, text: string, opts: GuardOptions): 
   const lines = lineCount(text)
   const collapsed = opts.collapse ? collapseRepeatedLines(text, new Set(guard.evidenceFields)) : text
   const result = await guard([{ type: 'text', text: collapsed }], lines > OUTPUT_LIMITS.maxLines, {
-    ...(opts.captureOpen ? { captureOpen: true } : {}),
-    ...(opts.captureLimitBytes === undefined
-      ? {}
-      : {
-          captureLimitBytes: opts.captureLimitBytes,
-          captureTailComplete: opts.captureTailComplete === true,
-        }),
+    ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
     ...(collapsed !== text
       ? { original: [{ type: 'text', text }], notice: '[Repeated output collapsed.]' }
       : {}),
@@ -707,8 +697,6 @@ export type CommandGuardOptions = CaptureScope & {
   stderr?: string
   fields?: Record<string, string | number | boolean | null>
   structured?: Record<string, unknown>
-  captureOpen?: boolean
-  captureTailComplete?: boolean
   captureLimitBytes?: number
 }
 
@@ -728,8 +716,6 @@ export async function guardedCommandResult(
     ...(opts.stderr ? { stderr: opts.stderr } : {}),
     capture: opts.capture,
     cursorSlice: opts.cursorSlice,
-    ...(opts.captureOpen ? { captureOpen: true } : {}),
-    captureTailComplete: opts.captureTailComplete === true,
     ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
   })
   const block = { type: 'text' as const, text: g.text }

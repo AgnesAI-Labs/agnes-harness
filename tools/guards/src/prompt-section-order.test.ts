@@ -61,7 +61,6 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   // tail after the turn-limits note.
   { id: 'core:unattended-run', order: 116, owner: 'core' },
   // The jobs extension's live note naming background jobs that ended since the model was told.
-  { id: 'jobs:completed', order: 117, owner: 'base' },
   { id: 'agents-md', order: 120, owner: 'base' },
   { id: 'core:permissions', order: 121, owner: 'core' },
   { id: 'core:session-rules', order: 122, owner: 'core' },

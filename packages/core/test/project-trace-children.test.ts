@@ -37,12 +37,12 @@ const event = (type: string, data: Event['data']): Event => {
 }
 
 const spawnTool = (toolUseId: string, childKey: string): Event[] => [
-  event('tool/call', { toolUseId, name: 'subagent_spawn', args: { task: childKey }, ordinal: 0 }),
+  event('tool/call', { toolUseId, name: 'agent', args: { task: childKey }, ordinal: 0 }),
   event('effect/intent', {
     effectId: `eff-${toolUseId}`,
     kind: 'tool',
     replay: 'never',
-    tool: { toolUseId, name: 'subagent_spawn' },
+    tool: { toolUseId, name: 'agent' },
   }),
   event('effect/settled', { effectId: `eff-${toolUseId}`, outcome: 'ok', durationMs: 7 }),
   event('tool/result', {
@@ -173,7 +173,7 @@ describe('subagent span binding', () => {
           {
             id: 'span:subagent:loop',
             kind: 'subagent',
-            name: 'subagent_spawn',
+            name: 'agent',
             status: 'running',
             startSeq: 2,
             startedAt: '2026-09-17T00:00:01.000Z',
@@ -214,7 +214,7 @@ describe('subagent span binding', () => {
               {
                 id: 'span:subagent:again',
                 kind: 'subagent',
-                name: 'subagent_spawn',
+                name: 'agent',
                 status: 'running',
                 startSeq: 2,
                 startedAt: '2026-09-17T00:00:01.000Z',
@@ -300,7 +300,7 @@ describe('SessionImpl.projectUI nests child traces via bounded storage.scan', ()
       row('step/start', { turn: 1, step: 1 }),
       row('tool/call', {
         toolUseId: 'spawn-1',
-        name: 'subagent_spawn',
+        name: 'agent',
         args: { task: 'child work' },
         ordinal: 0,
       }),
@@ -308,7 +308,7 @@ describe('SessionImpl.projectUI nests child traces via bounded storage.scan', ()
         effectId: 'eff-spawn-1',
         kind: 'tool',
         replay: 'never',
-        tool: { toolUseId: 'spawn-1', name: 'subagent_spawn' },
+        tool: { toolUseId: 'spawn-1', name: 'agent' },
       }),
       row('effect/settled', { effectId: 'eff-spawn-1', outcome: 'ok', durationMs: 7 }),
       row('tool/result', {

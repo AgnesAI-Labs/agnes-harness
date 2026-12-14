@@ -269,15 +269,6 @@ describe('child recap', () => {
     ])
       expect(truth).toContain(expected)
     expect(renderTruthBase(snapshot, 'zh-CN')).toContain('部分完成 / 等待审批 1 项')
-    const { system } = await childCompletionInput(b.parent, completed, 'completed')
-    expect(system.summary.length).toBeLessThanOrEqual(2048)
-    expect(system.summary).toMatch(
-      /\[Batch State: completed=1\/2, waiting_approval=1, running=0, paused=0, disconnected=0, failed=0\]\nDO NOT report overall batch completion; unresolved subtasks remain\.$/,
-    )
-    expect(system.data).toMatchObject({
-      batchState: { total: 2, completed: 1, waitingApproval: 1 },
-      pendingApprovalsCount: 1,
-    })
     const safe = 'second waiting_approval.'
     for (const claim of [
       '全部完成',
@@ -393,11 +384,6 @@ describe('child recap', () => {
     await b.task('web-b', 'idle')
     const snapshot = await b.snapshot()
     expect(snapshot.hasIncompleteWork).toBe(false)
-    const { system } = await childCompletionInput(b.parent, first, 'completed', { continuable: true })
-    expect(system.summary).toMatch(
-      /\[Batch State: completed=2\/2, waiting_approval=0, running=0, paused=0, disconnected=0, failed=0\]$/,
-    )
-    expect(system.summary).not.toContain('DO NOT report overall batch completion')
     const summary =
       '两个子智能体已全部完成检索。web-a 已完成查询 [Yahoo Finance](https://finance.yahoo.com/quote/NVDA) 与 example.com（NVDA.O），并引用错误 `no search provider/key is configured on this host` 与 盘前/盘中/盘后 状态。'
     expect(guardParentRecapReply(summary, snapshot)).toEqual({

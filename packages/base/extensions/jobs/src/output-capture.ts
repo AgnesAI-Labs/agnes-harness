@@ -1,7 +1,6 @@
 import type { ProcessOutput } from '@agnes/extension-api'
 import type { CaptureBounds } from '../../tools-core/src/guards/output.js'
 import type { ShellJobView } from './child-jobs.js'
-import type { OutputPosition } from './output-cursor.js'
 
 type Stream = ProcessOutput['stream']
 
@@ -90,21 +89,8 @@ export class OutputCapture {
     }
   }
 
-  append(view: ShellJobView, position: OutputPosition, { stream, text }: ProcessOutput, elapsedMs = 0) {
-    if (text)
-      view.progressSamples = [
-        ...(view.progressSamples ?? []).slice(-7),
-        {
-          elapsedMs: Math.max(0, elapsedMs),
-          stream,
-          bytes: Buffer.byteLength(text),
-        },
-      ]
-    const lost = this.windows[stream].append(text)
-    if (!lost) return
-    view.truncated = true
-    position[stream === 'stdout' ? 'stdoutStart' : 'stderrStart'] += lost
-    position.lost += lost
+  append(view: ShellJobView, { stream, text }: ProcessOutput) {
+    if (this.windows[stream].append(text)) view.truncated = true
   }
 
   tail(view: ShellJobView, stream: Stream) {

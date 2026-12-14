@@ -34,7 +34,7 @@ const WORKFLOW_TOOLS = new Set(['workflow', 'workflow_status'])
 
 export function cardKind(node: ToolNode): CardKind | undefined {
   if (PLAN_TOOLS.has(node.name)) return 'plan'
-  if (node.delegatedTask || node.name.startsWith('subagent_')) return 'agent'
+  if (node.delegatedTask || node.name === 'agent') return 'agent'
   if (JOB_TOOLS.has(node.name)) return 'job'
   if (node.name === 'shell' && node.resultPreview?.startsWith('background job ')) return 'job'
   if (WORKFLOW_TOOLS.has(node.name)) return 'workflow'

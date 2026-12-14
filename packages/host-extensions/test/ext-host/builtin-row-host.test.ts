@@ -1,4 +1,3 @@
-import { ecosystem } from '@agnes/base'
 import type { ExtensionManifest, HookContext, ToolContext, ToolDef } from '@agnes/extension-api'
 import type { ExtensionAPI, ExtensionFactory } from '@agnes/extension-api/host'
 import { serviceFixture } from '@agnes/extension-api/testkit'
@@ -271,13 +270,18 @@ describe('a builtin extension supplied through the shared row host', () => {
 
   it('turns a factory that cannot even be constructed into one empty failed extension', async () => {
     const t = setup()
-    for (const construct of [() => ecosystem['agnes/subagent']({ profile: { preset: {} } } as never)]) {
-      const handle = await t.host.load({ rowId: ROW, spec, embedded: manifest(), factory: construct })
-      expect(handle.loaded).toBe(false)
-      expect(handle.error?.code).toBe('E_EXT_LOAD')
-      expect(t.kernel.tools.size).toBe(0)
-      expect(t.host.leaseFor(ID)).toBeUndefined()
-    }
+    const handle = await t.host.load({
+      rowId: ROW,
+      spec,
+      embedded: manifest(),
+      factory: () => {
+        throw new Error('this builtin cannot be constructed')
+      },
+    })
+    expect(handle.loaded).toBe(false)
+    expect(handle.error?.code).toBe('E_EXT_LOAD')
+    expect(t.kernel.tools.size).toBe(0)
+    expect(t.host.leaseFor(ID)).toBeUndefined()
     expect(t.kinds('extension.failed')).toHaveLength(1)
     expect(t.kinds('extension.revoked')).toHaveLength(0)
   })

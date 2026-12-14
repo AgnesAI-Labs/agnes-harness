@@ -22,19 +22,6 @@ const scratch = (): string => {
   dirs.push(d)
   return d
 }
-const callFork = (model: string): InferenceEvent[] => [
-  {
-    type: 'toolcall_end',
-    call: {
-      toolUseId: '',
-      name: 'subagent_fork',
-      args: { question: 'answer independently', model, isolation: 'shared' },
-      ordinal: 0,
-    },
-    via: 'native',
-  },
-  { type: 'done', reason: 'toolUse' },
-]
 const say = (text: string): InferenceEvent[] => [
   { type: 'text_delta', delta: text },
   { type: 'done', reason: 'stop' },
@@ -90,7 +77,7 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       await host.close()
     }
   })
-  it('gives the child-control port to @agnes/base only, and Base forwards it only to agnes/subagent', async () => {
+  it('gives the child-control port to @agnes/base only, and Base forwards it to no extension', async () => {
     const observed = new Map<string, boolean>()
     const { host } = await createTestHost({
       dataDir: scratch(),
@@ -121,7 +108,7 @@ describe('a host assembled from a profile naming @agnes/base', () => {
     try {
       expect(observed).toEqual(
         new Map([
-          ['agnes/subagent', true],
+          ['agnes/subagent', false],
           ['agnes/code-mode', false],
         ]),
       )
@@ -166,7 +153,7 @@ describe('a host assembled from a profile naming @agnes/base', () => {
           pluginRowId: 'ext:agnes/refine',
           trust: 'builtin',
         })
-      expect(host.kernel.tools.resolve('subagent_spawn')?.source).toEqual({
+      expect(host.kernel.tools.resolve('agent')?.source).toEqual({
         source: 'agnes/subagent',
         pluginRowId: 'ext:agnes/subagent',
         trust: 'builtin',
@@ -256,34 +243,10 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       expect(namesFrom('agnes/tools-web')).toEqual(['web_fetch'])
       expect(namesFrom('agnes/interaction')).toEqual(['ask_user_question'])
       expect(namesFrom('agnes/deliverables')).toEqual(['present'])
-      expect(namesFrom('agnes/jobs')).toEqual([
-        'job_kill',
-        'job_list',
-        'job_output',
-        'pty_close',
-        'pty_list',
-        'pty_open',
-        'pty_read',
-        'pty_resize',
-        'pty_send',
-        'pty_signal',
-      ])
+      expect(namesFrom('agnes/jobs')).toEqual(['stop'])
       expect(namesFrom('agnes/compaction')).toEqual(['compact'])
       expect(namesFrom('agnes/refine')).toEqual(['harness_inspect', 'harness_propose', 'harness_refine'])
-      expect(namesFrom('agnes/subagent')).toEqual([
-        'list_subagent_models',
-        'subagent_cancel',
-        'subagent_close',
-        'subagent_collect',
-        'subagent_fork',
-        'subagent_interrupt',
-        'subagent_list',
-        'subagent_pause',
-        'subagent_recap',
-        'subagent_resume',
-        'subagent_send_message',
-        'subagent_spawn',
-      ])
+      expect(namesFrom('agnes/subagent')).toEqual(['agent'])
       expect(namesFrom('agnes/mcp-search')).toEqual(['tool_describe', 'tool_search'])
       expect(namesFrom('agnes/schedule')).toEqual([
         'schedule_create',
@@ -377,24 +340,18 @@ describe('a host assembled from a profile naming @agnes/base', () => {
     // The skills extension is loaded but inert until a daemon worker supplies a private runtime
     // snapshot, and this host does not load code-mode. Count: tools-core 8, tools-search 3,
     // tools-web 1 (web_search waits for a usable search provider), interaction 1, intelligent-ui 5, deliverables 1, media-gen 2, jobs 10, compaction 1,
-    // refine 3 (registered; offered only to sessions that run task experience), subagent 12,
+    // refine 3 (registered; offered only to sessions that run task experience), subagent 1,
     // mcp-search 2, computer-use 1, plugin-creator 6, exit_plan_mode, and the three stable MCP
     // resource tools, workflow and workflow_status, session-query 6, two goal tools, and the four
     // schedule reminders, plus the LSP diagnostics tool.
-    expect(host.kernel.tools.size).toBe(75)
+    expect(host.kernel.tools.size).toBe(64)
     for (const name of [
       'lsp_diagnostics',
       'generate_image',
       'generate_video',
       'memory_recall',
       'memory_delete',
-      'subagent_list',
-      'subagent_send_message',
-      'subagent_interrupt',
-      'subagent_pause',
-      'subagent_resume',
-      'subagent_close',
-      'subagent_recap',
+      'agent',
       'plugin_creator_guide',
       'plugin_scaffold',
       'plugin_test',
@@ -404,7 +361,6 @@ describe('a host assembled from a profile naming @agnes/base', () => {
     ])
       expect(host.kernel.tools.resolve(name)).toMatchObject({ name })
     expect(host.kernel.tools.resolve('computer_use')).toMatchObject({ name: 'computer_use' })
-    expect(host.kernel.tools.resolve('subagent_cancel')).toMatchObject({ name: 'subagent_cancel' })
     await host.close()
     expect(host.kernel.tools.size).toBe(0)
     expect(host.extensions().every((s) => !s.loaded)).toBe(true)
@@ -660,71 +616,6 @@ describe('a host assembled from a profile naming @agnes/base', () => {
       expect(aborted).toBe(true)
       const reopened = await host.createSession({ cwd: dataDir, key: 'shutdown-abort' })
       expect(await reopened.scan({ type: 'x/agnes/privacy/egress', limit: 5 })).toEqual([])
-    } finally {
-      await host.close()
-    }
-  })
-
-  it('runs subagent_fork with a published model id through the assembled host and core', async () => {
-    const dataDir = scratch()
-    const provider = new ScriptedProvider({
-      models: [fakeModel({ route: 'gw', id: 'm1' })],
-      scripts: [
-        callTool('tool_describe', { name: 'subagent_fork' }),
-        callFork('m1'),
-        say('fork is running'),
-        say('fork is running'),
-      ],
-    })
-    const { host } = await createTestHost({
-      dataDir,
-      packageDirs: { '@agnes/base': baseDir },
-      treeBudgetCredits: 100,
-      provider,
-      presets: {
-        standard: {
-          name: 'standard',
-          extends: 'base',
-          disclosure: 'standard',
-          model: { route: { primary: 'default' } },
-          subagent: { tree_budget_credits: 100 },
-        },
-      },
-    })
-    try {
-      const session = await host.createSession({ cwd: dataDir })
-      await session.enqueue('next-turn', {
-        content: [{ type: 'text', text: 'delegate this once' }],
-        actor: session.d.actor,
-        kind: 'prompt',
-      })
-      await expect(
-        session.run({ until: 'turn-end', signal: new AbortController().signal }),
-      ).resolves.toMatchObject({ reason: 'completed' })
-
-      const results = await session.scan({ type: 'tool/result', limit: 5 })
-      expect(results[0]?.data).toMatchObject({ isError: false })
-      const result = results[1]?.data as
-        | { isError?: boolean; content?: Array<{ type?: string; text?: string }> }
-        | undefined
-      expect(result?.isError, JSON.stringify(result)).toBe(false)
-      // Only fork was disclosed; guidance must use the task reference rather than an unavailable tool.
-      expect(result?.content?.[0]?.text).toContain('Keep the task reference for follow-up')
-      expect(result?.content?.[0]?.text).not.toContain('Use subagent_list')
-      const children = await session.d.children.list?.()
-      expect(children).toHaveLength(1)
-      const childKey = children?.[0]?.id
-      if (!childKey) throw new Error('child catalog did not return a handle')
-      expect(result?.content?.[0]?.text).not.toContain(childKey)
-      const child = host.kernel.get(childKey)
-      expect(child).toBeDefined()
-      await vi.waitFor(async () => {
-        const answers = await child?.scan({ type: 'assistant/message', limit: 5 })
-        expect(JSON.stringify(answers)).toContain('fork is running')
-      })
-      expect(child?.preset.model.id.primary).toBe('m1')
-      for (const request of provider.calls.slice(1))
-        expect(request).toMatchObject({ route: 'gw', model: 'm1' })
     } finally {
       await host.close()
     }

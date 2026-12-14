@@ -142,17 +142,16 @@ describe('5.x major API', () => {
     for (const range of ['^4.0.0', '^4.0', '4.*']) expect(satisfiesApiRange(range), range).toBe(false)
   })
 
-  // The default plugins ship with the API: every bundled helper and every builtin package row the
-  // daemon loads on boot must be admitted by the current API_VERSION, or a fresh install refuses
-  // its own defaults with E_API_RANGE.
-  it('admits every bundled plugin and builtin plugin row', () => {
+  // The default plugins ship with the API: every builtin package row the daemon loads on boot must
+  // be admitted by the current API_VERSION, or a fresh install refuses its own defaults with
+  // E_API_RANGE.
+  it('admits every builtin plugin row', () => {
     const packages = new URL('../../', import.meta.url)
     const dirs = (rel: string) =>
       readdirSync(new URL(rel, packages), { withFileTypes: true })
         .filter((d) => d.isDirectory())
         .map((d) => `${rel}${d.name}/`)
     const manifestDirs = [
-      ...dirs('package-manager/bundled-plugins/'),
       'ai/',
       'base/',
       'code/',
@@ -189,16 +188,9 @@ describe('5.x major API', () => {
       expect(found.length, file).toBeGreaterThan(0)
       for (const range of found) ranges.push([file, range])
     }
-    expect(ranges.length).toBeGreaterThan(60)
+    expect(ranges.length).toBeGreaterThan(20)
     const refused = ranges.filter(([, range]) => range === undefined || !satisfiesApiRange(range))
     expect(refused).toEqual([])
-    expect(ranges.filter(([, range]) => range !== '^5.0.0')).toEqual([
-      ['package-manager/bundled-plugins/judgment/ ext:agnes.judgment/main', '^5.28.0'],
-      ['package-manager/bundled-plugins/judgment/ hostProvidedExternals', '^5.28.0'],
-      ['package-manager/bundled-plugins/knowledge/ ext:agnes.knowledge/main', '^5.29.0'],
-      ['package-manager/bundled-plugins/knowledge/ hostProvidedExternals', '^5.29.0'],
-      ['package-manager/bundled-plugins/superagent/ ext:agnes.superagent/main', '^5.22.0'],
-      ['package-manager/bundled-plugins/superagent/ hostProvidedExternals', '^5.22.0'],
-    ])
+    expect(ranges.filter(([, range]) => range !== '^5.0.0')).toEqual([])
   })
 })

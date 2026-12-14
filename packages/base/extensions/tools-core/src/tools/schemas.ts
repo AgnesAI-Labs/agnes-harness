@@ -52,24 +52,29 @@ export const ReadModelParams = Type.Object(
   { additionalProperties: false },
 )
 
+// What `shell` executes against: a number or a boolean sent as a string is accepted and converted.
 export const ShellParams = Type.Object(
   {
     command: Type.String({ minLength: 1 }),
-    description: Type.Optional(
-      Type.String({
-        minLength: 1,
-        maxLength: 1024,
-        description:
-          'Brief human-readable action, affected files or scope, and purpose. Shown before approval; the command remains in technical details.',
+    timeout: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), NumericText('^0*[1-9][0-9]*$')])),
+    background: Type.Optional(Type.Union([Type.Boolean(), Type.Literal('true'), Type.Literal('false')])),
+  },
+  { additionalProperties: false },
+)
+
+/** What the model is shown for `shell`. */
+export const ShellModelParams = Type.Object(
+  {
+    command: Type.String({ minLength: 1, description: 'The command line to run.' }),
+    timeout: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        description: 'Seconds to wait before the command moves to the background. Default 120, maximum 600.',
       }),
     ),
-    timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
-    cwd: Type.Optional(Path),
-    background: Type.Optional(Type.Boolean()),
-    timeoutToBackground: Type.Optional(Type.Boolean()),
-    persistent: Type.Optional(Type.Boolean()),
-    shell: Type.Optional(Type.Union([Type.Literal('bash'), Type.Literal('zsh'), Type.Literal('pwsh')])),
-    sessionId: Type.Optional(Type.String({ minLength: 1 })),
+    background: Type.Optional(
+      Type.Boolean({ description: 'Start in the background and return at once. For servers and watchers.' }),
+    ),
   },
   { additionalProperties: false },
 )

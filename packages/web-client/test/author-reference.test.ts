@@ -25,12 +25,10 @@ function documentedBrowserCalls(ctx: ClientContext, entry: HomeEntry) {
 it('agrees with the generated browser API reference and Host import map', async () => {
   expectTypeOf<ClientContext['profile']['services']>().toEqualTypeOf<ClientProfileServices>()
   expectTypeOf(documentedBrowserCalls).toBeFunction()
-  const { authorContract, authorReference } = await import(
-    new URL(
-      '../../package-manager/bundled-plugins/plugin-helper/src/reference.generated.mjs',
-      import.meta.url,
-    ).href
+  const { generateReference, outputs } = await import(
+    new URL('../../../tools/authoring/reference.mjs', import.meta.url).href
   )
+  const { reference: authorContract, text: authorReference } = generateReference()
   expect(authorContract.browserImports).toEqual([...CLIENT_PLATFORM_IMPORTS])
   expect(authorContract.browserServices.map((text: string) => /^(\w+)\(/.exec(text)?.[1])).toEqual([
     'query',
@@ -43,7 +41,6 @@ it('agrees with the generated browser API reference and Host import map', async 
   expect(authorReference).toContain(
     'fs is policy-controlled WORKSPACE access, never a private plugin directory',
   )
-  const { outputs } = await import(new URL('../../../tools/authoring/reference.mjs', import.meta.url).href)
   for (const [path, expected] of Object.entries(outputs()))
     expect(readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8')).toBe(expected)
 })

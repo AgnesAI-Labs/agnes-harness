@@ -13,6 +13,7 @@
     "./child/events": "./src/child/events.ts",
     "./child/status-projection": "./src/child/status-projection.ts",
     "./child/store": "./src/child/store.ts",
+    "./child/task-ids": "./src/child/task-ids.ts",
     "./child/types": "./src/child/types.ts"
   },
   "scripts": {

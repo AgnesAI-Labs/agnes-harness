@@ -1,21 +1,24 @@
 import { randomUUID } from 'node:crypto'
 import { CHILD_OUTPUT_LIMIT, type ChildJobListing, type ShellJobView } from './child-jobs.js'
+import type { OutputLog } from './one-shot.js'
 import type { OutputCapture } from './output-capture.js'
-import type { OutputCursors, OutputPosition } from './output-cursor.js'
 import type { PtyInteraction } from './pty-interaction.js'
 
 export interface Job {
   pty?: PtyInteraction
   view: ShellJobView
-  /** When the registry took the job on; a read of a running job says how long it has run. */
+  /** A model command's whole output, as a file. */
+  log?: OutputLog
+  /** Ask a model command's process group to terminate. */
+  terminate?: () => Promise<void>
+  /** When the job, or a child's current turn, started. */
   startedAt: number
   childIdle?: boolean
   childTerminal?: boolean
   readOnly?: boolean
-  /** Last output, input or read; an idle persistent shell or terminal is closed from it. */
+  /** Last output or input; an idle terminal is closed from it. */
   activeAt: number
   capture: OutputCapture
-  position: OutputPosition
   cleanupPending?: boolean
   done: Promise<ShellJobView>
   /** Settles when the command itself has ended, even while processes it backgrounded still run. */
@@ -66,24 +69,8 @@ export function jobView(kind: ShellJobView['kind'], command: string, cwd: string
     stdout: '',
     stderr: '',
     truncated: false,
-  }
-}
-
-export function outputPage(job: Job, cursors: OutputCursors, owner: string, cursor?: string) {
-  const tail = { stdout: job.capture.tail(job.view, 'stdout'), stderr: job.capture.tail(job.view, 'stderr') }
-  const page = cursors.read(owner, job.view.id, job.position, tail.stdout, tail.stderr, cursor)
-  const capture = captureBounds(job)
-  return {
-    ...job.view,
-    incompleteStreams: incompleteStreams(job.view, tail),
-    startedAt: job.startedAt,
-    ...page,
-    capture,
-    // Stream reads page the rolling tail. A foreground shell preview also has the retained prefix.
-    cursorSlice:
-      cursor !== undefined || capture?.kind === 'prefix-tail'
-        ? { stdoutBytes: Buffer.byteLength(page.stdout), stderrBytes: Buffer.byteLength(page.stderr) }
-        : undefined,
+    outputBytes: 0,
+    startedAt: Date.now(),
   }
 }
 
@@ -101,8 +88,8 @@ export class JobCapacity {
       throw new Error('session job limit reached; close a running job first')
   }
 
-  reserve(jobs: Map<string, Job>, needed: 1 | 2) {
-    this.available(jobs, needed)
+  reserve(jobs: Map<string, Job>) {
+    this.available(jobs, 1)
     this.reserved.set(jobs, (this.reserved.get(jobs) ?? 0) + 1)
     return () => this.reserved.set(jobs, this.reserved.get(jobs)! - 1)
   }

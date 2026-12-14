@@ -10,14 +10,14 @@ import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, openWorldTool, readTool, shellTool, writeTool } from './helpers/open-session.js'
 
 /**
- * Mirrors the real subagent_collect tool's declared meta (packages/base/extensions/subagent/src/tools.ts):
- * a write that is also destructive, but requiresApproval:'never' — the taint-vs-declaration
- * interaction this exemption is about only shows up when a tool both writes and declares 'never'.
+ * Stands in for the real agent tool (packages/base/extensions/subagent/src/tools.ts): a write that
+ * declares requiresApproval:'never'. The taint-vs-declaration interaction this exemption is about
+ * only shows up when a tool both writes and declares 'never'.
  */
-const subagentCollectTool = (): ToolDef =>
+const agentTool = (): ToolDef =>
   ({
-    name: 'subagent_collect',
-    description: 'collect',
+    name: 'agent',
+    description: 'start a child',
     parameters: Type.Object({}),
     meta: {
       isReadOnly: false,
@@ -1206,16 +1206,15 @@ describe('tools phase — approval escalation, parking and failure (fix round 1)
   })
 
   /**
-   * subagent_collect writes and is declared isDestructive, so without the subagent-management
-   * exemption it would hit the exact same taint-escalation clause as write_note above once a
-   * turn is tainted. It runs unattended (collecting a delegated child's result), so falling
-   * through to "ask a human" here just means nobody answers — the tool's own requiresApproval:
-   * 'never' has to stand even under taint.
+   * agent writes, so without the child-agent exemption it would hit the exact same
+   * taint-escalation clause as write_note above once a turn is tainted. It runs unattended, so
+   * falling through to "ask a human" here just means nobody answers — the tool's own
+   * requiresApproval: 'never' has to stand even under taint.
    */
-  it('a tainted turn does not escalate subagent_collect even though it writes', async () => {
+  it('a tainted turn does not escalate agent even though it writes', async () => {
     const registry = new ToolRegistry()
     registry.add(openWorldTool(), { source: 's', trust: 'builtin' })
-    registry.add(subagentCollectTool(), { source: 's', trust: 'builtin' })
+    registry.add(agentTool(), { source: 's', trust: 'builtin' })
     const asks: Array<{ name?: string; taint: boolean }> = []
     const seams = fakeSeams({
       approval: {
@@ -1226,11 +1225,11 @@ describe('tools phase — approval escalation, parking and failure (fix round 1)
       },
     })
 
-    const s = await atTools([toolTurn('fetch_page', {}), toolTurn('subagent_collect', {})], registry, seams)
+    const s = await atTools([toolTurn('fetch_page', {}), toolTurn('agent', {})], registry, seams)
     await s.session.runToolsPhase()
     expect(s.tracker.state.taint.get('main')).toBe(true)
     await s.session.step() // checkpoint -> inference
-    await s.session.step() // the second inference, which plans the collect
+    await s.session.step() // the second inference, which plans the child
     expect(await s.session.runToolsPhase()).toEqual({ phase: 'checkpoint' })
     expect(asks).toEqual([])
     expect(await s.log.scan({ type: 'approval/asked', limit: 10 })).toHaveLength(0)
@@ -1239,10 +1238,10 @@ describe('tools phase — approval escalation, parking and failure (fix round 1)
     })
   })
 
-  it('concurrent read-only subagent_collect handles receipts, known refusals and timeouts without parking on TOOL_OUTCOME_UNKNOWN', async () => {
+  it('concurrent read-only calls handle receipts, known refusals and timeouts without parking on TOOL_OUTCOME_UNKNOWN', async () => {
     const registry = new ToolRegistry()
     const collect: ToolDef = {
-      name: 'subagent_collect',
+      name: 'child_status',
       description: 'collect child',
       parameters: Type.Object({ childKey: Type.String(), mode: Type.Optional(Type.String()) }),
       meta: {
@@ -1280,7 +1279,7 @@ describe('tools phase — approval escalation, parking and failure (fix round 1)
       sent(),
       ...calls.map((args, ordinal) => ({
         type: 'toolcall_end' as const,
-        call: { toolUseId: '', name: 'subagent_collect', args, ordinal },
+        call: { toolUseId: '', name: 'child_status', args, ordinal },
         via: 'native' as const,
       })),
       usage(),

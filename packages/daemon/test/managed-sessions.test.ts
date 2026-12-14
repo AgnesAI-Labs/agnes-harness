@@ -852,19 +852,19 @@ describe('driving a managed session', () => {
       call: { name: 'shell' },
       result: { content: [{ type: 'text', text }], isError },
     })
-    state.tools.set(1, shell('ok\n[exit 0]', false))
-    state.tools.set(2, shell('boom\n[exit 2]', true))
-    state.tools.set(3, shell('[exit 0]\nCommand stopped at the turn deadline.', true))
+    state.tools.set(1, shell('ok\n[exit 0 in 0.1s]', false))
+    state.tools.set(2, shell('boom\n[exit 2, ended by SIGTERM in 12.0s]', false))
+    state.tools.set(3, shell('[exit 0 in 0.1s]\n[still running after 120s; now background task t1.]', false))
     state.tools.set(4, {
       call: { name: 'read' },
-      result: { content: [{ type: 'text', text: '[exit 0]' }], isError: false },
+      result: { content: [{ type: 'text', text: '[exit 0 in 0.1s]' }], isError: false },
     })
-    state.tools.set(5, shell('printed [exit 0]\n[exit 1]', true))
+    state.tools.set(5, shell('printed [exit 0 in 0.1s]\n[exit 1 in 0.2s]', false))
     expect(await port(caller).toolResult(sessionId, 1)).toEqual({
       name: 'shell',
       state: 'done',
       isError: false,
-      text: 'ok\n[exit 0]',
+      text: 'ok\n[exit 0 in 0.1s]',
       exitCode: 0,
     })
     expect((await port(caller).toolResult(sessionId, 2)).exitCode).toBe(2)

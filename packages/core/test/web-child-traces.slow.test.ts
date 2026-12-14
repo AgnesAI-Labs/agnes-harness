@@ -474,7 +474,7 @@ function turnWith(owners: Array<{ key: string; id?: string }>): UITurn {
         span(id ?? `span:subagent:${key}`, [], {
           kind: 'subagent',
           childSessionKey: key,
-          name: 'subagent_spawn',
+          name: 'agent',
         }),
       ),
       { kind: 'turn' },

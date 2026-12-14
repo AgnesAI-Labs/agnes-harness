@@ -90,13 +90,7 @@ export {
 // sandbox implementation that has to know what the shell tool's argv placeholder is. Which
 // extensions this package ships is declared once, in the `agnes.extensions` field of its
 // package.json, which is what the host reads off disk; it is deliberately not restated here.
-export {
-  listSubagentModelsTool,
-  subagentCollectTool,
-  subagentForkTool,
-  subagentForkToolWithDeps,
-  subagentSpawnTool,
-} from '../extensions/subagent/src/index.js'
+export { agentTool, runningChildAgents, stopChildAgent } from '../extensions/subagent/src/index.js'
 export { ripgrepPath, SHELL_SENTINEL, TOOLS_CORE } from '../extensions/tools-core/src/index.js'
 export {
   type ActivationRecord as ComputerUseActivationRecord,
@@ -123,11 +117,7 @@ export {
   type ValidatedLockedPackageFile,
   validateLockedPackageArchive,
 } from './computer-use/locked-package-archive.js'
-export {
-  childControlWorktreePersist,
-  ecosystem,
-  readSubagentLimits,
-} from './ecosystem.js'
+export { ecosystem } from './ecosystem.js'
 export { catalogInfoOf, type McpCatalogInfo } from './mcp/catalog-info.js'
 export type { McpServerConfig } from './mcp/config.js'
 export { connectMcp, type McpHttpAuthorizer, type McpSdkDeps } from './mcp/connect.js'

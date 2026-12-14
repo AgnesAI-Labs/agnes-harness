@@ -17,11 +17,7 @@ export const TOOLS_CORE: readonly ToolDef[] = [readTool, withStaleWriteHint(writ
 export { ripgrepPath } from './rg-path.js'
 export { SHELL_SENTINEL } from './tools/shell.js'
 
-export function createToolsCoreExtension(
-  jobs: ShellJobs = standaloneShellJobs,
-  preset: Record<string, unknown> = {},
-) {
-  const observationMs = (preset.tools as { shell_observation_ms?: number } | undefined)?.shell_observation_ms
+export function createToolsCoreExtension(jobs: ShellJobs = standaloneShellJobs) {
   return defineAgnesPlugin({
     inject: ['tools', 'hooks', 'eventLog'],
     apply(plugin: Context) {
@@ -33,7 +29,7 @@ export function createToolsCoreExtension(
         readTool,
         withStaleWriteHint(createWriteTool(record)),
         createEditTool(record),
-        createShellTool(jobs, observationMs),
+        createShellTool(jobs),
       ]
       const disposers = tools.map((t) => plugin.tools.register(t))
       disposers.push(

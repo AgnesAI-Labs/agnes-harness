@@ -35,32 +35,10 @@ describe('tool schema snapshots', () => {
     const canonical = JSON.stringify(
       TOOLS_CORE.map((t) => ({ name: t.name, description: t.description, parameters: shown(t) })),
     )
-    const shell = TOOLS_CORE.find((tool) => tool.name === 'shell')!
-    expect(shell.parameters.properties.shell).toMatchObject({
-      anyOf: [
-        { const: 'bash', type: 'string' },
-        { const: 'zsh', type: 'string' },
-        { const: 'pwsh', type: 'string' },
-      ],
-    })
-    // Interpreter choices are a fixed public enum, identical on every machine.
-    // The rest of the prompt must still contain no platform or interpreter names.
-    const withoutShellChoices = JSON.stringify(
-      TOOLS_CORE.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        parameters:
-          tool.name === 'shell'
-            ? {
-                ...tool.parameters,
-                properties: Object.fromEntries(
-                  Object.entries(tool.parameters.properties).filter(([name]) => name !== 'shell'),
-                ),
-              }
-            : shown(tool),
-      })),
-    )
-    expect(withoutShellChoices).not.toMatch(/darwin|linux|win32|windows|posix|powershell|bash|zsh|cmd\.exe/i)
+    // The shell description names bash as the interpreter commands are written for; that sentence
+    // is the same on every machine. Nothing else may name a platform or an interpreter.
+    const neutral = canonical.replaceAll('which is bash where bash is installed', '')
+    expect(neutral).not.toMatch(/darwin|linux|win32|windows|posix|powershell|bash|zsh|cmd\.exe/i)
     expect(`${createHash('sha256').update(canonical).digest('hex')}\n`).toBe(fixture('HASH'))
   })
 })

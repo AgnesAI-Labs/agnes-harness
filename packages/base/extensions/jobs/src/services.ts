@@ -1,13 +1,14 @@
 import type { ServiceContext, ServiceDef } from '@agnes/extension-api'
 import type { JsonValue, SessionJob } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
-import { ShellSchema, SignalSchema } from './pty-tools.js'
 import type { JobOwner, ShellJobs, ShellJobView } from './registry.js'
 
 const owner = (ctx: ServiceContext): JobOwner => {
   if (!ctx.session) throw new Error('Host has no session-bound jobs service')
   return { session: { ...ctx.session, toolUseId: '', depth: 0, generationDepth: 0 } }
 }
+const ShellSchema = Type.Union([Type.Literal('bash'), Type.Literal('zsh'), Type.Literal('pwsh')])
+const SignalSchema = Type.Union([Type.Literal('SIGINT'), Type.Literal('SIGTERM'), Type.Literal('SIGHUP')])
 const RUN_COMMAND_MAX = 8192
 const RUN_DEFAULT_TIMEOUT_MS = 120000
 const outputSchema = { type: 'object', additionalProperties: true }
@@ -69,7 +70,7 @@ function clipUtf16(value: string, max: number): string {
   const last = value.charCodeAt(max - 1)
   return value.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max)
 }
-// Registry views also carry cleanup receipts and legacy shell selectors. Only this allowlist
+// Registry views also carry cleanup receipts and task bookkeeping. Only this allowlist
 // crosses the service boundary, so internal additions cannot invalidate strict RPC results.
 function publicJob(job: ShellJobView, includeOutput = false): SessionJob {
   const childLabel = job.childLabel ? clipUtf16(job.childLabel, 256) : undefined
@@ -83,8 +84,7 @@ function publicJob(job: ShellJobView, includeOutput = false): SessionJob {
     status: job.status,
     code: job.code,
     truncated: job.truncated || job.stdout.length > 65536 || job.stderr.length > 65536,
-    ...(job.shell && job.shell !== 'powershell' ? { shell: job.shell } : {}),
-    ...(job.sessionId !== undefined ? { sessionId: job.sessionId } : {}),
+    ...(job.shell ? { shell: job.shell } : {}),
     ...(job.childStatus !== undefined ? { childStatus: job.childStatus } : {}),
     ...(childLabel ? { childLabel } : {}),
     ...(includeOutput ? { stdout: job.stdout.slice(-65536), stderr: job.stderr.slice(-65536) } : {}),
@@ -123,13 +123,10 @@ export function createJobsServices(jobs: ShellJobs): ServiceDef[] {
             const job = await jobs.openTerminal(
               { ...scope, cwd: ctx.cwd, fs: ctx.fs, signal: ctx.signal, sandbox: ctx.sandbox },
               shell,
-              ctx.cwd,
               {
                 columns: typeof input.columns === 'number' ? input.columns : 100,
                 rows: typeof input.rows === 'number' ? input.rows : 30,
               },
-              true,
-              'human',
             )
             return publicJob(job)
           } catch (error) {
@@ -172,7 +169,6 @@ export function createJobsServices(jobs: ShellJobs): ServiceDef[] {
               { ...scope, cwd: ctx.cwd, fs: ctx.fs, signal: ctx.signal, sandbox: ctx.sandbox },
               command,
               timeoutMs,
-              ctx.platform?.shell === 'powershell',
             ),
           )
         }

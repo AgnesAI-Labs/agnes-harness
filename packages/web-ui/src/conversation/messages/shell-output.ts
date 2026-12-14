@@ -36,7 +36,8 @@ export function shellTranscript(text: string | undefined): {
   truncated?: boolean
 } {
   const raw = text ?? ''
-  const end = /\n?\[exit (-?\d+)\]( \[output truncated by sandbox\])?\s*$/.exec(raw)
+  const end =
+    /\n?\[exit (-?\d+)(?:, ended by \w+)?(?: in [\d.]+s)?\]( \[output truncated by sandbox\])?\s*$/.exec(raw)
   const body = end ? raw.slice(0, end.index).trimEnd() : raw
   const split = body.indexOf('[stderr]\n')
   return {

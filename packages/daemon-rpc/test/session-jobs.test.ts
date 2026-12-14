@@ -177,7 +177,7 @@ it.each([undefined, 0, 3])(
         params: { sessionId: tool.session.key, ...params },
       })
     try {
-      const job = await jobs.start('synthetic command', tool.cwd, tool)
+      const job = await jobs.start('synthetic command', tool)
       finish(receipt)
       await Promise.resolve()
       expect(jobs.list(tool)[0]).toMatchObject({
@@ -200,7 +200,8 @@ it.each([undefined, 0, 3])(
         result: { jobs: [metadata], completions: [{ ...metadata, truncated: false }] },
       })
       expect(await call('read', { jobId: job.id })).toMatchObject({
-        result: { job: { ...metadata, stdout: 'x'.repeat(65536), stderr: 'y'.repeat(65536) } },
+        // Both streams are one output in the order written; the record carries its tail.
+        result: { job: { ...metadata, stdout: 'y'.repeat(65536), stderr: '' } },
       })
       const opened = await call('control', { operation: 'open', commandId: 'open' })
       expect(opened).toMatchObject({ result: { output: { owner: 'human', kind: 'pty', shell: 'bash' } } })

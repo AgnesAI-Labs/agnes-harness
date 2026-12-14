@@ -1626,7 +1626,7 @@ it('reconstructs role attribution from persisted delegation results', async () =
   const events = [
     event('tool/call', {
       toolUseId: 'spawn',
-      name: 'subagent_spawn',
+      name: 'agent',
       args: { role: delegatedRole.ref, task: 'read' },
       ordinal: 0,
     }),

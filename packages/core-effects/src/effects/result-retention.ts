@@ -429,8 +429,6 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
       captureOnly?: boolean
       media?: [string, number][]
       captureLimitBytes?: number
-      captureOpen?: boolean
-      captureTailComplete?: boolean
       notice?: string
     },
   ) => {
@@ -449,7 +447,6 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
       }
     a.observedAt ??= a.now()
     const notices: Content = freshnessNote(a)
-    if (transport?.captureOpen) a.captureComplete = false
     if (transport?.captureLimitBytes !== undefined) {
       a.captureComplete = false
       notices.push(
@@ -463,16 +460,11 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
     if (transport?.notice) notices.push(textBlock(transport.notice))
     const limit = Math.min(a.singleLimit ?? Infinity, a.limit() + (a.reserved ?? 0))
     const captured = (blocks: Content) => {
-      if (transport?.captureLimitBytes === undefined && !transport?.captureOpen) return blocks
+      if (transport?.captureLimitBytes === undefined) return blocks
       return blocks.map((b) => {
         if (b.type !== 'text') return b
         let text = b.text
-        if (
-          transport.captureLimitBytes !== undefined &&
-          !transport.captureTailComplete &&
-          text &&
-          !text.endsWith('\n')
-        ) {
+        if (text && !text.endsWith('\n')) {
           const start = text.lastIndexOf('\n') + 1
           text = text.slice(0, start) + '[Incomplete captured line] ' + text.slice(start)
         }

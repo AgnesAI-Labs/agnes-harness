@@ -139,12 +139,12 @@ export function spawnTurn(
     ...childKeys.flatMap((childKey, index) => {
       const toolUseId = `spawn-${turn}-${index}`
       return [
-        row('tool/call', { toolUseId, name: 'subagent_spawn', args: { task: childKey }, ordinal: index }),
+        row('tool/call', { toolUseId, name: 'agent', args: { task: childKey }, ordinal: index }),
         row('effect/intent', {
           effectId: `eff-${toolUseId}`,
           kind: 'tool',
           replay: 'never',
-          tool: { toolUseId, name: 'subagent_spawn' },
+          tool: { toolUseId, name: 'agent' },
         }),
         row('effect/settled', { effectId: `eff-${toolUseId}`, outcome: 'ok', durationMs: 7 }),
         row('tool/result', {

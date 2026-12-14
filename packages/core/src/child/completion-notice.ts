@@ -1,19 +1,19 @@
 import { hasChildControl, requireChildControl } from '@agnes/core-child-control/child/store'
+import { childTaskId } from '@agnes/core-child-control/child/task-ids'
 import type { ChildTaskRecord } from '@agnes/core-child-control/child/types'
 import { isTerminalChildState } from '@agnes/core-child-control/child/types'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
+import { clipUtf16 } from '@agnes/core-ledger/project/clip'
 import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import type { SystemInput } from '@agnes/protocol'
 import { bestEffort } from '../best-effort.js'
 import type { SessionImpl } from '../step/session.js'
-import { sessionUnattended } from '../step/turn-restore.js'
 import { reconcileChildCost, settlementAcknowledgements } from './child-cost-summary.js'
 import { childResultCollected, childResultSequence } from './collected-result.js'
 import { childDispatch } from './creation.js'
 import { type ChildEnd, childEnd, childFailureSuffix, clipText as clip, latestChildTurn } from './failure.js'
 import { retiredCompletionIdentity } from './idle-retirement-fact.js'
-import { childBatchCounts } from './recap-snapshot.js'
 import { hasStateObserved } from './receipts.js'
 import { recordedChildRole } from './roles.js'
 
@@ -21,7 +21,7 @@ export const CHILD_COMPLETION_SOURCE = 'agnes/child'
 export const CHILD_COMPLETED = 'child-completed'
 
 const MAX_RESULT_CHARS = 4000
-const MAX_SUMMARY_RESULT_CHARS = 1200
+const MAX_DETAIL_CHARS = 1200
 const MAX_LABEL_CHARS = 120
 /** `SystemInput.summary` in the session schema. */
 const MAX_SUMMARY_CHARS = 2048
@@ -83,22 +83,24 @@ export type ChildCompletionOptions = {
   end?: ChildEnd | undefined
 }
 
-async function batchFacts(parent: SessionImpl) {
-  const { idle, hasIncompleteWork, ...counts } = await childBatchCounts(parent)
-  const { completed, total, waitingApproval, running, paused, disconnected, failed } = counts
-  const settled = completed + idle
-  const line = `[Batch State: completed=${settled}/${total}, waiting_approval=${waitingApproval}, running=${running}, paused=${paused}, disconnected=${disconnected}, failed=${failed}]`
-  const warning = 'DO NOT report overall batch completion; unresolved subtasks remain.'
-  return {
-    suffix: hasIncompleteWork ? `\n${line}\n${warning}` : `\n${line}`,
-    data: {
-      batchState: { ...counts, completed: settled, hasIncompleteWork },
-      pendingApprovalsCount: waitingApproval,
-      activeSiblingsCount: running,
-      pausedCount: paused,
-      disconnectedCount: disconnected,
-    },
-  }
+/** Keeps the head and the tail of a text longer than `max` characters and says how much the middle lost. */
+function boundBody(text: string, max: number, taskId: string): string {
+  if (text.length <= max) return text
+  const half = Math.max(1, Math.floor(max / 2))
+  const head = clipUtf16(text, half)
+  let tail = text.slice(text.length - half)
+  // A tail that starts inside a surrogate pair drops the orphaned half.
+  if (/^[\udc00-\udfff]/.test(tail)) tail = tail.slice(1)
+  const omitted = text.length - head.length - tail.length
+  return `${head}\n[${omitted} characters omitted here; ask for a specific part with agent id="${taskId}"]\n${tail}`
+}
+
+/**
+ * The one message a parent reads about a child: which task, how it ended, and the child's own text.
+ * The body is the child's output and is delivered as untrusted input.
+ */
+export function taskNotice(taskId: string, status: string, body: string, steps?: number): string {
+  return `<harness kind="task" id="${taskId}" status="${status}"${steps === undefined ? '' : ` steps="${steps}"`}>\n${body}\n</harness>`
 }
 
 export async function childCompletionInput(
@@ -106,13 +108,14 @@ export async function childCompletionInput(
   record: ChildTaskRecord,
   outcome: ChildOutcome,
   options: ChildCompletionOptions = {},
-): Promise<{ system: SystemInput; commandId: string; resultSeq: number; handoffOnly?: boolean }> {
-  const { text, endReason, endSeq, end, stepsUsed } = await childOutcome(parent, record)
+): Promise<{ system: SystemInput; text: string; commandId: string; resultSeq: number }> {
+  const { text: answer, endReason, endSeq, end, stepsUsed } = await childOutcome(parent, record)
   const status =
     outcome === 'failed' && (endReason === 'budget' || endReason === 'max_steps')
       ? ('budget_stopped' as const)
       : outcome
-  const error = status === 'failed' ? (options.end ?? end).error : undefined
+  const failure = options.end ?? end
+  const error = status === 'failed' ? failure.error : undefined
   // A terminal notice is keyed by the durable outcome alone: the child's last turn/end may still land
   // after a cancel, so a ledger-derived sequence would differ between live delivery and recovery.
   const resultSeq = await childResultSequence(parent, record)
@@ -120,41 +123,10 @@ export async function childCompletionInput(
     outcome === 'completed' && !options.continuable
       ? await retiredCompletionIdentity(parent, record, resultSeq)
       : undefined
-  const receipt = {
-    resultSeq,
-    commandId:
-      retiredId ?? childCompletionId(record.childKey, outcome, options.continuable ? endSeq : undefined),
-  }
+  const commandId =
+    retiredId ?? childCompletionId(record.childKey, outcome, options.continuable ? endSeq : undefined)
   const binding = await childDispatch(parent, record)
-  const result = text.trim()
-  const trigger = parent.op()?.meta.triggerSeq
-  if (
-    outcome === 'completed' &&
-    result &&
-    sessionUnattended(parent) &&
-    trigger !== undefined &&
-    record.admissionSeq !== undefined &&
-    record.admissionSeq >= trigger
-  ) {
-    const handoff = clip(result, MAX_RESULT_CHARS)
-    return {
-      ...receipt,
-      handoffOnly: true,
-      system: {
-        source: CHILD_COMPLETION_SOURCE,
-        type: CHILD_COMPLETED,
-        data: {
-          childKey: record.childKey,
-          ...binding,
-          status,
-          result: handoff,
-          ...(result.length > MAX_RESULT_CHARS ? { truncated: true } : {}),
-        },
-        summary: clip(`Child ${record.childKey} (${status}):\n${handoff}`, MAX_SUMMARY_CHARS),
-        presentation: { kind: 'child-completed', status, label: clip(record.childKey, MAX_LABEL_CHARS) },
-      },
-    }
-  }
+  const result = answer.trim()
   const role = await recordedChildRole(parent, record.childKey)
   const label = clip(
     role
@@ -162,56 +134,44 @@ export async function childCompletionInput(
       : record.inputText.trim().split('\n', 1)[0] || record.childKey,
     MAX_LABEL_CHARS,
   )
-  const batch = await batchFacts(parent)
-  const summaryLimit = MAX_SUMMARY_CHARS - batch.suffix.length
-  const shortfall =
-    !result || outcome !== 'completed'
-      ? {
-          isShortfall: true,
-          stopReason:
-            outcome === 'completed' ? 'empty_output' : (options.end?.stopReason ?? endReason ?? outcome),
-          stepsUsed: stepsUsed ?? null,
-          lastError: error ?? null,
-          recoveryHint: 'Call subagent_collect for the child session details or report the missing evidence.',
-        }
-      : undefined
-  const truncated = result.length > MAX_RESULT_CHARS
-  const handled = role ? `Handled by ${clip(role.title.en, MAX_LABEL_CHARS)} / 由 ${label} 处理. ` : ''
-  const lead = options.continuable
-    ? `Background child ${record.childKey} (${label}) finished its turn and is idle; it still accepts messages.`
-    : `Background child ${record.childKey} (${label}) ${status.replace('_', ' ')}${childFailureSuffix(error ? { error } : {})}.`
-  // The result gives way first: who ended and why must fit the summary limit whole.
-  const more = ' Call subagent_collect with its childKey for the full output.'
-  const head = `${handled}${lead} Result:\n`
-  const room = Math.min(MAX_SUMMARY_RESULT_CHARS, summaryLimit - head.length - more.length)
-  const summary =
-    clip(
-      !result
-        ? `${handled}${lead} ${shortfall?.recoveryHint ?? more}`
-        : room < 1
-          ? `${handled}${lead}${more}`
-          : `${head}${clip(result, room)}${result.length > room ? more : ''}`,
-      summaryLimit,
-    ) + batch.suffix
+  const taskId = childTaskId(parent.key, record.childKey)
+  const lead =
+    outcome === 'completed'
+      ? result
+        ? ''
+        : 'The child agent ended without a final message.'
+      : outcome === 'cancelled'
+        ? 'The child agent was stopped before it finished.'
+        : `The child agent failed${childFailureSuffix(status === 'budget_stopped' ? { stopReason: endReason as 'budget' | 'max_steps' } : failure)}. ${
+            status === 'budget_stopped'
+              ? 'Start a new child agent on a narrower task if the work is still needed.'
+              : 'Start a new child agent if the work is still needed.'
+          }`
+  const body = [lead, boundBody(result, parent.preset.tools.outputMaxBytes, taskId)]
+    .filter(Boolean)
+    .join('\n\n')
+  const text = taskNotice(taskId, outcome === 'cancelled' ? 'stopped' : outcome, body, stepsUsed)
   const system: SystemInput = {
     source: CHILD_COMPLETION_SOURCE,
     type: CHILD_COMPLETED,
     data: {
-      ...batch.data,
       ...binding,
       childKey: record.childKey,
+      taskId,
       ...(role ? { role } : {}),
-      ...shortfall,
       status,
+      ...(stepsUsed === undefined ? {} : { stepsUsed }),
       ...(options.continuable ? { continuable: true } : {}),
       ...(error ? { error } : {}),
-      ...(result ? { result: clip(result, MAX_RESULT_CHARS), truncated } : {}),
+      ...(result
+        ? { result: clip(result, MAX_RESULT_CHARS), truncated: result.length > MAX_RESULT_CHARS }
+        : {}),
       ...(options.credits === undefined ? {} : { credits: options.credits }),
     },
-    summary,
+    summary: clip(text, MAX_SUMMARY_CHARS),
     presentation: { kind: 'child-completed', status, label },
   }
-  return { system, ...receipt }
+  return { system, text, commandId, resultSeq }
 }
 
 /** True when `commandId` was already queued either standalone or inside a coalesced `child-batch-completed` item. */
@@ -270,11 +230,11 @@ export async function deliverChildCompletion(
 ): Promise<void> {
   if (parent.closingOrClosed || !isBackgroundChild(parent, record) || (await scopedChild(parent, record)))
     return
-  const { system, commandId, resultSeq } = await childCompletionInput(parent, record, outcome, options)
+  const { system, text, commandId, resultSeq } = await childCompletionInput(parent, record, outcome, options)
   await parent.enqueue(
     'next-turn',
     {
-      content: [{ type: 'text', text: system.summary }],
+      content: [{ type: 'text', text }],
       system,
       actor: parent.d.actor,
       commandId,
@@ -301,30 +261,29 @@ export async function deliverChildStateNotice(
   if (parent.closingOrClosed || !isBackgroundChild(parent, record) || (await scopedChild(parent, record)))
     return
   const { childKey, stateRevision } = record
-  const batch = await batchFacts(parent)
-  const text = detail ? clip(detail, MAX_SUMMARY_RESULT_CHARS) : ''
-  const lead = `Background child ${childKey} is ${state}.${text ? ` ${text}` : ''}`
-  const recoveryHint =
+  const text = detail ? clip(detail, MAX_DETAIL_CHARS) : ''
+  const stepsUsed = (await latestChildTurn(parent, record)).stepsUsed
+  const taskId = childTaskId(parent.key, childKey)
+  const lead =
     state === 'waiting_approval'
-      ? 'Resolve the pending approval before collecting again.'
-      : 'Inspect the child state before resuming or collecting it.'
-  const summary = clip(`${lead} ${recoveryHint}`, MAX_SUMMARY_CHARS - batch.suffix.length) + batch.suffix
+      ? 'The child agent is waiting for an approval and cannot continue until it is answered.'
+      : `The child agent is ${state} and has not finished.`
+  const summary = clip(
+    taskNotice(taskId, state, text ? `${lead} ${text}` : lead, stepsUsed),
+    MAX_SUMMARY_CHARS,
+  )
   const commandId = `child-state:${sha256Hex(JSON.stringify([childKey, stateRevision, state]))}`
   const system: SystemInput = {
     source: CHILD_COMPLETION_SOURCE,
     type: 'child-state',
     summary,
     data: {
-      ...batch.data,
       ...(await childDispatch(parent, record)),
       childKey,
+      taskId,
       state,
       stateRevision,
-      isShortfall: true,
-      stopReason: state,
-      stepsUsed: (await latestChildTurn(parent, record)).stepsUsed,
-      lastError: null,
-      recoveryHint,
+      stepsUsed,
       ...(text ? { detail: text } : {}),
     },
   }

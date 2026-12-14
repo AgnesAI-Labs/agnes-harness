@@ -1,7 +1,6 @@
-import type { ChildAgentListing, ChildAgentStatus, SessionChildJobs, ToolContext } from '@agnes/extension-api'
+import type { ChildAgentListing, ChildAgentStatus, SessionChildJobs } from '@agnes/extension-api'
 import type { CaptureBounds } from '../../tools-core/src/guards/output.js'
-import type { OutputPosition } from './output-cursor.js'
-import type { PersistentShellName } from './persistent-shell.js'
+import type { TerminalShell } from './one-shot.js'
 
 export interface ShellJobView {
   incompleteStreams?: Partial<Record<'stdout' | 'stderr', boolean>>
@@ -10,12 +9,11 @@ export interface ShellJobView {
   id: string
   owner: 'human' | 'agent'
   ownerSessionId: string
-  kind: 'shell' | 'shell-session' | 'pty' | 'child'
+  kind: 'shell' | 'pty' | 'child'
   command: string
   cwd: string
   status: 'running' | 'completed' | 'failed' | 'killed'
   pid?: number
-  progressSamples?: Array<{ elapsedMs: number; stream: string; bytes: number }>
   code: number | null
   stdout: string
   stderr: string
@@ -28,10 +26,16 @@ export interface ShellJobView {
   /** The signal that ended the job's own shell when it did not exit by itself. */
   signal?: string
   /** A shell command's own exit code, known before the processes it backgrounded have ended. */
-  shellStateResetReason?: string
   foregroundCode?: number
-  shell?: PersistentShellName
-  sessionId?: string
+  /** A model command that became a background task: its number in the session, `t1`, `t2`, … */
+  taskId?: string
+  /** The file holding a model command's whole output. */
+  logPath?: string
+  /** Bytes a model command has written so far, including what the capture no longer holds. */
+  outputBytes: number
+  startedAt: number
+  endedAt?: number
+  shell?: TerminalShell
   /** Underlying child-agent status when `kind === 'child'`, preserving states finer than generic job status. */
   childStatus?: ChildAgentStatus
   /** Human-readable task label for a child-agent job when supplied by the child listing. */
@@ -109,7 +113,6 @@ export interface ChildJobTarget {
   childTerminal?: boolean
   readOnly?: boolean
   childText?: string
-  position: OutputPosition
   stop(): Promise<void>
   refreshChild?: () => Promise<ChildJobListing | undefined>
   finish(code: number | null): void
@@ -135,34 +138,6 @@ export function isReadOnlyChildListing(child: ChildJobListing, sessionKey: strin
     child.direct === false ||
     (child.ownerSessionId !== undefined && child.ownerSessionId !== sessionKey)
   )
-}
-
-export function resolveChildJobsPort(
-  subagent: ToolContext['subagent'] | undefined,
-  port: SessionChildJobs | undefined,
-  selectedJobId?: string,
-): ExtendedChildJobsPort | undefined {
-  if (port) return port as ExtendedChildJobsPort
-  if (!subagent?.list) return undefined
-  return {
-    list: async () => {
-      const rows = await subagent.list!()
-      // Avoid N per-child collect calls during listing (collect also acknowledges results);
-      // only read on demand for the explicitly selected child when its listing has no text.
-      if (!selectedJobId?.startsWith('child:')) return rows
-      const targetId = selectedJobId.slice('child:'.length)
-      return Promise.all(
-        rows.map(async (child) => {
-          if (child.id !== targetId || child.text !== undefined) return child
-          const snapshot = await subagent.collect(child.id, { wait: false })
-          return { ...child, ...(snapshot.text !== undefined ? { text: snapshot.text } : {}) }
-        }),
-      )
-    },
-    cancel: async (id: string) => {
-      await subagent.cancel(id)
-    },
-  }
 }
 
 export function upsertChildProjection<J extends ChildJobTarget>(
@@ -203,7 +178,6 @@ export function upsertChildProjection<J extends ChildJobTarget>(
     if (existingOther) {
       job.view.stdout = existingOther.view.stdout
       job.view.truncated = existingOther.view.truncated
-      job.position = existingOther.position
       if (existingOther.childText !== undefined) job.childText = existingOther.childText
     }
     targetMap.set(id, job)
@@ -303,11 +277,9 @@ export function appendChildText(job: ChildJobTarget, text: string): void {
   job.childText = text
   job.view.stdout += chunk
   if (job.view.stdout.length <= CHILD_OUTPUT_LIMIT) return
-  const before = Buffer.byteLength(job.view.stdout)
   const tail = job.view.stdout.slice(-CHILD_OUTPUT_LIMIT)
   // Never begin the retained tail with half of a surrogate pair.
   job.view.stdout = /^[\uDC00-\uDFFF]/.test(tail) ? tail.slice(1) : tail
-  job.position.stdoutStart += before - Buffer.byteLength(job.view.stdout)
   job.view.truncated = true
 }
 

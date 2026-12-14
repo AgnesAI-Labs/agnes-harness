@@ -254,14 +254,15 @@ export function projectToolResult(detail: ManagedToolDetail): ManagedSessionTool
   }
 }
 
-/** The shell writes `[exit N]` as its own last line, after everything the command printed. */
+/**
+ * The shell writes `[exit N in Xs]` as its own last line, after everything the command printed. A
+ * non-zero status is the command's answer and not a failed call, so `isError` says nothing here.
+ */
 export function shellExitCode(detail: ManagedToolDetail): number | null {
   if (detail.call.name !== 'shell' || !detail.result) return null
   const output = joinText(detail.result.content)
-  const match = /\[exit (-?\d+)\](?: \[output truncated by sandbox\])?\s*$/u.exec(output)
-  if (!match) return null
-  const code = Number(match[1])
-  return (code === 0) === !detail.result.isError ? code : null
+  const match = /\[exit (-?\d+)(?:, ended by \w+)? in [\d.]+s\]\s*$/u.exec(output)
+  return match ? Number(match[1]) : null
 }
 
 /** Generations and forks a lineage walk follows before it refuses. */

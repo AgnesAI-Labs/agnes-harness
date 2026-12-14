@@ -1061,13 +1061,7 @@ export class SessionImpl {
 
   async toolRuntime(): Promise<ToolRuntime> {
     const provider = this.toolRuntimes.resolve(this.preset.tools.runtime ?? 'default')
-    return sessionToolRuntime(
-      this.runtimeInstances,
-      provider,
-      this.preset.tools.maxParallel,
-      this.preset.maxFanOut,
-      this.ac.signal,
-    )
+    return sessionToolRuntime(this.runtimeInstances, provider, this.preset.tools.maxParallel, this.ac.signal)
   }
   private readonly commandFloor = sessionFloor(this)
   /** The selected policy inside this session's effective command and captured role floors. */

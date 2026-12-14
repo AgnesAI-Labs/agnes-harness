@@ -19,7 +19,6 @@ import {
   ChildNoticeCoalescer,
   completionBatch,
   deliverCoalescedChildCompletion,
-  pollWaitMetadata,
 } from '../src/child/notice-coalescer.js'
 import {
   ChildAdmissionGuard,
@@ -624,6 +623,7 @@ function notice(id: number) {
     childKey: `p/${id}`,
     commandId: `command-${id}`,
     resultSeq: id + 10,
+    text: `closing-${id}`,
     system: {
       source: 'agnes/child',
       type: 'child-completed',
@@ -654,18 +654,12 @@ describe('background completion notices', () => {
     const deliveries = [q.enqueue(owner, notice(1)), q.enqueue(owner, notice(1))]
     vi.advanceTimersByTime(45)
     const second = notice(2)
-    const capsule = JSON.stringify({
-      artifact: 'a'.repeat(700),
-      build: 'passed',
-      test: 'green',
-      ref: 'release',
-    })
-    second.system.data.result = capsule
-    deliveries.push(q.enqueue(owner, { ...second, handoffOnly: true }))
+    second.text = 'x'.repeat(3000)
+    deliveries.push(q.enqueue(owner, second))
     expect(wakes).toHaveLength(0)
     deliveries.push(q.enqueue(owner, { ...notice(3), omitClosingText: true }, true))
     expect(wakes).toHaveLength(1)
-    expect(wakes[0]).toMatchObject({
+    expect(wakes[0]?.system).toMatchObject({
       type: 'child-batch-completed',
       presentation: { kind: 'child-completed', status: 'completed' },
       data: {
@@ -673,10 +667,12 @@ describe('background completion notices', () => {
           childKey: `p/${i}`,
           commandId: `command-${i}`,
           resultSeq: i + 10,
-          ...(i === 2 ? { handoff: capsule } : {}),
         })),
       },
     })
+    // The model reads every child's notice whole; only the stored summary is cut to the schema limit.
+    expect(wakes[0]?.text).toContain('x'.repeat(3000))
+    expect(wakes[0]?.system.summary.length).toBeLessThanOrEqual(2048)
     expect(JSON.stringify(wakes)).not.toContain('closing-3')
     await Promise.all(deliveries)
   })
@@ -731,9 +727,6 @@ describe('background completion notices', () => {
     const immediate = queue({ coalesceWindowMs: 0 })
     await immediate.q.enqueue(immediate.owner, notice(1))
     expect(immediate.wakes).toHaveLength(1)
-    expect([0, 1, 2, 3, 4, 5].map((i) => pollWaitMetadata(i).suggestedWaitMs)).toEqual([
-      5000, 10000, 30000, 60000, 300000, 300000,
-    ])
   })
 
   it('drops stale epochs at flush and ignores a foreign owner', async () => {

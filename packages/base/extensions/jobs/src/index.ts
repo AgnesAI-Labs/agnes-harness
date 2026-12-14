@@ -1,206 +1,121 @@
-import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
+import type { HookContext, HookPayloadMap, HookReturnMap, ToolContext } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
-import {
-  guardedCommandResult,
-  guardedResult,
-  processStatus,
-  typedGuard,
-} from '../../tools-core/src/guards/output.js'
-import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
-import { createPtyTools } from './pty-tools.js'
-import { type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
-import { captured, capturedStream, commandOutput } from './shell.js'
+import { processStatus } from '../../tools-core/src/guards/output.js'
+import { type JobOwner, type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
+import { ranSeconds, TASK_TAIL_BYTES, taskTail } from './shell.js'
 
-/** The longest one job_output call waits for its job; a wait still ends as soon as the job does. */
-export const JOB_OUTPUT_WAIT_MAX_MS = 300_000
+/** What a task is, as a stop result and a task list name it. */
+const describeTask = (job: Pick<ShellJobView, 'command'>) => `command: ${job.command.slice(0, 120)}`
+
+const runningTasks = (jobs: ShellJobs, owner: JobOwner) =>
+  jobs.list(owner).filter((job) => job.status === 'running' && job.taskId !== undefined)
+
+/** How a task that is no longer running ended, for a second stop. */
+function endedLine(job: ShellJobView): string {
+  if (job.status === 'killed') return `${job.taskId} had already been stopped`
+  const { exitCode, signal } = processStatus(job.code, job.signal)
+  return `${job.taskId} had already exited with status ${exitCode ?? 'unknown'}${signal ? ` (${signal})` : ''}`
+}
 
 /**
- * How long a job has run, always with its minutes (`0m05s`, `4m20s`, `1h02m03s`). Core's repeat
- * reminder blanks a bare `45s` as timing noise but keeps a figure written with minutes, so two polls
- * of a job that is still running never read as the same result.
+ * Stops a child agent for `stop` and returns its result text; undefined when the id is not a child
+ * agent of the session. The host passes the child-agent extension's implementation.
  */
-export function runningFor(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000))
-  const [h, m, sec] = [Math.floor(total / 3600), Math.floor((total % 3600) / 60), total % 60]
-  const tail = `${String(sec).padStart(2, '0')}s`
-  return h > 0 ? `${h}h${String(m).padStart(2, '0')}m${tail}` : `${m}m${tail}`
+export type StopChild = (ctx: ToolContext, id: string) => Promise<string | undefined>
+
+export function createStopTool(jobs: ShellJobs, stopChild?: StopChild) {
+  return defineTool({
+    name: 'stop',
+    description:
+      'Stop a background task: a command or a child agent. Returns what the task had produced so far. Stopping a task that has already ended is not an error.',
+    parameters: Type.Object(
+      { id: Type.String({ minLength: 1, description: 'Task id, as returned when the task started.' }) },
+      { additionalProperties: false },
+    ),
+    meta: {
+      isReadOnly: false,
+      isDestructive: true,
+      isConcurrencySafe: true,
+      isOpenWorld: false,
+      replay: 'idempotent' as const,
+      costHint: {},
+      deferLoading: false as const,
+      requiresApproval: 'never' as const,
+    },
+    async execute(args, ctx) {
+      const task = jobs.findTask(ctx, args.id)
+      if (task) {
+        if (task.status !== 'running') return { content: [{ type: 'text', text: endedLine(task) }] }
+        const stopped = await jobs.kill(ctx, task.id, true)
+        // This result is the task's result; no notice follows it.
+        jobs.acknowledge(ctx, task.id)
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `stopped ${args.id} (${describeTask(stopped)}) after ${ranSeconds(stopped)}s\n${taskTail(stopped)}`,
+            },
+          ],
+          details: { jobId: stopped.id, taskId: args.id, status: stopped.status },
+        }
+      }
+      const child = await stopChild?.(ctx, args.id)
+      if (child !== undefined) return { content: [{ type: 'text', text: child }] }
+      const running = runningTasks(jobs, ctx).map((job) => `${job.taskId} (${describeTask(job)})`)
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `No task has the id ${JSON.stringify(args.id)}. ${running.length ? `Tasks still running: ${running.join(', ')}.` : 'No task is running.'}`,
+          },
+        ],
+        isError: true,
+        details: { code: 'TASK_NOT_FOUND' },
+      }
+    },
+  })
 }
 
-function jobReceipt(
-  job: Pick<ShellJobView, 'id' | 'pid' | 'kind' | 'status' | 'code' | 'signal' | 'progressSamples'>,
-) {
-  return {
-    jobId: job.id,
-    pid: job.pid ?? null,
-    status: job.status,
-    terminalStatus: job.status === 'running' ? null : job.status,
-    workerAlive: job.kind === 'child' ? null : job.status === 'running',
-    ...processStatus(job.code, job.signal),
-    progressSamples: job.progressSamples ?? [],
-  }
-}
-
-export function createJobTools(jobs: ShellJobs) {
-  const meta = {
-    isReadOnly: true,
-    isDestructive: false,
-    isConcurrencySafe: true,
-    isOpenWorld: false,
-    replay: 'safe' as const,
-    costHint: {},
-    // The model reaches for these as soon as it runs a background command; loading them through
-    // tool_describe mid-session would change the tool list and force the whole context to be recomputed.
-    deferLoading: false as const,
-    requiresApproval: 'never' as const,
-  }
-  return [
-    defineTool({
-      name: 'job_list',
-      description:
-        "List this session and lane's background shell jobs, PTYs, persistent shells and child agents, including completed jobs.",
-      parameters: Type.Object({}, { additionalProperties: false }),
-      meta,
-      async execute(_args, ctx) {
-        await jobs.syncChildren(ctx)
-        const views = jobs.list(ctx)
-        return guardedResult(
-          ctx,
-          JSON.stringify(views.map(({ stdout, stderr, ...view }) => ({ ...view, ...jobReceipt(view) }))),
-          { jobs: views.map(jobReceipt) },
-        )
-      },
-    }),
-    defineTool({
-      name: 'job_output',
-      description:
-        'Read captured output and status of a background shell job. Long output spills to a readable artifact. waitMs optionally waits up to 5 minutes, without stopping the job, and returns as soon as the job ends. Pass the returned cursor to read only new output; gaps are reported. Cursors are session/lane/job scoped and invalid after restart.',
-      parameters: Type.Object(
-        {
-          jobId: Type.String(),
-          cursor: Type.Optional(Type.String({ maxLength: 4096 })),
-          waitMs: Type.Optional(Type.Integer({ minimum: 0, maximum: JOB_OUTPUT_WAIT_MAX_MS })),
-        },
-        { additionalProperties: false },
-      ),
-      meta,
-      async execute(args, ctx) {
-        try {
-          await jobs.syncChildren(ctx, undefined, args.jobId)
-          await jobs.wait(
-            ctx,
-            args.jobId,
-            // The job keeps running after the wait, as a continuing shell command does, so a timed turn
-            // ends this wait where it ends a shell wait: with half of the usable time still left.
-            deadlineWait(ctx, Math.min(args.waitMs ?? 0, ctx.timeoutMs), { continues: true }).waitMs,
-          )
-          const job = jobs.output(ctx, args.jobId, args.cursor)
-          // The model now knows how a finished job ended; a completion notice would only repeat it.
-          if (job.status !== 'running') jobs.acknowledge(ctx, job.id)
-          const receipt = jobReceipt(job)
-          const processInfo =
-            job.kind === 'child'
-              ? ''
-              : `\n[job]\n${JSON.stringify({ ...receipt, nextCursor: job.nextCursor })}`
-          const status =
-            job.status === 'running' ? `running for ${runningFor(Date.now() - job.startedAt)}` : job.status
-          const marked = !!typedGuard(ctx)
-          return {
-            ...(await guardedCommandResult(
-              ctx,
-              `${job.gap ? '[output gap: cursor reset to retained output; continue with nextCursor]\n' : ''}${job.kind === 'child' && job.cursorReset ? `nextCursor=${job.nextCursor}\n` : ''}${commandOutput(job, marked)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
-              {
-                stderr: capturedStream(job, 'stderr', marked),
-                structured: {
-                  ...receipt,
-                  cursor: job.cursor,
-                  nextCursor: job.nextCursor,
-                  cursorReset: job.cursorReset,
-                  gap: job.gap,
-                },
-                capture: job.capture,
-                cursorSlice: job.cursorSlice,
-                ...captured(job),
-              },
-            )),
-            details: { ...receipt, code: receipt.exitCode, truncated: job.truncated },
-          }
-        } catch (e) {
-          return { content: [{ type: 'text', text: String(e) }], isError: true }
-        }
-      },
-    }),
-    defineTool({
-      name: 'job_kill',
-      description: 'Stop a background shell job and its process group owned by this session/lane.',
-      parameters: Type.Object({ jobId: Type.String() }, { additionalProperties: false }),
-      meta: { ...meta, isReadOnly: false, isDestructive: true, replay: 'idempotent' as const },
-      async execute(args, ctx) {
-        try {
-          await jobs.syncChildren(ctx)
-          const job = await jobs.kill(ctx, args.jobId)
-          const receipt = jobReceipt(job)
-          jobs.acknowledge(ctx, job.id)
-          return {
-            content: [
-              {
-                type: 'text',
-                text: `${job.id}: ${job.status}\n${JSON.stringify(receipt)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}`,
-              },
-            ],
-            structured: receipt,
-          }
-        } catch (e) {
-          return { content: [{ type: 'text', text: String(e) }], isError: true }
-        }
-      },
-    }),
-  ]
-}
 const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
   session: { ...ctx.session, toolUseId: '', depth: 0, generationDepth: 0 },
 })
 
+/** One ended task as the model is told about it: how it ended, the end of its output, and the file with all of it. */
+export function taskResult(job: ShellJobView, tailBytes = TASK_TAIL_BYTES): string {
+  const { exitCode, signal } = processStatus(job.code, job.signal)
+  const exit = `exit="${exitCode ?? 'unknown'}"${signal ? ` signal="${signal}"` : ''}`
+  return `<harness kind="task" id="${job.taskId}" status="exited" ${exit} seconds="${ranSeconds(job)}">\n${describeTask(job)}\n${taskTail(job, tailBytes)}\n</harness>`
+}
+
 /**
  * The session's job hooks.
  *
- * `context` tells the model about jobs that ended since it was last told, on the next request rather
- * than whenever the turn's other context changes: it asks to run before every request. The notice is
- * a live note (`jobs:completed`) holding the newest batch. Core sends a live note only when its text
- * changes, so the batch reaches the model once, and a request with nothing newly ended carries
- * nothing new; a note in the shared hook-context message would instead be sent again, or cleared,
- * whenever another contributor's line changed. Jobs whose end a tool result already showed (a
- * foreground command, a read of a finished job, a kill) are left out.
+ * `context` delivers the result of each background task that ended since the model was last told:
+ * its status, the end of its output and the path of the file holding all of it. It asks to run
+ * before every request, so the result arrives with the next one. A result holds command output, so
+ * it is returned as untrusted context: Core writes that as an enveloped note once, when its text
+ * changes, and a request with nothing newly ended adds nothing. A task whose end a tool result
+ * already showed (a command that finished within its call, a stop) is left out.
  *
- * `turn_stopping` covers an unattended turn (`agh -p`, scheduled runs): jobs it leaves running
- * outlive the answer with nobody to stop them, and may disturb whatever runs next. Whether one is a
- * server the task asked to keep up cannot be told from the job, so the model is shown each
- * still-running job once and decides; nothing is stopped behind its back.
+ * `turn_stopping` covers an unattended turn (`agh -p`, scheduled runs): tasks it leaves running
+ * outlive the answer with nobody to stop them. Whether one is a server the work asked to keep up
+ * cannot be told from the task, so the model is shown each still-running task once and decides;
+ * nothing is stopped behind its back.
  */
 export function jobHooks(jobs: ShellJobs) {
-  const notices = new Map<string, string>()
+  const results = new Map<string, string>()
   const listed = new Map<string, Set<string>>()
   const keyOf = (ctx: Pick<HookContext, 'session'>) => ctx.session.key + '\0' + ctx.session.lane
   return {
     async context(_payload: HookPayloadMap['context'], ctx: HookContext): Promise<HookReturnMap['context']> {
       const key = keyOf(ctx)
       const ended = jobs.announceCompletions(ownerOf(ctx))
-      if (ended.length)
-        notices.set(
-          key,
-          `Jobs completed: ${ended.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')}`,
-        )
-      const notice = notices.get(key)
-      return {
-        refreshOnRequest: true,
-        ...(notice
-          ? {
-              sections: [
-                { id: 'jobs:completed', order: 117, content: notice, delivery: 'live-note' as const },
-              ],
-            }
-          : {}),
-      }
+      // Tasks that ended together share the room one note has.
+      const tail = Math.floor(TASK_TAIL_BYTES / Math.max(1, ended.length))
+      if (ended.length) results.set(key, ended.map((job) => taskResult(job, tail)).join('\n'))
+      const result = results.get(key)
+      return { refreshOnRequest: true, ...(result ? { untrustedContext: result } : {}) }
     },
     async turn_stopping(
       _payload: HookPayloadMap['turn_stopping'],
@@ -209,43 +124,35 @@ export function jobHooks(jobs: ShellJobs) {
       if (ctx.unattended !== true) return { action: 'stop' }
       const key = keyOf(ctx)
       const seen = listed.get(key) ?? new Set<string>()
-      const running = jobs
-        .list(ownerOf(ctx))
-        .filter(
-          (job) =>
-            job.status === 'running' &&
-            job.owner === 'agent' &&
-            (job.kind === 'shell' || job.kind === 'pty') &&
-            !seen.has(job.id),
-        )
+      const running = runningTasks(jobs, ownerOf(ctx)).filter((job) => !seen.has(job.id))
       if (!running.length) return { action: 'stop' }
       for (const job of running) seen.add(job.id)
       listed.set(key, seen)
-      const items = running.map((job) => `${job.id} (${job.command.slice(0, 120)})`).join(', ')
+      const items = running.map((job) => `${job.taskId} (${describeTask(job)})`).join(', ')
       return {
         action: 'continue',
-        note: `Before you finish: ${running.length === 1 ? 'this background job is' : 'these background jobs are'} still running, and nobody will stop ${running.length === 1 ? 'it' : 'them'} after your answer: ${items}. Stop with job_kill each one the task does not need; leave running only what the task asks to stay up, such as a server it serves from. Then give your final answer.`,
+        note: `Background ${running.length === 1 ? 'task' : 'tasks'} still running: ${items}. A task keeps running after your final answer unless you end it with stop. Decide for each whether the work needs it to stay up, then give your final answer.`,
       }
     },
     async shutdown(_payload: HookPayloadMap['shutdown'], ctx: HookContext): Promise<void> {
       await jobs.closeSession(ctx.session.key, ctx.session.lane)
-      notices.delete(keyOf(ctx))
+      results.delete(keyOf(ctx))
       listed.delete(keyOf(ctx))
     },
   }
 }
 
-export function createJobsExtension(jobs: ShellJobs) {
+export function createJobsExtension(jobs: ShellJobs, stopChild?: StopChild) {
   return defineAgnesPlugin({
     inject: ['tools', 'hooks'],
     apply(plugin: Context) {
-      const disposers = [...createJobTools(jobs), ...createPtyTools(jobs)].map((tool) =>
-        plugin.tools.register(tool),
-      )
       const hooks = jobHooks(jobs)
-      disposers.push(plugin.hooks.register('context', hooks.context))
-      disposers.push(plugin.hooks.register('turn_stopping', hooks.turn_stopping))
-      disposers.push(plugin.hooks.register('shutdown', hooks.shutdown))
+      const disposers = [
+        plugin.tools.register(createStopTool(jobs, stopChild)),
+        plugin.hooks.register('context', hooks.context),
+        plugin.hooks.register('turn_stopping', hooks.turn_stopping),
+        plugin.hooks.register('shutdown', hooks.shutdown),
+      ]
       return async () => {
         for (const dispose of disposers) dispose()
         await jobs.dispose()

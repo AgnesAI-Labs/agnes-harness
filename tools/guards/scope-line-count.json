@@ -34,7 +34,7 @@
   "packages/cli/src/args": 298,
   "packages/runtime-python/src": 7,
   "packages/base/extensions/tools-core": 3387,
-  "packages/base/extensions/subagent": 1603,
+  "packages/base/extensions/subagent": 172,
   "packages/base/src/mcp": 2760,
   "packages/base/extensions/privacy": 242,
   "packages/host/src": 29951,

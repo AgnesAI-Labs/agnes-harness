@@ -2,7 +2,7 @@ import type { SeamWorkspace } from '@agnes/core'
 import { testFsPolicy } from '@agnes/core/testkit'
 import { SHELL_SENTINEL, SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
 import { describe, expect, it, vi } from 'vitest'
-import { createSandboxSeam } from '../src/sandbox-seam.js'
+import { createSandboxSeam, expandShell } from '../src/sandbox-seam.js'
 
 function workspace(overrides: Partial<SeamWorkspace> = {}) {
   const policy = testFsPolicy('/work/proj')
@@ -77,11 +77,9 @@ describe('Host-bound sandbox seam', () => {
     const ws = workspace()
     const seam = await factory.forWorkspace(ws.value)
     await seam.exec(['$SHELL', 'printf hi'], { cwd: '/work/proj/subdir', stdin: 'input' })
-    expect(ws.confine).toHaveBeenCalledWith({
-      argv: ['sh', '-c', 'printf hi'],
-      cwd: '/work/proj/subdir',
-    })
-    expect(ws.exec).toHaveBeenCalledWith(['sandbox', 'sh', '-c', 'printf hi'], {
+    const shell = expandShell(['$SHELL', 'printf hi'], 'posix')
+    expect(ws.confine).toHaveBeenCalledWith({ argv: shell, cwd: '/work/proj/subdir' })
+    expect(ws.exec).toHaveBeenCalledWith(['sandbox', ...shell], {
       cwd: '/work/proj/subdir',
       stdin: 'input',
       sandbox: {

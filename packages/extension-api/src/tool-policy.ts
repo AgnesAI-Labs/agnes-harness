@@ -120,19 +120,8 @@ export const defaultToolPolicy: ToolPolicy = {
   version: '1.0.0',
   decide(input, signal) {
     signal.throwIfAborted()
-    const management = [
-      'subagent_fork',
-      'subagent_spawn',
-      'subagent_collect',
-      'subagent_cancel',
-      'subagent_list',
-      'subagent_send_message',
-      'subagent_interrupt',
-      'subagent_pause',
-      'subagent_resume',
-      'subagent_close',
-      'subagent_recap',
-    ].includes(input.call.name)
+    // Starting or messaging a child agent changes nothing itself; the child's own calls are decided on their own.
+    const management = input.call.name === 'agent'
     // A presentational tool only publishes display state. Tainted input does not escalate it.
     // requiresApproval "always" and a destructive declaration still ask.
     const ask =

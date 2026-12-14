@@ -31,11 +31,7 @@ async function spawnedHost(idleMs?: number) {
   const models = [fakeModel({ route: 'gw', id: 'm1' })]
   const parent = new ScriptedProvider({
     models,
-    scripts: [
-      tool('tool_describe', { name: 'subagent_spawn' }),
-      tool('subagent_spawn', { task: 'return the result', isolation: 'shared', wait: true }),
-      text('parent completed'),
-    ],
+    scripts: [tool('agent', { task: 'return the result' }), text('parent completed')],
     onExhausted: 'error',
   })
   const child = new ScriptedProvider({
@@ -73,17 +69,18 @@ async function spawnedHost(idleMs?: number) {
   expect(await session.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject({
     reason: 'completed',
   })
+  await expect.poll(async () => (await session.d.children.list?.())?.[0]?.status).toBe('idle')
   const listing = await session.d.children.list?.()
   expect(listing).toHaveLength(1)
   const first = listing?.[0]
-  if (!first) throw new Error('Base spawn did not publish a child')
+  if (!first) throw new Error('agent did not publish a child')
   const key = first.id
   expect(first).toMatchObject({ status: 'idle', continuable: true })
   expect(host.kernel.get(key)).toBeDefined()
   return { host, session, key, dataDir }
 }
 
-it('the production Host timer retires a Base-spawned child at sixty minutes while a disabled Host retains its own child', async () => {
+it('the production Host timer retires a child agent at sixty minutes while a disabled Host retains its own child', async () => {
   // Keep unrelated I/O deadlines real; only the production periodic clock advances.
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
   const enabled = await spawnedHost()

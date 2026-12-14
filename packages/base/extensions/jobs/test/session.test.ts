@@ -11,38 +11,44 @@ import {
   toolTurn,
 } from '@agnes/core/testkit'
 import { platformFacts } from '@agnes/core-effects/effects/platform-facts'
-import type { ProcessExit, ToolDef } from '@agnes/extension-api'
+import type { ProcessExit, ProcessOutput, ToolDef } from '@agnes/extension-api'
 import type { RequestBody } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
-import { createJobTools, jobHooks } from '../src/index.js'
+import { jobHooks } from '../src/index.js'
 import { ShellJobs } from '../src/registry.js'
+import { runShellJob } from '../src/shell.js'
 
-// The jobs extension inside a real Core session: what the model is sent while a background job runs
-// and after it ends, and what Core's own repeat reminder makes of polling it.
+// The jobs extension inside a real Core session: what the model is sent while a background task runs
+// and after it ends.
 
 const SESSION = 'k'
 const platform = platformFacts(fakeSeams().platform)
 
-/** A background command this session started; the test decides when it ends. */
+/** A background task this session started; the test decides what it prints and when it ends. */
 async function backgroundJob(jobs: ShellJobs, command = 'make world') {
   const tool = fakeToolContext({ sessionKey: SESSION, cwd: resolve('/w') })
   let exit!: (value: ProcessExit) => void
+  let emit!: (chunk: ProcessOutput) => void
   tool.sandbox.openProcess = async () => ({
     enforcement: { level: 'none', scope: [] },
     exited: new Promise<ProcessExit>((done) => {
       exit = done
     }),
-    onOutput: () => () => {},
+    onOutput: (listener) => {
+      emit = listener
+      return () => {}
+    },
     write: async () => {},
     resize: async () => {},
     signal: async () => {},
     close: async () => exit({ code: -1 }),
   })
-  const job = await jobs.start(command, tool.cwd, tool)
+  const started = await runShellJob(jobs, { command, background: true }, tool)
   return {
-    id: job.id,
-    async end(code: number) {
+    id: (started.details as { taskId: string }).taskId,
+    async end(code: number, output = '') {
+      emit({ stream: 'stdout', text: output })
       exit({ code })
       await new Promise((settled) => setTimeout(settled, 0))
     },
@@ -86,18 +92,19 @@ async function runTurn(jobs: ShellJobs, script: Script[], tools: ToolDef[], o: {
 
 const texts = (request: RequestBody) =>
   request.messages.map((m) => (m.content as Array<{ text?: string }>).map((b) => b.text ?? '').join(''))
-const notices = (request: RequestBody) => texts(request).filter((text) => text.includes('Jobs completed'))
+const notices = (request: RequestBody) =>
+  texts(request).filter((text) => text.includes('<harness kind="task"'))
 
 afterEach(() => vi.restoreAllMocks())
 
-it('tells the model a background job ended on the very next request, once, and adds nothing after that', async () => {
+it('delivers a background task result with the very next request, once, as enveloped data, and adds nothing after that', async () => {
   const jobs = new ShellJobs()
   try {
     const job = await backgroundJob(jobs)
     let reads = 0
     const read = readTool(async () => {
       // The build ends while the model is busy with its second step.
-      if (++reads === 2) await job.end(0)
+      if (++reads === 2) await job.end(0, 'compiled 40 files\n')
       return { content: [{ type: 'text', text: `read ${reads}` }] }
     })
     const script = [
@@ -108,7 +115,11 @@ it('tells the model a background job ended on the very next request, once, and a
     const { requests } = await runTurn(jobs, [...script, textTurn('done')], [read])
     expect(requests.map((request) => notices(request).length)).toEqual([0, 0, 1, 1])
     const [, , before, after] = requests as [RequestBody, RequestBody, RequestBody, RequestBody]
-    expect(notices(before)[0]).toContain(`Jobs completed: ${job.id}: completed (exit 0)`)
+    expect(job.id).toBe('t1')
+    // Status, the end of the output and the file with all of it, inside the untrusted envelope.
+    expect(notices(before)[0]).toMatch(
+      /<untrusted id="[^"]+" bytes="\d+"><harness kind="task" id="t1" status="exited" exit="0" seconds="\d+">\ncommand: make world\ncompiled 40 files\n\[full output: [^\n]*t1\.log\]\n<\/harness><\/untrusted/,
+    )
     // The request after the notice is the one before it plus the step in between, byte for byte:
     // nothing is repeated, cleared or re-sent while no other job has ended.
     expect(after.system).toBe(before.system)
@@ -123,7 +134,7 @@ it('tells the model a background job ended on the very next request, once, and a
   }
 })
 
-it('sends the same requests as a session without the hook while no background job has ended', async () => {
+it('sends the same requests as a session without the hook while no background task has ended', async () => {
   const run = async (hook: boolean) => {
     const jobs = new ShellJobs()
     try {
@@ -142,34 +153,4 @@ it('sends the same requests as a session without the hook while no background jo
   const [withHook, without] = [await run(true), await run(false)]
   expect(withHook).toHaveLength(3)
   expect(comparable(withHook)).toEqual(comparable(without))
-})
-
-it('never reminds the model about repeating itself while it polls a running job, but does once the job has ended', async () => {
-  const jobs = new ShellJobs()
-  try {
-    let now = Date.parse('2026-11-09T08:00:00Z')
-    vi.spyOn(Date, 'now').mockImplementation(() => now)
-    const job = await backgroundJob(jobs)
-    const [, output] = createJobTools(jobs) as ToolDef[] as [ToolDef, ToolDef]
-    let polls = 0
-    const poll = {
-      ...output,
-      // Each model step takes a few seconds; the job prints nothing new meanwhile.
-      async execute(args: never, ctx: never) {
-        now += 7_000
-        if (++polls === 9) await job.end(0)
-        return output.execute(args, ctx)
-      },
-    } as ToolDef
-    const script = Array.from({ length: 11 }, () => toolTurn('job_output', { jobId: job.id }))
-    const { results } = await runTurn(jobs, [...script, textTurn('done')], [poll])
-    expect(results).toHaveLength(11)
-    // Eight polls of the running job: every one says how long it has run, so none repeats another.
-    expect(results.slice(0, 8).every((text) => text.includes('[running for '))).toBe(true)
-    expect(results.slice(0, 8).filter((text) => text.includes('[Repeat'))).toEqual([])
-    // The same call on the finished job, three times in a row with the same answer, is a loop.
-    expect(results.slice(8).map((text) => text.includes('[Repeat'))).toEqual([false, false, true])
-  } finally {
-    await jobs.dispose()
-  }
 })

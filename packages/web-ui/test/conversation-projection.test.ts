@@ -86,7 +86,7 @@ describe('conversation projection store', () => {
       id: 'role',
       seq: 2,
       toolUseId: 'spawn',
-      name: 'subagent_spawn',
+      name: 'agent',
       status: 'completed',
       summary: 'Delegated investigation',
       delegatedRole: { ref: '@fixture/roles#reader', title: { en: 'Reader', 'zh-CN': '读者' } },

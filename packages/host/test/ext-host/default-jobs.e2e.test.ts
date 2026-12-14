@@ -21,7 +21,7 @@ const say = (delta: string): InferenceEvent[] => [
 ]
 
 it.runIf(process.platform === 'win32')(
-  'keeps Windows jobs and persistent state beyond real Core tool completion',
+  'keeps Windows background tasks beyond real Core tool completion',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'agnes-windows-core-jobs-'))
     const provider = new ScriptedProvider({
@@ -32,10 +32,6 @@ it.runIf(process.platform === 'win32')(
           background: true,
         }),
         say('background'),
-        call('shell', { command: "$kept = '中文变量'; [Console]::Write('first')", persistent: true }),
-        say('first'),
-        call('shell', { command: '[Console]::Write($kept)', persistent: true }),
-        say('second'),
         call('shell', {
           // Gate the write on the test so the foreground wait must expire before it can finish.
           // Use .NET methods directly to avoid first-use cmdlet module loading in Windows PowerShell.
@@ -47,8 +43,7 @@ it.runIf(process.platform === 'win32')(
             'if (![IO.File]::Exists($release)) { exit 1 }',
             "[IO.File]::WriteAllText([IO.Path]::Combine($directory, 'timeout.txt'), 'survived')",
           ].join('\n'),
-          timeoutMs: 20,
-          timeoutToBackground: true,
+          timeout: 1,
         }),
         say('timeout'),
       ],
@@ -74,7 +69,7 @@ it.runIf(process.platform === 'win32')(
     })
     try {
       const session = await host.createSession({ cwd: root })
-      for (const text of ['background', 'first', 'second', 'timeout']) {
+      for (const text of ['background', 'timeout']) {
         await session.enqueue('next-turn', {
           content: [{ type: 'text', text }],
           actor: session.d.actor,
@@ -85,11 +80,8 @@ it.runIf(process.platform === 'win32')(
         })
       }
       const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
-      expect(JSON.stringify(results)).toContain('中文变量')
-      expect(results).toHaveLength(4)
-      expect(results.at(-1)?.data).toMatchObject({
-        structured: { status: 'running', jobId: expect.any(String) },
-      })
+      expect(results).toHaveLength(2)
+      expect(JSON.stringify(results.at(-1)?.data)).toContain('now background task t2')
       const timeoutResult = results.at(-1)?.data as { isError?: boolean } | undefined
       expect(Boolean(timeoutResult?.isError)).toBe(false)
       expect(existsSync(join(root, 'timeout.txt'))).toBe(false)
@@ -110,17 +102,33 @@ it.runIf(process.platform === 'win32')(
 )
 
 it.skipIf(process.platform === 'win32')(
-  'shares official shell jobs across turns and kills them on session close',
+  'runs the shell and background tasks through a real session, and ends tasks on stop and on close',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'agnes-default-jobs-'))
     await mkdir(join(root, 'jobwork'))
     const provider = new ScriptedProvider({
       models: [fakeModel({ route: 'gw', id: 'm1' })],
       scripts: [
-        call('shell', { command: 'echo $$ > job.pid; sleep 30', background: true, cwd: 'jobwork' }),
+        // bash-only syntax, both streams in the order written, and a failing status.
+        call('shell', { command: 'a=(x y); echo "${a[1]}"; echo oops >&2; echo [[ok]]; exit 3' }),
+        // More output than a result may carry: cut in the middle, all of it in a file.
+        call('shell', { command: 'seq 1 30000' }),
+        // The file is named in the result, and the read tool opens it.
+        (request) =>
+          call('read', {
+            path: JSON.parse(
+              `"${/full output: ([^\]]+)\]/.exec(JSON.stringify(request))![1]!.replaceAll('\\\\', '\\')}"`,
+            ),
+            offset: 15000,
+            limit: 2,
+          }),
+        say('Ran.'),
+        call('shell', { command: 'echo quick-task-output', background: true }),
+        call('shell', { command: 'cd jobwork && echo $$ > job.pid; sleep 30', background: true }),
         say('Started.'),
-        call('job_list', {}),
-        say('Listed.'),
+        call('stop', { id: 't2' }),
+        call('shell', { command: 'echo $$ > left.pid; sleep 30', background: true }),
+        say('Stopped.'),
       ],
       onExhausted: 'error',
     })
@@ -130,17 +138,6 @@ it.skipIf(process.platform === 'win32')(
       provider,
       disableSessionTitle: true,
       sandboxSeam: createSandboxSeam(),
-      serviceAuthority: {
-        resolve: async () => ({
-          source: 'web',
-          subjectCredential: 'synthetic',
-          grants: ['jobs.read', 'jobs.control'].map((name) => ({
-            extension: 'agnes/jobs-web',
-            name,
-            range: '^0.1.0',
-          })),
-        }),
-      },
       presets: {
         standard: {
           name: 'standard',
@@ -160,56 +157,54 @@ it.skipIf(process.platform === 'win32')(
         })
         return session.run({ until: 'turn-end', signal: new AbortController().signal })
       }
-      expect(await run('Start job')).toMatchObject({ reason: 'completed' })
-      await expect.poll(() => readFileSync(join(root, 'jobwork', 'job.pid'), 'utf8')).toMatch(/^\d+\n$/)
-      const pid = Number(readFileSync(join(root, 'jobwork', 'job.pid'), 'utf8'))
-      expect(await run('List jobs')).toMatchObject({ reason: 'completed' })
-      const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
-      expect(JSON.stringify(results.at(-1)?.data)).toContain('running')
-      expect(JSON.stringify(results.at(-1)?.data)).toContain('echo $$')
-      const readJobs = (jobId?: string) =>
-        host.callService(
-          {
-            sessionId: session.key,
-            extension: 'agnes/jobs-web',
-            service: 'jobs.read',
-            input: jobId ? { jobId } : {},
-          },
-          'synthetic',
+      const results = async () =>
+        (await session.scan({ type: 'tool/result', toSeq: session.lastSeq })).map((entry) =>
+          JSON.stringify((entry.data as { content?: unknown }).content),
         )
-      expect(JSON.stringify(await readJobs())).toContain('echo $$')
-      const control = (input: import('@agnes/protocol').ExtensionCallParams['input'], commandId: string) =>
-        host.callService(
-          { sessionId: session.key, extension: 'agnes/jobs-web', service: 'jobs.control', commandId, input },
-          'synthetic',
-          undefined,
-          { commandId },
-        )
-      const opened = await control({ operation: 'open', shell: 'bash' }, 'terminal-open')
-      const terminalId = (opened.output as { id: string }).id
-      await control(
-        { operation: 'send', jobId: terminalId, text: 'test -t 0 && printf "service-%s\\n" tty\r' },
-        'terminal-input',
-      )
-      await expect.poll(async () => JSON.stringify(await readJobs(terminalId))).toContain('service-tty')
-      await control({ operation: 'kill', jobId: terminalId }, 'terminal-close')
-      expect(JSON.stringify(await readJobs(terminalId))).toContain('killed')
-      // A one-shot `run` goes through the same authorization and sandbox as `open`.
-      const ran = await control({ operation: 'run', command: 'echo run-$((6*7))' }, 'run-once')
-      const runId = (ran.output as { id: string }).id
-      expect(ran.output).toMatchObject({ owner: 'human', kind: 'shell' })
-      await expect.poll(async () => JSON.stringify(await readJobs(runId))).toContain('run-42')
-      const finished = (await readJobs(runId)).output as {
-        job: { status: string; code: number }
-        completions: { id: string }[]
+      const pidIn = async (path: string) => {
+        await expect.poll(() => existsSync(path) && readFileSync(path, 'utf8')).toMatch(/^\d+\n$/)
+        return Number(readFileSync(path, 'utf8'))
       }
-      expect(finished.job).toMatchObject({ status: 'completed', code: 0 })
-      expect(finished.completions.map((job) => job.id)).not.toContain(runId)
-      await session.close()
+
+      expect(await run('Run')).toMatchObject({ reason: 'completed' })
+      const [failed, long, reread] = await results()
+      expect(failed).toMatch(/y\\noops\\n\[\[ok\]\]\\n\[exit 3 in [\d.]+s\]/)
+      const saved = /\[([\d,]+) bytes omitted; full output: ([^\]]+)\]/.exec(long!)
+      expect(saved).not.toBeNull()
+      expect(long).toMatch(/^\[\{"type":"text","text":"1\\n2\\n/)
+      expect(long).toMatch(/\\n30000\\n\[exit 0 in [\d.]+s\]/)
+      expect(readFileSync(JSON.parse(`"${saved![2]}"`), 'utf8')).toBe(
+        `${Array.from({ length: 30000 }, (_, i) => i + 1).join('\n')}\n`,
+      )
+
+      expect(await run('Start')).toMatchObject({ reason: 'completed' })
+      expect(reread).toContain('15000\\n15001')
+      expect((await results()).slice(3)).toEqual([
+        expect.stringContaining('background task t1 started'),
+        expect.stringContaining('background task t2 started'),
+      ])
+      const pid = await pidIn(join(root, 'jobwork', 'job.pid'))
+
+      expect(await run('Stop')).toMatchObject({ reason: 'completed' })
+      // The finished task's result reached the model once, as untrusted data, without a poll.
+      const told = provider.calls.filter((request) =>
+        JSON.stringify(request).includes(
+          '<harness kind=\\"task\\" id=\\"t1\\" status=\\"exited\\" exit=\\"0\\"',
+        ),
+      )
+      expect(told.length).toBeGreaterThan(0)
+      expect(JSON.stringify(told[0])).toMatch(/<untrusted [^>]*><harness kind=\\"task\\" id=\\"t1\\"/)
+      expect(JSON.stringify(told[0])).toContain('quick-task-output')
+      expect((await results())[5]).toMatch(/^\[\{"type":"text","text":"stopped t2 \(command: cd jobwork/)
       expect(() => process.kill(pid, 0)).toThrow()
+
+      const left = await pidIn(join(root, 'left.pid'))
+      await session.close()
+      expect(() => process.kill(left, 0)).toThrow()
     } finally {
       await host.close()
       await rm(root, { recursive: true, force: true })
     }
   },
+  60000,
 )

@@ -80,12 +80,11 @@ export async function waitForChildHandoff(
   for (const record of children) if (!(await scopedChild(s, record))) eligible.push(record)
   if (!eligible.length) return 'none'
   const keys = new Set(eligible.map((row) => row.childKey))
+  // The wait ends with the children, or with the turn's own time limit when it has one.
   const limit = turnTimeLimit(s.turn)
-  const timeout = Math.max(
-    1,
-    Math.min(s.preset.tools.timeoutMs, limit ? limit.deadlineAt - s.d.clock() : Infinity),
-  )
-  const signal = AbortSignal.any([s.ac.signal, AbortSignal.timeout(timeout)])
+  const signal = limit
+    ? AbortSignal.any([s.ac.signal, AbortSignal.timeout(Math.max(1, limit.deadlineAt - s.d.clock()))])
+    : s.ac.signal
   // Subscribe before each snapshot. A receipt may withdraw the notice while the
   // gate waits; recheck the remaining children inside the original deadline.
   const stream = supportsChildEvents(storage) ? new ChildEventStream(storage) : undefined

@@ -27,34 +27,22 @@ const manifest = bundledExtensionManifest(
 }
 
 describe('tools-core manifest', () => {
-  it.each([false, true])(
-    'registers the descriptions selected by the resolved preset (%s)',
-    async (enabled) => {
-      const tools = new Map<string, ToolDef>()
-      const api = {
-        registerHook: () => () => {},
-        registerTool: (tool: ToolDef) => {
-          tools.set(tool.name, tool)
-          return () => {}
-        },
-      } as unknown as ExtensionAPI
-      const plugin = createToolsCoreExtension(new ShellJobs(), {
-        tools: enabled ? { shell_observation_ms: 10_000 } : {},
-      })
-      const dispose = await extensionFactoryOf(plugin)(api)
-      try {
-        // The file tools show every session the same text; only the shell wait follows the preset.
-        for (const tool of TOOLS_CORE.filter((t) => !enabled || t.name !== 'shell'))
-          expect(tools.get(tool.name)?.description).toBe(tool.description)
-        if (enabled) {
-          expect(tools.get('shell')?.description).toContain('after 10000ms')
-          expect(tools.get('shell')?.description).not.toContain('after 5 minutes')
-        }
-      } finally {
-        if (typeof dispose === 'function') await dispose()
-      }
-    },
-  )
+  it('registers every tool with its static description', async () => {
+    const tools = new Map<string, ToolDef>()
+    const api = {
+      registerHook: () => () => {},
+      registerTool: (tool: ToolDef) => {
+        tools.set(tool.name, tool)
+        return () => {}
+      },
+    } as unknown as ExtensionAPI
+    const dispose = await extensionFactoryOf(createToolsCoreExtension(new ShellJobs()))(api)
+    try {
+      for (const tool of TOOLS_CORE) expect(tools.get(tool.name)?.description).toBe(tool.description)
+    } finally {
+      if (typeof dispose === 'function') await dispose()
+    }
+  })
   it('declares the core tool names with no prefix', () => {
     expect(manifest.id).toBe('agnes/tools-core')
     expect(manifest.capabilities.tools.prefix).toBe('')

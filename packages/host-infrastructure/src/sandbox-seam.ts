@@ -10,6 +10,12 @@ const unbound = (): never => {
   throw fault('E_WORKSPACE_REQUIRED', 'sandbox seam is not bound to a workspace')
 }
 
+/**
+ * Runs its `$0` with bash, the shell models write for, and with sh where bash is not installed.
+ * The choice is made where the command runs, so it also holds for a remote workspace.
+ */
+const POSIX_SHELL = 'command -v bash >/dev/null 2>&1 && exec bash --noprofile --norc -c "$0"; exec sh -c "$0"'
+
 /** Expansion is argument construction only. It provides no OS isolation. */
 export function expandShell(
   argv: string[],
@@ -29,7 +35,9 @@ export function expandShell(
   // Never silently discard arguments or turn a missing command into successful empty execution.
   if (argv.length !== 2 || !argv[1]) throw new Error('invalid sandbox shell command')
   if (dialect === 'powershell' && shellCommand) return shellCommand(argv[1])
-  return dialect === 'posix' ? ['sh', '-c', argv[1]] : ['pwsh', '-NoProfile', '-Command', argv[1]]
+  return dialect === 'posix'
+    ? ['sh', '-c', POSIX_SHELL, argv[1]]
+    : ['pwsh', '-NoProfile', '-Command', argv[1]]
 }
 
 function assertWorkspace(workspace: SeamWorkspace): void {

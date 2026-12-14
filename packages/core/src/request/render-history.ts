@@ -189,14 +189,17 @@ export function toMessage(
     const content: RequestMessage['content'] = []
     let fileIndex = 0
     const system = node.event.origin === 'system' ? (d.system as SystemInput | undefined) : undefined
-    const blocks = system
-      ? [
-          {
-            type: 'text',
-            text: `${system.summary}\n${JSON.stringify({ source: system.source, type: system.type, data: system.data })}`,
-          },
-        ]
-      : blocksOf(d.content)
+    // A child agent's notice is its content: the whole task message, which the bounded summary and
+    // the display data beside it would only repeat in part.
+    const blocks =
+      system && system.source !== 'agnes/child'
+        ? [
+            {
+              type: 'text',
+              text: `${system.summary}\n${JSON.stringify({ source: system.source, type: system.type, data: system.data })}`,
+            },
+          ]
+        : blocksOf(d.content)
     // A nested-result, hook-data or task-experience note may carry untrusted text after its header;
     // the header is still the harness's own words and is scrubbed, not enveloped.
     const nestedHeader =

@@ -3,9 +3,8 @@ import type { ServiceContext } from '@agnes/extension-api'
 import { validateMethod } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
-import { createJobTools, jobHooks } from '../src/index.js'
+import { jobHooks } from '../src/index.js'
 import { OutputCapture } from '../src/output-capture.js'
-import { createPtyTools } from '../src/pty-tools.js'
 import { ShellJobs } from '../src/registry.js'
 import { createJobsServices } from '../src/services.js'
 
@@ -38,7 +37,7 @@ it('lets the session stop its own agent jobs but keeps every other agent-job con
   const control = createJobsServices(jobs)[1]
   if (!control) throw new Error('jobs.control service missing')
   try {
-    const agent = await jobs.openTerminal(tool, 'bash')
+    const agent = await jobs.start('serve', tool)
     const human = (await control.handler({ operation: 'open' }, ctx)) as { id: string }
     expect(jobs.list(tool)).toMatchObject([
       { id: agent.id, owner: 'agent', status: 'running' },
@@ -752,20 +751,9 @@ it('projects list truncation across UTF-8/UTF-16 boundaries without decoding cap
       expect(row.stderr).toBeUndefined()
     }
 
-    // job_list, pty_list and unattended turn_stopping also read metadata without decoding captures.
-    const jobListTool = createJobTools(jobs).find((t) => t.name === 'job_list')!
-    const ptyListTool = createPtyTools(jobs).find((t) => t.name === 'pty_list')!
-    const hooks = jobHooks(jobs)
-    const jobListRes = await jobListTool.execute({}, tool)
-    const ptyListRes = await ptyListTool.execute({}, tool)
-    const stopHook = await hooks.turn_stopping(
-      {} as never,
-      { session: tool.session, unattended: true } as never,
-    )
+    // The unattended turn_stopping hook also reads metadata without decoding captures.
+    await jobHooks(jobs).turn_stopping({} as never, { session: tool.session, unattended: true } as never)
     expect(previewSpy).not.toHaveBeenCalled()
-    expect(JSON.parse((jobListRes.content[0] as { text: string }).text)).toHaveLength(3)
-    expect(JSON.parse((ptyListRes.content[0] as { text: string }).text)).toHaveLength(3)
-    expect(stopHook.action).toBe('continue')
     expect(jobs.list(tool).map((row) => row.truncated)).toEqual([false, false, false])
 
     const detail = (await read.handler({ jobId: over.id }, ctx)) as {

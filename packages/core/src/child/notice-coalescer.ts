@@ -17,15 +17,6 @@ import {
 } from './completion-notice.js'
 import { childLifecycle } from './lifecycle.js'
 
-export const POLL_WAIT_LADDER_MS = [5_000, 10_000, 30_000, 60_000, 300_000] as const
-export function pollWaitMetadata(consecutivePolls: number) {
-  const index = Math.max(0, Math.trunc(consecutivePolls) || 0)
-  return {
-    suggestedWaitMs:
-      POLL_WAIT_LADDER_MS[Math.min(index, POLL_WAIT_LADDER_MS.length - 1)] ?? POLL_WAIT_LADDER_MS[0],
-  }
-}
-
 type Notice = Awaited<ReturnType<typeof childCompletionInput>> & {
   admissionSeq?: number
   childKey: string
@@ -85,7 +76,7 @@ function childData(entry: Notice): BatchChildEntry {
     childKey: entry.childKey,
     commandId: entry.commandId,
     resultSeq: entry.resultSeq,
-    summary: entry.omitClosingText ? `Child ${entry.childKey} reported to its parent.` : entry.system.summary,
+    summary: entry.omitClosingText ? `Child ${entry.childKey} reported to its parent.` : entry.text,
     ...(pres?.kind === 'child-completed' ? { status: pres.status, label: pres.label } : {}),
   }
   const result = data.result
@@ -94,8 +85,7 @@ function childData(entry: Notice): BatchChildEntry {
     delete data.truncated
     data.omitClosingText = true
   } else if (typeof result === 'string') {
-    // The unattended notice already carries the bounded, identity-bound handoff.
-    data.handoff = entry.handoffOnly ? result : compactChildHandoff(result)
+    data.handoff = compactChildHandoff(result)
   }
   if (entry.uncertainEffects?.length)
     data.uncertainEffects = entry.uncertainEffects.map(({ toolName, argsHash, effectId }) => ({
@@ -106,7 +96,7 @@ function childData(entry: Notice): BatchChildEntry {
   return data
 }
 
-export function completionBatch(entries: Notice[]): SystemInput {
+export function completionBatch(entries: Notice[]): { system: SystemInput; text: string } {
   const children = entries.map(childData)
   const rebuilt = buildCompletionBatch(children)
   const presentation =
@@ -114,11 +104,14 @@ export function completionBatch(entries: Notice[]): SystemInput {
       ? entries[0].system.presentation
       : rebuilt.presentation
   return {
-    source: CHILD_COMPLETION_SOURCE,
-    type: 'child-batch-completed',
-    data: { children },
-    summary: rebuilt.summary,
-    presentation,
+    text: rebuilt.text,
+    system: {
+      source: CHILD_COMPLETION_SOURCE,
+      type: 'child-batch-completed',
+      data: { children },
+      summary: rebuilt.summary,
+      presentation,
+    },
   }
 }
 
@@ -168,15 +161,15 @@ async function deliverBatch(parent: SessionImpl, epoch: AbortSignal, entries: No
 async function enqueueBatch(parent: SessionImpl, epoch: AbortSignal, entries: Notice[]) {
   while (entries.length && !epoch.aborted && !parent.closingOrClosed) {
     const one = entries.length === 1 ? entries[0] : undefined
-    const system =
-      one && !one.omitClosingText && !one.uncertainEffects?.length ? one.system : completionBatch(entries)
+    const { system, text } =
+      one && !one.omitClosingText && !one.uncertainEffects?.length ? one : completionBatch(entries)
     const commandId =
       one?.commandId ?? `child-batch:${sha256Hex(canonicalJson(entries.map((e) => e.commandId).sort()))}`
     let retry: Notice[] = []
     await parent.enqueue(
       'next-turn',
       {
-        content: [{ type: 'text', text: system.summary }],
+        content: [{ type: 'text', text }],
         system,
         commandId,
         signal: epoch,

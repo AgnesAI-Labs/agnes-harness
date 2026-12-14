@@ -4,51 +4,17 @@
   "properties": {
     "command": {
       "minLength": 1,
+      "description": "The command line to run.",
       "type": "string"
     },
-    "description": {
-      "minLength": 1,
-      "maxLength": 1024,
-      "description": "Brief human-readable action, affected files or scope, and purpose. Shown before approval; the command remains in technical details.",
-      "type": "string"
-    },
-    "timeoutMs": {
+    "timeout": {
       "minimum": 1,
+      "description": "Seconds to wait before the command moves to the background. Default 120, maximum 600.",
       "type": "integer"
     },
-    "cwd": {
-      "minLength": 1,
-      "maxLength": 4096,
-      "type": "string"
-    },
     "background": {
+      "description": "Start in the background and return at once. For servers and watchers.",
       "type": "boolean"
-    },
-    "timeoutToBackground": {
-      "type": "boolean"
-    },
-    "persistent": {
-      "type": "boolean"
-    },
-    "shell": {
-      "anyOf": [
-        {
-          "const": "bash",
-          "type": "string"
-        },
-        {
-          "const": "zsh",
-          "type": "string"
-        },
-        {
-          "const": "pwsh",
-          "type": "string"
-        }
-      ]
-    },
-    "sessionId": {
-      "minLength": 1,
-      "type": "string"
     }
   },
   "required": [

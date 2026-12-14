@@ -107,7 +107,7 @@ it('lets the session owner stop an agent job through RPC while other principals,
     })
     tool.sandbox.openProcess = openProcess
 
-    const agent = await jobs.openTerminal(tool, 'bash')
+    const agent = await jobs.start('sleep 600', tool)
     const opened = await owner.control({ operation: 'open', commandId: 'open' })
     const human = (opened as { result: { output: { id: string; owner: string } } }).result.output
     expect(human.owner).toBe('human')

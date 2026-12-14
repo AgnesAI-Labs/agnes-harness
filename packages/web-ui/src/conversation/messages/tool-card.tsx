@@ -12,10 +12,11 @@ import { ToolOutput } from './tool-output.js'
 import { toolStep } from './tool-step.js'
 import { WebSourceList, webSources } from './web-sources.js'
 
-// A shell result ends with `[exit N]`. When the projection marks that call failed, N says why: a
+// A shell result ends with `[exit N in Xs]` (`[exit N]` in sessions recorded before that). When the projection marks that call failed, N says why: a
 // nonzero exit is the command's own answer, and what it printed is its output, not an error report.
 // A result cut before its last line has no marker and keeps the general wording.
-export const SHELL_EXIT = /\n?\[exit (-?\d+)\](?: \[output truncated by sandbox\])?\s*$/
+export const SHELL_EXIT =
+  /\n?\[exit (-?\d+)(?:, ended by \w+)?(?: in [\d.]+s)?\](?: \[output truncated by sandbox\])?\s*$/
 
 /** How a tool call's outcome is named and its result introduced, for the card and its detail. */
 export function toolOutcome(

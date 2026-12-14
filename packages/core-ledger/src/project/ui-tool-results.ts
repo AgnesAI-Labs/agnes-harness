@@ -49,7 +49,7 @@ export function applyToolResultEvent(
   // A failed child is an error result that still created a child: it names the child, a refusal
   // before creation does not. The delegation card follows the child, not the result's success.
   if (
-    node.name === 'subagent_spawn' &&
+    node.name === 'agent' &&
     details &&
     typeof details === 'object' &&
     !Array.isArray(details) &&

@@ -9,11 +9,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { type FakeToolContextOpts, fakeToolContext } from '../../../testkit/tool-context.js'
 import { fileChangeReceipt } from '../src/file-change.js'
 import { withFileLock } from '../src/guards/mutation-queue.js'
-import { MAX_OBSERVED_ENTRIES } from '../src/guards/observed.js'
+import { MAX_OBSERVED_ENTRIES, noteShellActivity } from '../src/guards/observed.js'
 import { TOOLS_CORE } from '../src/index.js'
 import { createEditTool, editTool } from '../src/tools/edit.js'
 import { MAX_READ_BYTES, readTool } from '../src/tools/read.js'
-import { createShellTool } from '../src/tools/shell.js'
 import { createWriteTool, writeTool } from '../src/tools/write.js'
 
 // What a session has seen of a file is kept per session key for the life of the process, so every
@@ -834,13 +833,10 @@ describe('write refuses to replace a file that changed after it was read', () =>
   it('refuses both preplanned writes after a shell change until the next request reads the file', async () => {
     const { a } = twoSessions(base)
     const write = TOOLS_CORE.find((tool) => tool.name === 'write')!
-    const shell = createShellTool()
     await read(a)
-    a.exec = async () => {
-      put(a, 'updated')
-      return { code: 0, stdout: '', stderr: '', truncated: false }
-    }
-    expect((await shell.execute({ command: 'fixture' }, a)).isError).toBeFalsy()
+    // What a shell call leaves behind: a changed file and the note that a command ran.
+    put(a, 'updated')
+    noteShellActivity(a.session.key)
     const registry = new ToolRegistry()
     const results: ToolResult[] = []
     const owner = {
@@ -921,12 +917,8 @@ describe('write refuses to replace a file that changed after it was read', () =>
     async (external) => {
       const ctx = ctxOf({ files: { 'shared.txt': base }, outputMaxBytes: 4096 })
       await read(ctx)
-      const shell = createShellTool()
-      ctx.exec = async () => {
-        put(ctx, external)
-        return { code: 0, stdout: '', stderr: '', truncated: false }
-      }
-      await shell.execute({ command: 'fixture' }, ctx)
+      put(ctx, external)
+      noteShellActivity(ctx.session.key)
       for (const proposed of ['first', 'retry']) {
         const result = await overwrite(ctx, proposed)
         expect(result.details).toMatchObject({ code: 'FS_STALE_VERSION' })

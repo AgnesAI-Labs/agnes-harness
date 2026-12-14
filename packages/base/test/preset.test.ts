@@ -125,9 +125,10 @@ describe('every key the kernel reads is spelled the way the kernel spells it', (
     expect(fromDoc).toEqual({
       ...fromNothing,
       isolation: 'worktree',
+      maxFanOut: 4,
       tools: {
         ...fromNothing.tools,
-        timeouts: { shell: 600000, job_output: 310000 },
+        timeouts: { shell: 600000 },
       },
     })
   })

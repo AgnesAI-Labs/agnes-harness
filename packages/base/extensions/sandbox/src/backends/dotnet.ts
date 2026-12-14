@@ -39,5 +39,16 @@ export function seatbeltBuildCommand(argv: string[]): string[] {
     /\bdotnet\s+(?:build|msbuild|restore)\b/.test(source)
   )
     return [file, verb, shellFunction + source, ...argv.slice(3)]
+  // The host's shell expansion is `sh -c <pick bash or sh> <command>`: the command is `$0` there.
+  const command = argv[3]
+  if (
+    file &&
+    /(?:^|\/)sh$/.test(file) &&
+    verb === '-c' &&
+    argv.length === 4 &&
+    command &&
+    /\bdotnet\s+(?:build|msbuild|restore)\b/.test(command)
+  )
+    return [file, verb, source as string, shellFunction + command]
   return argv
 }

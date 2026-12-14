@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getApiKeyProvider } from '@agnes/ai'
 import { fakeModel, ScriptedProvider } from '@agnes/ai/testkit'
-import { subagentCollectTool, subagentForkTool, subagentSpawnTool } from '@agnes/base'
+import { agentTool } from '@agnes/base'
 import { createWorkspaceInvocationPort, Kernel, presetDefaults } from '@agnes/core'
 import {
   defaultLoops,
@@ -134,23 +134,12 @@ function kernel(
   })
 }
 
-const worktrees = {
-  create: async () => ({ skipped: 'not-git' as const }),
-  finish: async () => ({ action: 'removed' as const }),
-}
-const spawnDeps = {
-  limits: { maxDepth: 2, maxFanOut: 4, isolation: 'shared' as const },
-  worktrees,
-}
-
 function addSubagentTools(k: ReturnType<typeof Kernel.create>): void {
-  k.tools.add(subagentForkTool, { source: 'agnes/subagent', trust: 'builtin' })
-  k.tools.add(subagentSpawnTool(spawnDeps), { source: 'agnes/subagent', trust: 'builtin' })
-  k.tools.add(subagentCollectTool(spawnDeps), { source: 'agnes/subagent', trust: 'builtin' })
+  k.tools.add(agentTool, { source: 'agnes/subagent', trust: 'builtin' })
 }
 
-describe('real subagent tools on sqlite', () => {
-  it('captures createTestHost assemble failure on this Node and drives fork/spawn/collect tools', async () => {
+describe('real agent tool on sqlite', () => {
+  it('captures createTestHost assemble failure on this Node and drives the agent tool', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'agnes-entry-host-'))
     dirs.push(dataDir)
     let hostError = ''
@@ -172,7 +161,7 @@ describe('real subagent tools on sqlite', () => {
       dirs.push(dir)
       const dbFile = join(dir, 'sessions.db')
 
-      const limited = fakeProvider([toolTurn('subagent_fork', { question: 'go' }), textTurn('parent')])
+      const limited = fakeProvider([toolTurn('agent', { task: 'go' }), textTurn('parent')])
       const storage0 = createSqliteStorage({ file: dbFile, tablesDir: join(dir, 'tables-0') })
       const k0 = kernel(storage0, limited, {
         ...presetDefaults(),
@@ -188,60 +177,37 @@ describe('real subagent tools on sqlite', () => {
         cwd: '/w',
         writerRunId: 'r0',
       })
-      await parent0.enqueue('next-turn', { content: [{ type: 'text', text: 'fork' }], actor })
+      await parent0.enqueue('next-turn', { content: [{ type: 'text', text: 'delegate' }], actor })
       expect(await parent0.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject({
         reason: 'completed',
       })
-      const forkResult = (await parent0.scan({ type: 'tool/result', limit: 5 }))[0]?.data as
+      const refused = (await parent0.scan({ type: 'tool/result', limit: 5 }))[0]?.data as
         | { isError?: boolean }
         | undefined
-      expect(forkResult?.isError).toBe(true)
-      expect(JSON.stringify(forkResult)).toContain('E_CHILD_LIMIT')
+      expect(refused?.isError).toBe(true)
+      expect(JSON.stringify(refused)).toContain('E_CHILD_LIMIT')
       expect(await parent0.scan({ type: 'approval/asked', limit: 5 })).toEqual([])
       expect(await storage0.listByParent('parent')).toEqual([])
       expect(limited.requests.length).toBe(2)
       log.push(`pass ${pass} over-limit providerCalls=${limited.requests.length} children=0`)
       await k0.close()
 
-      const nobudget = fakeProvider([toolTurn('subagent_fork', { question: 'go' }), textTurn('parent')])
-      const storageB = createSqliteStorage({ file: join(dir, 'nb.db'), tablesDir: join(dir, 'tables-b') })
-      const kB = kernel(storageB, nobudget, {
+      const liveDb = join(dir, 'live.db')
+      const tables = join(dir, 'tables-live')
+      // A preset that never names tree_budget_credits defaults instead of refusing (see
+      // factory.ts's DEFAULT_TREE_BUDGET_CREDITS), so the child starts.
+      const spawnP = fakeProvider([
+        toolTurn('agent', { task: 'later' }),
+        textTurn('parent-ok'),
+        textTurn('child-live'),
+      ])
+      const storage1 = createSqliteStorage({ file: liveDb, tablesDir: tables })
+      const k1 = kernel(storage1, spawnP, {
         ...presetDefaults(),
         treeBudgetCredits: null,
         generationLimit: 2,
         maxFanOut: 4,
       })
-      addSubagentTools(kB)
-      const parentB = await kB.session('parent', {
-        ...workspaceSessionOptions('parent'),
-        actor,
-        resolvedProfileHash: 'h1',
-        cwd: '/w',
-        writerRunId: 'rb',
-      })
-      // A preset that never names tree_budget_credits now defaults instead of refusing (see
-      // factory.ts's DEFAULT_TREE_BUDGET_CREDITS), so the fork succeeds: the child runs its own
-      // turn (consuming the next scripted response as its own text) and the parent's tool/result
-      // carries the child's final text, not an error.
-      await parentB.enqueue('next-turn', { content: [{ type: 'text', text: 'fork' }], actor })
-      await parentB.run({ until: 'turn-end', signal: new AbortController().signal })
-      expect(
-        ((await parentB.scan({ type: 'tool/result', limit: 5 }))[0]?.data as { isError?: boolean })?.isError,
-      ).toBe(false)
-      expect(await storageB.listByParent('parent')).toHaveLength(1)
-      expect(nobudget.requests.length).toBe(3)
-      log.push(`pass ${pass} default-budget providerCalls=${nobudget.requests.length} children=1`)
-      await kB.close()
-
-      const liveDb = join(dir, 'live.db')
-      const tables = join(dir, 'tables-live')
-      const spawnP = fakeProvider([
-        toolTurn('subagent_spawn', { task: 'later', isolation: 'shared' }),
-        textTurn('parent-ok'),
-        textTurn('child-live'),
-      ])
-      const storage1 = createSqliteStorage({ file: liveDb, tablesDir: tables })
-      const k1 = kernel(storage1, spawnP)
       addSubagentTools(k1)
       const parent1 = await k1.session('parent', {
         ...workspaceSessionOptions('parent'),
@@ -253,30 +219,24 @@ describe('real subagent tools on sqlite', () => {
       await parent1.enqueue('next-turn', { content: [{ type: 'text', text: 'spawn' }], actor })
       await parent1.run({ until: 'turn-end', signal: new AbortController().signal })
       const spawned = (await parent1.scan({ type: 'tool/result', limit: 5 }))[0]?.data as
-        | { isError?: boolean; content?: Array<{ text?: string }> }
+        | { isError?: boolean; content?: Array<{ text?: string }>; structured?: { taskId?: string } }
         | undefined
       expect(spawned?.isError).toBe(false)
-      // This fixture offers spawn/fork/collect, so the unavailable list tool must not be suggested.
-      expect(spawned?.content?.[0]?.text).toContain('Keep the task reference for follow-up')
-      expect(spawned?.content?.[0]?.text).not.toContain('Use subagent_list')
-      // The same backend catalog exposed by subagent_list, rather than parsing a UI receipt.
+      const taskId = spawned?.structured?.taskId
+      expect(spawned?.content?.[0]?.text).toContain(`started child agent ${taskId}.`)
       const children = await parent1.d.children.list?.()
       expect(children).toHaveLength(1)
       const childKey = children?.[0]?.id
       if (!childKey) throw new Error('child catalog did not return a handle')
+      // The model is handed the task id, never the child's session key.
       expect(spawned?.content?.[0]?.text).not.toContain(childKey)
       expect(childKey.includes('/')).toBe(true)
       log.push(`pass ${pass} spawned ${childKey}`)
       await k1.close()
 
-      const collectP = fakeProvider([
-        toolTurn('subagent_collect', { childKey, wait: false }),
-        textTurn('collected'),
-        toolTurn('subagent_collect', { childKey: 'missing-child', wait: false }),
-        textTurn('unknown'),
-      ])
+      const followP = fakeProvider([toolTurn('agent', { task: 'more', id: 't999' }), textTurn('unknown')])
       const storage2 = createSqliteStorage({ file: liveDb, tablesDir: tables })
-      const k2 = kernel(storage2, collectP)
+      const k2 = kernel(storage2, followP)
       addSubagentTools(k2)
       const parent2 = await k2.session('parent', {
         ...workspaceSessionOptions('parent'),
@@ -285,21 +245,16 @@ describe('real subagent tools on sqlite', () => {
         cwd: '/w',
         writerRunId: 'r1',
       })
-      await parent2.enqueue('next-turn', { content: [{ type: 'text', text: 'collect' }], actor })
-      await parent2.run({ until: 'turn-end', signal: new AbortController().signal })
-      const results = (await parent2.scan({ type: 'tool/result', limit: 10 })).map(
-        (row) => row.data as { isError?: boolean; details?: { childKey?: string } },
-      )
-      expect(results[0]?.details?.childKey ?? childKey).toBe(childKey)
-      expect(results[0]?.isError).not.toBe(true)
       await parent2.enqueue('next-turn', { content: [{ type: 'text', text: 'missing' }], actor })
       await parent2.run({ until: 'turn-end', signal: new AbortController().signal })
       const missing = (await parent2.scan({ type: 'tool/result', order: 'desc', limit: 1 }))[0]?.data as
-        | { isError?: boolean }
+        | { isError?: boolean; content?: Array<{ text?: string }> }
         | undefined
       expect(missing?.isError).toBe(true)
-      expect(await storage2.existsSession('missing-child')).toBe(false)
-      log.push(`pass ${pass} unknown collect created=${await storage2.existsSession('missing-child')}`)
+      // The reopened session still names the child it started before the restart.
+      expect(missing?.content?.[0]?.text).toContain(`Child agents in this session: ${taskId}.`)
+      expect(await storage2.listByParent('parent')).toHaveLength(1)
+      log.push(`pass ${pass} unknown id children=${(await storage2.listByParent('parent')).length}`)
       await k2.close()
     }
     const entryLog = process.env.AGNES_ENTRY_LOG

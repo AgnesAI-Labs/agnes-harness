@@ -106,7 +106,7 @@ export function laneCScenes(kit: Kit): Scene[] {
       ['Collect the findings', 'in_progress'],
       ['Write the summary', 'pending'],
     ]),
-    tool(3, 'subagent_spawn', 'running', 'spawned', {
+    tool(3, 'agent', 'running', 'spawned', {
       delegatedRole: { ref: 'agnes/base#reviewer', title: { en: 'Reviewer', 'zh-CN': '审阅者' } },
       delegatedTask: {
         childKey: 'child-1',

@@ -585,7 +585,7 @@ it('keeps installed cards, jobs and children visible when settled process histor
       ],
     },
     { ...tool('completed'), id: 'jobs', name: 'job_output', resultPreview: 'job-a: running' },
-    { ...tool('completed'), id: 'children', name: 'subagent_list', resultPreview: 'child-a completed' },
+    { ...tool('completed'), id: 'children', name: 'agent', resultPreview: 'started child agent t1.' },
     {
       kind: 'approval',
       id: 'approval',
