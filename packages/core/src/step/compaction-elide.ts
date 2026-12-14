@@ -1,7 +1,7 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import { isHarnessNote } from '@agnes/protocol'
 import { estimateTokens } from '../execution/model-tokens.js'
 import { callArgsTokens, nodeTokens } from '../execution/turn/compaction-summary.js'
 import { disposableReceipt } from '../execution/turn/summary-fidelity.js'

@@ -1,7 +1,7 @@
 import { MemoryJournal } from '@agnes/daemon-foundation/local/ports'
 import { expect, it, vi } from 'vitest'
 import { commandBinding } from '../src/local/command-binding.js'
-import { openTestHost } from './host.js'
+import { inputs, openTestHost } from './host.js'
 
 it('recovers a channel submission interrupted before its inbox write', async () => {
   const h = await openTestHost()
@@ -33,7 +33,7 @@ it('recovers a channel submission interrupted before its inbox write', async () 
     expect(await submit('steer')).toMatchObject({ result: { replayed: true } })
     await vi.waitFor(async () => {
       const core = h.host.kernel.get(sessionId)!
-      expect(await core.scan({ type: 'user/message', limit: 10 })).toMatchObject([{ data: { commandId } }])
+      expect(await inputs(core)).toMatchObject([{ data: { commandId } }])
     })
   } finally {
     await ep.close()

@@ -4,6 +4,7 @@ import { inboxDeliveredByEvent } from '@agnes/core-ledger/log/delivery-marker'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { type Actor, type ContentBlock, MAX_FRAME_BYTES } from '@agnes/protocol'
+import { pendingContextEvent } from '../execution/turn/context-entries.js'
 import { commitSessionAttachments } from '../request/attachment-admission.js'
 import { validateQueuedImages } from '../request/user-message-images.js'
 import { claimedInputEvents, inboxDeliveredBy } from '../step/delivery-marker.js'
@@ -158,11 +159,14 @@ export class SessionControls {
           : op.phase.kind === 'checkpoint'
             ? withPhase(op, { ...op.phase, continuation: 'need_assistant', ...skip })
             : op
+      // What the conversation has not been told about the session comes before the user's words.
+      const context = this.s.turn ? await pendingContextEvent(this.s, this.s.turn) : undefined
       await this.s.d.log.append(
         [
           inboxEvent(this.s.lane, this.s.d.actor, {
             items: inbox.items.filter((candidate) => candidate.itemId !== item.itemId),
           }),
+          ...(context ? [context] : []),
           ...(await claimedInputEvents(this.s, item, this.s.lane)),
           // The full item lets a cold resume hand it back until a checkpoint confirms its consumption.
           this.fact('steer', 'delivered', item.actor, { itemId: item.itemId, item: structuredClone(item) }),

@@ -15,8 +15,10 @@ import { defaultLoopFactory } from '@agnes/loop-default'
 import type { Provider } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { ToolRegistry } from '../../src/registry/tools.js'
+import { UNTRUSTED_RULE_SECTION } from '../../src/request/envelope.js'
+import type { PinnedSystemPrompt } from '../../src/request/system-prompt.js'
 import type { EnqueueMsg } from '../../src/step/inbox.js'
-import { type SessionDeps, SessionImpl } from '../../src/step/session.js'
+import { type HookPort, noopHooks, type SessionDeps, SessionImpl } from '../../src/step/session.js'
 import { fencedFs, testFsPolicy } from '../../testkit/fenced-fs.js'
 import { fakeProvider, textTurn, toolTurn } from './fake-provider.js'
 import { fakeSeams } from './fake-seams.js'
@@ -58,6 +60,29 @@ export function testWorkspaceInvocation(
     release: () => undefined,
   }))
 }
+/**
+ * The system prompt of a session opened here. Core adds no text of its own to a request, so without
+ * one a test session would send an empty system prompt, which no product session does. The two
+ * sections keep the size the cases that count tokens were written against.
+ */
+export const FIXTURE_SYSTEM_PROMPT: PinnedSystemPrompt = {
+  config: {},
+  provider: {
+    id: 'fixture.system-prompt',
+    version: '1.0.0',
+    defaults: () => [
+      { ...UNTRUSTED_RULE_SECTION },
+      {
+        id: 'fixture:tool-recovery',
+        order: 0,
+        source: 'fixture',
+        text: 'When a tool rejects arguments, use its field-specific correction hint for a bounded retry. If it is disabled for this turn, stop calling it and reach the goal another way with the tools that remain. State material limitations honestly and never claim a failed operation succeeded.',
+      },
+    ],
+    compose: (_config, sections) => [...sections],
+  },
+}
+
 export const noTimers = { setTimeout: () => 0, clearTimeout: () => undefined }
 
 const meta = {
@@ -147,6 +172,17 @@ export const immediateTimers = {
   clearTimeout: () => undefined,
 }
 
+/** Hooks that state nothing; a case that replaces `context` is previewed with its replacement. */
+function quietHooks(): HookPort {
+  const hooks: HookPort = {
+    ...noopHooks,
+    context: async () => [],
+    freezeContext: () => ({ check: () => undefined, context: (base) => hooks.context(base) }),
+    hasRequestTransform: () => false,
+  }
+  return hooks
+}
+
 export async function openSession<S extends StorageAdapter & ChildControlStore = MemoryStorage>(
   over: Partial<SessionDeps> & {
     provider: Provider
@@ -162,6 +198,8 @@ export async function openSession<S extends StorageAdapter & ChildControlStore =
     clock?: () => number
     fsOps?: FsOps
     approvalGrants?: ApprovalGrantsPort
+    /** State the session context as a real session does; off by default. */
+    sessionContext?: boolean
   },
 ) {
   const storage = over.storage ?? new MemoryStorage()
@@ -194,7 +232,7 @@ export async function openSession<S extends StorageAdapter & ChildControlStore =
     workspaceInvocation,
     ...(over.approvalGrants ? { approvalGrants: over.approvalGrants } : {}),
   })
-  const { fsOps: _fsOps, approvalGrants: _grants, ...sessionOver } = over
+  const { fsOps: _fsOps, approvalGrants: _grants, sessionContext: _context, ...sessionOver } = over
   const registry = over.registry ?? new ToolRegistry()
   const session = new SessionImpl({
     loopFactory: defaultLoopFactory,
@@ -222,6 +260,10 @@ export async function openSession<S extends StorageAdapter & ChildControlStore =
     netFetch: async () => new Response(''),
     logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
     timers: noTimers,
+    systemPrompt: FIXTURE_SYSTEM_PROMPT,
+    // A session opened here states no session context, so a case about something else sees only its
+    // own messages. `session-context.test.ts` passes `sessionContext` to get what a real session says.
+    hooks: over.sessionContext ? noopHooks : quietHooks(),
     ...sessionOver,
   })
   await session.start()

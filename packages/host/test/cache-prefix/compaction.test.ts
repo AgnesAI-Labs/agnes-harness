@@ -1,4 +1,3 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { closeSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +6,7 @@ import { fakeModel } from '@agnes/ai/testkit'
 import { operations as codeOperations } from '@agnes/code'
 import { CompactionRunner } from '@agnes/core'
 import type { HookPayloadMap } from '@agnes/extension-api'
+import { isHarnessNote } from '@agnes/protocol'
 import { createPrivateDirectorySync, createPrivateFileSync } from '@agnes/system-node'
 import { describe, expect, it } from 'vitest'
 import {
@@ -275,9 +275,7 @@ describe('real provider wire compaction prefix', () => {
             const nodes = payload.getSurface()
             const first = nodes.findLastIndex(
               (node, index) =>
-                node.type === 'user/message' &&
-                !isHarnessNote(node.messageKind) &&
-                index < nodes.length - 1,
+                node.type === 'user/message' && !isHarnessNote(node.messageKind) && index < nodes.length - 1,
             )
             const start = nodes[first]
             const end = nodes.at(-2)

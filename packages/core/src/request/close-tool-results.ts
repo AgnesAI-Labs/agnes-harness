@@ -2,10 +2,6 @@ import type { Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { RequestMessage } from './mint.js'
 
-/** The user line placed between a summary and an assistant message that directly follows it. */
-const SUMMARY_BRIDGE_TEXT =
-  '[harness] Earlier context was compacted into the summary above; the current turn continues.'
-
 export type ToolCallOrderEntry = {
   readonly assistantSeq: Seq
   readonly toolUseId: string
@@ -40,14 +36,6 @@ export function closeToolResultMessages(
   for (let k = 0; k < surface.length; k++) {
     const node = surface[k]
     if (node === undefined) continue
-    if (node.kind === 'summary' && surface[k + 1]?.kind === 'assistant') {
-      messages.push(render(node), {
-        role: 'user',
-        seq: 0,
-        content: [{ type: 'text', text: SUMMARY_BRIDGE_TEXT }],
-      })
-      continue
-    }
     if (node.kind !== 'assistant' || !owners.has(node.seq)) {
       messages.push(render(node))
       continue

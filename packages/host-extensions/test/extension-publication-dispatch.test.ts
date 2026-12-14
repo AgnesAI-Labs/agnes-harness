@@ -242,7 +242,6 @@ describe('extension publication dispatch', () => {
       surface: () => [],
       surfaceDigest: () => ({ nodes: 0, tokensEstimate: 0 }),
       verifierTier: () => 0,
-      contextOverflow: () => {},
       compactPlanIgnored: () => {},
     })
     const release = deferred(),

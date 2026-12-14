@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fakeModel } from '@agnes/ai/testkit'
-import { operations as codeOperations } from '@agnes/code'
+import { operations as codeOperations, systemPromptPlugin } from '@agnes/code'
+import { normalizePluginExport } from '@agnes/plugin-runtime/host'
 import { createPrivateDirectorySync, createPrivateFileSync } from '@agnes/system-node'
 import { describe, expect, it } from 'vitest'
 import {
@@ -53,7 +54,25 @@ describe('cross-session wire prefix', () => {
       const { host } = await createTestHost({
         dataDir,
         packageDirs: { '@agnes/base': baseDir },
-        packages: { '@agnes/code': { operations: codeOperations } },
+        packages: {
+          '@agnes/code': {
+            operations: codeOperations,
+            // The system prompt comes from this plugin, as in a packaged host.
+            plugins: [
+              {
+                declaration: {
+                  id: 'system-prompt:default',
+                  export: 'systemPromptPlugin',
+                  apiRange: '^5.0.0',
+                  inject: ['providers'],
+                  runtime: 'in-process',
+                  default: true,
+                },
+                entry: normalizePluginExport(systemPromptPlugin),
+              },
+            ],
+          },
+        },
         disableSessionTitle: true,
         profileInputs: {
           user: {
@@ -95,9 +114,9 @@ describe('cross-session wire prefix', () => {
         expect(before.system.length).toBeGreaterThan(2)
         expect(before.tools === after.tools).toBe(true)
         expect(before.system === after.system).toBe(true)
-        expect(sharedPrefix(first, second).breakAt).toMatch(/^(?:messages|input)\[/u)
-        expect(JSON.stringify(first.body)).toContain('wire-session-one')
-        expect(JSON.stringify(second.body)).toContain('wire-session-two')
+        // No message names its session: the same question in the same workspace renders the same
+        // tools, system and messages to the last byte.
+        expect(sharedPrefix(first, second).breakAt).toBeNull()
       } finally {
         await host.close()
       }

@@ -1,4 +1,5 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
+import { release } from 'node:os'
 import { join } from 'node:path'
 import type { Enforcement, PlatformSeam } from '@agnes/core'
 import type { PlatformSnapshot } from '@agnes/host-common/profile/types'
@@ -113,6 +114,7 @@ export function createPosixPlatform(): PlatformBackend {
     snapshot: () => ({
       os,
       arch: process.arch,
+      release: release(),
       capabilities: Object.fromEntries(CAPABILITY_IDS.map((id) => [id, caps[id].level])),
     }),
     sandboxProbed: () => sandboxProbed,

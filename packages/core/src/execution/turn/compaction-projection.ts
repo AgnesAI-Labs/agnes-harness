@@ -10,25 +10,20 @@ import { planDisclosure } from '../../request/assembly-snapshot.js'
 import { attachmentSurface } from '../../request/attachment-surface.js'
 import { freezeContextHistory } from '../../request/context-history.js'
 import { bindWire } from '../../request/context-send.js'
-import type { Merged, PromptSection } from '../../request/contribute.js'
+import type { Merged } from '../../request/contribute.js'
 import {
   type DeriveInput,
   deriveRequest,
-  HOOK_CONTEXT_PREFIX,
   remintRequestWithMaxTokens,
   SKILL_LOADED_PREFIX,
 } from '../../request/derive.js'
-import { renderDurableSections } from '../../request/durable-context.js'
-import { wrapNoteData } from '../../request/envelope.js'
 import { experienceNotes, experienceStamp, messageText, stampChanged } from '../../request/experience.js'
-import { historyLocationNote } from '../../request/history-locations.js'
 import { checkRequestBytes, fundedOutputLimit, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { projectionStamp, projectionSurfaceStamp } from '../../request/projected-primary.js'
-import { pendingHookData, REQUEST_HOOK_DATA_HEADER } from '../../request/render-history.js'
+import type { ContextEntry } from '../../request/session-context.js'
 import { structuredBlocks } from '../../request/structured-history.js'
 import { toProviderRequest } from '../../request/to-provider.js'
-import { approvalGrantView } from '../../step/approval-grant-view.js'
 import {
   attemptProviderCount,
   calibrationFingerprint,
@@ -36,16 +31,11 @@ import {
 } from '../../step/calibrate.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import { identityContext, identityRequest, type SessionImpl } from '../../step/session.js'
-import { activeSessionRules, prepareSessionRules } from '../../step/session-rules.js'
+import { prepareSessionRules } from '../../step/session-rules.js'
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
 import { turnView } from '../../step/turn-view.js'
-import {
-  assembleRequestPrefix,
-  estimateTokens,
-  preparePrimaryHookContext,
-  resolveModel,
-  turnLanguage,
-} from './inference.js'
+import { statedContextEntries } from './context-entries.js'
+import { assembleRequestPrefix, resolveModel } from './inference.js'
 import { surfaceProducers } from './message-producers.js'
 import { progressCheckNote } from './progress-check.js'
 import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
@@ -99,15 +89,12 @@ export async function countStructuredWire(
 
 /** Freeze the same contribution, disclosure, media, runtime and note inputs used in primary assembly.
  * deriveRequest runs note deduplication and tool pairing anew for each candidate surface. */
-type SessionRules = readonly { text: string }[]
 export type PrimarySnapshot = {
   freshness(
     visible: readonly SurfaceNode[],
     history: Planning['history'],
     merged?: Merged,
   ): ReturnType<typeof planDisclosure>
-  /** The permission and session-rule notes for one surface, with the grants frozen here. */
-  durable(rules: SessionRules, visible: readonly SurfaceNode[]): PromptSection[]
   input: DeriveInput
   checkContext(): void
   routeStamp: string
@@ -126,7 +113,7 @@ export function checkProjectionHooks(s: SessionImpl) {
   const hooks = s.hooks
   const hasHooks =
     hooks.hasRequestTransform?.() ??
-    (hooks.beforeRequest !== identityRequest || hooks.context !== identityContext || !!hooks.refreshContext)
+    (hooks.beforeRequest !== identityRequest || hooks.context !== identityContext)
   if (
     s.d.operations.some((o) => o.slot === 'before-inference' || (o.contribute && o.replay !== 'safe')) ||
     hasHooks ||
@@ -154,11 +141,16 @@ export function inferenceAssembly(s: SessionImpl, surface: readonly SurfaceNode[
     if (s.hooks !== hooks) return budgetError('primary hooks changed')
     frozen?.check()
   }
-  const projectionHooks = { context: frozen?.context ?? identityContext }
-  const prefix = view.turn?.prefix
-  if (prefix && view.turn) {
-    delete view.turn.prefix
-    if (prefix.hooks === hooks) view.turn.prefix = { ...prefix, hooks: projectionHooks }
+  // What the hooks stated at the last foreground assembly stands in for running them here.
+  const stated = s.turn?.context
+  const projectionHooks = {
+    context:
+      stated?.hooks === hooks
+        ? async (base: readonly ContextEntry[]) => {
+            frozen?.check()
+            return statedContextEntries(stated, base)
+          }
+        : (frozen?.context ?? identityContext),
   }
   Object.defineProperties(view, {
     hooks: { value: projectionHooks },
@@ -227,14 +219,14 @@ function structuredPromptFacts<T extends object>(facts: T): T {
 
 export async function prepareProjectionContext(s: SessionImpl) {
   if (!s.hooks.hasContextHooks?.() && !s.d.memory) return 0
-  const { nonce } = s.turn!
   const history = await freezeContextHistory(s)
   await restoreToolDisclosure(s, history)
   await restoreToolArgumentRecovery(s)
   const { ctx } = inferenceAssembly(s, s.surface())
-  const text = await preparePrimaryHookContext(s, { ...ctx, session: s }, history)
-  const data = pendingHookData(s.surface(), text)
-  return data ? estimateTokens(REQUEST_HOOK_DATA_HEADER) + estimateTokens(wrapNoteData(nonce, data, 0)) : 0
+  // Takes the memory snapshot a later read-only projection reuses. Context entries the next request
+  // will state are part of that request's own count.
+  await assembleRequestPrefix(s, { ...ctx, session: s }, ctx.state!.meta.triggerSeq, history)
+  return 0
 }
 
 // A plain tool archive renders as a text locator and cannot occupy an image slot.
@@ -274,18 +266,7 @@ export async function freezePrimary(
   const { model } = ctx
   const routeStamp = calibrationRouteFingerprint(s, model)
   const { inlineImageModel, contract, modelInput } = freezeRequestModel(s, model)
-  const noteLanguage = await turnLanguage(view, view.turn!, op.meta.triggerSeq)
-  const grants = await approvalGrantView(view, ctx.disclosed)
-  const durable = (rules: SessionRules, visible: readonly SurfaceNode[]) =>
-    renderDurableSections(grants, rules, visible, noteLanguage)
-  const prefix = await assembleRequestPrefix(
-    view,
-    ctx,
-    op.meta.triggerSeq,
-    p.history,
-    'projection',
-    durable(await activeSessionRules(s), candidate),
-  )
+  const prefix = await assembleRequestPrefix(view, ctx, op.meta.triggerSeq, p.history, 'projection')
   const disclosure = (visible: readonly SurfaceNode[], history = p.history, merged = prefix.merged) =>
     planDisclosure(
       s,
@@ -335,7 +316,6 @@ export async function freezePrimary(
     surface,
     merged: structuredClone(prefix.merged),
     disclosed: [...offered],
-    hookData: prefix.untrustedContext,
     model,
     contract,
     nonce: t.nonce,
@@ -353,7 +333,6 @@ export async function freezePrimary(
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     ...(media?.requestMedia ? { media: media.requestMedia, mediaSessionKey: s.key } : {}),
     notes: [
-      { prefix: HOOK_CONTEXT_PREFIX, text: prefix.additionalContext, dedup: { kind: 'latest' } },
       ...(progress ? [progress] : []),
       ...(preloaded
         ? [
@@ -369,7 +348,6 @@ export async function freezePrimary(
   return {
     input,
     freshness: disclosure,
-    durable,
     checkContext,
     routeStamp,
     experience,
@@ -384,7 +362,6 @@ export async function renderPrimaryProjection(
   p: ProjectionPlan,
   surface: readonly SurfaceNode[],
   replacement?: StructuredSummaryV1,
-  rules?: SessionRules,
 ) {
   p.primary ??= await freezePrimary(s, p, p.surface)
   const frozen =
@@ -416,36 +393,13 @@ export async function renderPrimaryProjection(
   }
   const experience = await experienceNotes(s, nodes, frozen.experience)
   if (stampChanged(frozen.experience, s)) return budgetError('primary experience changed during projection')
-  // The cut can admit or withdraw session rules. Project the notes the replaced surface will carry.
-  const merged = rules
-    ? {
-        ...frozen.input.merged,
-        sections: [
-          ...frozen.input.merged.sections.filter(
-            (x) => x.source !== 'core' || !['core:permissions', 'core:session-rules'].includes(x.id),
-          ),
-          ...frozen.durable(rules, nodes),
-        ].sort((a, b) => a.order - b.order),
-      }
-    : frozen.input.merged
+  const merged = frozen.input.merged
   const assembly = frozen.freshness(nodes, history, merged)
-  const location =
-    assembly &&
-    (await historyLocationNote(
-      s,
-      history,
-      nodes,
-      s.op()!.meta.triggerSeq,
-      assembly.plan.offered,
-      assembly.deferred,
-      frozen.input.inlineImages?.model,
-    ))
   let derived = deriveRequest({
     ...frozen.input,
     merged,
     history,
     surface: nodes,
-    requestNotes: [...(frozen.input.requestNotes ?? []), ...(location ? [location] : [])],
     notes: [...(assembly ? [assembly.freshness] : []), ...(frozen.input.notes ?? []), ...experience],
     envelopeCache: replacement ? new Map(frozen.input.envelopeCache) : frozen.input.envelopeCache,
     envelopeNonceFor: (seq) =>
@@ -492,9 +446,8 @@ export async function primaryProjection(
   surface: readonly SurfaceNode[],
   replacement?: StructuredSummaryV1,
   purpose: 'send' | 'baseline' = 'send',
-  rules?: SessionRules,
 ) {
-  const projection = await renderPrimaryProjection(s, p, surface, replacement, rules)
+  const projection = await renderPrimaryProjection(s, p, surface, replacement)
   const { tokens, modelSnapshot, source } = await countStructuredWire(
     s,
     p,
@@ -558,7 +511,7 @@ export async function measureProjection(
       ...(minimum && !issued.requestHash ? { recovery: 'visible-minimum' } : {}),
     })
   const before = await primaryProjection(s, p, p.surface, undefined, 'baseline')
-  const { after: rules, event: evidence } = await prepareSessionRules(
+  const { event: evidence } = await prepareSessionRules(
     s,
     p.surface.filter((n) => selected.has(n.seq)),
   )
@@ -593,7 +546,6 @@ export async function measureProjection(
     ],
     summary,
     'send',
-    rules,
   )
   if (after.tokens > after.room)
     throw new CoreError('E_BUDGET', 'primary budget exceeded', { recovery: 'primary-window' })

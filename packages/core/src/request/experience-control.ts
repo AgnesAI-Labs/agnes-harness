@@ -1,6 +1,6 @@
-import { isHarnessNote } from '@agnes/protocol'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { HarnessEntry } from '@agnes/core-ledger/reduce/shapes'
+import { isHarnessNote } from '@agnes/protocol'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
 
 /**

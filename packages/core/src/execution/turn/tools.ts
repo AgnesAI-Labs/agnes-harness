@@ -75,7 +75,7 @@ import { channelResult, policyDenial, toolChannel } from './policy-denial.js'
 import { decideToolPolicy } from './policy-review.js'
 import { honouredPrefixes, prefixActivation, prefixCommand } from './prefix-approval.js'
 import { touchesAghConfig } from './preflight-paths.js'
-import { withRepeatReminder } from './repeat-reminder.js'
+import { noteRepeatedCall } from './repeat-reminder.js'
 import { boundOfferGuard, callImageInput, fixedRenderer, inheritOffer } from './request-offer.js'
 import { terminalDecisionRefusal } from './terminal-decision-refusal.js'
 import {
@@ -105,7 +105,6 @@ import {
 } from './tool-gate-contract.js'
 import {
   boundedDiagnostic,
-  receiptAttempt,
   reserveToolFrame,
   resultMetadata,
   toolResultRecords,
@@ -1550,16 +1549,8 @@ export async function approveAndExecute(
     const settledResult =
       marker.present && !deferred ? errorResult('invalid or unregistered deferred job') : finalResult
     // A deferred call has no result yet: it neither counts toward a repeat nor breaks one.
-    const recordedResult = deferred
-      ? settledResult
-      : withRepeatReminder(
-          s,
-          call.name,
-          call.args,
-          settledResult,
-          receiptAttempt(s, call.toolUseId),
-          s.preset.tools.outputMaxBytes,
-        )
+    if (!deferred) noteRepeatedCall(s, call.name, call.args, settledResult)
+    const recordedResult = settledResult
     if (marker.present && !deferred) failed = true
     const identifiedLoopCall = await hasLoopEffect(s, call)
     const settlement = {

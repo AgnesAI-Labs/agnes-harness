@@ -2,13 +2,12 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { testFsPolicy } from '@agnes/core/testkit'
-import type { HookContext } from '@agnes/extension-api'
 import { openLocalProcess } from '@agnes/host-infrastructure/adapters/process'
 import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createShellTool } from '../../tools-core/src/tools/shell.js'
-import { createStopTool, jobHooks } from '../src/index.js'
+import { createStopTool, type TaskReport, taskReport } from '../src/index.js'
 import { legacyProcess } from '../src/legacy-process.js'
 import { ShellJobs } from '../src/registry.js'
 
@@ -129,14 +128,11 @@ describe.skipIf(process.platform === 'win32')('shell commands as real processes'
 
   it('moves a command still running at the timeout to the background, delivers its result, and stops another with its children', async () => {
     const { jobs, ctx, run, stop } = shell('timeout')
-    const hooks = jobHooks(jobs)
-    const delivered = async () =>
-      (
-        await hooks.context(
-          {} as never,
-          { session: ctx.session, signal: ctx.signal } as unknown as HookContext,
-        )
-      ).untrustedContext
+    const reports: TaskReport[] = []
+    jobs.onTaskEnd = async (_session, job) => {
+      reports.push(taskReport(job))
+      return true
+    }
     try {
       const slow = await run({ command: 'echo start; sleep 2; echo finished; exit 4', timeout: 1 })
       const text = textOf(slow)
@@ -147,13 +143,15 @@ describe.skipIf(process.platform === 'win32')('shell commands as real processes'
       expect(slow.isError).toBeUndefined()
       // The log is a plain file that can be read while the task runs.
       expect(readFileSync(log, 'utf8')).toBe('start\n')
-      expect(await delivered()).toBeUndefined()
-      await vi.waitFor(async () => expect(await delivered()).toBeDefined(), { timeout: 5_000 })
-      expect(await delivered()).toMatch(
-        new RegExp(
-          `^<harness kind="task" id="t1" status="exited" exit="4" seconds="\\d+">\ncommand: echo start; sleep 2; echo finished; exit 4\nstart\nfinished\n\\[full output: ${log}\\]\n</harness>$`,
-        ),
-      )
+      expect(reports).toEqual([])
+      await vi.waitFor(() => expect(reports).toHaveLength(1), { timeout: 5_000 })
+      expect(reports[0]).toEqual({
+        id: 't1',
+        status: 'exited',
+        exit: 4,
+        seconds: expect.any(Number),
+        text: `command: echo start; sleep 2; echo finished; exit 4\nstart\nfinished\n[full output: ${log}]`,
+      })
       // A server: stop ends its whole process group and returns what it printed.
       const server = await run({
         command: 'echo $$; (trap "" HUP; sleep 300) & echo child:$!; wait',
@@ -170,7 +168,7 @@ describe.skipIf(process.platform === 'win32')('shell commands as real processes'
       await vi.waitFor(() => expect(() => process.kill(child, 0)).toThrow())
       expect(textOf(await stop('t2'))).toBe('t2 had already been stopped')
       // A stopped task's result was the stop; nothing more is delivered for it.
-      expect(await delivered()).not.toContain('id="t2"')
+      expect(reports.map((report) => report.id)).toEqual(['t1'])
       const unknown = await stop('t7')
       expect(unknown.isError).toBe(true)
       expect(textOf(unknown)).toBe('No task has the id "t7". No task is running.')

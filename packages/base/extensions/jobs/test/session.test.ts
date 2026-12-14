@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { HookEngine, SessionHookPort, ToolRegistry } from '@agnes/core'
+import { deliverTaskReport, HookEngine, SessionHookPort, ToolRegistry } from '@agnes/core'
 import {
   actor,
   fakeProvider,
@@ -15,7 +15,7 @@ import type { ProcessExit, ProcessOutput, ToolDef } from '@agnes/extension-api'
 import type { RequestBody } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
-import { jobHooks } from '../src/index.js'
+import { jobHooks, taskReport } from '../src/index.js'
 import { ShellJobs } from '../src/registry.js'
 import { runShellJob } from '../src/shell.js'
 
@@ -55,8 +55,10 @@ async function backgroundJob(jobs: ShellJobs, command = 'make world') {
   }
 }
 
-/** One turn of a session whose model follows `script`; the jobs context hook is registered unless told not to. */
+/** One turn of a session whose model follows `script`, wired to the jobs registry as the base package wires it. */
 async function runTurn(jobs: ShellJobs, script: Script[], tools: ToolDef[], o: { hook?: boolean } = {}) {
+  jobs.onTaskEnd = (session, job) =>
+    deliverTaskReport(session, { source: 'agnes/jobs', commandId: `task:${job.id}`, ...taskReport(job) })
   const registry = new ToolRegistry()
   for (const tool of tools) registry.add(tool, { source: 'agnes/jobs', trust: 'builtin' })
   const provider = fakeProvider(script)
@@ -76,7 +78,6 @@ async function runTurn(jobs: ShellJobs, script: Script[], tools: ToolDef[], o: {
       surface: () => [],
       surfaceDigest: () => ({ nodes: 0, tokensEstimate: 0 }),
       verifierTier: () => 0,
-      contextOverflow: () => undefined,
       compactPlanIgnored: () => undefined,
     })
   }
@@ -118,7 +119,7 @@ it('delivers a background task result with the very next request, once, as envel
     expect(job.id).toBe('t1')
     // Status, the end of the output and the file with all of it, inside the untrusted envelope.
     expect(notices(before)[0]).toMatch(
-      /<untrusted id="[^"]+" bytes="\d+"><harness kind="task" id="t1" status="exited" exit="0" seconds="\d+">\ncommand: make world\ncompiled 40 files\n\[full output: [^\n]*t1\.log\]\n<\/harness><\/untrusted/,
+      /^<harness kind="task" id="t1" status="exited" exit="0" seconds="\d+">\n<untrusted id="[^"]+" bytes="\d+">command: make world\ncompiled 40 files\n\[full output: [^\n]*t1\.log\]<\/untrusted id="[^"]+">\n<\/harness>$/,
     )
     // The request after the notice is the one before it plus the step in between, byte for byte:
     // nothing is repeated, cleared or re-sent while no other job has ended.
@@ -134,7 +135,7 @@ it('delivers a background task result with the very next request, once, as envel
   }
 })
 
-it('sends the same requests as a session without the hook while no background task has ended', async () => {
+it('states the shell entry and adds nothing else while no background task has ended', async () => {
   const run = async (hook: boolean) => {
     const jobs = new ShellJobs()
     try {
@@ -145,12 +146,14 @@ it('sends the same requests as a session without the hook while no background ta
       await jobs.dispose()
     }
   }
-  // Tool use ids are minted at random per session, and the derived hash covers them.
-  const comparable = (requests: RequestBody[]) =>
-    requests.map((request) =>
-      JSON.stringify({ ...request, derivedHash: '' }).replace(/"toolUseId":"[^"]*"/g, '"toolUseId":""'),
-    )
   const [withHook, without] = [await run(true), await run(false)]
   expect(withHook).toHaveLength(3)
-  expect(comparable(withHook)).toEqual(comparable(without))
+  // The session states its context once, before the first input, and the shell is part of it.
+  const stated = withHook.map((request) => texts(request).filter((text) => text.includes('\nshell: bash\n')))
+  expect(stated.map((found) => found.length)).toEqual([1, 1, 1])
+  expect(texts(withHook[0] as RequestBody)[0]).toBe(stated[0]?.[0])
+  expect(withHook.map((request) => request.messages.length)).toEqual(
+    without.map((request) => request.messages.length + 1),
+  )
+  expect(withHook.flatMap(notices)).toEqual([])
 })

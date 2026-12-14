@@ -151,7 +151,10 @@ export class SearchPassages {
       // Follow verified lane boundaries, not arithmetic on event numbers.
       // Ignore ambiguous, multi-block or truncated inputs and subsequent steers.
       if (view === this.caller) {
-        if (event.type === 'user/message' && !['context', 'notice'].includes((event.data as { kind?: string })?.kind ?? '')) {
+        if (
+          event.type === 'user/message' &&
+          !['context', 'notice'].includes((event.data as { kind?: string })?.kind ?? '')
+        ) {
           this.input = undefined
           const body = event.data as { content?: unknown[]; kind?: string }
           const text =

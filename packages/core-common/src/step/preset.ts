@@ -15,7 +15,6 @@ export type PresetView = {
   disclosure: 'standard' | 'hybrid' | 'code'
   model: {
     /** Omitted retains package defaults; an explicit empty list disables package prompt sections. */
-    promptSections?: readonly string[]
     systemPrompt?: import('@agnes/protocol').SystemPromptConfig
     route: Record<string, string>
     thinking: Partial<Record<string, ThinkingLevel>>
@@ -195,9 +194,6 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
               pick<import('@agnes/protocol').SystemPromptConfig>(raw, 'model.system_prompt', {}),
             ),
           }),
-      ...(get(raw, 'model.prompt_sections') === undefined
-        ? {}
-        : { promptSections: [...pick<string[]>(raw, 'model.prompt_sections', [])] }),
       route: pick(raw, 'model.route', d.model.route),
       thinking: pick(raw, 'model.thinking', d.model.thinking),
       id: pick(raw, 'model.id', d.model.id),

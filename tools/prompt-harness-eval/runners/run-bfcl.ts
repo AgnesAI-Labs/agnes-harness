@@ -273,7 +273,6 @@ async function runSingleBfclItem(
       ...basePreset.model,
       route: { primary: 'default' },
       id: { primary: modelCfg.model },
-      promptSections: ['persona', 'environment', 'tools-available', 'coding-doctrine'],
     },
   }
 

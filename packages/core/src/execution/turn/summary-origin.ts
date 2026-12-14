@@ -1,7 +1,7 @@
-import { isHarnessNote } from '@agnes/protocol'
 import type { SourceBlock } from '@agnes/core-common/context-pipeline'
 import type { Event } from '@agnes/core-common/types'
 import type { UserMessage } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 
 // A possible change warrants keeping its wording beside an earlier claim.
 // Only the summary verifier can decide whether it supersedes that claim.

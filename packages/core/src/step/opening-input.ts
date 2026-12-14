@@ -9,14 +9,25 @@ import { childInputActor, isUnattended } from './turn-restore.js'
  * plugin-managed session's first input, a child's first input carries its parent's, and each one
  * only takes capability away.
  */
+const HARNESS_KINDS: ReadonlySet<string> = new Set(['context', 'notice', 'task'])
+
 export const OPENING_INPUT_ATTRS = {
   experienceExcluded: { key: 'experience', value: 'excluded' },
   memoryWritesOff: { key: 'memoryWrites', value: 'off' },
 } as const
 
 async function openingAttrs(s: SessionImpl): Promise<Record<string, unknown> | undefined> {
-  const [first] = await s.scan({ type: 'user/message', lane: s.lane, limit: 1 })
-  return (first?.actor as { attrs?: Record<string, unknown> } | undefined)?.attrs
+  // The harness writes the session context before the first input; the opening input is the first
+  // message that is someone's input.
+  let fromSeq = 0
+  for (;;) {
+    const rows = await s.scan({ type: 'user/message', lane: s.lane, fromSeq, limit: 16 })
+    const first = rows.find((row) => !HARNESS_KINDS.has((row.data as { kind?: string }).kind ?? ''))
+    if (first) return (first.actor as { attrs?: Record<string, unknown> } | undefined)?.attrs
+    const last = rows.at(-1)
+    if (!last) return undefined
+    fromSeq = last.seq + 1
+  }
 }
 
 export async function openedWith(

@@ -221,6 +221,8 @@ export type ProfileInputs = {
 export type PlatformSnapshot = {
   os: 'darwin' | 'linux' | 'win32'
   arch: string
+  /** The operating system's own version string, when the adapter read one. */
+  release?: string
   capabilities: Record<string, 'full' | 'partial' | 'unavailable'>
 }
 export type ResolveEnv = {

@@ -1,6 +1,6 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { artifactUri, toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import type { ToolDef } from '@agnes/extension-api'
+import { isHarnessNote } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it, vi } from 'vitest'
 import { settleToolGate, toolReview } from '../src/execution/turn/tool-gate-contract.js'
@@ -339,8 +339,8 @@ it('acknowledges only reminder sequences included in a delivery, even across ano
   race.mockRestore()
   await settleToolGate(session, 1)
   await settleToolGate(session, 1)
-  const notices = (await log.scan({ type: 'user/message', limit: 10 })).filter(
-    (row) => isHarnessNote((row.data as { kind?: string }).kind),
+  const notices = (await log.scan({ type: 'user/message', limit: 10 })).filter((row) =>
+    isHarnessNote((row.data as { kind?: string }).kind),
   )
   expect(notices.map((n) => n.sourceEventSeqs)).toEqual([[first.firstSeq], [second]])
 })

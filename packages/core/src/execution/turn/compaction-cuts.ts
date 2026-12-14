@@ -1,6 +1,6 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { CoreError } from '@agnes/core-common/types'
 import type { ContentBlock } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import { isRebuiltContextNote } from '../../request/derive.js'
 import type { SessionImpl } from '../../step/session.js'
 import type { Attempt } from './compaction-commit.js'

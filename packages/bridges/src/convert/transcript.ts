@@ -1,4 +1,3 @@
-import { isHarnessNote } from '@agnes/protocol'
 import type {
   AssistantMessage,
   ContentBlock,
@@ -7,6 +6,7 @@ import type {
   ToolResult,
   UserMessage,
 } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 
 export type TranscriptItem =
   | { kind: 'user'; text: string; images: number; seq: number }

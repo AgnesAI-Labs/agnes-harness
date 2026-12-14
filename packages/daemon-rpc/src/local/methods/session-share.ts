@@ -1,10 +1,10 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { homedir } from 'node:os'
 import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { projectTreeSpend, scanAll, scanPages } from '@agnes/host'
 import { redactSessionEvents } from '@agnes/observability'
 import {
   type EventEnvelope,
+  isHarnessNote,
   rpcError,
   type SessionIdParams,
   type ShareCreateParams,

@@ -1,7 +1,7 @@
-import { isHarnessNote } from '@agnes/protocol'
 import type { SourceBlock } from '@agnes/core-common/context-pipeline'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import type { UserMessage } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import { promptLanguage, promptProse } from '../../request/note-language.js'
 import type { Planning } from './structured-compaction.js'
 import { verifiedSourceText } from './summary-fidelity.js'

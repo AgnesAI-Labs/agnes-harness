@@ -507,7 +507,6 @@ describe('P4/P5 production Projection ports', () => {
       surface: () => [],
       surfaceDigest: () => ({ nodes: 0, tokensEstimate: 0 }),
       verifierTier: () => 0,
-      contextOverflow() {},
       compactPlanIgnored() {},
     })
     await h.session.enqueue('next-turn', {

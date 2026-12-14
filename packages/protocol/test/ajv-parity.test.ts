@@ -909,7 +909,7 @@ const HOOKS_DEFS: Record<string, TSchema> = {
   ResolvedToolCallPolicy: HooksGen.ResolvedToolCallPolicy,
   ExecutionDomain: HooksGen.ExecutionDomain,
   HookEvent: HooksGen.HookEvent,
-  PromptSection: HooksGen.PromptSection,
+  ContextEntry: HooksGen.ContextEntry,
   ResourceEntry: HooksGen.ResourceEntry,
   SurfaceDigest: HooksGen.SurfaceDigest,
   ApprovalRequest: HooksGen.ApprovalRequest,
@@ -6104,7 +6104,7 @@ const TOOLDEF_SAMPLES: Record<string, Sample> = {
 // hooks.json samples. The seven aliases reuse the sample of the definition they point at, so each
 // shape is described once. Every own definition carries a negative sitting one step outside a named
 // constraint rather than merely dropping a required key.
-const promptSectionOk: Json = { id: 's1', order: 0, text: 'hi' }
+const contextEntryOk: Json = { name: 'workspace', text: '/w' }
 const resourceEntryOk: Json = { id: 'r1', kind: 'skill', name: 'n', description: 'd' }
 const hookApprovalRequestOk: Json = {
   tool: 'shell',
@@ -6161,14 +6161,14 @@ const HOOKS_SAMPLES: Record<string, Sample> = {
     invalid: ['toolCall', 'registerCommand', 1],
     note: 'the sixteen event names are a closed enum; the negatives are a case variant, a non-member and a non-string',
   },
-  PromptSection: {
-    valid: promptSectionOk,
+  ContextEntry: {
+    valid: contextEntryOk,
     invalid: [
-      { ...promptSectionOk, order: -1 }, // boundary: one below minimum:0
-      { ...promptSectionOk, id: rep(65) }, // boundary: one over maxLength:64
-      { id: 's1', order: 0 }, // missing required text
+      { ...contextEntryOk, name: '' }, // boundary: one below minLength:1
+      { ...contextEntryOk, truncated: 'yes' }, // type
+      { name: 'workspace' }, // missing required text
     ],
-    note: 'one ordered chunk of the system prompt, which the context hook rewrites as a whole list',
+    note: 'one named fact of the session context; a file entry carries the file text',
   },
   ResourceEntry: {
     valid: resourceEntryOk,
@@ -6225,10 +6225,10 @@ const HOOKS_SAMPLES: Record<string, Sample> = {
     note: 'hand-written; `registered` is what the host already knows about, so a hook can avoid duplicating it',
   },
   ResourcesDiscoverReturn: {
-    valid: { resources: [resourceEntryOk], additionalContext: 'x' },
+    valid: { resources: [resourceEntryOk] },
     invalid: [
       { resources: [{ ...resourceEntryOk, kind: 'plugin' }] }, // the nested enum
-      { additionalContext: rep(8193) }, // boundary: one over maxLength:8192
+      { resources: 'all' }, // type
       { resources: [], extra: 1 }, // additionalProperties:false
     ],
     note: 'every field is optional: a transform hook that changes nothing returns an empty object',
@@ -6252,18 +6252,18 @@ const HOOKS_SAMPLES: Record<string, Sample> = {
     note: 'a directive hook: the only thing it may say is stop, and why',
   },
   ContextPayload: {
-    valid: { sections: [promptSectionOk], surfaceDigest: { nodes: 3, tokensEstimate: 40 } },
+    valid: { entries: [contextEntryOk], surfaceDigest: { nodes: 3, tokensEstimate: 40 } },
     invalid: [
-      { sections: [promptSectionOk] }, // missing required surfaceDigest
-      { sections: [{ ...promptSectionOk, order: -1 }], surfaceDigest: { nodes: 0, tokensEstimate: 0 } }, // the nested boundary
+      { entries: [contextEntryOk] }, // missing required surfaceDigest
+      { entries: [{ ...contextEntryOk, name: '' }], surfaceDigest: { nodes: 0, tokensEstimate: 0 } }, // the nested boundary
     ],
     note: 'carries the digest rather than the surface, which is fetched through a runtime call and cannot be serialised here',
   },
   ContextReturn: {
-    valid: { sections: [promptSectionOk] },
+    valid: { entries: [contextEntryOk] },
     invalid: [
-      { sections: [{ id: 's1', order: 0 }] }, // the nested section is missing text
-      { additionalContext: rep(8193) }, // boundary: one over maxLength:8192
+      { entries: [{ name: 'workspace' }] }, // the nested entry is missing text
+      { additionalContext: 'x' }, // additionalProperties:false
     ],
     note: 'hand-written',
   },

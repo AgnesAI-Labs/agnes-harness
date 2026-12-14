@@ -503,39 +503,28 @@ it('rejects an alias of the legacy root at the common catalog entry point', () =
 
 describe('hasChildFollowUpInbox', () => {
   const base = { seq: 1, ts: '2026-11-24T00:00:00Z', id: 'e1', lane: 'main', v: 1 } as const
-  const childItem = {
+  const report = {
     target: 'next-turn',
-    kind: 'follow_up',
+    kind: 'task',
     origin: 'system',
-    system: { source: 'agnes/child', type: 'child-completed' },
+    system: { source: 'agnes/child', type: 'task' },
   }
-  it('matches live trusted system inbox rows containing agnes/child follow-ups and ignores others', () => {
+  const inbox = (over: object, item: object = report) =>
+    ({
+      ...base,
+      type: 'inbox',
+      origin: 'system',
+      trust: 'trusted',
+      data: { items: [item] },
+      ...over,
+    }) as never
+  it('matches live system inbox rows holding a task report, whoever reports, and ignores others', () => {
+    expect(hasChildFollowUpInbox(inbox({}))).toBe(true)
     expect(
-      hasChildFollowUpInbox({
-        ...base,
-        type: 'inbox',
-        origin: 'system',
-        trust: 'trusted',
-        data: { items: [childItem] },
-      } as never),
+      hasChildFollowUpInbox(inbox({}, { ...report, system: { source: 'agnes/jobs', type: 'task' } })),
     ).toBe(true)
-    expect(
-      hasChildFollowUpInbox({
-        ...base,
-        type: 'inbox',
-        origin: 'system',
-        trust: 'trusted',
-        data: { items: [{ ...childItem, system: { source: 'other/ext' } }] },
-      } as never),
-    ).toBe(false)
-    expect(
-      hasChildFollowUpInbox({
-        ...base,
-        type: 'inbox',
-        origin: 'user',
-        trust: 'trusted',
-        data: { items: [childItem] },
-      } as never),
-    ).toBe(false)
+    expect(hasChildFollowUpInbox(inbox({}, { ...report, kind: 'follow_up' }))).toBe(false)
+    expect(hasChildFollowUpInbox(inbox({ origin: 'user' }))).toBe(false)
+    expect(hasChildFollowUpInbox(inbox({ lane: 'side' }))).toBe(false)
   })
 })

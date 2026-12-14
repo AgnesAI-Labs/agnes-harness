@@ -29,6 +29,8 @@ export interface ShellJobView {
   foregroundCode?: number
   /** A model command that became a background task: its number in the session, `t1`, `t2`, … */
   taskId?: string
+  /** The model was waiting on this command when its call's time ran out; it did not start it in the background. */
+  awaited?: boolean
   /** The file holding a model command's whole output. */
   logPath?: string
   /** Bytes a model command has written so far, including what the capture no longer holds. */

@@ -118,7 +118,7 @@ export async function runShellJob(
     const job = await jobs.wait(ctx, id, waitMs, { foreground: true })
     const output = boundedOutput(job, Math.max(0, ctx.outputMaxBytes - NOTES_RESERVE_BYTES))
     if (job.status === 'running' && job.foregroundCode === undefined) {
-      const task = jobs.background(ctx, id)
+      const task = jobs.background(ctx, id, true)
       const waited = waitMs % 1000 === 0 ? String(waitMs / 1000) : seconds(waitMs)
       const details = {
         ...shellFields(ctx, { ...job, stderr: '' }, null, false),

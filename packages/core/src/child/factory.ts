@@ -22,7 +22,6 @@ import type { Kernel } from '../kernel.js'
 import { delegationAttendance, enqueueDelegatedTask } from '../step/opening-input.js'
 import type { SessionImpl } from '../step/session.js'
 import { appendChildCost, childNoticeCredits } from './child-cost-summary.js'
-import { bindChildPrompt } from './child-prompt-budget.js'
 import { recordChildResultCollected } from './collected-result.js'
 import { type ChildCompletionOptions, isBackgroundChild } from './completion-notice.js'
 import { generationDepthOf, recordChildDispatch, rootTaskIdOf } from './creation.js'
@@ -699,7 +698,6 @@ export class KernelChildren implements ChildrenFactory {
       delegation,
       workspace,
     )
-    bindChildPrompt(kind, child)
     this.childSessions.set(child.key, child)
     await bindChildLifecycle(child, parent)
     await attachChildHeartbeat(parent, child)

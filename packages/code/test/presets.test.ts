@@ -1,6 +1,6 @@
 import { presets as basePresets } from '@agnes/base'
 import { describe, expect, it } from 'vitest'
-import { loadAllPresets, loadPreset, PRESET_NAMES, PROMPT_SECTIONS, presets } from '../src/index.js'
+import { loadAllPresets, loadPreset, PRESET_NAMES, presets } from '../src/index.js'
 import { parsePreset } from '../src/presets/load.js'
 
 // The preset document schema (`preset.json`) and the `validatePreset` helper that would check a
@@ -197,9 +197,6 @@ describe('standard.yaml', () => {
     expect(doc.subagent).toEqual({ max_depth: 1, max_fan_out: 4 })
   })
 
-  // The seam between this file and the prompt order table: a typo in `prompt_sections` names a
-  // section nobody registered, and assembly would silently drop it. Neither task owns this check,
-  // so it lives here, next to the list it validates.
   it('ships permission overlays with paired sandbox and approval policies', () => {
     // `isolation: worktree` is what keeps a subagent's writes off the operator's checkout. `none`
     // parses just as well and is a containment change, so the value is pinned, not just the key.
@@ -237,31 +234,10 @@ describe('standard.yaml', () => {
       expect(() => loadPreset(name)).toThrow(/Retired.*clean home/)
   })
 
-  it('names only registered prompt sections, each supplied by a package that exists', () => {
-    const registered = new Set(PROMPT_SECTIONS.map((s) => s.id))
-    // Every recipe that names sections, not only this one: a typo names a section nobody registered
-    // and assembly drops it silently, and each recipe writes its own list.
-    for (const name of PRESET_NAMES) {
-      const named = (loadPreset(name).model as { prompt_sections?: string[] } | undefined)?.prompt_sections
-      if (named === undefined) continue
-      for (const id of named) expect(registered.has(id), `${name}: unregistered section ${id}`).toBe(true)
-      // ... and in the frozen order, so a recipe cannot reorder the assembled prompt by listing
-      // sections out of sequence.
-      const orders = named.map((id) => PROMPT_SECTIONS.findIndex((s) => s.id === id))
-      expect(orders, name).toEqual([...orders].sort((a, b) => a - b))
-    }
-    expect((doc.model as { prompt_sections: string[] }).prompt_sections.length).toBeGreaterThan(0)
-  })
-
   it('extends base and declares the product identity keys base must not have', () => {
     expect(doc.extends).toBe('base')
     expect(doc.disclosure).toBe('standard')
-    expect((doc.model as { prompt_sections: string[] }).prompt_sections).toEqual([
-      'persona',
-      'environment',
-      'tools-available',
-      'coding-doctrine',
-    ])
+    expect(doc.model).not.toHaveProperty('prompt_sections')
   })
 
   // Each slot is a route target object, not a bare string: the routing vocabulary belongs to the ai

@@ -1,5 +1,4 @@
-import { isHarnessNote } from '@agnes/protocol'
-import { applicationWorkText, type EventEnvelope } from '@agnes/protocol'
+import { applicationWorkText, type EventEnvelope, isHarnessNote } from '@agnes/protocol'
 
 /** A short label from the first visible user input, without opening a conversation. */
 export function sidebarPromptTitle(events: readonly EventEnvelope[]): string | undefined {

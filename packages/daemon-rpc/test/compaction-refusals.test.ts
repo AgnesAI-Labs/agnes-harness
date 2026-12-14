@@ -77,7 +77,8 @@ it('commits one replacement for overlapping manual compaction requests', async (
         async compact({ conversation }) {
           started.release()
           await summary.promise
-          const source = conversation[0]
+          // The prompt, which follows the session's context message.
+          const source = conversation.find((node) => JSON.stringify(node).includes('Please keep'))
           assert(source)
           return {
             kind: 'replacement',

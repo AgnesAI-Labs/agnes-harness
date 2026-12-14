@@ -1,43 +1,35 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
-import { type RetentionAttempt, retentionCost } from '@agnes/core-effects/effects/tool-result'
 import type { DecisionSnapshot, ToolResult } from '@agnes/extension-api'
 
 /**
- * A note on a tool result when the model runs the same call again and again: the same tool, the same
- * arguments and the same result, in a row. The result is part of the key on purpose: polling a job or a
- * status repeats its arguments while the answer changes, and that is not a loop. Times and short durations in the
- * result are ignored (see `withoutTiming`), since they differ on every run of the same command. The note rides at the end
- * of the result the ledger keeps, so it adds no message of its own and moves no cached prefix. It only
- * advises; the call itself is never refused or rewritten.
+ * A notice when the model runs the same call again and again: the same tool, the same arguments and
+ * the same result, in a row. The result is part of the key on purpose: polling a job or a status
+ * repeats its arguments while the answer changes, and that is not a loop. Times and short durations
+ * in the result are ignored (see `withoutTiming`), since they differ on every run of the same command.
+ * The notice is written before the next model request, after the results of the batch that earned it;
+ * the tool result itself is recorded as the tool returned it. It only advises; the call is never
+ * refused or rewritten.
  */
 
 /** The run lengths that get a note: a gentle one, then two that name the call. */
 export const REPEAT_REMINDER_AT: readonly number[] = [3, 5, 8]
 const ARGS_PREVIEW_CHARS = 500
-const BLOCK_LIMIT = 256
 
 export const unattendedRefusalText =
   'unattended-refused: this turn refuses approval-dependent steps because no approver is available.'
-const refusalText = new WeakMap<DecisionSnapshot, string>()
-export const refusalReminder = (snapshot: DecisionSnapshot) =>
-  refusalText.get(snapshot) ?? unattendedRefusalText
+export const refusalReminder = (_snapshot: DecisionSnapshot) => unattendedRefusalText
 
 export function rememberRefusalReminder(owner: object, snapshot: DecisionSnapshot) {
   if (snapshot.result?.code !== 'unattended-refused') return
   const call = (snapshot.request.spec.subject as { call?: { name?: string; args?: unknown } } | null)?.call
   if (!call?.name) return
-  const result = withRepeatReminder(
+  noteRepeatedCall(
     owner,
     call.name,
     call.args,
-    {
-      content: [{ type: 'text' as const, text: unattendedRefusalText }],
-    },
-    undefined,
-    undefined,
+    { content: [{ type: 'text' as const, text: unattendedRefusalText }] },
     'This action requires an approver. Stop repeating it. Use an allowed action or report the blocked work in your final answer.',
   )
-  refusalText.set(snapshot, result.content.map((block) => block.text).join('\n'))
 }
 
 const GENTLE =
@@ -63,44 +55,40 @@ function withoutTiming(content: ToolResult['content']): ToolResult['content'] {
 /** Per session (the owner is the session object): the key of the last call and how many times in a row. */
 const runs = new WeakMap<object, { key: string; count: number }>()
 
-export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
+/** Per session: the notices its repeated calls have earned and no request has carried yet. */
+const pending = new WeakMap<object, string[]>()
+
+/** Counts one settled call and queues a notice when it completes a run of identical calls. */
+export function noteRepeatedCall(
   owner: object,
   name: string,
   args: unknown,
-  result: T,
-  retention?: RetentionAttempt,
-  byteLimit = Infinity,
+  result: Pick<ToolResult, 'content'>,
   guidance?: string,
-): T {
+): void {
   let argsJson: string
   let key: string
   try {
     argsJson = canonicalJson(args)
     key = `${name}\u0000${argsJson}\u0000${sha256Hex(canonicalJson(withoutTiming(result.content)))}`
   } catch {
-    return result
+    return
   }
   const last = runs.get(owner)
   const count = last?.key === key ? last.count + 1 : 1
   runs.set(owner, { key, count })
-  if (!REPEAT_REMINDER_AT.includes(count)) return result
+  if (!REPEAT_REMINDER_AT.includes(count)) return
   const text =
     count === REPEAT_REMINDER_AT[0]
       ? (guidance ?? GENTLE)
       : `Repeated tool call detected: ${name} called ${count} times in a row with the same arguments and the same result: ${argsJson.slice(0, ARGS_PREVIEW_CHARS)}. Stop repeating it; change the approach or ask the user.`
-  const note = `\n[Repeat reminder] ${text}`
-  if (result.content.length >= BLOCK_LIMIT) return result
-  const content = [...result.content, { type: 'text' as const, text: note }]
-  if (!retention && Buffer.byteLength(JSON.stringify(content)) > byteLimit) return result
-  if (retention) {
-    if (
-      retention.dispatchedView !== sha256Hex(JSON.stringify(result.content)) ||
-      retentionCost(content, retention) >
-        Math.min(retention.singleLimit ?? Infinity, (retention.allocated ?? 0) + retention.limit())
-    )
-      return result
-    retention.maintenance = new Set(retention.maintenance).add(note)
-    retention.dispatchedView = sha256Hex(JSON.stringify(content))
-  }
-  return { ...result, content }
+  pending.set(owner, [...(pending.get(owner) ?? []), text])
+}
+
+/** The queued notices, for the request being prepared; they stay queued until one is sent. */
+export const repeatedCallNotices = (owner: object): readonly string[] => pending.get(owner) ?? []
+
+/** A request carrying the queued notices was recorded as sent. */
+export function repeatedCallNoticesSent(owner: object): void {
+  pending.delete(owner)
 }

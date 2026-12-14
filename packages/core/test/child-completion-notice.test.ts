@@ -15,7 +15,6 @@ import {
 import { retireIdleChildren } from '../src/child/idle-retirement.js'
 import { deliverCoalescedChildCompletion } from '../src/child/notice-coalescer.js'
 import { waitForChildHandoff } from '../src/child/passive-handoff.js'
-import { childReceiptNarrative } from '../src/child/receipts.js'
 import { snapshotFromLedger, withChildLog } from '../src/child/status.js'
 import { Kernel } from '../src/kernel.js'
 import { defaultLoops } from '../testkit/loops.js'
@@ -177,15 +176,16 @@ describe('child completion notice', () => {
           result: capsule,
         })
         const taskId = (handoffs[0]?.system?.data as { taskId?: string } | undefined)?.taskId
-        expect(handoffs[0]?.content).toEqual([
-          {
-            type: 'text',
-            text: `<harness kind="task" id="${taskId}" status="completed" steps="1">\n${capsule}\n</harness>`,
-          },
-        ])
+        // The row stores the result; the task tag is rendered from the fields beside it.
+        expect(handoffs[0]?.content).toEqual([{ type: 'text', text: capsule }])
+        expect(handoffs[0]?.system?.data).toMatchObject({
+          task: { id: taskId, status: 'completed', steps: 1 },
+        })
         expect(
           (await parent.scan({ type: 'assistant/message', order: 'desc', limit: 1 }))[0]?.data,
-        ).toMatchObject({ content: [{ type: 'text', text: 'final answer' }] })
+          // A result that had already arrived is written before the parent's first request, so that
+          // request answers it; one that arrives after the reply continues the turn.
+        ).toMatchObject({ content: [{ type: 'text', text: early ? 'waiting' : 'final answer' }] })
         expect(notices(parent)).toEqual([])
         expect(await parent.acceptInput()).toBe(false)
       } finally {
@@ -783,7 +783,9 @@ describe('child completion notice', () => {
     await child.run('more').catch(() => undefined)
     const failed = notices(parent).find((notice) => (notice.data as { status?: string }).status === 'failed')
     expect(failed?.summary.length).toBeLessThanOrEqual(2048)
-    expect(failed?.summary).toMatch(/^<harness kind="task" id="t\d+" status="failed" steps="1">\n/)
+    expect(failed?.data).toMatchObject({
+      task: { id: expect.stringMatching(/^t\d+$/), status: 'failed', steps: 1 },
+    })
     expect(failed?.summary).toContain(`failed: AUTH (${'m'.repeat(299)}…).`)
     await k.close()
   })
@@ -810,9 +812,7 @@ describe('child completion notice', () => {
     expect(JSON.stringify(notice)).not.toMatch(loneSurrogate)
     // What the model reads is the whole message, past the limits the display fields are cut to.
     const delivered = (parent.latest('inbox') as { items: { content: { text: string }[] }[] }).items[0]
-    expect(delivered?.content[0]?.text).toBe(
-      `<harness kind="task" id="${(notice?.data as { taskId?: string } | undefined)?.taskId}" status="completed" steps="1">\n${text}\n</harness>`,
-    )
+    expect(delivered?.content[0]?.text).toBe(text)
     await k.close()
   })
 
@@ -832,11 +832,16 @@ describe('child completion notice', () => {
       parentEffectId: 'background',
     })
     await child.run('work')
-    const [item] = (parent.latest('inbox') as { items: { content: { text: string }[] }[] }).items
+    const [item] = (
+      parent.latest('inbox') as {
+        items: { content: { text: string }[]; system?: { data?: { task?: { id?: string } } } }[]
+      }
+    ).items
     const body = item?.content[0]?.text ?? ''
-    const id = /id="(t\d+)"/.exec(body)?.[1]
+    const id = item?.system?.data?.task?.id
+    expect(id).toMatch(/^t\d+$/)
     expect(body).toBe(
-      `<harness kind="task" id="${id}" status="completed" steps="1">\n${'h'.repeat(49)}\n[504 characters omitted here; ask for a specific part with agent id="${id}"]\n${'t'.repeat(49)}\n</harness>`,
+      `${'h'.repeat(49)}\n[504 characters omitted here; ask for a specific part with agent id="${id}"]\n${'t'.repeat(49)}`,
     )
     expect(body).not.toMatch(loneSurrogate)
     await k.close()
@@ -1158,7 +1163,7 @@ describe('child completion notice', () => {
         label: 'task A / task B',
       })
       expect(before?.content[0]?.text).toMatch(
-        /^<harness kind="task" id="t\d+" status="failed" steps="1">\nThe child agent failed: AUTH \(bad key\)\. .*\n<\/harness>\n<harness kind="task" id="t\d+" status="completed" steps="1">\nchild B succeeded\n<\/harness>$/,
+        /^t\d+ failed:\nThe child agent failed: AUTH \(bad key\)\. .*\nt\d+ completed:\nchild B succeeded$/,
       )
       const originalBatchCommandId = before?.commandId
       const bBefore = (

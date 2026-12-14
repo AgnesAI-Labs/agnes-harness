@@ -80,35 +80,17 @@ export type LoopRequest = Readonly<RequestBody> & { readonly [preparedLoopReques
 /** One trailing note for one model request. */
 export interface LoopTailNote {
   /**
-   * Appended after the visible history and after Core's own per-request notes, as one user-side
-   * message. Only Core's request-only notes, never written to history (a timed turn's measured
-   * time), follow a committed note; an uncommitted note is always last. It is trusted at the level of the loop's own instructions, the same as `system`: Core
-   * scrubs it and never wraps it as untrusted data, since the note is meant to steer the model. A
-   * loop that quotes untrusted content in it (a tool result, a file name, fetched text) is
-   * responsible for that content; Core does not mark the quote as data. 1 to 32768 UTF-8 bytes; it
-   * must not begin with a Core note prefix (`[runtime context]`, `[hook context]` or
-   * `[skill loaded]` followed by a line break).
+   * Sent after the visible history and after Core's own messages, as one user-side message marked as
+   * a harness notice. On the session's own history it is written as a history row in the transaction
+   * that records the request as sent, so every later request carries it and each request stays a
+   * prefix of the next; the row stays even if the request then fails, and
+   * `effects.status(invocationId)` tells whether it was sent. With custom `messages` it is sent with
+   * that request only. It is trusted at the level of the loop's own instructions, the same as
+   * `system`: Core scrubs it and never wraps it as untrusted data. A loop that quotes untrusted
+   * content in it is responsible for that content. 1 to 32768 UTF-8 bytes; it must not begin with a
+   * Core note prefix.
    */
   readonly text: string
-  /**
-   * Write the note as a history row in the transaction that records this request as sent, so
-   * every later request carries it as an ordinary turn and each request stays a prefix of the
-   * next. The row stays even if the request then fails; `effects.status(invocationId)` tells
-   * whether it was sent, so the note is not added a second time. Send it when none of the loop's
-   * tool calls is still running: a result recorded after the note is placed before it in later
-   * requests. Default false: this request only, and the next request's history no longer extends
-   * this one from the note on. Refused together with custom `messages`.
-   *
-   * Resuming: the committed note is part of the history, so preparing the request again under the
-   * same `invocationId` gives a different request, and sending it throws `E_RELATION`. Read
-   * `effects.status(invocationId)` and use the recorded result instead.
-   *
-   * Other slots: a committed note on a request for a slot other than `primary` (such as `fast`,
-   * `verifier` or `compaction`) is written into the main conversation history all the same, as Core's
-   * own runtime and hook notes are on such requests. Core does not check this; the loop is
-   * responsible for it.
-   */
-  readonly commit?: boolean
 }
 export interface LoopRequestOptions {
   slot?: RequestBody['slot']
@@ -197,7 +179,8 @@ export interface LoopTurnView {
   }
   readonly prompt: {
     sections: readonly { id: string; order: number; source: string; text: string }[]
-    runtime: Readonly<Record<string, unknown>>
+    /** The session's context entries: the named facts stated to the model in context messages. */
+    entries: readonly { name: string; text: string; truncated?: boolean }[]
   }
   readonly budget: {
     maxSteps: number | null

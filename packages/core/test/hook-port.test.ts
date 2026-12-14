@@ -12,9 +12,9 @@ import { deriveRequest } from '../src/request/derive.js'
 import { createEnvelopeCache } from '../src/request/envelope-cache.js'
 import { isLedgerRequest } from '../src/request/mint.js'
 import { fixture } from './helpers/context-pipeline.js'
-import { fakeProvider, textTurn } from './helpers/fake-provider.js'
+import { textTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
-import { actor, openSession, readTool } from './helpers/open-session.js'
+import { actor, readTool } from './helpers/open-session.js'
 
 const platform = platformFacts(fakeSeams().platform)
 const meta = { source: 'agnes/test', trust: 'trusted' as const }
@@ -40,9 +40,6 @@ const setup = (
     surface: () => [{ seq: 3, type: 'user/message' }],
     surfaceDigest: () => ({ nodes: 1, tokensEstimate: 123 }),
     verifierTier: () => 2,
-    contextOverflow: (value) => {
-      overflow.push(value)
-    },
     compactPlanIgnored: (value) => {
       ignoredPlans.push(value)
     },
@@ -53,7 +50,7 @@ const setup = (
 const make = () =>
   deriveRequest({
     kind: 'turn',
-    merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
+    merged: { tools: [], sections: [], entries: [] },
     surface: [],
     disclosed: [],
     model: { slot: 'primary', route: 'local', model: 'm' },
@@ -203,35 +200,6 @@ it.each(['verifier', 'hook', 'loop', 'parent'] as const)(
   },
 )
 describe('SessionHookPort', () => {
-  it('completes a turn after a context timeout and persists its diagnostic, then recovers on refresh', async () => {
-    vi.useFakeTimers()
-    try {
-      const { session, log } = await openSession({ provider: fakeProvider([textTurn('done')]) })
-      const { engine, port } = setup({}, (name, data) => session.diag(name, data))
-      let hang = true
-      engine.on(
-        'context',
-        async () => {
-          if (hang) await new Promise(() => {})
-          return { additionalContext: 'recovered' }
-        },
-        meta,
-      )
-      session.hooks = port
-      await session.enqueue('next-turn', { content: [{ type: 'text', text: 'hi' }], actor })
-      const running = session.run({ until: 'turn-end', signal: new AbortController().signal })
-      await vi.advanceTimersByTimeAsync(1501)
-      expect((await running).reason).toBe('completed')
-      expect((await log.scan({ type: 'x/core/hook-failed', limit: 10 })).map((e) => e.data)).toEqual([
-        { event: 'context', source: 'agnes/test', message: 'hook execution failed', failure: 'timeout' },
-      ])
-      hang = false
-      expect(await port.refreshContext([])).toMatchObject({ additionalContext: 'recovered' })
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('preserves deliberate blocked context policy decisions', async () => {
     const { engine, port } = setup()
     engine.on(
@@ -255,17 +223,9 @@ describe('SessionHookPort', () => {
     await expect(port.turnStopping({ turn: 1, step: 1, proposedReason: 'completed' })).resolves.toEqual({
       action: 'stop',
     })
-    await expect(port.context([])).resolves.toEqual({
-      sections: [],
-      additionalContext: '',
-      untrustedContext: '',
-    })
-    const existing = [{ id: 'additional-context', order: 199, text: 'existing', source: 'caller' }]
-    await expect(port.context(existing)).resolves.toEqual({
-      sections: [],
-      additionalContext: '',
-      untrustedContext: '',
-    })
+    await expect(port.context([])).resolves.toEqual([])
+    const existing = [{ name: 'workspace', text: '/w' }]
+    await expect(port.context(existing)).resolves.toEqual(existing)
     expect(await port.beforeRequest(request, 'primary', 0)).toBe(request)
   })
 
@@ -464,81 +424,6 @@ describe('SessionHookPort', () => {
     })
   })
 
-  it('binds context to actual surface inputs and reports capped context once', async () => {
-    const { engine, port, overflow } = setup()
-    engine.on(
-      'context',
-      (payload) => {
-        expect(payload.surfaceDigest).toEqual({ nodes: 1, tokensEstimate: 123 })
-        expect(payload.getSurface()).toEqual([{ seq: 3, type: 'user/message' }])
-        return { additionalContext: '界'.repeat(3000) }
-      },
-      meta,
-    )
-    engine.on(
-      'context',
-      (payload) => {
-        expect(payload.sections).toEqual([])
-        return { additionalContext: '界'.repeat(3000) }
-      },
-      meta,
-    )
-    const result = await port.context([])
-    expect(result.sections).toEqual([])
-    expect(result.additionalContext).toBe('界'.repeat(2730))
-    expect(overflow).toEqual([{ ext: 'agnes/test', bytes: 9000 }])
-  })
-
-  it.each(['agnes/test', 'agnes/live'])(
-    'refreshes opted-in context from %s while retaining frozen contributors and dropping a failed live refresh',
-    async (source) => {
-      const { engine, port } = setup()
-      let frozen = 'frozen first',
-        live = 'live first',
-        fail = false
-      engine.on('context', () => ({ additionalContext: frozen }), meta)
-      engine.on(
-        'context',
-        () => {
-          if (fail) throw new Error('unreadable live resource: synthetic-secret')
-          return {
-            refreshOnRequest: true,
-            sections: [{ id: 'rules', order: 120, content: live }],
-            additionalContext: live,
-          }
-        },
-        { ...meta, source },
-      )
-      engine.on('context', () => ({ additionalContext: `tail ${frozen}` }), meta)
-      expect(await port.context([])).toMatchObject({
-        additionalContext: 'frozen first\nlive first\ntail frozen first',
-      })
-      frozen = 'frozen changed'
-      live = 'live changed'
-      expect(await port.refreshContext([])).toMatchObject({
-        additionalContext: 'frozen first\nlive changed\ntail frozen first',
-        sections: [{ id: 'rules', text: 'live changed' }],
-      })
-      fail = true
-      expect(await port.refreshContext([])).toMatchObject({
-        additionalContext: 'frozen first\ntail frozen first',
-        sections: [],
-      })
-      fail = false
-      expect(await port.refreshContext([])).toMatchObject({
-        additionalContext: 'frozen first\nlive changed\ntail frozen first',
-        sections: [{ id: 'rules', text: 'live changed' }],
-      })
-    },
-  )
-
-  it('drops invalid context contributions while retaining later valid contributors', async () => {
-    const { engine, port } = setup()
-    engine.on('context', (() => ({ injected: true })) as unknown as HookHandler<'context'>, meta)
-    engine.on('context', () => ({ additionalContext: 'valid' }), meta)
-    expect(await port.context([])).toMatchObject({ additionalContext: 'valid' })
-  })
-
   it('remints each accepted request patch before the next author sees its view', async () => {
     const { engine, port } = setup(),
       original = make()
@@ -604,7 +489,7 @@ it('pins all five turn adapter events until resetTurn replaces their shared memb
     engine.on('before_step', () => ({ block: true, reason: label }), meta),
     engine.on('tool_call', () => ({ allow: false, reason: label }), meta),
     engine.on('turn_stopping', () => ({ action: 'continue', note: label }), meta),
-    engine.on('context', () => ({ additionalContext: label }), meta),
+    engine.on('context', () => ({ entries: [{ name: 'workspace', text: label }] }), meta),
     engine.on('before_request', () => ({ patch: { maxTokens: label === 'old' ? 17 : 23 } }), meta),
   ]
   const disposers = register('old')
@@ -618,7 +503,7 @@ it('pins all five turn adapter events until resetTurn replaces their shared memb
       action: 'continue',
       note: label,
     })
-    expect((await port.context([])).additionalContext).toBe(label)
+    expect(await port.context([])).toEqual([{ name: 'workspace', text: label }])
     expect((await port.beforeRequest(make(), 'primary', 0)).request.maxTokens).toBe(label === 'old' ? 17 : 23)
   }
   await check('old')

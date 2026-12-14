@@ -19,13 +19,16 @@ export type HookSpec = {
   replayOnResume: boolean
 }
 
-export type PromptSection = {
-  id: string
-  order: number
-  content: string
-  source?: string
-  /** Default: stable-section. Live notes append only on change and restore after compaction. */
-  delivery?: 'stable-section' | 'live-note'
+/**
+ * One named fact of the session's context, such as `workspace` or `shell`, or a project instruction
+ * file under the name `file:<path>` with the file's content as its text. The harness tells the model
+ * an entry when its value differs from what the visible conversation already says.
+ */
+export type ContextEntry = {
+  name: string
+  text: string
+  /** On a file entry: the text is cut short of the file. */
+  truncated?: boolean
 }
 export type SurfaceNode = {
   seq: Seq
@@ -70,7 +73,7 @@ export interface HookPayloadMap {
     readonly depth: number
   }
   context: {
-    readonly sections: ReadonlyArray<PromptSection>
+    readonly entries: ReadonlyArray<ContextEntry>
     readonly surfaceDigest: { readonly nodes: number; readonly tokensEstimate: number }
     getSurface(): ReadonlyArray<SurfaceNode>
   }
@@ -112,15 +115,11 @@ export interface HookPayloadMap {
 export interface HookReturnMap {
   // biome-ignore lint/suspicious/noConfusingVoidType: synchronous and async observe handlers return void
   session_start: void
-  resources_discover: { resources?: ResourceEntry[]; additionalContext?: string }
+  resources_discover: { resources?: ResourceEntry[] }
   /** Park releases the turn until new input arrives; block reports a policy refusal. */
   before_step: { block?: boolean; park?: boolean; reason?: string }
-  context: {
-    sections?: PromptSection[]
-    additionalContext?: string
-    untrustedContext?: string
-    refreshOnRequest?: boolean
-  }
+  /** The entries this handler states; an entry replaces an earlier one of the same name. */
+  context: { entries?: ContextEntry[] }
   before_request: {
     patch?: {
       samplingParams?: Record<string, JsonValue>
@@ -132,7 +131,15 @@ export interface HookReturnMap {
   request_error: void
   tool_call: { allow: true } | { allow: false; reason: string }
   tool_result: Omit<Wire.ToolResultReturn, 'result'> & { result?: ToolResult }
-  turn_stopping: { action: 'stop' } | { action: 'continue'; note: string }
+  /**
+   * `continue` writes the note and asks the model again: as a notice about the run, or with
+   * `kind: 'task'` as a report on background tasks. `wait` holds the turn until the report of a
+   * background task the turn is waiting on arrives.
+   */
+  turn_stopping:
+    | { action: 'stop' }
+    | { action: 'continue'; note: string; kind?: 'notice' | 'task' }
+    | { action: 'wait' }
   /**
    * A returned `risk` only raises what the person is shown (`budget` < `destructive` < `always`); a
    * lower one is ignored. A returned `summary` or `context` is shown with the platform's own summary

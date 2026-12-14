@@ -1,7 +1,6 @@
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import type { EventInput, Seq } from '@agnes/core-common/types'
 import type { LoopRequestOptions } from '@agnes/extension-api'
-import { guardRecapMessage } from '../../child/recap-validator.js'
 import { loopEventContext } from '../../loop/events.js'
 import { finishAborted } from '../../step/control.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
@@ -82,17 +81,12 @@ export async function settleClosing(
   const rows: EventInput[] = []
   // Not timed out means the closing request returned the model's own tool-free answer.
   if (!timedOut) {
-    const { content, event } = await guardRecapMessage(
-      s,
-      [{ type: 'text', text: text.trim() }],
-      cur.meta.triggerSeq,
-    )
+    const content = [{ type: 'text' as const, text: text.trim() }]
     await s.loopEvents.dispatch(
       'after_model_response',
       { content, stopReason: 'end_turn' },
       loopEventContext(s, s.ac.signal),
     )
-    if (event) rows.push(event)
     rows.push(
       s.ev(
         'assistant/message',

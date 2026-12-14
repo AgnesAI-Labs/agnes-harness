@@ -431,7 +431,8 @@ describe('diagnostics.events', () => {
     ])
     const ledger = (await session.scan({ fromSeq: 1, limit: 500 })) as readonly EventEnvelope[]
     expect(ledger.filter((row) => row.type === 'assistant/output')).toHaveLength(1)
-    expect(ledger.filter((row) => row.type === 'user/message')).toHaveLength(4)
+    // The session's context message and the four written above.
+    expect(ledger.filter((row) => row.type === 'user/message')).toHaveLength(5)
     const expected = ledger.map((row) => row.seq)
 
     const pages = await readAll(ep, sessionId, 2, 1024 * 1024)

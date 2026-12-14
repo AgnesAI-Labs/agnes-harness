@@ -563,7 +563,7 @@ describe('verified session rules', () => {
   )
 
   it('keeps rules through successive structured replacements and restores them on reopen', async () => {
-    const { session, log, open, fake } = await fixture([
+    const { session, log, open } = await fixture([
       textTurn('material '.repeat(600)),
       textTurn('more material '.repeat(600)),
       textTurn('The standing instruction is recorded [1].'),
@@ -609,12 +609,6 @@ describe('verified session rules', () => {
     expect(await log.scan({ type: 'x/core/session-rules', limit: 5 })).toHaveLength(2)
     expect(await texts(session)).toEqual([keep, drafts])
     await say(session, 'Please answer.')
-    const note = fake.requests
-      .at(-1)!
-      .messages.flatMap((m) => m.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])))
-      .findLast((t) => t.includes('core:session-rules\n'))
-    expect(note).toContain(keep)
-    expect(note).toContain(drafts)
     await session.close()
     const reopened = await open()
     expect(await texts(reopened.session)).toEqual([keep, drafts])

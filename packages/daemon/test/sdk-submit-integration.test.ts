@@ -88,7 +88,13 @@ it.each(['steer', 'followUp'] as const)(
       expect(await session[kind]('queued once', { commandId: 'stable' })).toBe(receiptSeq)
       expect(core.lastSeq).toBe(after)
       expect(JSON.stringify(await core.scan({ toSeq: core.lastSeq }))).toContain('queued once')
-      if (kind === 'followUp') expect(await core.scan({ type: 'user/message', limit: 10 })).toHaveLength(1)
+      if (kind === 'followUp') {
+        // The follow-up itself, after the session's context message.
+        const messages = await core.scan({ type: 'user/message', limit: 10 })
+        expect(
+          messages.filter((row: { data: unknown }) => (row.data as { kind?: string }).kind !== 'context'),
+        ).toHaveLength(1)
+      }
     } finally {
       await client.close()
       await server.close()

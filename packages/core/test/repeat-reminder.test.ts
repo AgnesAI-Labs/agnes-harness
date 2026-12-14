@@ -1,17 +1,24 @@
 import type { ToolResult } from '@agnes/extension-api'
 import { describe, expect, it } from 'vitest'
-import { withRepeatReminder } from '../src/execution/turn/repeat-reminder.js'
+import {
+  noteRepeatedCall,
+  repeatedCallNotices,
+  repeatedCallNoticesSent,
+} from '../src/execution/turn/repeat-reminder.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { actor, openSession, readTool } from './helpers/open-session.js'
 
 const result = (text: string): ToolResult => ({ content: [{ type: 'text', text }] })
-const noteOf = (r: ToolResult) => {
-  const last = r.content.at(-1)
-  return last?.type === 'text' && last.text.includes('[Repeat') ? last.text : undefined
+/** The notice one settled call earns, taken off the queue the way a sent request takes it. */
+const earned = (owner: object, name: string, args: unknown, r: ToolResult) => {
+  noteRepeatedCall(owner, name, args, r)
+  const [text] = repeatedCallNotices(owner)
+  repeatedCallNoticesSent(owner)
+  return text
 }
 const notes = (owner: object, calls: Array<[string, unknown, string]>) =>
-  calls.map(([name, args, text]) => noteOf(withRepeatReminder(owner, name, args, result(text))))
+  calls.map(([name, args, text]) => earned(owner, name, args, result(text)))
 
 describe('repeat reminder', () => {
   it('notes the 3rd, 5th and 8th identical call in a row: gently first, then in detail', () => {
@@ -121,10 +128,10 @@ describe('repeat reminder', () => {
     })
     const run = (sizes: number[]) => {
       const owner = {}
-      return sizes.map((n) => withRepeatReminder(owner, 'shot', {}, image(n))).at(-1)?.content.length
+      return sizes.map((n) => earned(owner, 'shot', {}, image(n))).at(-1)
     }
-    expect(run([1, 1, 1])).toBe(2)
-    expect(run([1, 2, 3])).toBe(1)
+    expect(run([1, 1, 1])).toBeDefined()
+    expect(run([1, 2, 3])).toBeUndefined()
   })
 
   it('starts again after a different call in between', () => {
@@ -166,15 +173,22 @@ describe('repeat reminder', () => {
     expect(seen[4]?.length ?? 0).toBeLessThan(900)
   })
 
-  it('leaves the result as it was when the arguments cannot be compared', () => {
+  it('says nothing when the arguments cannot be compared', () => {
     const owner = {}
     const cyclic: Record<string, unknown> = {}
     cyclic.self = cyclic
-    const r = result('same')
-    expect(withRepeatReminder(owner, 'read', cyclic, r)).toBe(r)
+    for (let i = 0; i < 3; i++) expect(earned(owner, 'read', cyclic, result('same'))).toBeUndefined()
   })
 
-  it('reaches the ledger: the third identical result carries the note', async () => {
+  it('keeps the notices of one batch until a request carries them', () => {
+    const owner = {}
+    for (let i = 0; i < 5; i++) noteRepeatedCall(owner, 'read', {}, result('same'))
+    expect(repeatedCallNotices(owner)).toHaveLength(2)
+    repeatedCallNoticesSent(owner)
+    expect(repeatedCallNotices(owner)).toEqual([])
+  })
+
+  it('reaches the ledger as a notice after the third identical result, which is recorded as returned', async () => {
     const registry = new ToolRegistry()
     registry.add(
       readTool(async () => result('same')),
@@ -191,14 +205,19 @@ describe('repeat reminder', () => {
     expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
       'completed',
     )
-    const texts = (await log.scan({ type: 'tool/result', limit: 10 })).map((r) =>
-      ((r.data as { content: Array<{ type: string; text?: string }> }).content ?? [])
+    const text = (data: unknown) =>
+      ((data as { content: Array<{ type: string; text?: string }> }).content ?? [])
         .map((b) => b.text ?? '')
-        .join(''),
+        .join('')
+    const results = await log.scan({ type: 'tool/result', limit: 10 })
+    expect(results.map((r) => text(r.data))).toEqual(['same', 'same', 'same'])
+    const notices = (await log.scan({ type: 'user/message', limit: 20 })).filter(
+      (r) =>
+        (r.data as { kind?: string }).kind === 'notice' && text(r.data).includes('repeating the exact same'),
     )
-    expect(texts).toHaveLength(3)
-    expect(texts[0]).not.toContain('[Repeat')
-    expect(texts[1]).not.toContain('[Repeat')
-    expect(texts[2]).toContain('[Repeat')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]?.seq).toBeGreaterThan(results[2]?.seq ?? 0)
+    const sent = provider.requests.at(-1)?.messages.at(-1)
+    expect(JSON.stringify(sent)).toContain('<harness kind=\\"notice\\">')
   })
 })

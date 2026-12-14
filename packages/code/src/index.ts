@@ -17,27 +17,12 @@ export {
 export const presets = loadAllPresets()
 
 export {
-  type EnvironmentFacts,
-  type RuntimeSnapshotFacts,
-  renderEnvironment,
-  renderTools,
-} from './extensions/code-mode/environment.js'
-export {
   createPromptOperation,
-  environmentFacts,
   type PromptDeps,
-  runtimeSnapshotFacts,
+  platformText,
+  sandboxText,
 } from './extensions/code-mode/prompts.js'
-export {
-  applyVars,
-  loadPrompt,
-  PROMPT_SECTIONS,
-  type PromptSectionSpec,
-  renderPersona,
-  sectionOrder,
-  stripFrontmatter,
-  validateSections,
-} from './prompts/sections.js'
+export { loadSystemPrompt } from './prompts/system-text.js'
 
 import { createPromptOperation } from './extensions/code-mode/prompts.js'
 

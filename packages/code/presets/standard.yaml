@@ -14,7 +14,6 @@ model:
     escalation: { route: default, model: default }
     fast: { route: default, model: default }
     verifier: { route: default, model: default }
-  prompt_sections: [persona, environment, tools-available, coding-doctrine]
 disclosure: standard
 # No step ceiling and no spending cap by default: completion, cancellation, failure and a caller's
 # own --max-budget or time limit end a task. A cap here would also stop every child agent of a model

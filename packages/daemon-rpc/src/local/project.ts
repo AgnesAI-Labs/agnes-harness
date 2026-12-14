@@ -1,5 +1,4 @@
-import { isHarnessNote } from '@agnes/protocol'
-import { type ContentBlock, type EventEnvelope, toAcpPrompt } from '@agnes/protocol'
+import { type ContentBlock, type EventEnvelope, isHarnessNote, toAcpPrompt } from '@agnes/protocol'
 import type { ToolKind } from '@agnes/protocol/gen/acp'
 
 // Typed against ACP's own ToolKind: a value outside it fails the outbound validation, and for an

@@ -48,10 +48,7 @@ function noteLoop(): LoopFactory {
     async step(signal: AbortSignal): Promise<LoopStepOutcome> {
       if (!(await ctx.input.claim('next-turn'))) return { outcome: 'idle', phase: 'idle' }
       for (const text of NOTES) {
-        const events = await ctx.model.complete(
-          await ctx.prepareRequest({ tailNote: { text, commit: true } }),
-          signal,
-        )
+        const events = await ctx.model.complete(await ctx.prepareRequest({ tailNote: { text } }), signal)
         const reply = events.flatMap((event) => (event.type === 'text_delta' ? [event.delta] : [])).join('')
         await ctx.events.assistant(
           { content: [{ type: 'text', text: reply }], stopReason: 'end_turn' },

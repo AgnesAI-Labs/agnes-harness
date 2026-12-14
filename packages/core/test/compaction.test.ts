@@ -190,95 +190,6 @@ describe('production compaction phase', () => {
     },
   )
 
-  it.each([
-    { channel: 'section', active: true, reclaimsPrompt: false },
-    { channel: 'section', active: false, reclaimsPrompt: false },
-    { channel: 'hook data', active: true, reclaimsPrompt: false },
-    { channel: 'hook data', active: false, reclaimsPrompt: false },
-    { channel: 'hook data', active: true, reclaimsPrompt: true },
-  ])(
-    'accounts for $channel on the next request (active=$active, reclaimsPrompt=$reclaimsPrompt)',
-    async ({ channel, active, reclaimsPrompt }) => {
-      const provider = fakeProvider([
-        textTurn('OK').map((event) =>
-          event.type === 'usage' ? { ...event, tokens: { ...event.tokens, input: 4000 } } : event,
-        ),
-      ])
-      const { session, log } = await openSession({ provider })
-      const body = 'Workspace style\n' + 'Long contribution. '.repeat(110)
-      let enabled = true
-      session.hooks = {
-        ...session.hooks,
-        context: async (sections) => ({
-          sections:
-            enabled && channel === 'section'
-              ? [
-                  ...sections,
-                  {
-                    id: 'fixture:layout',
-                    source: 'fixture',
-                    order: 120,
-                    delivery: 'live-note',
-                    text: body,
-                  },
-                ]
-              : sections,
-          additionalContext: '',
-          untrustedContext: enabled && channel === 'hook data' ? body : '',
-        }),
-      }
-      await session.enqueue('next-turn', {
-        actor,
-        content: [{ type: 'text', text: reclaimsPrompt ? 'Initial task. '.repeat(200) : 'Initial task' }],
-      })
-      await session.run({ until: 'turn-end', signal: signal() })
-      const marker = channel === 'section' ? 'fixture:layout' : '[hook data]'
-      const note = session.surface().find((n) => JSON.stringify(n.event.data).includes(marker))!
-      const first = reclaimsPrompt ? session.surface()[0]! : note
-      session.compaction = new CompactionRunner({
-        engine: {
-          shouldCompact: () => false,
-          compact: async () => ({
-            kind: 'replacement',
-            range: [first.seq, note.seq],
-            text: 'S',
-            mode: 'summary',
-          }),
-        },
-        onCompact: async () => undefined,
-      })
-      enabled = active
-      await session.requestCompaction({ actor, admissionId: 'contribution-cut' })
-      const countHookRows = async () =>
-        (await log.scan({ type: 'user/message', limit: 100 })).filter((n) =>
-          JSON.stringify(n.data).includes('[hook data]'),
-        ).length
-      const before = await messageTokens(session)
-      const originalRows = await countHookRows()
-      await session.runCompaction()
-      expect(await countHookRows()).toBe(originalRows)
-      const after = await messageTokens(session)
-      if (channel === 'hook data') expect(await countHookRows()).toBe(reclaimsPrompt ? 2 : 1)
-      const end = (await log.scan({ type: 'x/core/compaction-end', limit: 1 }))[0]
-      if (active && !reclaimsPrompt) {
-        expect(end).toBeUndefined()
-        expect(after).toBe(before)
-      } else {
-        expect(end).toBeDefined()
-        const begin = (await log.scan({ type: 'x/core/compaction-begin', limit: 1 }))[0]!
-        expect(after).toBeLessThan(before)
-        expect((end!.data as { tokensAfter: number }).tokensAfter).toBeGreaterThan(0)
-        expect(
-          Math.abs(
-            (end!.data as { tokensAfter: number }).tokensAfter -
-              Math.max(0, (begin.data as { tokensBefore: number }).tokensBefore - before + after),
-          ),
-        ).toBeLessThanOrEqual(channel === 'hook data' ? 0 : 1)
-      }
-      await session.close()
-    },
-  )
-
   it('reinjects a principal steer after an OK summary and excludes credential lists from the final request', async () => {
     const provider = fakeProvider([textTurn('OK')])
     const { session, log, storage } = await openSession({ provider })
@@ -326,7 +237,6 @@ describe('production compaction phase', () => {
     const messages = provider.requests
       .at(-1)!
       .messages.flatMap((m) => m.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])))
-    expect(messages.findLast((t) => t.includes('core:session-rules\n'))).toContain(directive)
     expect(messages.join('\n')).not.toMatch(
       /SAMPLE_R3_VALUE|演示值|R4_PLURAL_FIRST|R4_PLURAL_SECOND|R4_WRAPPED_VALUE|R4_WRAPPED_ZH/u,
     )
@@ -777,7 +687,7 @@ describe('production compaction phase', () => {
       ...session.hooks,
       context: async (sections) => {
         contextCalls++
-        return { sections, additionalContext: '', untrustedContext: 'tainted' }
+        return [...sections]
       },
     }
     session.compaction = new CompactionRunner({
@@ -799,10 +709,6 @@ describe('production compaction phase', () => {
     await session.requestCompaction({ actor, admissionId: 'nonzero-range' })
     expect(await session.runCompaction()).toEqual({ phase: 'checkpoint' })
     expect(contextCalls).toBe(1)
-    // A cold compaction assembles the prefix too, but writes no [hook data] row.
-    expect(JSON.stringify(await session.scan({ type: 'user/message', limit: 1000 }))).not.toContain(
-      '[hook data]',
-    )
     const summary = provider.requests[2]
     expect(summary?.tools).toEqual([])
     expect(summary?.system).toContain('narrow only')
@@ -1345,8 +1251,8 @@ describe('production compaction phase', () => {
     // to-provider.ts's toWireMessage): that field is internal bookkeeping, dropped at the wire
     // boundary along with everything else core does not intend a provider to see.
     expect(secondMessages[0]).toEqual({
-      role: 'assistant',
-      content: [{ type: 'text', text: 'FIRST SUMMARY' }],
+      role: 'user',
+      content: [{ type: 'text', text: '<harness kind="summary">\nFIRST SUMMARY\n</harness>' }],
     })
     expect(secondMessages[2]).toEqual({
       role: 'assistant',
@@ -1506,13 +1412,13 @@ describe('production compaction phase', () => {
       expect(await log.scan({ type: 'x/core/compaction-failed', limit: 5 })).toEqual([])
       expect((await session.run({ until: 'turn-end', signal: signal() })).reason).toBe('completed')
       expect(session.surface().filter((node) => node.kind === 'summary')).toHaveLength(1)
-      // The next request carries the bridge between the summary and the kept assistant.
+      // The summary is a user message, so the kept assistant follows it with nothing in between.
       expect(
         provider.requests
           .at(-1)
           ?.messages.slice(0, 3)
           .map((m) => m.role),
-      ).toEqual(['assistant', 'user', 'assistant'])
+      ).toEqual(['user', 'assistant', 'tool_result'])
     })
 
     it('pairs a tool result from the earlier history added only by the wide prefix', async () => {

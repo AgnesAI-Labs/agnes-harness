@@ -3,14 +3,11 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { CoreError } from '@agnes/core-common/types'
 import type { HostToolDispatchPort } from '@agnes/core-effects/effects/tool-dispatch'
-import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
-import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolDef } from '@agnes/extension-api'
 import type { InferenceEvent, ModelRecord, Provider, RequestBody } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it, vi } from 'vitest'
 import { hookSurface } from '../src/execution/turn/compaction-summary.js'
-import { unattendedNote } from '../src/execution/turn/inference.js'
 import { mintAuxiliaryVisionProductionAdmission } from '../src/orchestrator/auxiliary-vision-assembly.js'
 import { loadAuxiliaryVisionPreflight } from '../src/orchestrator/request-media-preflight.js'
 import { REQUEST_MEDIA_ARTIFACT_RECLAIMED } from '../src/orchestrator/request-media-surface.js'
@@ -32,12 +29,6 @@ import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, immediateTimers, openSession, readTool, shellTool } from './helpers/open-session.js'
 import { mediaPng } from './helpers/request-media-png.js'
 
-async function copyLedger(opened: Awaited<ReturnType<typeof openSession>>) {
-  const rows = await scanAll((query) => opened.log.scan(query), { fromSeq: 1, toSeq: opened.log.lastSeq })
-  const opCells = structuredClone(opened.log.allRegisters().filter((row) => row.register === 'op.state'))
-  return MemoryStorage.fromEvents('k', rows, { opCells })
-}
-
 async function primed(
   scripts: Script[],
   registry = new ToolRegistry(),
@@ -54,85 +45,6 @@ const readRegistry = () => {
   r.add(readTool(), { source: 'agnes/tools-core', trust: 'builtin' })
   return r
 }
-
-it('reuses context hooks within a turn and moves changed context to a tail note', async () => {
-  const { session, provider } = await primed(
-    [toolTurn('read', { path: 'a' }), toolTurn('read', { path: 'b' }), textTurn('done'), textTurn('next')],
-    readRegistry(),
-  )
-  let calls = 0
-  let contextText = 'first'
-  session.hooks = {
-    ...session.hooks,
-    context: async (sections) => {
-      calls++
-      return { sections, additionalContext: contextText, untrustedContext: '' }
-    },
-  }
-  expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
-    'completed',
-  )
-  expect(calls).toBe(1)
-  expect(provider.requests).toHaveLength(3)
-  const [first, second] = provider.requests
-  if (!first || !second) throw new Error('missing request')
-  expect(second.system).toBe(first.system)
-  expect(first.messages.at(-1)?.content).toEqual([{ type: 'text', text: '[hook context]\nfirst' }])
-  contextText = 'second'
-  await session.enqueue('next-turn', { content: [{ type: 'text', text: 'again' }], actor })
-  expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
-    'completed',
-  )
-  expect(calls).toBe(2)
-  const next = provider.requests[3]
-  if (!next) throw new Error('missing next-turn request')
-  expect(next.system).toBe(first.system)
-  expect(next.messages.at(-1)?.content).toEqual([{ type: 'text', text: '[hook context]\nsecond' }])
-})
-
-it('writes untrustedContext once as an untrusted [hook data] row while the cached prefix is reused', async () => {
-  const { session, provider } = await primed(
-    [toolTurn('read', { path: 'a' }), toolTurn('read', { path: 'b' }), textTurn('done')],
-    readRegistry(),
-  )
-  session.hooks = {
-    ...session.hooks,
-    context: async (sections) => ({ sections, additionalContext: '', untrustedContext: 'tainted advice' }),
-  }
-  expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
-    'completed',
-  )
-  expect(provider.requests).toHaveLength(3)
-  const rows = (await session.scan({ type: 'user/message', limit: 1000 })).filter((e) =>
-    JSON.stringify(e.data).includes('[hook data]'),
-  )
-  expect(rows).toHaveLength(1)
-  expect(rows[0]?.trust).toBe('untrusted')
-  const text = JSON.stringify(provider.requests.at(-1)?.messages)
-  expect(text).toContain('[hook data]')
-  expect(text).toContain('<untrusted')
-  expect(text).not.toContain('[hook context]')
-})
-
-it('recomputes the context hook when the primary model changes mid-turn', async () => {
-  const { session } = await primed([toolTurn('read', { path: 'a' }), textTurn('done')], readRegistry())
-  let calls = 0
-  session.hooks = {
-    ...session.hooks,
-    beforeStep: async ({ step }) => {
-      if (step === 2) session.preset.model.id.primary = 'another-model'
-      return {}
-    },
-    context: async (sections) => {
-      calls++
-      return { sections, additionalContext: 'same', untrustedContext: '' }
-    },
-  }
-  expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
-    'completed',
-  )
-  expect(calls).toBe(2)
-})
 
 const mediaDigest = sha256Hex(mediaPng)
 const mediaRuntime = {
@@ -494,7 +406,7 @@ describe('Inference segment', () => {
       { source: 'agnes/test-interaction', trust: 'builtin' },
     )
     const provider = fakeProvider([toolTurn('ask_user', {}), textTurn('done'), textTurn('next')])
-    const { session, log } = await openSession({ provider, registry })
+    const { session, log } = await openSession({ provider, registry, sessionContext: true })
     const signal = new AbortController().signal
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'recover the file' }],
@@ -508,10 +420,8 @@ describe('Inference segment', () => {
     const names = (i: number) => provider.requests[i]?.tools.map((tool) => tool.name)
     expect(names(0)).toContain('read')
     expect(names(0)).not.toContain('ask_user')
-    expect(JSON.stringify(provider.requests[0]?.messages)).toContain(
-      JSON.stringify(unattendedNote('English')).slice(1, -1),
-    )
-    // The system prompt stays the attended one: the note travels as a live tail note.
+    // The run mode is a context entry, written before the prompt; the system prompt does not change.
+    expect(JSON.stringify(provider.requests[0]?.messages[0])).toContain('run: unattended\\n')
     expect(provider.requests[0]?.system).not.toContain('unattended')
     expect(asked).not.toHaveBeenCalled()
     expect((await log.scan({ type: 'tool/result', limit: 1 }))[0]?.data).toMatchObject({
@@ -523,9 +433,10 @@ describe('Inference segment', () => {
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
     expect(names(2)).toContain('ask_user')
     expect(provider.requests[2]?.system).toBe(provider.requests[0]?.system)
+    // The run mode changed, so the context message before the new prompt states it again.
     const tail = JSON.stringify(provider.requests[2]?.messages.slice(-2))
-    expect(tail).toContain('Unattended run\\nThis context item no longer applies.')
-    expect(tail).not.toContain('Do not ask the user')
+    expect(tail).toContain('<harness kind=\\"context\\">\\nrun: interactive\\n')
+    expect(tail).not.toContain('run: unattended')
   })
 
   it.each([

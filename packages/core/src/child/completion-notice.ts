@@ -9,6 +9,7 @@ import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import type { SystemInput } from '@agnes/protocol'
 import { bestEffort } from '../best-effort.js'
 import type { SessionImpl } from '../step/session.js'
+import { taskFields } from '../step/task-reports.js'
 import { reconcileChildCost, settlementAcknowledgements } from './child-cost-summary.js'
 import { childResultCollected, childResultSequence } from './collected-result.js'
 import { childDispatch } from './creation.js'
@@ -95,14 +96,6 @@ function boundBody(text: string, max: number, taskId: string): string {
   return `${head}\n[${omitted} characters omitted here; ask for a specific part with agent id="${taskId}"]\n${tail}`
 }
 
-/**
- * The one message a parent reads about a child: which task, how it ended, and the child's own text.
- * The body is the child's output and is delivered as untrusted input.
- */
-export function taskNotice(taskId: string, status: string, body: string, steps?: number): string {
-  return `<harness kind="task" id="${taskId}" status="${status}"${steps === undefined ? '' : ` steps="${steps}"`}>\n${body}\n</harness>`
-}
-
 export async function childCompletionInput(
   parent: SessionImpl,
   record: ChildTaskRecord,
@@ -150,12 +143,19 @@ export async function childCompletionInput(
   const body = [lead, boundBody(result, parent.preset.tools.outputMaxBytes, taskId)]
     .filter(Boolean)
     .join('\n\n')
-  const text = taskNotice(taskId, outcome === 'cancelled' ? 'stopped' : outcome, body, stepsUsed)
+  // The report's text is the child's own words; which task and how it ended are fields beside it,
+  // and the request renders them as the attributes of the `kind="task"` block.
+  const text = body
   const system: SystemInput = {
     source: CHILD_COMPLETION_SOURCE,
     type: CHILD_COMPLETED,
     data: {
       ...binding,
+      task: taskFields({
+        id: taskId,
+        status: outcome === 'cancelled' ? 'stopped' : outcome,
+        ...(stepsUsed === undefined ? {} : { steps: stepsUsed }),
+      }),
       childKey: record.childKey,
       taskId,
       ...(role ? { role } : {}),
@@ -238,7 +238,7 @@ export async function deliverChildCompletion(
       system,
       actor: parent.d.actor,
       commandId,
-      kind: 'follow_up',
+      kind: 'task',
       trust: 'untrusted',
       origin: 'system',
     },
@@ -268,10 +268,7 @@ export async function deliverChildStateNotice(
     state === 'waiting_approval'
       ? 'The child agent is waiting for an approval and cannot continue until it is answered.'
       : `The child agent is ${state} and has not finished.`
-  const summary = clip(
-    taskNotice(taskId, state, text ? `${lead} ${text}` : lead, stepsUsed),
-    MAX_SUMMARY_CHARS,
-  )
+  const summary = clip(text ? `${lead} ${text}` : lead, MAX_SUMMARY_CHARS)
   const commandId = `child-state:${sha256Hex(JSON.stringify([childKey, stateRevision, state]))}`
   const system: SystemInput = {
     source: CHILD_COMPLETION_SOURCE,
@@ -279,6 +276,11 @@ export async function deliverChildStateNotice(
     summary,
     data: {
       ...(await childDispatch(parent, record)),
+      task: taskFields({
+        id: taskId,
+        status: state,
+        ...(stepsUsed === undefined ? {} : { steps: stepsUsed }),
+      }),
       childKey,
       taskId,
       state,
@@ -294,7 +296,7 @@ export async function deliverChildStateNotice(
       system,
       actor: parent.d.actor,
       commandId,
-      kind: 'follow_up',
+      kind: 'task',
       trust: 'untrusted',
       origin: 'system',
     },

@@ -4,18 +4,14 @@ import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { inspectJsonData, type JsonValue } from '@agnes/protocol'
 import { checkDelivery } from '../loop/delivery.js'
 import type { HookSnapshot } from '../registry/hooks.js'
-import type { PromptSection } from '../request/contribute.js'
 import type { DeriveOutput } from '../request/derive.js'
+import type { ContextEntry } from '../request/session-context.js'
 import { applyBeforeRequestPatches, applyContextResults, type ContextResult } from '../request/transforms.js'
 import { raisedRisk } from '../step/approval-ask.js'
 import type { HookPort } from '../step/session.js'
 import { type DispatchContext, HOOK_UNHANDLED, type HookEngine } from './engine.js'
 import { discoverResources, type ResourceDiscovery, type ResourceDiscoveryInputs } from './resources.js'
 import { reconcileStreamPreviews, retainsResultContent } from './stream-previews.js'
-
-type CachedContextResult = { ext: string; result: ContextResult; hook?: number }
-
-import { contextReturnToWire } from './returns.js'
 
 export type SessionHookInputs = {
   /** Host-owned scope that cancels only this stop decision when new human input is committed. */
@@ -28,7 +24,6 @@ export type SessionHookInputs = {
   surface(): ReturnType<HookPayloadMap['context']['getSurface']>
   surfaceDigest(): HookPayloadMap['context']['surfaceDigest']
   verifierTier(): 0 | 1 | 2
-  contextOverflow(data: { ext: string; bytes: number }): unknown
   /** A second `before_compact` plan showed up after the built-in layer's; it is dropped, not fatal
    *  (design third-party-transform-directive-hooks §3 item 5). Fired once per dropped plan. */
   compactPlanIgnored(data: { ext: string }): unknown
@@ -52,7 +47,6 @@ export class SessionHookPort implements HookPort {
   }
 
   private turnSnapshot: HookSnapshot | undefined
-  private contextResults: CachedContextResult[] = []
 
   private snapshot(): HookSnapshot {
     this.turnSnapshot ??= this.engine.snapshot()
@@ -101,7 +95,6 @@ export class SessionHookPort implements HookPort {
     } finally {
       this.turnSnapshot = undefined
       this.discovered = undefined
-      this.contextResults = []
     }
   }
 
@@ -121,7 +114,6 @@ export class SessionHookPort implements HookPort {
 
   resetTurn(): void {
     this.turnSnapshot = this.engine.snapshot()
-    this.contextResults = []
     this.engine.resetTurn()
   }
 
@@ -194,40 +186,26 @@ export class SessionHookPort implements HookPort {
             : {}),
         }),
         { ...context, signal },
-        { snapshot: this.snapshot(), terminal: (value) => value.action === 'continue' },
+        { snapshot: this.snapshot(), terminal: (value) => value.action !== 'stop' },
       )
       if (signal.aborted || result.kind === 'rejected') return { action: 'stop' }
-      return result.results.find((entry) => entry.value.action === 'continue')?.value ?? { action: 'stop' }
+      return result.results.find((entry) => entry.value.action !== 'stop')?.value ?? { action: 'stop' }
     }
     return this.inputs.turnStoppingScope ? this.inputs.turnStoppingScope(dispatch) : dispatch(context.signal)
   }
 
-  async refreshContext(base: PromptSection[]) {
-    return this.context(base, true)
-  }
-
-  async context(
-    base: PromptSection[],
-    refreshOnly = false,
-  ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }> {
-    const registrations = this.snapshot().entries('context')
-    const results: CachedContextResult[] = structuredClone(
-      refreshOnly && registrations.length ? this.contextResults : (this.discovered?.contributions ?? []),
-    )
-    const refresh = new Set(
-      results.filter((entry) => entry.result.refreshOnRequest).map((entry) => entry.hook),
-    )
-    const initial = applyContextResults(base, results)
-    let sections = initial.sections
-    let additionalContext = initial.additionalContext
-    let untrustedContext = initial.untrustedContext
-    let overflow = initial.overflow
-    for (const [hook, registration] of registrations.entries()) {
-      if (refreshOnly && !refresh.has(hook)) continue
+  /**
+   * The session's context entries: the ones Core and the Operations supplied, then each `context`
+   * hook's, in registration order. Hooks run every time, so an entry always states the current value.
+   */
+  async context(base: readonly ContextEntry[]): Promise<ContextEntry[]> {
+    const results: Array<{ ext: string; result: ContextResult }> = []
+    let entries = applyContextResults(base, results)
+    for (const registration of this.snapshot().entries('context')) {
       const outcome = await this.engine.dispatch(
         'context',
         () => ({
-          sections: sections.map(({ text, ...section }) => ({ ...section, content: text })),
+          entries: structuredClone(entries),
           surfaceDigest: this.inputs.surfaceDigest(),
           getSurface: () => this.inputs.surface(),
         }),
@@ -235,42 +213,15 @@ export class SessionHookPort implements HookPort {
         {
           snapshot: { entries: () => [registration] },
           accept: (value, source) => {
-            const entry = { ext: source, result: contextReturnToWire(value), hook }
-            const index = refreshOnly ? results.findIndex((item) => item.hook === hook) : -1
-            if (index < 0) results.push(entry)
-            else results[index] = entry
-            const applied = applyContextResults(base, results)
-            sections = applied.sections
-            additionalContext = applied.additionalContext
-            untrustedContext = applied.untrustedContext
-            overflow = applied.overflow
+            results.push({ ext: source, result: value })
+            entries = applyContextResults(base, results)
           },
         },
       )
-      if (outcome.kind === 'rejected') {
-        if (outcome.blocked) throw outcome.blocked
-        // Dispatch already recorded hook-failed. Context is optional guidance, not authorization.
-        // Drop stale contributions too, and leave an empty refreshable slot so recovery is live.
-        const index = results.findIndex((item) => item.hook === hook)
-        const empty = { ext: outcome.source, hook, result: { refreshOnRequest: true } }
-        if (index >= 0) results[index] = empty
-        else results.push(empty)
-        const applied = applyContextResults(base, results)
-        sections = applied.sections
-        additionalContext = applied.additionalContext
-        untrustedContext = applied.untrustedContext
-        overflow = applied.overflow
-      }
+      // Dispatch already recorded hook-failed. Context is optional, not authorization.
+      if (outcome.kind === 'rejected' && outcome.blocked) throw outcome.blocked
     }
-    for (const item of overflow) {
-      try {
-        void Promise.resolve(this.inputs.contextOverflow(item)).catch(() => undefined)
-      } catch {
-        /* diagnostic isolation */
-      }
-    }
-    this.contextResults = structuredClone(results)
-    return { sections, additionalContext, untrustedContext }
+    return entries
   }
 
   async toolResult(
@@ -443,11 +394,11 @@ export class SessionHookPort implements HookPort {
     check()
     return {
       check,
-      context: async (base: PromptSection[]) => {
+      context: async (base: readonly ContextEntry[]) => {
         check()
         if (this.hasContextHooks())
           throw new CoreError('E_BUDGET', 'primary context needs a matching foreground assembly')
-        return applyContextResults(base, discovery?.contributions ?? [])
+        return applyContextResults(base, [])
       },
     }
   }

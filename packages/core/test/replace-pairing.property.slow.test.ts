@@ -222,7 +222,7 @@ function mint(
 ): RequestBody {
   const derived = deriveRequest({
     kind,
-    merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
+    merged: { tools: [], sections: [], entries: [] },
     surface,
     disclosed: [],
     toolCalls: calls,

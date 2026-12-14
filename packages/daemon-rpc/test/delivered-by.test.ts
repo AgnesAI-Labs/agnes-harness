@@ -7,7 +7,7 @@ import { MemorySessionPrincipalOwnership } from '@agnes/daemon-foundation/storag
 import { describe, expect, it, vi } from 'vitest'
 import { withDeliveredBy } from '../src/local/delivered-by.js'
 import type { LocalEndpointOptions } from '../src/local/index.js'
-import { openTestHost, say, slowProvider } from './host.js'
+import { inputs, openTestHost, say, slowProvider } from './host.js'
 
 const KEY = 'a'.repeat(64)
 const APP = 'bundled-app:@agnes/superagent/superagent'
@@ -15,7 +15,6 @@ const OWNER = 'owner-cli'
 const DISPATCH = JSON.stringify({ ticket_id: 't1', title: 'Fix login', assignment: 'Repair the login form' })
 const BY = { kind: 'bundled-app', appId: '@agnes/superagent/superagent' }
 /** A line of the note Core gives the model in a turn nobody attends. */
-const UNATTENDED_RUN = 'Do not ask the user or wait for input.'
 
 type Endpoint = { handle(m: JsonRpcMessage): Promise<JsonRpcMessage | undefined>; close(): Promise<void> }
 type InboxItem = {
@@ -182,12 +181,8 @@ describe('what the bundled application delivers', () => {
     const item = (await admitted(h, marked)).get('superagent:m1')
     // The message in the history is the owner's input as before; Core's own row names it as the app's for the reader.
     const session = ledger(h, marked)
-    await vi.waitFor(async () =>
-      expect(await session.scan({ fromSeq: 1, toSeq: session.lastSeq, type: 'user/message' })).toHaveLength(
-        1,
-      ),
-    )
-    const [message] = await session.scan({ fromSeq: 1, toSeq: session.lastSeq, type: 'user/message' })
+    await vi.waitFor(async () => expect(await inputs(session)).toHaveLength(1))
+    const [message] = await inputs(session)
     expect(message).toMatchObject({
       origin: 'principal',
       trust: 'trusted',
@@ -384,9 +379,10 @@ describe('what the bundled application delivers', () => {
       await vi.waitFor(() => expect(provider.calls).toHaveLength(calls))
       await vi.waitFor(async () => expect((await ledger(h, sessionId).projectUI()).opState).toBeNull())
     }
-    // Whether the model is told, at the end of each request, that nobody is there: the turn is unattended.
+    // Whether the last `run` entry the model was told says nobody is there: the turn is unattended.
     const unattendedTurn = (call: number) =>
-      JSON.stringify(provider.calls[call]?.messages.at(-1)).includes(UNATTENDED_RUN)
+      [...JSON.stringify(provider.calls[call]?.messages).matchAll(/\\nrun: (\w+)/g)].at(-1)?.[1] ===
+      'unattended'
     // Each input opens a turn on the idle session; the input that opens a turn decides whether anybody attends it.
     expect(await deliver(app, APP, sessionId, 'superagent:u1', DISPATCH, 'followUp', true)).toMatchObject({
       result: { replayed: false },

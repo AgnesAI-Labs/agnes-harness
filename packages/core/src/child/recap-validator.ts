@@ -781,17 +781,3 @@ export async function guardSessionRecapExit(
     event: parent.ev('x/core/recap-exit-guard', { violations }, { ignorable: true }),
   }
 }
-
-export async function guardRecapMessage(
-  parent: SessionImpl,
-  content: AssistantMessage['content'],
-  turnStartSeq: number,
-  scope?: RecapScope,
-  options?: GuardRecapOptions,
-) {
-  const reply = messageText(content)
-  if (!reply) return { content }
-  const guarded = await guardSessionRecapExit(parent, reply, turnStartSeq, scope, options)
-  if (!guarded.event) return { content }
-  return { content: [{ type: 'text' as const, text: guarded.text }], event: guarded.event }
-}

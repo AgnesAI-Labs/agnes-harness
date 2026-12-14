@@ -2,7 +2,6 @@ import { CoreError } from '@agnes/core-common/types'
 import { boundHookToolResult, validProcessReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import { type HookEvent, type HookReturnMap, redactSecrets } from '@agnes/extension-api'
 import { HOOK_TABLE, inspectJsonData, validateAgainst, validateHook } from '@agnes/protocol'
-import type { ContextReturn } from '@agnes/protocol/gen/hooks'
 import { ArtifactRef, JsonValue } from '@agnes/protocol/gen/session-v1'
 import { Type } from '@sinclair/typebox'
 
@@ -62,31 +61,6 @@ const authorApproval = Type.Object(
 function invalid(): never {
   throw new CoreError('E_ENVELOPE', 'invalid author hook return')
 }
-function object(value: unknown, keys: readonly string[]): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid()
-  if (Object.keys(value).some((key) => !keys.includes(key))) invalid()
-  return value as Record<string, unknown>
-}
-function contextWire(snapshot: unknown): ContextReturn {
-  const value = object(snapshot, ['sections', 'additionalContext', 'untrustedContext', 'refreshOnRequest'])
-  const result: Record<string, unknown> = { ...value }
-  if ('sections' in value) {
-    if (!Array.isArray(value.sections)) invalid()
-    result.sections = value.sections.map((section: unknown) => {
-      const item = object(section, ['id', 'order', 'content', 'source', 'delivery'])
-      if ('source' in item && typeof item.source !== 'string') invalid()
-      return {
-        id: item.id,
-        order: item.order,
-        text: item.content,
-        ...('delivery' in item ? { delivery: item.delivery } : {}),
-      }
-    })
-  }
-  if (!validateHook('context', 'return', result).ok) invalid()
-  return result as ContextReturn
-}
-
 /** Largest tool result a hook may hand back before the session's own budget cuts it down. */
 export const HOOK_TOOL_RESULT_MAX_BYTES = 16_777_216
 
@@ -114,8 +88,7 @@ export function authorHookReturn<E extends HookEvent>(
     event === 'tool_result'
       ? boundedHookResult(inspected.value, resultMaxBytes, resultOwner)
       : inspected.value
-  if (event === 'context') contextWire(snapshot)
-  else if (event === 'tool_result') {
+  if (event === 'tool_result') {
     if (!validateAgainst(authorToolResult, snapshot).ok) invalid()
     const { result, reminder } = snapshot as HookReturnMap['tool_result']
     if (result && !validProcessReceipt(result)) invalid()
@@ -127,11 +100,6 @@ export function authorHookReturn<E extends HookEvent>(
     if (!validateAgainst(authorApproval, snapshot).ok) invalid()
   } else if (!validateHook(event, 'return', snapshot).ok) invalid()
   return snapshot as HookReturnMap[E]
-}
-
-/** The core18 wire transform stamps source from registration, never from author-controlled source. */
-export function contextReturnToWire(value: HookReturnMap['context']): ContextReturn {
-  return contextWire(authorHookReturn('context', value))
 }
 
 function boundedHookResult(snapshot: unknown, resultMaxBytes: number, owner?: object): unknown {

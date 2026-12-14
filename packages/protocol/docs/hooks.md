@@ -27,14 +27,14 @@ Generated from schema/hooks.json by tools/gen-docs.ts. Do not edit by hand.
 | event | payload | return |
 |---|---|---|
 | `session_start` | `reason`, `preset`, `cwd`, `parent?` | `void` |
-| `resources_discover` | `actor`, `cwd`, `registered` | `resources?`, `additionalContext?` |
+| `resources_discover` | `actor`, `cwd`, `registered` | `resources?` |
 | `before_step` | `turn`, `step`, `depth`, `budget` | `block?`, `park?`, `reason?` |
-| `context` | `sections`, `surfaceDigest` | `sections?`, `additionalContext?`, `untrustedContext?`, `refreshOnRequest?` |
+| `context` | `entries`, `surfaceDigest` | `entries?` |
 | `before_request` | `request`, `slot`, `model`, `attempt` | `patch?` |
 | `request_error` | `code`, `message`, `attempt`, `retryable` | `void` |
 | `tool_call` | `toolUseId`, `name`, `args`, `meta`, `actor`, `taint`, `authenticationArgs?`, `resolvedPaths?`, `resolvedPolicy?`, `executionDomain?`, `definitionFingerprint?`, `policyHash?` | `allow` \| `allow`, `reason` |
 | `tool_result` | `toolUseId`, `name`, `args`, `result`, `authenticationArgs?`, `originalResult?`, `builtinReadPage?`, `enforcement` | `result?`, `reminder?` |
-| `turn_stopping` | `turn`, `step`, `proposedReason`, `plan?`, `verifier?` | `action` \| `action`, `note` |
+| `turn_stopping` | `turn`, `step`, `proposedReason`, `plan?`, `verifier?` | `action` \| `action`, `note`, `kind?` \| `action` |
 | `approval_request` | `request` | `request?` |
 | `before_compact` | `contextTokens`, `contextWindow`, `reserveTokens`, `reason`, `previousSummarySeq?`, `customInstructions?` | `void` \| `{}` |
 | `compact` | `replaceSeq`, `range`, `tokensBefore`, `tokensAfter` | `void` |

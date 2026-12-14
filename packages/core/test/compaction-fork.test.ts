@@ -65,15 +65,7 @@ it('compacts a fork child over the tool results it inherited from its parent', a
         applicable: async () => 'applied',
         run: async () => ({}),
         contribute: () => ({
-          promptSections: [
-            {
-              id: 'fixture-live',
-              order: 120,
-              source: 'fixture',
-              text: 'Current repository rules',
-              delivery: 'live-note',
-            },
-          ],
+          contextEntries: [{ name: 'workspace', text: 'Current repository rules' }],
         }),
       },
     ],
@@ -108,7 +100,7 @@ it('compacts a fork child over the tool results it inherited from its parent', a
     'parent summary',
     parent
       .surface()
-      .filter((node) => node.kind === 'user')
+      .filter((node) => node.kind === 'user' && (node.event.data as { kind?: string }).kind !== 'context')
       .slice(0, 1),
   )
   expect(await activeSessionRules(parent)).toHaveLength(1)
@@ -133,7 +125,8 @@ it('compacts a fork child over the tool results it inherited from its parent', a
       .surface()
       .filter(
         (node) =>
-          node.event.type === 'user/message' && JSON.stringify(node.event.data).includes('fixture-live'),
+          node.event.type === 'user/message' &&
+          JSON.stringify(node.event.data).includes('Current repository rules'),
       )
   expect(liveNotes()).toHaveLength(1)
 
@@ -169,13 +162,6 @@ it('compacts a fork child over the tool results it inherited from its parent', a
   expect((await child.run({ until: 'turn-end', signal: signal() })).reason).toBe('completed')
   expect(liveNotes()).toHaveLength(1)
   const projected = JSON.stringify(provider.requests.at(-1)?.messages)
-  const messages = provider.requests.at(-1)?.messages ?? []
-  const texts = messages.flatMap((message) =>
-    message.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])),
-  )
-  expect(texts).toContainEqual(
-    expect.stringMatching(/<untrusted[^>]+>.*Audit current release.*Prepare report.*<\/untrusted/),
-  )
   expect(projected).not.toContain('Draft old scope')
   await child.enqueue('next-turn', { content: [{ type: 'text', text: 'clear plan' }], actor })
   await child.acceptInput()

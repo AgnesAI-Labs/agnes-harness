@@ -1,9 +1,9 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson, sha256Hex, utf8 } from '@agnes/core-common/request/hash'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ToolDef } from '@agnes/extension-api'
 import type { RequestHeader, ThinkingLevel } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import { inheritDelegatedModelMessages } from '@agnes/protocol/input-author'
 import type { RequestMediaHashMaterial } from '../orchestrator/request-media.js'
 import type { LedgerPreparedRequestMedia } from '../orchestrator/request-media-surface.js'
@@ -14,59 +14,18 @@ import {
 import { closeToolResultMessages } from './close-tool-results.js'
 import { confirmRepeatedReads } from './context-freshness.js'
 import type { Merged } from './contribute.js'
-import {
-  assertNonce,
-  sanitize,
-  sanitizeJson,
-  UNTRUSTED_RULE_SECTION,
-  wrapNoteData,
-  wrapUntrusted,
-} from './envelope.js'
+import { assertNonce, sanitize, sanitizeJson, UNTRUSTED_RULE_SECTION, wrapUntrusted } from './envelope.js'
 import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
 import { type InlineImagePolicy, selectRequestImages } from './inline-images.js'
 import { inheritRenderedMessages } from './legacy-image-surface.js'
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
-import {
-  blocksOf,
-  HOOK_DATA_PREFIX,
-  NESTED_RESULT_PREFIX,
-  pendingHookData,
-  REQUEST_HOOK_DATA_HEADER,
-  textOf,
-  toMessage,
-  validatePreparedMedia,
-} from './render-history.js'
+import { blocksOf, NESTED_RESULT_PREFIX, textOf, toMessage, validatePreparedMedia } from './render-history.js'
+import { contextEvent, contextMessage } from './session-context.js'
 import { historyEvidence } from './structured-history.js'
-import { composeSystemPrompt, type PinnedSystemPrompt } from './system-prompt.js'
+import { type PinnedSystemPrompt, systemPromptSections } from './system-prompt.js'
 import { modelToolSchema, toolSchemaHash } from './tool-schema.js'
-import { toolSelectionNote } from './tool-selection.js'
-
-export { HOOK_DATA_PREFIX, NESTED_RESULT_PREFIX, toMessage } from './render-history.js'
-
-/** Core-owned guidance remains present under deployment prompt overrides. */
-export const TOOL_RECOVERY_SECTION = {
-  id: 'core:tool-recovery',
-  order: -1,
-  source: 'core',
-  text: 'When a tool rejects arguments, use its field-specific correction hint for a bounded retry. If it is disabled for this turn, stop calling it and reach the goal another way with the tools that remain. State material limitations honestly and never claim a failed operation succeeded.',
-} as const
-
-function guidesToolChoice(input: DeriveInput) {
-  return input.history?.assembly === 'layered' && input.kind === 'turn' && input.disclosed.length > 0
-}
-
-function toolGuidance(input: DeriveInput) {
-  if (!guidesToolChoice(input)) return TOOL_RECOVERY_SECTION
-  const match =
-    'Answer directly when the conversation suffices. Match each requested result and effect to the documented type, range, scope and units. Ground arguments in user input, authorized evidence or a documented default. If necessary, ask for the missing details together.'
-  // The offer controls wording only. Normal admission still checks the actual arguments.
-  const action = input.disclosed.every((t) => t.meta.isReadOnly && !t.meta.isDestructive)
-    ? 'For a matching requested lookup, use the supplied identifiers through normal approval. Check receipts before a paid or one-time read and never repeat it for confirmation.'
-    : 'Draft or rewrite in chat. Deliver only on explicit request. Keep targets and verbatim text exact. Check outcomes in receipts. Never repeat completed or uncertain writes.'
-  return { ...TOOL_RECOVERY_SECTION, text: match + ' ' + action + '\n\n' + TOOL_RECOVERY_SECTION.text }
-}
 
 export {
   assertNonce,
@@ -76,6 +35,7 @@ export {
   UNTRUSTED_RULE_SECTION,
   wrapUntrusted,
 } from './envelope.js'
+export { NESTED_RESULT_PREFIX, toMessage } from './render-history.js'
 
 export type ContractRef = { contract_id: string | null; parser_version: string }
 /**
@@ -104,8 +64,6 @@ export type DeriveInput = {
    * Pure performance memo; historical identity comes from envelopeNonceFor, not this map.
    */
   envelopeCache: EnvelopeCache
-  /** Untrusted context-hook output to stage with this request when it is missing from the surface. */
-  hookData?: string
   /**
    * Tail notes, persisted with the request and deduplicated against visible history. `text` is the
    * harness's own words and is trusted. `data`, allowed only on a task-experience note, is text from
@@ -118,17 +76,12 @@ export type DeriveInput = {
     data?: string
     dedup: { kind: 'latest' } | { kind: 'present'; key: string }
   }>
-  /**
-   * Trusted Core notes for this request only, such as a timed turn's measured time: sent after every
-   * message that is written with the request and never written themselves, so a figure that changes
-   * at each request never accumulates in history. The request counts them in `requestOnlyMessages`.
-   * Each label is framed as harness context. Optional data travels in its own untrusted envelope.
-   */
-  requestNotes?: ReadonlyArray<{ prefix: string; text: string; quotedData?: string }>
+  /** Runtime notices the harness owes the model, each written with the request as its own notice. */
+  notices?: readonly string[]
   /**
    * A loop's note for this request: the last message, after Core's notes, scrubbed and never
-   * enveloped. When `commit` is set it is also returned among `notes`, to be written with the request,
-   * and comes before the request-only notes.
+   * enveloped. On the ledger's own history it is written with the request as a notice, so the next
+   * request renders it where this one sent it. On a message list the loop supplied it is sent only.
    */
   tailNote?: { text: string; commit: boolean }
   /** Already preflighted with caller-supplied limits; this layer never selects images or invents caps. */
@@ -179,7 +132,7 @@ export type DeriveOutput = {
   request: LedgerRequest
   header: RequestHeaderData
   media?: LedgerPreparedRequestMedia
-  runtimeContext: { changed: boolean; event?: EventInput }
+  /** The rows this request sends that are not written yet; they are committed with its header. */
   notes: EventInput[]
 }
 
@@ -336,28 +289,8 @@ export function assertThinking(level: string): void {
     throw new CoreError('E_ENVELOPE', 'thinking level is not supported', { level })
 }
 
-/**
- * The first line of the runtime-context message: written by the derivation below, read back by the
- * scan beside it.
- *
- * `kind: 'notice'` alone does not identify this message. Three other places send a harness
- * note on that same message kind -- the stop gate's two "keep going" notes and the truncated-output
- * notice -- and a note is not a snapshot of the environment. The event's data cannot carry a
- * discriminator of its own: the protocol shape is closed, with a closed `kind` enum, so the marker
- * lives in the text, which is where it already was.
- */
-const RUNTIME_CONTEXT_PREFIX = '[runtime context]\n'
-/** The first lines of the two per-request notes the default request path hands in through `notes`. */
-export const HOOK_CONTEXT_PREFIX = '[hook context]\n'
+/** The first line of the note a Host-selected Skill preload is written as. */
 export const SKILL_LOADED_PREFIX = '[skill loaded]\n'
-/**
- * How a request-only note is framed. It is the request's newest user-role message, so a bare note
- * read as the user's latest turn: the model answered it, and named its language from it. Framed the
- * way mainstream harnesses frame runtime reminders, it reads as harness context the user did not
- * write. Request-only notes are never written, so the framing never reaches history.
- */
-export const REQUEST_NOTE_OPEN = '<system-reminder>\nHarness runtime note, not a message from the user.\n'
-export const REQUEST_NOTE_CLOSE = '\n</system-reminder>'
 /** The first line of a progress check in a limited or unattended turn (see `progress-check.ts`). */
 export const PROGRESS_CHECK_PREFIX = '[progress check]\n'
 /**
@@ -365,57 +298,34 @@ export const PROGRESS_CHECK_PREFIX = '[progress check]\n'
  * committed note that did would be taken for the snapshot or note it imitates.
  */
 export const RESERVED_NOTE_PREFIXES: readonly string[] = Object.freeze([
-  RUNTIME_CONTEXT_PREFIX,
-  HOOK_CONTEXT_PREFIX,
   SKILL_LOADED_PREFIX,
   NESTED_RESULT_PREFIX,
-  HOOK_DATA_PREFIX,
   LIVE_CONTEXT_PREFIX,
-  REQUEST_NOTE_OPEN,
   PROGRESS_CHECK_PREFIX,
   EXPERIENCE_PREFIX,
 ])
 /** Where a Core note sits among a request's notes; a live note ranks 2, task experience after it. */
 const NOTE_RANK: ReadonlyMap<string, number> = new Map([
-  [HOOK_CONTEXT_PREFIX, 0],
   [SKILL_LOADED_PREFIX, 1],
   [EXPERIENCE_PREFIX, 3],
   [PROGRESS_CHECK_PREFIX, 4],
 ])
 
 /**
- * The newest runtime-context snapshot still on the surface, or null when it carries none.
- *
- * This is the whole of the dedup state, and reading it back each time is the point. It used to be
- * carried in memory for the length of one turn, and a new turn started it empty -- so the first
- * derivation of every turn compared against nothing, decided the environment had changed, and sent
- * a snapshot that was identical to the one sent the turn before. The surface is where the answer
- * actually lives, because it is what the model has been shown. Nothing new is persisted for this.
- *
- * A snapshot that compaction has masked away is gone from here too, and the next derivation sends a
- * fresh one. That is correct rather than a gap: the model can no longer see the one that was sent.
- *
- * Notes riding the same message kind are scanned past rather than stopped on. A note landing
- * between two turns must not hide the snapshot behind it, or an unchanged snapshot is sent twice.
+ * The harness messages the next request states again when a summary masks them: context messages,
+ * whose entries return to the difference, and the live notes rebuilt from current values.
  */
-export function lastRuntimeContextText(surface: readonly SurfaceNode[]): string | null {
-  return lastNoteText(surface, RUNTIME_CONTEXT_PREFIX)
-}
-
-/** Only these snapshot notes are rebuilt on the next request. Other runtime
- * messages include nested tool outcomes and confirmations that cannot be replayed. */
 export function isRebuiltContextNote(node: SurfaceNode): boolean {
   const e = node.event
   if (e.type !== 'user/message' || e.origin !== 'system' || e.trust !== 'trusted') return false
   const data = e.data as import('@agnes/protocol').UserMessage
   const block = data.content[0]
   return (
-    isHarnessNote(data.kind) &&
-    data.content.length === 1 &&
-    block?.type === 'text' &&
-    [RUNTIME_CONTEXT_PREFIX, HOOK_CONTEXT_PREFIX, LIVE_CONTEXT_PREFIX].some((prefix) =>
-      block.text.startsWith(prefix),
-    )
+    data.kind === 'context' ||
+    (data.kind === 'notice' &&
+      data.content.length === 1 &&
+      block?.type === 'text' &&
+      block.text.startsWith(LIVE_CONTEXT_PREFIX))
   )
 }
 
@@ -481,39 +391,20 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   if (input.kind === 'summary' && input.media !== undefined)
     throw new CoreError('E_ENVELOPE', 'summary requests cannot carry tool-result media')
   if (input.model.thinking !== undefined) assertThinking(input.model.thinking)
-  // Every contributed section is scrubbed, and the rule section is prepended rather than sorted in.
-  //
-  // Scrubbed, because prompt text is not automatically trusted text. Repository guidance is
-  // AGENTS.md-shaped content that arrives with a clone, so `<|im_start|>` in the system prompt is
-  // reachable by anyone who can open a pull request — and a chat-template special token in the
-  // system prompt breaks the provider's own message framing, a layer below anything this file
-  // reasons about. (Refinement entries no longer reach the system prompt: they travel as
-  // task-experience notes, scrubbed like every note.) Extension-contributed sections are a trust
-  // tier above tool output and are scrubbed anyway, deliberately: the cost is nothing, an extension
-  // has no reason to emit a special token or an envelope delimiter, and the alternative is a second
-  // path into the trusted frame whose safety rests on a tier boundary rather than on this function.
-  //
-  // `id` and `source` are scrubbed beside `text`. They are contributor-authored strings that travel
-  // in the same body, and the invariant below is only worth stating if it has no "except the ones
-  // that did not look like prose" attached to it.
-  //
-  // The rule section is exempt because it quotes the delimiter it defines; scrubbing it would eat
-  // its own example. Prepending it is also the order clamp — see UNTRUSTED_RULE_SECTION.
+  // The system prompt is the static text (or the deployment's replacement of it), followed by the
+  // few sections Core itself adds: a loop's own instruction, a layered assembly's tool catalogue.
+  // No Operation or extension contributes one. Every string is scrubbed, as everything minted is.
   const sections = [
-    UNTRUSTED_RULE_SECTION,
-    toolGuidance(input),
-    ...composeSystemPrompt(
-      input.systemPrompt,
-      input.merged.sections
-        .filter((section) => section.delivery !== 'live-note')
-        .map(({ delivery: _delivery, ...section }) => section),
-    ).map((s) => ({
-      id: sanitize(s.id),
-      order: s.order,
-      text: sanitize(s.text),
-      source: sanitize(s.source),
-    })),
-  ]
+    ...systemPromptSections(input.systemPrompt),
+    ...input.merged.sections
+      .filter((section) => section.delivery !== 'live-note')
+      .map(({ delivery: _delivery, ...section }) => section),
+  ].map((s) => ({
+    id: sanitize(s.id),
+    order: s.order,
+    text: sanitize(s.text),
+    source: sanitize(s.source),
+  }))
   // A receipt records the model as it was sent, scrubbed, so a producer is matched on those values.
   const [route, id] = [sanitize(input.model.route), sanitize(input.model.model)]
   const own = (seq: Seq) => {
@@ -591,47 +482,19 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     const calls = callsBySeq.get(m.seq)
     if (calls?.length) m.toolCalls = calls
   }
-  const rc = input.merged.runtimeContext
-  // Rendered before the comparison rather than inside the branch that sends it. The rendered text
-  // is what the ledger stores, so it is the only form of this value a later derivation can read
-  // back, so it is the form the comparison has to be made in.
-  //
-  // Scrubbed: `JSON.stringify` escapes neither `<` nor `|`, so a branch name, a cwd or a filename
-  // carries a special token or an envelope delimiter straight into a trusted `role: 'user'`
-  // message. The event and the message are built from the same scrubbed string, so the row on the
-  // ledger records what was actually sent.
-  //
-  // **Scrubbed per value, before serialising, not on the finished blob.** Canonical JSON is one
-  // line, so a scrub run on the blob reaches across the `","` between two properties: a branch
-  // name ending `<untrusted` and any later value holding a `>` used to delete the properties
-  // between them, leaving JSON that still parses and is silently missing a key. Scrubbing the
-  // values first bounds every replacement to the string it was found in -- the delimiters `,` `:`
-  // and `"` are written by `JSON.stringify` afterwards, and the markers hold none of them -- so
-  // the blob's structure is intact by construction rather than by the values happening not to
-  // collide. The outer `sanitize` stays as a backstop over the assembled text; on a value-scrubbed
-  // blob it is a no-op, which is what makes the whole message a fixed point for the body walk.
-  const runtimeContextText = sanitize(`${RUNTIME_CONTEXT_PREFIX}${canonicalJson(sanitizeJson(rc))}`)
-  // An empty runtime context is never "changed": there is nothing to send, and nothing a later
-  // derivation could compare against. Tested first so a `summary` derivation -- whose runtime
-  // context is always empty and whose surface is only the sub-range being summarized -- never
-  // scans at all.
-  const changed = Object.keys(rc).length > 0 && runtimeContextText !== lastRuntimeContextText(input.surface)
-  let event: EventInput | undefined
+  // Every row below is rendered by `toMessage` from the event that will be written, so this request
+  // sends the bytes the next one renders from the committed row.
   const notes: EventInput[] = []
-  const hookData = input.kind === 'turn' && pendingHookData(input.surface, input.hookData)
-  if (hookData) {
-    const hookNote = noteEvent(REQUEST_HOOK_DATA_HEADER, hookData)
-    notes.push(hookNote)
-    messages.push(toMessage(pendingUserNode(hookNote), input.nonce, input.envelopeCache))
-  }
-  if (changed) {
-    event = noteEvent(runtimeContextText)
+  const pending = (event: EventInput) => {
     notes.push(event)
-    // seq 0: the row has not been written yet, so it has no sequence. Storage assigns one when the
-    // event above is appended, and the next derivation reads it off the surface like any other row.
-    messages.push({ role: 'user', seq: 0, content: [{ type: 'text', text: runtimeContextText }] })
+    messages.push(toMessage(pendingUserNode(event), input.nonce, input.envelopeCache))
   }
+  // What the visible conversation has not been told about the session. At a turn's first request
+  // this is empty: the context message was written before the input that opened the turn.
+  const context = input.kind === 'turn' ? contextMessage(input.merged.entries, input.surface) : undefined
+  if (context) pending(contextEvent(context))
   if (input.kind === 'turn') {
+    for (const text of input.notices ?? []) pending(noteEvent(sanitize(text)))
     // A progress check goes after the live notes, the last of the notes written with the request.
     const rank = (prefix: string) => NOTE_RANK.get(prefix) ?? 2
     const candidates = [...(input.notes ?? []), ...liveContextNotes(input.merged.sections, input.surface)]
@@ -664,60 +527,21 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
       const data = raw ? sanitize(raw) : undefined
       if (note.dedup.kind === 'latest' && `${rendered}${data ?? ''}` === previous) continue
       const event = noteEvent(rendered, data)
-      notes.push(event)
+      pending(event)
       noteSurface.push(pendingUserNode(event))
-      // Rendered by `toMessage` itself, as every later request renders the committed row.
-      messages.push(
-        data === undefined
-          ? { role: 'user', seq: 0, content: [{ type: 'text', text: rendered }] }
-          : toMessage(pendingUserNode(event), input.nonce, input.envelopeCache),
-      )
     }
   }
-  // A loop's note goes last, after Core's: Core notes are always written with the request, so a
-  // committed note lands on the ledger in the order this request ends with, and the next request
-  // renders the same messages as its prefix. Scrubbed like `system` and never enveloped: the note is
+  // A loop's note goes last, after Core's. Scrubbed like `system` and never enveloped: the note is
   // the loop's instruction to the model, and an envelope would tell the model to read it as data.
-  // Whatever is not written (the request-only notes, an uncommitted loop note) follows everything
-  // that is, so the request's history part is exactly the next request's prefix.
-  const requestOnly: RequestMessage[] = []
-  let tail: RequestMessage | undefined
   if (input.tailNote !== undefined) {
     if (input.kind !== 'turn') throw new CoreError('E_ENVELOPE', 'a tail note belongs only to a turn request')
     const text = sanitize(input.tailNote.text)
     if (RESERVED_NOTE_PREFIXES.some((prefix) => text.startsWith(prefix)))
       throw new CoreError('E_ENVELOPE', 'a tail note cannot begin with a Core note prefix')
-    tail = { role: 'user', seq: 0, content: [{ type: 'text', text }] }
-    if (input.tailNote.commit) {
-      notes.push(noteEvent(text))
-      messages.push(tail)
-      tail = undefined
-    }
+    const event = noteEvent(text)
+    if (input.tailNote.commit) pending(event)
+    else messages.push(toMessage(pendingUserNode(event), input.nonce, input.envelopeCache))
   }
-  if (input.requestNotes?.length && input.kind !== 'turn')
-    throw new CoreError('E_ENVELOPE', 'a request-only note belongs only to a turn request')
-  const selection =
-    guidesToolChoice(input) && input.history
-      ? toolSelectionNote(input.history, input.disclosed, input.surface, isRebuiltContextNote)
-      : undefined
-  const requestNotes = input.requestNotes ?? []
-  for (const note of selection ? [selection, ...requestNotes] : requestNotes)
-    if (note.text)
-      requestOnly.push({
-        role: 'user',
-        seq: 0,
-        content: [
-          {
-            type: 'text',
-            text: sanitize(`${REQUEST_NOTE_OPEN}${note.prefix}${note.text}${REQUEST_NOTE_CLOSE}`),
-          },
-          ...('quotedData' in note && typeof note.quotedData === 'string'
-            ? [{ type: 'text' as const, text: wrapNoteData(input.nonce, note.quotedData, 1) }]
-            : []),
-        ],
-      })
-  if (tail) requestOnly.push(tail)
-  messages.push(...requestOnly)
   // Tool schemas are scrubbed in every field, `parameters` to the leaves. A `ToolDef` arrives
   // through `registerTool`, the same tier as a contributed prompt section — and a tool description
   // is where a remote MCP server's text lands, since a `tools/list` response is authored by whoever
@@ -768,14 +592,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
       return true
     }
     const { sections: prefixSections, tools: prefixTools } = input.mintedPrefix
-    if (
-      prefixSections[0]?.id !== UNTRUSTED_RULE_SECTION.id ||
-      prefixSections[0]?.text !== UNTRUSTED_RULE_SECTION.text ||
-      prefixSections[0]?.order !== UNTRUSTED_RULE_SECTION.order ||
-      prefixSections[0]?.source !== UNTRUSTED_RULE_SECTION.source ||
-      !prefixSections.slice(1).every(scrubbed) ||
-      !prefixTools.every(scrubbed)
-    )
+    if (!prefixSections.every(scrubbed) || !prefixTools.every(scrubbed))
       throw new CoreError('E_ENVELOPE', 'minted prefix contains unsanitized text')
   }
   // **Every string in a `RequestBody` is scrubbed, or is one of the exceptions named here.** The
@@ -792,7 +609,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   // `wrapUntrusted`, which scrubs before it wraps.
   //
   // Exceptions, each because the value cannot carry an escape rather than because it looked safe:
-  //   - `sections[0].text`, the rule section — it quotes the delimiter it defines.
+  //   - a summary request's `sections[0].text`, the rule section — it quotes the delimiter it defines.
   //   - the delimiters `wrapUntrusted` writes — core writes them, after the scrub, by construction.
   //   - `nonce` — `NONCE_PATTERN` admits only lowercase hex, so it holds no `<`, `>`, `|` or quote.
   //   - `messages[].role` — a closed literal union core writes; a literal in every branch below,
@@ -849,7 +666,6 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     tools: input.mintedPrefix ? [...input.mintedPrefix.tools] : tools,
     model,
     nonce: input.nonce,
-    ...(requestOnly.length ? { requestOnlyMessages: requestOnly.length } : {}),
     ...(input.model.thinking === undefined ? {} : { samplingParams: { thinking: input.model.thinking } }),
   }
   const { media, omittedThrough } = selectRequestImages(body, input.inlineImages, input.media)
@@ -900,7 +716,6 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     request,
     header,
     ...(media === undefined ? {} : { media: media }),
-    runtimeContext: { changed, ...(event ? { event } : {}) },
     notes,
   }
 }

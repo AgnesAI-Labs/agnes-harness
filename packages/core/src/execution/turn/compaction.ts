@@ -1,9 +1,8 @@
 import { canonicalJson } from '@agnes/core-common/request/hash'
-import { type OpStateObj, type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
+import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionModelPort, CompactionOutput } from '@agnes/extension-api'
-import { childReceiptNarrative } from '../../child/receipts.js'
 import { HookBlockedError } from '../../hooks/block.js'
 import { installedCompaction } from '../../loop/background-compaction.js'
 import { isRebuiltContextNote, sanitize, wrapUntrusted } from '../../request/derive.js'
@@ -54,7 +53,6 @@ export { CompactionRunner } from '../../step/compaction-runner.js'
 export type { BeforeCompactPayload, CompactionPlan, CompactPayload } from './compaction-summary.js'
 
 import {
-  type BeforeCompactPayload,
   type CompactionPlan,
   callArgsTokens,
   containsString,
@@ -488,8 +486,7 @@ async function executePlan(
           ]
         : []),
     ]
-    const receipts = await childReceiptNarrative(s)
-    const system = [plan.prompts.system, receipts].filter(Boolean).join('\n\n')
+    const system = plan.prompts.system
     const fitsWindow = (segment: SummarySegment): boolean => {
       const prefixTokens = segment.wide
         ? prefix.sections.reduce((sum, section) => sum + estimateTokens(section.text), 0) +

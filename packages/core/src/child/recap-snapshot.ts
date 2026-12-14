@@ -1,4 +1,3 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { externalChildren } from '@agnes/core-child-control/child/directory'
 import { projectChildStatus } from '@agnes/core-child-control/child/status-projection'
 import { requireChildControl } from '@agnes/core-child-control/child/store'
@@ -14,6 +13,7 @@ import type {
   SubtaskFactRecord,
 } from '@agnes/extension-api'
 import type { DecisionSnapshot } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import { promptLanguage } from '../request/note-language.js'
 import type { SessionImpl } from '../step/session.js'
 import { childEnd, childFailureSuffix, clipText } from './failure.js'

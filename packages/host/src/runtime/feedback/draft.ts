@@ -115,7 +115,7 @@ export async function draftFeedbackSkill(
         throw rpcError('SEMANTIC_REJECTED', { reason: 'FEEDBACK_EVIDENCE_TOO_LARGE' })
       const derived = deriveRequest({
         kind: 'summary',
-        merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
+        merged: { tools: [], sections: [], entries: [] },
         surface: [],
         disclosed: [],
         model: { slot: 'primary', ...route },

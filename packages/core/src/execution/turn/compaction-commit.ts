@@ -1,15 +1,13 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { ticketId } from '@agnes/core-common/context-pipeline'
 import { type OpStateObj, type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionOutput } from '@agnes/extension-api'
 import type { UserMessage } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import { syncTicketEnd } from '../../loop/late-receipt.js'
 import { onCompactionCommitted, replaceMode } from '../../refinement/triggers.js'
-import { renderDurableSections } from '../../request/durable-context.js'
 import { requirePrimaryRecount } from '../../request/projected-primary.js'
-import { approvalGrantView } from '../../step/approval-grant-view.js'
 import { elideSpan, structuredExcerpt } from '../../step/compaction-elide.js'
 import type { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
@@ -356,28 +354,16 @@ async function commitReplace(
       }
       return { phase: 'checkpoint' }
     }
-    const {
-      event: evidence,
-      before,
-      after,
-    } = await prepareSessionRules(s, [...a.replace.nodes, ...(a.replace.prefixNodes ?? [])])
+    const { event: evidence } = await prepareSessionRules(s, [
+      ...a.replace.nodes,
+      ...(a.replace.prefixNodes ?? []),
+    ])
     a.signal.throwIfAborted()
     const surface = s.surface()
-    const grants = await approvalGrantView(s)
-    const language = s.turn ? await turnLanguage(s, s.turn, current.meta.triggerSeq) : undefined
     const batch = [...events, evidence]
     let savings: number
     try {
-      savings = await replacementSavings(
-        s,
-        surface,
-        a.replace,
-        batch,
-        replaceIndex,
-        a.calls,
-        renderDurableSections(grants, before, surface, language),
-        (nodes) => renderDurableSections(grants, after, nodes, language),
-      )
+      savings = await replacementSavings(s, surface, a.replace, batch, replaceIndex, a.calls)
     } catch (error) {
       if (!a.signal.aborted && call)
         await settleFailed(s, a.phase, call, 'error', 'Could not measure the current request context')
@@ -446,16 +432,6 @@ async function recoverThreshold(
     attempt.issued?.plan.language === 'zh'
       ? '摘要不可用，本轮已保留原文。'
       : 'Summary unavailable. The original conversation has been retained.'
-  const note = s.ev('user/message', {
-    kind: 'notice',
-    content: [{ type: 'text', text: notice }],
-  })
-  const pending: SurfaceNode = {
-    kind: 'user',
-    pinned: false,
-    seq: 0,
-    event: { ...note, seq: 0, ts: '', id: '' },
-  }
   let original: Awaited<ReturnType<typeof primaryProjection>> | undefined
   const fits = async (surface: readonly SurfaceNode[]) => {
     const reading = await primaryProjection(s, { ...p, primary: undefined }, surface).catch(
@@ -476,9 +452,8 @@ async function recoverThreshold(
   }
   let retained: { notice: string; note?: EventInput } | undefined
   try {
-    // The UI notice is independent of the wire. Keep the original even if the note won't fit.
-    if (await fits([...p.surface, pending])) retained = { notice, note }
-    else if (await fits(p.surface)) retained = { notice }
+    // The notice is for the interface only. Nothing is said to the model: no compaction happened.
+    if (await fits(p.surface)) retained = { notice }
   } catch (error) {
     return settleFailed(
       s,

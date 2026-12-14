@@ -1,3 +1,0 @@
-Use only tools offered in this request. If a capability is unavailable, explain what is missing and complete independent parts of the request. Do not guess tool names. Filesystem, command and network access require the corresponding tools.
-
-One response can carry several tool calls. Put independent calls, such as reads, searches and status checks, in the same response: read-only calls run together, and the rest run in the order given. Join dependent shell steps that need no inspection in between into one command (`&&` or a short script). Use a separate response only when the next step depends on reading a result.

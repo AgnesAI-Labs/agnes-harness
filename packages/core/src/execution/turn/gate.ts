@@ -18,6 +18,7 @@ import {
 import { primaryOutputLimit } from '../../request/model-limits.js'
 import { primaryRecount } from '../../request/projected-primary.js'
 import { matchesCalibration } from '../../step/calibrate.js'
+import { claimTaskReports, waitForTaskReport } from '../../step/task-reports.js'
 
 export { acceptedThreshold } from '../../loop/background-threshold.js'
 
@@ -384,10 +385,24 @@ function repairNote(verdict: VerifierVerdict, input: CoreVerifyInput): string {
 /** The gate a turn has to pass to be allowed to finish. */
 async function builtinStopGate(s: SessionImpl, _resume: GateResume): Promise<StepOutcome> {
   const op = s.op() as OpStateObj
+  // A report that arrived while the model was writing is read in this turn, not after it.
+  if (await claimTaskReports(s, true)) return { phase: 'checkpoint' }
   const hook = await s.hooks.turnStopping({ turn: op.meta.turn, step: op.step, proposedReason: 'completed' })
+  if (hook.action === 'wait') {
+    const waited = await waitForTaskReport(s)
+    if (waited === 'claimed') return { phase: 'checkpoint' }
+    if (waited === 'aborted') return finishAborted(s)
+  }
   if (hook.action === 'continue') {
     await s.transition(
-      [s.ev('user/message', { content: [{ type: 'text', text: hook.note }], kind: 'notice' })],
+      [
+        s.ev(
+          'user/message',
+          { content: [{ type: 'text', text: hook.note }], kind: hook.kind ?? 'notice' },
+          // A task report quotes commands the model wrote; a notice is the harness's own words.
+          hook.kind === 'task' ? { trust: 'untrusted' } : {},
+        ),
+      ],
       withPhase(op, { kind: 'checkpoint', continuation: 'need_assistant', triggerSeq: op.meta.triggerSeq }),
     )
     return { phase: 'checkpoint' }
@@ -578,10 +593,7 @@ export async function stopGate(s: SessionImpl, resume: GateResume = 'continue'):
   if (typeof out.note !== 'string' || out.note.length === 0)
     throw new CoreError('E_ENVELOPE', 'StopGate continue decision requires a note')
   await s.transition(
-    [
-      ...effects,
-      s.ev('user/message', { content: [{ type: 'text', text: out.note }], kind: 'notice' }),
-    ],
+    [...effects, s.ev('user/message', { content: [{ type: 'text', text: out.note }], kind: 'notice' })],
     withPhase(op, { kind: 'checkpoint', continuation: 'need_assistant', triggerSeq: op.meta.triggerSeq }),
   )
   return { phase: 'checkpoint' }

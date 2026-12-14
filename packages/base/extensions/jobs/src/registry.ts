@@ -68,10 +68,17 @@ export class ShellJobs {
   private readonly capacity = new JobCapacity(MAX_JOBS)
   private readonly calls = new Map<string, string>()
   private readonly notifications = new Map<string, ShellJobView[]>()
-  /** Per owner, the ended jobs the model has been told about, by a tool result or a notice. */
-  private readonly told = new Map<string, Set<string>>()
+  /** Task reports on their way to the session, per owner. */
+  private readonly deliveries = new Map<string, Set<Promise<boolean>>>()
+  /**
+   * Hands an ended background task to the session as a task report; resolves true once the report
+   * is queued for the model. Set by the host. Without it a task ends unreported.
+   */
+  onTaskEnd?: (session: { key: string; lane: string }, job: ShellJobView) => Promise<boolean>
   /** Per owner, how many commands have been logged and how many background tasks numbered. */
   private readonly counters = new Map<string, { commands: number; tasks: number }>()
+  /** Owners whose sandbox has no bash: their commands start under `sh`. */
+  private readonly withoutBash = new Set<string>()
   private readonly closing = new Set<string>()
   private readonly starting = new Map<string, Set<Promise<SandboxProcess>>>()
   private disposed = false
@@ -160,6 +167,7 @@ export class ShellJobs {
         }
         resolve(copy(job))
         foreground()
+        if (!quiet) this.report(ctx, job)
       },
     }
     return job
@@ -288,11 +296,18 @@ export class ShellJobs {
     const log = new OutputLog(join(this.logDir(key), `c${String(number).padStart(4, '0')}.log`))
     let handle: SandboxProcess
     try {
+      const shell = this.shellName(ctx, ctx.platform.shell)
       try {
-        handle = await this.open(ctx, posix ? BASH_ARGV : [SHELL_SENTINEL, command], ctx.cwd, opts)
+        handle = await this.open(
+          ctx,
+          shell === 'bash' ? BASH_ARGV : shell === 'sh' ? SH_ARGV : [SHELL_SENTINEL, command],
+          ctx.cwd,
+          opts,
+        )
       } catch (error) {
         // A missing executable never ran the script, so starting again with sh is safe.
-        if (!posix || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        if (shell !== 'bash' || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        this.withoutBash.add(key)
         handle = await this.open(ctx, SH_ARGV, ctx.cwd, opts)
       }
     } catch (error) {
@@ -358,11 +373,22 @@ export class ShellJobs {
     return copy(job)
   }
   /**
-   * Make a command a background task: it gets the session's next task number, and its output file
-   * takes that name. A command that is already one keeps its number.
+   * The interpreter this session's next command starts under. `start` launches by this answer, so
+   * what the model is told about its shell and what runs its commands cannot differ: bash, until a
+   * launch finds the sandbox has none and the session's commands move to `sh`.
    */
-  background(ctx: JobOwner, id: string): ShellJobView {
+  shellName(ctx: JobOwner, dialect: 'posix' | 'powershell'): 'bash' | 'sh' | 'pwsh' {
+    if (dialect !== 'posix') return 'pwsh'
+    return this.withoutBash.has(owner(ctx)) ? 'sh' : 'bash'
+  }
+  /**
+   * Make a command a background task: it gets the session's next task number, and its output file
+   * takes that name. A command that is already one keeps its number. `awaited` marks a command the
+   * model was waiting on when its call's time ran out, as opposed to one it started in the background.
+   */
+  background(ctx: JobOwner, id: string, awaited = false): ShellJobView {
     const job = this.get(ctx, id)
+    if (awaited) job.view.awaited = true
     if (!job.view.taskId) {
       job.view.taskId = this.nextTaskId?.(ctx.session.key) ?? `t${++this.counter(owner(ctx)).tasks}`
       if (job.log) {
@@ -370,6 +396,8 @@ export class ShellJobs {
         job.view.logPath = job.log.path
       }
     }
+    // It may have ended between the caller's last look and this call.
+    this.report(ctx, job)
     return copy(job)
   }
   /** The session's command with this task number. */
@@ -490,36 +518,30 @@ export class ShellJobs {
     return [...(this.notifications.get(owner(ctx)) ?? [])]
   }
   /**
-   * A tool result has shown the model how this job ended (a foreground command's exit, a read of a
-   * finished job, a kill), so no completion notice is due for it. A job still running is not marked.
+   * A tool result shows, or is about to show, the model how this job ended (a stop, a cancelled
+   * call), so no task report is due for it.
    */
   acknowledge(ctx: JobOwner, id: string): void {
-    const key = owner(ctx)
-    const job = this.sessions.get(key)?.get(id)
-    if (job && job.view.code !== null) this.markTold(key, [id])
+    const job = this.sessions.get(owner(ctx))?.get(id)
+    if (job) job.reported = true
   }
-  /** The ended background tasks the model has not been told about yet, with their output, each returned once. */
-  announceCompletions(ctx: JobOwner): ShellJobView[] {
+  /** A background task has ended: report it once, unless a tool result already covers its end. */
+  private report(ctx: JobOwner, job: Job): void {
+    if (!job.view.taskId || job.reported || job.view.code === null || !this.onTaskEnd) return
+    job.reported = true
     const key = owner(ctx)
-    const told = this.told.get(key)
-    const jobs = this.sessions.get(key)
-    const fresh = this.completions(ctx).flatMap((ended) => {
-      const job = ended.taskId && !told?.has(ended.id) ? jobs?.get(ended.id) : undefined
-      return job ? [copy(job)] : []
-    })
-    if (fresh.length)
-      this.markTold(
-        key,
-        fresh.map((job) => job.id),
-      )
-    return fresh
+    const pending = this.deliveries.get(key) ?? new Set<Promise<boolean>>()
+    this.deliveries.set(key, pending)
+    const delivery = this.onTaskEnd({ key: ctx.session.key, lane: ctx.session.lane }, copy(job)).catch(
+      () => false,
+    )
+    pending.add(delivery)
+    void delivery.finally(() => pending.delete(delivery))
   }
-  /** Only a queued job can be announced, so what is kept is never more than the queue. */
-  private markTold(key: string, ids: string[]): void {
-    const queued = new Set((this.notifications.get(key) ?? []).map((job) => job.id))
-    const told = [...(this.told.get(key) ?? []), ...ids].filter((id) => queued.has(id))
-    if (told.length) this.told.set(key, new Set(told))
-    else this.told.delete(key)
+  /** Waits for the reports still on their way; true when one of them reached the session. */
+  async reportsDelivered(ctx: JobOwner): Promise<boolean> {
+    const pending = [...(this.deliveries.get(owner(ctx)) ?? [])]
+    return (await Promise.all(pending)).some(Boolean)
   }
   private upsertChild(
     ctx: JobOwner & Pick<ToolContext, 'cwd'>,
@@ -729,7 +751,8 @@ export class ShellJobs {
       this.directChildren.delete(ownerKey)
       this.descendants.delete(ownerKey)
       this.notifications.delete(ownerKey)
-      this.told.delete(ownerKey)
+      this.deliveries.delete(ownerKey)
+      this.withoutBash.delete(ownerKey)
       this.starting.delete(ownerKey)
       // The session's output files go with it.
       if (this.counters.delete(ownerKey))

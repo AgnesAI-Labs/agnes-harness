@@ -86,7 +86,6 @@ function setup(script: SideScript = answer()) {
         surface: () => [],
         surfaceDigest: () => ({ nodes: 0, tokensEstimate: 0 }),
         verifierTier: () => 0,
-        contextOverflow() {},
         compactPlanIgnored() {},
       }),
   })

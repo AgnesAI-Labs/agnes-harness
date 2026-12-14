@@ -1,7 +1,7 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { type Bytes, isBytes, isShortRef } from '@agnes/core-common/context-pipeline'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { UserMessage } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import { sourceParts } from '../execution/turn/summary-origin.js'
 import type { ContextHistory } from './context-history.js'
 import { sanitize } from './envelope.js'

@@ -166,7 +166,7 @@ async function ask(
     const target = { route, model: modelId }
     let derived = deriveRequest({
       kind: 'summary',
-      merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
+      merged: { tools: [], sections: [], entries: [] },
       surface,
       disclosed: [],
       toolCalls,

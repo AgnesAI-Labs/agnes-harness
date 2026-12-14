@@ -90,7 +90,7 @@ export async function generateTitleWithModelSnapshot(
   const contract = session.d.contractForModel?.(target) ?? session.d.contract
   let derived = deriveRequest({
     kind: 'summary',
-    merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
+    merged: { tools: [], sections: [], entries: [] },
     surface: [],
     disclosed: [],
     model: { slot: 'primary', ...target },

@@ -1,5 +1,5 @@
-import { isHarnessNote } from '@agnes/protocol'
 import type { SurfaceNode } from '@agnes/extension-api'
+import { isHarnessNote } from '@agnes/protocol'
 
 export type Cut = {
   keepFromSeq: number
@@ -84,9 +84,7 @@ export function chooseCut(
   if (keepActiveTurn) {
     const active =
       openingSeq === undefined
-        ? nodes.findLastIndex(
-            (node) => node.type === 'user/message' && !isHarnessNote(node.messageKind),
-          )
+        ? nodes.findLastIndex((node) => node.type === 'user/message' && !isHarnessNote(node.messageKind))
         : nodes.findIndex((n) => n.seq === openingSeq)
     if (active < 0) return null
     if (active >= 0) cut = Math.min(cut, active)

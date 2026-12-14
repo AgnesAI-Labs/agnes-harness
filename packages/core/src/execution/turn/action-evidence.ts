@@ -1,7 +1,7 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import type { AssistantMessage } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import type { RegisteredTool } from '../../registry/tools.js'
 import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'

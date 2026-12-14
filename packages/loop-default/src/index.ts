@@ -49,7 +49,8 @@ function create(ctx: LoopContext): LoopDriver {
           : { outcome: 'idle', phase: 'idle' }
       }
       if (ctx.turn.cancelled() || signal.aborted) return ctx.turn.finishCancelled()
-      if (continuation !== 'checkpoint' && continuation !== 'failure') await ctx.input.claim('next-step')
+      // Input is written only ahead of a model request, never between a tool call and its result.
+      if (continuation === 'model') await ctx.input.claim('next-step')
       switch (continuation) {
         case 'checkpoint':
           return ctx.turn.checkpoint(signal)

@@ -37,8 +37,7 @@ export async function startWorkbenchProvider(
       const latestTaskUser = body.messages
         .toReversed()
         .find(
-          (message) =>
-            message.role === 'user' && !JSON.stringify(message.content).includes('[runtime context]'),
+          (message) => message.role === 'user' && !JSON.stringify(message.content).includes('<harness kind='),
         )
       const user = JSON.stringify(
         latestTaskUser?.content ?? body.messages[lastUser]?.content ?? body.messages,

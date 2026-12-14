@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { signSourceAuth, sourceAuthCanonical } from '../src/local/auth.js'
 import { commandAdmissionId, commandBinding } from '../src/local/command-binding.js'
 import { compactOutcomeForRange } from '../src/local/methods/agnes.js'
-import { openTestHost, slowProvider } from './host.js'
+import { inputs, openTestHost, slowProvider } from './host.js'
 
 const caps = {
   fs: { readTextFile: false, writeTextFile: false },
@@ -217,7 +217,7 @@ describe('submit admission and journal', () => {
         }),
       ).toHaveProperty('result')
       expect(
-        (await core.scan({ type: 'user/message', limit: 10 })).map(
+        (await inputs(core)).map(
           (row) => (row.data as { content: Array<{ text: string }> }).content[0]?.text,
         ),
       ).toEqual(['older', 'A'])
@@ -273,7 +273,7 @@ describe('submit admission and journal', () => {
             })
             expect((await core.controls.state()).pending).toEqual([item])
           }
-          expect(await core.scan({ type: 'user/message', limit: 10 })).toHaveLength(1)
+          expect(await inputs(core)).toHaveLength(1)
           return
         }
         const first = await ep.handle(command)
@@ -291,7 +291,7 @@ describe('submit admission and journal', () => {
           { ...item, kind: 'steer', target: 'next-step' },
         ])
         expect((await core.projectUI()).pendingInputs).toMatchObject([{ itemId: item.itemId }])
-        expect(await core.scan({ type: 'user/message', limit: 10 })).toHaveLength(1)
+        expect(await inputs(core)).toHaveLength(1)
       } finally {
         await ep.close()
         await h.close()
@@ -351,7 +351,7 @@ describe('submit admission and journal', () => {
         ).toMatchObject({ error: { code: -32602 } })
         expect(core.op()).toEqual(op)
         expect((await core.projectUI()).pendingInputs?.map((item) => item.preview)).toEqual(['B', 'D'])
-        expect(await core.scan({ type: 'user/message', limit: 10 })).toHaveLength(1)
+        expect(await inputs(core)).toHaveLength(1)
         expect(await core.scan({ type: 'x/core/queued-input-removed', limit: 10 })).toHaveLength(1)
         expect(await core.scan({ fromSeq: afterRemoval + 1, limit: 10 })).toMatchObject([
           {
@@ -429,7 +429,7 @@ describe('submit admission and journal', () => {
           expect((await core.projectUI()).pendingInputs?.map((item) => item.preview)).toEqual(
             mode === 'foreign-marker' ? ['B', 'C'] : ['B'],
           )
-          expect(await core.scan({ type: 'user/message', limit: 10 })).toEqual([])
+          expect(await inputs(core)).toEqual([])
         } finally {
           scan.mockRestore()
           resolve.mockRestore()
@@ -554,7 +554,7 @@ describe('submit admission and journal', () => {
         releaseSelected()
         await vi.waitFor(async () => {
           expect(
-            (await core.scan({ type: 'user/message', limit: 10 })).map(
+            (await inputs(core)).map(
               (row) => (row.data as { content: Array<{ text: string }> }).content[0]?.text,
             ),
           ).toEqual(['A', 'C', 'B', 'D'])
@@ -664,7 +664,7 @@ describe('submit admission and journal', () => {
         await vi.waitFor(async () => {
           expect((await core.projectUI()).pendingInputs).toEqual([])
           expect(
-            (await core.scan({ type: 'user/message', limit: 10 })).map(
+            (await inputs(core)).map(
               (row) => (row.data as { content: Array<{ text: string }> }).content[0]?.text,
             ),
           ).toEqual(['A', 'C', 'B', 'D'])
@@ -789,7 +789,7 @@ describe('submit admission and journal', () => {
           else releaseSecond()
         }
         await vi.waitFor(async () => {
-          const messages = await core.scan({ type: 'user/message', limit: 10 })
+          const messages = await inputs(core)
           expect(
             messages.map(
               (row: { data: unknown }) => (row.data as { content: Array<{ text: string }> }).content[0]?.text,
@@ -831,7 +831,7 @@ describe('submit admission and journal', () => {
         expect(reply, 'the next prompt must stay pending while inference is held').toBeUndefined()
         releaseLast()
         expect((await next).message).toMatchObject({ result: { stopReason: 'end_turn' } })
-        expect((await core.scan({ type: 'user/message', limit: 10 })).at(-1)?.data).toMatchObject({
+        expect((await inputs(core)).at(-1)?.data).toMatchObject({
           content: [{ type: 'text', text: 'D' }],
         })
         expect(core.latest('inbox')).toMatchObject({ items: [] })
@@ -850,7 +850,7 @@ describe('submit admission and journal', () => {
           }),
         ).toMatchObject({ result: { seq: expect.any(Number) } })
         await vi.waitFor(async () => {
-          expect((await core.scan({ type: 'user/message', limit: 10 })).at(-1)?.data).toMatchObject({
+          expect((await inputs(core)).at(-1)?.data).toMatchObject({
             kind: 'steer',
             content: [{ type: 'text', text: 'E' }],
           })

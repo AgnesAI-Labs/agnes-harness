@@ -253,7 +253,7 @@ describe('testkit', () => {
               run: async () => ({}),
               contribute: () => {
                 contributed.push('probe')
-                return { promptSections: [{ id: 'persona', order: 100, text: 'x', source: 'probe' }] }
+                return { contextEntries: [{ name: 'workspace', text: 'x' }] }
               },
             }),
           },
@@ -265,7 +265,8 @@ describe('testkit', () => {
       // On the kernel, not merely stored on the module: it contributes to a request that is sent.
       const r = await runOnce(host, { prompt: 'hi', cwd: dataDir })
       expect(r.reason).toBe('completed')
-      expect(contributed).toEqual(['probe'])
+      // Once for the context written with the input, once for the request.
+      expect(contributed).toEqual(['probe', 'probe'])
     } finally {
       await host.close()
     }

@@ -42,6 +42,15 @@ export function assertNonce(nonce: string): void {
 export { sanitize } from '@agnes/extension-api/host'
 
 /**
+ * Defuses a harness tag in text the harness did not write. `<harness ...>` blocks are how the harness
+ * speaks to the model, so text from anywhere else that spells the tag is shown with its bracket
+ * written as an entity: readable, and not a block.
+ */
+export function escapeHarness(text: string): string {
+  return text.replace(/<(?=\/?harness\b)/gi, '&lt;')
+}
+
+/**
  * `sanitize` applied to every string in an arbitrary JSON value, keys included. A tool's
  * `parameters` is a JSON Schema the harness never reads and interpolates whole, so a `description`
  * or an `enum` member nested six levels down reaches the model exactly as a top-level one does, and

@@ -4,9 +4,7 @@ import { unavailableProjections } from '@agnes/extension-api'
 import { describe, expect, it } from 'vitest'
 import { HookBlockedError } from '../src/hooks/block.js'
 import { HookEngine } from '../src/hooks/engine.js'
-import { contextReturnToWire } from '../src/hooks/returns.js'
 import { HookRegistry } from '../src/registry/hooks.js'
-import { applyContextResults, type ContextResult } from '../src/request/transforms.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 
 const platform = platformFacts(fakeSeams().platform)
@@ -232,7 +230,7 @@ describe('HookEngine typed invocation', () => {
       )
       const result = await e.dispatch(
         'context',
-        () => ({ sections: [], surfaceDigest: { nodes: 0, tokensEstimate: 0 }, getSurface: () => [] }),
+        () => ({ entries: [], surfaceDigest: { nodes: 0, tokensEstimate: 0 }, getSurface: () => [] }),
         context(),
       )
       expect(result.kind).toBe('rejected')
@@ -245,11 +243,7 @@ describe('HookEngine typed invocation', () => {
     const e = engine()
     let later = false,
       accepted = false
-    e.on(
-      'context',
-      (() => ({ sections: [{ id: 'x', order: 1, text: 'wire' }] })) as unknown as HookHandler<'context'>,
-      meta,
-    )
+    e.on('context', (() => ({ entries: [{ name: 'workspace' }] })) as unknown as HookHandler<'context'>, meta)
     e.on(
       'context',
       () => {
@@ -260,7 +254,7 @@ describe('HookEngine typed invocation', () => {
     )
     const result = await e.dispatch(
       'context',
-      () => ({ sections: [], surfaceDigest: { nodes: 0, tokensEstimate: 0 }, getSurface: () => [] }),
+      () => ({ entries: [], surfaceDigest: { nodes: 0, tokensEstimate: 0 }, getSurface: () => [] }),
       context(),
       {
         accept: () => {
@@ -271,62 +265,6 @@ describe('HookEngine typed invocation', () => {
     expect(result.kind).toBe('rejected')
     expect(later).toBe(false)
     expect(accepted).toBe(false)
-  })
-
-  it('uses real author context handlers and core18 transformations across waterfall stages', async () => {
-    const e = engine()
-    const collected: Array<{ ext: string; result: ContextResult }> = []
-    let sections = applyContextResults([], []).sections
-    let surfaceReads = 0
-    let additionalContext = ''
-    const surface = [{ seq: 1, type: 'user/message' as const, pinned: true }]
-    e.on(
-      'context',
-      (p, c) => {
-        expect(surfaceReads).toBe(0)
-        const read = p.getSurface()
-        expect(Reflect.set(read[0] ?? {}, 'pinned', false)).toBe(false)
-        expect(c.session.key).toBe('session')
-        return {
-          sections: [{ id: 'custom', order: 1, content: 'first', source: 'forged' }],
-          additionalContext: 'note',
-        }
-      },
-      meta,
-    )
-    e.on(
-      'context',
-      (p) => {
-        expect(p.sections[0]).toEqual({ id: 'custom', order: 1, content: 'first', source: 'agnes/test' })
-        return { additionalContext: 'note' }
-      },
-      { source: 'agnes/second', trust: 'builtin' },
-    )
-    const result = await e.dispatch(
-      'context',
-      () => ({
-        sections: sections.map(({ text, ...s }) => ({ ...s, content: text })),
-        surfaceDigest: { nodes: 1, tokensEstimate: 10 },
-        getSurface: () => {
-          surfaceReads++
-          return surface
-        },
-      }),
-      context(),
-      {
-        accept: (value, source) => {
-          collected.push({ ext: source, result: contextReturnToWire(value) })
-          const applied = applyContextResults([], collected)
-          sections = applied.sections
-          additionalContext = applied.additionalContext
-        },
-      },
-    )
-    expect(result.kind).toBe('ok')
-    expect(surfaceReads).toBe(1)
-    expect(surface[0]?.pinned).toBe(true)
-    expect(sections.map((s) => s.text)).toEqual(['first'])
-    expect(additionalContext).toBe('note')
   })
 
   it('puts replay state in HookContext without extending the payload', async () => {

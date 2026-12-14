@@ -64,7 +64,7 @@ export async function loopTurnView(s: SessionImpl): Promise<LoopTurnView | null>
             }
           : null,
       },
-      prompt: { sections: merged.sections, runtime: merged.runtimeContext },
+      prompt: { sections: merged.sections, entries: merged.entries },
       budget: {
         maxSteps: turnMaxSteps(s),
         stepsUsed: op.step,

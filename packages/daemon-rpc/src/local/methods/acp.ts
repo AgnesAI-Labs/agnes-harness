@@ -822,7 +822,7 @@ export function registerAcp(
           const first = (
             row?.data as { items?: Array<{ target: string; kind?: string }> } | null
           )?.items?.find((item) => item.target === 'next-turn')
-          return first?.kind === 'follow_up' || first?.kind === 'steer'
+          return first?.kind === 'follow_up' || first?.kind === 'task' || first?.kind === 'steer'
         }).catch(() => false))
       if (entry.inflight?.abort !== abort) {
         // An explicit send-now transferred this session's activity to a fresh runner.

@@ -286,7 +286,6 @@ export async function thresholdCheckpoint(
                 { reason, retainedNotice: reason, trigger: notice.trigger, ticketId: notice.ticket },
                 { ignorable: true },
               ),
-              s.ev('user/message', { kind: 'notice', content: [{ type: 'text', text: reason }] }),
             ],
             { commitCheck: check },
           )

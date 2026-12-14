@@ -463,15 +463,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
       const preset = resolvePreset(profile.presets.default, a.presets, a.sessionPresetLimits()).view
       const effective = { ...preset.model.systemPrompt, ...config }
       const provider = a.systemPromptProvider(effective.provider)
-      const defaults = provider
-        .defaults()
-        .filter((section) =>
-          preset.model.promptSections
-            ? preset.model.promptSections.includes(section.id)
-            : section.id !== 'channel-style' &&
-              (preset.disclosure !== 'code' || section.id !== 'coding-doctrine'),
-        )
-      const sections = [...provider.compose(effective, defaults)]
+      const sections = [...provider.compose(effective, provider.defaults())]
       return {
         config: effective,
         effect: 'new-sessions',

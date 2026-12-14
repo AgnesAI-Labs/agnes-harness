@@ -915,6 +915,8 @@ describe('independent-review V1–V7', () => {
       provider,
     )
     const parent = await k.session('parent', sessionOpts)
+    // No session context: the request is the image alone, whose estimate fits the cap until it is counted.
+    parent.hooks = { ...parent.hooks, context: async () => [] }
     parent.d.imageInputTokenFallback = async ({ imageCount }) => ({ tokens: 10, imageCount })
     await parent.enqueue('next-turn', { content: [png], actor })
     expect((await parent.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(

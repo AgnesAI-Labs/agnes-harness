@@ -6,7 +6,6 @@ it('takes an optional tail note on a prepared loop request', () => {
     LoopRequestOptions | undefined
   >()
   expectTypeOf<LoopRequestOptions['tailNote']>().toEqualTypeOf<LoopTailNote | undefined>()
-  expectTypeOf<LoopTailNote>().toEqualTypeOf<{ readonly text: string; readonly commit?: boolean }>()
+  expectTypeOf<LoopTailNote>().toEqualTypeOf<{ readonly text: string }>()
   expectTypeOf<{ tailNote: { text: string } }>().toExtend<LoopRequestOptions>()
-  expectTypeOf<{ tailNote: { commit: true } }>().not.toExtend<LoopRequestOptions>()
 })

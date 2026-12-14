@@ -256,12 +256,17 @@ describe('single-tool parked continuation', () => {
         })
         expect(JSON.stringify(h.provider.requests[1]?.messages)).toContain('unattended-refused')
         expect(await h.log.scan({ type: 'x/core/unattended-refused', limit: 10 })).toHaveLength(3)
+        // The third refusal earns one notice; the results are recorded as refused, nothing added.
         const results = await h.log.scan({ type: 'tool/result', limit: 10 })
         expect(results.map((row) => JSON.stringify(row.data).includes('Stop repeating it'))).toEqual([
           false,
           false,
-          true,
+          false,
         ])
+        const notices = (await h.log.scan({ type: 'user/message', limit: 50 })).filter(
+          (row) => (row.data as { kind?: string }).kind === 'notice',
+        )
+        expect(notices.map((row) => JSON.stringify(row.data).includes('Stop repeating it'))).toEqual([true])
       } finally {
         await h.session.close()
       }

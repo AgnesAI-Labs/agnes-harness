@@ -661,6 +661,7 @@ export { diagnosticRecords, observeDiagnostics, safeDiagnosticRecord } from './d
 export { errorMessageKey, httpRpcError, normalizeRpcError } from './error-envelope.js'
 export * from './errors.js'
 export * from './file-upload.js'
+export * from './harness-message.js'
 export * from './hooks.js'
 export { configurationRevision, JcsByteLimitError, jcs, jcsChunks, jcsWrite } from './jcs.js'
 export { DEFAULT_JSON_DATA_MAX_BYTES, inspectJsonData } from './json-data.js'
@@ -766,4 +767,3 @@ export {
 export { HARNESS_VERSION } from './version.js'
 export * from './voice.js'
 export * from './worker-generation.js'
-export * from './harness-message.js'

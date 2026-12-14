@@ -36,10 +36,7 @@ it.each([false, true])(
       (p, c) => {
         expect(p.registered.map((r) => r.id)).toEqual(['registered'])
         expect(c.replayed).toBe(true)
-        return {
-          resources: [entry('allowed'), entry('denied'), entry('approval')],
-          additionalContext: 'note',
-        }
+        return { resources: [entry('allowed'), entry('denied'), entry('approval')] }
       },
       meta,
     )
@@ -95,7 +92,6 @@ it.each([false, true])(
         target: { kind: 'skill', id },
       })),
     )
-    expect(result.contributions).toEqual([{ ext: meta.source, result: { additionalContext: 'note' } }])
   },
 )
 
@@ -133,7 +129,7 @@ it('cancellation stops waiting for an authorizer and withdraws the whole result'
     e = engine()
   registry.register(entry('one'), meta)
   registry.register(entry('two'), meta)
-  e.on('resources_discover', () => ({ additionalContext: 'withdraw me' }), meta)
+  e.on('resources_discover', () => ({ resources: [] }), meta)
   let reached: () => void = () => undefined
   const ready = new Promise<void>((resolve) => {
     reached = resolve
@@ -156,5 +152,5 @@ it('cancellation stops waiting for an authorizer and withdraws the whole result'
   )
   await ready
   controller.abort()
-  expect(await pending).toEqual({ resources: [], contributions: [] })
+  expect(await pending).toEqual({ resources: [] })
 })

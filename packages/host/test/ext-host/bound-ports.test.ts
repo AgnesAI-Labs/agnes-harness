@@ -107,7 +107,6 @@ async function setup(wrongSession = false) {
     surface: () => [],
     surfaceDigest: () => ({ nodes: 0, tokensEstimate: 0 }),
     verifierTier: () => 0,
-    contextOverflow() {},
     compactPlanIgnored() {},
   })
   return { a, b, api, bag, ports, slots }

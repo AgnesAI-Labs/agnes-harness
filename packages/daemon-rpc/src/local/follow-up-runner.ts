@@ -5,6 +5,9 @@ import { inputAuthor, withDeliveredBy } from './delivered-by.js'
 import type { LocalContext } from './methods/acp.js'
 import type { SessionEntry } from './sessions.js'
 
+/** Queued input that continues a session on its own: a follow-up, or a background task's report. */
+const isFollowUp = (kind: string | undefined) => kind === 'follow_up' || kind === 'task'
+
 async function cancelledAfterPark(entry: SessionEntry, parkedAt: number): Promise<boolean> {
   for await (const page of scanPages((query) => entry.session.scan(query), {
     type: 'x/core/control',
@@ -98,14 +101,14 @@ export function createFollowUpRunner(
             !immediate &&
             end &&
             reason === 'parked' &&
-            (!restart || first?.kind !== 'follow_up' || first.origin !== 'system') &&
+            (!restart || !isFollowUp(first?.kind) || first?.origin !== 'system') &&
             !(await cancelledAfterPark(entry, end.seq))
           )
             return finish()
           const controls = await entry.session.controls.state()
           if (controls.paused) return finish()
           const open = immediate && (await entry.session.projectUI()).opState !== null
-          if ((!first && !open) || (!immediate && first?.kind !== 'follow_up' && first?.kind !== 'steer'))
+          if ((!first && !open) || (!immediate && !isFollowUp(first?.kind) && first?.kind !== 'steer'))
             return finish()
           immediate = false
           const queued = cx.activationBarrier.enqueue('turn')

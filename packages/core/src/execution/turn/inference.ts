@@ -1,4 +1,3 @@
-import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
 import { selectRequestTools } from './request-tools.js'
 import { rememberToolStep } from './tool-planning.js'
 
@@ -28,7 +27,6 @@ import {
   prepareAction,
   publicationCheck,
 } from './action-evidence.js'
-import { currentPlanNote } from './plan.js'
 import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
 import { bindCallRows } from './request-offer.js'
 import { requestEvidenceRevision } from './tool-gate-contract.js'
@@ -54,7 +52,6 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
 import type { InferenceEvent, ModelRecord, RequestBody as WireBody } from '@agnes/protocol'
-import { childReceiptNarrative } from '../../child/receipts.js'
 import {
   bindPrimaryPermit,
   releaseTreeReservation,
@@ -72,12 +69,10 @@ import {
   type DeriveInput,
   type DeriveOutput,
   deriveRequest,
-  HOOK_CONTEXT_PREFIX,
   remintRequestWithMaxTokens,
   requestMemoryRevision,
   SKILL_LOADED_PREFIX,
 } from '../../request/derive.js'
-import { durableContextSections } from '../../request/durable-context.js'
 import {
   type ExperienceStamp,
   experienceStamp,
@@ -85,10 +80,10 @@ import {
   withExperienceRows,
 } from '../../request/experience.js'
 import { experienceForRequest } from '../../request/experience-room.js'
-import { historyLocationNote } from '../../request/history-locations.js'
 import { fitsPrimaryBounds, inputBound, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { primaryRecount, verifyProjectedPrimary } from '../../request/projected-primary.js'
+import { orderContextEntries } from '../../request/session-context.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { attemptProviderCount, countCalibration, type ProviderCountAttempt } from '../../step/calibrate.js'
 import { isChildSession } from '../../step/child-session.js'
@@ -96,8 +91,8 @@ import { modelVisibleTool, resolvedModelRecord, toolsForModel } from '../../step
 import { runSlot } from '../../step/reentry.js'
 import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step/session.js'
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
-import { isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
+import { coreContextEntries, hookedContextEntries } from './context-entries.js'
 import {
   beforePrimaryStep,
   builtinBudgetPreflight,
@@ -105,7 +100,6 @@ import {
   contextBudgetError,
   contextWindowFor,
 } from './gate.js'
-import { appendHookData } from './hook-data-note.js'
 import { hostImageMeasurement, measureImageInput, wireImageCount } from './image-input-bound.js'
 import {
   admittedInputTokens,
@@ -120,13 +114,10 @@ import { planModelToolCalls } from './inference-tools.js'
 import { surfaceProducers } from './message-producers.js'
 import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
+import { repeatedCallNotices, repeatedCallNoticesSent } from './repeat-reminder.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
-import { turnLimitSection } from './turn-limits.js'
-import { unattendedNote } from './unattended-policy.js'
 import { closingRequest, prepareClosingRequest, settleClosing } from './wrap-up.js'
-
-export { unattendedNote } from './unattended-policy.js'
 
 const CHUNK_FLUSH = 512
 // A provider can pause between two otherwise valid stream events (approval is the real example),
@@ -212,16 +203,6 @@ export async function ensureRuntimePreload(s: SessionImpl, triggerSeq: number) {
   }
 }
 
-// A foreground checkpoint can prepare the next primary's hooks before any compaction reads them.
-const preparedHookPrefixes = new WeakSet<NonNullable<TurnMemory['prefix']>>()
-
-export async function preparePrimaryHookContext(s: SessionImpl, ctx: OpContext, history?: ContextHistory) {
-  const turn = s.turn!
-  const prefix = await assembleRequestPrefix(s, ctx, ctx.state!.meta.triggerSeq, history, 'prepare')
-  preparedHookPrefixes.add(turn.prefix!)
-  return prefix.untrustedContext
-}
-
 async function promptMemory(s: SessionImpl, turn: TurnMemory, turnNumber: number, readOnly: boolean) {
   const provider = s.d.memory
   if (!provider) return
@@ -251,14 +232,11 @@ export async function assembleRequestPrefix(
   ctx: OpContext,
   triggerSeq: number,
   history?: ContextHistory,
-  mode: 'request' | 'prepare' | 'projection' = 'request',
-  durableSections?: Merged['sections'],
+  mode: 'request' | 'projection' = 'request',
 ): Promise<{
   merged: Merged
   catalogSections: Merged['sections']
   disclosed: DeriveInput['disclosed']
-  additionalContext: string
-  untrustedContext: string
   preloaded: RuntimePromptPreload | null
   memoryRevision?: string
 }> {
@@ -294,71 +272,14 @@ export async function assembleRequestPrefix(
       ],
     })
   }
-  const language = await turnLanguage(s, t, triggerSeq)
-  contribs.push({
-    op: 'core:durable-context',
-    promptSections: durableSections ?? (await durableContextSections(s, language, ctx.disclosed)),
-  })
-  const receipts = await childReceiptNarrative(s, language)
-  if (receipts)
-    contribs.push({
-      op: 'child-receipts',
-      promptSections: [
-        { id: 'core:child-receipts', order: 112, source: 'core', text: receipts, delivery: 'live-note' },
-      ],
-    })
-  // A live note rather than a stable section: it changes with each turn's trigger, so the system
-  // prompt stays cacheable and an attended turn after it clears the note instead of rebuilding.
-  if (isUnattended(t))
-    contribs.push({
-      op: 'core:unattended',
-      promptSections: [
-        {
-          id: 'core:unattended-run',
-          order: 116,
-          source: 'core',
-          text: unattendedNote(language),
-          delivery: 'live-note',
-        },
-      ],
-    })
-  // The limits the prompt set for this turn (time, credits): a live note for the same reason as
-  // above, sent once because its text never changes within the turn.
-  const limits = turnLimitSection(s, t, language)
-  if (limits) contribs.push({ op: 'core:turn-limits', promptSections: [limits] })
+  contribs.push({ op: 'core:context', contextEntries: coreContextEntries(s, t) })
   const merged = mergeContributions(contribs, t.snapshot)
-  if (mode === 'request')
-    for (const conflict of merged.conflicts) await s.diag('contribute-conflict', conflict)
   const preloaded = await ensureRuntimePreload(s, triggerSeq)
   const catalogNames = new Set(catalog.map((tool) => tool.name))
   const permitted = new Set(layered ? ctx.disclosed.filter((name) => catalogNames.has(name)) : ctx.disclosed)
   merged.tools = merged.tools.filter((name) => permitted.has(name))
-  // Cache ordinary context hooks for identical assembly inputs; opted-in contributors refresh. Current-prompt
-  // matching and the selected Skill body remain Host-private until their note lands.
-  const prefixKey = canonicalJson([
-    ctx.model.route,
-    ctx.model.model,
-    s.preset.name,
-    s.preset.disclosure,
-    t.snapshot.hash,
-    ...(history
-      ? [history.incarnation, history.lane, history.rendererPolicyHash, history.authEpoch, t.nonce]
-      : []),
-    sha256Hex(canonicalJson(merged.sections)),
-  ])
-  const hooks = s.hooks
-  const hookContext =
-    t.prefix?.key === prefixKey && t.prefix.hooks === hooks
-      ? hooks.refreshContext && !preparedHookPrefixes.delete(t.prefix)
-        ? await hooks.refreshContext(merged.sections)
-        : structuredClone({
-            sections: t.prefix.sections,
-            additionalContext: t.prefix.additionalContext,
-            untrustedContext: t.prefix.untrustedContext,
-          })
-      : await hooks.context(merged.sections)
-  t.prefix = { key: prefixKey, hooks, ...structuredClone(hookContext) }
-  merged.sections = hookContext.sections
+  // The hooks state their entries last and run for every request, so an entry is always current.
+  merged.entries = orderContextEntries(await hookedContextEntries(s, t, merged.entries, mode))
   if (
     !s.computerUseAllowed({ route: ctx.model.route, model: ctx.model.model }) &&
     t.snapshot.byName.has('computer_use')
@@ -377,8 +298,6 @@ export async function assembleRequestPrefix(
     merged,
     catalogSections,
     disclosed,
-    additionalContext: hookContext.additionalContext,
-    untrustedContext: hookContext.untrustedContext,
     preloaded,
     ...(memory ? { memoryRevision: memory.revision } : {}),
   }
@@ -530,19 +449,15 @@ export async function prepareInferenceRequest(
   // list it reads off `ctx` are already resolved, so an Operation here sees exactly what is about to
   // go out rather than having to recompute either one itself.
   await runSlot(s, 'before-inference', ctx)
-  const {
-    merged,
-    catalogSections,
-    disclosed,
-    additionalContext,
-    untrustedContext,
-    preloaded,
-    memoryRevision,
-  } = await assembleRequestPrefix(s, ctx, op.meta.triggerSeq, history)
+  const { merged, catalogSections, disclosed, preloaded, memoryRevision } = await assembleRequestPrefix(
+    s,
+    ctx,
+    op.meta.triggerSeq,
+    history,
+  )
+  // A loop's own message list is not the conversation the entries are compared against.
+  if (options.messages) merged.entries = []
   const identity = s.d.log.contextIdentity
-  // A loop's own message list is not the ledger surface, so a row written for it would never be read.
-  // With a context-history cut the note stays in the request batch instead.
-  if (!options.messages && !history) await appendHookData(s, untrustedContext)
   const { surface, imageIndices, requiredImageSeqs, omittedThrough } = await attachmentSurface(
     s,
     loopRequestHistory(s, merged, options),
@@ -586,22 +501,8 @@ export async function prepareInferenceRequest(
   const stamp = options.messages || isChildSession(s) ? undefined : experienceStamp(s)
   const experience = stamp ? await experienceForRequest(s, surface, options === PRIMARY, stamp) : []
   if (!Array.isArray(experience)) return experience
-  const planNote = currentPlanNote(s)
-  const location =
-    assembly && slot === 'primary' && !options.messages
-      ? await historyLocationNote(
-          s,
-          history,
-          surface,
-          op.meta.triggerSeq,
-          assembly.plan.offered,
-          assembly.deferred,
-          inlineImageModel,
-        )
-      : undefined
   let out = deriveRequest({
     history,
-    ...(history && !options.messages ? { hookData: untrustedContext } : {}),
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
@@ -622,9 +523,9 @@ export async function prepareInferenceRequest(
     nonce: t.nonce,
     envelopeNonceFor: (nodeSeq) => s.envelopeNonceFor(nodeSeq),
     envelopeCache: s.envelopeCache,
+    ...(options.messages ? {} : { notices: repeatedCallNotices(s) }),
     notes: [
       ...(assembly ? [assembly.freshness] : []),
-      { prefix: HOOK_CONTEXT_PREFIX, text: additionalContext, dedup: { kind: 'latest' } },
       ...(progressCheck ? [progressCheck] : []),
       ...(preloaded
         ? [
@@ -639,7 +540,6 @@ export async function prepareInferenceRequest(
     ],
     ...(requestMedia ? { media: requestMedia, mediaSessionKey: s.key } : {}),
     ...(auxiliaryVision ? { auxiliaryVision } : {}),
-    requestNotes: [...(planNote ? [planNote] : []), ...(location ? [location] : [])],
     ...(tailNote ? { tailNote } : {}),
   })
   out = withExperienceRows(s, out)
@@ -993,6 +893,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     return undefined
   })
   if (!started) return finishAborted(s)
+  repeatedCallNoticesSent(s)
   const { effect, header, effectIntentSeq, headerSeq } = started
   const sessionSignal = s.ac.signal
   const prefixAttempts = observePrefixAttempts(s, out, step)
@@ -1014,8 +915,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     step,
     memory: t,
   })
-  const recapScope = await recapTurnScope(s, op.meta.triggerSeq)
-  const streams = new PublishedStreams(recapScope === 'ordinary', !!action)
+  const streams = new PublishedStreams(true, !!action)
   let text = ''
   let thinking = ''
   let buffered = ''
@@ -1275,11 +1175,8 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
         : []),
       ...(text ? [{ type: 'text' as const, text }] : []),
     ]
-    const { content, event } =
-      stopReason === 'tool_use'
-        ? { content: rawContent, event: undefined }
-        : await guardRecapMessage(s, rawContent, op.meta.triggerSeq, recapScope)
-    if (event) events.push(event)
+    // The model's reply is recorded as the model wrote it.
+    const content = rawContent
     await s.loopEvents.dispatch(
       'after_model_response',
       { content, stopReason },

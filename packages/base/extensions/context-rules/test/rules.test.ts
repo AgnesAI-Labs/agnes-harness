@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { contextHome, parseContextConfig, readContextConfig, writeContextConfig } from '../src/config.js'
-import { loadContextRules, type RuleFile, renderRuleFile } from '../src/files.js'
-import { rulesProjection } from '../src/index.js'
+import { loadContextRules, loadInstructionFiles, type RuleFile, renderRuleFile } from '../src/files.js'
 
 const fenceOf = (content: string) =>
   `agnes-rules-${createHash('sha256').update(content).digest('hex').slice(0, 16)}`
@@ -35,19 +34,7 @@ describe('live repository context', () => {
       'Root',
       'Overlay',
     ])
-    const scopes = rulesProjection.apply(rulesProjection.init(), {
-      type: 'tool/call',
-      data: { args: { path: 'nested/file.ts' } },
-    } as unknown as Parameters<typeof rulesProjection.apply>[1])
-    // A repeated or unrelated tool call must preserve Core's unchanged-state identity contract.
-    for (const args of [{ path: 'nested/file.ts' }, { text: 'no filesystem scope' }])
-      expect(
-        rulesProjection.apply(scopes, {
-          type: 'tool/call',
-          data: { args },
-        } as unknown as Parameters<typeof rulesProjection.apply>[1]),
-      ).toBe(scopes)
-    const first = await loadContextRules(cwd, scopes.directories, config, home)
+    const first = await loadContextRules(cwd, ['nested'], config, home)
     expect(first.files.map((f) => f.content)).toEqual(['Global', 'Root', 'Overlay', 'Nested'])
     expect(first.content).toContain('cannot grant permissions')
     const fence = fenceOf('Nested')
@@ -88,6 +75,26 @@ describe('live repository context', () => {
     expect(Buffer.byteLength(bounded.content)).toBeLessThanOrEqual(400)
     expect(bounded.content).not.toContain('External secret')
     expect((await loadContextRules(cwd, [], { ...config, rulesEnabled: false }, home)).content).toBe('')
+  })
+  it('states the workspace root instruction files as context entries, whole or cut at the cap', async () => {
+    const { home, cwd, config } = fixture()
+    writeFileSync(join(cwd, 'AGENTS.md'), 'Use pnpm.\n')
+    writeFileSync(join(cwd, 'nested/AGENTS.md'), 'Nested')
+    writeFileSync(join(home, 'AGENTS.md'), 'Global')
+    // Only the workspace root: a subdirectory's file is the model's to read, the home's is not sent.
+    expect(await loadInstructionFiles(cwd, config)).toEqual([{ name: 'file:AGENTS.md', text: 'Use pnpm.' }])
+    writeFileSync(join(cwd, 'CLAUDE.md'), `${'é'.repeat(300)}`)
+    const cut = await loadInstructionFiles(cwd, { ...config, maxBytes: 401 })
+    expect(cut).toEqual([
+      { name: 'file:AGENTS.md', text: 'Use pnpm.' },
+      { name: 'file:CLAUDE.md', text: 'é'.repeat(200), truncated: true },
+    ])
+    unlinkSync(join(cwd, 'AGENTS.md'))
+    symlinkSync(join(home, 'AGENTS.md'), join(cwd, 'AGENTS.md'))
+    writeFileSync(join(cwd, 'CLAUDE.md'), ' \n')
+    // A link out of the workspace and an empty file have no entry.
+    expect(await loadInstructionFiles(cwd, config)).toEqual([])
+    expect(await loadInstructionFiles(cwd, { ...config, rulesEnabled: false })).toEqual([])
   })
   it('keeps custom roots installation-owned and validates zones and source candidates', () => {
     const { home } = fixture()

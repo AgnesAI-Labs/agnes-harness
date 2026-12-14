@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -8,13 +8,8 @@ import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { CreateDelegatedChildInput } from '@agnes/extension-api'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  childPromptBinding,
-  childPromptSections,
-  compactChildHandoff,
-  RESULT_DELIVERY_GUIDANCE,
-} from '../src/child/child-prompt-budget.js'
 import { recoverChildCompletions } from '../src/child/completion-notice.js'
+import { compactChildHandoff } from '../src/child/handoff.js'
 import {
   ChildNoticeCoalescer,
   completionBatch,
@@ -741,28 +736,7 @@ describe('background completion notices', () => {
   })
 })
 
-it('slims the shipped spawn prompt, preserves role and safety text, and bounds the structured handoff', () => {
-  const sections = ['persona', 'channel-style', 'tools-available', 'coding-doctrine'].map((id, order) => ({
-    id,
-    order,
-    source: id === 'tools-available' ? '@agnes/code' : `@agnes/code/prompts/${id}.md`,
-    text: readFileSync(new URL(`../../code/prompts/${id}.md`, import.meta.url), 'utf8'),
-  }))
-  const role = {
-    id: 'role',
-    order: 10,
-    source: 'deployment',
-    text: 'Only inspect tickets. Never send a message.',
-  }
-  const tools = { id: 'tools:sdk', order: 150, source: '@agnes/code', text: 'ticket_get(id)' }
-  sections.push(role, tools)
-  const full = sections.map((s) => s.text).join('\n')
-  const slim = childPromptBinding('spawn')?.provider.compose({}, sections) ?? []
-  expect(slim).toEqual(expect.arrayContaining([role, tools, sections[3]]))
-  const text = slim.map((s) => s.text).join('\n')
-  expect(text.length).toBeLessThan(full.length * 0.6)
-  expect(text).toContain(RESULT_DELIVERY_GUIDANCE)
-  expect(childPromptSections('fork', sections)).toEqual(sections)
+it('bounds the structured handoff', () => {
   const compact = compactChildHandoff('f'.repeat(3000), ['p'.repeat(250), '/verified'], 'r'.repeat(2000))
   expect(compact).toMatchObject({ verifiedPaths: ['/verified'], truncated: true })
   expect(JSON.stringify(compact).length).toBeLessThan(1200)

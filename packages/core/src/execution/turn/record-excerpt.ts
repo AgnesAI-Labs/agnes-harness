@@ -1,7 +1,7 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { CoreError } from '@agnes/core-common/types'
 import type { CompactionOutput } from '@agnes/extension-api'
 import type { AssistantMessage, UserMessage } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import { isRebuiltContextNote } from '../../request/derive.js'
 import { tableLayout } from '../../request/record-table.js'
 import { replyText } from '../../request/reply-location.js'

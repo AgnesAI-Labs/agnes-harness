@@ -11,16 +11,17 @@ import {
 export const APPEND_REFUSED = { reason: 'system-prompt-append' } as const
 
 export type PinnedSystemPrompt = { config: SystemPromptConfig; provider: SystemPromptProvider }
-export function composeSystemPrompt(
-  binding: PinnedSystemPrompt | undefined,
-  sections: readonly SystemPromptSection[],
-  liveSections: readonly SystemPromptSection[] = [],
-): SystemPromptSection[] {
-  const instructions = binding
-    ? binding.provider.compose(structuredClone(binding.config), structuredClone(sections))
-    : sections
-  // Core facts remain live even when the deployment composer replaces all plugin instructions.
-  const composed = Array.isArray(instructions) ? [...instructions, ...liveSections] : instructions
+/**
+ * The system prompt a session sends: the provider's shipped text, composed with the deployment's
+ * pinned settings. Nothing about the session enters it, so two sessions with the same settings send
+ * the same bytes. Without a provider there is no prompt.
+ */
+export function systemPromptSections(binding: PinnedSystemPrompt | undefined): SystemPromptSection[] {
+  if (!binding) return []
+  const composed = binding.provider.compose(
+    structuredClone(binding.config),
+    structuredClone(binding.provider.defaults()),
+  )
   if (
     !Array.isArray(composed) ||
     composed.length > 256 ||

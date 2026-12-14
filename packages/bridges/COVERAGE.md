@@ -9,7 +9,7 @@ Source table: `data/hooks-map.json` (0.0.0). Status: mapped 12 / 27. Anything ab
 | `PostToolUse` | supported | `tool_result` | in: `tool_name` → name; `tool_input` → args; `tool_response` → result<br>out: `additionalContext` → result.content[]; `decision` → result.content[] (block marker); `reason` → result.content[] (block marker) | — | — |
 | `PostToolUseFailure` | supported | `tool_result` | in: `tool_name` → name; `tool_input` → args; `error` → result.content[]<br>out: `additionalContext` → result.content[] | — | — |
 | `Notification` | unmapped | — | — | — | UI notification; no harness event |
-| `UserPromptSubmit` | partial | `before_step`, `context` | in: —<br>out: `decision` → before_step.block; `reason` → before_step.reason; `additionalContext` → context.additionalContext | `prompt` | the current before_step/context payloads expose no user-message text |
+| `UserPromptSubmit` | partial | `before_step` | in: —<br>out: `decision` → before_step.block; `reason` → before_step.reason | `prompt`, `additionalContext` | the before_step payload exposes no user-message text, and no hook adds text to a turn |
 | `SessionStart` | partial | `session_start` | in: `source` → reason (startup/clear→new, resume→resume; compact unavailable); `session_id` → $context.session.key; `cwd` → cwd<br>out: — | `additionalContext` | session_start currently returns null; source=compact has no legal reason value |
 | `SessionEnd` | supported | `shutdown` | in: `reason` → reason<br>out: — | — | — |
 | `Stop` | supported | `turn_stopping` | in: `stop_hook_active` → $context.replayed<br>out: `decision` → action; `reason` → note | — | — |
@@ -36,7 +36,7 @@ Source table: `data/hooks-map.json` (0.0.0). Status: mapped 12 / 27. Anything ab
 ## Always unsupported
 
 - `updatedInput` (PreToolUse)
-- `prompt` (UserPromptSubmit)
+- `prompt`, `additionalContext` (UserPromptSubmit)
 - `additionalContext` (SessionStart)
 - `prompt` (SubagentStart)
 - `decision` (SubagentStop)

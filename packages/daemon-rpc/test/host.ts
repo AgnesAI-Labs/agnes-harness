@@ -4,12 +4,18 @@ import { join } from 'node:path'
 import { ScriptedProvider } from '@agnes/ai/testkit'
 import { MemorySessionWorkspaces } from '@agnes/daemon-foundation/storage/lister'
 import { MemoryWorkspaceStore, WorkspaceCatalog } from '@agnes/daemon-foundation/storage/workspaces'
-import { type Host, resolveWorkspaceDirectory } from '@agnes/host'
+import { type Host, type HostSession, resolveWorkspaceDirectory } from '@agnes/host'
 import { createTestHost, type TestHostOptions } from '@agnes/host/testkit'
 import type { InferenceEvent, Provider, RequestBody } from '@agnes/protocol'
 import { createLocalEndpoint, type LocalEndpointOptions } from '../src/local/index.js'
 
 /** One scripted turn that answers with `text` and stops. ScriptedProvider prepends `sent` itself. */
+/** The inputs a session's ledger holds: its user messages without the context messages the harness writes. */
+export async function inputs(session: Pick<HostSession, 'scan'>) {
+  const rows = await session.scan({ type: 'user/message', order: 'asc', limit: 50 })
+  return rows.filter((row) => (row.data as { kind?: string }).kind !== 'context')
+}
+
 export function say(text: string): InferenceEvent[] {
   return [
     { type: 'text_delta', delta: text },

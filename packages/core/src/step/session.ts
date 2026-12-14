@@ -115,6 +115,7 @@ import {
 import { roleAuthority, rolePermissionContext } from '../child/role-authority.js'
 import { type ChildRolePort, type RoleDelegation, roleToolSnapshot } from '../child/roles.js'
 import { unbindChildFactory } from '../child/sessions.js'
+import { pendingContextEvent } from '../execution/turn/context-entries.js'
 import { numberReceiptRefs } from '../execution/turn/context-receipt.js'
 import { runDeferred } from '../execution/turn/deferred.js'
 import type { SessionMemoryDeps } from '../execution/turn/memory-approval.js'
@@ -152,13 +153,13 @@ import { ToolRegistryView } from '../registry/tool-allow.js'
 import type { RegistrySnapshot, ToolRegistry, ToolSource } from '../registry/tools.js'
 import type { ContextPorts } from '../request/context-history.js'
 import { contextProvider, invalidateContext } from '../request/context-send.js'
-import { mergeContributions, type PromptSection } from '../request/contribute.js'
 import type { ContractRef, DeriveOutput, RequestHeaderData } from '../request/derive.js'
-import { sanitize, UNTRUSTED_RULE_SECTION } from '../request/derive.js'
+import { sanitize } from '../request/derive.js'
 import { createEnvelopeCache, type EnvelopeCache } from '../request/envelope-cache.js'
 import { type EnvelopeEpochs, nonceFor, recordHeader } from '../request/envelope-epochs.js'
 import type { RequestBody as MintedRequestBody } from '../request/mint.js'
-import { composeSystemPrompt, type PinnedSystemPrompt } from '../request/system-prompt.js'
+import type { ContextEntry } from '../request/session-context.js'
+import { type PinnedSystemPrompt, systemPromptSections } from '../request/system-prompt.js'
 import type {
   CurrentRuntimeLookup,
   RuntimePromptPreload,
@@ -213,6 +214,7 @@ import {
 } from './session-permission-authority.js'
 import { invalidatePermissionProjection } from './session-permission-projection.js'
 import { applyTurnCaps, inboxTurnCaps, rehydrateTurnCaps, turnOverrideEvents } from './step-cap.js'
+import { receiveTaskReports } from './task-reports.js'
 import * as turnClock from './time-limit.js'
 import { sessionToolCatalog } from './tool-catalog.js'
 import { filteredTools, NO_TOOL_FILTER, type SessionToolFilter, setToolFilter } from './tool-filter.js'
@@ -357,13 +359,11 @@ export type HookPort = {
     step: number
     proposedReason: string
     verifier?: VerifierVerdict
-  }): Promise<{ action: 'stop' } | { action: 'continue'; note: string }>
-  context(
-    sections: PromptSection[],
-  ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }>
-  refreshContext?(
-    sections: PromptSection[],
-  ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }>
+  }): Promise<
+    { action: 'stop' } | { action: 'continue'; note: string; kind?: 'notice' | 'task' } | { action: 'wait' }
+  >
+  /** The session's context entries after the `context` hooks have stated theirs. */
+  context(entries: readonly ContextEntry[]): Promise<ContextEntry[]>
   freezeContext?(): { context: HookPort['context']; check(): void }
   /** Whether foreground assembly must capture context results before projection. */
   hasContextHooks?(): boolean
@@ -393,11 +393,7 @@ export type BeforeCompactHookSelection =
   | Readonly<{ kind: 'unhandled' }>
   | Readonly<{ kind: 'handled'; plan: HookReturnMap['before_compact'] }>
 export const identityRequest: HookPort['beforeRequest'] = async (out) => out
-export const identityContext: HookPort['context'] = async (sections) => ({
-  sections,
-  additionalContext: '',
-  untrustedContext: '',
-})
+export const identityContext: HookPort['context'] = async (entries) => [...entries]
 export const noopHooks: HookPort = {
   toolCall: async () => ({ allow: true }),
   turnStopping: async () => ({ action: 'stop' }),
@@ -589,14 +585,6 @@ export type QuietGate = {
 export type TurnMemory = {
   budgetAdmission?: { step: number; cap: number | null; creditsUsed: number }
   snapshot: RegistrySnapshot
-  /** Context-hook output is frozen for identical assembly inputs within this turn. */
-  prefix?: {
-    key: string
-    hooks: Pick<HookPort, 'context'>
-    sections: PromptSection[]
-    additionalContext: string
-    untrustedContext: string
-  }
   /** Memory providers may acknowledge file changes when taking this snapshot. */
   memoryPrompt?: {
     provider: NonNullable<SessionMemoryDeps['memory']>
@@ -606,6 +594,11 @@ export type TurnMemory = {
   /** A null result means this turn already tried the Host-owned Skill preloader. */
   preload?: RuntimePromptPreload | null
   nonce: string
+  /**
+   * The session context as the `context` hooks last stated it for this turn. A compaction projection
+   * reads it rather than running the hooks, which only a foreground assembly may do.
+   */
+  context?: { hooks: HookPort; base: ContextEntry[]; entries: ContextEntry[] }
   /** Prefix of the most recent primary request after all request hooks have run. */
   lastPrefix?: Pick<MintedRequestBody, 'sections' | 'tools' | 'model' | 'samplingParams'> & {
     memoryRevision?: string
@@ -1128,25 +1121,12 @@ export class SessionImpl {
 
   /** Assembly from pinned configuration for owner previews; captures retain actual request content. */
   async systemPromptPreview(): Promise<import('@agnes/protocol').SystemPromptSnapshot> {
-    const ctx = this.operationContext()
-    const merged = mergeContributions(
-      this.d.operations
-        .filter((op) => op.contribute)
-        .map((op) => ({
-          op: op.name,
-          ...op.contribute!(ctx),
-        })),
-      ctx.snapshot,
-    )
-    const sections = [
-      UNTRUSTED_RULE_SECTION,
-      ...composeSystemPrompt(this.d.systemPrompt, merged.sections).map((section) => ({
-        ...section,
-        text: sanitize(section.text),
-        id: sanitize(section.id),
-        source: sanitize(section.source),
-      })),
-    ]
+    const sections = systemPromptSections(this.d.systemPrompt).map((section) => ({
+      ...section,
+      text: sanitize(section.text),
+      id: sanitize(section.id),
+      source: sanitize(section.source),
+    }))
     return {
       config: structuredClone(this.d.systemPrompt?.config ?? {}),
       effect: 'new-sessions',
@@ -1159,6 +1139,7 @@ export class SessionImpl {
   /** Idempotent: a reopened ledger already carries its session/start and must not gain a second. */
   async start(): Promise<void> {
     assertCurrentDomainDecisions(this)
+    receiveTaskReports(this)
     if (this.state.session) {
       const pinned = this.state.session.loop ?? LEGACY_LOOP
       if (pinned.id !== this.loop.id || pinned.version !== this.loop.version)
@@ -1620,9 +1601,15 @@ export class SessionImpl {
       const turn = this.lastTurnNumber() + 1
       const budget = await inboxBudget(this, item.itemId)
       const { stepCap, timeLimit } = await inboxTurnCaps(this, item.itemId)
+      // What the conversation has not been told about the session goes before the input that opens
+      // the turn. The turn's own facts (unattended, its time limit) are read as the turn will hold them.
+      const opening = attend(this.freshTurn(), item)
+      applyTurnCaps(opening, stepCap, timeLimit)
+      const context = await pendingContextEvent(this, opening)
       await this.d.log.append(
         [
           inboxEvent(this.lane, this.d.actor, rest),
+          ...(context ? [context] : []),
           ...(await claimedInputEvents(this, item, this.lane)),
           await linkedTurnStart(this, {
             turn,
@@ -1636,7 +1623,7 @@ export class SessionImpl {
         ],
         {
           expectedRegisterSeq: { register: 'op.state', key: this.lane, seq: this.opSeq() },
-          opStateAt: (firstSeq) => claimedTurnState(this, turn, firstSeq),
+          opStateAt: (firstSeq) => claimedTurnState(this, turn, (firstSeq + (context ? 1 : 0)) as Seq),
         },
       )
       this.hooks.resetTurn?.()

@@ -1,11 +1,15 @@
-import { isHarnessNote } from '@agnes/protocol'
 import type { SourceBlock, StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import type { ContextToolRetention } from '@agnes/core-ledger'
 import { isNestedCall } from '@agnes/core-ledger/project/surface'
 import type { DecisionSnapshot } from '@agnes/extension-api'
-import { type ContentBlock, DEFAULT_JSON_DATA_MAX_BYTES, type UserMessage } from '@agnes/protocol'
+import {
+  type ContentBlock,
+  DEFAULT_JSON_DATA_MAX_BYTES,
+  isHarnessNote,
+  type UserMessage,
+} from '@agnes/protocol'
 import { hasTrustedToolCallProvenance } from '../../registry/tool-policy.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { summaryProseLanguage } from '../../request/note-language.js'

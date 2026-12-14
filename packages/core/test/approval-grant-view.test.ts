@@ -48,34 +48,11 @@ it('projects only current, reusable grants and clears them after policy changes 
   await say('Please continue.')
   available = false
   await say('Please explain this in one sentence.')
-  const wire = opts.provider.requests.at(-1)!
-  expect(
-    wire.messages.some((m) =>
-      m.content.some(
-        (b) =>
-          b.type === 'text' &&
-          b.text.includes('core:permissions') &&
-          b.text.includes('This context item no longer applies.'),
-      ),
-    ),
-  ).toBe(true)
   expect(listSessionGrants(session)).toHaveLength(1)
   available = true
   await say('Continue with the restored policy.')
   policy = 'removed-policy'
   await say('Explain in plain text after policy removal.')
-  expect(
-    opts.provider.requests
-      .at(-1)
-      ?.messages.some((m) =>
-        m.content.some(
-          (b) =>
-            b.type === 'text' &&
-            b.text.includes('core:permissions') &&
-            b.text.includes('This context item no longer applies.'),
-        ),
-      ),
-  ).toBe(true)
   expect(listSessionGrants(session)).toHaveLength(1)
   policy = undefined
   revision++

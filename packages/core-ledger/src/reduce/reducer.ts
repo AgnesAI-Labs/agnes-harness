@@ -419,7 +419,7 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
     (s.openTurn.has(lane) &&
       ((e.type === 'tool/result' && e.trust === 'untrusted') ||
         (e.type === 'user/message' &&
-          ['prompt', 'steer', 'follow_up'].includes(String(d?.kind ?? 'prompt'))) ||
+          ['prompt', 'steer', 'follow_up', 'task'].includes(String(d?.kind ?? 'prompt'))) ||
         (e.origin === 'system' &&
           e.trust === 'trusted' &&
           ['x/core/tool-reminder', 'x/core/reminder-delivered'].includes(e.type))))

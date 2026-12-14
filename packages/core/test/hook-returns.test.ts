@@ -5,24 +5,16 @@ import { RequestMessage } from '@agnes/protocol/gen/model'
 import { ToolResult as LedgerResult } from '@agnes/protocol/gen/session-v1'
 import { describe, expect, it } from 'vitest'
 import { HookDispatch } from '../src/hooks/dispatch.js'
-import { authorHookReturn, contextReturnToWire } from '../src/hooks/returns.js'
-import type { ContextResult } from '../src/request/transforms.js'
-import { applyContextResults } from '../src/request/transforms.js'
+import { authorHookReturn } from '../src/hooks/returns.js'
 
 const artifact = { sha256: 'a'.repeat(64), size: 12, mime: 'image/png' }
 const valid: { [E in HookEvent]: HookReturnMap[E] } = {
   session_start: undefined,
   resources_discover: {
     resources: [{ id: 'skill-a', kind: 'skill', name: 'A', description: 'example' }],
-    additionalContext: 'resource note',
   },
   before_step: { block: false },
-  context: {
-    sections: [
-      { id: 'a', order: 5, content: 'author text', source: 'untrusted source', delivery: 'live-note' },
-    ],
-    additionalContext: 'note',
-  },
+  context: { entries: [{ name: 'workspace', text: '/w' }] },
   before_request: { patch: { maxTokens: 10, samplingParams: { temperature: 0 }, metadata: { test: true } } },
   request_error: undefined,
   tool_call: { allow: false, reason: 'refused' },
@@ -143,30 +135,6 @@ describe('author hook return boundary', () => {
     expect(() => authorHookReturn('approval_request', { request: { risk: 'unknown' } })).toThrow()
   })
 
-  it('maps context content to wire text and lets core18 stamp registered provenance', () => {
-    const wire = contextReturnToWire(valid.context)
-    expect(wire).toEqual({
-      sections: [{ id: 'a', order: 5, text: 'author text', delivery: 'live-note' }],
-      additionalContext: 'note',
-    })
-    const transformed = applyContextResults([], [{ ext: 'agnes/registered', result: wire }])
-    expect(transformed.sections).toContainEqual({
-      id: 'a',
-      order: 5,
-      text: 'author text',
-      source: 'agnes/registered',
-      delivery: 'live-note',
-    })
-    expect(JSON.stringify(transformed)).not.toContain('untrusted source')
-  })
-
-  it('accepts untrustedContext on a context return and still rejects unknown keys', () => {
-    expect(authorHookReturn('context', { untrustedContext: 'data' })).toEqual({ untrustedContext: 'data' })
-    expect(() => authorHookReturn('context', { untrustedContext: 'data', trustedContext: 'x' })).toThrow(
-      'invalid author hook return',
-    )
-  })
-
   it.each([
     { sections: [{ id: 'a', order: 1, text: 'wire field' }] },
     { sections: [{ id: 'a', order: 1, content: 'ok', text: 'hidden' }] },
@@ -238,45 +206,6 @@ describe('author hook return boundary', () => {
 })
 
 describe('dispatch to author validation to core18 context composition', () => {
-  it('passes normalized prior sections to the next transform and caps multibyte additional context', async () => {
-    const dispatcher = new HookDispatch({ diag: () => undefined, onFailure: () => undefined })
-    const collected: Array<{ ext: string; result: ContextResult }> = []
-    let applied = applyContextResults([], collected)
-    const seen: string[] = []
-    const result = await dispatcher.run(
-      'context',
-      [
-        {
-          source: 'agnes/one',
-          invoke: () =>
-            authorHookReturn('context', {
-              sections: [{ id: 's', order: 10, content: 'first', source: 'forged' }],
-              additionalContext: '界'.repeat(3000),
-            }),
-        },
-        {
-          source: 'agnes/two',
-          invoke: () => {
-            seen.push(applied.sections[0]?.text ?? '')
-            return authorHookReturn('context', { additionalContext: '界'.repeat(3000) })
-          },
-        },
-      ],
-      new AbortController().signal,
-      {
-        commit: (value, source) => {
-          collected.push({ ext: source, result: contextReturnToWire(value) })
-          applied = applyContextResults([], collected)
-        },
-      },
-    )
-    expect(result.kind).toBe('ok')
-    expect(seen).toEqual(['first'])
-    expect(applied.sections[0]?.source).toBe('agnes/one')
-    expect(new TextEncoder().encode(applied.additionalContext).length).toBe(8190)
-    expect(applied.overflow).toEqual([{ ext: 'agnes/one', bytes: 9000 }])
-  })
-
   it('refuses a malformed closed author return before downstream dispatch', async () => {
     const dispatcher = new HookDispatch({ diag: () => undefined, onFailure: () => undefined })
     let downstream = false

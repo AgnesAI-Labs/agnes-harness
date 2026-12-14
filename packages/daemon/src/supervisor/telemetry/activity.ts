@@ -78,7 +78,7 @@ export class ActivityWindow {
 }
 
 type LastRequest = { route: string; model: string; awaitingCost: boolean; errored: boolean }
-const TURNS = new Set(['prompt', 'steer', 'follow_up'])
+const TURNS = new Set(['prompt', 'steer', 'follow_up', 'task'])
 
 export function activityObserver() {
   const requests = new Map<string, LastRequest>()

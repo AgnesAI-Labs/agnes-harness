@@ -42,7 +42,10 @@ export async function retirePermissionInput(session: HostSession) {
   const data = activePermission(audit)
   if (!data) return
   for (const item of inbox?.items ?? []) {
-    if (item.commandId === data.receipt || (item.origin === 'system' && item.kind === 'follow_up'))
+    if (
+      item.commandId === data.receipt ||
+      (item.origin === 'system' && (item.kind === 'follow_up' || item.kind === 'task'))
+    )
       await session.removeQueuedInput(item.itemId, session.d.actor, data.receipt)
   }
   const op = session.op()

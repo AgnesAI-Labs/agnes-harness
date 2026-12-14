@@ -52,7 +52,8 @@ it('writes only inbox and message rows a release from before the delivery marker
       await session.run({ until: 'turn-end', signal: new AbortController().signal })
     const rows = await session.scan({ type: ['inbox', 'user/message'], limit: 100 })
     expect(rows.filter((row) => row.type === 'inbox').length).toBeGreaterThan(4)
-    expect(rows.filter((row) => row.type === 'user/message')).toHaveLength(3)
+    // The session's context message and the three inputs that were claimed.
+    expect(rows.filter((row) => row.type === 'user/message')).toHaveLength(4)
     for (const row of rows)
       expect(
         validate(row.type === 'inbox' ? 'Inbox' : 'UserMessage', row.data),

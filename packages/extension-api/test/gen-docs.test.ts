@@ -16,7 +16,7 @@ describe('author documentation generation', () => {
     expect(hooks).toContain('| `tool_call` | serial | directive | closed | 2000 | – |')
     expect(hooks).toContain('| `session_start` | parallel | observe | open | 500 | ✓ |')
     expect(hooks).toContain('hooks.json#/$defs/ContextPayload')
-    expect(hooks).toContain('required: sections, surfaceDigest')
+    expect(hooks).toContain('required: entries, surfaceDigest')
     expect(hooks).toContain('wire schema')
     expect(hooks).not.toContain(' |  |')
   })

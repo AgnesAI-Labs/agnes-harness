@@ -5,7 +5,7 @@ import { checkToolDef, type HookContext, type ProcessExit, type ServiceContext }
 import { validateMethod } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
-import { createStopTool, jobHooks, type StopChild } from '../src/index.js'
+import { createStopTool, jobHooks, type StopChild, taskReport } from '../src/index.js'
 import { ShellJobs, STOP_GRACE_MS, TERMINAL_IDLE_MS } from '../src/registry.js'
 import { createJobsServices } from '../src/services.js'
 import { runShellJob } from '../src/shell.js'
@@ -486,7 +486,8 @@ it('lists the tasks an unattended turn leaves running before it ends, once, with
     expect(await hooks.turn_stopping(stopping, at(false))).toEqual({ action: 'stop' })
     expect(await hooks.turn_stopping(stopping, at(true))).toEqual({
       action: 'continue',
-      note: 'Background task still running: t1 (command: python3 -m http.server 8080). A task keeps running after your final answer unless you end it with stop. Decide for each whether the work needs it to stay up, then give your final answer.',
+      kind: 'task',
+      note: 'Still running:\n- t1 (command: python3 -m http.server 8080), running for 0 s: started in the background. It keeps running after your final message, and its result will not reach you.\nThis run ends with your final message. Use stop on a task that should not outlive it or that will never end, then give your final message.',
     })
     expect(await hooks.turn_stopping(stopping, at(true))).toEqual({ action: 'stop' })
     // A task that was stopped is not listed.
@@ -549,22 +550,22 @@ function drivenProcesses(tool: ReturnType<typeof fakeToolContext>) {
 }
 
 // A long build ran in the background and the model was told only that it had ended; it had to ask
-// for the output. Now the result arrives with the next request: status, the end of the output and
-// the file with all of it, once, and not for a task whose end a tool result already showed.
-it('delivers the result of each ended background task once, with its output, and never one a tool result showed', async () => {
+// for the output. Now the registry reports each end once: status, the end of the output and the file
+// with all of it, and not for a task whose end a tool result already showed.
+it('reports each ended background task once, with its output, and never one a tool result showed', async () => {
   const root = mkdtempSync(join(tmpdir(), 'agh-jobs-test-'))
   const jobs = new ShellJobs(root),
     tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'notices' })
   const procs = drivenProcesses(tool)
   const call = (toolUseId: string) => ({ ...tool, session: { ...tool.session, toolUseId } })
-  const hooks = jobHooks(jobs)
-  const context = (session = tool.session) =>
-    hooks.context({} as never, { session, signal: tool.signal } as unknown as HookContext)
+  const reports: Array<ReturnType<typeof taskReport> & { lane: string }> = []
+  jobs.onTaskEnd = async (session, job) => {
+    reports.push({ ...taskReport(job), lane: session.lane })
+    return true
+  }
   const background = async (command: string) =>
     (await runShellJob(jobs, { command, background: true }, call(command))).details as { taskId: string }
   try {
-    // Asked on every request; with nothing ended it contributes nothing.
-    expect(await context()).toEqual({ refreshOnRequest: true })
     const started = await runShellJob(jobs, { command: 'make world', background: true }, call('build'))
     const log = join(dirname(jobs.findTask(tool, 't1')?.logPath as string), 't1.log')
     expect(textOf(started)).toBe(
@@ -572,24 +573,22 @@ it('delivers the result of each ended background task once, with its output, and
     )
     expect((await background('make check')).taskId).toBe('t2')
     expect((await background('serve')).taskId).toBe('t3')
-    expect(await context()).toEqual({ refreshOnRequest: true })
+    expect(reports).toEqual([])
     procs[0]!.emit('compiling\n')
     procs[0]!.emit('warning: unused\n', 'stderr')
     procs[0]!.emit('built\n')
     // The log can be read while the task runs.
     expect(readFileSync(log, 'utf8')).toBe('compiling\nwarning: unused\nbuilt\n')
     await procs[0]!.end(0)
-    const result = {
-      refreshOnRequest: true,
-      untrustedContext: expect.stringMatching(
-        new RegExp(
-          `^<harness kind="task" id="t1" status="exited" exit="0" seconds="\\d+">\ncommand: make world\ncompiling\nwarning: unused\nbuilt\n\\[full output: ${log.replaceAll('\\', '\\\\')}\\]\n</harness>$`,
-        ),
-      ),
+    const first = {
+      id: 't1',
+      status: 'exited',
+      exit: 0,
+      seconds: expect.any(Number),
+      text: `command: make world\ncompiling\nwarning: unused\nbuilt\n[full output: ${log}]`,
+      lane: tool.session.lane,
     }
-    expect(await context()).toEqual(result)
-    // Unchanged until another task ends, so the note is not written again.
-    expect(await context()).toEqual(result)
+    expect(reports).toEqual([first])
     // The model read how these ended: a stop, and a command that finished within its own call.
     expect(textOf(await createStopTool(jobs).execute({ id: 't3' }, tool))).toMatch(
       /^stopped t3 \(command: serve\) after \d+s\n\[full output: .*t3\.log\]$/,
@@ -598,13 +597,9 @@ it('delivers the result of each ended background task once, with its output, and
     await new Promise((settled) => setTimeout(settled, 0))
     await procs[3]!.end(0)
     expect((await foreground).details).toMatchObject({ status: 'completed', exitCode: 0 })
-    expect(await context()).toEqual(result)
+    expect(reports).toEqual([first])
     await procs[1]!.end(2)
-    expect(await context()).toMatchObject({
-      untrustedContext: expect.stringContaining('<harness kind="task" id="t2" status="exited" exit="2"'),
-    })
-    // Another lane of the session owns none of these.
-    expect(await context({ ...tool.session, lane: 'other' })).toEqual({ refreshOnRequest: true })
+    expect(reports).toEqual([first, expect.objectContaining({ id: 't2', status: 'exited', exit: 2 })])
     // The session's output files go with the session.
     await jobs.closeSession(tool.session.key)
     expect(existsSync(log)).toBe(false)
@@ -614,12 +609,35 @@ it('delivers the result of each ended background task once, with its output, and
   }
 })
 
+it("states the interpreter the session's commands run under", async () => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'shell' })
+  const at = (shell: 'posix' | 'powershell') =>
+    ({ session: tool.session, signal: tool.signal, platform: { shell } }) as unknown as HookContext
+  try {
+    const hooks = jobHooks(jobs)
+    expect(await hooks.context({} as never, at('posix'))).toEqual({
+      entries: [{ name: 'shell', text: 'bash' }],
+    })
+    expect(await hooks.context({} as never, at('powershell'))).toEqual({
+      entries: [{ name: 'shell', text: 'pwsh' }],
+    })
+  } finally {
+    await jobs.dispose()
+  }
+})
+
 it('stop asks the process group to end, kills it after a grace period, and answers a second stop with the final state', async () => {
   vi.useFakeTimers()
   const jobs = new ShellJobs(),
     tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'stopping' })
   const procs = drivenProcesses(tool)
   const stop = createStopTool(jobs)
+  const ended: Array<string | undefined> = []
+  jobs.onTaskEnd = async (_session, job) => {
+    ended.push(job.taskId)
+    return true
+  }
   const call = (toolUseId: string) => ({ ...tool, session: { ...tool.session, toolUseId } })
   try {
     expect(checkToolDef(stop).ok).toBe(true)
@@ -653,12 +671,7 @@ it('stop asks the process group to end, kills it after a grace period, and answe
     await vi.advanceTimersByTimeAsync(0)
     expect(textOf(await stop.execute({ id: 't3' }, tool))).toBe('t3 had already exited with status 0')
     // A stopped task is not reported a second time; one that ended by itself still is.
-    const delivered = await jobHooks(jobs).context(
-      {} as never,
-      { session: tool.session } as unknown as HookContext,
-    )
-    expect(delivered.untrustedContext).toContain('id="t3"')
-    expect(delivered.untrustedContext).not.toMatch(/id="t[12]"/)
+    expect(ended).toEqual(['t3'])
   } finally {
     vi.useRealTimers()
     await jobs.dispose()

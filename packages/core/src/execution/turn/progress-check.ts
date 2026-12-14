@@ -1,7 +1,7 @@
-import { isHarnessNote } from '@agnes/protocol'
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import type { Event, Seq } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
+import { isHarnessNote } from '@agnes/protocol'
 import { PROGRESS_CHECK_PREFIX } from '../../request/derive.js'
 import { withNoteLanguage } from '../../request/note-language.js'
 import type { SessionImpl, TurnMemory } from '../../step/session.js'

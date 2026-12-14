@@ -86,10 +86,8 @@ it('ignores extension, runtime-context and system goal commands', () => {
   ])
     expect(p.apply(initial, prompt(1, '/goal create task', extra)).goalSources).toEqual([])
   expect(
-    p.apply(
-      initial,
-      event(1, 'user/message', { kind: 'notice', content: content('/goal create task') }),
-    ).goalSources,
+    p.apply(initial, event(1, 'user/message', { kind: 'notice', content: content('/goal create task') }))
+      .goalSources,
   ).toEqual([])
 })
 it('preserves inbox clear ordering across repeated snapshots, drain and delayed delivery', () => {

@@ -180,7 +180,6 @@ export function createSessionHookPort(
       })),
     surfaceDigest: () => ({ nodes: session.surface().length, tokensEstimate: contextTokens(session) }),
     verifierTier: () => session.preset.verifier.defaultTier,
-    contextOverflow: (data) => session.diag('hook-context-overflow', data),
     compactPlanIgnored: (data) => session.diag('hook-compact-plan-ignored', data),
   })
   const invocation = session.d.workspaceInvocation

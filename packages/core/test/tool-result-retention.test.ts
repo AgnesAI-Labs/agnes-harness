@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -6,13 +6,7 @@ import type { VerifiedAuthSnapshot } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { ToolDef } from '@agnes/extension-api'
-import {
-  CONTEXT_SPILL_DATABASE,
-  collectContextSpills,
-  createContextSpillStore,
-  createLocalArtifactReadStore,
-  createSpillProjection,
-} from '@agnes/host-artifacts'
+import { collectContextSpills, createContextSpillStore, createSpillProjection } from '@agnes/host-artifacts'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { ContentBlock, Provider } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
@@ -1389,41 +1383,6 @@ it('keeps the original error when a hook substitutes another call’s finished p
   ).toHaveLength(1)
 })
 
-it('keeps a stable read version, refresh and field offsets when Core adds a repeat reminder', async () => {
-  const tool = {
-    ...onceTool(),
-    parameters: Type.Object({ path: Type.String() }),
-    meta: {
-      ...onceTool().meta,
-      paths: [{ arg: 'path', access: 'read' as const }],
-      resultPolicy: {
-        volatility: 'immutable' as const,
-        rereadCost: 'cheap' as const,
-        evidenceFields: ['nonce'],
-      },
-    },
-    execute: async () => ({
-      structured: { sourceObservation: { version: 'stable', captureComplete: true, viewComplete: true } },
-      content: [{ type: 'text' as const, text: JSON.stringify({ nonce: 'stable' }) }],
-    }),
-  }
-  const { records, receipts } = await run(
-    tool,
-    [...Array.from({ length: 3 }, () => toolTurn('read', { path: 'x' })), textTurn('done')],
-    {},
-    { builtin: true },
-  )
-  expect(JSON.stringify(receipts[2]?.data)).toContain('Repeat reminder')
-  const third = (receipts[2]!.data as { content: ContentBlock[] }).content
-  expect(third).toHaveLength(2)
-  expect(JSON.parse((third[0] as { text: string }).text)).toEqual({ nonce: 'stable' })
-  for (const r of records) {
-    expect(r.stamp.sourceVersion).toBe('stable')
-    expect(r.stamp.refresh?.normalizedReadArgs.path).toBe('x')
-    expect(r.stamp.evidence.map((e) => e.spanSha)).toEqual([sha256Hex('"nonce":"stable"')])
-  }
-})
-
 it('preserves POSIX backslashes and a Windows drive in an admitted refresh identity', async () => {
   const { admittedFileResource } = await import('../src/execution/turn/tool-result-records.js')
   expect(admittedFileResource('a\\b', '/w', '/')).toBe('/w/a\\b')
@@ -1573,79 +1532,6 @@ it('charges a committed error image and its frame until the next usage anchor, i
   expect(runCosts[1]).toEqual(runCosts[0])
   expect(runCosts[3]).toEqual(runCosts[2])
 })
-
-it.each([0, 64])(
-  'narrows every repeated author response including a private ref behind %i placeholders',
-  async (padding) => {
-    const { createLoopContext, disposeLoopContext } = await import('../src/loop/ports.js')
-    const source = 'outside-before\n' + once + '\noutside-after'
-    const bytes = Buffer.from(source)
-    const ref = { sha256: sha256Hex(bytes), size: bytes.length, mime: 'text/plain' }
-    const fake = { sha256: 'a'.repeat(64), size: 8, mime: 'application/octet-stream' }
-    const start = bytes.indexOf(Buffer.from(once)),
-      end = start + Buffer.byteLength(once)
-    const { receipts, records, log } = await run(
-      {
-        ...onceTool(),
-        name: 'present',
-        execute: async () => ({
-          content: [
-            ...Array.from({ length: padding }, () => ({ type: 'ref' as const, ref: fake })),
-            { type: 'ref', ref },
-            { type: 'text', text: source },
-          ],
-          structured: { preview: source },
-          details: { preview: source },
-        }),
-      },
-      [],
-      {},
-      {
-        review:
-          () =>
-          async ({ ref: r }) =>
-            r.sha256 === ref.sha256
-              ? {
-                  current: () => true,
-                  object: bytes,
-                  codec: 'utf8',
-                  block: 0,
-                  bytes: [start, end],
-                  spanSha: sha256Hex(once),
-                }
-              : undefined,
-        assembly: 'legacy',
-        drive: async (s) => {
-          const ctx = await createLoopContext(s)
-          try {
-            await ctx.input.accept()
-            for (let n = 0; n < 3; n++) {
-              const result = await ctx.tools.execute(
-                { name: 'present', args: {}, invocationId: 'ref' + n },
-                new AbortController().signal,
-              )
-              expect(JSON.stringify(result)).not.toMatch(/outside-|artifact:\/\/|aaaaaaa/)
-              expect(result.content[0]).toEqual({ type: 'text', text: once })
-              if (n === 2) expect(JSON.stringify(result)).toContain('Repeat reminder')
-            }
-          } finally {
-            disposeLoopContext(ctx)
-          }
-        },
-      },
-    )
-    expect(JSON.stringify(receipts)).not.toMatch(/outside-|artifact:\/\/|aaaaaaa/)
-    expect(records).toHaveLength(3)
-    for (const [i, r] of records.entries()) {
-      expect(r.stamp.evidence.map((e) => e.spanSha)).toEqual([sha256Hex(once)])
-      for (let n = 1; ; n++) {
-        const issued = log.contextRef('main', ('r1.' + (i + 1) + '.' + n) as 'r1.1.1')
-        if (!issued) break
-        expect(issued.spanSha).toBe(sha256Hex(once))
-      }
-    }
-  },
-)
 
 it.each(['notice', 'business'])(
   'assigns the archive role only to business bytes in a merged excerpt (%s)',

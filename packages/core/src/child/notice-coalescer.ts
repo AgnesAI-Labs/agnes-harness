@@ -6,7 +6,6 @@ import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import type { JsonValue, SystemInput } from '@agnes/protocol'
 import type { SessionImpl } from '../step/session.js'
 import { sessionUnattended } from '../step/turn-restore.js'
-import { compactChildHandoff } from './child-prompt-budget.js'
 import { type BatchChildEntry, buildCompletionBatch, childResultCollected } from './collected-result.js'
 import {
   CHILD_COMPLETION_SOURCE,
@@ -15,6 +14,7 @@ import {
   isBackgroundChild,
   scopedChild,
 } from './completion-notice.js'
+import { compactChildHandoff } from './handoff.js'
 import { childLifecycle } from './lifecycle.js'
 
 type Notice = Awaited<ReturnType<typeof childCompletionInput>> & {
@@ -71,12 +71,16 @@ export class ChildNoticeCoalescer {
 
 function childData(entry: Notice): BatchChildEntry {
   const pres = entry.system.presentation
+  const task = (entry.system.data as { task?: { id?: string; status?: string } }).task
   const data: BatchChildEntry = {
     ...(entry.system.data as Record<string, JsonValue>),
     childKey: entry.childKey,
     commandId: entry.commandId,
     resultSeq: entry.resultSeq,
-    summary: entry.omitClosingText ? `Child ${entry.childKey} reported to its parent.` : entry.text,
+    // Several children share one report, so each one's text opens with its task id and outcome.
+    summary: entry.omitClosingText
+      ? `Child ${entry.childKey} reported to its parent.`
+      : `${String(task?.id ?? entry.childKey)} ${String(task?.status ?? 'completed')}:\n${entry.text}`,
     ...(pres?.kind === 'child-completed' ? { status: pres.status, label: pres.label } : {}),
   }
   const result = data.result
@@ -176,7 +180,7 @@ async function enqueueBatch(parent: SessionImpl, epoch: AbortSignal, entries: No
         actor: parent.d.actor,
         origin: 'system',
         trust: 'untrusted',
-        kind: 'follow_up',
+        kind: 'task',
       },
       {
         skipIf: async () => {

@@ -1,9 +1,9 @@
 import { basename, join } from 'node:path'
-import { allocateTaskId } from '@agnes/core'
+import { allocateTaskId, deliverTaskReport } from '@agnes/core'
 import type { ExtensionFactory } from '@agnes/extension-api/host'
 import { type BundledPlugin, extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import contextRulesExtension from '../extensions/context-rules/src/index.js'
-import { createJobsExtension } from '../extensions/jobs/src/index.js'
+import { createJobsExtension, taskReport } from '../extensions/jobs/src/index.js'
 import { shellJobsFor } from '../extensions/jobs/src/registry.js'
 import { createPrivacyExtension, sessionEgressAuthority } from '../extensions/privacy/src/index.js'
 import subagentExtension, { stopChildAgent } from '../extensions/subagent/src/index.js'
@@ -40,6 +40,9 @@ const sessionJobs = (init: SeamInitContext) => {
   const jobs = shellJobsFor(init.signal, join(init.profile.dataDir, 'tmp', 'sessions'))
   // Commands and child agents share the session's one task-id sequence.
   jobs.nextTaskId = allocateTaskId
+  // A background command's end is told to its session as a task report.
+  jobs.onTaskEnd = (session, job) =>
+    deliverTaskReport(session, { source: 'agnes/jobs', commandId: `task:${job.id}`, ...taskReport(job) })
   return jobs
 }
 

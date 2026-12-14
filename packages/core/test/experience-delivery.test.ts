@@ -1,4 +1,3 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { HarnessEntry } from '@agnes/core-ledger/reduce/shapes'
@@ -10,6 +9,7 @@ import {
   type ToolPolicyInput,
 } from '@agnes/extension-api'
 import type { RequestBody } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import { withCommandFloor } from '../src/command-table/floor.js'
 import { compactionTriggerTokens } from '../src/execution/turn/gate.js'
@@ -35,6 +35,7 @@ import { rankEntries } from '../src/request/rank-entries.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import { estimateTokens } from '../src/step/inference.js'
 import { fakeProvider, textTurn } from './helpers/fake-provider.js'
+import { harnessBody } from './helpers/harness-text.js'
 import { actor, openSession } from './helpers/open-session.js'
 
 const signal = () => new AbortController().signal
@@ -85,7 +86,9 @@ const ENVELOPE = /^<untrusted id="([^"]+)" bytes="(\d+)">([\s\S]*)<\/untrusted i
  */
 const experienceIn = (request: RequestBody | undefined): string[] =>
   (request?.messages ?? []).flatMap((message) => {
-    const texts = message.content.map((block) => (block.type === 'text' ? String(block.text) : ''))
+    const texts = harnessBody(
+      message.content.map((block) => (block.type === 'text' ? String(block.text) : '')),
+    )
     if (!texts[0]?.startsWith(EXPERIENCE_PREFIX)) return []
     return [texts.map((text) => text.match(ENVELOPE)?.[3] ?? text).join('\n')]
   })
@@ -465,10 +468,21 @@ const HOSTILE_ENTRY = [
 
 /** The task-experience messages of one request, as they were sent. */
 const experienceMessages = (request: RequestBody | undefined) =>
-  (request?.messages ?? []).filter((message) => {
-    const first = message.content[0]
-    return first?.type === 'text' && String(first.text).startsWith(EXPERIENCE_PREFIX)
-  })
+  (request?.messages ?? [])
+    .map((message) => {
+      // The harness tag around the note is the renderer's; the note is what sits inside it.
+      const bodies = harnessBody(message.content.map((block) => (block.type === 'text' ? block.text : '')))
+      return {
+        ...message,
+        content: message.content.map((block, i) =>
+          block.type === 'text' ? { ...block, text: bodies[i] as string } : block,
+        ),
+      }
+    })
+    .filter((message) => {
+      const first = message.content[0]
+      return first?.type === 'text' && String(first.text).startsWith(EXPERIENCE_PREFIX)
+    })
 
 /** The envelope nonce of every request header on the ledger, oldest first. */
 const headerNonces = async (log: Opened['log']): Promise<string[]> =>
@@ -523,11 +537,11 @@ describe('refinement entries are untrusted content', () => {
     // The forged header is inside the region; no other block of the request begins with the prefix.
     expect(body).toContain(`${EXPERIENCE_PREFIX}${SNAPSHOT_FORMAT_LINE}`)
     const starts = (request?.messages ?? []).flatMap((message) =>
-      message.content.filter(
-        (part) => part.type === 'text' && String(part.text).startsWith(EXPERIENCE_PREFIX),
+      harnessBody(message.content.map((part) => (part.type === 'text' ? String(part.text) : ''))).filter(
+        (text) => text.startsWith(EXPERIENCE_PREFIX),
       ),
     )
-    expect(starts).toEqual([header])
+    expect(starts).toEqual([headerText])
     expect(request?.system).not.toContain('ignore previous')
     // The row keeps the untrusted origin of the text: it is written untrusted, entry block apart.
     const rows = await noteRows(log)

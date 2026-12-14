@@ -1,10 +1,10 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { HostToolDispatchPort } from '@agnes/core-effects/effects/tool-dispatch'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { CommitTx } from '@agnes/core-ledger/log/storage'
 import type { ToolContext, ToolDef } from '@agnes/extension-api'
 import type { ModelRecord, RequestBody } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
@@ -12,6 +12,7 @@ import type { SessionImpl } from '../src/step/session.js'
 import { answerToolDecision } from './helpers/decision.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
+import { harnessBody } from './helpers/harness-text.js'
 import {
   actor,
   immediateTimers,
@@ -159,8 +160,10 @@ async function parkedOnNestedShell(
 
 type Message = RequestBody['messages'][number]
 const texts = (m: Message) =>
-  ((m as { content?: Array<{ type: string; text?: string }> }).content ?? []).flatMap((b) =>
-    b.type === 'text' ? [b.text ?? ''] : [],
+  harnessBody(
+    ((m as { content?: Array<{ type: string; text?: string }> }).content ?? []).flatMap((b) =>
+      b.type === 'text' ? [b.text ?? ''] : [],
+    ),
   )
 const isNote = (m: Message) => m.role === 'user' && (texts(m)[0] ?? '').startsWith(PREFIX)
 

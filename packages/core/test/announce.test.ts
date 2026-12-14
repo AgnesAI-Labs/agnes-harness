@@ -1567,7 +1567,7 @@ describe('without announce', () => {
     // Ledger includes request composition, turn ancestry and the atomic turn wait summary.
     // Keep full byte equivalence across all omitted forms and input-ordered results.
     expect(sha256Hex(canonicalJson(omitted as never))).toBe(
-      'd27876c853f5bd84e35f4a3c2f018c2fe133c779e15679730dad5f0e6242e370',
+      'b369f447790da9eab48fc2662c753ec126e8f317a2f2069eaf1ad7f6c94b0ff9',
     )
     expect(await ledger(undefined)).toEqual(omitted)
     expect(await ledger({})).toEqual(omitted)

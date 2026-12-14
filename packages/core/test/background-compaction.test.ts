@@ -87,7 +87,8 @@ it.each(['applied', 'new-input', 'cancelled', 'failed', 'window-exhausted'] as c
           expect(wire).toContain('latest instruction')
           if (scenario === 'new-input') expect(wire).toContain('new steering')
           if (scenario === 'failed') {
-            expect(wire).toContain('The original conversation has been retained.')
+            // Nothing is said to the model when no compaction happened.
+            expect(wire).not.toContain('The original conversation has been retained.')
             expect(await s.scan({ type: 'x/core/compaction-failed', limit: 2 })).toHaveLength(1)
             expect((await s.projectUI()).nodes).toContainEqual(
               expect.objectContaining({

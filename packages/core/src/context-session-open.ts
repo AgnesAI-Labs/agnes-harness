@@ -5,8 +5,8 @@ import { type OpenTrackedOptions, openTracked } from '@agnes/core-ledger/reduce/
 import type { SessionStart } from '@agnes/protocol'
 import type { KernelOptions, SessionOptions } from './kernel.js'
 import type { ContextPorts } from './request/context-history.js'
-import { sanitize, UNTRUSTED_RULE_SECTION } from './request/envelope.js'
-import { appendToSystemPromptConfig, composeSystemPrompt } from './request/system-prompt.js'
+import { sanitize } from './request/envelope.js'
+import { appendToSystemPromptConfig, systemPromptSections } from './request/system-prompt.js'
 
 /** Only the trusted Host supplies these functions. No client frame contains a creation row or port. */
 export interface ContextSessionOpen {
@@ -76,17 +76,12 @@ export async function contextStartRow(
     const config =
       so.systemPromptAppend === undefined ? base : appendToSystemPromptConfig(base, so.systemPromptAppend)
     const provider = prompt.resolve(config.provider)
-    const defaults = provider
-      .defaults()
-      .filter((section) => !preset.model.promptSections || preset.model.promptSections.includes(section.id))
-    // The physical v2 origin precedes session-scoped operations. Hash the pinned creation sections.
-    const sections = composeSystemPrompt({ config, provider }, defaults)
+    // The physical v2 origin precedes session-scoped operations. Hash the prompt the session sends.
+    const sections = systemPromptSections({ config, provider })
     systemPrompt = {
       config,
       provider: { id: provider.id, version: provider.version },
-      hash: sha256Hex(
-        [UNTRUSTED_RULE_SECTION.text, ...sections.map((section) => sanitize(section.text))].join('\n\n'),
-      ),
+      hash: sha256Hex(sections.map((section) => sanitize(section.text)).join('\n\n')),
     }
   } else if (so.systemPromptAppend !== undefined) throw new Error('system prompt provider is unavailable')
   let models: ReturnType<KernelOptions['provider']['models']> = []

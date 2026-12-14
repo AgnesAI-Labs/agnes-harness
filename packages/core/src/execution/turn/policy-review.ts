@@ -137,7 +137,7 @@ export async function decideToolPolicy(
           const derived = applyBeforeRequestPatches(
             deriveRequest({
               kind: 'summary',
-              merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
+              merged: { tools: [], sections: [], entries: [] },
               surface: [],
               disclosed: [],
               model: { slot: request.slot, ...target },

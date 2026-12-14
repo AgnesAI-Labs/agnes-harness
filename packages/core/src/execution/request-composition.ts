@@ -1,8 +1,8 @@
-import { isHarnessNote } from '@agnes/protocol'
 import type { ContextBreakdownDiag, RequestComposition } from '@agnes/core-common/context-diagnostics'
 import { normalizeCallUsage } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex, utf8 } from '@agnes/core-common/request/hash'
 import type { RequestBody } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import { bestEffort } from '../best-effort.js'
 import { assemblyObservation } from '../request/assembly-snapshot.js'
 import type { SendOptions } from '../request/context-send.js'
@@ -75,6 +75,8 @@ export function requestComposition(
   return { tokens, total, toolResultCount, largestToolResult }
 }
 
+const NOTICE = /^<harness kind="notice">\n([\s\S]*)\n<\/harness>$/
+
 /** Every group must be present in the latest Core-authored live notes that survived
  * admission, including any first appearance still pending in this batch. */
 function catalogInRequest(
@@ -93,7 +95,10 @@ function catalogInRequest(
     if (msg?.role !== 'user' || msg.content.length !== 1) continue
     const block = msg.content[0]
     if (block?.type !== 'text') continue
-    const prefix = block.text.slice(0, block.text.indexOf('\n') + 1)
+    // A notice is rendered inside its block; the row and the catalogue hold the text within it.
+    const text = NOTICE.exec(block.text)?.[1]
+    if (text === undefined) continue
+    const prefix = text.slice(0, text.indexOf('\n') + 1)
     if (!expected.has(prefix)) continue
     const seq = out.request.messages[i]?.seq
     const source = seq ? [nodes.get(seq)] : out.notes
@@ -103,10 +108,10 @@ function catalogInRequest(
         e.origin === 'system' &&
         e.trust === 'trusted' &&
         isHarnessNote((e.data as { kind?: string; content?: { text?: string }[] }).kind) &&
-        (e.data as { content?: { text?: string }[] }).content?.[0]?.text === block.text,
+        (e.data as { content?: { text?: string }[] }).content?.[0]?.text === text,
     )
     if (!authentic) continue
-    if (expected.get(prefix) !== block.text) return false
+    if (expected.get(prefix) !== text) return false
     expected.delete(prefix)
     if (!expected.size) return true
   }
@@ -138,8 +143,7 @@ export async function recordRequestComposition(
         s.d.surface
           .nodes()
           .filter(
-            (node) =>
-              node.kind === 'user' && isHarnessNote((node.event.data as { kind?: string }).kind),
+            (node) => node.kind === 'user' && isHarnessNote((node.event.data as { kind?: string }).kind),
           )
           .map((node) => node.seq),
       ),

@@ -223,7 +223,7 @@ function derive(
 ) {
   return deriveRequest({
     kind: 'turn',
-    merged: { tools: ['computer_use'], sections: [], runtimeContext: {}, conflicts: [] },
+    merged: { tools: ['computer_use'], sections: [], entries: [] },
     surface: selectedSurface,
     disclosed: [tool],
     model: { slot: 'primary', route: 'default', model: 'vision-model' },
@@ -641,7 +641,7 @@ describe('request media derive and provider wire', () => {
     expect(() =>
       deriveRequest({
         kind: 'summary',
-        merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
+        merged: { tools: [], sections: [], entries: [] },
         surface: fixture().surface,
         disclosed: [],
         model: { slot: 'compaction', route: 'default', model: 'm' },

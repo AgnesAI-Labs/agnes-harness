@@ -1,6 +1,4 @@
-import { isHarnessNote } from '@agnes/protocol'
 import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
-import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError, type Event, type Seq } from '@agnes/core-common/types'
 import { estimateTokens } from '@agnes/extension-api'
 import {
@@ -11,6 +9,7 @@ import {
   type EffectIntent,
   type EffectSettled,
   isEventType,
+  isHarnessNote,
   type ModelSettings,
   normalize,
   type OpState,

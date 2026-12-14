@@ -130,7 +130,7 @@ export function createSessionTasks(
         const maxTokens = 128
         let derived = deriveRequest({
           kind: 'summary',
-          merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
+          merged: { tools: [], sections: [], entries: [] },
           surface: [],
           disclosed: [],
           model: { slot: 'fast', route, model: modelId },

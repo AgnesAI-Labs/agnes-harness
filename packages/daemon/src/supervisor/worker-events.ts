@@ -33,7 +33,7 @@ export function deliverWorkerEvent(
   return registry.deliver(sessionKey, event, indexBeforePublish, onWire)
 }
 
-/** True when a live system inbox row holds a next-turn child completion or state follow-up. */
+/** True when a live system inbox row holds a task report: an idle session wakes to read it. */
 export function hasChildFollowUpInbox(event: EventEnvelope): boolean {
   if (event.type !== 'inbox' || (event.lane ?? 'main') !== 'main') return false
   if (event.origin !== 'system' || event.trust !== 'trusted') return false
@@ -43,13 +43,7 @@ export function hasChildFollowUpInbox(event: EventEnvelope): boolean {
     } | null
   )?.items
   return Boolean(
-    items?.some(
-      (item) =>
-        item.target === 'next-turn' &&
-        item.kind === 'follow_up' &&
-        item.origin === 'system' &&
-        item.system?.source === 'agnes/child',
-    ),
+    items?.some((item) => item.target === 'next-turn' && item.kind === 'task' && item.origin === 'system'),
   )
 }
 

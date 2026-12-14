@@ -793,16 +793,10 @@ describe('a child of an unattended turn', () => {
     )
     expect(trigger?.actor?.attrs?.unattendedApproval).toBe(unattended ? 'refuse' : undefined)
     expect(trigger?.actor?.attrs?.interaction).toBe(unattended ? 'unattended' : undefined)
-    const notes = provider.requests[0]?.messages
-      .filter((message) => message.role === 'user')
-      .flatMap((message) => message.content)
-      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
-      .filter((text) => /^\[live context [a-f0-9]{64}\]\ncore:unattended-run\n/.test(text))
-    if (unattended) {
-      expect(notes).toEqual([expect.stringContaining('safe read-only inspection')])
-    } else {
-      expect(notes).toEqual([])
-    }
+    // A child has no user to ask whoever opened it: its own context message says so and names its role.
+    const context = JSON.stringify(provider.requests[0]?.messages)
+    expect(context).toContain('run: unattended\\n')
+    expect(context).toContain('role: child\\n')
     await k.close()
   })
 })

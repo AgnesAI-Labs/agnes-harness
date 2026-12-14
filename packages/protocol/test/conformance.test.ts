@@ -37,7 +37,7 @@ const COUNTS = {
   hooks: 32,
   slots: 8,
   model: 8,
-  preset: 150,
+  preset: 149,
   task20: 207,
   task21: 178,
   migrate: 1,
@@ -47,7 +47,7 @@ const COUNTS = {
 } as const
 // Includes generation status, capability/source authoring, permission-profile, six MCP import fixtures
 // four bundled-origin rows and two required-MCP presentation rows.
-const ALL_FIXTURE_COUNT = 1663
+const ALL_FIXTURE_COUNT = 1662
 
 describe('conformance fixtures', () => {
   it('all checked-in fixtures across the complete fixture tree pass', () => {

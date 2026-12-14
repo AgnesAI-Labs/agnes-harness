@@ -72,8 +72,7 @@ it('propagates actual SDK changes through deriveRequest prompt hash without chan
       merged: {
         tools: ['run_code'],
         sections: [{ id: 'tools:sdk', order: 150, text: r.render(s), source: 'code' }],
-        runtimeContext: {},
-        conflicts: [],
+        entries: [],
       },
       surface: [],
       disclosed: [run],

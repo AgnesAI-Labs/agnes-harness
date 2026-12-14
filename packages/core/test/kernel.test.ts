@@ -10,7 +10,7 @@ import { HookEngine } from '../src/hooks/engine.js'
 import { SessionHookPort } from '../src/hooks/port.js'
 import { CORE_DIAG_NAMES, Kernel } from '../src/kernel.js'
 import { HookRegistry } from '../src/registry/hooks.js'
-import { ResourceRegistry } from '../src/registry/resources.js'
+import type { ResourceRegistry } from '../src/registry/resources.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import { contextTokens } from '../src/step/gate.js'
@@ -382,7 +382,8 @@ describe('Kernel (I1 assembly)', () => {
     expect((await s.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
       'completed',
     )
-    expect(s.surface().map((n) => n.kind)).toEqual(['user', 'assistant', 'tool_result', 'assistant'])
+    // The session context, then the turn.
+    expect(s.surface().map((n) => n.kind)).toEqual(['user', 'user', 'assistant', 'tool_result', 'assistant'])
     await k.close()
   })
 
@@ -442,7 +443,13 @@ describe('Kernel (I1 assembly)', () => {
     expect(out.reason).toBe('completed')
     // One turn across the kill, not two, and the conversation is whole.
     expect(await again.scan({ type: 'turn/start', limit: 10 })).toHaveLength(1)
-    expect(again.surface().map((n) => n.kind)).toEqual(['user', 'assistant', 'tool_result', 'assistant'])
+    expect(again.surface().map((n) => n.kind)).toEqual([
+      'user',
+      'user',
+      'assistant',
+      'tool_result',
+      'assistant',
+    ])
     // The rebuilt turn re-derived under the nonce the first process stamped (C-21), so the two
     // request headers are comparable rather than trivially different.
     const headers = await again.scan({ type: 'request/header', limit: 10 })
@@ -939,7 +946,6 @@ describe('Kernel per-session hook factory', () => {
             })),
           surfaceDigest: () => ({ nodes: session.surface().length, tokensEstimate: contextTokens(session) }),
           verifierTier: () => session.preset.verifier.defaultTier,
-          contextOverflow: (data) => session.diag('hook-context-overflow', data),
           compactPlanIgnored: (data) => session.diag('hook-compact-plan-ignored', data),
         })
       },
@@ -988,7 +994,6 @@ describe('turn hook registration snapshots', () => {
         surface: () => [],
         surfaceDigest: () => ({ nodes: 0, tokensEstimate: 0 }),
         verifierTier: () => 0,
-        contextOverflow: (data) => session.diag('hook-context-overflow', data),
         compactPlanIgnored: (data) => session.diag('hook-compact-plan-ignored', data),
       })
   const source = { source: 'agnes/snapshot', trust: 'trusted' as const }
@@ -1187,57 +1192,6 @@ describe('turn hook registration snapshots', () => {
       'failed-close',
     )
     await next.close()
-  })
-
-  it('uses actual resource authorization and a shared context byte budget in a real provider request', async () => {
-    const registry = new HookRegistry(),
-      resources = new ResourceRegistry(),
-      provider = fakeProvider([textTurn('done')])
-    resources.register({ id: 'public', kind: 'skill', name: 'Public', description: 'Public' }, source)
-    resources.register({ id: 'private', kind: 'skill', name: 'Private', description: 'Private' }, source)
-    registry.on('resources_discover', () => ({ additionalContext: 'x'.repeat(8190) }), source)
-    registry.on(
-      'context',
-      (p) => {
-        expect(p.sections.find((section) => section.id === 'additional-context')).toBeUndefined()
-        return { additionalContext: 'YYYYY' }
-      },
-      source,
-    )
-    registry.on('context', () => ({ additionalContext: 'YYYYY' }), source)
-    let port: SessionHookPort | undefined
-    const build = factory(registry, resources)
-    const k = base({
-      provider,
-      seams: fakeSeams({
-        principals: {
-          authorize: async (_a, action, target) => ({
-            decisionId: target.id,
-            effect: action === 'discover' && target.id === 'private' ? 'deny' : 'allow',
-            reason: 'policy',
-          }),
-        },
-      }),
-      hooksFactory: (session, engine) => {
-        port = build(session, engine) as SessionHookPort
-        return port
-      },
-    })
-    const session = await k.session('discover', sessionOpts)
-    expect(port?.resources().map((resource) => resource.id)).toEqual(['public'])
-    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'hello' }], actor })
-    expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
-      'completed',
-    )
-    expect(provider.requests[0]?.system).not.toContain(`${'x'.repeat(8190)}\nY`)
-    expect(provider.requests[0]?.messages.at(-1)?.content).toEqual([
-      { type: 'text', text: `[hook context]\n${'x'.repeat(8190)}\nY` },
-    ])
-    expect(provider.requests[0]?.system).not.toContain('YY')
-    const overflows = await session.scan({ type: 'x/core/hook-context-overflow', toSeq: session.lastSeq })
-    expect(overflows.map((row) => row.data)).toEqual([{ ext: source.source, bytes: 5 }])
-    await k.close()
-    expect(port?.resources()).toEqual([])
   })
 })
 
@@ -1604,7 +1558,6 @@ describe('Kernel (registries wiring — Task 37b)', () => {
           surface: () => [],
           surfaceDigest: () => ({ nodes: 0, tokensEstimate: 0 }),
           verifierTier: () => 0,
-          contextOverflow: () => undefined,
           compactPlanIgnored: () => undefined,
         }),
     })

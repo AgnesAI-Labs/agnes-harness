@@ -1,4 +1,3 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { EventEmitter, once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,8 +20,8 @@ import type { CostLedger } from '@agnes/extension-api/seams'
 import { contextTransportQuota } from '@agnes/host/testkit/context-quota'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { Provider } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import type { ContextRefBatchData } from '@agnes/protocol/gen/context-pipeline'
-import { Type } from '@sinclair/typebox'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
   releaseTreeReservationHandle,
@@ -34,7 +33,7 @@ import { prepareProjectionContext } from '../src/execution/turn/compaction-proje
 import { rangeLanguage, startPlanning } from '../src/execution/turn/structured-compaction.js'
 import { classifySource } from '../src/execution/turn/summary-origin.js'
 import { HookBlockedError } from '../src/hooks/block.js'
-import { HOOK_UNHANDLED, HookEngine } from '../src/hooks/engine.js'
+import { HookEngine } from '../src/hooks/engine.js'
 import { SessionHookPort } from '../src/hooks/port.js'
 import { backgroundCompaction } from '../src/loop/background-compaction.js'
 import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
@@ -49,7 +48,6 @@ import { projectionStamp } from '../src/request/projected-primary.js'
 import { structuredBlocks } from '../src/request/structured-history.js'
 import { calibrationFingerprint } from '../src/step/calibrate.js'
 import { CompactionRunner } from '../src/step/compaction.js'
-import { activeSessionRules } from '../src/step/session-rules.js'
 import {
   fakeProvider,
   offlineBounds,
@@ -401,6 +399,9 @@ function isolatedSummary(options: Parameters<typeof setup>[0] = {}) {
 }
 
 function addInferenceNote(s: Awaited<ReturnType<typeof setup>>['s'], note: string) {
+  vi.spyOn(s.hooks, 'context').mockImplementation(async (entries) =>
+    entries.filter((entry) => entry.name === 'workspace'),
+  )
   s.d.operations.push({
     name: 'phase-note',
     slot: 'after-core',
@@ -410,9 +411,7 @@ function addInferenceNote(s: Awaited<ReturnType<typeof setup>>['s'], note: strin
     contribute: (ctx) =>
       ctx.state?.phase.kind === 'inference' && ctx.session.surface().some((n) => n.kind === 'summary')
         ? {
-            promptSections: [
-              { id: 'phase-note', source: 'test', order: 120, text: note, delivery: 'live-note' },
-            ],
+            contextEntries: [{ name: 'workspace', text: note }],
           }
         : {},
   })
@@ -617,11 +616,10 @@ it.each(['primary', 'compaction', 'transport', 'notes', 'live-note', 'contract']
     s.preset.compaction.reserveTokens = 512
     if (slot === 'transport') provider.models = () => [record({ inputLimits: { maxRequestBytes: 128000 } })]
     else if (slot === 'notes')
-      vi.spyOn(s.hooks, 'context').mockImplementation(async (sections) => ({
-        sections: [...sections],
-        additionalContext: '现场'.repeat(3500),
-        untrustedContext: '',
-      }))
+      vi.spyOn(s.hooks, 'context').mockImplementation(async (entries) => [
+        ...entries,
+        { name: 'workspace', text: '现场'.repeat(3500) },
+      ])
     else if (slot === 'contract') s.d.contract = { contract_id: 'large-prefix', parser_version: '1' }
     if (slot !== 'transport')
       s.preset.model.contextWindow = { [slot === 'compaction' ? slot : 'primary']: 2048 }
@@ -652,31 +650,6 @@ it.each(['primary', 'compaction', 'transport', 'notes', 'live-note', 'contract']
     expect(await log.scan({ type: 'x/core/compaction-attempt', limit: 10 })).toHaveLength(0)
   },
 )
-
-it('distinguishes authored content from missing inputs on a resumed local writing task', async () => {
-  const { s, turn, compact, requests } = await setup({ tool: true })
-  const writer = writeTool() as ToolDef
-  const install = (isOpenWorld: boolean) =>
-    s.currentTools().add(
-      {
-        ...writer,
-        parameters: Type.Object({ path: Type.String(), content: Type.String() }),
-        meta: { ...writer.meta, isOpenWorld, paths: [{ arg: 'path', access: 'write' }] },
-      },
-      { source: 'local', trust: 'builtin' },
-    )
-  const remove = install(false)
-  await turn('请核对现有资料，随后按计划起草两份草稿。')
-  const [summary] = await compact('draft')
-  expect(summary?.effects.some((e) => e.executionOutcome === 'ok')).toBe(true)
-  expect(JSON.stringify(requests)).not.toContain('draft from the brief')
-  await turn('继续。')
-  expect(JSON.stringify(requests.at(-1)?.messages)).toContain('draft from the brief')
-  remove()
-  install(true)
-  await turn('再检查一次。')
-  expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain('draft from the brief')
-})
 
 it.each([
   { tool: true, outcome: 'ok', rejected: false },
@@ -1622,18 +1595,6 @@ it.each(['plain', 'changed layout', 'no room', 'little saving', 'quoted'])(
     expect([...table.matchAll(/lot-\d+\teast-\d+/gu)].map(([row]) => row)).toEqual(
       rows.map((_, i) => 'lot-' + i + '\teast-' + (2000 - i)),
     )
-    const question = 'Which zone was assigned to lot-213 in the inventory report?'
-    await turn(question)
-    const focus = requests.at(-1)!.messages.at(-1)!
-    const shown = JSON.stringify(focus)
-    expect(shown).toMatch(/<untrusted .*lot-213\\teast-1787.*<\/untrusted/)
-    expect(shown).not.toMatch(/lot-214|Load session_event/)
-    expect(JSON.stringify(await log.scan({ type: 'user/message', limit: 10 }))).not.toContain(
-      'lot-213\\teast-1787',
-    )
-    s.d.contextRecall = false
-    await turn(question)
-    expect(JSON.stringify(requests.at(-1)!.messages.at(-1))).not.toContain('east-1787')
     const history = (await freezeContextHistory(s))!
     const invalid = summary!.sourceBlocks.map((b) => ({ ...b, spanSha: '0'.repeat(64) }))
     expect(() =>
@@ -2693,7 +2654,7 @@ it('keeps the source with zero speculative before-request hook invocations', asy
   const { s, turn, compact, requests } = await setup()
   await turn('保留旧记录。')
   const hook = vi.fn(s.hooks.beforeRequest)
-  s.hooks = { ...s.hooks, beforeRequest: hook }
+  s.hooks = { ...s.hooks, beforeRequest: hook, hasRequestTransform: () => true }
   expect(await compact('hook')).toEqual([])
   expect(hook).not.toHaveBeenCalled()
   expect(requests.some((w) => w.kind === 'summary')).toBe(false)
@@ -3157,33 +3118,6 @@ it('selects a profitable interior cut when both the shortest exchange and the fu
   expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
 })
 
-it.each([true, false])('freezes discovered resources on a cold primary with room=%s', async (fits) => {
-  const { s, turn, requests, log } = await isolatedSummary({ previousInput: 3900, repeats: 1250 })
-  await turn('请保留旧记录。')
-  s.preset.compaction.reserveTokens = 512
-  s.preset.model.contextWindow = { primary: 2048 }
-  const note = '资源'.repeat(fits ? 10 : 1250)
-  const engine = new HookEngine({ platform: platformFacts(fakeSeams().platform), diag() {}, onFailure() {} })
-  engine.on('resources_discover', () => ({ additionalContext: note }), {
-    source: 'agnes/test',
-    trust: 'trusted',
-  })
-  const port = installContextPort(s, engine)
-  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
-  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: '请继续审查。' }] })
-  await s.run({ until: 'turn-end', signal })
-  expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(fits ? 1 : 0)
-  const rows = await log.scan({ type: 'x/core/context-summary', limit: 1 })
-  expect(rows).toHaveLength(fits ? 1 : 0)
-  if (fits) {
-    const wire = requests.at(-1)!
-    expect(JSON.stringify(wire.messages)).toContain(note)
-    expect(rows[0]!.data).toMatchObject({
-      primaryProjection: { wireStamp: projectionStamp(wire), input: offlineCount(wire) },
-    })
-  }
-})
-
 function installContextPort(s: Awaited<ReturnType<typeof setup>>['s'], engine: HookEngine) {
   const port = new SessionHookPort(engine, {
     context: () => ({
@@ -3198,36 +3132,28 @@ function installContextPort(s: Awaited<ReturnType<typeof setup>>['s'], engine: H
     surfaceDigest: () => ({ nodes: 0, tokensEstimate: 0 }),
     verifierTier: () => 0,
     budget: () => ({ cap: 100, remaining: 100 }),
-    contextOverflow() {},
     compactPlanIgnored() {},
   })
   s.hooks = port
   return port
 }
 
-it.each([
-  ['structured-sync', false],
-  ['structured-sync', true],
-  ['structured-async', false],
-  ['structured-async', true],
-] as const)(
-  'compacts a cold %s request with installed context hooks, repeated untrusted data=%s',
-  async (summary, repeated) => {
+it.each(['structured-sync', 'structured-async'] as const)(
+  'compacts a cold %s request with installed context hooks',
+  async (summary) => {
     const { s, turn, log, requests } = await isolatedSummary({
       summary,
       previousInput: 3900,
       repeats: 1250,
     })
-    if (!repeated) await turn('请保留旧记录。')
+    await turn('请保留旧记录。')
     const engine = new HookEngine({
       platform: platformFacts(fakeSeams().platform),
       diag() {},
       onFailure() {},
     })
     const context = vi.fn(() => ({
-      additionalContext: 'CURRENT WORKSPACE RULE',
-      untrustedContext: 'PENDING REMINDER',
-      refreshOnRequest: true,
+      entries: [{ name: 'workspace', text: 'CURRENT WORKSPACE RULE' }],
     }))
     engine.on('context', context, { source: 'agnes/test', trust: 'trusted' })
     const port = installContextPort(s, engine)
@@ -3239,15 +3165,10 @@ it.each([
       applicable: async () => 'applied',
       run: async () => ({}),
       contribute: ({ session }) => ({
-        runtimeContext: { workspace: session.d.cwd },
+        contextEntries: [{ name: 'platform', text: session.d.cwd }],
       }),
     })
 
-    if (repeated) {
-      await turn('请保留旧记录。')
-      expect(JSON.stringify(requests.at(-1)?.messages)).toContain('PENDING REMINDER')
-      context.mockClear()
-    }
     s.preset.compaction.reserveTokens = 512
     s.preset.model.contextWindow = { primary: 4096 }
     const preload = vi.fn(() => ({ key: 'skill:review', note: 'REVIEW SKILL' }))
@@ -3261,20 +3182,7 @@ it.each([
       primaryProjection: { wireStamp: projectionStamp(wire), input: offlineCount(wire) },
     })
     expect(JSON.stringify(wire.messages)).toContain('CURRENT WORKSPACE RULE')
-    const hookData = wire.messages
-      .flatMap((message) => (message.role === 'user' ? message.content : []))
-      .filter((part) => part.type === 'text' && part.text.includes('PENDING REMINDER'))
-    expect(hookData).toEqual([
-      { type: 'text', text: expect.stringMatching(/<untrusted [^>]+>PENDING REMINDER<\/untrusted [^>]+>/) },
-    ])
-    const persisted = (await log.scan({ type: 'user/message', limit: 20 })).filter((event) =>
-      JSON.stringify(event.data).includes('PENDING REMINDER'),
-    )
-    expect(persisted.map((event) => event.trust)).toEqual(
-      repeated ? ['untrusted', 'untrusted'] : ['untrusted'],
-    )
     expect(JSON.stringify(wire.messages)).toContain('REVIEW SKILL')
-    expect(context).toHaveBeenCalledTimes(1)
     expect(preload).toHaveBeenCalledTimes(1)
   },
 )
@@ -3336,33 +3244,6 @@ it.each(['completed', 'aborted'] as const)(
     ])
   },
 )
-
-it('delivers and reuses untrusted hook data with scoped history and legacy summaries', async () => {
-  const { s, turn, log, requests } = await isolatedSummary({ summary: 'legacy' })
-  const engine = new HookEngine({ platform: platformFacts(fakeSeams().platform), diag() {}, onFailure() {} })
-  engine.on('context', () => ({ untrustedContext: 'SCOPED HOOK DATA', refreshOnRequest: true }), {
-    source: 'agnes/test',
-    trust: 'trusted',
-  })
-  const port = installContextPort(s, engine)
-  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
-  await turn('保留这条记录。')
-  await turn('继续。')
-
-  const notes = (await log.scan({ type: 'user/message', limit: 20 })).filter((event) =>
-    JSON.stringify(event.data).includes('SCOPED HOOK DATA'),
-  )
-  expect(notes.map((event) => event.trust)).toEqual(['untrusted'])
-  const delivered = requests.map((wire) =>
-    wire.messages
-      .flatMap((message) => (message.role === 'user' ? message.content : []))
-      .filter((part) => part.type === 'text' && part.text.includes('SCOPED HOOK DATA')),
-  )
-  expect(delivered[0]).toEqual([
-    { type: 'text', text: expect.stringMatching(/<untrusted [^>]+>SCOPED HOOK DATA<\/untrusted [^>]+>/) },
-  ])
-  expect(delivered[1]).toEqual(delivered[0])
-})
 
 it.each(['threshold', 'requested'] as const)(
   'preloads the skill once for cold %s compaction',
@@ -3606,8 +3487,7 @@ it.each(['allowed', 'receipt before adoption', 'count refused', 'stale intent'])
       onFailure() {},
     })
     const context = vi.fn(() => ({
-      additionalContext: 'AUTHORIZED WORKSPACE CONTEXT',
-      refreshOnRequest: true,
+      entries: [{ name: 'workspace', text: 'AUTHORIZED WORKSPACE CONTEXT' }],
     }))
     engine.on('context', context, { source: 'agnes/test', trust: 'trusted' })
     const port = installContextPort(s, engine)
@@ -3671,79 +3551,6 @@ const rulesNote = (wire: Parameters<Provider['infer']>[0] | undefined) =>
     .flatMap((m) => m.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])))
     .findLast((text) => text.includes('core:session-rules\n'))
 
-it.each(['summary', 'engine', 'excerpt'] as const)(
-  'checkpoints session rules behind a structured %s replacement and restores them after reopen',
-  async (mode) => {
-    const { s, turn, compact, requests, log, provider, pins } = await isolatedSummary({
-      output: mode === 'excerpt' ? 'Bonjour [1]' : 'The standing rule is recorded [1].',
-      response: 'The observation is recorded. '.repeat(300),
-    })
-    const directive = 'Always reply in complete sentences.'
-    await turn(directive)
-    await turn('Please continue the review.')
-    if (mode === 'engine')
-      s.compaction = replacement('summary', 'The standing rule is recorded [1].', (c) => c.at(-2)!.seq)
-    const summaries = await compact('rules')
-    expect(
-      summaries,
-      JSON.stringify((await log.scan({ type: 'x/core/compaction-failed', limit: 4 })).map((e) => e.data)),
-    ).toHaveLength(1)
-    expect(summaries[0]!.coverage.gaps.includes('deterministic-excerpt')).toBe(mode === 'excerpt')
-    const [begin] = await log.scan({ type: 'x/core/compaction-begin', limit: 2 })
-    const [checkpoint] = await log.scan({ type: 'x/core/session-rules', limit: 2 })
-    const bracket = await log.scan({ fromSeq: begin!.seq, toSeq: checkpoint!.seq })
-    expect(bracket.map((row) => row.type)).toEqual([
-      'x/core/compaction-begin',
-      'assistant/message',
-      'x/core/context-summary',
-      'x/core/context-ref-batch',
-      ...(mode === 'summary' ? ['effect/settled'] : []),
-      'x/core/compaction-end',
-      'x/core/session-rules',
-    ])
-    expect(checkpoint!.sourceEventSeqs).toEqual([bracket[1]!.sourceEventSeqs![0]])
-    expect((await activeSessionRules(s)).map((rule) => rule.text)).toEqual([directive])
-    await turn('Please answer the next question.')
-    expect(rulesNote(requests.at(-1))).toContain(directive)
-    await s.close()
-    const { session: reopened } = await openSession({
-      provider,
-      clock: Date.now,
-      preset: structuredClone(s.preset),
-      tracked: { storage: log.storage, contextPipeline: pins },
-      historyAuthorizer: s.d.historyAuthorizer!,
-      resolveAuthSnapshot: s.d.resolveAuthSnapshot!,
-    })
-    cleanup.push(() => reopened.close())
-    expect((await activeSessionRules(reopened)).map((rule) => rule.text)).toEqual([directive])
-    await reopened.enqueue('next-turn', {
-      actor,
-      content: [{ type: 'text', text: 'Please repeat the answer.' }],
-    })
-    expect((await reopened.run({ until: 'turn-end', signal })).reason).toBe('completed')
-    expect(rulesNote(requests.at(-1))).toContain(directive)
-  },
-)
-
-it('counts the session-rules note in the adopted threshold projection', async () => {
-  const { s, turn, requests, log } = await isolatedSummary({ previousInput: 3900, repeats: 1100 })
-  const directive = '本次会话始终用中文回复'
-  await turn(directive)
-  s.preset.compaction.reserveTokens = 512
-  s.preset.model.contextWindow = { primary: 4096 }
-  await turn('请继续检查。')
-  expect(requests.map((r) => r.kind)).toEqual(['inference', 'summary', 'inference'])
-  const wire = requests.at(-1)!
-  expect(rulesNote(wire)).toContain(directive)
-  const [end] = await log.scan({ type: 'x/core/compaction-end', limit: 2 })
-  expect((end!.data as { tokensAfter: number }).tokensAfter).toBe(offlineCount(wire))
-  const [row] = await log.scan({ type: 'x/core/context-summary', limit: 2 })
-  expect(row!.data).toMatchObject({
-    primaryProjection: { wireStamp: projectionStamp(wire), input: offlineCount(wire) },
-  })
-  expect(await log.scan({ type: 'x/core/session-rules', limit: 2 })).toHaveLength(1)
-})
-
 it('settles the structured compaction intent when Stop interrupts the rules checkpoint', async () => {
   const { s, turn, requests, log } = await isolatedSummary({
     receiptSpool: true,
@@ -3784,64 +3591,6 @@ it('settles the structured compaction intent when Stop interrupts the rules chec
   expect(s.surface().some((n) => JSON.stringify(n.event.data).includes('queued follow-up'))).toBe(true)
 })
 
-it('checkpoints session rules when the foreground adopts a background summary', async () => {
-  const { s, log, turn, requests, provider, pins } = await setup({
-    summary: 'structured-async',
-    output: 'The standing rule is recorded [1].',
-    response: 'The record is complete. '.repeat(500),
-  })
-  provider.models = () => [record({ contextWindow: 64000 }), sideRecord]
-  provider.catalogPricing = offlinePricing(provider)
-  s.preset.model.route.compaction = SIDE.route
-  s.preset.model.id.compaction = SIDE.model
-  const directive = 'Always reply in complete sentences.'
-  await turn(directive + '\n\n' + 'Please read the historical record. '.repeat(5000))
-  await s.enqueue('next-turn', {
-    actor,
-    content: [{ type: 'text', text: 'Please explain the earlier record.' }],
-  })
-  await s.acceptInput()
-  const existing = s.compaction as CompactionRunner
-  s.compaction = new CompactionRunner({
-    engine: { shouldCompact: () => false, compact: (input, ports) => existing.compact(input, ports) },
-    onCompact: async () => {},
-  })
-  s.d.sideCallQuota = async () => Object.assign(() => {}, { drained: Promise.resolve() })
-  const scheduler = backgroundCompaction(s)
-  scheduler.start({ input: 930, window: 1000, reserve: 60 }, true)
-  await scheduler.wait()
-  expect(scheduler.jobState).toBe('ready')
-  expect(await log.scan({ type: 'x/core/session-rules', limit: 2 })).toHaveLength(0)
-  expect(await scheduler.apply()).toMatchObject({ kind: 'applied' })
-  while (scheduler.pending.size) await Promise.all([...scheduler.pending])
-  const [begin] = await log.scan({ type: 'x/core/compaction-begin', limit: 2 })
-  const [checkpoint] = await log.scan({ type: 'x/core/session-rules', limit: 2 })
-  const bracket = await log.scan({ fromSeq: begin!.seq, toSeq: checkpoint!.seq })
-  expect(bracket.map((row) => row.type)).toEqual([
-    'x/core/compaction-begin',
-    'assistant/message',
-    'x/core/context-summary',
-    'x/core/context-ref-batch',
-    'x/core/compaction-end',
-    'x/core/session-rules',
-  ])
-  expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
-  const primary = requests.at(-1)!
-  expect(rulesNote(primary)).toContain(directive)
-  expect(bracket[2]!.data).toMatchObject({ primaryProjection: { wireStamp: projectionStamp(primary) } })
-  await s.close()
-  const { session: reopened } = await openSession({
-    provider,
-    clock: Date.now,
-    preset: structuredClone(s.preset),
-    tracked: { storage: log.storage, contextPipeline: pins },
-    historyAuthorizer: s.d.historyAuthorizer!,
-    resolveAuthSnapshot: s.d.resolveAuthSnapshot!,
-  })
-  cleanup.push(() => reopened.close())
-  expect((await activeSessionRules(reopened)).map((rule) => rule.text)).toEqual([directive])
-})
-
 it('uses the context refreshed after the primary before_step gate', async () => {
   const { s, turn, requests } = await isolatedSummary()
   let policy = 'OLD_POLICY_MARKER'
@@ -3851,7 +3600,7 @@ it('uses the context refreshed after the primary before_step gate', async () => 
     return {}
   })
   engine.on('before_step', gate, { source: 'agnes/review-gate', trust: 'builtin' })
-  engine.on('context', () => ({ additionalContext: policy, refreshOnRequest: true }), {
+  engine.on('context', () => ({ entries: [{ name: 'workspace', text: policy }] }), {
     source: 'agnes/review-context',
     trust: 'builtin',
   })
@@ -3861,24 +3610,6 @@ it('uses the context refreshed after the primary before_step gate', async () => 
   await turn('Describe the current policy.')
   expect(JSON.stringify(requests[0]?.messages)).toContain('CURRENT_POLICY_MARKER')
   expect(gate).toHaveBeenCalledOnce()
-})
-
-it('does not consume hook data when the primary before_step gate parks', async () => {
-  const { s, requests, log } = await isolatedSummary()
-  const engine = new HookEngine({ platform: platformFacts(fakeSeams().platform), diag() {}, onFailure() {} })
-  engine.on('before_step', () => ({ park: true }), { source: 'agnes/review-gate', trust: 'builtin' })
-  engine.on('context', () => ({ untrustedContext: 'REVIEW_PENDING_MARKER', refreshOnRequest: true }), {
-    source: 'agnes/review-context',
-    trust: 'builtin',
-  })
-  const port = installContextPort(s, engine)
-  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
-
-  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Review this.' }] })
-  expect((await s.run({ until: 'turn-end', signal })).reason).toBe('parked')
-  expect(requests).toHaveLength(0)
-  const userRows = await log.scan({ type: 'user/message', limit: 20 })
-  expect(JSON.stringify(userRows)).not.toContain('REVIEW_PENDING_MARKER')
 })
 
 it.each(['structured-sync', 'structured-async'] as const)(
@@ -3914,32 +3645,6 @@ it.each(['structured-sync', 'structured-async'] as const)(
       error: { code: 'HOOK_BLOCKED' },
     })
     expect(requests).toHaveLength(0)
-  },
-)
-
-it.each(['untrustedContext', 'additionalContext'] as const)(
-  'counts newly prepared %s when the previous anchor is usage only',
-  async (field) => {
-    const { s, turn, requests, log } = await isolatedSummary({ previousInput: 3000, repeats: 1250 })
-    await turn('请记录旧任务。')
-    s.preset.compaction.reserveTokens = 512
-    s.preset.model.contextWindow = { primary: 4096 }
-    const engine = new HookEngine({
-      platform: platformFacts(fakeSeams().platform),
-      diag() {},
-      onFailure() {},
-    })
-    engine.on('context', () => ({ [field]: 'x'.repeat(5400), refreshOnRequest: true }), {
-      source: 'agnes/test',
-      trust: 'trusted',
-    })
-    const port = installContextPort(s, engine)
-    await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
-
-    await turn('请继续审查。')
-
-    expect(requests.filter((wire) => wire.kind === 'summary')).toHaveLength(1)
-    expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toHaveLength(1)
   },
 )
 
@@ -4023,7 +3728,7 @@ it.each([
       diag() {},
       onFailure() {},
     })
-    engine.on('context', () => ({ additionalContext: 'Current status.' }), {
+    engine.on('context', () => ({}), {
       source: 'agnes/test',
       trust: 'trusted',
     })
@@ -4200,26 +3905,6 @@ it('delivers the active tool pair unchanged when only the compaction reserve is 
   expect(await log.scan({ type: 'x/core/tool-result-budget', limit: 1 })).toEqual([])
 })
 
-it('does not call context hooks when primary budget admission denies a short request', async () => {
-  const { s, requests } = await isolatedSummary({ summary: 'structured-async' })
-  s.preset.budget.perRequestCap = 0.01
-  s.preset.budget.onExceed = 'deny'
-  const engine = new HookEngine({
-    platform: platformFacts(fakeSeams().platform),
-    diag() {},
-    onFailure() {},
-  })
-  const context = vi.fn(() => ({ untrustedContext: 'PENDING REMINDER' }))
-  engine.on('context', context, { source: 'agnes/test', trust: 'trusted' })
-  const port = installContextPort(s, engine)
-  await port.sessionStart({ reason: 'new', preset: s.preset.name, cwd: '/w' })
-  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Review this.' }] })
-
-  expect(await s.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'budget' })
-  expect(context).not.toHaveBeenCalled()
-  expect(requests).toHaveLength(0)
-})
-
 it('uses a matching exact count after foreground preflight writes a new estimate', async () => {
   const { s, turn, log } = await isolatedSummary({ previousInput: 3900, repeats: 15 })
   await turn('请保留旧记录。')
@@ -4230,7 +3915,7 @@ it('uses a matching exact count after foreground preflight writes a new estimate
     diag() {},
     onFailure() {},
   })
-  engine.on('context', () => ({ additionalContext: 'WORKSPACE RULE' }), {
+  engine.on('context', () => ({}), {
     source: 'agnes/test',
     trust: 'trusted',
   })
@@ -4316,36 +4001,6 @@ it('admits a structured summary on estimates when the deployment declares no cre
   expect(JSON.stringify(summary?.data)).toContain('保留委托原文')
   const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })
   expect(attempt).toBeDefined()
-})
-
-it('keeps the owner language when an English hook context note follows a long Chinese prompt', async () => {
-  const { s, turn, compact, requests } = await isolatedSummary({ output: '已记录第 0 轮的事实。[1]' })
-  // A prompt this long is stored as material; the time hook's English note lands right after it.
-  await turn(
-    `第 0 轮。事实 F0=1000。请回复"收到"。\n${'第0轮记录：评审意见，结论为继续推进，负责人待定。\n'.repeat(300)}`,
-  )
-  await s.append([
-    s.ev('user/message', {
-      kind: 'notice',
-      content: [
-        { type: 'text', text: '[hook context]\nCurrent time: Friday, December 11, 2026 at 5:00:00 PM UTC' },
-      ],
-    }),
-  ])
-  const planning = (await startPlanning(s))!
-  expect(
-    rangeLanguage(
-      planning,
-      planning.surface.map((n) => n.seq),
-    ),
-  ).toBe('zh')
-  await turn('请先继续等候。')
-  const [summary] = await compact('hook-context-language')
-  expect(summary?.language).toBe('zh')
-  expect(JSON.stringify(summary)).toContain('已记录第 0 轮的事实')
-  const summaries = requests.filter((r) => r.kind === 'summary')
-  expect(summaries).toHaveLength(1)
-  expect(JSON.stringify(summaries[0]?.messages)).not.toContain('[hook context]')
 })
 
 it.each(['priced', 'unpriced'] as const)(

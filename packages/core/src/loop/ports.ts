@@ -12,8 +12,7 @@ import type {
   ServiceInstance,
   ServicePorts,
 } from '@agnes/extension-api'
-import { type ContentBlock, type InferenceEvent, type RequestBody, validateEvent } from '@agnes/protocol'
-import { guardRecapMessage } from '../child/recap-validator.js'
+import type { ContentBlock, InferenceEvent, RequestBody } from '@agnes/protocol'
 import { releaseTreeReservation } from '../child/runtime-budget.js'
 import { assistantPublication, currentAction, publicationCheck } from '../execution/turn/action-evidence.js'
 import { approvalContinuation, continueParked } from '../execution/turn/parked.js'
@@ -32,6 +31,7 @@ import {
   prepareInferenceRequest,
 } from '../step/inference.js'
 import type { SessionImpl } from '../step/session.js'
+import { claimTaskReports } from '../step/task-reports.js'
 import { armClaimedDeadline, isDeadlineExceeded, requestTimeout, turnTimeLimit } from '../step/time-limit.js'
 import { approveAndExecute } from '../step/tools.js'
 import { announcedTools } from './announce.js'
@@ -300,6 +300,8 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     if (target === 'next-step') {
       {
         const op = requireOp()
+        // Before a request: the task reports that have arrived, then the user's own input.
+        await claimTaskReports(s)
         const item = unconfirmed.shift() ?? (await s.controls.claim())
         if (!item) return null
         return {
@@ -578,23 +580,8 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
             ...(s.turn?.lastHeaderSeq ? { requestSeq: s.turn.lastHeaderSeq } : {}),
           }
           const row = s.ev('assistant/message', data, { origin: 'model' })
-          // Keep the normal ledger rejection for an invalid Loop payload.
-          const valid = validateEvent({
-            ...row,
-            seq: 1,
-            ts: new Date(0).toISOString(),
-            id: '0'.repeat(26),
-          }).ok
-          const { content, event } =
-            valid && message.stopReason !== 'tool_use'
-              ? await guardRecapMessage(s, safeContent, op.meta.triggerSeq)
-              : { content: safeContent, event: undefined }
           await s.transition(
-            [
-              { ...row, data: { ...data, content } },
-              s.ev(CHECKPOINT_EVENT, { loop: s.loop, ...next.saved }, { ignorable: true }),
-              ...(event ? [event] : []),
-            ],
+            [row, s.ev(CHECKPOINT_EVENT, { loop: s.loop, ...next.saved }, { ignorable: true })],
             (cur, seq) => {
               if (!cur) throw new CoreError('E_RELATION', 'Assistant commit lost its turn')
               return {

@@ -1,14 +1,11 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { fileURLToPath } from 'node:url'
 import { ScriptedProvider } from '@agnes/ai/testkit'
 import { noticeParams } from '@agnes/daemon-foundation/local/attached'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { JsonRpcMessage } from '@agnes/daemon-foundation/rpc'
 import { notify } from '@agnes/daemon-foundation/rpc'
 import { MemorySessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
-import { createClient, memoryJournal, runHeadless } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { createLocalEndpoint } from '../src/local/index.js'
 import { Feed } from '../src/local/methods/acp.js'
@@ -429,29 +426,24 @@ describe('local endpoint: ACP round trip', () => {
     const messages = await h.host.kernel
       .get(sessionId)!
       .scan({ type: 'user/message', order: 'asc', limit: 10 })
-    // Only the prompts themselves; runtime-context notes are system rows of their own.
+    // Only the prompts themselves; context messages are system rows of their own.
     const prompts = messages.filter((row) => row.origin === 'principal')
     expect(prompts.map((row) => row.actor.attrs)).toEqual([
       { interaction: 'unattended' },
       { interaction: 'unattended', unattendedApproval: 'refuse' },
       {},
     ])
-    // The unattended turn told the model so; the attended turn after it cleared the note.
-    const header = /^\[live context [a-f0-9]{64}\]\ncore:unattended-run\nUnattended run\n/
-    const notes = messages.flatMap((row) => {
+    // The context message before the first prompt says nobody attends; the one before the attended
+    // prompt says somebody does. The second unattended prompt changes nothing, so nothing is said.
+    const stated = messages.flatMap((row) => {
       const data = row.data as { kind?: string; content?: Array<{ text?: string }> }
-      if (row.origin !== 'system' || !isHarnessNote(data.kind)) return []
-      const text = data.content?.[0]?.text ?? ''
-      const marker = header.exec(text)?.[0]
-      return marker ? [{ seq: row.seq, marker, body: text.slice(marker.length) }] : []
+      const run = /^run: (\w+)$/m.exec(data.content?.[0]?.text ?? '')?.[1]
+      return row.origin === 'system' && data.kind === 'context' && run ? [{ seq: row.seq, run }] : []
     })
-    expect(notes).toHaveLength(2)
-    const [active, cleared] = notes
-    expect(active!.seq).toBeGreaterThan(prompts[0]!.seq)
-    expect(active!.seq).toBeLessThan(prompts[1]!.seq)
-    expect(active?.body).toContain('safe read-only inspection')
-    expect(cleared!.seq).toBeGreaterThan(prompts[1]!.seq)
-    expect(cleared).toMatchObject({ marker: active?.marker, body: 'This context item no longer applies.' })
+    expect(stated.map((row) => row.run)).toEqual(['unattended', 'interactive'])
+    expect(stated[0]!.seq).toBeLessThan(prompts[0]!.seq)
+    expect(stated[1]!.seq).toBeGreaterThan(prompts[1]!.seq)
+    expect(stated[1]!.seq).toBeLessThan(prompts[2]!.seq)
     expect(
       await prompt({ unattended: true, clarificationCallback: true, unattendedApproval: 'refuse' }, 8),
     ).toMatchObject({ result: { stopReason: 'end_turn' } })
@@ -506,7 +498,7 @@ describe('local endpoint: ACP round trip', () => {
     const notes = (await session.scan({ type: 'user/message', order: 'asc', limit: 10 }))
       .filter((r) => r.origin === 'system')
       .map((r) => JSON.stringify(r.data))
-    expect(notes.some((n) => n.includes('This turn has a time limit of 10m00s'))).toBe(true)
+    expect(notes.some((n) => n.includes('run: interactive, limit 10 min'))).toBe(true)
     await ep.close()
     await h.close()
   })

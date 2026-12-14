@@ -57,9 +57,10 @@ describe('OpContext carries what the request is about to be', () => {
   it('disclosed is the offer the model is shown, not everything the registry holds', async () => {
     const { op, seen } = spy()
     await turn({ operations: [op] })
-    expect(seen).toHaveLength(1)
-    expect([...(seen[0] as OpContext).disclosed].sort()).toEqual(['read', 'shell'])
-    expect((seen[0] as OpContext).snapshot.defs.map((d) => d.name).sort()).toEqual([
+    // Asked once for the context written before the prompt, then for the request itself.
+    expect(seen).toHaveLength(2)
+    expect([...(seen[1] as OpContext).disclosed].sort()).toEqual(['read', 'shell'])
+    expect((seen[1] as OpContext).snapshot.defs.map((d) => d.name).sort()).toEqual([
       'mcp_jira_search',
       'read',
       'shell',
@@ -71,7 +72,7 @@ describe('OpContext carries what the request is about to be', () => {
     const s = await turn({ operations: [op] })
     const req = (s.session.d.provider as unknown as { requests: Array<{ tools: { name: string }[] }> })
       .requests[0]
-    expect(req?.tools.map((t) => t.name).sort()).toEqual([...(seen[0] as OpContext).disclosed].sort())
+    expect(req?.tools.map((t) => t.name).sort()).toEqual([...(seen[1] as OpContext).disclosed].sort())
   })
 
   it('model is the slot, route and model id the turn resolves to', async () => {

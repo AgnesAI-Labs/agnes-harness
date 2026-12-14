@@ -242,15 +242,10 @@ export {
 export { DEFAULT_LOOP } from '@agnes/extension-api'
 export type { Provider } from '@agnes/protocol'
 export { WORKSPACE_SECRET_DIRS } from '@agnes/protocol'
-export {
-  bindChildPrompt,
-  childPromptSections,
-  compactChildHandoff,
-  RESULT_DELIVERY_GUIDANCE,
-} from './child/child-prompt-budget.js'
 export { deliverChildStateNotice } from './child/completion-notice.js'
 export { ChildEventStream, supportsChildEvents } from './child/event-stream.js'
 export { childFailureSuffix } from './child/failure.js'
+export { compactChildHandoff } from './child/handoff.js'
 export {
   attachChildHeartbeat,
   ChildHeartbeatEmitter,
@@ -414,7 +409,7 @@ export type {
   TrustTier,
 } from './registry/tools.js'
 export { ToolRegistry } from './registry/tools.js'
-export type { Conflict, Contribution, Merged, PromptSection } from './request/contribute.js'
+export type { Contribution, Merged, PromptSection } from './request/contribute.js'
 export { mergeContributions } from './request/contribute.js'
 export type { ContractRef, DeriveInput, DeriveOutput, RequestHeaderData } from './request/derive.js'
 export { deriveRequest, headerEquals, sanitize, wrapUntrusted } from './request/derive.js'
@@ -425,13 +420,19 @@ export { createEnvelopeCache } from './request/envelope-cache.js'
 // brand exists to withhold, which is the ability to present a request that was never derived.
 export type { LedgerRequest } from './request/mint.js'
 export { isLedgerRequest } from './request/mint.js'
+export type { ContextEntry } from './request/session-context.js'
+export {
+  CONTEXT_ENTRY_NAMES,
+  contextMessage,
+  dateEntry,
+  orderContextEntries,
+  roleEntry,
+  runEntry,
+  toldContext,
+} from './request/session-context.js'
 export { toProviderRequest } from './request/to-provider.js'
 export type { BeforeRequestPatch, ContextResult } from './request/transforms.js'
-export {
-  ADDITIONAL_CONTEXT_MAX_BYTES,
-  applyBeforeRequestPatches,
-  applyContextResults,
-} from './request/transforms.js'
+export { applyBeforeRequestPatches, applyContextResults } from './request/transforms.js'
 export type {
   CurrentRuntimeLookup,
   CurrentSessionRuntime,
@@ -486,6 +487,8 @@ export type {
   TurnOutcome,
 } from './step/session.js'
 export { noCompaction, noopHooks, SessionImpl } from './step/session.js'
+export type { TaskReport } from './step/task-reports.js'
+export { deliverTaskReport } from './step/task-reports.js'
 export {
   MAX_TOOL_FILTER_NAMES,
   mergeToolFilter,

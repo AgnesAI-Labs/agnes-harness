@@ -5,6 +5,8 @@ import type { OutputCapture } from './output-capture.js'
 import type { PtyInteraction } from './pty-interaction.js'
 
 export interface Job {
+  /** The model has been, or is being, told how this job ended; no task report is due. */
+  reported?: boolean
   pty?: PtyInteraction
   view: ShellJobView
   /** A model command's whole output, as a file. */

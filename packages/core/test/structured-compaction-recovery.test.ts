@@ -1,5 +1,5 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
+import { isHarnessNote } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
 import { projectionStamp } from '../src/request/projected-primary.js'
@@ -1068,7 +1068,8 @@ it.each([
     if (retain) {
       expect(summaries).toEqual([])
       expect(primary).toContain(oldReply)
-      expect(primary.includes('摘要不可用')).toBe(tokens !== 3840 && !bytes)
+      // Nothing is said to the model when no compaction happened.
+      expect(primary.includes('摘要不可用')).toBe(false)
       expect(ui.nodes).toContainEqual(
         expect.objectContaining({
           kind: 'user',

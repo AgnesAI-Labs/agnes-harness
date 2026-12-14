@@ -439,7 +439,8 @@ it('compacts at a low-level step boundary and uses the resulting visible history
         return {
           kind: 'replacement',
           mode: 'elision',
-          range: [input.conversation[0]!.seq, input.conversation[1]!.seq],
+          // After the session context: the first exchange.
+          range: [input.conversation[1]!.seq, input.conversation[2]!.seq],
           text: 'SAVED SUMMARY',
         }
       },

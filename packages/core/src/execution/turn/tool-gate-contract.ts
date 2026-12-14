@@ -1,4 +1,3 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import { normalizeWorkspacePath } from '@agnes/core-common/workspace-path'
@@ -6,6 +5,7 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { HookPayloadMap, HookReturnMap, ToolMeta, ToolResult } from '@agnes/extension-api'
 import { toolAuthentication } from '@agnes/extension-api/host'
 import type { ExecutionDomain, JsonValue, ResolvedToolCallPolicy } from '@agnes/protocol'
+import { isHarnessNote } from '@agnes/protocol'
 import { dispatchLoopEvent } from '../../loop/events.js'
 import type { SessionImpl } from '../../step/session.js'
 import { preflightDeclaredPaths } from './preflight-paths.js'
@@ -313,9 +313,7 @@ async function settle(s: SessionImpl, fromSeq: number, signal: AbortSignal): Pro
     legacy
       .filter(
         (r) =>
-          r.trust === 'trusted' &&
-          r.origin === 'system' &&
-          isHarnessNote((r.data as { kind?: string }).kind),
+          r.trust === 'trusted' && r.origin === 'system' && isHarnessNote((r.data as { kind?: string }).kind),
       )
       .flatMap((r) => r.sourceEventSeqs ?? []),
   )

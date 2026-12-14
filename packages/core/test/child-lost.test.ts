@@ -133,7 +133,12 @@ describe('a child whose process exited before it finished', () => {
     await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go on' }] })
     await parent.run({ until: 'turn-end', signal: new AbortController().signal })
     expect((await storage.lookupByKey(child.key))?.state).toBe('failed')
-    expect(notices(parent)).toMatchObject([{ data: { childKey: child.key, status: 'failed' } }])
+    // The report was written into that turn as a task message, not left waiting in the inbox.
+    expect(notices(parent)).toEqual([])
+    const tasks = (await parent.scan({ type: 'user/message', limit: 50 }))
+      .map((row) => row.data as { kind?: string; system?: SystemInput })
+      .filter((data) => data.kind === 'task')
+    expect(tasks.map((data) => data.system?.data)).toMatchObject([{ childKey: child.key, status: 'failed' }])
     await next.close().catch(() => undefined)
   })
 

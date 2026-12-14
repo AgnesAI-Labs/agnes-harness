@@ -47,9 +47,9 @@ export function createStopTool(jobs: ShellJobs, stopChild?: StopChild) {
       const task = jobs.findTask(ctx, args.id)
       if (task) {
         if (task.status !== 'running') return { content: [{ type: 'text', text: endedLine(task) }] }
-        const stopped = await jobs.kill(ctx, task.id, true)
-        // This result is the task's result; no notice follows it.
+        // This result is the task's result; no report follows it.
         jobs.acknowledge(ctx, task.id)
+        const stopped = await jobs.kill(ctx, task.id, true)
         return {
           content: [
             {
@@ -81,62 +81,84 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
   session: { ...ctx.session, toolUseId: '', depth: 0, generationDepth: 0 },
 })
 
-/** One ended task as the model is told about it: how it ended, the end of its output, and the file with all of it. */
-export function taskResult(job: ShellJobView, tailBytes = TASK_TAIL_BYTES): string {
-  const { exitCode, signal } = processStatus(job.code, job.signal)
-  const exit = `exit="${exitCode ?? 'unknown'}"${signal ? ` signal="${signal}"` : ''}`
-  return `<harness kind="task" id="${job.taskId}" status="exited" ${exit} seconds="${ranSeconds(job)}">\n${describeTask(job)}\n${taskTail(job, tailBytes)}\n</harness>`
+/** An ended background task as the harness reports it to the model. */
+export type TaskReport = {
+  id: string
+  status: 'exited'
+  exit: number | 'unknown'
+  signal?: string
+  seconds: number
+  /** What the task was, the end of its output and the file with all of it. */
+  text: string
 }
+
+export function taskReport(job: ShellJobView, tailBytes = TASK_TAIL_BYTES): TaskReport {
+  const { exitCode, signal } = processStatus(job.code, job.signal)
+  return {
+    id: job.taskId as string,
+    status: 'exited',
+    exit: exitCode ?? 'unknown',
+    ...(signal ? { signal } : {}),
+    seconds: ranSeconds(job),
+    text: `${describeTask(job)}\n${taskTail(job, tailBytes)}`,
+  }
+}
+
+const SH_NOTE = 'sh (no bash here: no [[ ]], arrays, ${var//a/b} or `time`)'
 
 /**
  * The session's job hooks.
  *
- * `context` delivers the result of each background task that ended since the model was last told:
- * its status, the end of its output and the path of the file holding all of it. It asks to run
- * before every request, so the result arrives with the next one. A result holds command output, so
- * it is returned as untrusted context: Core writes that as an enveloped note once, when its text
- * changes, and a request with nothing newly ended adds nothing. A task whose end a tool result
- * already showed (a command that finished within its call, a stop) is left out.
+ * `context` states the `shell` entry: the interpreter the registry starts the session's commands
+ * under, asked of the registry itself.
  *
- * `turn_stopping` covers an unattended turn (`agh -p`, scheduled runs): tasks it leaves running
- * outlive the answer with nobody to stop them. Whether one is a server the work asked to keep up
- * cannot be told from the task, so the model is shown each still-running task once and decides;
- * nothing is stopped behind its back.
+ * `turn_stopping` runs when the model ends its message. A report still on its way is waited for, so
+ * the model reads it in this turn. The rest covers a turn nobody attends (`agh -p`, scheduled runs),
+ * which ends with the model's message: the model is shown each still-running task once, with what
+ * ending the message means for it. After that, a command the model was waiting on when its call ran
+ * out of time is waited for and its result delivered; a command started in the background is left
+ * running, since whether it is a server the work asked to keep up cannot be told from the task.
  */
 export function jobHooks(jobs: ShellJobs) {
-  const results = new Map<string, string>()
   const listed = new Map<string, Set<string>>()
   const keyOf = (ctx: Pick<HookContext, 'session'>) => ctx.session.key + '\0' + ctx.session.lane
   return {
     async context(_payload: HookPayloadMap['context'], ctx: HookContext): Promise<HookReturnMap['context']> {
-      const key = keyOf(ctx)
-      const ended = jobs.announceCompletions(ownerOf(ctx))
-      // Tasks that ended together share the room one note has.
-      const tail = Math.floor(TASK_TAIL_BYTES / Math.max(1, ended.length))
-      if (ended.length) results.set(key, ended.map((job) => taskResult(job, tail)).join('\n'))
-      const result = results.get(key)
-      return { refreshOnRequest: true, ...(result ? { untrustedContext: result } : {}) }
+      const shell = jobs.shellName(ownerOf(ctx), ctx.platform.shell)
+      return { entries: [{ name: 'shell', text: shell === 'sh' ? SH_NOTE : shell }] }
     },
     async turn_stopping(
       _payload: HookPayloadMap['turn_stopping'],
       ctx: HookContext,
     ): Promise<HookReturnMap['turn_stopping']> {
+      const owner = ownerOf(ctx)
+      if (await jobs.reportsDelivered(owner)) return { action: 'wait' }
       if (ctx.unattended !== true) return { action: 'stop' }
       const key = keyOf(ctx)
       const seen = listed.get(key) ?? new Set<string>()
-      const running = runningTasks(jobs, ownerOf(ctx)).filter((job) => !seen.has(job.id))
-      if (!running.length) return { action: 'stop' }
-      for (const job of running) seen.add(job.id)
-      listed.set(key, seen)
-      const items = running.map((job) => `${job.taskId} (${describeTask(job)})`).join(', ')
-      return {
-        action: 'continue',
-        note: `Background ${running.length === 1 ? 'task' : 'tasks'} still running: ${items}. A task keeps running after your final answer unless you end it with stop. Decide for each whether the work needs it to stay up, then give your final answer.`,
+      const running = runningTasks(jobs, owner)
+      const unlisted = running.filter((job) => !seen.has(job.id))
+      if (unlisted.length) {
+        for (const job of unlisted) seen.add(job.id)
+        listed.set(key, seen)
+        const lines = unlisted.map(
+          (job) =>
+            `- ${job.taskId} (${describeTask(job)}), running for ${ranSeconds(job)} s: ${
+              job.awaited
+                ? 'you were waiting for it. When you end your message the run waits for it and you get its result.'
+                : 'started in the background. It keeps running after your final message, and its result will not reach you.'
+            }`,
+        )
+        return {
+          action: 'continue',
+          kind: 'task',
+          note: `Still running:\n${lines.join('\n')}\nThis run ends with your final message. Use stop on a task that should not outlive it or that will never end, then give your final message.`,
+        }
       }
+      return running.some((job) => job.awaited) ? { action: 'wait' } : { action: 'stop' }
     },
     async shutdown(_payload: HookPayloadMap['shutdown'], ctx: HookContext): Promise<void> {
       await jobs.closeSession(ctx.session.key, ctx.session.lane)
-      results.delete(keyOf(ctx))
       listed.delete(keyOf(ctx))
     },
   }

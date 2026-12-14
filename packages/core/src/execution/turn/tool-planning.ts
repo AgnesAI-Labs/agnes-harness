@@ -93,6 +93,9 @@ export function denseToolInput(s: SessionImpl, wire: RequestBody, limit: number,
   return priceGrowth(wire, last, input, dense)
 }
 
+/** How a `[nested result]` notice opens once it is rendered for the model. */
+const NESTED_NOTICE = `<harness kind="notice">\n${NESTED_RESULT_PREFIX}`
+
 function priceGrowth(wire: RequestBody, last: number, input: number, dense: number) {
   const conversation = { ...wire, system: '', tools: [], messages: wire.messages.slice(0, last) }
   const normal = estimateRequestTokens(conversation)
@@ -103,7 +106,7 @@ function priceGrowth(wire: RequestBody, last: number, input: number, dense: numb
     if (m.role === 'assistant') return !m.toolCalls?.length
     // Deferred nested calls deliver their preview in a user-role runtime note.
     const header = m.content[0]
-    return m.role === 'user' && header?.type === 'text' && !header.text.startsWith(NESTED_RESULT_PREFIX)
+    return m.role === 'user' && header?.type === 'text' && !header.text.startsWith(NESTED_NOTICE)
   })
   const text = { ...conversation, messages: prose }
   const baseline = prose.length === conversation.messages.length ? normal : estimateRequestTokens(text)

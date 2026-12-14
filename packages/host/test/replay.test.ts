@@ -633,11 +633,11 @@ describe('L1 replay corpus', () => {
       },
       script: [
         {
-          needs: { systemIncludes: ['You are Agnes.'], toolsOffered: ['read'] },
+          needs: { toolsOffered: ['read'] },
           toolCall: { name: 'read', args: { path: 'note.txt' } },
         },
         {
-          needs: { systemIncludes: ['You are Agnes.'], messagesInclude: ['contract-tool-result'] },
+          needs: { messagesInclude: ['contract-tool-result'] },
           text: 'contract complete',
         },
       ],

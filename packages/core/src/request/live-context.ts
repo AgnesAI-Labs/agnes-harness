@@ -1,6 +1,6 @@
-import { isHarnessNote } from '@agnes/protocol'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import { isHarnessNote } from '@agnes/protocol'
 import type { PromptSection } from './contribute.js'
 
 /** Reserved family of trusted, durable notes; identity is independent of the current text. */

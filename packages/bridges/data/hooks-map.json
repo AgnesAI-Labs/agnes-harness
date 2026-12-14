@@ -32,17 +32,16 @@
       "reason": "UI notification; no harness event"
     },
     "UserPromptSubmit": {
-      "to": ["before_step", "context"],
+      "to": ["before_step"],
       "fields": {
         "in": {},
         "out": {
           "decision": "before_step.block",
-          "reason": "before_step.reason",
-          "additionalContext": "context.additionalContext"
+          "reason": "before_step.reason"
         }
       },
-      "unsupportedFields": ["prompt"],
-      "reason": "the current before_step/context payloads expose no user-message text"
+      "unsupportedFields": ["prompt", "additionalContext"],
+      "reason": "the before_step payload exposes no user-message text, and no hook adds text to a turn"
     },
     "SessionStart": {
       "to": ["session_start"],

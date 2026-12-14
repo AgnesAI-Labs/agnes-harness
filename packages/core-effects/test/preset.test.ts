@@ -4,15 +4,6 @@ import { describe, expect, it } from 'vitest'
 import { SEAM_NAMES, type SeamImplementations, type TestSeams } from '../src/effects/seams.js'
 
 describe('preset view', () => {
-  it('preserves omitted, empty and selected prompt sections without sharing the input array', () => {
-    expect(readPreset({}, 'default').model.promptSections).toBeUndefined()
-    expect(readPreset({ model: { prompt_sections: [] } }, 'empty').model.promptSections).toEqual([])
-    const declared = ['persona', 'channel-style']
-    const view = readPreset({ model: { prompt_sections: declared } }, 'channel')
-    declared.push('environment')
-    expect(view.model.promptSections).toEqual(['persona', 'channel-style'])
-  })
-
   it('has the core defaults', () => {
     const d = presetDefaults()
     expect(d.name).toBe('standard')
