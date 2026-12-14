@@ -94,6 +94,10 @@
     gap: var(--s8);
     min-width: 0;
   }
+  /* The tab scrolls the whole list. Its leading rows share a grid with the other sessions. */
+  .backend-session-native > .sidebar-leading {
+    max-height: none;
+  }
   .backend-session-group {
     position: relative;
     margin-bottom: var(--s12);

@@ -181,7 +181,8 @@ export function createSessionInventory(initialMode?: SessionListMode) {
     },
     /** Mark the cached list stale; whoever is showing it reads again. */
     invalidate(): void {
-      if (!loaded) return
+      if (!loaded && !pending) return
+      cancelRead()
       loaded = false
       publish()
     },
