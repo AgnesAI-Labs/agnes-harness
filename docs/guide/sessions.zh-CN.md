@@ -34,6 +34,8 @@ JSONL persistence 示例有自己的诊断隔离文件，不代表 SQLite 的恢
 
 ## 找到并继续会话
 
+如果 daemon 在 `session/new` 激活所有权后退出，且存储确认该会话还没有任何账本事件，所有者打开该会话键时会收到 `SESSION_NOT_FOUND`。原调用方可以用同一会话键和原创建参数再次调用 `session/new`。
+
 ```sh
 node agnes.mjs sessions --json
 node agnes.mjs sessions show SESSION_ID

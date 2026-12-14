@@ -38,6 +38,8 @@ Tool argument failures are corrected automatically. By default, two consecutive 
 
 ## Find and resume a session
 
+If the daemon stops during `session/new` after activating ownership, opening that key reports `SESSION_NOT_FOUND` to its owner when storage confirms there are no ledger events. The original caller can repeat `session/new` with the same key and creation options.
+
 ```sh
 node agnes.mjs sessions --json
 node agnes.mjs sessions show SESSION_ID

@@ -6,6 +6,7 @@ import { waitForHistoryOpen } from './history-open.js'
 import type { Feed, LocalContext } from './methods/acp.js'
 import { admitSessionEnvironment } from './methods/session-environment.js'
 import { registerPermissionResume } from './permission-resume.js'
+import { unfinishedNewSession } from './session-admission.js'
 import type { SessionEntry } from './sessions.js'
 
 /** ACP replay and window-based clients share exactly one execution admission path. */
@@ -70,6 +71,12 @@ export function registerSessionLoading(
       loading.set(p.sessionId, pending)
       try {
         signal.throwIfAborted()
+        // Creation can be interrupted after ownership activates. Only session/new has the
+        // original preset, permission and prompt needed to finish that session.
+        const unfinished =
+          !recoverScheduledOwner && (await unfinishedNewSession(cx, p.sessionId, call.conn.principalId))
+        signal.throwIfAborted()
+        if (unfinished) throw rpcError('SESSION_NOT_FOUND', { sessionId: p.sessionId })
         // Only for a session the caller owns already; a live session reads it from its next command on.
         if (environment) {
           if (recoverScheduledOwner)

@@ -8,7 +8,7 @@ import { admitSessionEnvironment } from './methods/session-environment.js'
 import { admitSystemPromptAppend } from './methods/session-prompt-append.js'
 import { applyOpenToolFilter, parseOpenToolFilter } from './methods/session-switches.js'
 import { throwWorkspaceRpcError } from './methods/workspaces.js'
-import { reserveOwnedSession, SessionAdmissionDenied } from './session-admission.js'
+import { reserveOwnedSession, SessionAdmissionDenied, unfinishedNewSession } from './session-admission.js'
 import type { SessionEntry } from './sessions.js'
 
 const pocket = (o: unknown): Record<string, unknown> =>
@@ -26,28 +26,6 @@ export type InternalSessionOrigin = {
     sessionKey: string,
   ): Promise<Awaited<ReturnType<WorkspaceCatalog['validate']>>>
   afterBind(sessionKey: string): void
-}
-
-/**
- * An earlier session/new for this key stopped after reserving it and binding its workspace, before
- * the ledger was written: the reservation is still pending and this principal's, and there is no
- * ledger. What it left behind is not a session yet, so the key is still new. A read that is missing
- * or fails counts as an existing session.
- */
-async function unfinishedNewSession(cx: LocalContext, key: string, principalId: string): Promise<boolean> {
-  try {
-    const ownership = cx.sessionOwnership
-    if (
-      !ownership ||
-      cx.registry.get(key) !== undefined ||
-      ownership.resolve(key) !== undefined ||
-      !ownership.ownsNewReservation(key, principalId)
-    )
-      return false
-    return (await cx.hasSessionLedger?.(key)) === false
-  } catch {
-    return false
-  }
 }
 
 /** The authenticated session/new admission path, also used by trusted daemon launchers. */
