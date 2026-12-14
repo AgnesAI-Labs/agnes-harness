@@ -1,7 +1,7 @@
 import { SHELL_SENTINEL, type ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import { type ShellJobs, standaloneShellJobs } from '../../../jobs/src/registry.js'
-import { runShellJob } from '../../../jobs/src/shell.js'
+import { runShellJob, type ShellTweaks } from '../../../jobs/src/shell.js'
 import { failureCode, shellFailure } from '../guards/feedback.js'
 import { noteShellActivity } from '../guards/observed.js'
 import { guardedCommandResult, shellFields } from '../guards/output.js'
@@ -33,7 +33,15 @@ function powerShellAttachmentPath(command: string): string | undefined {
   )?.[2]
 }
 
-export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
+/** Bench build only: the short description `short-shell-text` gives the model. */
+const shortDescription = (defaultTimeoutMs: number) =>
+  `Run a bash command line and return its output and exit code. Foreground calls share one shell, so cwd and environment persist. A foreground command is killed after timeoutMs (default ${Math.round(defaultTimeoutMs / 1000)} s). For a command that may run longer, set a larger timeoutMs, or start it with background:true and wait with job_output. Processes started with & or nohup keep running after the call. job_list and job_kill show and stop background jobs.`
+
+export function createShellTool(
+  jobs?: ShellJobs,
+  observationMs?: number,
+  tweaks: ShellTweaks & { defaultTimeoutMs?: number } = {},
+) {
   if (
     observationMs !== undefined &&
     (!Number.isInteger(observationMs) || observationMs < 1000 || observationMs > 30000)
@@ -41,8 +49,9 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
     throw new Error('shell observation window must be an integer from 1000 to 30000 ms')
   return defineTool({
     name: 'shell',
-    description:
-      observationMs === undefined
+    description: tweaks.shortText
+      ? shortDescription(tweaks.defaultTimeoutMs ?? 120_000)
+      : observationMs === undefined
         ? 'Run a command line in the session shell (the runtime context tells you which shell dialect is active). Output is captured; long output is stored as an artifact. timeoutMs sets how long the call may run: without it a default applies, a longer value is granted up to a maximum the deployment sets, and a larger request is capped there. background starts a session-owned job. A foreground timeout stops the process group and returns its partial output and exit code 124. Set timeoutToBackground:true to keep the job running after the timeout or after 5 minutes, whichever is first. Processes the command starts with & or nohup keep running as its job after the command ends; any other process it leaves behind is stopped with it. Use job_output, job_list and job_kill to monitor or stop jobs. You are told when a background job finishes, so do not sleep and poll for it; call job_output (it can wait up to 5 minutes) only when you are blocked on the result. Foreground calls reuse the session interpreter where supported, preserving cwd and environment. Set persistent:false for a fresh command. A reset is reported if interpreter state was lost. sessionId selects an existing persistent shell. A busy shell refuses another command until the previous job finishes. Killing a persistent command closes its shell.'
         : `Run a command line in the session shell (the runtime context tells you which shell dialect is active). Output is captured; long output is stored as an artifact. timeoutMs sets how long the call may run: without it a default applies, a longer value is granted up to a maximum the deployment sets, and a larger request is capped there. background starts a session-owned job. A foreground wait ends at the timeout or after ${observationMs}ms, whichever is first, and the same process then continues as a background job unless timeoutToBackground is false (then it is killed at the timeout). Processes the command starts with & or nohup keep running as its job after the command ends; any other process it leaves behind is stopped with it. Use job_output, job_list and job_kill to monitor or stop jobs. You are told when a background job finishes, so do not sleep and poll for it; call job_output (it can wait up to 5 minutes) only when you are blocked on the result. Foreground calls reuse the session interpreter where supported, preserving cwd and environment. Set persistent:false for a fresh command. A reset is reported if interpreter state was lost. sessionId selects an existing persistent shell. A busy shell refuses another command until the previous job finishes. Killing a persistent command closes its shell.`,
     parameters: ShellParams,
@@ -73,6 +82,7 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
           reviewedCwd ? { ...args, cwd: reviewedCwd } : args,
           ctx,
           observationMs,
+          tweaks,
         )
         const details = result.details
         const unavailable =
@@ -160,7 +170,7 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
           isError: true,
         }
       }
-      if (r.code !== 0)
+      if (r.code !== 0 && !tweaks.noRetryHint)
         parts.push(
           'Command failed; inspect the output and current state, correct the command/arguments, then retry.',
         )
