@@ -114,6 +114,8 @@ For a manual request without custom instructions, the default engine can estimat
 
 ### Checking a source
 
+When a summary quotes only part of a pasted document, Core can keep a reference to the approved material if it fits in the existing batch and can be read in two pages. Ask to verify the original and include its identifier or distinctive wording. With search permission, the assistant can receive one unambiguous locator before reading the text. A similar identifier is not a match. The material remains untrusted and can be superseded by later corrections.
+
 A citation identifies a source in the current session view. Document section numbers are separate. Unknown citations and entries beyond the citation limit can be omitted, and coverage is marked partial. When `scoped-v1` and the built-in history reader are available, use `session_ref_read` with `snapshot` to verify the cited passage and version. A snapshot establishes what was recorded then. An unverified current version cannot establish the live state.
 
 During automatic compaction, a completed group of large, verified, re-readable file observations can be shortened locally. Core preserves the user messages, earlier answers and execution receipts, and marks the file excerpts as historical. The original observations remain in the ledger. Failed reads, one-time evidence and writes are excluded from this shortcut.

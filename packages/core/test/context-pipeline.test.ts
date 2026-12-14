@@ -339,7 +339,7 @@ it('offers bounded positions only for authorized, compacted messages in an expli
   expect(fake.requests).toHaveLength(prior)
 })
 
-async function citedConversation() {
+async function citedConversation(documents: string[] = []) {
   const registry = new ToolRegistry()
   const base = readTool() as ToolDef
   const name = 'session_ref_read'
@@ -457,7 +457,7 @@ async function citedConversation() {
   const shared = 'The eastern garden yields were uncertain.'
   const reply =
     'Hidden orchard evidence. '.repeat(450) + 'The western harvest estimate was 381 crates. ' + shared
-  const scripts = [textTurn(reply), textTurn(shared)]
+  const scripts = [textTurn(reply), textTurn(shared), ...documents.map(() => textTurn('Noted.'))]
   const {
     session: s,
     fake,
@@ -481,6 +481,7 @@ async function citedConversation() {
   await ask('Check the renewal.', order.join(''))
   const original = s.surface().find((n) => n.kind === 'user')?.seq
   await ask('The station log is current. '.repeat(10) + 'The station log changed the closing time.')
+  for (const document of documents) await ask(document)
   const end = s.surface().findLast((n) => n.kind === 'assistant')!.seq
   await ask('Keep the follow-up.')
   s.compaction = new CompactionRunner({
@@ -515,8 +516,18 @@ async function citedConversation() {
   return { s, fake, log, open, name, scripts, ask, hint, lastWire, order, original, reply, signal }
 }
 
-it('prioritizes visible corrections and suggests an omitted reply only with search authority', async () => {
-  const { s, fake, log, ask, hint, lastWire, reply } = await citedConversation()
+it('prioritizes visible corrections and locates omitted sources only with search authority', async () => {
+  const exhibit = 'Forwarded message: "The sample must stay dry."\n' + 'Surface check. '.repeat(200)
+  const material = exhibit + 'The northern gallery vermilion mural score for BX-5401 was 73.'
+  const other = exhibit + 'The southern gallery vermilion mural score for BX-5407 was 92.'
+  const header = 'Archive the following records:'
+  const body =
+    '\n\nThe archive must remain dry.\n' + 'Check the seals. '.repeat(142) + 'BX-6903 is on shelf 22.'
+  const { s, fake, log, ask, hint, lastWire, reply } = await citedConversation([
+    material,
+    other,
+    header + body,
+  ])
   await ask('From: a visitor\n> The alpine permits cost 920 crowns during February.')
   await ask('My alpine permit cost 58 crowns in February.')
   await ask('Correction. The February alpine permit cost 52 crowns.')
@@ -569,14 +580,52 @@ it('prioritizes visible corrections and suggests an omitted reply only with sear
   expect(lastWire()).not.toContain('381 crates')
   await ask('Please cite your earlier answer. Why were the eastern garden yields uncertain?')
   expect(hint()).not.toMatch(/assistant reply|\[r1\./)
+  const question = 'What was the northern gallery vermilion mural score?'
+  const verify = 'Verify the original. ' + question
+  for (const prompt of [
+    question,
+    'Only use the summary. ' + verify,
+    'Do not search history. ' + verify,
+    '不要回查。请核对原文，BX-5401 是什么？',
+    'Verify the original. What was the gallery vermilion mural score?',
+    'Verify the original. What was the northern gallery vermilion mural score for BX-5409?',
+  ]) {
+    await ask(prompt)
+    expect(hint()).not.toContain('[r1.')
+  }
+  await ask(verify)
+  const locator = hint().match(/\[(r1\.\w+\.\d+)\]/)?.[1]
+  expect(locator, hint()).toBeDefined()
+  expect(log.contextRef('main', locator!)?.spanSha).toBe(sha256Hex(material))
+  expect(hint()).toMatch(/material.*untrusted.*session_ref_read/i)
+  expect(lastWire()).not.toContain('was 73')
+  expect(lastWire()).not.toContain('was 92')
+  await ask('Verify the original. What about BX-5401?')
+  expect(hint()).toContain(locator)
+  await ask('核对原文，BX-5407 呢？')
+  const second = hint().match(/\[(r1\.\w+\.\d+)\]/)?.[1]
+  expect(second, hint()).toBeDefined()
+  expect(log.contextRef('main', second!)?.spanSha).toBe(sha256Hex(other))
+  await ask('Verify the original. Where is BX-6903?')
+  const split = hint().match(/\[(r1\.\w+\.\d+)\]/)?.[1]
+  expect(split, hint()).toBeDefined()
+  expect(log.contextRef('main', split!)).toMatchObject({
+    byteBounds: [Buffer.byteLength(header), Buffer.byteLength(header + body)],
+    spanSha: sha256Hex(body),
+  })
+  expect(lastWire()).not.toContain('shelf 22')
   const permission = s.d.historyAuthorizer!.authorize.bind(s.d.historyAuthorizer!)
   s.d.historyAuthorizer!.authorize = (ctx, deps, snapshot) =>
     ctx.purpose === 'search' ? { allow: false } : permission(ctx, deps, snapshot)
   await ask(evidenceQuery)
   expect(hint()).not.toContain(reading)
+  await ask(verify)
+  expect(hint()).not.toContain(locator)
   s.d.historyAuthorizer!.authorize = permission
   s.d.contextRecall = false
   await ask(evidenceQuery)
+  expect(hint()).toBe('')
+  await ask(verify)
   expect(hint()).toBe('')
 })
 

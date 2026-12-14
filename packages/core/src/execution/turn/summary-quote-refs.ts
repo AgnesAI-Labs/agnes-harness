@@ -2,7 +2,7 @@ import { formatShortRef, type SourceBlock } from '@agnes/core-common/context-pip
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import type { ContextRefBatchData } from '@agnes/protocol/gen/context-pipeline'
 import { sanitize } from '../../request/envelope.js'
-import { replyText } from '../../request/reply-location.js'
+import { abridgedMaterials, materialText, replyText } from '../../request/reply-location.js'
 import { verifiedQuotes } from '../../request/structured-history.js'
 import type { Issued } from './structured-compaction.js'
 import type { summaryFacts } from './summary-fidelity.js'
@@ -57,9 +57,13 @@ export function indexPassages(
   for (const { source, exactOwner, text } of verifiedQuotes(p.history, p.stamps.baseUpto, quotes, blocks)) {
     if (exactOwner && sanitize(text) === text) add(blocks.get(source.id)!)
   }
+  if (summary.effects.length || summary.rendererVersion !== '1') return
+  for (const id of abridgedMaterials(summary)) {
+    const source = blocks.get(id)!
+    if (issued.citable.has(id) && !ids.has(id) && materialText(p.history, source)) add(source)
+  }
   // Old replies can contain the only copy of a requested detail. Store their
   // locators after the owner's quotes, without changing text or coverage.
-  if (summary.effects.length || summary.rendererVersion !== '1') return
   for (const source of issued.blocks) {
     if (room <= 0 || entries.length >= 256) break
     if (issued.citable.has(source.id) && !ids.has(source.id) && replyText(p.history, source)) add(source)

@@ -8,6 +8,7 @@ import { sanitize } from './envelope.js'
 import { currentHistoryReader, latestHistoryQuery } from './history-tools.js'
 import { matchingTableRow } from './record-table.js'
 import { referenceGuidance } from './reference-guidance.js'
+import { sourceIdentifiers } from './reference-selection.js'
 import { visiblePassages } from './visible-passages.js'
 
 /** A literal supplied by the owner in a short, explicit history request. Ambiguous or
@@ -47,8 +48,7 @@ function literal(event: Event) {
   const documentQuestion =
     /^(?:(?:question:\s*)?(?:which|what|where|when|how|who)\b[^?！。]{0,400}\b(?:document|text|table|report|records?|list|notes?|material|transcript)\b[^?]*\?|[^？。！?]*(?:文档|表格|材料|原文|记录|清单|报告|上文)[^？。！?]*[?？])/iu
   if (!question.test(prompt) && !lookup.test(prompt) && !documentQuestion.test(prompt)) return
-  for (const [token] of request.matchAll(/\b[A-Za-z0-9][A-Za-z0-9_-]{3,62}[A-Za-z0-9]\b/gu))
-    if (/[a-z]/iu.test(token) && (/[0-9]/u.test(token) || /[a-z][_-][a-z]/iu.test(token))) terms.add(token)
+  for (const token of sourceIdentifiers(request)) terms.add(token)
   if (terms.size === 1) return [...terms][0]
 }
 

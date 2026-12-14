@@ -22,13 +22,28 @@ export function questionText(text: string) {
     .join(' ')
 }
 
+// Keep the whole identifier. Word overlap alone cannot distinguish revisions
+// that share a prefix but differ in a numeric suffix.
+export function sourceIdentifiers(text: string) {
+  const ids = new Set<string>()
+  for (const [token] of text.matchAll(/\b[A-Za-z0-9][A-Za-z0-9_-]{3,62}[A-Za-z0-9]\b/gu))
+    if (/[a-z]/iu.test(token) && (/[0-9]/u.test(token) || /[a-z][_-][a-z]/iu.test(token))) ids.add(token)
+  return ids
+}
+
 // The owner may be translating somebody else's request for citations.
 export function asksForSource(text: string) {
   const prose = promptProse(text)
     .replace(/^\s*>[^\n]*/gmu, ' ')
     .replace(/"[^"]*"|“[^”]*”|「[^」]*」|‘[^’]*’|(?:^|\s)'[^'\n]*'/gu, ' ')
   if (
-    /\b(?:do not|don't|never|no|without)\s+(?:cite|verify|citations?|references?)\b|(?:不必|不要|无需|不用|请勿|不需要)(?:引用|核对|给出出处|提供出处)/iu.test(
+    /\b(?:(?:only use|use only|based only on) (?:the )?(?:summary|visible messages)|without tools|no tools)\b|(?:只|仅)(?:凭|用|看|根据)(?:当前|现有)?(?:摘要|可见消息)|(?:不要|禁止|请勿)(?:使用工具|检索|回查)/iu.test(
+      prose,
+    )
+  )
+    return false
+  if (
+    /\b(?:do not|don't|never|no|without)\s+(?:cite|verify|citations?|references?|search|look up|use (?:any )?tools)\b|(?:不必|不要|无需|不用|请勿|不需要)(?:引用|核对|给出出处|提供出处)/iu.test(
       prose,
     )
   )
