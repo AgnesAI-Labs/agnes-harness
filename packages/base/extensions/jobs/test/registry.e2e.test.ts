@@ -37,7 +37,7 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
         throw new Error('expected session-owned process')
       },
       openProcess: async (argv, options) => {
-        expect(argv).toEqual(['sh', '-s'])
+        expect(argv).toEqual(['bash', '--noprofile', '--norc', '-s'])
         expect(options.stdin).toContain('printf sealed')
         expect(options.sandbox.policy?.network.mode).toBe('loopback-serve')
         const handle = await openLocalProcess({ argv, cwd: options.cwd, stdin: options.stdin! })
