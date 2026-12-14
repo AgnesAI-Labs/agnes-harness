@@ -191,9 +191,10 @@ describe('standard.yaml', () => {
     // overlay (checked below), so the recipe states none of them.
     expect(doc.sandbox).toBeUndefined()
     expect(doc.approval).toBeUndefined()
-    // Spend ceiling for one request. Widening it costs money silently; nothing else asserts it.
-    expect(doc.budget).toEqual({ per_request_cap: 4000, max_steps: null })
-    expect(doc.subagent).toEqual({ max_depth: 1, max_fan_out: 16 })
+    // No spend ceiling by default: a caller sets one with --max-budget. Adding one back here also
+    // makes child agents need a price quote; nothing else asserts the default.
+    expect(doc.budget).toEqual({ per_request_cap: null, max_steps: null })
+    expect(doc.subagent).toEqual({ max_depth: 1, max_fan_out: 4 })
   })
 
   // The seam between this file and the prompt order table: a typo in `prompt_sections` names a
