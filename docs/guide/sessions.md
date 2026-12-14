@@ -94,6 +94,8 @@ Structured compaction stores citations as verified byte ranges. If a summary rea
 
 A summary request can return usage before the session finishes validating the summary. Usage is accounted for when it arrives. For a foreground summary, the final receipt records whether the session adopted the result, rejected it or stopped the attempt. Stopping does not undo usage already incurred.
 
+If an automatic summary fails, Core may keep the original history for the reply. A complete text reply with confirmed usage within the request limits can proceed to the usual completion checks. If those checks call for another step, Core checks the context window and budget again.
+
 If the current input still exceeds the model window after considering safe history reductions, the turn reports `OVERFLOW` and keeps the original input in the ledger. Split an oversized message into smaller parts before retrying. Manual compaction reports `SESSION_BUSY` when the session is already processing a turn. Editing or deleting original ledger events can seal a session with `E_SESSION_CORRUPT`, including during a turn that would read a citation.
 
 ## Export and import

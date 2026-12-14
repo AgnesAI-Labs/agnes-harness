@@ -16,7 +16,10 @@ import { preparedHistory } from './context-send.js'
 import type { DeriveOutput } from './derive.js'
 import { checkRequestBytes, fundedOutputLimit, inputBound } from './model-limits.js'
 
-const expected = new WeakMap<TurnMemory, { step: number; trigger: number; useOutputLimitOnly: boolean }>()
+const expected = new WeakMap<
+  TurnMemory,
+  { step: number; trigger: number; useOutputLimitOnly: boolean; answeredAt?: number | null }
+>()
 
 // The replacement gets its real ledger seq at append. Compare all model-facing fields.
 export function projectionStamp({ derivedHash: _hash, ...body }: RequestBody) {
@@ -39,6 +42,12 @@ export function primaryRecount(s: SessionImpl) {
   const op = s.op()
   const basis = s.turn && expected.get(s.turn)
   return basis && op?.step === basis.step && op.meta.triggerSeq === basis.trigger ? basis : undefined
+}
+
+/** Only the immediate closing checkpoint of a settled, recounted primary can use this receipt. */
+export function answeredRetainedPrimary(s: SessionImpl) {
+  const reply = s.turn && expected.get(s.turn)?.answeredAt
+  return reply != null && reply === s.opSeq() && !s.turn?.ledgerFailed
 }
 
 export function pendingReplacement(history?: ContextHistory) {

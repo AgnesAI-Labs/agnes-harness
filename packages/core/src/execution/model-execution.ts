@@ -553,6 +553,11 @@ export class ModelExecution {
       intent: intentSeq,
       limit: window.limit,
       total: Math.max(window.input, input) + tokens.output,
+      withinLimits:
+        this.dispatched &&
+        input <= window.limit &&
+        tokens.output > 0 &&
+        tokens.output <= (this.input.wire.sampling?.maxTokens ?? 0),
     }
   }
 

@@ -88,7 +88,7 @@ import { experienceForRequest } from '../../request/experience-room.js'
 import { historyLocationNote } from '../../request/history-locations.js'
 import { fitsPrimaryBounds, inputBound, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
-import { verifyProjectedPrimary } from '../../request/projected-primary.js'
+import { primaryRecount, verifyProjectedPrimary } from '../../request/projected-primary.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { attemptProviderCount, countCalibration, type ProviderCountAttempt } from '../../step/calibrate.js'
 import { isChildSession } from '../../step/child-session.js'
@@ -987,6 +987,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   await releaseTreeReservationOnError(s, wire, () =>
     recordRequestComposition(s, out, wire, step, actionBinding(preparedOutput)),
   )
+  const retained = primaryRecount(s)
   const offered = new Set(wire.tools.map((tool) => tool.name))
   const started = await releaseTreeReservationOnError(s, wire, () =>
     commitInferenceDispatch(s, op, t, out, wire, cal, preparedOutput.stamp, revision, step, attempt, slot),
@@ -1238,16 +1239,8 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     // turn/end, so a retry, a drain and a compaction would all be unreachable without this.
     const stepEnd = (): EventInput => s.ev('step/end', { turn: op.meta.turn, step })
     const cur = s.op() as OpStateObj
-    const terminal = await settleClosing(
-      s,
-      closing,
-      execution,
-      cur,
-      stepEnd(),
-      text,
-      calls.length,
-      !!error || done?.reason !== 'stop' || partialTool || unparsed,
-    )
+    const complete = !error && done?.reason === 'stop' && !partialTool && !unparsed
+    const terminal = await settleClosing(s, closing, execution, cur, stepEnd(), text, calls.length, !complete)
     if (terminal) return terminal
     if (error) {
       // Admitted now rather than with the settlement: the hooks and the lock ahead of the settlement
@@ -1411,6 +1404,9 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
             { latestAssistantSeq: assistantSeq },
           )
     })
+    // The receipt belongs to this committed answer, never to a continuation or a tool exchange.
+    const answered = complete && !action && !empty && calls.length === 0
+    if (answered && retained?.useOutputLimitOnly && measured?.withinLimits) retained.answeredAt = s.opSeq()
     if (planned.length && usesLayeredAssembly(s))
       rememberToolStep(t, wire, effect.effectId, step, effectIntentSeq)
     return {

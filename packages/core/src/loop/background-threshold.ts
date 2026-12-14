@@ -18,6 +18,7 @@ import { ensureRuntimePreload, resolveModel, turnLanguage } from '../execution/t
 import { toolExchangeReserve, toolPlanningInput } from '../execution/turn/tool-result-records.js'
 import { HookBlockedError } from '../hooks/block.js'
 import { bindWire } from '../request/context-send.js'
+import { answeredRetainedPrimary } from '../request/projected-primary.js'
 import { attemptProviderCount, matchesCalibration } from '../step/calibrate.js'
 import { contextConfigHash } from '../step/context-writer.js'
 import { finishAborted } from '../step/control.js'
@@ -307,6 +308,17 @@ export async function thresholdCheckpoint(
       continue
     }
     if (decision.choice === 'stop' && decision.reason === 'budget') return stopCompactionBudget(s)
+    // A retained request may spend the planning reserve on a complete answer. Let StopGate
+    // check that answer. A continuation enters a new checkpoint with the full admission checks.
+    if (
+      decision.choice === 'stop' &&
+      decision.reason === 'no-safe-range' &&
+      ph.continuation === 'may_finish' &&
+      !policy?.producer?.strictThreshold &&
+      pressure.input <= contextWindow &&
+      answeredRetainedPrimary(s)
+    )
+      return
     const unit = policy?.producer ? await thresholdUnit(s, op.meta.triggerSeq, ph) : op.meta.triggerSeq
     const claimed =
       decision.choice === 'takeover' &&
