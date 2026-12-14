@@ -104,6 +104,8 @@ Repeated rows of IDs and numbers count once per consecutive layout when inferrin
 
 If a paid draft cannot be used, a fallback excerpt can rebuild its approved sentence groups from the same sources. The rejected attempt stays recorded. The excerpt is marked as incomplete. Existing citations and numbers supplied by an engine retain their original meanings.
 
+For a manual request without custom instructions, the default engine can estimate the full citation table before generating a summary. If it would exceed a single record, Core prefers a shorter range ending at a completed turn. The remaining messages stay visible. If the estimate rules out every better range, Core can still try a viable original proposal.
+
 ### Checking a source
 
 A citation identifies a source in the current session view. Document section numbers are separate. Unknown citations and entries beyond the citation limit can be omitted, and coverage is marked partial. When `scoped-v1` and the built-in history reader are available, use `session_ref_read` with `snapshot` to verify the cited passage and version. A snapshot establishes what was recorded then. An unverified current version cannot establish the live state.

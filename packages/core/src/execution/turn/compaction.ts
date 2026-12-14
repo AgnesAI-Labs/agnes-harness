@@ -20,7 +20,7 @@ import {
   rangePlan,
   resumeAfterInput,
 } from './compaction-commit.js'
-import { compactionCuts, cutRefusal, priorSummaryAttempts } from './compaction-cuts.js'
+import { type CutOffer, compactionCuts, cutRefusal, priorSummaryAttempts } from './compaction-cuts.js'
 import { engineInput, plannerPayload } from './compaction-input.js'
 import { renderStructured } from './compaction-producer.js'
 import { prepareProjectionContext } from './compaction-projection.js'
@@ -250,7 +250,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     planning,
   )
   let plan: CompactionPlan | null
-  let completedThrough: number | undefined
+  let offer: CutOffer | undefined
   try {
     const { summaryLanguageFor: _language, ...hookPayload } = payload
     const selected = s.hooks.beforeCompact
@@ -292,8 +292,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     })
     if (choice && 'phase' in choice) return choice
     plan = choice
-    if (selected.kind === 'unhandled' && phase.reason === 'threshold' && output?.kind === 'plan')
-      completedThrough = (output as { completedThrough?: number }).completedThrough
+    if (selected.kind === 'unhandled' && output?.kind === 'plan') offer = output as CutOffer
   } catch (error) {
     if (error instanceof CoreError && (error.code === 'E_LANE_BUSY' || error.code === 'E_CLOSED')) throw error
     if (!s.op() && error instanceof CoreError && error.code === 'E_BUDGET')
@@ -322,7 +321,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     contextWindow,
     reserveTokens,
     signal,
-    completedThrough,
+    offer,
   )
 }
 
@@ -369,7 +368,7 @@ async function executePlan(
   contextWindow: number,
   reserveTokens: number,
   signal: AbortSignal,
-  completedThrough: number | undefined,
+  offer: CutOffer | undefined,
 ): Promise<StepOutcome> {
   let replace: ReturnType<typeof summaryRange>
   try {
@@ -417,7 +416,7 @@ async function executePlan(
 
   if (planning) {
     try {
-      const result = await selectStructuredPlan(s, planning, attempt, completedThrough)
+      const result = await selectStructuredPlan(s, planning, attempt, offer)
       if ('phase' in result) return result
       Object.assign(attempt, result.attempt)
       plan = attempt.plan
@@ -573,7 +572,7 @@ async function executePlan(
 
 // Probes may issue several tickets. Keep the fallback choices with the
 // renderer so the range search never reuses an earlier ticket or projection.
-function structuredCandidates(s: SessionImpl, p: Planning, initial: Attempt) {
+function structuredCandidates(s: SessionImpl, p: Planning, initial: Attempt, preferCitations: boolean) {
   const automatic = initial.phase.reason === 'threshold'
   const prior = automatic ? priorSummaryAttempts(p) : undefined
   const canRetain =
@@ -608,8 +607,8 @@ function structuredCandidates(s: SessionImpl, p: Planning, initial: Attempt) {
     try {
       const segment = await renderStructured(s, issued, attempt)
       const duplicate = !!issued.requestHash && prior?.rejected.has(issued.requestHash)
-      const capacity = automatic && !final && !duplicate ? citationCapacity(issued) : 1
-      if (automatic && !final && (duplicate || capacity < 1)) {
+      const capacity = (automatic || preferCitations) && !final && !duplicate ? citationCapacity(issued) : 1
+      if (!final && (duplicate || capacity < 1)) {
         // Look for a smaller eligible cut before spending. If none fits, reissue
         // the viable range with fresh authority, preferring a different request.
         if (duplicate) {
@@ -650,22 +649,18 @@ function structuredCandidates(s: SessionImpl, p: Planning, initial: Attempt) {
     if (unchangedSummary && failure.detail?.recovery === 'window') throw unchangedSummary
     throw failure
   }
-  return { automatic, prior, prepare, finish }
+  return { automatic, prior, prepare, finish, closedOnly: () => preferCitations && !!fallback }
 }
 
-async function selectStructuredPlan(
-  s: SessionImpl,
-  p: Planning,
-  initial: Attempt,
-  completedThrough?: number,
-) {
-  const { from, end, through, subrange, completedEnds, nextCut, smallerCut, expand } = compactionCuts(
+async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attempt, offer?: CutOffer) {
+  const { from, end, through, subrange, completedEnds, nextCut, smallerCut, expand, preferCitations } =
+    compactionCuts(s, p, initial, offer)
+  const { automatic, prior, prepare, finish, closedOnly } = structuredCandidates(
     s,
     p,
     initial,
-    completedThrough,
+    preferCitations,
   )
-  const { automatic, prior, prepare, finish } = structuredCandidates(s, p, initial)
   const expected = (err: unknown): err is CoreError =>
     err instanceof CoreError && (err.code === 'E_BUDGET' || err.code === 'E_ENVELOPE')
   // Compare projections before dispatch, never after a paid draft that a
@@ -777,7 +772,9 @@ async function selectStructuredPlan(
       const mid = Math.floor((lo + hi) / 2)
       const attempt = subrange(...cuts[mid]!)
       let direction: string | undefined
-      if (attempt) {
+      // A viable fallback can first appear midway through the search. From
+      // that point a manual alternative must end on a complete turn.
+      if (attempt && (!closedOnly() || completedEnds().has(attempt.replace.end))) {
         try {
           if (probes + 2 > limit) return await prepare(attempt)
           return await compare(

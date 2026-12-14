@@ -39,14 +39,16 @@ export function createDefaultCompactionEngine(
           const result = await plan(payload, { keepRecentTokens: input.budget.keepRecentTokens })
           if (prepared) return { ...prepared, fallbackPlan: result }
           if (!result) return null
-          // Allow a lossless table or a later boundary only for our automatic plan. This
-          // belongs to the engine result, never to a hook's supplied plan.
+          // Only this planner offers a shorter whole-turn prefix for a plain manual
+          // request. A lossless table or a later boundary still requires an automatic plan.
           if (
             plan === buildCompactionPlan &&
             input.contextPipeline &&
-            input.contextPipeline.summary !== 'legacy' &&
-            input.beforeCompact.reason === 'threshold'
+            input.contextPipeline.summary !== 'legacy'
           ) {
+            if (payload.reason === 'requested' && !payload.customInstructions)
+              return { kind: 'plan', plan: result, preferCompleteCitations: true }
+            if (payload.reason !== 'threshold') return { kind: 'plan', plan: result }
             const last = chooseCut(
               input.beforeCompact.getSurface(),
               0,

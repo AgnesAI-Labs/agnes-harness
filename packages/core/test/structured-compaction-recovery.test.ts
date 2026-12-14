@@ -17,7 +17,7 @@ function usePlanner(
   instruction = () => '总结之前的记录。',
   through = Infinity,
 ) {
-  session.compaction = new CompactionRunner({
+  const planner = new CompactionRunner({
     plan: async ({ getSurface }) => {
       const nodes = getSurface().filter((n) => n.messageKind !== 'runtime_context')
       const boundary = nodes.findIndex((n) => n.seq === through)
@@ -38,6 +38,8 @@ function usePlanner(
     },
     onCompact: async () => {},
   })
+  session.compaction = planner
+  return planner
 }
 
 async function turn(session: Awaited<ReturnType<typeof fixture>>['session'], text: string) {
@@ -421,6 +423,8 @@ it.each([
   'dense citations',
   'dense citations with lower savings',
   'dense dialogue',
+  'dense manual',
+  'dense manual narrowed',
   'dense manual rejected',
   'rejected request',
   'rejected alternatives',
@@ -428,24 +432,28 @@ it.each([
   'only range over window',
 ])('finds room for a usable foreground summary before dispatch (%s)', async (pressure) => {
   const repeat = pressure === 'rejected alternatives'
+  const manual = pressure.startsWith('dense manual')
   const rejected = pressure === 'dense manual rejected'
-  const dialogue = pressure === 'dense dialogue' || rejected
+  const narrowed = pressure === 'dense manual narrowed'
+  const dialogue = pressure === 'dense dialogue' || manual
   const dense = pressure.startsWith('dense ')
   const single = pressure.startsWith('only range')
   const scripts: Script[] = []
   const { session, log, fake, provider } = await fixture(scripts)
   provider.models = () => [record({ contextWindow: 128_000 })]
   const notes: string[] = []
-  for (let i = 1; i <= (dialogue ? 32 : dense ? 14 : single ? 1 : 4); i++) {
+  for (let i = 1; i <= (narrowed ? 38 : dialogue ? 32 : dense ? 14 : single ? 1 : 4); i++) {
     const text =
       dialogue && i === 2
         ? '配送上限为50件。更正：配送上限从50件改为30件。禁止直接发货。'
-        : Array.from({ length: 7 }, (_, n) => `仓库${i}的第${n + 1}笔款项需核对。`).join('')
+        : Array.from({ length: narrowed ? 5 : 7 }, (_, n) => `仓库${i}的第${n + 1}笔款项需核对。`).join(
+            narrowed || (manual && !rejected && i % 3 === 0) ? '\n' : '',
+          )
     notes.push(text)
     scripts.push(textTurn(oldReply))
     await turn(session, text)
   }
-  usePlanner(session, undefined, session.surface().at(-1)!.seq)
+  const planner = usePlanner(session, undefined, session.surface().at(-1)!.seq)
   let fullInput = 112_000
   const count = provider.count!
   provider.count = async (wire, options) => {
@@ -479,24 +487,45 @@ it.each([
     vi.spyOn(session.compaction, 'shouldCompact').mockReturnValueOnce(true)
     await turn(session, text)
   }
-  if (rejected) {
+  if (manual) {
+    const prior = [...session.surface()]
+    if (!rejected) {
+      session.compaction = new CompactionRunner({
+        engine: {
+          shouldCompact: () => false,
+          async compact(input, ports) {
+            const output = await planner.compact(input, ports)
+            return output?.kind === 'plan' ? { ...output, preferCompleteCitations: true } : output
+          },
+        },
+        onCompact: async () => {},
+      })
+    }
     await compact(session, 'ordinary')
     const [started] = await log.scan({ type: 'x/core/compaction-begin', limit: 1 })
     const [result] = await log.scan({ type: 'x/core/context-summary', limit: 1 })
     expect(fake.requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
     expect(await log.scan({ type: 'x/core/compaction-usage', limit: 4 })).toHaveLength(1)
-    expect(started?.data).toMatchObject({ mode: 'elided' })
     expect(result?.data).toMatchObject({
-      summary: {
-        modelBlock: { text: expect.stringContaining('已截断') },
-        coverage: { gaps: expect.arrayContaining(['deterministic-excerpt']) },
-      },
+      summary: { modelBlock: { text: expect.stringContaining(rejected ? '已截断' : '款项还需核对。') } },
     })
-    expect(await log.scan({ type: 'x/core/compaction-ticket-end', limit: 2 })).toMatchObject([
-      { data: { reason: 'invalid-output' } },
-    ])
+    if (!started) throw new Error('missing manual compaction')
+    if (rejected) {
+      expect(started.data).toMatchObject({ mode: 'elided' })
+      expect(result?.data).toMatchObject({
+        summary: { coverage: { gaps: expect.arrayContaining(['deterministic-excerpt']) } },
+      })
+      expect(await log.scan({ type: 'x/core/compaction-ticket-end', limit: 2 })).toMatchObject([
+        { data: { reason: 'invalid-output' } },
+      ])
+    }
+    const [first, last] = (started.data as { range: [number, number] }).range
+    expect(first).toBe(prior[0]?.seq)
+    expect(prior.find((n) => n.seq === last)?.kind).toBe('assistant')
+    if (!rejected) expect(last).toBeLessThan(prior.at(-1)?.seq ?? 0)
     await turn(session, '请继续。')
     const visible = JSON.stringify(fake.requests.at(-1)?.messages)
+    if (!rejected) expect(visible).toContain(oldReply)
     for (const text of notes)
       for (const sentence of text.split(/(?<=。)/u))
         if (sentence.trim()) expect(visible).toContain(sentence.trim())

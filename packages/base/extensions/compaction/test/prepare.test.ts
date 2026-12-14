@@ -257,6 +257,20 @@ it('keeps the active turn and proposes a structured excerpt only for a cheap tra
       model: { summarize: async () => '' },
     }),
   ).toMatchObject({ kind: 'plan', plan: { summarizeRange: [1, 2] }, completedThrough: 4, tryRecords: true })
+  const requested = async (customInstructions?: string) =>
+    engine.compact(
+      {
+        ...automatic,
+        beforeCompact: {
+          ...automatic.beforeCompact,
+          reason: 'requested',
+          ...(customInstructions && { customInstructions }),
+        },
+      },
+      { signal: new AbortController().signal, model: { summarize: async () => '' } },
+    )
+  expect(await requested()).toMatchObject({ kind: 'plan', preferCompleteCitations: true })
+  expect(await requested('Keep the first decision')).not.toHaveProperty('preferCompleteCitations')
   conversation[2] = {
     ...middle,
     data: {

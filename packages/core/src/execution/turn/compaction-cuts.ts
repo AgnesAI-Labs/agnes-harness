@@ -102,9 +102,18 @@ function replyVolume(nodes: Attempt['replace']['nodes'], argsTokens: Attempt['ar
   return { count, tokens }
 }
 
+/** Optional range choices belong to the engine's proposal, never to the stored plan. */
+export type CutOffer = { completedThrough?: number; preferCompleteCitations?: boolean }
+
 /** Candidate ranges never cross a pinned node or the active turn. The engine
  * can offer a later complete boundary for automatic compaction only. */
-export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, completedThrough?: number) {
+export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, offer?: CutOffer) {
+  const completedThrough = initial.phase.reason === 'threshold' ? offer?.completedThrough : undefined
+  const preferCitations =
+    initial.phase.reason === 'requested' &&
+    !initial.phase.plan &&
+    !initial.plan.customInstructions &&
+    offer?.preferCompleteCitations === true
   const from = p.surface.findIndex((n) => n.seq === initial.replace.start)
   const end = p.surface.findIndex((n) => n.seq === initial.replace.end)
   if (p.active < 0 || end >= p.active)
@@ -329,5 +338,5 @@ export function compactionCuts(s: SessionImpl, p: Planning, initial: Attempt, co
     if (mid < 0) return
     return nextCut(issued, capacity, cuts, mid, cuts.length - 1)
   }
-  return { from, end, through, subrange, completedEnds, nextCut, smallerCut, expand }
+  return { from, end, through, subrange, completedEnds, nextCut, smallerCut, expand, preferCitations }
 }
