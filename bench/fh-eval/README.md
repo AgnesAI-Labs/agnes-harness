@@ -1,0 +1,12 @@
+# FrontierHarness eval presets (bench build only)
+
+Bundle `@agnes-bench/fh-eval#fh` brings two presets for the FrontierHarness Arena run. It lives on
+the bench branch only and is not part of a release.
+
+- `fh-std`: `standard` with the official run settings (output allowance 131072, thinking `max`).
+- `fh-lean`: `fh-std` with ten task tools, its own system prompt (`fullOverride`), repeated-output
+  collapsing, no subagents, and the bench switches in `tools.eval_tweaks`.
+
+Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
+`presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default
+preset read that arm's settings.
