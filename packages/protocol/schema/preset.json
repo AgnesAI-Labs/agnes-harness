@@ -130,6 +130,14 @@
           "additionalProperties": false,
           "properties": {
             "collapse_repeated_output": { "type": "boolean", "default": false },
+            "eval_tweaks": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": ["no-unattended-note", "no-retry-hint", "arg-aliases", "compact-job-list", "short-shell-text"]
+              },
+              "description": "Bench build only: named eval-harness changes to turn on. Default none preserves existing behaviour."
+            },
             "logical_changes": {
               "type": "boolean",
               "description": "Opt in to logical-change prompt and sequential batch-edit guidance. Default false preserves existing prompt bytes."

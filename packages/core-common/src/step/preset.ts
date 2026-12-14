@@ -2,6 +2,14 @@ import { APPROVAL_DEFAULTS } from '@agnes/extension-api'
 import type { ThinkingLevel } from '@agnes/protocol'
 import { type PolicyRule, readCommandRules } from '../command-table/rules.js'
 
+/** Bench build only: the eval-harness changes a preset can turn on by name. */
+export type EvalTweak =
+  | 'no-unattended-note'
+  | 'no-retry-hint'
+  | 'arg-aliases'
+  | 'compact-job-list'
+  | 'short-shell-text'
+
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is
  * snake_case and is validated by the host; this is the camelCase reading of it with every default
@@ -64,6 +72,8 @@ export type PresetView = {
     outputMaxBytes: number
     collapseRepeatedOutput: boolean
     logicalChanges?: boolean
+    /** Bench build only: named eval-harness changes this preset turns on (`tools.eval_tweaks`). */
+    evalTweaks: readonly EvalTweak[]
   }
   verifier: { timeoutMs: number; defaultTier: 0 | 1 | 2 }
   repair: { timeoutMs: number }
@@ -113,6 +123,7 @@ export function presetDefaults(): PresetView {
       timeouts: {},
       outputMaxBytes: 32768,
       collapseRepeatedOutput: false,
+      evalTweaks: [],
       logicalChanges: false,
     },
     verifier: { timeoutMs: 30000, defaultTier: 0 },
@@ -246,6 +257,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
       outputMaxBytes: pick(raw, 'tools.output_max_bytes', d.tools.outputMaxBytes),
       collapseRepeatedOutput: pick(raw, 'tools.collapse_repeated_output', d.tools.collapseRepeatedOutput),
       logicalChanges: pick(raw, 'tools.logical_changes', false),
+      evalTweaks: pick<readonly EvalTweak[]>(raw, 'tools.eval_tweaks', []),
     },
     verifier: {
       timeoutMs: pick(raw, 'verifier.timeout_ms', d.verifier.timeoutMs),
