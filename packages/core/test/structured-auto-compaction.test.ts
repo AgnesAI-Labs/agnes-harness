@@ -1257,7 +1257,9 @@ it.each([
     const labels = JSON.stringify(requests.find((r) => r.kind === 'summary')?.messages)
     expect(labels).toContain(zh ? '[1] 消息 1, 用户, 全文' : '[1] message 1, user, whole')
     expect(labels).toMatch(
-      zh ? /全文已经保留.*核心事实.*结论.*例外/ : /preserved.*key facts.*conclusion.*exceptions/,
+      zh
+        ? /主要材料为 \[1\].*结论.*条件.*申请和批准.*例外.*材料编号.*更正/
+        : /preserved.*key facts.*conclusion.*exceptions/,
     )
     const sourceBlock = summary?.sourceBlocks.find((b) => b.id === 1)
     expect(sourceBlock?.purpose).toBe('material')
@@ -2532,7 +2534,9 @@ it.each([
     expect((await compact('word-list'))[0]?.language).toBe(language)
     if (language === 'zh') {
       const prompt = JSON.stringify(requests.find((r) => r.kind === 'summary')?.messages)
-      expect(prompt).toMatch(count ? /资料主题.*核心事实.*结论.*原句/ : /章节.*条件.*限定词/)
+      expect(prompt).toMatch(
+        count ? /对象.*结论.*条件.*申请和批准.*否定.*例外.*材料编号/ : /章节.*条件.*限定词/,
+      )
     }
   },
 )

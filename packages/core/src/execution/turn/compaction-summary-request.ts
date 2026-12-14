@@ -64,8 +64,8 @@ function sourceLabels(issued: Issued, messages: MintedRequestBody['messages']) {
   return labels
 }
 
-const summaryExcerpt =
-  '先写正文能确认的资料主题。选一两处能说明核心事实、结论及适用条件的原句作简短摘记，逐句标材料编号。原句保留主语、时间、限定词和例外，不拼接不同段落，不补写原文没有的关系。用户的回复要求单列，另记续做时需要的进度、更正、限制与未决事项。'
+const documentBrief =
+  '写给没有读过原件的接手人。先写清材料的对象、范围与最重要的结论或实际结果，再沿用原文层次补充决定结果的关键事实和理由。每项事实都要说清谁、在什么条件下、做了什么或仍待做什么。分清各方意见和最终认定、申请和批准、预测和实绩。保留否定、时间、数字对应的对象与例外。尽量沿用原文的完整短句，不能把两个句子的主语和谓语拼在一起。聚焦三至六个要点，无关的细节从简。逐条在末尾标材料编号。用户要求、更正、进度和待办另记。'
 
 // A short attachment can be the only document introduced separately among
 // several notes. The lead selects a quote, never a source of instructions.
@@ -129,7 +129,9 @@ async function summaryBrief(s: SessionImpl, issued: Issued, first: number, short
 
   const reading = !work && documents.length > 0 && !issued.verbatimDocument
   const tabular = reading && single && recordTable(issued.p.history, issued.p.stamps.baseUpto, single, zh)
-  const limit = reading && !tabular ? (zh ? 1050 : 650) : zh ? 420 : 240
+  const chineseBrief = zh && !work && !reading && material.length > 0
+  const briefLimit = chineseBrief ? 720 : zh ? 420 : 240
+  const limit = reading && !tabular ? (zh ? 1050 : 650) : briefLimit
   const size = Math.min(limit, room() * (zh ? 0.45 : 0.3))
   const length = Math.max(1, Math.floor(shorter ? size / 2 : size))
   const ids = issued.verbatimDocument
@@ -138,12 +140,13 @@ async function summaryBrief(s: SessionImpl, issued: Issued, first: number, short
   const focus = () => {
     // A preserved original is useful for verification. A reader opening
     // just the summary still needs the conclusion and its qualifications.
-    if (issued.verbatimDocument)
-      return zh
-        ? '材料 ' + ids + ' 的全文已经保留。' + summaryExcerpt
-        : 'The full text of ' +
-            ids +
-            ' is preserved. In two or three sentences, describe the subject, key facts and actual conclusion. Keep decisive conditions and exceptions. Cite each sentence. A title or filing notice alone is insufficient. Include later corrections, constraints, pending work and approvals separately.'
+    if (chineseBrief) return (ids ? '主要材料为 ' + ids + '。' : '对成篇的参考材料，') + documentBrief
+    if (!zh && issued.verbatimDocument)
+      return (
+        'The full text of ' +
+        ids +
+        ' is preserved. In two or three sentences, describe the subject, key facts and actual conclusion. Keep decisive conditions and exceptions. Cite each sentence. A title or filing notice alone is insufficient. Include later corrections, constraints, pending work and approvals separately.'
+      )
     if (tabular)
       return zh
         ? '材料 ' +
@@ -162,20 +165,23 @@ async function summaryBrief(s: SessionImpl, issued: Issued, first: number, short
             : 'Preserve facts across the main documents ') +
             ids +
             '. Keep exact names and links between entities. For research, give the data sources, methods, comparisons, results and limitations. Keep quantities and exceptions. Use concise sentences, one entry per line. End with its source ID, ignoring internal numbering. Omit headings.'
-    if (zh && !work && material.length) return '有成篇参考资料时，' + summaryExcerpt
     return zh
       ? '按接手顺序写未决目标、最近核实的进度、阻碍和待确认的下一步，保留所需的路径、编号和参数。原文中已保留的要求、操作回执和整份计划不用抄写。未决操作不能重做或报为成功。'
       : 'Give the open goal, last verified progress, blockers and next step, including any approval still needed. Keep the exact paths, identifiers and arguments needed next. Avoid repeating preserved instructions, receipts or whole plans. Never repeat unresolved actions or report them as successful.'
   }
   return [
     focus(),
-    zh
-      ? '仅留底的背景合并为一行，不复述摘要要求。仅写中文，全文限 ' +
+    chineseBrief
+      ? '仅留底的其他背景用一行概括。只写中文，全文限 ' +
         length +
-        ' 字。合并同源事实，每条标 [编号]，只用下列编号。'
-      : 'Use at most one line for incidental background. Omit these instructions. Write plain English in at most ' +
-        length +
-        ' words total. Group related facts. Cite each entry with [n] using only the IDs below.',
+        ' 字。只能使用下列 [编号] 作为出处，忽略材料内部编号。'
+      : zh
+        ? '仅留底的背景合并为一行，不复述摘要要求。仅写中文，全文限 ' +
+          length +
+          ' 字。合并同源事实，每条标 [编号]，只用下列编号。'
+        : 'Use at most one line for incidental background. Omit these instructions. Write plain English in at most ' +
+          length +
+          ' words total. Group related facts. Cite each entry with [n] using only the IDs below.',
     shorter
       ? zh
         ? '上一次生成触及输出上限。用简短条目写出完整摘要，每个主题只保留最重要的事实。'

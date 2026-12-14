@@ -84,7 +84,7 @@ When there is room, a structured summary can keep an entire reference document. 
 
 For a shorter document among several notes, separate its introduction from the text with a blank line. If only one document has an introduction ending in a colon, Core can keep the complete text when the replacement fits and saves space. The introduction and document remain quoted material.
 
-Even when the document is preserved in full, the summary should identify its subject, main facts, conclusion and important qualifications. For a longer document, the summary can follow its sections. Keep separate dates, scopes and exceptions attached to the claims they qualify. Distinguish the content of the document from the instructions about how to reply.
+Even when the document is preserved in full, the summary should identify its subject, main facts, conclusion and important qualifications. A Chinese brief can give three to six main points with their sources. Distinguish proposals from decisions and forecasts from actual results. Keep dates, scopes and exceptions with the claims they qualify. A longer document can follow its original sections. Keep the user's instructions, corrections and pending work separate from the material.
 
 If expanding an earlier summary would exceed the storage, input or request size limit, Core can keep the earlier summary and compact just the newer history. The combined result still has to fit the next request and preserve the required evidence.
 
