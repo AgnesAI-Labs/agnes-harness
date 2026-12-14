@@ -167,7 +167,9 @@ describe('chooseCut', () => {
     expect(pairClosed([u(1), a(2), r(3), a(4)], 0, 2)).toBe(true)
     expect(pairClosed([u(1), a(2), r(3), r(4), a(5)], 0, 2)).toBe(false)
     expect(pairClosed([u(1), a(2), u(3), r(4)], 0, 1)).toBe(false)
-    expect(pairClosed([u(1), a(2), s(3), r(4), a(5)], 0, 1)).toBe(true)
+    // A summary that hid the call ends the look-back; one that did not is read like a user message.
+    expect(pairClosed([u(1), a(2), { ...s(3), hidCall: true }, r(4), a(5)], 0, 1)).toBe(true)
+    expect(pairClosed([u(1), a(2), r(3), s(4), r(5), a(6)], 3, 5)).toBe(false)
     expect(pairClosed([s(1), r(2), a(3)], 0, 1)).toBe(true)
     expect(pairClosed([u(1), a(2), r(3), a(4)], 2, 3)).toBe(false)
   })

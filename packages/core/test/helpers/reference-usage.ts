@@ -136,7 +136,12 @@ export function referenceApplyEvent(
       kind: 'summary',
       event: e,
       pinned: false,
-      masked: { start, end, sourceEventSeqs: e.sourceEventSeqs ?? [] },
+      masked: {
+        start,
+        end,
+        sourceEventSeqs: e.sourceEventSeqs ?? [],
+        hidCall: nodes.slice(i, j + 1).some((n) => n.kind === 'assistant' || n.masked?.hidCall === true),
+      },
     }
     // The summary takes the range's place, so an earlier summary caught inside the range is masked
     // along with everything else and the surface never carries two.

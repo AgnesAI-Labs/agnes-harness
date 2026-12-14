@@ -4,13 +4,16 @@ import type { SessionStart } from '@agnes/protocol'
 /**
  * One node of what the model sees. A `summary` node stands in for the range it masks; the masked
  * rows are still in the ledger, and `masked` records which range and which rows it was built from.
+ * `hidCall` says the range held an assistant message, or a summary that hid one: a result directly
+ * behind this summary then lost its call. Without it the summary reads like any user message, and
+ * such a result still belongs to the assistant before the summary.
  */
 export type SurfaceNode = {
   seq: Seq
   kind: 'user' | 'assistant' | 'tool_result' | 'summary'
   event: Event
   pinned: boolean
-  masked?: { start: Seq; end: Seq; sourceEventSeqs: Seq[] }
+  masked?: { start: Seq; end: Seq; sourceEventSeqs: Seq[]; hidCall?: boolean }
 }
 
 /**
@@ -135,7 +138,12 @@ function applyEvent(
       kind: 'summary',
       event: e,
       pinned: false,
-      masked: { start, end, sourceEventSeqs: e.sourceEventSeqs ?? [] },
+      masked: {
+        start,
+        end,
+        sourceEventSeqs: e.sourceEventSeqs ?? [],
+        hidCall: nodes.slice(i, j + 1).some((n) => n.kind === 'assistant' || n.masked?.hidCall === true),
+      },
     }
     // The summary takes the range's place, so an earlier summary caught inside the range is masked
     // along with everything else and the surface never carries two.
@@ -165,11 +173,12 @@ export function computeSurface(
 
 /**
  * Whether masking `surface[i..j]` keeps every tool call and its results on the same side. A result's
- * owner is read by position: the nearest assistant before it, looking back past results and users
- * (a batch's refused results and the runtime_context note written between them). The look-back
- * stops at a summary, because whatever call sat beyond it is already masked; such a result is an
- * orphan already and may be masked freely. The range may not start on a result, and the node after
- * it may not be a result, which would otherwise sit right behind the summary with no call before it.
+ * owner is read by position, as the request pairs it: the nearest assistant before it, looking back
+ * past results and users (a batch's refused results and the runtime_context note written between
+ * them). A summary is sent as a user message, so the look-back passes it too, unless the summary hid
+ * the call itself (`masked.hidCall`); such a result is an orphan already and may be masked freely.
+ * The range may not start on a result, and the node after it may not be a result, which would
+ * otherwise sit right behind the summary with no call before it.
  * Call ids are deliberately not read: a surface restored from a checkpoint, or a fork child reading
  * its parent's prefix, has the positions but not the ledger state that attributes calls.
  */
@@ -179,7 +188,7 @@ export function pairClosed(surface: readonly SurfaceNode[], i: number, j: number
   for (let k = 0; k < surface.length; k++) {
     const kind = surface[k]?.kind
     if (kind === 'assistant') owner = k
-    else if (kind === 'summary') owner = -1
+    else if (kind === 'summary' && surface[k]?.masked?.hidCall) owner = -1
     else if (kind === 'tool_result' && owner >= 0 && (k >= i && k <= j) !== (owner >= i && owner <= j))
       return false
   }

@@ -37,6 +37,8 @@ export type SurfaceNode = {
   /** Distinguishes actual input from automatic runtime notes on user/message nodes. */
   messageKind?: 'prompt' | 'steer' | 'follow_up' | 'context' | 'task' | 'notice'
   tokensEstimate?: number
+  /** On a summary: its range held an assistant message, so a result right after it has no call. */
+  hidCall?: boolean
 }
 export type ReadonlyRequestView = {
   readonly model: string

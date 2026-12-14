@@ -295,6 +295,7 @@ export function hookSurface(
         ? { messageKind: (node.event.data as import('@agnes/protocol').UserMessage).kind ?? 'prompt' }
         : {}),
       ...(node.pinned ? { pinned: true } : {}),
+      ...(node.masked?.hidCall ? { hidCall: true } : {}),
       tokensEstimate: nodeTokens(node, argsTokens),
     }
   })

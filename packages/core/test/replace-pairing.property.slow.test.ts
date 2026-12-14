@@ -238,13 +238,12 @@ function mint(
 
 const subset = <T>(a: Set<T>, b: Set<T>) => [...a].every((x) => b.has(x))
 
-/** The owner by position: back from the result past results and users, stopping at a summary. */
+/**
+ * The owner by position, as `wirePairing` reads it on the request: back from the result past results
+ * and user-role messages to the nearest assistant. A summary is sent in the user role.
+ */
 function positionalOwner(surface: readonly SurfaceNode[], k: number): Seq | undefined {
-  for (let m = k - 1; m >= 0; m--) {
-    const kind = surface[m]?.kind
-    if (kind === 'assistant') return surface[m]?.seq
-    if (kind === 'summary') return undefined
-  }
+  for (let m = k - 1; m >= 0; m--) if (surface[m]?.kind === 'assistant') return surface[m]?.seq
   return undefined
 }
 
@@ -276,6 +275,7 @@ describe('replace pairing property', () => {
       oldAccepted: 0,
       oldOnlyUnsafe: 0,
       oldOnlyPreexistingOrphanNext: 0,
+      oldOnlyInsideBatch: 0,
       newOnly: 0,
       withBroken: 0,
       pinnedRefusals: 0,
@@ -327,15 +327,18 @@ describe('replace pairing property', () => {
           // Completeness on clean surfaces: every safe range that does not start on a result passes.
           if (before.size === 0 && safe && surface[i]?.kind !== 'tool_result' && !accepted)
             expect.fail(`(e) ${where()}`)
-          // (c) Old-accepted, new-rejected ranges are unsafe, or stop just before a result that was
-          // already an orphan.
+          // (c) Old-accepted, new-rejected ranges are unsafe, or stop just before a result: one that
+          // was already an orphan, or one whose call is before the range, where the summary would
+          // land inside the batch. No write path puts a summary there, and the request builder does
+          // not move one out of a batch the way it moves a note.
           if (legacy && !accepted) {
             if (pinnedInRange) counts.pinnedRefusals++
             else if (!noNewBroken || newCallOrphans.length > 0) counts.oldOnlyUnsafe++
             else {
               const next = surface[j + 1]
-              if (next?.kind !== 'tool_result' || !before.has(next.seq)) expect.fail(`(c) ${where()}`)
-              counts.oldOnlyPreexistingOrphanNext++
+              if (next?.kind !== 'tool_result') expect.fail(`(c) ${where()}`)
+              if (before.has(next.seq)) counts.oldOnlyPreexistingOrphanNext++
+              else counts.oldOnlyInsideBatch++
             }
           }
           if (accepted && !legacy) counts.newOnly++
@@ -370,6 +373,7 @@ describe('replace pairing property', () => {
     // The generator has to reach every class the rules disagree on, or the properties are vacuous.
     expect(counts.oldOnlyUnsafe).toBeGreaterThan(0)
     expect(counts.oldOnlyPreexistingOrphanNext).toBeGreaterThan(0)
+    expect(counts.oldOnlyInsideBatch).toBeGreaterThan(0)
     expect(counts.newOnly).toBeGreaterThan(0)
     expect(counts.withBroken).toBeGreaterThan(0)
     expect(counts.pinnedRefusals).toBeGreaterThan(0)

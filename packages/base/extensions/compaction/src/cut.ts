@@ -34,8 +34,8 @@ function turnStart(nodes: readonly SurfaceNode[], from: number): number {
 /**
  * Whether masking `nodes[i..j]` keeps every tool call and its results on the same side, judged by
  * position exactly as core judges a replace: a result belongs to the nearest assistant before it,
- * looking back past results and users and stopping at a summary. The range may not start on a
- * result, and the node after it may not be one. Proposing only ranges this accepts is what keeps
+ * looking back past results and users, and past a summary unless it hid the call (`hidCall`). The
+ * range may not start on a result, and the node after it may not be one. Proposing only ranges this accepts is what keeps
  * core from refusing the plan.
  */
 export function pairClosed(nodes: readonly SurfaceNode[], i: number, j: number): boolean {
@@ -44,7 +44,7 @@ export function pairClosed(nodes: readonly SurfaceNode[], i: number, j: number):
   for (let k = 0; k < nodes.length; k++) {
     const type = nodes[k]?.type
     if (type === 'assistant/message') owner = k
-    else if (type === 'summary') owner = -1
+    else if (type === 'summary' && nodes[k]?.hidCall) owner = -1
     else if (type === 'tool/result' && owner >= 0 && (k >= i && k <= j) !== (owner >= i && owner <= j))
       return false
   }

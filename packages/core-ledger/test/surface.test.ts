@@ -323,7 +323,7 @@ describe('surface', () => {
       [6, 'summary'],
       [4, 'assistant'],
     ])
-    expect(after2[0]?.masked).toEqual({ start: 5, end: 3, sourceEventSeqs: [5, 3] })
+    expect(after2[0]?.masked).toEqual({ start: 5, end: 3, sourceEventSeqs: [5, 3], hidCall: true })
     // The summary sits where the range sat, not at the end of the surface.
     expect(after1[0]?.seq).toBe(5)
   })
@@ -438,12 +438,12 @@ describe('surface', () => {
         'assistant',
         'user',
       ])
-      // The stranded result's owner does not resolve: the scan stops at the summary.
+      // The stranded result's owner does not resolve: the summary hid its call.
       expect(judge(all, earlier.seq, 4)).not.toThrow()
       expect(judge(all, earlier.seq, 5)).not.toThrow()
     })
 
-    it('does not look past a summary for an owner', () => {
+    it('does not look past a summary that hid the call for an owner', () => {
       // [u, a, S, r]: the result's real call is masked; the assistant before the summary is not it.
       seq = 0
       const events = [user('u'), asst('a'), user('u2'), asst('b'), res('t1'), asst('c')]
@@ -456,6 +456,33 @@ describe('surface', () => {
       expect(surface.map((n) => n.kind)).toEqual(['user', 'assistant', 'summary', 'tool_result', 'assistant'])
       // Masking [u, a] would split a from the result if ownership were read across the summary.
       expect(pairClosed(surface, 0, 1)).toBe(true)
+    })
+
+    it('looks past a summary that hid no call, as the request does', () => {
+      // An old ledger masked only the note inside a batch: [u, a, r, S, r, a]. The summary is sent
+      // as a user message, so the second result still answers the first assistant's call.
+      seq = 0
+      const events = [user('u'), asst('a'), res('t1'), user('note'), res('t2'), asst('b'), user('u2')]
+      const earlier = ev(
+        'assistant/message',
+        { content: [{ type: 'text', text: 'sum' }], stopReason: 'end_turn' },
+        { surfaceOp: { op: 'replace', start: 4, end: 4 }, sourceEventSeqs: [4] },
+      )
+      const all = [...events, earlier]
+      const surface = computeSurface(all, {})
+      expect(surface.map((n) => n.kind)).toEqual([
+        'user',
+        'assistant',
+        'tool_result',
+        'summary',
+        'tool_result',
+        'assistant',
+        'user',
+      ])
+      expect(surface[3]?.masked?.hidCall).toBe(false)
+      // Masking [S, r, a] would leave the first assistant's second call without its result.
+      expect(judge(all, earlier.seq, 6)).toThrow(SPLIT)
+      expect(pairClosed(surface, 1, 5)).toBe(true)
     })
   })
 

@@ -121,6 +121,7 @@ describe('base and core agree on replace pairing', () => {
         seq: n.seq,
         type: HOOK_TYPE[n.kind],
         ...(n.pinned ? { pinned: true } : {}),
+        ...(n.masked?.hidCall ? { hidCall: true } : {}),
         tokensEstimate: 50 + Math.floor(rand() * 450),
       }))
       if (hook.some((n) => n.pinned)) pinned++
