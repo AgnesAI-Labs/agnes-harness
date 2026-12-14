@@ -62,6 +62,8 @@ async function claimHandoffs(s: SessionImpl, keys: Set<string>) {
   })
 }
 
+const APPROVAL_NOTICE_DELAY_MS = 2000
+
 /** A print client closes on the first turn/end. Join this turn's children before committing that row. */
 export async function waitForChildHandoff(
   s: SessionImpl,
@@ -89,6 +91,9 @@ export async function waitForChildHandoff(
   // gate waits; recheck the remaining children inside the original deadline.
   const stream = supportsChildEvents(storage) ? new ChildEventStream(storage) : undefined
   const notifiedRevision = new Map<string, number>()
+  // A child enters waiting_approval before its decision is requested, and an approval the session
+  // settles by itself leaves that state again within moments. Only one that lasts is reported.
+  const approvalSeen = new Map<string, { revision: number; at: number }>()
   while (!signal.aborted) {
     let wake!: () => void
     const notified = new Promise<void>((resolve) => {
@@ -108,7 +113,17 @@ export async function waitForChildHandoff(
       const current = (await storage.listByParent(s.key))
         .filter((row) => keys.has(row.childKey))
         .map((row) => ({ ...row }))
+      let settling = false
       for (const row of current) {
+        if (row.state === 'waiting_approval') {
+          const seen = approvalSeen.get(row.childKey)
+          if (seen?.revision !== row.stateRevision)
+            approvalSeen.set(row.childKey, { revision: row.stateRevision, at: Date.now() })
+          if (Date.now() - (approvalSeen.get(row.childKey)?.at ?? 0) < APPROVAL_NOTICE_DELAY_MS) {
+            settling = true
+            continue
+          }
+        }
         if (
           (row.state === 'waiting_approval' || row.state === 'paused' || row.state === 'disconnected') &&
           notifiedRevision.get(row.childKey) !== row.stateRevision
@@ -118,7 +133,10 @@ export async function waitForChildHandoff(
         }
       }
       if (await claimHandoffs(s, keys)) return 'claimed'
-      if (!current.some((row) => ['creating', 'ready', 'running', 'cancelling'].includes(row.state))) {
+      if (
+        !settling &&
+        !current.some((row) => ['creating', 'ready', 'running', 'cancelling'].includes(row.state))
+      ) {
         // The child may have committed its state just before the live notice reached the inbox.
         await recoverChildCompletions(s, undefined, current)
         if (await claimHandoffs(s, keys)) return 'claimed'

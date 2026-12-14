@@ -41,7 +41,10 @@ export function primaryPriceGate(
   const frozen = quote && canonicalJson(quote.pricing)
   return async (attempt, transport) => {
     const checkPrice = () => {
-      if (!quote && !attempt.pricing && typeof s.d.provider.catalogPricing !== 'function') return
+      // Nothing was held for a model no one has a price for, so there is no price to recheck.
+      const catalogue = s.d.provider.catalogPricing
+      if (!quote && (catalogue ? !catalogue.call(s.d.provider, wire.route, wire.model) : !attempt.pricing))
+        return
       if (
         !quote ||
         attempt.route !== wire.route ||

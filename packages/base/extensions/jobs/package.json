@@ -25,7 +25,8 @@
             "shutdown",
             "context",
             "turn_stopping"
-          ]
+          ],
+          "subagent": true
         },
         "metadata": {
           "displayName": "Background jobs",

@@ -61,6 +61,14 @@ export function reservationQuote(
   const hasCatalogPricing = typeof s.d.provider.catalogPricing === 'function'
   if (hasCatalogPricing || opts.backgroundSummary || opts.syncSummary || opts.takeover) {
     const price = s.d.provider.catalogPricing?.(target.route, target.model)
+    // A model the deployment has no price for cannot be charged to a tree, so an ordinary request
+    // holds nothing against it. A hard cap was refused above; a summary still needs its price.
+    const ordinary = !(opts.backgroundSummary || opts.syncSummary || opts.takeover)
+    if (!price && ordinary && hardCap === undefined && model) {
+      return complete
+        ? { upper: 0, maxTokens: Math.min(opts.maxOutputTokens ?? Infinity, model.maxTokens) }
+        : { upper: 0 }
+    }
     if (!price || !model || !Number.isSafeInteger(model.maxTokens) || model.maxTokens <= 0) return
     const pricing = structuredClone(price)
     try {
