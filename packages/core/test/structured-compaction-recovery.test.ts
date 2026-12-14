@@ -425,6 +425,7 @@ it.each([
   'dense dialogue',
   'dense manual',
   'dense manual narrowed',
+  'dense manual longer history',
   'dense manual rejected',
   'rejected request',
   'rejected alternatives',
@@ -434,7 +435,8 @@ it.each([
   const repeat = pressure === 'rejected alternatives'
   const manual = pressure.startsWith('dense manual')
   const rejected = pressure === 'dense manual rejected'
-  const narrowed = pressure === 'dense manual narrowed'
+  const narrowTurns =
+    pressure === 'dense manual longer history' ? 54 : pressure === 'dense manual narrowed' ? 38 : undefined
   const dialogue = pressure === 'dense dialogue' || manual
   const dense = pressure.startsWith('dense ')
   const single = pressure.startsWith('only range')
@@ -442,12 +444,13 @@ it.each([
   const { session, log, fake, provider } = await fixture(scripts)
   provider.models = () => [record({ contextWindow: 128_000 })]
   const notes: string[] = []
-  for (let i = 1; i <= (narrowed ? 38 : dialogue ? 32 : dense ? 14 : single ? 1 : 4); i++) {
+  const turns = narrowTurns ?? (dialogue ? 32 : dense ? 14 : single ? 1 : 4)
+  for (let i = 1; i <= turns; i++) {
     const text =
       dialogue && i === 2
         ? '配送上限为50件。更正：配送上限从50件改为30件。禁止直接发货。'
-        : Array.from({ length: narrowed ? 5 : 7 }, (_, n) => `仓库${i}的第${n + 1}笔款项需核对。`).join(
-            narrowed || (manual && !rejected && i % 3 === 0) ? '\n' : '',
+        : Array.from({ length: narrowTurns ? 5 : 7 }, (_, n) => `仓库${i}的第${n + 1}笔款项需核对。`).join(
+            narrowTurns || (manual && !rejected && i % 3 === 0) ? '\n' : '',
           )
     notes.push(text)
     scripts.push(textTurn(oldReply))

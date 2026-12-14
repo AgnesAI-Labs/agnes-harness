@@ -110,7 +110,7 @@ If a paid draft cannot be used, a fallback excerpt can rebuild its approved sent
 
 If an ordinary manual summary is rejected for invalid output, the excerpt can use spare space in its existing batch for lookup references. Only originals approved for both attempts qualify. These references can help verify an earlier reply. They do not make the rejected draft usable or the excerpt complete.
 
-For a manual request without custom instructions, the default engine can estimate the full citation table before generating a summary. If it would exceed a single record, Core prefers a shorter range ending at a completed turn. The remaining messages stay visible. If the estimate rules out every better range, Core can still try a viable original proposal.
+For a manual request without custom instructions, the default engine can estimate the full citation table before generating a summary. If it would exceed a single record, Core looks for shorter ranges at completed turns. This keeps a question and its reply together. The remaining messages stay visible. If the estimate rules out every better range, Core can still try a viable original proposal.
 
 ### Checking a source
 

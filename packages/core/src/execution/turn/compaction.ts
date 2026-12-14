@@ -649,18 +649,13 @@ function structuredCandidates(s: SessionImpl, p: Planning, initial: Attempt, pre
     if (unchangedSummary && failure.detail?.recovery === 'window') throw unchangedSummary
     throw failure
   }
-  return { automatic, prior, prepare, finish, closedOnly: () => preferCitations && !!fallback }
+  return { automatic, prior, prepare, finish }
 }
 
 async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attempt, offer?: CutOffer) {
   const { from, end, through, subrange, completedEnds, nextCut, smallerCut, expand, preferCitations } =
     compactionCuts(s, p, initial, offer)
-  const { automatic, prior, prepare, finish, closedOnly } = structuredCandidates(
-    s,
-    p,
-    initial,
-    preferCitations,
-  )
+  const { automatic, prior, prepare, finish } = structuredCandidates(s, p, initial, preferCitations)
   const expected = (err: unknown): err is CoreError =>
     err instanceof CoreError && (err.code === 'E_BUDGET' || err.code === 'E_ENVELOPE')
   // Compare projections before dispatch, never after a paid draft that a
@@ -772,9 +767,7 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
       const mid = Math.floor((lo + hi) / 2)
       const attempt = subrange(...cuts[mid]!)
       let direction: string | undefined
-      // A viable fallback can first appear midway through the search. From
-      // that point a manual alternative must end on a complete turn.
-      if (attempt && (!closedOnly() || completedEnds().has(attempt.replace.end))) {
+      if (attempt) {
         try {
           if (probes + 2 > limit) return await prepare(attempt)
           return await compare(
@@ -793,7 +786,12 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
   }
   const shorten = (start: number, limit: number) => {
     const cuts: [number, number][] = []
+    // Search the actual completed turns. Halving a mixed list can land
+    // between a question and its answer and halve the range again without
+    // measuring any legal alternative.
+    const closed = preferCitations ? completedEnds() : undefined
     for (let i = start; i <= limit; i++) {
+      if (closed && !closed.has(p.surface[i]!.seq)) continue
       const kept = p.surface[i + 1]?.kind
       if (kept === 'user' || kept === 'assistant') cuts.push([start, i])
     }
