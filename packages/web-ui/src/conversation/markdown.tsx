@@ -11,6 +11,7 @@ import {
   useState,
 } from 'react'
 import { fallbackT, type Translate } from '../locales/index.js'
+import { Disclosure } from '../ui/disclosure.js'
 import {
   decodeMarkdownEntities,
   escapeMarkdownHtml,
@@ -25,6 +26,7 @@ import {
   RevealText,
 } from './markdown-reveal.js'
 import { useMarkdownSnapshot } from './markdown-snapshot.js'
+import { MermaidFrame } from './mermaid-frame.js'
 
 /** One React-owned Markdown subtree; the Web legacy DOM renderer never receives this root. */
 export interface ConversationMarkdownProps {
@@ -44,7 +46,7 @@ export interface ConversationMarkdownProps {
 }
 
 const Callbacks = createContext<
-  Pick<ConversationMarkdownProps, 'onCopy' | 'onFragment' | 'onRelease' | 'syntax' | 't'>
+  Pick<ConversationMarkdownProps, 'onCopy' | 'onFragment' | 'onRelease' | 'syntax' | 'theme' | 't'>
 >({})
 const dompurifyConfig = { ADD_ATTR: ['key'] }
 
@@ -89,8 +91,11 @@ function Link({ children, title, ...props }: ComponentProps) {
 }
 
 function CodeBlock({ children, domNode }: ComponentProps) {
-  const { onCopy: writeCode, onRelease, syntax, t = fallbackT } = useContext(Callbacks)
-  const node = domNode as { children?: Array<{ name?: string; attribs?: Record<string, string> }> }
+  const { onCopy: writeCode, onRelease, syntax, theme = 'light', t = fallbackT } = useContext(Callbacks)
+  const node = domNode as {
+    attribs?: Record<string, string>
+    children?: Array<{ name?: string; attribs?: Record<string, string> }>
+  }
   const label =
     node.children
       ?.find((child) => child.name === 'code')
@@ -100,6 +105,14 @@ function CodeBlock({ children, domNode }: ComponentProps) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const mounted = useRef(true)
   const [state, setState] = useState<'idle' | 'success' | 'failure'>('idle')
+  const [diagramFailed, setDiagramFailed] = useState(false)
+  const diagram = label.toLowerCase() === 'mermaid' && node.attribs?.['data-mermaid-closed'] === 'true'
+  const [diagramSource, setDiagramSource] = useState<string>()
+  useLayoutEffect(() => {
+    // The reveal renderer owns text leaves. Read the committed code just as copying does,
+    // rather than trying to decode its internal animation representation.
+    setDiagramSource(diagram ? (codeRef.current?.textContent ?? '') : undefined)
+  })
   useEffect(() => {
     mounted.current = true
     return () => {
@@ -140,7 +153,22 @@ function CodeBlock({ children, domNode }: ComponentProps) {
               : t('markdown.copy')}
         </button>
       </div>
-      <pre ref={codeRef}>{children}</pre>
+      {diagram ? (
+        <>
+          {diagramSource !== undefined ? (
+            <MermaidFrame source={diagramSource} theme={theme} t={t} onFailure={setDiagramFailed} />
+          ) : null}
+          <Disclosure
+            className="mermaid-source"
+            summary={t('markdown.diagramSource')}
+            open={diagramFailed || undefined}
+          >
+            <pre ref={codeRef}>{children}</pre>
+          </Disclosure>
+        </>
+      ) : (
+        <pre ref={codeRef}>{children}</pre>
+      )}
     </div>
   )
 }
@@ -198,7 +226,7 @@ export const ConversationMarkdown = memo(function ConversationMarkdown({
           let codeIndex = 0
           // Renderer keys normally count every inline node. A late reference would remount an
           // unchanged later code control. Key emitted code blocks by their own ordinal instead.
-          const keyed = html.replace(/<pre>/g, () => `<pre key="agnes-code-${codeIndex++}">`)
+          const keyed = html.replace(/<pre(?=[\s>])/g, () => `<pre key="agnes-code-${codeIndex++}"`)
           return planMarkdownReveal(
             keyed,
             shown.source,
@@ -216,6 +244,18 @@ export const ConversationMarkdown = memo(function ConversationMarkdown({
           return `<${tag}${scope}${align}>${this.parser.parseInline(token.tokens)}</${tag}>`
         },
         code(token) {
+          if (token.lang?.trim().toLowerCase() === 'mermaid') {
+            const lines = token.raw.trimEnd().split('\n')
+            const opening = /^\s*(`{3,}|~{3,})/.exec(lines[0] ?? '')?.[1]
+            const ending = /^\s*(`{3,}|~{3,})\s*$/.exec(lines.at(-1) ?? '')?.[1]
+            const closed =
+              !!opening &&
+              !!ending &&
+              lines.length > 1 &&
+              opening[0] === ending[0] &&
+              ending.length >= opening.length
+            return `<pre data-mermaid-closed="${closed}"><code data-block="true" data-lang="mermaid">${escapeMarkdownHtml(token.text)}</code></pre>\n`
+          }
           if (syntax !== 'immediate') return false
           const lang = token.lang ? ` data-lang="${escapeMarkdownHtml(token.lang)}"` : ''
           return `<pre><code data-block="true"${lang}>${escapeMarkdownHtml(token.text)}</code></pre>\n`
@@ -248,8 +288,8 @@ export const ConversationMarkdown = memo(function ConversationMarkdown({
     [protectedSource, shown, syntax],
   )
   const callbacks = useMemo(
-    () => ({ onCopy, onFragment, onRelease, syntax, t }),
-    [onCopy, onFragment, onRelease, syntax, t],
+    () => ({ onCopy, onFragment, onRelease, syntax, theme, t }),
+    [onCopy, onFragment, onRelease, syntax, theme, t],
   )
   const stream = useMemo(
     () => ({ hasNextChunk: shown.streaming && syntax === 'streaming', enableAnimation: false }),

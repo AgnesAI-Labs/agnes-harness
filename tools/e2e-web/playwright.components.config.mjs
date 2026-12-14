@@ -10,6 +10,7 @@ export default defineConfig({
   testMatch: [
     '**/web-server/test/deliverable-previews.spec.ts',
     '**/web-server/test/pdf-preview.spec.ts',
+    '**/web-server/test/mermaid-preview.spec.ts',
     '**/web-ui/test/button-contrast.spec.ts',
     '**/web-ui/test/primitives.spec.ts',
     '**/web-ui/test/switch.spec.ts',

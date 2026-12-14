@@ -2,6 +2,15 @@
   "scope": "External dependencies directly used by product runtime or optional integration paths.",
   "packages": [
     {
+      "name": "mermaid",
+      "version": "11.17.2",
+      "license": "MIT",
+      "source": "https://github.com/mermaid-js/mermaid",
+      "purpose": "Render conversation diagrams in a lazy offline sandbox document.",
+      "rationale": "Reuse the already locked Mermaid version while isolating authored syntax from session data, navigation and network access.",
+      "consumers": ["packages/web-ui"]
+    },
+    {
       "name": "esbuild",
       "version": "0.28.2",
       "license": "MIT",
