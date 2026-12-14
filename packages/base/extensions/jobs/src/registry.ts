@@ -244,13 +244,22 @@ export class ShellJobs {
     if (prior) return copy(this.get(ctx, prior))
     const mark = `AGH_FG_${randomUUID().slice(0, 8)}:`
     const posix = shell ? shell !== 'pwsh' : ctx.platform.shell === 'posix'
-    const argv = oneShotArgv(command, shell, posix)
+    // Models write bash. A one-shot command uses the same interpreter as the persistent path, and
+    // falls back to sh only where bash is not installed.
+    const preferBash = !shell && posix
+    const argv = preferBash ? shellArgv('bash', false) : oneShotArgv(command, shell, posix)
     const body = posix ? oneShotScript(command, mark) : undefined
     // A sealed launch may execute before open returns. Admit the job before sending its script.
     const releaseSlot = this.capacity.reserve(this.table(ctx), 1)
     let handle: SandboxProcess
     try {
-      handle = await this.open(ctx, argv, cwd, undefined, body)
+      try {
+        handle = await this.open(ctx, argv, cwd, undefined, body)
+      } catch (error) {
+        // A missing executable never ran the script, so starting again with sh is safe.
+        if (!preferBash || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        handle = await this.open(ctx, oneShotArgv(command, shell, posix), cwd, undefined, body)
+      }
     } finally {
       releaseSlot()
     }
