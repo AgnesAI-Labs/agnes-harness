@@ -335,13 +335,48 @@ export function judge(a: Run, b: Run, baseline?: Run): Row[] {
       'Memory index built by A, opened by B (B run with --peer <A out>)',
     ),
   )
-  const history = fullSame('history-search.jsonl')
+  // session_search may add hits (for example, compacted summaries); every hit A returned must still
+  // appear in B, in the same relative order. Exact equality is reported for information.
+  const historyKept = (() => {
+    const x = a.full.get('history-search.jsonl')
+    const y = b.full.get('history-search.jsonl')
+    if (!x || !y) return undefined
+    const parse = (buf: Buffer) =>
+      new Map(
+        buf
+          .toString('utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { id: string; items: Record<string, unknown>[] })
+          .map((page) => [page.id, page.items.map((item) => JSON.stringify(item))] as const),
+      )
+    const pa = parse(x)
+    const pb = parse(y)
+    const lost: string[] = []
+    let added = 0
+    for (const [id, itemsA] of pa) {
+      const itemsB = pb.get(id) ?? []
+      let at = 0
+      for (const item of itemsA) {
+        const found = itemsB.indexOf(item, at)
+        if (found < 0) {
+          lost.push(id)
+          break
+        }
+        at = found + 1
+      }
+      added += Math.max(0, itemsB.length - itemsA.length)
+    }
+    return { ok: lost.length === 0, lost, added, same: x.equals(y) }
+  })()
   rows.push(
     rowOf(
-      'History session_search full pages unchanged',
+      'History session_search: every A hit kept, same relative order',
       'hard',
-      history,
-      `history-search ${String(history ?? 'missing')}`,
+      historyKept?.ok,
+      historyKept
+        ? `pages losing or reordering A hits: ${historyKept.lost.join(', ') || 'none'}; hits added in B: ${historyKept.added}; byte-identical: ${historyKept.same}`
+        : 'history-search missing',
     ),
   )
   const kernelA = pairs.A
