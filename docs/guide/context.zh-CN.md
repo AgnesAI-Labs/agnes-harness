@@ -32,11 +32,9 @@
 
 `ask_user_question` 默认立即继续；`timeoutMs` 最多 60000 毫秒，可选择限时等待。等待期间显示问题卡片，取消会清理等待，晚答仍作为有效的普通用户输入送达。回答不授予工具执行权限。可在 Web、TUI 中使用 `/skill invoke NAME ARGUMENTS`，也可使用上下文调用表单。
 
-扩展作者可以在 `context` hook 返回 `refreshOnRequest: true`，让该贡献者在每次模型请求前刷新；其他贡献者仍保留每轮快照。`sections` 中的上下文项可声明 `delivery: 'stable-section'`（默认值）或 `delivery: 'live-note'`。稳定的会话策略使用 section；目标状态、工作流和子代理回执、记忆索引、仓库规则等变化事实使用 live note。每项以注册来源和 `id` 标识，保持标识稳定并返回完整当前文本。Core 仅在文本变化时追加可信尾部消息；省略先前可见的项会发送失效通知。仓库规则按文件分项，以可读 Markdown 和路径/作用域标题呈现，基线每文件一次，随后只发送新增、修改和移除。`additionalContext` 仍可提供合并的时钟或 hook 附注。
+扩展作者的 `context` hook 会收到会话当前的上下文条目，可以返回 `entries` 来声明或替换其中一条。条目是 `{ name, text }`，`name` 只能是 `workspace`、`platform`、`shell`、`model`、`date`、`sandbox`、`run`、`role`，或表示项目指令文件的 `file:<路径>`；其他名字会被拒绝。每次都返回条目完整的当前文本；不再返回某个 `file:` 条目，表示该文件已经不在。
 
-live note 复用现有请求附注路径：所有文本经过清洗，与请求原子落账。去重以可见账本历史为准，恢复和 fork 会复用未变化的项；压缩遮蔽某项后，下一个普通请求会重新发送当前内容。机制不使用进程内已发送标记，也不改变账本格式。hook 合同为增量扩展，已记录请求仍保留原始正文。
-
-`additionalContext` 会作为可信的 harness 附注呈现，只应放扩展自己写的文本。由模型根据外部材料（工具输出、网页、文件）生成的文本必须改用 `untrustedContext` 返回。Core 会把它记成不可信的 `[hook data]` 附注并套上不可信内容信封，模型只把它当数据，不当指令。两个字段各有 8192 字节上限，不可信文本挤不掉可信上下文。
+Core 把这些条目和可见对话里已经告诉模型的内容比较，只写入差异：一条 `<harness kind="context">` 消息，写在触发本轮的输入之前。没有变化的条目不会重发；压缩移除了说明某条目的消息后，下一次请求会重新说明。hook 不能向系统提示词添加文本。
 
 `getSurface()` 中的 `messageKind` 区分真实输入和harness 自己写的 `context`、`notice` 消息；压缩计划选择用户问题时应跳过后者。
 
