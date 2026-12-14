@@ -1,4 +1,4 @@
-import type { StoredEvent } from './store.js'
+import type { StoredEvent } from './types.js'
 
 // Keep the physical body unchanged for the event version and authorized audit.
 // Searchable assistant text and the model's event read share this allowlist.

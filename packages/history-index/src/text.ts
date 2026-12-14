@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { HistoryIndexError } from './errors.js'
-import type { HistoryQuery } from './store.js'
+import type { HistoryQuery } from './types.js'
 export const HISTORY_PAGE_SIZE = 20
 export const HISTORY_PAGE_MAX = 50
 export const HISTORY_FETCH_CAP = 400

@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { type ProjectionInput, physicalProjectionHash } from './ledger.js'
 import type { HistoryView } from './recall.js'
-import type { HistoryItem, HistoryPage, HistoryQuery, HistoryRow } from './store.js'
 import { HISTORY_TEXT_MAX, type TextBlock } from './text.js'
+import type { HistoryItem, HistoryPage, HistoryQuery, HistoryRow } from './types.js'
 
 type SourceText = TextBlock & { block: number }
 type Passage = { digest: string; blocks: SourceText[] }

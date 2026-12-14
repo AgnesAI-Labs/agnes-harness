@@ -4,8 +4,8 @@ import { cjkPartial } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
 import type { ProjectionInput, SessionBasis } from './ledger.js'
 import type { PhysicalOwner } from './passages.js'
-import type { HistoryPage, HistoryQuery, HistoryRow } from './store.js'
 import { HISTORY_FETCH_CAP, projectionHash } from './text.js'
+import type { HistoryPage, HistoryQuery, HistoryRow } from './types.js'
 
 function excerpt(text: string, words: string[]) {
   const lower = text.toLowerCase()
@@ -87,15 +87,20 @@ export function recallEvents(
       ORDER BY e.derived,rank,e.session_id,e.seq LIMIT ?`
     return db.prepare(sql).all(match, ...params, HISTORY_FETCH_CAP + 1) as Row[]
   }
-  // Han characters that form no bigram match the raw text. The LIKE group is parenthesised so its ORs
-  // cannot bypass the visibility filter, which applies before the limit; newest-indexed rows come first.
+  // Match the isolated Han characters in one pass over each event. Preserve LIKE's NUL boundary.
   const singles = (chars: string[]): Row[] => {
     if (!chars.length) return []
+    const match = new RegExp(`[${chars.join('')}]`, 'u')
+    db.function('history_single_han', { deterministic: true }, (text) => {
+      if (typeof text !== 'string') return 0
+      const found = match.exec(text)
+      return found && text.lastIndexOf('\0', found.index) < 0 ? 1 : 0
+    })
     const sql = `SELECT ${columns}
-      FROM docs e JOIN sessions s ON s.session_id=e.session_id
-      WHERE (${chars.map(() => 'e.text LIKE ?').join(' OR ')}) AND e.seq>=1 AND ${where}
+      FROM docs e CROSS JOIN sessions s ON s.session_id=e.session_id
+      WHERE e.seq>=1 AND history_single_han(e.text)=1 AND ${where}
       ORDER BY e.derived,e.rowid DESC LIMIT ?`
-    return db.prepare(sql).all(...chars.map((char) => `%${char}%`), ...params, HISTORY_FETCH_CAP + 1) as Row[]
+    return db.prepare(sql).all(...params, HISTORY_FETCH_CAP + 1) as Row[]
   }
   // Reading the generation first pins a WAL snapshot for every channel, the snippets and the backfill status.
   const ownsSnapshot = !db.isTransaction

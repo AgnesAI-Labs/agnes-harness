@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { backfillCjk } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
-import { physicalProjectionHash, SourceWatch, sourceStamp, withLegacyIdentities } from './ledger.js'
+import { LegacyIdentities, physicalProjectionHash, SourceWatch, sourceStamp, visibility } from './ledger.js'
 import { eventPage, type PhysicalOwner, SearchPassages } from './passages.js'
 import { type HistoryView, inHistoryView, recallEvents } from './recall.js'
 import { DIRECTORY_APPLICATION_ID, EXPLICIT_APPLICATION_ID, prepareSchema } from './schema.js'
@@ -19,86 +19,20 @@ import {
   likeContains,
 } from './text.js'
 
-export type HistoryAccess =
-  | { kind: 'caller'; self: string; workspace: string; principal: string }
-  | { kind: 'local'; principal: string; workspaces?: readonly string[] }
+import type {
+  EventTrace,
+  HistoryAccess,
+  HistoryItem,
+  HistoryPage,
+  HistoryQuery,
+  HistoryRow,
+  LineageNode,
+  SessionTrace,
+  StoredEvent,
+  StoredSession,
+} from './types.js'
 
-export type HistoryRow = {
-  sessionId: string
-  title: string
-  workspace: string
-  ts: string
-  seq?: number
-  type?: string
-}
-
-export type HistoryItem = HistoryRow & {
-  snippet: string
-  group?: 'events' | 'wording' | 'derived' | 'inbox'
-  /** The literal, unhighlighted snippet occupies exactly this UTF-8 range in the text block. */
-  sourceSpan?: { block: number; startByte: number; endByte: number }
-}
-
-export type HistoryPage = {
-  items: HistoryItem[]
-  partial?: boolean
-  next?: string
-  truncated: boolean
-  generation: number
-}
-
-export type HistoryQuery = {
-  workspaceMatch?: 'exact' | 'contains'
-  access: HistoryAccess
-  kind: 'search' | 'list' | 'recall'
-  query: string
-  title: string
-  workspace: string
-  sessionId: string
-  omitSelf: boolean
-  /** When omitting the caller, still match original events replaced by compaction on this lane. */
-  compactedSelfLane?: string
-  /** Optional presentation only for the active session tool. Not used for cursor queries. */
-  eventTurn?: number
-  beforeSeq?: number
-  /** Narrow a literal search to one event in the named session. Never expands its visibility. */
-  seq?: number
-  cursor?: string
-  limit?: number
-}
-
-export type StoredSession = {
-  sessionId: string
-  title: string
-  workspace: string
-  createdAt: string
-}
-
-export type StoredEvent = {
-  sessionId: string
-  seq: number
-  ts: string
-  type: string
-  text: string
-  body: string
-  truncated: boolean
-  sources: number[]
-}
-
-export type LineageNode = { kind: 'session'; session: StoredSession } | { kind: 'unavailable' }
-
-export type SessionTrace = {
-  session: StoredSession | undefined
-  ancestors: LineageNode[]
-  descendants: LineageNode[]
-  truncated: boolean
-}
-
-export type EventTrace = {
-  event: StoredEvent
-  sources: Array<{ kind: 'event'; event: StoredEvent } | { kind: 'unavailable' }>
-  citedBy: StoredEvent[]
-}
+export type { HistoryAccess } from './types.js'
 
 type HitRow = HistoryRow & { seq: number; type: string; text: string; snippet: string; priority: number }
 
@@ -233,6 +167,7 @@ export class HistoryIndex {
     | undefined
   private closed = false
   private readonly watch = new SourceWatch()
+  private readonly legacy = new LegacyIdentities()
   /** What the sources looked like when this handle last synced successfully. */
   private synced: { stamp: string; versions: string } | undefined
 
@@ -247,6 +182,7 @@ export class HistoryIndex {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.legacy.close()
     this.watch.close()
     this.db.close()
   }
@@ -320,9 +256,10 @@ export class HistoryIndex {
     if (this.db.isTransaction) return read()
     this.db.exec('BEGIN')
     try {
-      return withLegacyIdentities(this.dataDir, (instances) => {
-        const insert = this.db.prepare('INSERT INTO temp.legacy_instances VALUES(?,?)')
-        for (const [key, incarnation] of instances) insert.run(key, incarnation)
+      return this.legacy.read(this.dataDir, (instances) => {
+        this.db
+          .prepare('INSERT INTO temp.legacy_instances SELECT key, value FROM json_each(?)')
+          .run(instances)
         return read()
       })
     } finally {
@@ -809,34 +746,6 @@ export class HistoryIndex {
 
   private live(): void {
     if (this.closed) throw new HistoryIndexError('INDEX')
-  }
-}
-
-function visibility(access: HistoryAccess, scoped: boolean): { sql: string; params: string[] } {
-  if (scoped) {
-    return access.kind === 'local' && access.workspaces
-      ? {
-          sql: 's.workspace IN (SELECT value FROM json_each(?))',
-          params: [JSON.stringify(access.workspaces)],
-        }
-      : { sql: '1', params: [] }
-  }
-  const legacy = (alias: string) =>
-    `json_extract(${alias}.basis,'$.format')=1 AND json_type(${alias}.basis,'$.incarnation')='text' AND length(json_extract(${alias}.basis,'$.incarnation'))>0
-    AND EXISTS (SELECT 1 FROM temp.legacy_instances i WHERE i.session_key=${alias}.session_id AND i.incarnation=json_extract(${alias}.basis,'$.incarnation'))
-    AND EXISTS (SELECT 1 FROM main.docs start WHERE start.session_id=${alias}.session_id AND start.seq=coalesce(json_extract(${alias}.basis,'$.boundary'),0)+1
-      AND start.type='session/start' AND start.event_id=json_extract(${alias}.basis,'$.incarnation'))`
-  if (access.kind === 'local') {
-    return {
-      sql:
-        `(s.principal IS NULL OR s.principal = ?) AND ${legacy('s')}` +
-        (access.workspaces ? ' AND s.workspace IN (SELECT value FROM json_each(?))' : ''),
-      params: [access.principal, ...(access.workspaces ? [JSON.stringify(access.workspaces)] : [])],
-    }
-  }
-  return {
-    sql: `json_extract(s.basis,'$.displayText')=1 AND ${legacy('s')} AND EXISTS (SELECT 1 FROM sessions v WHERE v.session_id=? AND ${legacy('v')}) AND (s.session_id = ? OR (? <> '' AND s.workspace = ? AND (s.principal IS NULL OR s.principal = ?)))`,
-    params: [access.self, access.self, access.workspace, access.workspace, access.principal],
   }
 }
 

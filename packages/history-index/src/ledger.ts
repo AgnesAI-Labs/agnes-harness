@@ -1,9 +1,10 @@
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { type BigIntStats, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { HistoryIndexError } from './errors.js'
 import { displayedData } from './model-body.js'
 import { eventBody, extractText, projectionHash, type TextBlock } from './text.js'
+import type { HistoryAccess } from './types.js'
 
 const TITLE_EVENT = 'x/host/session-title'
 
@@ -488,16 +489,8 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Ledger
   return sessions
 }
 
-/** Intersect the pinned cache with physical v1 instances, then check for intervening commits. */
-export function withLegacyIdentities<T>(dir: string, read: (allowed: Map<string, string>) => T): T {
-  const path = join(dir, 'sessions.db')
+function legacyInstances(db: DatabaseSync): string {
   const allowed = new Map<string, string>()
-  if (!existsSync(path)) return read(allowed)
-  const file = statSync(path, { bigint: true })
-  using db = new DatabaseSync(path, { readOnly: true })
-  db.exec('BEGIN')
-  const version = db.prepare('PRAGMA data_version')
-  const generation = version.get()?.data_version
   const tables = tableNames(db)
   if (tables.has('sessions') && tables.has('events') && columnNames(db, 'events').has('id')) {
     const columns = columnNames(db, 'sessions')
@@ -528,12 +521,100 @@ export function withLegacyIdentities<T>(dir: string, read: (allowed: Map<string,
       if (ancestor !== null) allowed.delete(key)
     }
   }
-  const result = read(allowed)
-  db.exec('ROLLBACK')
-  const current = statSync(path, { bigint: true })
-  if (version.get()?.data_version !== generation || file.dev !== current.dev || file.ino !== current.ino)
-    throw new HistoryIndexError('DENIED')
-  return result
+  return JSON.stringify(Object.fromEntries(allowed))
+}
+
+type LegacySource = {
+  path: string
+  file: BigIntStats
+  db: DatabaseSync
+  version: StatementSync
+  cached?: { version: number; instances: string }
+}
+
+function sameLedgerFile(left: BigIntStats, right: BigIntStats): boolean {
+  return left.dev === right.dev && left.ino === right.ino && left.ctimeNs === right.ctimeNs
+}
+
+/** Intersect the pinned index with physical v1 instances and recheck the ledger before delivery. */
+export class LegacyIdentities {
+  private source: LegacySource | undefined
+
+  read<T>(dir: string, read: (instances: string) => T): T {
+    const path = join(dir, 'sessions.db')
+    let file: BigIntStats
+    try {
+      file = statSync(path, { bigint: true })
+    } catch (error) {
+      this.close()
+      if (isMissing(error)) return read('{}')
+      throw error
+    }
+    let source = this.source
+    if (!source || source.path !== path || !sameLedgerFile(source.file, file)) {
+      this.close()
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        source = { path, file, db, version: db.prepare('PRAGMA data_version') }
+        this.source = source
+      } catch (error) {
+        db.close()
+        throw error
+      }
+    }
+
+    const { db, version } = source
+    try {
+      db.exec('BEGIN')
+      const generation = version.get()?.data_version
+      if (typeof generation !== 'number') throw new HistoryIndexError('DENIED')
+      // Compare data_version on the same connection. An external file change invalidates that connection.
+      if (source.cached?.version !== generation)
+        source.cached = { version: generation, instances: legacyInstances(db) }
+      const result = read(source.cached.instances)
+      db.exec('ROLLBACK')
+      const current = statSync(path, { bigint: true })
+      if (version.get()?.data_version !== generation || !sameLedgerFile(file, current))
+        throw new HistoryIndexError('DENIED')
+      return result
+    } catch (error) {
+      this.close()
+      throw error
+    }
+  }
+
+  close(): void {
+    this.source?.db.close()
+    this.source = undefined
+  }
+}
+
+export function visibility(access: HistoryAccess, scoped: boolean): { sql: string; params: string[] } {
+  if (scoped) {
+    return access.kind === 'local' && access.workspaces
+      ? {
+          sql: 's.workspace IN (SELECT value FROM json_each(?))',
+          params: [JSON.stringify(access.workspaces)],
+        }
+      : { sql: '1', params: [] }
+  }
+  const legacy = (alias: string) =>
+    `json_extract(${alias}.basis,'$.format')=1 AND json_type(${alias}.basis,'$.incarnation')='text' AND length(json_extract(${alias}.basis,'$.incarnation'))>0
+    AND EXISTS (SELECT 1 FROM temp.legacy_instances i WHERE i.session_key=${alias}.session_id AND i.incarnation=json_extract(${alias}.basis,'$.incarnation'))
+    AND EXISTS (SELECT 1 FROM main.docs start WHERE start.session_id=${alias}.session_id AND start.seq=coalesce(json_extract(${alias}.basis,'$.boundary'),0)+1
+      AND start.type='session/start' AND start.event_id=json_extract(${alias}.basis,'$.incarnation'))`
+  if (access.kind === 'local') {
+    return {
+      sql:
+        `(s.principal IS NULL OR s.principal = ?) AND ${legacy('s')}` +
+        (access.workspaces ? ' AND s.workspace IN (SELECT value FROM json_each(?))' : ''),
+      params: [access.principal, ...(access.workspaces ? [JSON.stringify(access.workspaces)] : [])],
+    }
+  }
+  return {
+    sql: `json_extract(s.basis,'$.displayText')=1 AND ${legacy('s')} AND 1 = (SELECT 1 FROM sessions v WHERE v.session_id=? AND ${legacy('v')}) AND (s.session_id = ? OR (? <> '' AND s.workspace = ? AND (s.principal IS NULL OR s.principal = ?)))`,
+    params: [access.self, access.self, access.workspace, access.workspace, access.principal],
+  }
 }
 
 /** Read the physical creation row for this invocation, independently of index freshness. */

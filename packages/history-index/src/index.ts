@@ -12,16 +12,16 @@ export {
 export { historyIdentity, readSideTables, type SideTables } from './ledger.js'
 export { modelEventBody } from './model-body.js'
 export type { HistoryView } from './recall.js'
-export {
-  type EventTrace,
-  type HistoryAccess,
-  HistoryIndex,
-  type HistoryItem,
-  type HistoryPage,
-  type HistoryQuery,
-  type LineageNode,
-  type SessionTrace,
-  type StoredEvent,
-  type StoredSession,
-} from './store.js'
+export { HistoryIndex } from './store.js'
 export { HISTORY_PAGE_MAX, HISTORY_PAGE_SIZE } from './text.js'
+export type {
+  EventTrace,
+  HistoryAccess,
+  HistoryItem,
+  HistoryPage,
+  HistoryQuery,
+  LineageNode,
+  SessionTrace,
+  StoredEvent,
+  StoredSession,
+} from './types.js'

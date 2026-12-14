@@ -1,12 +1,8 @@
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { HistoryIndexError } from './errors.js'
 import type { HistoryView } from './recall.js'
-import {
-  type HistoryAccess,
-  HistoryIndex,
-  type HistoryPage,
-  openHistoryIndex as openLegacyIndex,
-} from './store.js'
+import { HistoryIndex, openHistoryIndex as openLegacyIndex } from './store.js'
+import type { HistoryAccess, HistoryPage } from './types.js'
 
 export function historyIndexPath(dataDir: string): string {
   return HistoryIndex.v2Path(dataDir)
