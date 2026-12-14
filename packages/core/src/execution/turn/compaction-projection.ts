@@ -17,7 +17,6 @@ import {
   HOOK_CONTEXT_PREFIX,
   remintRequestWithMaxTokens,
   SKILL_LOADED_PREFIX,
-  TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { renderDurableSections } from '../../request/durable-context.js'
 import { wrapNoteData } from '../../request/envelope.js'
@@ -53,7 +52,6 @@ import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
 import { selectRequestTools } from './request-tools.js'
 import type { Issued, Planning } from './structured-compaction.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
-import { turnTimeNote } from './turn-limits.js'
 
 const budgetError = (why: string): never => {
   throw new CoreError('E_BUDGET', why)
@@ -328,7 +326,6 @@ export async function freezePrimary(
   if (media && 'phase' in media) return budgetError('request media unavailable')
   const trigger = p.history.rows.get(op.meta.triggerSeq)?.event.data as { content?: unknown } | undefined
   const language = promptLanguage(messageText(trigger?.content))
-  const time = turnTimeNote(s, t, language)
   const progress = await progressCheckNote(view, t, ctx.state, language)
   const experience = experienceStamp(s)
   const { preloaded, memoryRevision } = prefix
@@ -355,7 +352,6 @@ export async function freezePrimary(
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     ...(media?.requestMedia ? { media: media.requestMedia, mediaSessionKey: s.key } : {}),
-    ...(time ? { requestNotes: [{ prefix: TURN_TIME_PREFIX, text: time }] } : {}),
     notes: [
       { prefix: HOOK_CONTEXT_PREFIX, text: prefix.additionalContext, dedup: { kind: 'latest' } },
       ...(progress ? [progress] : []),

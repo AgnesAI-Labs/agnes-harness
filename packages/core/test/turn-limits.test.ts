@@ -2,8 +2,7 @@ import { presetDefaults } from '@agnes/core-common/step/preset'
 import { defaultLoopFactory } from '@agnes/loop-default'
 import { describe, expect, it, vi } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
-import { REQUEST_NOTE_CLOSE, REQUEST_NOTE_OPEN } from '../src/request/derive.js'
-import { NOTE_LANGUAGE, noteLanguageLine } from '../src/request/note-language.js'
+import { noteLanguageLine } from '../src/request/note-language.js'
 import { requestTimeout, turnTimeLimit } from '../src/step/time-limit.js'
 import { turnRefusesApproval } from '../src/step/turn-restore.js'
 import { fakeProvider, sent, sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
@@ -62,22 +61,8 @@ async function clocked(deltasMs: number[], preset = presetDefaults()) {
 
 const signal = new AbortController().signal
 
-const TURN_TIME = '[turn time]\n'
-/** A measured-time note as the request carries it: framed as harness context, not a user turn. */
-const FRAMED = `${REQUEST_NOTE_OPEN}${TURN_TIME}`
 /** The prompts below are English ("do it"), so every note names English. */
 const ENGLISH = noteLanguageLine('English')
-
-/** Every measured-time note the ledger recorded, in order, without its prefix. */
-async function timeNotes(log: Log): Promise<string[]> {
-  const rows = await log.scan({ type: 'user/message', limit: 1000 })
-  return rows
-    .map((row) => row.data as { kind?: string; content?: Array<{ text?: string }> })
-    .filter((data) => data.kind === 'runtime_context')
-    .map((data) => data.content?.[0]?.text ?? '')
-    .filter((text) => text.startsWith(TURN_TIME))
-    .map((text) => text.slice(TURN_TIME.length))
-}
 
 /** How many Core notes the ledger holds in all: every `runtime_context` message row. */
 async function noteRows(log: Log): Promise<number> {
@@ -85,64 +70,9 @@ async function noteRows(log: Log): Promise<number> {
   return rows.filter((row) => (row.data as { kind?: string }).kind === 'runtime_context').length
 }
 
-const at = (used: string, left: string) =>
-  `${used} of this turn's 1m40s time limit used, ${left} left. Measured at this request, it replaces any earlier time figure: do not conclude that the time limit is reached unless this note says so. The time left is a ceiling, not a budget: once the requested result works and its check passes, end the turn.\n${ENGLISH}`
-/** The figures sent at 0, 30, 55, 60, 80, 95 and 97 s into a 100 s limit. */
-const MEASURED = [
-  at('0s', 'about 1m40s'),
-  at('30s', 'about 1m10s'),
-  at('50s', 'about 40s'),
-  at('1m00s', 'about 40s'),
-  at('1m20s', 'about 20s'),
-  at('1m30s', 'less than 10s'),
-  at('1m30s', 'less than 10s'),
-]
-
-type Request = ReturnType<typeof fakeProvider>['requests'][number]
-/** The last measured-time note a request carries. */
-const lastTime = (request: Request | undefined): string | undefined =>
-  (request?.messages ?? [])
-    .flatMap((message) => (message.role === 'user' ? message.content : []))
-    .flatMap((block) => (block.type === 'text' && block.text.startsWith(FRAMED) ? [block.text] : []))
-    .at(-1)
-    ?.slice(FRAMED.length, -REQUEST_NOTE_CLOSE.length)
-
 describe('turn limits the model is told about', () => {
-  it('states the limits at turn start, then once each at 50%, 75% and 90% of the nearest, as live notes', async () => {
+  it('states a prompt time limit once at turn start and says nothing more as it runs down', async () => {
     // Fractions of the 100 s limit at each request: 0, 30, 55, 60, 80, 95, 97 per cent.
-    const { session, log, provider } = await clocked([30_000, 25_000, 5_000, 20_000, 15_000, 2_000])
-    await session.enqueue('next-turn', {
-      content: [{ type: 'text', text: 'do it' }],
-      actor,
-      timeLimitMs: 100_000,
-      maxSteps: 20,
-    })
-    await session.acceptInput()
-    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
-
-    const limits = 'a time limit of 1m40s (until 2025-09-07 00:01:40 UTC); at most 20 model steps'
-    expect(await limitNotes(log)).toEqual([
-      `Turn limits\nThis turn has limits: ${limits}. When one is reached the turn ends, and what is finished and checked by then is the result. Plan the work to fit, and do the core of the request first. Finishing early is expected: once the requested result works and its check passes, end the turn with your reply. A result that has never been run has not passed a check: run it once before ending. What is left of a limit is a ceiling, not a budget for extra confidence checks, broader test sweeps or refinements the request did not ask for.\n${ENGLISH}`,
-      `Turn limits\n50% of this turn's time limit is used: about 50s left (until 2025-09-07 00:01:40 UTC). Prioritise the core requirement: if its result is not in place yet, put a working version in place and check it before refining anything. Once it works and its check passes, end the turn: what is left of a limit is not a budget for extra checks or refinements.\nLimits for this turn: ${limits}.\n${ENGLISH}`,
-      `Turn limits\n75% of this turn's time limit is used: about 25s left (until 2025-09-07 00:01:40 UTC). Finish the core requirement now and verify it; skip optional extras and further exploration. Once it passes, end the turn.\nLimits for this turn: ${limits}.\n${ENGLISH}`,
-      `Turn limits\n90% of this turn's time limit is used: about 10s left (until 2025-09-07 00:01:40 UTC). Wrap up: leave the work in its best checked state and end with a short reply saying what is done, how it was checked and what remains.\nLimits for this turn: ${limits}.\n${ENGLISH}`,
-    ])
-    // The notes travel at the tail: every request carries the same system prompt.
-    expect(provider.requests).toHaveLength(7)
-    for (const request of provider.requests) expect(request.system).toBe(provider.requests[0]?.system)
-    expect(provider.requests[0]?.system).not.toContain('Turn limits')
-
-    // The next turn has no limit: no new note, and the old one is cleared rather than repeated.
-    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'and now?' }], actor })
-    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
-    const notes = await limitNotes(log)
-    expect(notes).toHaveLength(5)
-    expect(notes.at(-1)).toBe('Turn limits\nThis context item no longer applies.')
-    expect(provider.requests.at(-1)?.system).toBe(provider.requests[0]?.system)
-  })
-
-  it('tells every request of a timed turn its measured time, as a request-only note history never keeps', async () => {
-    // Seconds into the 100 s limit at each request: 0, 30, 55, 60, 80, 95, 97.
     const { session, log, provider, seen } = await clocked([30_000, 25_000, 5_000, 20_000, 15_000, 2_000])
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'do it' }],
@@ -155,40 +85,29 @@ describe('turn limits the model is told about', () => {
     expect(seen).toEqual(seen.map(() => ({ timeLimitMs: 100_000, deadlineAt: T0 + 100_000 })))
     expect(seen).toHaveLength(6)
 
-    expect(provider.requests.map(lastTime)).toEqual(MEASURED)
-    for (const request of provider.requests) {
-      // The figure is the request's last message, framed as harness context the user did not
-      // write, and the request says it is not history.
-      expect(request.messages.at(-1)).toMatchObject({
-        role: 'user',
-        content: [
-          {
-            text: expect.stringMatching(
-              /^<system-reminder>\nHarness runtime note, not a message from the user\.\n\[turn time\]\n[\s\S]*\nThe user writes in English; keep working and replying in English\.\n<\/system-reminder>$/,
-            ),
-          },
-        ],
-      })
-      expect(request.requestOnlyMessages).toBe(1)
-    }
-    // Nothing of it is written: the only notes on the ledger are the threshold notes.
-    expect(await timeNotes(log)).toEqual([])
-    expect(await noteRows(log)).toBe((await limitNotes(log)).length)
-    // Each request's history is the start of the next one's, and the system prompt never changes,
-    // so the provider's cached prefix survives every new figure.
+    expect(await limitNotes(log)).toEqual([
+      `Turn limits\nThis turn has a time limit of 1m40s (until 2025-09-07 00:01:40 UTC). The turn ends when a limit is reached.\n${ENGLISH}`,
+    ])
+    // That one note is the only Core note of the turn: no request carries a progress figure.
+    expect(await noteRows(log)).toBe(1)
+    expect(provider.requests).toHaveLength(7)
     for (const [i, request] of provider.requests.entries()) {
+      expect(request.requestOnlyMessages).toBeUndefined()
+      // The note travels at the tail: every request carries the same system prompt, and each
+      // request's messages are the start of the next one's, so the cached prefix survives.
       expect(request.system).toBe(provider.requests[0]?.system)
       const next = provider.requests[i + 1]
-      const history = request.messages.slice(0, -1)
-      if (next) expect(next.messages.slice(0, history.length)).toEqual(history)
+      if (next) expect(next.messages.slice(0, request.messages.length)).toEqual(request.messages)
     }
+    expect(provider.requests[0]?.system).not.toContain('Turn limits')
 
-    // A later turn without a time limit carries no figure at all, and nothing needs clearing.
+    // The next turn has no limit: no new note, and the old one is cleared rather than repeated.
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'and now?' }], actor })
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
-    expect(JSON.stringify(provider.requests.at(-1))).not.toContain('[turn time]')
-    expect(provider.requests.at(-1)?.requestOnlyMessages).toBeUndefined()
-    expect(await timeNotes(log)).toEqual([])
+    const notes = await limitNotes(log)
+    expect(notes).toHaveLength(2)
+    expect(notes.at(-1)).toBe('Turn limits\nThis context item no longer applies.')
+    expect(provider.requests.at(-1)?.system).toBe(provider.requests[0]?.system)
   })
 
   it('tells each tool call no more time than the turn has left, less a small margin', async () => {
@@ -211,24 +130,7 @@ describe('turn limits the model is told about', () => {
     await plain.session.close()
   })
 
-  it('a long timed turn adds no more history rows than its threshold notes', async () => {
-    // Forty requests 10 s apart in a 500 s limit: every figure differs, and it reaches 80%.
-    const { session, log, provider } = await clocked(Array.from({ length: 39 }, () => 10_000))
-    await session.enqueue('next-turn', {
-      content: [{ type: 'text', text: 'do it' }],
-      actor,
-      timeLimitMs: 500_000,
-    })
-    await session.acceptInput()
-    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
-    expect(provider.requests).toHaveLength(40)
-    expect(new Set(provider.requests.map(lastTime)).size).toBe(40)
-    // The opening note, then 50% and 75%: three rows for forty requests.
-    expect(await noteRows(log)).toBe(3)
-    expect(await timeNotes(log)).toEqual([])
-  })
-
-  it('says the time limit is reached only once the deadline has passed', async () => {
+  it('offers one tool-free closing request once a soft deadline has passed', async () => {
     const { session, provider } = await clocked([120_000])
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'go' }],
@@ -236,11 +138,11 @@ describe('turn limits the model is told about', () => {
       timeLimitMs: 100_000,
     })
     await session.acceptInput()
-    await session.run({ until: 'turn-end', signal })
-    // "go" names no language the script can tell, so the note keeps the wording that names none.
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    expect(provider.requests).toHaveLength(2)
     expect(provider.requests[1]?.tools).toEqual([])
-    expect(lastTime(provider.requests[1])).toBe(
-      `This turn's 1m40s time limit is reached. End now with a short reply saying what is done, how it was checked and what remains.\n${NOTE_LANGUAGE}`,
+    expect(JSON.stringify(provider.requests[1]?.messages.at(-1))).toContain(
+      "This turn's time limit is reached.",
     )
   })
 
@@ -535,8 +437,8 @@ describe('turn limits the model is told about', () => {
     expect(provider.calls).toBe(1)
     await session.close()
   })
-  it.each([false, true])('rejects a length-truncated closing answer (soft deadline %s)', async (soft) => {
-    const { session, provider, log } = await clocked([soft ? 2000 : 0])
+  it('rejects a length-truncated closing answer', async () => {
+    const { session, provider } = await clocked([2000])
     const infer = provider.infer.bind(provider)
     provider.infer = async function* (request, opts) {
       for await (const e of infer(request, opts))
@@ -545,11 +447,9 @@ describe('turn limits the model is told about', () => {
     await session.enqueue('next-turn', {
       actor,
       content: [{ type: 'text', text: 'go' }],
-      ...(soft ? { timeLimitMs: 1000 } : { maxSteps: 1, wrapUpOnMaxSteps: true }),
+      timeLimitMs: 1000,
     })
-    expect((await session.run({ until: 'turn-end', signal })).reason).toBe(soft ? 'aborted' : 'max_steps')
-    const [last] = await log.scan({ type: 'assistant/message', order: 'desc', limit: 1 })
-    if (!soft) expect(last?.origin).toBe('system')
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('aborted')
     await session.close()
   })
   it('allows a delayed final answer within the soft closing window', async () => {
@@ -594,10 +494,9 @@ describe('turn limits the model is told about', () => {
     await session.close()
   })
 
-  it('opens no closing request for a zero-step preset, even when wrap-up is enabled', async () => {
+  it('sends no request under a zero-step preset', async () => {
     const preset = presetDefaults()
     preset.budget.maxSteps = 0
-    preset.budget.wrapUpOnMaxSteps = true
     const { session, provider } = await clocked([0], preset)
     await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('max_steps')
@@ -605,90 +504,25 @@ describe('turn limits the model is told about', () => {
     await session.close()
   })
 
-  it.each([1, 2])(
-    'allows one tool-free summary outside a one-step cap (%i scripted tool calls)',
-    async (count) => {
-      const { session, provider, seen, log } = await clocked(Array(count).fill(0))
-      await session.enqueue('next-turn', {
-        actor,
-        content: [{ type: 'text', text: 'go' }],
-        maxSteps: 1,
-        wrapUpOnMaxSteps: true,
-      })
-      expect((await session.run({ until: 'turn-end', signal })).reason).toBe('max_steps')
-      expect(provider.requests).toHaveLength(2)
-      expect(provider.requests[1]?.tools).toEqual([])
-      expect(seen).toHaveLength(1)
-      expect(await log.scan({ type: 'cost/ledger', limit: 100 })).toHaveLength(2)
-      expect((await log.scan({ type: 'assistant/message', order: 'desc', limit: 1 }))[0]?.data).toMatchObject(
-        {
-          content: [expect.objectContaining({ type: 'text', text: expect.stringMatching(/\S/) })],
-        },
-      )
-      await session.close()
-    },
-  )
-
-  it('uses a Core summary when the closing request fails after emitting partial text', async () => {
-    const registry = new ToolRegistry()
-    registry.add(readTool(), { source: 'fixture', trust: 'builtin' })
-    const provider = fakeProvider([
-      toolTurn('read', {}),
-      [
-        sent(),
-        { type: 'text_delta', delta: 'unfinished claim' },
-        { type: 'error', reason: 'error', code: 'TRANSPORT', message: 'connection closed', retryable: false },
-      ],
-    ])
-    const { session, log } = await openSession({ provider, registry })
-    await session.enqueue('next-turn', {
-      actor,
-      content: [{ type: 'text', text: 'go' }],
-      maxSteps: 1,
-      wrapUpOnMaxSteps: true,
-    })
-    expect(await session.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'max_steps' })
-    const [summary] = await log.scan({ type: 'assistant/message', order: 'desc', limit: 1 })
-    expect(summary).toMatchObject({
-      origin: 'system',
-      data: { content: [{ type: 'text', text: expect.stringContaining('1 tool results') }] },
-    })
-    await session.close()
-  })
-
-  it('honors a per-turn opt-out of preset wrap-up after recovery', async () => {
-    const preset = presetDefaults()
-    preset.budget.wrapUpOnMaxSteps = true
-    const { session, provider } = await clocked([0], preset)
-    await session.enqueue('next-turn', {
-      actor,
-      content: [{ type: 'text', text: 'go' }],
-      maxSteps: 1,
-      wrapUpOnMaxSteps: false,
-    })
-    await session.acceptInput()
-    session.turn = null
-    await session.rehydrateTurn(session.op()!)
-    expect(await session.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'max_steps' })
-    expect(provider.requests).toHaveLength(1)
-    await session.close()
-  })
-
-  it('counts steps against the step cap and still ends the turn at the cap', async () => {
-    const { session, log, provider } = await clocked([0, 0, 0, 0, 0])
+  it('a prompt step cap is a silent ceiling: never stated, and the turn ends at it with no reply written for the model', async () => {
+    const { session, log, provider, seen } = await clocked([0, 0, 0, 0, 0])
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor, maxSteps: 4 })
     await session.acceptInput()
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('max_steps')
-    const notes = await limitNotes(log)
-    expect(notes).toHaveLength(3)
-    expect(notes[0]).toContain('This turn has limits: at most 4 model steps.')
-    expect(notes[1]).toContain("50% of this turn's step limit is used: 2 model steps left.")
-    expect(notes[2]).toContain("75% of this turn's step limit is used: 1 model step left.")
-    // Only a time limit is measured per request.
-    expect(JSON.stringify(provider.requests)).not.toContain('[turn time]')
+    expect((await log.scan({ type: 'turn/end', limit: 1 }))[0]?.data).toMatchObject({ reason: 'max_steps' })
+    // Four steps ran with their tools on offer; there is no extra closing request.
+    expect(provider.requests).toHaveLength(4)
+    expect(seen).toHaveLength(4)
+    for (const request of provider.requests) expect(request.tools.length).toBeGreaterThan(0)
+    expect(await noteRows(log)).toBe(0)
+    expect(JSON.stringify(provider.requests)).not.toMatch(/model steps?|step limit|Turn limits/)
+    // Every assistant message on the ledger is the model's own.
+    const replies = await log.scan({ type: 'assistant/message', limit: 100 })
+    expect(replies).toHaveLength(4)
+    for (const reply of replies) expect(reply.origin).toBe('model')
   })
 
-  it('a preset step ceiling alone adds no note, and is reported once the prompt sets a limit of its own', async () => {
+  it("a preset step ceiling adds no note and is left out of a timed turn's note", async () => {
     const capped = { ...presetDefaults(), budget: { ...presetDefaults().budget, maxSteps: 10 } }
     const plain = await clocked([60_000], capped)
     await plain.session.enqueue('next-turn', { content: [{ type: 'text', text: 'hi' }], actor })
@@ -696,7 +530,6 @@ describe('turn limits the model is told about', () => {
     expect((await plain.session.run({ until: 'turn-end', signal })).reason).toBe('completed')
     expect(await limitNotes(plain.log)).toEqual([])
     expect(JSON.stringify(plain.provider.requests)).not.toContain('core:turn-limits')
-    expect(JSON.stringify(plain.provider.requests)).not.toContain('[turn time]')
     expect(plain.seen).toEqual([undefined])
 
     const timed = await clocked([], capped)
@@ -709,13 +542,13 @@ describe('turn limits the model is told about', () => {
     await timed.session.run({ until: 'turn-end', signal })
     expect(await limitNotes(timed.log)).toEqual([
       expect.stringContaining(
-        'This turn has limits: a time limit of 30s (until 2025-09-07 00:00:30 UTC); at most 10 model steps.',
+        'This turn has a time limit of 30s (until 2025-09-07 00:00:30 UTC). The turn ends when a limit is reached.',
       ),
     ])
   })
 
-  it('a turn rebuilt after a kill keeps its time limit, measures it correctly and does not repeat a note it already sent', async () => {
-    const { session, log, provider } = await clocked([30_000, 25_000, 5_000, 20_000, 15_000, 2_000])
+  it('a turn rebuilt after a kill keeps its time limit and does not repeat the note it already sent', async () => {
+    const { session, log } = await clocked([30_000, 25_000, 5_000, 20_000, 15_000, 2_000])
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'do it' }],
       actor,
@@ -733,17 +566,8 @@ describe('turn limits the model is told about', () => {
       await session.rehydrateTurn(op)
       expect(turnTimeLimit(readTurn())).toEqual({ timeLimitMs: 100_000, deadlineAt: T0 + 100_000 })
     }
-    // A rebuilt turn measures against the deadline read back from its own row: every request
-    // carries the same figures an unbroken turn sends, and none of them is written.
-    expect(provider.requests.map(lastTime)).toEqual(MEASURED)
-    expect(await timeNotes(log)).toEqual([])
-    const notes = await limitNotes(log)
-    expect(notes.map((note) => /^Turn limits\n(\d+%|This turn)/.exec(note)?.[1])).toEqual([
-      'This turn',
-      '50%',
-      '75%',
-      '90%',
-    ])
+    expect(session.op()).toBeNull()
+    expect(await limitNotes(log)).toHaveLength(1)
   })
 
   it('refuses a time limit outside 1 ms to one day, or on input that does not open a turn', async () => {

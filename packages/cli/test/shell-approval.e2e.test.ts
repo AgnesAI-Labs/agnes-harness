@@ -169,7 +169,11 @@ describe('shell approvals through the real stack', () => {
         booted = await bootLocal(parseArgs(argv), testDeps(home, { createHostImpl }))
         const output = printIo(home)
         expect(await runPrint(booted, parseArgs([...argv, '--mode', 'json']), output)).toBe(exit)
-        expect(JSON.parse(output.out())).toMatchObject({ v: 'agnes-cli-result/v1', text: 'finished' })
+        // A capped turn ends at the cap with no closing request, so it carries no final text.
+        expect(JSON.parse(output.out())).toMatchObject({
+          v: 'agnes-cli-result/v1',
+          ...(exit === 5 ? { reason: 'max_steps', text: '' } : { text: 'finished' }),
+        })
       } finally {
         await booted?.close()
         rmSync(home, { recursive: true, force: true })

@@ -12,7 +12,7 @@ const T0 = 1_757_203_200_000
 const PREFIX = '[progress check]\n'
 const signal = new AbortController().signal
 
-type Call = { fail?: boolean; newFiles?: number; seconds?: number }
+type Call = { fail?: boolean; newFiles?: number }
 type Log = Awaited<ReturnType<typeof openSession>>['log']
 
 /**
@@ -24,7 +24,6 @@ async function checked(
   calls: Call[],
   opts: { everySteps?: number; stalledAt?: number; presetDefault?: boolean } = {},
 ) {
-  let now = T0
   const script = [...calls]
   const registry = new ToolRegistry()
   const verifierInputs: Array<{ scope: string; history: boolean }> = []
@@ -44,7 +43,6 @@ async function checked(
   registry.add(
     readTool(async (_args, ctx) => {
       const call = script.shift() ?? {}
-      now += (call.seconds ?? 0) * 1000
       for (let i = 0; i < (call.newFiles ?? 0); i++)
         await log?.append([
           {
@@ -67,7 +65,7 @@ async function checked(
   const preset = opts.presetDefault
     ? presetDefaults()
     : { ...presetDefaults(), progressCheck: { everySteps: opts.everySteps ?? 20 } }
-  const opened = await openSession({ provider, registry, preset, seams, clock: () => now })
+  const opened = await openSession({ provider, registry, preset, seams, clock: () => T0 })
   log = opened.log
   return { ...opened, provider, verifierInputs }
 }
@@ -193,17 +191,6 @@ ${noteLanguageLine('English')}`,
     expect(await checks(log)).toEqual([
       progressCheckText(1, 1, 4, 'The same change was made several times in a row.', 'English'),
     ])
-  })
-
-  it('never shares a request with the time-limit wrap-up, and stops asking after it', async () => {
-    // A 100 s limit: four quick steps, then a long call that reaches 95% just as a check falls due.
-    const calls: Call[] = [...quiet(3), { seconds: 95 }, ...quiet(4)]
-    const { session, log, provider } = await checked(calls, { everySteps: 4 })
-    await session.enqueue('next-turn', { ...limited, timeLimitMs: 100_000 })
-    await session.acceptInput()
-    await session.run({ until: 'turn-end', signal })
-    expect(await checks(log)).toEqual([])
-    expect(JSON.stringify(provider.requests[4]?.messages)).toContain('90% of this turn')
   })
 
   it('a turn rebuilt after a kill does not send a check it already sent', async () => {

@@ -29,7 +29,6 @@ describe('preset view', () => {
       perRequestCap: null,
       onExceed: 'quote',
       maxSteps: null,
-      wrapUpOnMaxSteps: false,
     })
     expect(d.approval).toEqual({
       onTimeout: 'rejected',
@@ -98,7 +97,6 @@ describe('preset view', () => {
     )
     expect(v.name).toBe('code')
     expect(v.disclosure).toBe('code')
-    expect(v.budget.wrapUpOnMaxSteps).toBe(false)
     expect(v.budget.maxSteps).toBe(80)
     expect(v.budget.perRequestCap).toBe(4000)
     expect(v.approval.onUnavailable).toBe('park')
@@ -167,7 +165,6 @@ describe('preset view', () => {
         perRequestCap: 13,
         onExceed: 'deny',
         maxSteps: 17,
-        wrapUpOnMaxSteps: false,
       },
       approval: { onTimeout: 'rejected', timeoutMs: 19, onUnavailable: 'park', pendingTtlMs: 23 },
       sandbox: { onUnavailable: 'allow' },

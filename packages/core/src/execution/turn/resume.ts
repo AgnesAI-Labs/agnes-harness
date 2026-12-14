@@ -73,9 +73,8 @@ async function recoverInference(
     toSeq: root.intentSeq,
     limit: 1,
   })
-  const closingReason = (closing?.data as { reason?: string } | undefined)?.reason
-  if (closingReason === 'max_steps' || closingReason === 'deadline') {
-    if (closingReason === 'deadline') await requestTimeout(s)
+  if ((closing?.data as { reason?: string } | undefined)?.reason === 'deadline') {
+    await requestTimeout(s)
     const live = s.op() ?? cur
     await s.transition(
       [cost, s.ev('effect/settled', { effectId: root.effectId, outcome: 'error' }), ...stepEnd()],

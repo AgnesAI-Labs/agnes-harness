@@ -374,11 +374,6 @@ const RUNTIME_CONTEXT_PREFIX = '[runtime context]\n'
 export const HOOK_CONTEXT_PREFIX = '[hook context]\n'
 export const SKILL_LOADED_PREFIX = '[skill loaded]\n'
 /**
- * The first line of the request-only note stating a time-limited turn's measured time (see
- * `turn-limits.ts`). Never written; reserved so no committed note can pass for one.
- */
-export const TURN_TIME_PREFIX = '[turn time]\n'
-/**
  * How a request-only note is framed. It is the request's newest user-role message, so a bare note
  * read as the user's latest turn: the model answered it, and named its language from it. Framed the
  * way mainstream harnesses frame runtime reminders, it reads as harness context the user did not
@@ -399,7 +394,6 @@ export const RESERVED_NOTE_PREFIXES: readonly string[] = Object.freeze([
   NESTED_RESULT_PREFIX,
   HOOK_DATA_PREFIX,
   LIVE_CONTEXT_PREFIX,
-  TURN_TIME_PREFIX,
   REQUEST_NOTE_OPEN,
   PROGRESS_CHECK_PREFIX,
   EXPERIENCE_PREFIX,

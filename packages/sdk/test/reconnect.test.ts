@@ -513,7 +513,6 @@ it('preserves per-turn policies through a value-preserving prompt decorator', as
     hardTimeLimit: true,
     timeLimitMs: 500,
     unattendedApproval: 'refuse',
-    wrapUpOnMaxSteps: false,
   })
   const wire = f.calls.find((x) => x.method === 'session/prompt')?.params
   expect(wire).toMatchObject({
@@ -522,7 +521,6 @@ it('preserves per-turn policies through a value-preserving prompt decorator', as
         hardTimeLimit: true,
         unattendedApproval: 'refuse',
         unattended: true,
-        wrapUpOnMaxSteps: false,
       },
     },
   })

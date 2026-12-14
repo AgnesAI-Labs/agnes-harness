@@ -285,7 +285,7 @@ describe('delegated child wire prefixes', () => {
         ).toBe(true)
         const removed: string[] = []
         const deliveryGuidance =
-          '\n\nYour final answer is delivered automatically to the parent. The parent does not see your intermediate tool outputs. Include findings, evidence, and verified file paths in your final answer. Name risks and unfinished work. Work efficiently within a tight step budget: batch related shell checks into one script instead of many small commands, stop retrying blocked or captcha-gated sources, and return a concise answer as soon as key facts are verified.'
+          '\n\nYour final answer is delivered automatically to the parent. The parent does not see your intermediate tool outputs. Include findings, evidence, and verified file paths in your final answer. Name risks and unfinished work. Batch related shell checks into one script instead of many small commands, stop retrying blocked or captcha-gated sources, and return a concise answer as soon as key facts are verified.'
         expect(child?.system).toContain(deliveryGuidance)
         expect(child?.system?.replace(deliveryGuidance, '')).toBe(
           withoutScheduleDiscovery(parent?.system, removed),

@@ -5,7 +5,7 @@ const origins = new WeakMap<TurnMemory, TurnMemory>()
 
 /**
  * A copy of the open turn that a speculative assembly may write to without touching the live turn.
- * Facts kept beside turn memory (unattended, time limit, limit notices, wrap-up) are keyed by the
+ * Facts kept beside turn memory (unattended, time limit) are keyed by the
  * live turn; reading them through `liveTurn` lets the copy assemble the same request as the turn.
  */
 export function turnView(turn: TurnMemory): TurnMemory {

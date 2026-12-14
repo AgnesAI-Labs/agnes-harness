@@ -77,10 +77,9 @@ export function promptMetadata(
   limits: TurnOptions = {},
 ) {
   const { creditLimit, maxSteps, timeLimitMs, unattended } = limits
-  const { hardTimeLimit, unattendedApproval, wrapUpOnMaxSteps } = limits
+  const { hardTimeLimit, unattendedApproval } = limits
   return hardTimeLimit !== undefined ||
     unattendedApproval !== undefined ||
-    wrapUpOnMaxSteps !== undefined ||
     titleLocale ||
     references?.length ||
     creditLimit !== undefined ||
@@ -92,7 +91,6 @@ export function promptMetadata(
           'ai.agnes.harness': {
             ...(hardTimeLimit === undefined ? {} : { hardTimeLimit }),
             ...(unattendedApproval === undefined ? {} : { unattendedApproval, unattended: true }),
-            ...(wrapUpOnMaxSteps === undefined ? {} : { wrapUpOnMaxSteps }),
             ...(titleLocale ? { titleLocale } : {}),
             ...(references?.length ? { references } : {}),
             ...(creditLimit === undefined ? {} : { creditLimit }),

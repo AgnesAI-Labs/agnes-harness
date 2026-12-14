@@ -2,7 +2,6 @@ import type { Session } from './session.js'
 
 export type PromptPolicy = {
   unattendedApproval?: 'notify' | 'refuse'
-  wrapUpOnMaxSteps?: boolean
   hardTimeLimit?: boolean
 }
 

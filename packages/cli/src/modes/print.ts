@@ -457,7 +457,6 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
           ...caps,
           unattended: true,
           unattendedApproval: 'refuse',
-          ...(caps.maxSteps === undefined ? {} : { wrapUpOnMaxSteps: true }),
           ...(caps.timeLimitMs === undefined ? {} : { hardTimeLimit: true }),
         }),
         stdout.failed.then((error) => {

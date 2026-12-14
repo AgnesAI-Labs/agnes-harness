@@ -36,7 +36,7 @@ import type {
   TurnEndReason,
   TurnMemory,
 } from '../../step/session.js'
-import { turnMaxSteps, wrapUpEnabled } from '../../step/step-cap.js'
+import { turnMaxSteps } from '../../step/step-cap.js'
 import { isDeadlineExceeded, requestTimeout, turnTimeLimit } from '../../step/time-limit.js'
 import { type CoreVerifyInput, turnVerifyInput } from '../../step/verify-input.js'
 import { discloseTools, estimateTokens, resolveModel } from './inference.js'
@@ -246,12 +246,12 @@ export async function builtinBudgetPreflight(
   const max = turnMaxSteps(s)
   const closing = closingRequest(s)
   if (closing && !mandatoryOnly) {
-    // A custom loop reaching the ceiling through a tool port gets the same Core-owned summary.
+    // A custom loop passing a soft deadline through a tool port gets the same closing request.
     const outcome = await s.runInference()
     if (!outcome.reason) throw new CoreError('E_RELATION', 'closing inference did not end the turn')
     return { reason: outcome.reason }
   }
-  if (max !== null && admittedStep(s) > max && closing !== 'max_steps') {
+  if (max !== null && admittedStep(s) > max) {
     await s.endTurn('max_steps')
     return { reason: s.committedTurnReason === 'aborted' ? 'aborted' : 'max_steps' }
   }
@@ -641,11 +641,6 @@ async function runCheckpoint(s: SessionImpl): Promise<StepOutcome> {
   const op = s.op() as OpStateObj
   const ph = op.phase as CheckpointPhase
   if (await settleToolGate(s, op.meta.triggerSeq)) return { phase: 'terminal', reason: 'blocked' }
-  const max = turnMaxSteps(s)
-  if (max !== null && op.step > max && wrapUpEnabled(s)) {
-    await s.endTurn('max_steps')
-    return { phase: 'terminal', reason: s.committedTurnReason ?? 'max_steps' }
-  }
   if (ph.skipInboxOnce) await s.admissionHistoryReady
   const stamp = s.admittedInputStamp
   const inbox = s.latest('inbox') as Inbox | undefined

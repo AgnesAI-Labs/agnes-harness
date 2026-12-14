@@ -3,9 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { childReceiptNarrative } from '../src/child/receipts.js'
 import { unattendedNote } from '../src/execution/turn/inference.js'
 import { progressCheckText } from '../src/execution/turn/progress-check.js'
-import { LIMIT_THRESHOLDS, limitNoteText, turnTimeText } from '../src/execution/turn/turn-limits.js'
+import { limitNoteText } from '../src/execution/turn/turn-limits.js'
 import { ToolRegistry } from '../src/registry/tools.js'
-import { REQUEST_NOTE_CLOSE, REQUEST_NOTE_OPEN } from '../src/request/derive.js'
 import { NOTE_LANGUAGE, noteLanguageLine, promptLanguage } from '../src/request/note-language.js'
 import type { SessionImpl } from '../src/step/session.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
@@ -55,8 +54,7 @@ describe('Core notes keep the model in the language of the task', () => {
   it('every note text that asks the model to do or write something ends with the language line', async () => {
     const limits = {
       time: { timeLimitMs: 100_000, deadlineAt: T0 + 100_000 },
-      steps: { max: 20, used: 0 },
-      credits: { cap: 5, used: 0 },
+      credits: { cap: 5 },
     }
     const receipts = await childReceiptNarrative({
       key: 'parent',
@@ -72,18 +70,13 @@ describe('Core notes keep the model in the language of the task', () => {
       },
     } as unknown as SessionImpl)
     const texts = [
-      ...[0, 1, 2, 3].flatMap((level) =>
-        (['time', 'steps', 'credits'] as const).map((kind) => limitNoteText(limits, { level, kind })),
-      ),
-      turnTimeText(limits.time, T0 + 30_000),
-      turnTimeText(limits.time, T0 + 95_000),
-      turnTimeText(limits.time, T0 + 120_000),
+      limitNoteText(limits),
       progressCheckText(1, 1, 21, '20 model steps so far in this turn.'),
       progressCheckText(2, 1, 41, '5 tool results in a row failed.'),
       unattendedNote(),
       receipts,
     ]
-    expect(texts).toHaveLength(LIMIT_THRESHOLDS.length * 3 + 3 + 3 + 2 + 2)
+    expect(texts).toHaveLength(5)
     for (const text of texts) {
       expect(text?.endsWith(ENDING), text).toBe(true)
       // Said once, at the end, and the note itself stays English.
@@ -158,24 +151,14 @@ describe('Core notes keep the model in the language of the task', () => {
             const live = /^\[live context [a-f0-9]{64}\]\n(core:[^\n]+)\n/.exec(block.text)
             const kind = live?.[1] ?? /^\[(progress check)\]\n/.exec(block.text)?.[1]
             if (kind) notes.set(block.text, kind)
-            // The request-only measured time is framed as harness context, with the line inside it.
-            if (block.text.startsWith(`${REQUEST_NOTE_OPEN}[turn time]\n`)) {
-              expect(block.text.endsWith(REQUEST_NOTE_CLOSE)).toBe(true)
-              notes.set(block.text.slice(0, -REQUEST_NOTE_CLOSE.length), 'turn time')
-            }
           }
         }
       expect(new Set(notes.values())).toEqual(
-        new Set(['core:turn-limits', 'core:unattended-run', 'turn time', 'progress check']),
+        new Set(['core:turn-limits', 'core:unattended-run', 'progress check']),
       )
       for (const text of notes.keys()) expect(text.endsWith(ending), text).toBe(true)
       const unattended = [...notes].find(([, kind]) => kind === 'core:unattended-run')?.[0]
       expect(unattended?.endsWith(`\n${unattendedNote(language)}`)).toBe(true)
-      // The newest message of every request is the framed note, never a bare instruction.
-      for (const request of provider.requests) {
-        const last = request.messages.at(-1)?.content[0]
-        expect(last?.type === 'text' && last.text.startsWith(REQUEST_NOTE_OPEN)).toBe(true)
-      }
     },
   )
 })

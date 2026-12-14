@@ -99,6 +99,5 @@ export async function enqueueDelegatedTask(
       : [{ type: 'text', text: body }],
     actor: await childFirstInputActor(parent, child, record),
     ...delegationTrust(parent, child),
-    ...(withPreamble && parent.preset.budget.maxSteps === null ? { maxSteps: 40 } : {}),
   })
 }

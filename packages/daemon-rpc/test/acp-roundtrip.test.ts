@@ -376,7 +376,7 @@ describe('local endpoint: ACP round trip', () => {
           params: {
             sessionId: created.result.sessionId,
             prompt: [{ type: 'text', text: 'hi' }],
-            _meta: { 'ai.agnes.harness': { maxSteps, wrapUpOnMaxSteps: false } },
+            _meta: { 'ai.agnes.harness': { maxSteps } },
           },
         })
       expect(await prompt(cap, 3)).toMatchObject({ error: { data: { reason: 'invalid turn step cap' } } })
@@ -384,7 +384,7 @@ describe('local endpoint: ACP round trip', () => {
       expect(await prompt(5, 4)).toMatchObject({ result: { stopReason: 'end_turn' } })
       const session = h.host.kernel.get(created.result.sessionId)
       expect(await session?.scan({ type: 'x/core/turn-step-cap', limit: 1 })).toMatchObject([
-        { data: { maxSteps: 5, wrapUpOnMaxSteps: false } },
+        { data: { maxSteps: 5 } },
       ])
       await ep.close()
       await h.close()
@@ -565,7 +565,7 @@ describe('local endpoint: ACP round trip', () => {
     const notes = (await session.scan({ type: 'user/message', order: 'asc', limit: 10 }))
       .filter((r) => r.origin === 'system')
       .map((r) => JSON.stringify(r.data))
-    expect(notes.some((n) => n.includes('This turn has limits: a time limit of 10m00s'))).toBe(true)
+    expect(notes.some((n) => n.includes('This turn has a time limit of 10m00s'))).toBe(true)
     await ep.close()
     await h.close()
   })

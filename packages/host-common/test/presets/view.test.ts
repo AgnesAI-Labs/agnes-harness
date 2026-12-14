@@ -55,7 +55,6 @@ describe('toPresetView', () => {
         perRequestCap: 4000,
         onExceed: 'quote',
         maxSteps,
-        wrapUpOnMaxSteps: false,
       },
       approval: { onTimeout: 'rejected', timeoutMs: 1000, onUnavailable: 'park', pendingTtlMs: 5000 },
       sandbox: { onUnavailable: 'deny' },

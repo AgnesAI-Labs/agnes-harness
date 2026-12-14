@@ -21,7 +21,6 @@ import {
   timeLimitEvent,
   validTimeLimit,
 } from './time-limit.js'
-import { liveTurn } from './turn-view.js'
 
 /**
  * A prompt's own cap on model steps. It travels as two rows of its own, never as a field on the
@@ -36,10 +35,7 @@ export const STEP_CAP_MAX = 1000
 export const validStepCap = (n: unknown): n is number =>
   typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= STEP_CAP_MAX
 
-type StepCap = { maxSteps: number; wrapUpOnMaxSteps?: boolean }
-const wrapUpCaps = new WeakMap<TurnMemory, boolean>()
-export const wrapUpEnabled = (s: SessionImpl) =>
-  (s.turn && wrapUpCaps.get(liveTurn(s.turn))) ?? s.preset.budget.wrapUpOnMaxSteps ?? false
+type StepCap = { maxSteps: number }
 
 export function stepCapEvent(
   type: typeof INBOX_STEP_CAP_EVENT | typeof TURN_STEP_CAP_EVENT,
@@ -54,7 +50,7 @@ export function effectiveMaxSteps(preset: number | null, cap: number | undefined
   return cap === undefined ? preset : preset === null ? cap : Math.min(preset, cap)
 }
 
-type Row = { itemId?: unknown; turn?: unknown; maxSteps?: unknown; wrapUpOnMaxSteps?: unknown }
+type Row = { itemId?: unknown; turn?: unknown; maxSteps?: unknown }
 
 async function readCap(
   s: SessionImpl,
@@ -74,15 +70,9 @@ async function readCap(
     for (const event of rows) {
       const data = (event.data ?? {}) as Row
       if (!matches(data)) continue
-      if (
-        !validStepCap(data.maxSteps) ||
-        (data.wrapUpOnMaxSteps !== undefined && typeof data.wrapUpOnMaxSteps !== 'boolean')
-      )
+      if (!validStepCap(data.maxSteps))
         throw new CoreError('E_ENVELOPE', 'stored per-turn step cap is invalid')
-      return {
-        maxSteps: data.maxSteps,
-        ...(typeof data.wrapUpOnMaxSteps === 'boolean' ? { wrapUpOnMaxSteps: data.wrapUpOnMaxSteps } : {}),
-      }
+      return { maxSteps: data.maxSteps }
     }
     const oldest = rows.at(-1)
     if (rows.length < SCAN_PAGE_MAX || !oldest || oldest.seq <= 1) return undefined
@@ -103,10 +93,7 @@ export async function inboxTurnCaps(s: SessionImpl, itemId: string) {
 }
 
 export function applyTurnCaps(turn: TurnMemory, stepCap: StepCap | undefined, timeLimit?: TurnTimeLimit) {
-  if (stepCap !== undefined) {
-    turn.maxStepsCap = stepCap.maxSteps
-    if (stepCap.wrapUpOnMaxSteps !== undefined) wrapUpCaps.set(turn, stepCap.wrapUpOnMaxSteps)
-  }
+  if (stepCap !== undefined) turn.maxStepsCap = stepCap.maxSteps
   setTurnTimeLimit(turn, timeLimit)
 }
 
@@ -125,10 +112,7 @@ export function turnMaxSteps(s: SessionImpl): number | null {
 
 /** What a queued input may carry for the one turn it opens; refused before the inbox changes. */
 export function validateTurnOverrides(
-  msg: Pick<
-    EnqueueMsg,
-    'budget' | 'hardBudget' | 'maxSteps' | 'timeLimitMs' | 'hardTimeLimit' | 'wrapUpOnMaxSteps'
-  >,
+  msg: Pick<EnqueueMsg, 'budget' | 'hardBudget' | 'maxSteps' | 'timeLimitMs' | 'hardTimeLimit'>,
   target: string,
 ): void {
   if (
@@ -136,11 +120,6 @@ export function validateTurnOverrides(
     (typeof msg.hardTimeLimit !== 'boolean' || msg.timeLimitMs === undefined)
   )
     throw new CoreError('E_ENVELOPE', 'hard time limit requires a prompt time limit')
-  if (
-    msg.wrapUpOnMaxSteps !== undefined &&
-    (typeof msg.wrapUpOnMaxSteps !== 'boolean' || msg.maxSteps === undefined)
-  )
-    throw new CoreError('E_ENVELOPE', 'prompt wrap-up requires a prompt step cap')
   if (msg.hardBudget !== undefined && (msg.hardBudget !== true || msg.budget === undefined))
     throw new CoreError('E_ENVELOPE', 'hard budget requires a credit ceiling')
   if (msg.budget !== undefined) {
@@ -173,13 +152,7 @@ export function inboxOverrideEvents(
   itemId: string,
   msg: Pick<
     EnqueueMsg,
-    | 'budget'
-    | 'hardBudget'
-    | 'maxSteps'
-    | 'timeLimitMs'
-    | 'hardTimeLimit'
-    | 'wrapUpOnMaxSteps'
-    | 'deliveredBy'
+    'budget' | 'hardBudget' | 'maxSteps' | 'timeLimitMs' | 'hardTimeLimit' | 'deliveredBy'
   >,
   now: number,
 ): EventInput[] {
@@ -197,13 +170,7 @@ export function inboxOverrideEvents(
         ]),
     ...(msg.maxSteps === undefined
       ? []
-      : [
-          stepCapEvent(INBOX_STEP_CAP_EVENT, actor, {
-            itemId,
-            maxSteps: msg.maxSteps,
-            ...(msg.wrapUpOnMaxSteps === undefined ? {} : { wrapUpOnMaxSteps: msg.wrapUpOnMaxSteps }),
-          }),
-        ]),
+      : [stepCapEvent(INBOX_STEP_CAP_EVENT, actor, { itemId, maxSteps: msg.maxSteps })]),
     ...(msg.timeLimitMs === undefined
       ? []
       : [

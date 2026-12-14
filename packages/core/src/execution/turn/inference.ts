@@ -76,7 +76,6 @@ import {
   remintRequestWithMaxTokens,
   requestMemoryRevision,
   SKILL_LOADED_PREFIX,
-  TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { durableContextSections } from '../../request/durable-context.js'
 import {
@@ -123,7 +122,7 @@ import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
-import { turnLimitSection, turnTimeNote } from './turn-limits.js'
+import { turnLimitSection } from './turn-limits.js'
 import { unattendedNote } from './unattended-policy.js'
 import { closingRequest, prepareClosingRequest, settleClosing } from './wrap-up.js'
 
@@ -323,8 +322,8 @@ export async function assembleRequestPrefix(
         },
       ],
     })
-  // Limits the turn runs under (time, steps, a prompt's credit cap), and how much of the nearest is
-  // used: a live note for the same reason as above, re-sent only when it crosses a threshold.
+  // The limits the prompt set for this turn (time, credits): a live note for the same reason as
+  // above, sent once because its text never changes within the turn.
   const limits = turnLimitSection(s, t, language)
   if (limits) contribs.push({ op: 'core:turn-limits', promptSections: [limits] })
   const merged = mergeContributions(contribs, t.snapshot)
@@ -580,9 +579,7 @@ export async function prepareInferenceRequest(
   if ('phase' in frozen) return frozen
   const { requestMedia, auxiliaryVision } = frozen
   await s.ensureEnvelopeEpochs()
-  // Measured now, as late as assembly allows, so the figure is as fresh as the request.
   const language = await turnLanguage(s, t, op.meta.triggerSeq)
-  const turnTime = turnTimeNote(s, t, language)
   const progressCheck = await progressCheckNote(s, t, op, language)
   // A loop that brings its own message list (`options.messages`) gets no task experience: that list
   // is not the surface, so the frozen-snapshot check could never see a note it had sent.
@@ -642,11 +639,7 @@ export async function prepareInferenceRequest(
     ],
     ...(requestMedia ? { media: requestMedia, mediaSessionKey: s.key } : {}),
     ...(auxiliaryVision ? { auxiliaryVision } : {}),
-    requestNotes: [
-      ...(turnTime ? [{ prefix: TURN_TIME_PREFIX, text: turnTime }] : []),
-      ...(planNote ? [planNote] : []),
-      ...(location ? [location] : []),
-    ],
+    requestNotes: [...(planNote ? [planNote] : []), ...(location ? [location] : [])],
     ...(tailNote ? { tailNote } : {}),
   })
   out = withExperienceRows(s, out)

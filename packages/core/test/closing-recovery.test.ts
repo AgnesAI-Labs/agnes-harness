@@ -5,12 +5,7 @@ import { ToolRegistry } from '../src/registry/tools.js'
 import { fakeProvider, sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { actor, openSession, readTool } from './helpers/open-session.js'
 
-it.each([
-  [1, false],
-  [3, false],
-  [1, true],
-  [3, true],
-] as const)('recovers a closing request once with %i attempts (deadline %s)', async (maxAttempts, soft) => {
+it.each([1, 3])('recovers a deadline closing request once with %i attempts', async (maxAttempts) => {
   let now = Date.now()
   const clock = () => now
   const storage = new MemoryStorage()
@@ -20,7 +15,7 @@ it.each([
   const registry = new ToolRegistry()
   registry.add(
     readTool(async () => {
-      if (soft) now += 2000
+      now += 2000
       return { content: [{ type: 'text', text: 'ok' }] }
     }),
     { source: 'test', trust: 'builtin' },
@@ -48,7 +43,7 @@ it.each([
   await first.session.enqueue('next-turn', {
     actor,
     content: [{ type: 'text', text: 'go' }],
-    ...(soft ? { timeLimitMs: 1000 } : { maxSteps: 1, wrapUpOnMaxSteps: true }),
+    timeLimitMs: 1000,
   })
   const pending = first.session.run({ until: 'turn-end', signal: new AbortController().signal })
   await entered
@@ -66,7 +61,10 @@ it.each([
   })
   await second.session.resume()
   expect(await second.session.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject(
-    soft ? { reason: 'aborted', error: { code: 'TIMEOUT' } } : { reason: 'max_steps' },
+    {
+      reason: 'aborted',
+      error: { code: 'TIMEOUT' },
+    },
   )
   expect(secondProvider.calls).toBe(0)
   expect(await storage.projectTree(root)).toMatchObject({ unknownHeld: true })

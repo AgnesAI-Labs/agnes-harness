@@ -699,14 +699,12 @@ export function registerAcp(
       throw rpcError('INVALID_PARAMS', { reason: 'invalid headless clarification capability' })
     if (unattended !== undefined && typeof unattended !== 'boolean')
       throw rpcError('INVALID_PARAMS', { reason: 'invalid unattended flag' })
-    const { unattendedApproval, wrapUpOnMaxSteps, hardTimeLimit } = pocket(params)
+    const { unattendedApproval, hardTimeLimit } = pocket(params)
     if (
       unattendedApproval !== undefined &&
       (!unattended || (unattendedApproval !== 'notify' && unattendedApproval !== 'refuse'))
     )
       throw rpcError('INVALID_PARAMS', { reason: 'invalid unattended approval policy' })
-    if (wrapUpOnMaxSteps !== undefined && (maxSteps === undefined || typeof wrapUpOnMaxSteps !== 'boolean'))
-      throw rpcError('INVALID_PARAMS', { reason: 'invalid step wrap-up flag' })
     if (hardTimeLimit !== undefined && (timeLimitMs === undefined || typeof hardTimeLimit !== 'boolean'))
       throw rpcError('INVALID_PARAMS', { reason: 'invalid hard time limit flag' })
     const titleLocale = pocket(params).titleLocale
@@ -759,7 +757,6 @@ export function registerAcp(
               : actor,
             kind: 'prompt',
             commandId,
-            ...(wrapUpOnMaxSteps !== undefined ? { wrapUpOnMaxSteps } : {}),
             ...(hardTimeLimit === true ? { hardTimeLimit } : {}),
             ...(titleLocale ? { titleLocale } : {}),
             ...(creditLimit !== undefined ? { budget: creditLimit as number, hardBudget: true } : {}),

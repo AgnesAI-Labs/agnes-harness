@@ -1,6 +1,6 @@
 /**
  * The closing line of every Core note that asks the model to do or write something (turn limits,
- * the measured turn time, a progress check, the unattended-run and child-receipt notes). The notes
+ * a progress check, the unattended-run and child-receipt notes). The notes
  * are English; without a language line a model answering one tended to switch its working language
  * to the note's, or to another, mid-task. This wording names no language: it is the fallback for a
  * prompt whose language `promptLanguage` cannot tell.

@@ -892,7 +892,6 @@ describe('runPrint in text mode', () => {
       expect(harness(ep)).toEqual({
         'ai.agnes.harness': {
           maxSteps: 3,
-          wrapUpOnMaxSteps: true,
           unattended: true,
           unattendedApproval: 'refuse',
         },
@@ -951,7 +950,6 @@ describe('runPrint in text mode', () => {
         'ai.agnes.harness': {
           creditLimit: 2,
           maxSteps: 4,
-          wrapUpOnMaxSteps: true,
           unattended: true,
           unattendedApproval: 'refuse',
         },
@@ -1075,7 +1073,6 @@ describe('runPrint in text mode', () => {
       expect(sentMeta(ep)).toEqual({
         'ai.agnes.harness': {
           maxSteps: 7,
-          wrapUpOnMaxSteps: true,
           timeLimitMs: 90_000,
           hardTimeLimit: true,
           unattended: true,

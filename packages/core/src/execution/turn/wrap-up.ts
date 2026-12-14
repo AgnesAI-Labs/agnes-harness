@@ -5,7 +5,7 @@ import { guardRecapMessage } from '../../child/recap-validator.js'
 import { loopEventContext } from '../../loop/events.js'
 import { finishAborted } from '../../step/control.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
-import { turnMaxSteps, wrapUpEnabled } from '../../step/step-cap.js'
+import { turnMaxSteps } from '../../step/step-cap.js'
 import {
   beginSoftClosing,
   executionLimit,
@@ -17,35 +17,25 @@ import {
 import type { ModelExecution } from '../model-execution.js'
 import type { PreparedInferenceRequest, prepareInferenceRequest } from './inference.js'
 
-type Closing = 'max_steps' | 'deadline'
+/**
+ * A soft time limit's closing request: once the deadline has passed, the model gets one tool-free
+ * request for its final answer. A hard time limit and a step ceiling get none; they end the turn
+ * with the kernel's own `aborted` (timeout) and `max_steps` reasons, and Core writes no reply.
+ */
+type Closing = 'deadline'
 const options: LoopRequestOptions = {
   tools: [],
   tailNote: {
-    text: 'End with a brief text summary of completed work, checks and outstanding work. No more tools are available.',
+    text: "This turn's time limit is reached. End with a brief text summary of completed work, checks and outstanding work. No more tools are available.",
   },
 }
 
 export function closingRequest(s: SessionImpl): Closing | undefined {
-  const max = turnMaxSteps(s)
-  if (max === 0) return
+  if (turnMaxSteps(s) === 0) return
   const limit = turnTimeLimit(s.turn)
-  if (isDeadlineExceeded(limit, s.d.clock())) {
-    if (limit?.hardTimeLimit) return
-    beginSoftClosing(s)
-    return 'deadline'
-  }
-  const op = s.op()
-  if (!op || op.step !== max || s.state.openStep.has(s.lane) || !wrapUpEnabled(s)) return
-  for (const node of s.surface()) {
-    if (node.seq < op.meta.triggerSeq || node.kind !== 'assistant') continue
-    const reply = node.event.data as { stopReason?: string; content?: { type: string; text?: string }[] }
-    if (
-      reply.stopReason === 'end_turn' &&
-      reply.content?.some((block) => block.type === 'text' && block.text?.trim())
-    )
-      return
-  }
-  return 'max_steps'
+  if (!isDeadlineExceeded(limit, s.d.clock()) || limit?.hardTimeLimit) return
+  beginSoftClosing(s)
+  return 'deadline'
 }
 
 export async function prepareClosingRequest(
@@ -58,24 +48,13 @@ export async function prepareClosingRequest(
   const type = 'x/core/closing-request'
   const prior = await s.d.log.scan({ type, lane: s.lane, fromSeq: op.meta.triggerSeq, limit: 1 })
   if (prior.length) {
-    if (closing === 'deadline') {
-      await requestTimeout(s)
-      return finishAborted(s)
-    }
-    await s.endTurn('max_steps')
-    return { phase: 'terminal', reason: s.committedTurnReason ?? 'max_steps' }
+    await requestTimeout(s)
+    return finishAborted(s)
   }
   const result = await prepare(s, options)
   if (!('phase' in result))
     result.notes.push(s.ev(type, { reason: closing, turn: op.meta.turn }, { ignorable: true }))
   return result
-}
-
-// A tool-only reply carries no usable summary. Report only work the ledger actually records.
-function stepLimitSummary(s: SessionImpl, trigger: Seq): string {
-  const results = s.surface().filter((node) => node.seq >= trigger && node.kind === 'tool_result')
-  const errors = results.filter((node) => (node.event.data as { isError?: boolean }).isError).length
-  return `Step limit reached. The turn recorded ${results.length} tool results, including ${errors} errors. The model returned no final text.`
 }
 
 /** Commit the model's actual cost and the terminal step before releasing its effect receipt. */
@@ -99,28 +78,26 @@ export async function settleClosing(
     (expired && closing !== 'deadline') ||
     (closing === 'deadline' && (failed || toolCalls > 0 || !text.trim()))
   if (timedOut) await requestTimeout(s)
-  const reason = timedOut ? 'aborted' : closing === 'max_steps' ? 'max_steps' : 'completed'
+  const reason = timedOut ? 'aborted' : 'completed'
   const rows: EventInput[] = []
+  // Not timed out means the closing request returned the model's own tool-free answer.
   if (!timedOut) {
-    const modelAnswer = !failed && toolCalls === 0 && !!text.trim()
-    const summary = modelAnswer ? text.trim() : stepLimitSummary(s, cur.meta.triggerSeq)
     const { content, event } = await guardRecapMessage(
       s,
-      [{ type: 'text', text: summary }],
+      [{ type: 'text', text: text.trim() }],
       cur.meta.triggerSeq,
     )
-    if (modelAnswer)
-      await s.loopEvents.dispatch(
-        'after_model_response',
-        { content, stopReason: 'end_turn' },
-        loopEventContext(s, s.ac.signal),
-      )
+    await s.loopEvents.dispatch(
+      'after_model_response',
+      { content, stopReason: 'end_turn' },
+      loopEventContext(s, s.ac.signal),
+    )
     if (event) rows.push(event)
     rows.push(
       s.ev(
         'assistant/message',
         { content, stopReason: 'end_turn', requestSeq: s.lastSeq },
-        { origin: modelAnswer ? 'model' : 'system' },
+        { origin: 'model' },
       ),
     )
   }
