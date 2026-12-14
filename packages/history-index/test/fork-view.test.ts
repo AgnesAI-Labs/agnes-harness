@@ -103,6 +103,8 @@ it('uses a single physical document for nested forks, bounds all event reads and
         { type: 'text', text: `Agate update. Agate last.${lead}` },
       ],
     })
+    event('record', 46, 'user/message', body('Beryl replaces legacy Beryl config.'))
+    for (let i = 47; i <= 71; i++) event('record', i, 'user/message', { text: `Topaz update ${i}.` })
     db.exec(`UPDATE events SET origin='principal' WHERE session_key='record' AND type='user/message';
       UPDATE events SET origin='tool:measure' WHERE session_key='record' AND seq=3;
       UPDATE events SET origin='tool:session_event_search' WHERE session_key='record' AND seq=4`)
@@ -399,6 +401,17 @@ it('uses a single physical document for nested forks, bounds all event reads and
       ])
       expect(blocks.items[0]?.snippet).not.toContain('reference')
       expect(blocks.items[0]?.sourceSpan).toBeUndefined()
+      const nearby = await events(record(46), { query: 'Beryl' })
+      expect(nearby.truncated).toBe(false)
+      expect(nearby.items).toHaveLength(1)
+      expect(nearby.items[0]?.sourceSpan).toBeDefined()
+      expect(nearby.items[0]?.snippet).toContain('Beryl replaces legacy Beryl config.')
+      expect(nearby.items[0]?.snippet).not.toContain('additional match')
+      const many = await events(record(71), { query: 'Topaz' })
+      expect(many.truncated).toBe(true)
+      expect(many.items).toHaveLength(20)
+      expect(many.items[0]?.seq).toBe(47)
+      expect(many.items.at(-1)?.seq).toBe(71)
       const denied = await events({ ...record(41), authorizeEvent: (_, seq) => seq !== 2 })
       expect(denied.items.some((hit) => hit.seq === 2)).toBe(false)
       await expect(events({ ...record(41), verifyDelivery: async () => false })).rejects.toMatchObject({

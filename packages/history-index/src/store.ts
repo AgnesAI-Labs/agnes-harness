@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { backfillCjk } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
 import { LegacyIdentities, physicalProjectionHash, SourceWatch, sourceStamp, visibility } from './ledger.js'
-import { eventPage, type PhysicalOwner, SearchPassages } from './passages.js'
+import { eventPage, type PhysicalOwner, RANKED_EVENT_HITS, SearchPassages } from './passages.js'
 import { type HistoryView, inHistoryView, recallEvents } from './recall.js'
 import { DIRECTORY_APPLICATION_ID, EXPLICIT_APPLICATION_ID, prepareSchema } from './schema.js'
 import { syncLedger, TITLE_SEQ } from './sync.js'
@@ -105,7 +105,7 @@ export class HistoryIndex {
     const passages = view.purpose === 'search' && seq === undefined ? new SearchPassages(view) : undefined
     const project = (v: HistoryView) =>
       passages ? passages.project(v) : v.projectAuthorized(physicalProjectionHash)
-    const hashes = await project(view)
+    let hashes = !target || target === view.session ? await project(view) : undefined
     const peers: { view: HistoryView; hashes: Pick<ReadonlyMap<number, string>, 'get'> }[] = []
     if (view.independent && target !== view.session && view.purpose === 'search') {
       const candidates = this.db
@@ -119,10 +119,11 @@ export class HistoryIndex {
           String(c.incarnation),
           Number(c.indexed_seq),
         )
-        if (!peer) continue
-        peers.push({ view: peer, hashes: await project(peer) })
+        if (peer) peers.push({ view: peer, hashes: await project(peer) })
       }
     }
+    hashes ??=
+      target && peers.length ? await view.projectAuthorized(physicalProjectionHash) : await project(view)
     const result = inHistoryView(
       this.db,
       view,
@@ -444,14 +445,13 @@ export class HistoryIndex {
     // The inbox often duplicates the accepted message a few events earlier.
     // Prefer a usable event on equal matches, without hiding pending messages.
     const perSession = "priority, score, width, (type = 'inbox'), ts, seq"
-    const grouped = request.sessionId
-      ? 'SELECT * FROM hits'
-      : `SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY sessionId ORDER BY ${perSession}) AS n FROM hits) WHERE n=1`
+    const single = `SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY sessionId ORDER BY ${perSession}) AS n FROM hits) WHERE n=1`
+    const grouped = ranking ? RANKED_EVENT_HITS : request.sessionId ? 'SELECT * FROM hits' : single
     try {
       const rows = this.db
         .prepare(`WITH hits AS MATERIALIZED (${candidates})
         SELECT * FROM (${grouped}) ORDER BY ${order} LIMIT ? OFFSET ?`)
-        .all(...params, limit + 1, offset) as HitRow[]
+        .all(...params, ...(ranking ? [limit] : []), limit + 1, offset) as HitRow[]
       const focused = request.sessionId === this.passages?.view.session ? request.seq : undefined
       const current = !!ranking || focused !== undefined
       if (

@@ -93,9 +93,9 @@ function matchingExcerpts(
         if (phrase.lastIndex > shownThrough) {
           uncovered ??= { block, start: match.index }
           omitted = uncovered.block !== block || uncovered.start < match.index - CONTEXT
+          last = match
+          lastText = text
         }
-        last = match
-        lastText = text
       }
     }
   }
@@ -105,6 +105,9 @@ function matchingExcerpts(
   const label = omitted ? 'later match (intervening matches omitted)' : 'additional match'
   return { part: { snippet: `${first.snippet}\n${label}: ${tail}` }, omitted }
 }
+
+export const RANKED_EVENT_HITS =
+  'SELECT sessionId, seq, ts, type, text, snippet, title, workspace, priority, score, width FROM (SELECT *, row_number() OVER (PARTITION BY priority ORDER BY seq DESC) AS newest, row_number() OVER (PARTITION BY priority ORDER BY seq ASC) AS oldest FROM hits) WHERE priority > 0 OR newest <= ? OR oldest = 1'
 
 /** Lives for one Host search. Keep only bounded references to the already verified
  * text blocks, never a second index or an additional pass over the ledger. */
@@ -152,7 +155,10 @@ export class SearchPassages {
           this.input = undefined
           const body = event.data as { content?: unknown[]; kind?: string }
           const text =
-            coverage && coverage !== 'limited' && body?.content?.length === 1 && body.kind === 'prompt'
+            coverage &&
+            coverage !== 'limited' &&
+            body?.content?.length === 1 &&
+            (body.kind === undefined || body.kind === 'prompt')
               ? coverage.values().next().value?.text
               : undefined
           pending = pending === undefined && text && text.length < HISTORY_TEXT_MAX ? text.trim() : null

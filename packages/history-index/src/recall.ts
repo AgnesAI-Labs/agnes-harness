@@ -245,6 +245,8 @@ export function inHistoryView<T>(
     const primary = { view, hashes }
     const proofs = new Map(ranges.map((r) => [r.key, primary]))
     for (const peer of peers) {
+      if (peer.view.lane !== view.lane || peer.view.workspace !== view.workspace)
+        throw new HistoryIndexError('DENIED')
       const independent = rangesOf(db, peer.view)
       if (independent.length !== 1 || independent[0]!.parent || proofs.has(peer.view.session))
         throw new HistoryIndexError('DENIED')
