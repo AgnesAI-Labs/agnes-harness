@@ -14,6 +14,7 @@ import {
   upsertChildProjection,
 } from './child-jobs.js'
 import { copy, copySummary, type Job, JobCapacity, jobView, outputPage } from './job-record.js'
+import { KeptJobs } from './kept-jobs.js'
 import { legacyProcess } from './legacy-process.js'
 import { OutputCapture } from './output-capture.js'
 import { OutputCursors, outputPosition } from './output-cursor.js'
@@ -64,6 +65,8 @@ export class ShellJobs {
   /** Per owner, the ended jobs the model has been told about, by a tool result or a notice. */
   private readonly told = new Map<string, Set<string>>()
   private readonly closing = new Set<string>()
+  /** Jobs an unattended turn listed as left running: session close lets them go (see KeptJobs). */
+  readonly kept = new KeptJobs()
   private readonly starting = new Map<string, Set<Promise<SandboxProcess>>>()
   private disposed = false
   private disposal: Promise<void> | undefined
@@ -113,7 +116,7 @@ export class ShellJobs {
         foreground()
       },
       finish: (code) => {
-        if (view.status !== 'running' && view.status !== 'killed') return
+        if (job.released || (view.status !== 'running' && view.status !== 'killed')) return
         if (view.code !== null) return
         view.code = code ?? -1
         if (view.status !== 'killed') view.status = code === 0 ? 'completed' : 'failed'
@@ -261,6 +264,7 @@ export class ShellJobs {
       await handle.close()
       throw error
     }
+    if (handle.release) job.release = () => handle.release!()
     if (handle.pid) job.view.pid = handle.pid
     this.calls.set(call, job.view.id)
     let deliveryFailed = false
@@ -376,6 +380,7 @@ export class ShellJobs {
       throw error
     }
     if (handle.pid) job.view.pid = handle.pid
+    if (handle.release) job.release = () => handle.release!()
     this.processes.set(job.view.id, handle)
     if (pty) job.pty = new PtyInteraction(handle)
     const off = handle.onOutput((chunk) => this.append(job, chunk))
@@ -743,9 +748,11 @@ export class ShellJobs {
       const jobs = this.sessions.get(ownerKey)
       this.closing.add(ownerKey)
       await Promise.allSettled([...(this.starting.get(ownerKey) ?? [])])
+      const kept = await this.kept.release(ownerKey, jobs)
       const failures = await Promise.allSettled(
         [...(jobs?.values() ?? [])]
           .filter((job) => (job.view.status === 'running' || job.cleanupPending) && job.view.kind !== 'child')
+          .filter((job) => !kept.has(job.view.id))
           .map(async (job) => {
             job.view.status = 'killed'
             try {
@@ -768,6 +775,7 @@ export class ShellJobs {
       this.descendants.delete(ownerKey)
       this.notifications.delete(ownerKey)
       this.told.delete(ownerKey)
+      this.kept.delete(ownerKey)
       this.starting.delete(ownerKey)
       for (const key of this.preferred.keys()) if (key.startsWith(ownerKey + '\0')) this.preferred.delete(key)
       for (const call of this.calls.keys()) if (call.startsWith(`${ownerKey}\0`)) this.calls.delete(call)

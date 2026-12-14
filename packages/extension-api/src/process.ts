@@ -14,6 +14,11 @@ export type ProcessExit = Readonly<{
    * a second after the exit and left that process running.
    */
   detachedOutput?: true
+  /**
+   * The Host let go of a still-running process tree through `release()`. Nothing was stopped and
+   * nothing after this is captured; `code` is null.
+   */
+  released?: true
 }>
 /** Open is invocation-authorized; the returned process is owned by the session, not the call. */
 export type SandboxProcessRequest = SandboxExecRequest &
@@ -35,5 +40,11 @@ export interface SandboxProcess {
   signal(signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP'): Promise<void>
   /** Kill the process tree and join its exit; idempotent. */
   close(): Promise<void>
+  /**
+   * Let go of the process tree without stopping it, so it outlives the Host. Later output is read
+   * by a detached drain and dropped, so a write does not fail once the Host is gone. `exited` then
+   * settles with `released: true`. Optional; idempotent; a no-op once the process has ended.
+   */
+  release?(): Promise<void>
 }
 export type OpenProcess = (request: SandboxProcessRequest) => Promise<SandboxProcess>

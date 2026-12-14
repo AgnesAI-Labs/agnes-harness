@@ -221,6 +221,11 @@ export function jobHooks(jobs: ShellJobs) {
       if (!running.length) return { action: 'stop' }
       for (const job of running) seen.add(job.id)
       listed.set(key, seen)
+      // The note says nobody will stop these after the answer; session close keeps that promise.
+      jobs.kept.add(
+        key,
+        running.map((job) => job.id),
+      )
       const items = running.map((job) => `${job.id} (${job.command.slice(0, 120)})`).join(', ')
       return {
         action: 'continue',
