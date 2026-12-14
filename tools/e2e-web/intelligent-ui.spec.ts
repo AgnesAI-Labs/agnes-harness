@@ -38,6 +38,39 @@ test.afterAll(async () => {
   })
 })
 
+test('right dock image zoom changes the rendered size in both directions from Fit', async ({ page }) => {
+  await page.goto(`${url}/?locale=en`)
+  await expect(page.getByTestId('workbench-right-toggle')).toBeVisible()
+  await page.evaluate(() => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="800"><rect width="1600" height="800"/></svg>'
+    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
+    window.dispatchEvent(
+      new CustomEvent('agnes:image-editor-open', {
+        detail: { url, name: 'wide.svg', mime: 'image/svg+xml', sha256: 'a'.repeat(64) },
+      }),
+    )
+  })
+  const editor = page.getByTestId('image-editor')
+  const image = editor.getByRole('img', { name: 'wide.svg' })
+  const width = () => image.evaluate((el) => el.getBoundingClientRect().width)
+  await image.evaluate((el) => (el as HTMLImageElement).decode())
+  const fitted = await width()
+  expect(fitted).toBeGreaterThan(0)
+  const zoom = editor.getByTestId('image-editor-zoom')
+  await editor.getByRole('button', { name: 'Zoom in' }).click()
+  expect(await width()).toBeGreaterThan(fitted)
+  await zoom.click()
+  expect(await width()).toBe(fitted)
+  await editor.getByRole('button', { name: 'Zoom out' }).click()
+  expect(await width()).toBeLessThan(fitted)
+  await zoom.click()
+  await zoom.click()
+  await expect(zoom).toHaveText('100%')
+  expect(await width()).toBe(1600)
+  expect(await editor.getByTestId('image-editor-canvas').boundingBox()).toEqual(await image.boundingBox())
+})
+
 for (const locale of ['en', 'zh-CN'])
   test(`finance UI shares drafts, recovers approval and re-confirms stale data (${locale})`, async ({
     page,

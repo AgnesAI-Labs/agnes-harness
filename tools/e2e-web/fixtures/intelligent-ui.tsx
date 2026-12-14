@@ -12,6 +12,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { authorizeRemoteFrontend } from '../../../packages/web/src/remote-authorization.js'
 import { backendResourceUrl } from '../../../packages/web/src/remote-frontend.js'
 import { Dock } from '../../../packages/web/src/workbench/dock.js'
+import { registerImageEditorPanel } from '../../../packages/web/src/workbench/image-editor-panel.js'
 import {
   financeRecord as baseFinanceRecord,
   uiPage,
@@ -234,6 +235,7 @@ workbenchPanels.register({
 
 function Fixture() {
   const [dockReady, setDockReady] = useState(false)
+  useEffect(() => registerImageEditorPanel({ isBusy: () => false, onSubmit: () => false }), [])
   useEffect(() => setDockReady(true), [])
   useSyncExternalStore(client.subscribe, client.getVersion)
   const pending = client.getSnapshot().receipts.find((receipt) => receipt.status === 'pending-approval')

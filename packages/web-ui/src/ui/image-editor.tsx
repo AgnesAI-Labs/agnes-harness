@@ -158,13 +158,14 @@ export function ImageEditor({ url, name, sha256, zh, busy = false, onClose, onSu
     downloadLinkRef.current?.click()
   }
 
-  const stepZoom = (delta: number) => {
-    setZoom((current) => {
-      const base = current === 'fit' ? 100 : current
-      const idx = ZOOM_STEPS.findIndex((s) => s >= base)
-      const nextIdx = clamp((idx === -1 ? ZOOM_STEPS.length - 1 : idx) + delta, 0, ZOOM_STEPS.length - 1)
-      return ZOOM_STEPS[nextIdx] ?? 100
-    })
+  const stepZoom = (delta: -1 | 1) => {
+    const img = imgRef.current
+    if (!img?.naturalWidth) return
+    const base =
+      zoom === 'fit' ? Math.round((img.getBoundingClientRect().width * 100) / img.naturalWidth) : zoom
+    const next =
+      delta === 1 ? ZOOM_STEPS.find((step) => step > base) : ZOOM_STEPS.findLast((step) => step < base)
+    if (next !== undefined) setZoom(next)
   }
 
   const handleDragStart = (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -378,15 +379,7 @@ export function ImageEditor({ url, name, sha256, zh, busy = false, onClose, onSu
   const wrapZoomStyle =
     zoom === 'fit'
       ? undefined
-      : naturalSize
-        ? {
-            width: `${Math.max(1, Math.round((naturalSize.w * zoom) / 100))}px`,
-            maxWidth: 'none',
-          }
-        : {
-            width: `${zoom}%`,
-            maxWidth: 'none',
-          }
+      : { width: naturalSize ? Math.max(1, Math.round((naturalSize.w * zoom) / 100)) : `${zoom}%` }
 
   const ratioOpenDown = (dockPos?.y ?? 9999) < 220
 
@@ -410,7 +403,12 @@ export function ImageEditor({ url, name, sha256, zh, busy = false, onClose, onSu
           </span>
         </div>
         <div className="agnes-image-editor-controls">
-          <IconButton name="minus" label={zh ? '缩小' : 'Zoom out'} onClick={() => stepZoom(-1)} />
+          <IconButton
+            name="minus"
+            label={zh ? '缩小' : 'Zoom out'}
+            disabled={zoom === ZOOM_STEPS[0]}
+            onClick={() => stepZoom(-1)}
+          />
           <Button
             appearance="ghost"
             size="small"
@@ -420,7 +418,12 @@ export function ImageEditor({ url, name, sha256, zh, busy = false, onClose, onSu
           >
             {zoom === 'fit' ? (zh ? '适应' : 'Fit') : `${zoom}%`}
           </Button>
-          <IconButton name="plus" label={zh ? '放大' : 'Zoom in'} onClick={() => stepZoom(1)} />
+          <IconButton
+            name="plus"
+            label={zh ? '放大' : 'Zoom in'}
+            disabled={zoom === ZOOM_STEPS.at(-1)}
+            onClick={() => stepZoom(1)}
+          />
           <IconButton name="download" label={zh ? '下载原图' : 'Download'} onClick={handleDownload} />
           <IconButton
             name="x"
