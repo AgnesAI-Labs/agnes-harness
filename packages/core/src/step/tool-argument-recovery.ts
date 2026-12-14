@@ -81,7 +81,8 @@ export function recordToolArgumentCheck(
       ],
     }
   if (!error && !previous?.failures) return { events: [] }
-  const limit = def.meta.invalidArgumentLimit ?? 2
+  // A bench preset with arg-aliases (`eval_tweaks`) allows five slips before disabling the tool.
+  const limit = def.meta.invalidArgumentLimit ?? (s.preset.tools.evalTweaks.includes('arg-aliases') ? 5 : 2)
   const failures = error ? (previous?.failures ?? 0) + 1 : 0
   // A read-only tool is never disabled: a bad search pattern costs nothing but the failed call, and
   // losing grep or read for the rest of a turn (all of a `-p` run) costs the task. The model gets the
