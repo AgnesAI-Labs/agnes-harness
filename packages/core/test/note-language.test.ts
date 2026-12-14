@@ -178,4 +178,28 @@ describe('Core notes keep the model in the language of the task', () => {
       }
     },
   )
+  // FrontierHarness bench build: fh-lean states the unattended rules in its own prompt, and this
+  // note ("stop and report", "never guess") contradicts it; the preset can drop just this note.
+  it.each([
+    [[], true],
+    [['no-unattended-note' as const], false],
+  ])('sends the unattended-run note unless eval_tweaks %j drops it', async (evalTweaks, sent) => {
+    const registry = new ToolRegistry()
+    const provider = fakeProvider([textTurn('done')])
+    const base = presetDefaults()
+    const preset = { ...base, tools: { ...base.tools, evalTweaks } }
+    const { session } = await openSession({ provider, registry, preset })
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'Check the files' }],
+      actor: { ...actor, attrs: { interaction: 'unattended' } },
+    })
+    await session.acceptInput()
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    const texts = provider.requests.flatMap((request) =>
+      request.messages.flatMap((message) =>
+        message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])),
+      ),
+    )
+    expect(texts.some((text) => /\ncore:unattended-run\n/.test(text))).toBe(sent)
+  })
 })
