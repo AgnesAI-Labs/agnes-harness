@@ -521,17 +521,15 @@ async function recoverExcerpt(
     const prior = a.issued
     const source = prior?.attemptIds.length ? 'recovery' : 'fixed'
     const issued = await issueStructured(s, a.planning!, a, source)
+    const sameSources =
+      prior?.attemptIds.length &&
+      issued.plan.ticket.sourceHash === prior.plan.ticket.sourceHash &&
+      issued.plan.ticket.authEpoch === prior.plan.ticket.authEpoch
     let id = [...issued.citable].find((n) => issued.blocks[n - 1]?.role !== 'tool')
     // A prior summary has no direct leaf on the surface. Reuse only a
     // user quote from the same frozen input, already issued in this view
     // and offered to the failed draft. Quoted material retains its trust.
-    if (
-      id === undefined &&
-      prior?.attemptIds.length &&
-      issued.originals.size &&
-      issued.plan.ticket.sourceHash === prior.plan.ticket.sourceHash &&
-      issued.plan.ticket.authEpoch === prior.plan.ticket.authEpoch
-    ) {
+    if (id === undefined && sameSources && issued.originals.size) {
       const quoted = new Set<string>()
       for (const seq of issued.originals.keys()) {
         const summary = issued.p.history.summaries.get(seq)?.summary
@@ -562,12 +560,23 @@ async function recoverExcerpt(
       if (id !== undefined) issued.citable.add(id)
     }
     if (id === undefined) throw new CoreError('E_ENVELOPE', 'No safe cited excerpt')
+    // A rejected manual draft contributes no text or markers. Its admitted
+    // source list limits which originals can get optional lookup handles.
+    if (
+      sameSources &&
+      call &&
+      cause === 'invalid-output' &&
+      a.phase.reason === 'requested' &&
+      !a.phase.plan &&
+      !a.plan.customInstructions
+    )
+      issued.recoverySources = prior.citable
     issued.excerpt =
       call && a.phase.reason === 'threshold' && a.issued?.attemptIds.length ? 'threshold-recovery' : 'direct'
     const text =
       issued.plan.language === 'zh'
-        ? `摘要不可用，早期记录已截断。无法核实省略的细节。[${id}]`
-        : `Summary unavailable. Earlier history is incomplete. Omitted details cannot be verified. [... truncated] [${id}]`
+        ? `摘要不可用，早期记录已截断。省略的细节尚未核实。[${id}]`
+        : `Summary unavailable. Earlier history is incomplete. Omitted details are unverified. [... truncated] [${id}]`
     const events = [
       ...(failed ? [failed] : []),
       beginEvent(s, a, {}, { mode: 'elided', cause }),

@@ -494,7 +494,8 @@ it.each([
     output: '- [1] The release has been confirmed.\n应先核对票据编号并等待委托人确认 [98]。',
     terminal: 'stop',
   },
-  { output: '摘要缺少来源。', terminal: 'stop' },
+  { output: '摘要缺少来源。', terminal: 'stop', snapshotReader: 'builtin' as const },
+  { output: '未引用原话。', terminal: 'stop', snapshotReader: 'other' as const },
   { output: 'Superseded decisions\n中文内容 [1]', terminal: 'stop' },
   { output: 'Bonjour [1]', terminal: 'stop' },
   {
@@ -506,7 +507,11 @@ it.each([
 ])(
   'checks the physical terminal before replacing invalid summary text $output/$terminal',
   async (options) => {
-    const { turn, compact, requests, log } = await isolatedSummary(options)
+    const answer = '对账尚未完成，暂存单号 MT-870。' + '请查验原始凭据。'.repeat(150)
+    const { turn, compact, requests, log } = await isolatedSummary({
+      ...options,
+      ...(options.snapshotReader && { recall: true, response: answer }),
+    })
     await turn(options.output.startsWith('Bonjour') ? 'Please keep the receipt.' : '禁止重做 BOOK-33。')
     const summaries = await compact('invalid')
     if (options.terminal === 'length') expect(summaries).toEqual([])
@@ -519,9 +524,23 @@ it.each([
         expect(summary?.modelBlock.text).not.toContain('truncated')
       }
       expect(summary?.modelBlock.text).not.toContain(options.output)
+      if (options.snapshotReader) {
+        expect(summary?.modelBlock.markers).toHaveLength(1)
+        const reply = summary?.sourceBlocks.find((b) => b.role === 'assistant')
+        const ref = summary?.refTable.find((m) => m.source === reply?.id)?.ref
+        if (options.snapshotReader === 'builtin') {
+          expect(ref).toBeTruthy()
+          expect(log.contextRef('main', ref!)?.spanSha).toBe(sha256Hex(answer))
+        } else expect(ref).toBeUndefined()
+      }
       if (!options.output.startsWith('Bonjour')) {
         await turn('请继续。')
-        expect(JSON.stringify(requests.at(-1)?.messages)).toContain('BOOK-33')
+        const visible = JSON.stringify(requests.at(-1)?.messages)
+        expect(visible).toContain('BOOK-33')
+        if (options.snapshotReader) {
+          expect(visible).not.toContain('MT-870')
+          expect(visible).not.toContain(options.output)
+        }
       }
     }
     expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(1)

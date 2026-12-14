@@ -352,6 +352,7 @@ export type Issued = {
   documentOutline?: { source: number; spans: [number, number][] }
   minimumOutput?: Awaited<ReturnType<typeof countContent>>
   excerpt?: 'threshold-recovery' | 'direct'
+  recoverySources?: ReadonlySet<number>
   requestHash?: string
   segmentWire?: import('@agnes/protocol').RequestBody
   selected: Set<number>
@@ -619,7 +620,8 @@ async function buildStructuredCandidate(
   // A pending background draft may need new batch numbers for all its
   // citations and an updated projection when the foreground adopts it.
   const spare = plan.mode === 'async' ? room - projectionReserveBytes : room
-  if (spare > 0 && final.refTable.length && !issued.excerpt && p.history.recall && canReadSnapshots(s))
+  const indexable = !issued.excerpt || (issued.recoverySources && !final.effects.length && entries.length > 0)
+  if (spare > 0 && final.refTable.length && indexable && p.history.recall && canReadSnapshots(s))
     indexPassages(issued, final, high, entries, spare)
   const candidate: Candidate = {
     ticket: plan.ticket,

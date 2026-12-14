@@ -24,6 +24,7 @@ export function indexPassages(
   const blocks = new Map<number, SourceBlock>(summary.sourceBlocks.map((b) => [b.id, b]))
   function add(source: SourceBlock) {
     if (entries.length >= 256 || ids.has(source.id)) return
+    if (issued.recoverySources && !issued.recoverySources.has(source.id)) return
     const prior = issued.archived.get(source.id)
     if (!prior && !entries.length) return
     const mapping = {
