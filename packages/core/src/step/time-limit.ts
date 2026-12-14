@@ -4,6 +4,7 @@ import { SCAN_PAGE_MAX } from '@agnes/core-ledger/log/storage'
 import type { Actor } from '@agnes/protocol'
 import { sessionIdentity } from '../loop/scope.js'
 import type { SessionImpl, TurnMemory } from './session.js'
+import { liveTurn } from './turn-view.js'
 
 /**
  * A prompt's wall-clock limit. Hard deadlines cancel live work and ordinary timed turns can
@@ -103,7 +104,7 @@ export function setTurnTimeLimit(turn: TurnMemory, limit: TurnTimeLimit | undefi
 }
 
 export const turnTimeLimit = (turn: TurnMemory | null | undefined): TurnTimeLimit | undefined =>
-  turn ? turnTimeLimits.get(turn) : undefined
+  turn ? turnTimeLimits.get(liveTurn(turn)) : undefined
 
 /** Recovery: reads the open turn's limit back off its own row, never from process memory. */
 export async function rehydrateTimeLimit(s: SessionImpl, op: OpStateObj, turn: TurnMemory): Promise<void> {

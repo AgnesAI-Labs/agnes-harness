@@ -38,6 +38,7 @@ import { resourceAdminError as errorOf, ResourceAdminApi, ResourceAdminApiError 
 import { RESOURCE_ADMIN_LOCALE_NAMESPACE, resourceAdminLocaleCatalog } from './locales/admin.js'
 import { authorizeFromDetail } from './mcp-authorize.js'
 import { writeMcpDefinition } from './mcp-definition-fields.js'
+import { mcpReviewHandler } from './mcp-detail.js'
 import { readMcpStatus, readMcpTools } from './mcp-detail-status.js'
 import {
   createMcpForm,
@@ -584,7 +585,7 @@ class ResourceAdminPage {
         <UiLocaleProvider source={this.#locale}>
           <McpDetailContent
             server={selected}
-            disabled={!this.writable()}
+            disabled={!this.writable() || this.#activeOperation !== undefined}
             actions={this.#detailActions(selected)}
             progress={progress}
             failure={failure}
@@ -594,6 +595,7 @@ class ResourceAdminPage {
             onEdit={() => openMcpDialog(selected)}
             onClose={() => this.closeDetail()}
             onToolDisclosure={(mode) => void saveToolDisclosure(this, selected, mode)}
+            {...mcpReviewHandler(this, selected, this.#context)}
             onAuthorize={() => void authorizeFromDetail(selected.serverId, this.#detailT, confirmEffect)}
           />
         </UiLocaleProvider>,

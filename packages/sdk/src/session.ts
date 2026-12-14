@@ -876,9 +876,10 @@ export class Session {
     })
   }
 
+  /** `unattended: true` says nobody attends the input (see `followUp`); a running turn stays as it is. */
   steer(
     input: ContentBlock[] | string,
-    opts: { commandId?: string; references?: readonly ReferenceSelection[] } = {},
+    opts: { commandId?: string; references?: readonly ReferenceSelection[]; unattended?: boolean } = {},
   ): Promise<number> {
     return submitInput(this.client, this.id, 'steer', input, opts)
   }
@@ -956,9 +957,13 @@ export class Session {
     )
   }
 
+  /**
+   * `unattended: true` says nobody attends the input, as `prompt` does per prompt: the turn it opens offers no tool that
+   * waits on a person, and a decision nobody answers there is refused back to the model unless the preset parks it.
+   */
   followUp(
     input: ContentBlock[] | string,
-    opts: { commandId?: string; references?: readonly ReferenceSelection[] } = {},
+    opts: { commandId?: string; references?: readonly ReferenceSelection[]; unattended?: boolean } = {},
   ): Promise<number> {
     return submitInput(this.client, this.id, 'followUp', input, opts)
   }

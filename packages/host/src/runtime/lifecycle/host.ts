@@ -199,6 +199,8 @@ export interface Host extends HostManagement {
   /** A person's management of saved task experience paragraphs, on the memory session the editor uses. */
   readonly savedParagraphs: Assembled['savedParagraphs']
   readonly providers: Assembled['providers']
+  /** Per live container, the providers whose package a disable or remove would take from it. */
+  providerCatalogs?(): readonly ReturnType<Assembled['providers']['catalog']>[]
   /** The implementation each seam kind was bound to in this container. */
   seamBindings: Assembled['seamBindings']
   readonly runtimes: Assembled['runtimes']

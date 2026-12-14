@@ -5,9 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./delivery": "./src/delivery.ts",
     "./artifacts": "./src/artifacts/index.ts",
     "./command-table": "./src/command-table/index.ts",
-    "./testkit": "./testkit/index.ts"
+    "./testkit": "./testkit/index.ts",
+    "./testkit/context-pipeline": "./test/helpers/context-pipeline.ts"
   },
   "scripts": {
     "test": "vitest run",

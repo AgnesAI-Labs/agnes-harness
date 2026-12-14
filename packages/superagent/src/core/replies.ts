@@ -3,7 +3,7 @@
 
 import { UserError } from './errors.js'
 import { key } from './ids.js'
-import type { ChannelRef, Ticket, Trigger } from './model.js'
+import type { ChannelRef, Decision, Ticket, Trigger } from './model.js'
 import { latestAssignment, liveTicket, ticketOutcome } from './model.js'
 import { EnginePart } from './part.js'
 import type { ReplyStatus } from './ports.js'
@@ -22,6 +22,8 @@ export type ReplyRequest =
       question?: string
       text: string
     }
+/** What a person whose explicit message ended `unavailable` is told. */
+const UNAVAILABLE = 'This message could not be handled right now. Please send it again later.'
 /** A queued message: its id, whether it went out, and whether an earlier request had queued it already. */
 export interface Reply {
   id: string
@@ -31,9 +33,10 @@ export interface Reply {
 
 /**
  * Replies writes the Engine's messages to Channels through the Outbox port: an acknowledgement, the answer to a person's
- * question, a ticket's result, and its question for a person, each only when its rule allows it, under a deterministic id
- * that keeps it from going out twice (idempotent). The Engine routes `reply` here; Tickets asks it for the acknowledgement
- * an accept carries, and Assignments asks it to withdraw a question a report replaced.
+ * question, a ticket's result, its question for a person, and word that a message could not be handled (`unavailable`),
+ * each only when its rule allows it, under a deterministic id that keeps it from going out twice (idempotent). The Engine
+ * routes `reply` here; Tickets asks it for the acknowledgement an accept carries, Assignments asks it to withdraw a
+ * question a report replaced, and Evals asks it for the `unavailable` word.
  */
 export class Replies extends EnginePart {
   /**
@@ -60,6 +63,19 @@ export class Replies extends EnginePart {
         text,
         kind: 'acknowledgement',
         ticketId,
+      })
+  }
+  /**
+   * Queue, where a person's message was written, that it could not be handled right now, for a Decision `unavailable` of
+   * an explicit request: no ticket, and once per Decision.
+   */
+  unavailable(decision: Pick<Decision, 'id'>, trigger: Trigger): void {
+    if (trigger.channel && trigger.human)
+      this.options.outbox.send({
+        id: key('unavailable-reply', decision.id),
+        channel: trigger.channel,
+        text: UNAVAILABLE,
+        kind: 'reply',
       })
   }
   /** Withdraw a ticket's question for a person from the outbox, unless it went out already. */

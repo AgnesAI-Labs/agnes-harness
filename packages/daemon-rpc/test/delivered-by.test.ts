@@ -14,6 +14,8 @@ const APP = 'bundled-app:@agnes/superagent/superagent'
 const OWNER = 'owner-cli'
 const DISPATCH = JSON.stringify({ ticket_id: 't1', title: 'Fix login', assignment: 'Repair the login form' })
 const BY = { kind: 'bundled-app', appId: '@agnes/superagent/superagent' }
+/** A line of the note Core gives the model in a turn nobody attends. */
+const UNATTENDED_RUN = 'Do not ask the user or wait for input.'
 
 type Endpoint = { handle(m: JsonRpcMessage): Promise<JsonRpcMessage | undefined>; close(): Promise<void> }
 type InboxItem = {
@@ -23,6 +25,7 @@ type InboxItem = {
   trust?: string
   system?: unknown
   content: unknown
+  actor?: { attrs?: Record<string, unknown> }
   /** The marker the session's own rows give the item (not a field of the item). */
   marker?: unknown
 }
@@ -93,6 +96,7 @@ async function deliver(
   commandId: string,
   text = DISPATCH,
   kind: 'followUp' | 'steer' = 'followUp',
+  unattended?: unknown,
 ): Promise<JsonRpcMessage | undefined> {
   return ep.handle({
     jsonrpc: '2.0',
@@ -102,7 +106,11 @@ async function deliver(
       clientId,
       kind,
       commandId,
-      payload: { sessionId, content: [{ type: 'text', text }] },
+      payload: {
+        sessionId,
+        content: [{ type: 'text', text }],
+        ...(unattended === undefined ? {} : { unattended }),
+      },
     },
   })
 }
@@ -362,6 +370,50 @@ describe('what the bundled application delivers', () => {
         .size,
     ).toBe(1)
     expect((await admitted(h, sessionId)).get('superagent:m6')).toMatchObject({ marker: BY })
+    await app.close()
+    await h.close()
+  })
+
+  // Nobody sits at the application's sessions, so it says so per input, as `agh -p` does per prompt.
+  it('says nobody attends an input only when the application says so, and is otherwise the input it was', async () => {
+    const provider = new ScriptedProvider({ scripts: [say('on it'), say('noted'), say('done')] })
+    const h = await openTestHost({ provider })
+    const app = await connect(h, APP, true)
+    const sessionId = await create(app, h.dataDir, 'superagent:worker:t8')
+    const idle = async (calls: number) => {
+      await vi.waitFor(() => expect(provider.calls).toHaveLength(calls))
+      await vi.waitFor(async () => expect((await ledger(h, sessionId).projectUI()).opState).toBeNull())
+    }
+    // Whether the model is told, at the end of each request, that nobody is there: the turn is unattended.
+    const unattendedTurn = (call: number) =>
+      JSON.stringify(provider.calls[call]?.messages.at(-1)).includes(UNATTENDED_RUN)
+    // Each input opens a turn on the idle session; the input that opens a turn decides whether anybody attends it.
+    expect(await deliver(app, APP, sessionId, 'superagent:u1', DISPATCH, 'followUp', true)).toMatchObject({
+      result: { replayed: false },
+    })
+    await idle(1)
+    expect(
+      await deliver(app, APP, sessionId, 'superagent:u2', 'Note from the orchestrator', 'steer', true),
+    ).toMatchObject({ result: { replayed: false } })
+    await idle(2)
+    expect(await deliver(app, APP, sessionId, 'superagent:a1')).toMatchObject({ result: { replayed: false } })
+    await idle(3)
+    expect([0, 1, 2].map(unattendedTurn)).toEqual([true, true, false])
+    expect(await deliver(app, APP, sessionId, 'superagent:bad', DISPATCH, 'followUp', 'yes')).toMatchObject({
+      error: { data: { code: 'INVALID_PARAMS', reason: 'invalid unattended flag' } },
+    })
+    const items = await admitted(h, sessionId)
+    const attended = items.get('superagent:a1')?.actor
+    expect(attended?.attrs).toMatchObject({ inputAuthor: 'application' })
+    expect(attended?.attrs).not.toHaveProperty('interaction')
+    for (const commandId of ['superagent:u1', 'superagent:u2']) {
+      expect(items.get(commandId)?.actor, commandId).toEqual({
+        ...attended,
+        attrs: { ...attended?.attrs, interaction: 'unattended' },
+      })
+      expect(items.get(commandId), commandId).toMatchObject({ marker: BY, trust: 'trusted' })
+    }
+    expect(items.has('superagent:bad')).toBe(false)
     await app.close()
     await h.close()
   })

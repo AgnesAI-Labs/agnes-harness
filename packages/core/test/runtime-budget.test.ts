@@ -18,7 +18,7 @@ import {
 } from '../src/child/runtime-budget.js'
 import { Kernel } from '../src/kernel.js'
 import { defaultLoops } from '../testkit/loops.js'
-import { fakeProvider } from './helpers/fake-provider.js'
+import { fakeProvider, offlinePricing } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, noTimers, testFsOps } from './helpers/open-session.js'
 
@@ -41,6 +41,7 @@ const model = (): ModelRecord => ({
 function setup(storage = new MemoryStorage(), treeBudgetCredits: number | null = 10) {
   const provider = fakeProvider([])
   Object.assign(provider, { models: () => [model()] })
+  provider.catalogPricing = offlinePricing(provider)
   const kernel = Kernel.create({
     loops: defaultLoops(),
     storage,
@@ -107,10 +108,21 @@ describe('explicit tree budget reservation handles', () => {
     for (const terminal of ['release', 'settle'] as const) {
       const { kernel, storage } = setup()
       const session = await kernel.session(`primary-${terminal}`, sessionOpts)
-      await expect(reserveTreeBudget(session, 1, target)).resolves.toBe('ok')
+      const concurrentWire = {}
+      await expect(
+        Promise.all([
+          reserveTreeBudget(session, 1, target),
+          reserveTreeBudget(session, 1, target, 0, concurrentWire),
+        ]),
+      ).resolves.toEqual(['ok', 'ok'])
       const permit = treePermitOf(session)
       if (!permit?.rootTaskId || permit.writerGeneration === undefined)
         throw new Error('expected fenced primary permit')
+      const concurrent = treePermitOf(session, concurrentWire)!
+      expect(concurrent.permitId).not.toBe(permit.permitId)
+      await releaseTreeReservation(session, concurrentWire)
+      expect(await storage.peekReservation?.(concurrent.permitId)).toMatchObject({ status: 'released' })
+      expect(await storage.peekReservation?.(permit.permitId)).toMatchObject({ status: 'held' })
       await storage.takeoverReservation?.(permit.permitId, permit.writerGeneration)
 
       if (terminal === 'release')
@@ -233,14 +245,24 @@ describe('explicit tree budget reservation handles', () => {
     await kernel.close()
   })
 
-  it('recovers the durable handle identity after the session object is replaced', async () => {
+  it('recovers the durable handle of an existing effect after the session object is replaced', async () => {
     const storage = new MemoryStorage()
     const firstKernel = setup(storage).kernel
     const firstSession = await firstKernel.session('s', sessionOpts)
+    await firstSession.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Open the turn.' }] })
+    await firstSession.acceptInput()
     const identity = { effectId: 'aux:crash-recovery', requestHash: 'd'.repeat(64) }
     const first = await reserveTreeBudgetHandle(firstSession, 2, target, identity, 10)
     if (first.status !== 'reserved') return
     expect(first.existing).toBe(false)
+    await firstSession.d.log.append([
+      firstSession.ev('effect/intent', {
+        effectId: identity.effectId,
+        kind: 'inference',
+        slot: 'primary',
+        replay: 'never',
+      }),
+    ])
     await firstKernel.close()
 
     const recoveredKernel = setup(storage).kernel
@@ -252,7 +274,7 @@ describe('explicit tree budget reservation handles', () => {
       durableStatus: 'held',
       handle: { permitId: first.handle.permitId, requestHash: first.handle.requestHash },
     })
-    expect((await storage.projectTree('s:main:0'))?.heldMicro).toBe(2_000_000n)
+    expect((await storage.projectTree(first.handle.rootTaskId))?.heldMicro).toBe(2_000_000n)
     if (recovered.status === 'reserved')
       await releaseTreeReservationHandle(recoveredSession, recovered.handle)
     await recoveredKernel.close()

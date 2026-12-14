@@ -1,5 +1,6 @@
 /** History pages and restart cursors preserve message dedupe and do not advance over failed pages. */
 import { afterEach, expect, it, vi } from 'vitest'
+import { FeishuRefusal } from '../../src/infra/commands.js'
 import { KV } from '../../src/kv.js'
 import { backfillChat, HISTORY_SLICE_MS, recoverRound } from '../../src/sources/feishu-loops.js'
 import { fakeCli, IDENTITY, message } from './fake-cli.js'
@@ -79,6 +80,18 @@ it('retains the last complete cursor on failed or stalled pages and refuses fore
   await round(pending)
   expect(pending.ctx.state.get(key)).toBe(older)
   expect(pending.health.history?.state).toBe('error')
+  // A topic read Feishu refuses for want of the group message scope says which scope is missing.
+  pending.fake.lark.mockImplementation(async (args, ...rest) => {
+    if (args[1] === '+threads-messages-list')
+      throw new FeishuRefusal('Feishu command refused (230027)', 230027)
+    return read(args, ...rest)
+  })
+  await round(pending)
+  expect(pending.ctx.state.get(key)).toBe(older)
+  expect(pending.health.history).toMatchObject({
+    state: 'error',
+    detail: expect.stringContaining('im:message.group_msg'),
+  })
   pending.fake.lark.mockImplementation(read)
   await round(pending)
   expect(Date.parse(pending.ctx.state.get(key)!)).toBeGreaterThan(Date.parse(older))

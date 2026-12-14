@@ -235,6 +235,25 @@ describe('artifacts-local put/get', () => {
     await expect(seam.poll('j1')).rejects.toThrow(/artifact jobs are not implemented/)
     await expect(seam.cancel('j1')).rejects.toThrow(/artifact jobs are not implemented/)
   })
+
+  it('reopens private image holds per lane and releases them without deleting shared content', async () => {
+    const init = fakeSeamInit()
+    const seam = await artifactsLocal(init)
+    const bytes = new TextEncoder().encode('hello')
+    const ref = { sha256: SHA_HELLO, size: bytes.length, mime: 'image/png' }
+    const batch = { id: 'decision', after: 1, refs: [ref] }
+    const one = seam.resultImages!('session', 'main')
+    one.hold(batch, [bytes])
+    expect(seam.resultImages!('session', 'other').pending()).toEqual([])
+    await expect(seam.get(ref)).rejects.toThrow()
+    const reopen = (await artifactsLocal(init)).resultImages!('session', 'main')
+    expect(reopen.pending()).toEqual([batch])
+    expect(Array.from(reopen.read(batch.id, 0))).toEqual(Array.from(bytes))
+    await seam.put(bytes, { mime: ref.mime })
+    reopen.release(batch)
+    expect(one.pending()).toEqual([])
+    expect(Array.from(await seam.get(ref))).toEqual(Array.from(bytes))
+  })
 })
 
 it('keeps independent, durable scoped upload receipts and fails closed on damaged roots', async () => {

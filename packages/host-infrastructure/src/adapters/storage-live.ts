@@ -91,6 +91,7 @@ export async function retainProcessStore(
   const sqlite = storage.sqlite
   const view = {
     ...storage,
+    ...(storage.contextV2 ? { contextV2: guarded(storage.contextV2, ['inspect', 'boundary']) } : {}),
     metadata: {
       namespace(owner: string, name: string) {
         assertOpen()

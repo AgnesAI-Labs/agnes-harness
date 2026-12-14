@@ -18,7 +18,7 @@ export function currentPlanNote(s: SessionImpl) {
   return {
     prefix: 'Current plan',
     text: ` (revision ${cell.seq})`,
-    data: JSON.stringify({ goal: goal.slice(0, 2048), items, totalItems: plan.items.length }),
+    quotedData: JSON.stringify({ goal: goal.slice(0, 2048), items, totalItems: plan.items.length }),
   }
 }
 

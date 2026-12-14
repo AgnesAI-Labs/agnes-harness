@@ -1,5 +1,6 @@
 import type { CompactionEngine, CompactionPlan, HookPayloadMap } from '@agnes/extension-api'
 import { createCompactionThreshold } from '@agnes/extension-api'
+import { activeOpening, chooseCut } from './cut.js'
 import { buildCompactionPlan } from './plan.js'
 import { type CompactionQualityConfig, prepareCompaction, resolveCompactionQualityConfig } from './prepare.js'
 
@@ -28,10 +29,42 @@ export function createDefaultCompactionEngine(
         shouldCompact,
         async compact(input, ports) {
           const prepared = prepareCompaction(input, quality)
-          if (prepared) return prepared
+          if (prepared && (!input.contextPipeline || input.contextPipeline.summary === 'legacy'))
+            return prepared
           ports.signal.throwIfAborted()
-          const result = await plan(input.beforeCompact, { keepRecentTokens: input.budget.keepRecentTokens })
-          return result ? { kind: 'plan', plan: result } : null
+          const payload =
+            input.contextPipeline && input.contextPipeline.summary !== 'legacy'
+              ? { ...input.beforeCompact, structuredConversation: input.conversation }
+              : input.beforeCompact
+          const result = await plan(payload, { keepRecentTokens: input.budget.keepRecentTokens })
+          if (prepared) return { ...prepared, fallbackPlan: result }
+          if (!result) return null
+          // Only this planner offers a shorter whole-turn prefix for a plain manual
+          // request. A lossless table or a later boundary still requires an automatic plan.
+          if (
+            plan === buildCompactionPlan &&
+            input.contextPipeline &&
+            input.contextPipeline.summary !== 'legacy'
+          ) {
+            if (payload.reason === 'requested' && !payload.customInstructions)
+              return { kind: 'plan', plan: result, preferCompleteCitations: true }
+            if (payload.reason !== 'threshold') return { kind: 'plan', plan: result }
+            const last = chooseCut(
+              input.beforeCompact.getSurface(),
+              0,
+              true,
+              activeOpening(input.conversation),
+            )
+            return {
+              kind: 'plan',
+              plan: result,
+              tryRecords: true,
+              ...(last && last.keepFromSeq !== result.keepFromSeq
+                ? { completedThrough: last.summarizeRange[1] }
+                : {}),
+            }
+          }
+          return { kind: 'plan', plan: result }
         },
       }
     },

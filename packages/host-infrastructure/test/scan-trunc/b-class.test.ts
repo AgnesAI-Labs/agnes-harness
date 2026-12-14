@@ -58,10 +58,12 @@ describe('deferred result provenance over more than 500 markers', () => {
       ...Array.from({ length: 600 }, (_, n) => other(n)),
       match(),
     ])
+    // The marker identifies the trusted call, but has no matching job submission or settlement.
     expect(result).toEqual({
       trust: 'trusted',
       callSeq,
       call: { toolUseId, name: 'read', args: {}, argsSeq: callSeq },
+      observed: false,
     })
   }, 60_000)
 

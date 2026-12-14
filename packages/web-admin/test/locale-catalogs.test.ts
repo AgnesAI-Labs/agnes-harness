@@ -126,6 +126,7 @@ it('localizes shipped presentation plugin names and purposes for Chinese and Eng
   for (const [name, en, zh] of [
     ['goal-ui', 'Goals and progress', '目标与进度'],
     ['jev-loop', 'jev', 'jev'],
+    ['knowledge', 'Knowledge base', '知识库'],
     ['interaction-ui', 'Questions and confirmations', '交互与确认'],
     ['deliverables-ui', 'Files and deliverables', '交付物展示'],
   ]) {

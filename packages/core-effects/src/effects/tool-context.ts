@@ -24,6 +24,7 @@ import type { Actor } from '@agnes/protocol'
 import type { CheckpointWorkspaceContext, WorkspaceHookSandbox } from '../workspace/runtime.js'
 import { checkpointedFiles } from './checkpointed-files.js'
 import { ToolEffectScope } from './effect-scope.js'
+import { bindResultRetention, type RetentionAttempt } from './result-retention.js'
 import type { RejectedBeforeEffectError } from './tool-dispatch.js'
 import type { SeamRuntime } from './wrap.js'
 
@@ -237,6 +238,8 @@ export type FsOps = {
 
 export type ToolContextDeps = {
   clarificationCallback?: true
+  stageResultImage?(bytes: Uint8Array, mime: string): ArtifactRef
+  retention?: RetentionAttempt
   boundResources?: ReadonlyMap<string, string>
   lexicalPaths?: ReadonlyMap<string, string>
   decisions?: import('@agnes/extension-api').DecisionPort
@@ -250,6 +253,8 @@ export type ToolContextDeps = {
   approval?: ToolContext['approval']
   cwd: string
   workspaceRoot: string
+  /** Host-resolved session owner for this call; omitted when unknown, never empty. */
+  principal?: string
   fullAccess?: boolean
   runtime: SeamRuntime
   preset: PresetView
@@ -280,6 +285,7 @@ export type ToolContextDeps = {
     opts: { signal?: AbortSignal; depth: number; parentEffectId?: string },
   ): Promise<ToolResult>
   listTools(): ToolDef[]
+  historyTool?: Pick<ToolContext, 'refReader' | 'authorizeHistory'>
   toolAvailability?: ToolContext['tools']['availability']
   discloseTool?(name: string, signal: AbortSignal): Promise<void>
   admitMcpCatalog?(serverId: string, signal: AbortSignal): Promise<void>
@@ -313,9 +319,7 @@ export function fetchPorts(
 }
 
 /**
- * Every side effect a tool can reach, and nothing else. A tool is handed this object and no
- * ambient capability: the sandbox, the approval-bearing seams and the ledger are all on the other
- * side of it, so what a tool did is recoverable from the ledger rather than from the process.
+ * The sandbox, approval seams and ledger stay behind the capabilities bound to this invocation.
  *
  * The path policy is not applied here. It used to be, on the raw string the caller wrote, while the
  * file system underneath applied the same rule again after resolving symlinks and folding case -
@@ -382,6 +386,7 @@ export function buildToolContext(
     : workspaceFiles
   const sessionFiles = d.runtime.sessionFiles()
   const context: ToolContext = {
+    ...d.historyTool,
     ...(sessionFiles ? { sessionFiles } : {}),
     decisions: d.decisions ?? unavailableDecisions,
     ...(d.approval ? { approval: structuredClone(d.approval) } : {}),
@@ -390,6 +395,7 @@ export function buildToolContext(
       ...(d.clarificationCallback ? { clarificationCallback: true as const } : {}),
       lane: d.lane,
       workspaceRoot: d.workspaceRoot,
+      ...(d.principal ? { principal: d.principal } : {}),
       fullAccess: d.fullAccess === true,
       turn: d.turn,
       step: d.step,
@@ -782,7 +788,7 @@ export function buildToolContext(
   const resource = (path: string) => d.boundResources?.get(path) ?? path
   const remove = files.remove?.bind(files)
   const replaceExact = files.replaceExact?.bind(files)
-  return effects.bind({
+  const bound = effects.bind({
     ...(call.sideCall ? { sideCall: effects.guard(call.sideCall, ['invoke']) } : {}),
     ...effects.guard(context, ['exec', 'requestCompaction']),
     ...(files.recall ? { memory: Object.freeze({ recall: (query) => files.recall!(query) }) } : {}),
@@ -839,4 +845,13 @@ export function buildToolContext(
     decisions: effects.guard(context.decisions),
     plan: effects.guard(context.plan),
   })
+  if (d.stageResultImage)
+    Object.defineProperty(bound, Symbol.for('agnes.context.stageResultImage'), {
+      enumerable: true,
+      value: (bytes: Uint8Array, mime: string) => {
+        call.signal.throwIfAborted()
+        return d.stageResultImage!(bytes, mime)
+      },
+    })
+  return bindResultRetention(bound, d.retention)
 }

@@ -14,49 +14,7 @@ import { MAX_ARTIFACT_READ_BYTES, MAX_READ_BYTES, readTool } from '../src/tools/
 const textOf = (r: { content: { type: string }[] }): string =>
   (r.content[0] as { type: 'text'; text: string }).text
 
-describe('read', () => {
-  it('protects continuation pages that start inside multiline credentials and preserves public lines', async () => {
-    const data = [
-      '-----BEGIN ' + 'PRIVATE KEY-----',
-      'SYNTHETIC_PAGE_BODY',
-      '-----END ' + 'PRIVATE KEY-----',
-      'public note',
-    ].join('\n')
-    const ctx = ctxOf({ files: { 'page.txt': data } })
-    const page = textOf(await readTool.execute({ path: 'page.txt', offset: 2 }, ctx))
-    expect(page).not.toContain('SYNTHETIC_PAGE_BODY')
-    expect(page).toContain('4\tpublic note')
-  })
-
-  it('preserves public rows across pages and reports source evidence for each kind of read', async () => {
-    const text = [
-      'first',
-      '{"key":"workspace"}',
-      '-----BEGIN ' + 'PRIVATE KEY-----',
-      'MIIEabcdefghijk12345678',
-      '-----END ' + 'PRIVATE KEY-----',
-      '[REDACTED:pem]',
-    ].join('\n')
-    const bytes = new TextEncoder().encode(text)
-    const base = ctxOf({ files: { 'sample.txt': text } })
-    const ctx = {
-      ...base,
-      session: {
-        ...base.session,
-        readAttachment: async () => ({ name: 'a', mimeType: 'text/plain', bytes }),
-      },
-    }
-    const artifact = spillLocator(await ctx.artifacts.put(bytes, { mime: 'text/plain' }))
-    for (const path of ['sample.txt', 'session-file://2/1', artifact]) {
-      for (const offset of [1, 2])
-        expect(textOf(await readTool.execute({ path, offset }, ctx))).toContain('2\t{"key":"workspace"}')
-      const page = await readTool.execute({ path, offset: 4, limit: 1 }, ctx)
-      expect(textOf(page)).not.toContain('MIIE')
-      expect(page.details).toMatchObject({ pageEvidence: [{ kind: 'pem', material: true, count: 1 }] })
-      expect((await readTool.execute({ path, offset: 6 }, ctx)).details).toBeUndefined()
-    }
-  })
-
+describe('read attachments', () => {
   it.each([
     ['UTF-8', 'text/plain', new TextEncoder().encode('第一行\n第二行\n第三行'), false],
     [
@@ -182,6 +140,50 @@ describe('read', () => {
     expect((await readTool.execute({ path: 'session-file://3/1' }, base)).isError).toBe(true)
     expect(base.calls.read).toEqual([])
   })
+})
+
+describe('read', () => {
+  it('protects continuation pages that start inside multiline credentials and preserves public lines', async () => {
+    const data = [
+      '-----BEGIN ' + 'PRIVATE KEY-----',
+      'SYNTHETIC_PAGE_BODY',
+      '-----END ' + 'PRIVATE KEY-----',
+      'public note',
+    ].join('\n')
+    const ctx = ctxOf({ files: { 'page.txt': data } })
+    const page = textOf(await readTool.execute({ path: 'page.txt', offset: 2 }, ctx))
+    expect(page).not.toContain('SYNTHETIC_PAGE_BODY')
+    expect(page).toContain('4\tpublic note')
+  })
+
+  it('preserves public rows across pages and reports source evidence for each kind of read', async () => {
+    const text = [
+      'first',
+      '{"key":"workspace"}',
+      '-----BEGIN ' + 'PRIVATE KEY-----',
+      'MIIEabcdefghijk12345678',
+      '-----END ' + 'PRIVATE KEY-----',
+      '[REDACTED:pem]',
+    ].join('\n')
+    const bytes = new TextEncoder().encode(text)
+    const base = ctxOf({ files: { 'sample.txt': text } })
+    const ctx = {
+      ...base,
+      session: {
+        ...base.session,
+        readAttachment: async () => ({ name: 'a', mimeType: 'text/plain', bytes }),
+      },
+    }
+    const artifact = spillLocator(await ctx.artifacts.put(bytes, { mime: 'text/plain' }))
+    for (const path of ['sample.txt', 'session-file://2/1', artifact]) {
+      for (const offset of [1, 2])
+        expect(textOf(await readTool.execute({ path, offset }, ctx))).toContain('2\t{"key":"workspace"}')
+      const page = await readTool.execute({ path, offset: 4, limit: 1 }, ctx)
+      expect(textOf(page)).not.toContain('MIIE')
+      expect(page.details).toMatchObject({ pageEvidence: [{ kind: 'pem', material: true, count: 1 }] })
+      expect((await readTool.execute({ path, offset: 6 }, ctx)).details).toBeUndefined()
+    }
+  })
 
   it('reads mixed-case artifact URIs through the artifact store', async () => {
     const ctx = ctxOf()
@@ -232,6 +234,7 @@ describe('read', () => {
 
   it('declares itself read-only, replay-safe and never in need of approval', () => {
     expect(readTool.meta).toEqual({
+      resultPolicy: { volatility: 'volatile', rereadCost: 'cheap' },
       isReadOnly: true,
       isDestructive: false,
       isConcurrencySafe: true,
@@ -341,6 +344,7 @@ describe('read', () => {
     const r = await readTool.execute({ path: 'big.txt' }, ctx)
     // The read itself is capped, so the process never holds the whole file.
     expect(ctx.calls.read[0]?.opts?.limit).toBe(MAX_READ_BYTES + 1)
+    expect(r.structured).toEqual({ sourceObservation: { captureComplete: false, viewComplete: false } })
     expect(textOf(r)).toContain(`only the first ${MAX_READ_BYTES} bytes`)
     expect(byteLength(textOf(r))).toBeLessThanOrEqual(outputLimits(8192).maxBytes)
   })
@@ -362,7 +366,15 @@ describe('read', () => {
   it('pages a long file instead of cutting it, and never stores it', async () => {
     const lines = Array.from({ length: 400 }, (_, i) => `row ${i + 1} ${'a'.repeat(80)}`)
     const ctx = ctxOf({ files: { 'long.txt': lines.join('\n') } })
-    const first = textOf(await readTool.execute({ path: 'long.txt' }, ctx))
+    const observed = await readTool.execute({ path: 'long.txt' }, ctx)
+    expect(observed.structured).toEqual({
+      sourceObservation: {
+        captureComplete: true,
+        viewComplete: false,
+        version: expect.stringMatching(/^sha256:/),
+      },
+    })
+    const first = textOf(observed)
     expect(byteLength(first)).toBeLessThanOrEqual(outputLimits(8192).maxBytes)
     expect(first).not.toContain('[truncated')
     const next = Number(/call read again with offset=(\d+) to continue\]$/.exec(first)?.[1])

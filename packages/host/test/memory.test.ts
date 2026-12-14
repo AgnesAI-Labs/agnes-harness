@@ -815,6 +815,57 @@ it('a session opened with memory writes off can recall a preference and cannot o
   }
 })
 
+it('refuses a memory_recall query over 4096 characters before the provider runs', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'agh-memory-recall-limit-'))
+  homes.push(home)
+  const workspace = join(home, 'workspace')
+  await mkdir(workspace)
+  // The keyword of the long query sits past character 4096, where the index used to cut it off.
+  const tooLong = `${'x'.repeat(4090)} alpine`
+  const atLimit = `${'x '.repeat(2045)}alpine`
+  const { host } = await createTestHost({
+    dataDir: home,
+    workspaceRoot: workspace,
+    disableSessionTitle: true,
+    allowed: ['standard'],
+    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+    packages: { '@agnes/base': { plugins } },
+    script: [
+      // The first call discloses the deferred tool for the next request.
+      () => call('memory_recall', { query: 'alpine' }),
+      () => call('memory_recall', { query: 'alpine' }),
+      () => call('memory_recall', { query: tooLong }),
+      () => call('memory_recall', { query: atLimit }),
+      () => done,
+    ],
+  })
+  let inspection: import('@agnes/extension-api').MemorySession | undefined
+  try {
+    inspection = host.memory(workspace, 'human')
+    if (!inspection) throw new Error('Memory unavailable')
+    await inspection.configure({ mode: 'auto' })
+    const saved = 'Use alpine for the build.'
+    await inspection.editFile('MEMORY.md', saved, (await inspection.readFile('MEMORY.md')).hash)
+    const session = await host.createSession({ cwd: workspace, preset: 'standard' })
+    await session.enqueue('next-turn', {
+      actor: session.d.actor,
+      content: [{ type: 'text', text: 'Recall the build preference.' }],
+    })
+    await session.run({ until: 'turn-end', signal: AbortSignal.timeout(15000) })
+    const results = await session.scan({ type: 'tool/result', limit: 10 })
+    expect([tooLong.length, atLimit.length]).toEqual([4097, 4096])
+    expect(results).toHaveLength(4)
+    expect(JSON.stringify(results[1]?.data)).toContain(saved)
+    expect(results[2]?.data).toMatchObject({ code: 'TOOL_ARGS_INVALID', isError: true })
+    expect(JSON.stringify(results[2]?.data)).toContain('maxLength=4096')
+    expect(JSON.stringify(results[2]?.data)).not.toContain('Agent memory')
+    expect(JSON.stringify(results[3]?.data)).toContain(saved)
+  } finally {
+    await inspection?.close?.()
+    await host.close()
+  }
+})
+
 it('round4: a memory file awaiting its approved response cannot write after the session is narrowed', async () => {
   const home = await mkdtemp(join(tmpdir(), 'agh-memory-permission-review-'))
   homes.push(home)

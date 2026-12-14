@@ -21,8 +21,12 @@ function previousCutPoint(nodes: readonly SurfaceNode[], from: number): number {
   return -1
 }
 
+/** The turn's input: the nearest user message that is not a runtime note written after it. */
 function turnStart(nodes: readonly SurfaceNode[], from: number): number {
-  for (let index = from; index >= 0; index--) if (nodes[index]?.type === 'user/message') return index
+  for (let index = from; index >= 0; index--) {
+    const node = nodes[index]
+    if (node?.type === 'user/message' && node.messageKind !== 'runtime_context') return index
+  }
   return -1
 }
 
@@ -53,7 +57,12 @@ export function pairClosed(nodes: readonly SurfaceNode[], i: number, j: number):
  * opening separately as a prefix or, when there is no earlier history to pair it with, as one range
  * marked as ending inside a running turn. Pinned nodes are always kept.
  */
-export function chooseCut(nodes: readonly SurfaceNode[], keepRecentTokens: number): Cut | null {
+export function chooseCut(
+  nodes: readonly SurfaceNode[],
+  keepRecentTokens: number,
+  keepActiveTurn = false,
+  openingSeq?: number,
+): Cut | null {
   if (nodes.length < 2) return null
 
   const budget = Number.isFinite(keepRecentTokens) ? Math.max(0, keepRecentTokens) : 0
@@ -71,6 +80,20 @@ export function chooseCut(nodes: readonly SurfaceNode[], keepRecentTokens: numbe
 
   let cut = nodes.findIndex((node, index) => index >= thresholdIndex && isCutPoint(node))
   if (cut < 0) cut = previousCutPoint(nodes, thresholdIndex - 1)
+  if (keepActiveTurn) {
+    const active =
+      openingSeq === undefined
+        ? nodes.findLastIndex(
+            (node) => node.type === 'user/message' && node.messageKind !== 'runtime_context',
+          )
+        : nodes.findIndex((n) => n.seq === openingSeq)
+    if (active < 0) return null
+    if (active >= 0) cut = Math.min(cut, active)
+    if (nodes[cut]?.type === 'assistant/message') {
+      const opening = turnStart(nodes, cut)
+      if (opening >= 0) cut = opening
+    }
+  }
   const pinned = nodes.findIndex((node, index) => index < cut && node.pinned === true)
   if (pinned >= 0) cut = previousCutPoint(nodes, pinned)
   // Only a batch whose results sit on both sides of a runtime note moves the cut back here.
@@ -85,7 +108,7 @@ export function chooseCut(nodes: readonly SurfaceNode[], keepRecentTokens: numbe
   const onlySummary = (end: number) => end === 0 && nodes[0]?.type === 'summary'
   if (onlySummary(cut - 1)) return null
   const whole: Cut = { keepFromSeq: at(cut), summarizeRange: [at(0), at(cut - 1)] }
-  if (nodes[cut]?.type !== 'assistant/message') return whole
+  if (keepActiveTurn || nodes[cut]?.type !== 'assistant/message') return whole
   const start = turnStart(nodes, cut)
   if (
     start > 0 &&
@@ -95,4 +118,9 @@ export function chooseCut(nodes: readonly SurfaceNode[], keepRecentTokens: numbe
   )
     return { ...whole, summarizeRange: [at(0), at(start - 1)], turnPrefixRange: [at(start), at(cut - 1)] }
   return { ...whole, inProgressTail: true }
+}
+
+export function activeOpening(conversation: readonly { seq: number; turn: number; kind: string }[]) {
+  const active = conversation.at(-1)?.turn
+  return conversation.find((n) => n.turn === active && n.kind !== 'summary')?.seq
 }

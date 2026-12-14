@@ -108,6 +108,45 @@ async function fixture(
 }
 
 describe('runWorker runtime.stale production dispatch', () => {
+  it('reports selected installed providers irrespective of the package namespace', async () => {
+    const providers = [
+      { id: 'custom-memory', kind: 'memory', selectedFor: ['session'], sourcePackage: '@agnes/local-memory' },
+    ]
+    const { link, written } = await fixture(
+      async (target) => report(target),
+      {},
+      {
+        providerCatalogs: () => [providers, providers],
+      },
+    )
+    link.push(
+      Buffer.from(
+        encodeFrame({
+          kind: 'command',
+          requestId: 'selections',
+          method: 'session.providerSelections',
+          params: {},
+        }),
+      ),
+    )
+    await expect
+      .poll(() => written)
+      .toContainEqual(
+        expect.objectContaining({
+          kind: 'reply',
+          requestId: 'selections',
+          result: [
+            {
+              kind: 'memory',
+              provider: 'custom-memory',
+              sourcePackage: '@agnes/local-memory',
+              containers: 2,
+            },
+          ],
+        }),
+      )
+  })
+
   it("stops the bundled apps whose rows a target drops before the Host builds that target's generation", async () => {
     const order: string[] = []
     const retireDropped = vi.fn(async (rows: readonly { id: string }[]) => {
@@ -152,10 +191,11 @@ describe('runWorker runtime.stale production dispatch', () => {
     ])
   })
 
-  it.each(['rejection', 'partial publication'] as const)(
+  it.each(['rejection', 'partial publication', 'missing dependency'] as const)(
     'keeps a failed digest retryable after %s and ignores legacy target frames',
     async (failureKind) => {
       const failure = new Error('candidate rejected')
+      const missingServices = [['ext:consumer/main', ['fixtureStore']]] as const
       const applyRuntimeTarget = vi
         .fn<(target: RuntimeTarget) => Promise<HostConvergenceReport>>()
         .mockImplementationOnce(async (target) => {
@@ -167,6 +207,9 @@ describe('runWorker runtime.stale production dispatch', () => {
               operation: 'runtime-target',
               ok: false,
               recovery: 'retry-same-input',
+              ...(failureKind === 'missing dependency'
+                ? { failurePhase: 'dependency-missing' as const, missingServices }
+                : {}),
               containers: [
                 { compositionHash: 'first', status: 'applied' },
                 { compositionHash: 'second', status: 'failed', error: 'candidate rejected' },
@@ -191,9 +234,16 @@ describe('runWorker runtime.stale production dispatch', () => {
       await expect
         .poll(() => written.some((frame) => JSON.stringify(frame).includes('runtime.apply_failed')))
         .toBe(true)
+      expect(
+        JSON.stringify(written.find((frame) => JSON.stringify(frame).includes('runtime.apply_failed'))),
+      ).toContain(failureKind === 'missing dependency' ? '"phase":"dependency-missing"' : '"phase":"apply"')
       expect(written.some((frame) => JSON.stringify(frame).includes('runtime.converged'))).toBe(false)
       if (failureKind === 'partial publication')
         expect(JSON.stringify(written)).toContain('applied to 1/2 containers')
+      if (failureKind === 'missing dependency')
+        expect(written).toContainEqual(
+          expect.objectContaining({ type: 'runtime.apply_failed', message: JSON.stringify(missingServices) }),
+        )
       expect(applyRuntimeTarget.mock.calls.length).toBe(1)
       link.push(Buffer.from(encodeFrame(stale(a))))
       await expect.poll(() => applyRuntimeTarget.mock.calls.length).toBe(2)

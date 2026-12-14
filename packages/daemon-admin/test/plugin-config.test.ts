@@ -1,17 +1,176 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { rebuildDesiredFromInventory } from '@agnes/daemon-foundation/composite-desired'
 import { CompositeTargetStore } from '@agnes/daemon-foundation/storage/composite-target-store'
-import type { PackageManager } from '@agnes/package-manager'
+import {
+  createPackageManager,
+  emptyLock,
+  type PackageManager,
+  parseSource,
+  writeLock,
+} from '@agnes/package-manager'
 import {
   buildRuntimeTarget,
   createPluginRow,
   decodeRuntimeTargetArtifact,
   encodeRuntimeTargetArtifact,
 } from '@agnes/plugin-runtime/host'
+import type { PackageOperation, PackageOperationReceipt } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
+import { createPackageAdminService } from '../src/packages/handler.js'
+import { FilePackageOperationStore } from '../src/packages/operations.js'
 import { PluginConfiguration } from '../src/packages/plugin-config.js'
+
+it('refuses activating a retained plugin with incompatible saved configuration before switching versions', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'plugin-config-rollback-'))
+  const tables = sqliteTables()
+  try {
+    const profile = 'local-dev',
+      id = 'acme/pkg-a',
+      rowId = 'ext:acme/pkg-a/main'
+    const profileDirectory = join(directory, 'profiles', profile)
+    await mkdir(profileDirectory, { recursive: true })
+    const seams = ['approval', 'checkpoint', 'billing', 'verifier', 'repair', 'artifacts', 'principals']
+    writeLock(profileDirectory, {
+      ...emptyLock(profile, '0.1.0'),
+      resolvedProfileHash: `sha256-${'0'.repeat(64)}`,
+      seams: Object.fromEntries(seams.map((name) => [name, { provider: 'local' }])),
+      policySnapshot: { capabilityCeiling: ['tools'], workspacePackages: 'require-project-trust' },
+    })
+    const sourceDirectory = join(directory, 'source')
+    await cp(new URL('../../package-manager/test/fixtures/pkg-a/', import.meta.url), sourceDirectory, {
+      recursive: true,
+    })
+    const manifestPath = join(sourceDirectory, 'package.json')
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+    const plugin = manifest.agnes.plugins[0]
+    plugin.config = { mode: 'classic' }
+    plugin.configSchema = {
+      type: 'object',
+      required: ['mode'],
+      properties: { mode: { enum: ['classic'] } },
+    }
+    await writeFile(manifestPath, JSON.stringify(manifest))
+    const manager = createPackageManager({
+      dataDir: directory,
+      cwd: directory,
+      agnesVersion: '0.1.0',
+      references: async () => [],
+    })
+    const source = parseSource('file:./source')
+    const previous = await manager.inspect(profileDirectory, source)
+    await manager.install(profileDirectory, source, { expectedIntegrity: previous.integrity })
+    const initial = (await manager.inventory(profileDirectory)).packages[0]!
+    const trust = { integrity: initial.entry.integrity, capabilityHash: initial.capabilityHash }
+    await manager.trust(profileDirectory, id, trust)
+    await manager.setEnabled(profileDirectory, id, true)
+
+    manifest.version = '2.0.0'
+    plugin.configSchema.properties.mode.enum.push('modern')
+    await writeFile(manifestPath, JSON.stringify(manifest))
+    const next = await manager.inspect(profileDirectory, source)
+    await manager.update(profileDirectory, id, source, {
+      expectedIntegrity: next.integrity,
+      activation: {
+        expectedInstalledIntegrity: previous.integrity,
+        trust: { integrity: next.integrity, capabilityHash: next.capabilityHash! },
+      },
+    })
+    const store = new CompositeTargetStore(tables.table('composite'), profile)
+    const desired = async (operation: 'enable' | 'rollback') =>
+      rebuildDesiredFromInventory({
+        previous: store.desired(),
+        inventory: await manager.inventory(profileDirectory),
+        packageId: id,
+        operation,
+        configuration: (row) => store.configAudit.value(id, row),
+      })
+    const artifact = (await desired('enable'))!
+    store.publishDesired(artifact)
+    const admin = createPackageAdminService({
+      manager,
+      profileDirectory: () => profileDirectory,
+      operations: new FilePackageOperationStore(join(directory, 'operations')),
+      pluginTree: store,
+      pluginTreePublisher: async (target) => {
+        store.publishDesired(target)
+      },
+      activation: {
+        actual: async () => ({ actual: 'running', actualIntegrity: next.integrity, actualVersion: '2.0.0' }),
+        reconcile: async () => {
+          store.publishDesired((await desired('rollback'))!)
+          return { actual: 'running' }
+        },
+      },
+    })
+    const authority = {
+      audience: 'admin',
+      principalId: 'admin',
+      clientId: 'web',
+      permissions: ['packages.read', 'packages.remove', 'packages.trust', 'packages.activate'],
+    } as const
+    const value = { mode: 'modern' }
+    expect(
+      await admin.call(
+        '_agnes/v1/plugins.config.save',
+        {
+          profile,
+          id,
+          rowId,
+          value,
+          expectedRevision: artifact.digest,
+          clientId: 'web',
+          commandId: 'save-config',
+        },
+        authority,
+      ),
+    ).toMatchObject({ ok: true })
+    const beforeRollback = store.desired()?.digest
+    const rollback = (await admin.call(
+      '_agnes/v1/packages.rollback',
+      {
+        profile,
+        id,
+        clientId: 'web',
+        commandId: 'rollback',
+        expectedTargetIntegrity: previous.integrity,
+        activation: {
+          expectedInstalledIntegrity: next.integrity,
+          expectedActiveIntegrity: next.integrity,
+          trust,
+        },
+      },
+      authority,
+    )) as PackageOperationReceipt
+    await expect
+      .poll(
+        async () =>
+          (
+            (await admin.call(
+              '_agnes/v1/packages.operation.get',
+              {
+                profile,
+                operationId: rollback.operationId,
+              },
+              authority,
+            )) as PackageOperation
+          ).state,
+      )
+      .toBe('failed')
+    expect((await manager.inventory(profileDirectory)).packages[0]).toMatchObject({
+      entry: { version: '2.0.0', integrity: next.integrity },
+      trusted: true,
+      enabled: true,
+    })
+    expect(store.desired()?.digest).toBe(beforeRollback)
+    expect(store.configAudit.value(id, rowId)).toEqual(value)
+  } finally {
+    await tables.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 it.each([false, true])(
   'fences concurrent saves, rejects bad configuration and commits redacted facts (resource-owned: %s)',

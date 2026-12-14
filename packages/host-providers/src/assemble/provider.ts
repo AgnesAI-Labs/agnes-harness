@@ -88,7 +88,7 @@ export function unresolvedProviderAssembly(): Awaited<ReturnType<typeof buildPro
 export type ProviderBuildOptions = {
   log: Logger
   contractStore: ContractStore
-  pricing?: { creditsPerUsd: number }
+  pricing?: { creditsPerUsd: number | undefined }
 }
 
 function withSetupErrors<T>(create: () => T): T {
@@ -151,7 +151,7 @@ export async function buildProvider(
       ? {
           pricing: {
             get creditsPerUsd() {
-              return creditsPerUsd() as number
+              return creditsPerUsd()
             },
           },
         }

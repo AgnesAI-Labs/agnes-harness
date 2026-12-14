@@ -3,6 +3,7 @@ import { withNoteLanguage } from '../../request/note-language.js'
 import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { turnMaxSteps } from '../../step/step-cap.js'
 import { type TurnTimeLimit, turnTimeLimit } from '../../step/time-limit.js'
+import { liveTurn } from '../../step/turn-view.js'
 import { admittedStep } from './gate.js'
 
 /**
@@ -85,7 +86,8 @@ export function dueLimitNotice(limits: TurnLimits, now: number, previous?: Limit
 }
 
 /** Whether the turn's limit note has reached its last threshold, the wrap-up. */
-export const wrapUpDue = (t: TurnMemory): boolean => notices.get(t)?.level === LIMIT_THRESHOLDS.length
+export const wrapUpDue = (t: TurnMemory): boolean =>
+  notices.get(liveTurn(t))?.level === LIMIT_THRESHOLDS.length
 
 /** `11m30s`, `45s`, `1h05m`: whole seconds, rounded down so the model never hears it has more. */
 export function formatDuration(ms: number): string {
@@ -155,7 +157,7 @@ export function turnLimitSection(
 ): PromptSection | undefined {
   const limits = currentTurnLimits(s, t)
   if (!limits.time && !limits.steps && !limits.credits) return undefined
-  const notice = dueLimitNotice(limits, s.d.clock(), notices.get(t))
+  const notice = dueLimitNotice(limits, s.d.clock(), notices.get(t) ?? notices.get(liveTurn(t)))
   notices.set(t, notice)
   return {
     id: 'core:turn-limits',

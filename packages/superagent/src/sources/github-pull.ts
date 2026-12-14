@@ -6,6 +6,7 @@ import {
   key,
   liveTicket,
   type OutboundMessage,
+  type Thread,
   type ThreadFact,
   type Ticket,
 } from '../core/index.js'
@@ -54,9 +55,36 @@ export const agentPull = (
 ): boolean =>
   sameName(pr.user.login, deployment.github.login) &&
   sameName(pr.head?.repo?.full_name ?? '', deployment.repository)
-/** True when a branch belongs to the ticket: its last path segment is the ticket's short name, such as `agent/<name>`. */
-export const ticketBranch = (ticket: Pick<Ticket, 'execution'>, ref: string): boolean =>
-  !!ticket.execution?.name && ref.split('/').at(-1) === ticket.execution.name
+/**
+ * A ticket's branch: `ref`, the head of its first own PR, or before that, `name`, its short name, which any branch whose
+ * last path segment it is matches, such as `agent/<name>`.
+ */
+export type TicketHead = { ref: string } | { name: string }
+/**
+ * The branch of a ticket's PRs: the head the thread of its first own PR recorded, as `follows` lists PRs in the order they
+ * bound. Without one, such as when its PRs bound before heads were recorded, the short-name rule; undefined without a name.
+ */
+export function ticketHead(
+  ticket: Pick<Ticket, 'execution' | 'follows'>,
+  thread: (key: string) => Thread | undefined,
+): TicketHead | undefined {
+  for (const follow of ticket.follows ?? []) {
+    const head = follow.own ? thread(follow.thread)?.meta.head : undefined
+    if (typeof head === 'string' && head) return { ref: head }
+  }
+  return ticket.execution?.name ? { name: ticket.execution.name } : undefined
+}
+/** True when `ref`, without an `owner:` prefix, is the ticket's branch; always false for a ticket without a branch. */
+export function onTicketHead(head: TicketHead | undefined, ref: string): boolean {
+  const branch = ref.slice(ref.indexOf(':') + 1)
+  if (!head) return false
+  return 'ref' in head ? branch === head.ref : branch.split('/').at(-1) === head.name
+}
+/** The branch a ticket's PRs are opened from: its first own PR's head, else `agent/<short name>`. */
+export const headRef = (head: TicketHead): string => ('ref' in head ? head.ref : `agent/${head.name}`)
+/** Why a PR from another branch than `ref` is not the ticket's, with the branch to use. */
+export const otherBranch = (ref: string): string =>
+  `This ticket's PRs use branch ${ref}; push your commits there and open the PR with gh pr create --head ${ref}.`
 const AUTO_MERGE_ON: ThreadFact = {
   label: { zh: '自动合并', en: 'Auto-merge' },
   value: { zh: '已开启', en: 'on' },
@@ -71,11 +99,12 @@ export function claimPull(ctx: SourceContext, ticketId: string, pr: Pull): strin
   if (!ticket || !liveTicket(ticket)) return 'Ticket ended because its PR was closed'
   const source = ctx.triggers.get(ticket.origin.triggerId)
   const started = source?.source === SOURCE && source.meta.isPr === true && source.meta.number === pr.number
-  const opened = agentPull(pr, ctx.deployment) && ticketBranch(ticket, pr.head.ref)
-  if (!started && !opened) {
-    const { login } = ctx.deployment.github
-    return `PR does not belong to this ticket: use the source PR or a PR by ${login} from a branch whose last path segment is DSH_SUPERAGENT_NAME; omit pr_number when no PR exists`
-  }
+  const head = ticketHead(ticket, ctx.threads.get)
+  const opened = agentPull(pr, ctx.deployment) && onTicketHead(head, pr.head.ref)
+  if (!started && !opened)
+    return head
+      ? otherBranch(headRef(head))
+      : 'PR does not belong to this ticket: use the source PR; omit pr_number when no PR exists'
   const owner = ctx.tickets.open().find((item) => pullsOf(item, true).includes(pr.number))
   if (owner && owner.id !== ticketId) return 'PR already belongs to another active ticket'
   const follow = ticket.follows?.find((item) => item.thread === `${SOURCE}:${pr.number}`)
@@ -94,7 +123,7 @@ export async function observePull(ctx: SourceContext, pr: Pull): Promise<boolean
   if (ended) closePull(ctx, pr)
   else {
     const candidates = agentPull(pr, ctx.deployment)
-      ? ctx.tickets.open().filter((ticket) => ticketBranch(ticket, pr.head.ref))
+      ? ctx.tickets.open().filter((ticket) => onTicketHead(ticketHead(ticket, ctx.threads.get), pr.head.ref))
       : []
     const ticket = candidates.length === 1 ? candidates[0]! : undefined
     // A PR the ticket followed until it closed, and that is open again, is followed again.
@@ -115,6 +144,7 @@ function bind(ctx: SourceContext, ticketId: string, pr: Pull, own: boolean): voi
       isPr: true,
       url: pr.html_url,
       prAuthor: pr.user.login,
+      head: pr.head.ref,
     })
   })
 }

@@ -118,6 +118,7 @@ export type DaemonConfig = {
   dataDir: string
   socketPath: string
   workersSocketPath: string
+  fallbackDirectory?: string
   ws?: { addr: string; cert: string; key: string }
   localWeb?: { addr: string; origin: string }
   limits: DaemonLimits
@@ -144,7 +145,7 @@ export function buildConfig(o: {
     const key = LIMIT_KEYS[k]
     if (key && typeof v === 'number') limits[key] = v
   }
-  const { socketPath, workersSocketPath } = daemonSocketPaths({
+  const socketPaths = daemonSocketPaths({
     dataDir: o.home,
     ipc: o.ipc,
     ...(o.args.socket !== undefined ? { socket: o.args.socket } : {}),
@@ -166,8 +167,7 @@ export function buildConfig(o: {
     profileName: o.profile.name,
     home: o.home,
     dataDir,
-    socketPath,
-    workersSocketPath,
+    ...socketPaths,
     ...(ws ? { ws } : {}),
     limits,
   }

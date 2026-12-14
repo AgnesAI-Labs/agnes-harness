@@ -10,12 +10,7 @@ const CONFIGURED_MCP_AUTHORITY: ResourceAuthority = Object.freeze({
   permissions: Object.freeze(['mcp.read'] as const),
 })
 
-/**
- * The ids of the profile's MCP connections that are enabled and trusted (an enabled connection whose
- * trust was revoked never connects). Plugin status and the agent-launch check both read it. Live
- * connection state is left to the MCP page: a ready connection that is still connecting does not
- * need setup.
- */
+/** Required connections that do not need user action before agent launch. */
 export function configuredMcpReader(service: ResourceControlService) {
   return async (profile: string): Promise<ReadonlySet<string>> => {
     const enabled = new Set<string>()
@@ -26,8 +21,17 @@ export function configuredMcpReader(service: ResourceControlService) {
         { profile, ...(cursor ? { cursor } : {}) },
         CONFIGURED_MCP_AUTHORITY,
       )) as { items: McpServerDescriptor[]; nextCursor?: string }
-      for (const item of page.items)
-        if (item.desired === 'enabled' && item.trust === 'trusted') enabled.add(item.serverId)
+      for (const item of page.items) {
+        if (item.desired !== 'enabled' || item.trust !== 'trusted') continue
+        // A failed OAuth attempt can leave an existing sign-in usable.
+        if (item.authorizationStatus === 'pending' || item.authorizationStatus === 'needs-reconnect') continue
+        // The list also reports connecting and unobserved connections as unavailable.
+        const failure = item.lastSafeError?.code
+        const awaitingObservation =
+          failure === 'MCP_RESTART_REQUIRED' || failure === 'MCP_OBSERVATION_TIMEOUT'
+        if (item.actual === 'unavailable' && failure && !awaitingObservation) continue
+        enabled.add(item.serverId)
+      }
       cursor = page.nextCursor
     } while (cursor)
     return enabled

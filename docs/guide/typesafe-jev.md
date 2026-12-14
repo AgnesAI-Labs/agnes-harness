@@ -96,6 +96,14 @@ return fallback()
 
 The [Jev agent loop](jev-loop.md) is a loop plugin, an optional bundled package of the distribution, that makes this call at every step; its guide covers installing it from the Marketplace and pointing it at your route.
 
+## Pricing and budget checks
+
+For a Jev or Agnes Sys1 decision, configure the model's current `cost` and the deployment's `cost.credits_per_usd`. The System One request contains only `model`, `state` and `questions`. Neither a requested `maxTokens` nor the local reply size limit caps the provider's output.
+
+Core can admit an ordinary decision when the tariff is known and output is free. It counts every UTF-8 byte of the final JSON as one possible input token, checks the request size, context window and per-request credit cap, then verifies the body digest, route, price, authority and cancellation before dispatch. A hard budget, a session tree reservation or an inherited limit requires a proven output bound, so Core refuses these decisions. Missing prices and positive output rates also cause a budget refusal.
+
+The estimate is for admission. The cost ledger keeps the provider's reported usage, including output tokens, and uses the gateway charge when available.
+
 ## Limits
 
 - **Context.** The vendor accepts about 64k tokens for the whole request, and about 32.8k tokens for the state plus the longest question. A request over the limit comes back as `OVERFLOW`.

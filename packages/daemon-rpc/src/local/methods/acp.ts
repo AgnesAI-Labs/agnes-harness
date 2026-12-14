@@ -24,6 +24,7 @@ import {
   fromAcpPrompt,
   type HarnessMeta,
   type Inbox,
+  publicErrorCode,
   type RpcError,
   rpcError,
   SESSION_VERSION_CODES,
@@ -35,7 +36,7 @@ import {
 } from '@agnes/protocol'
 import { type AuthConfig, authGate, type NonceConsume } from '../auth.js'
 import { type CommandQueue, runQueued } from '../command-queue.js'
-import { authenticatedInputActor } from '../delivered-by.js'
+import { authenticatedInputActor, unattendedActor } from '../delivered-by.js'
 import { createFollowUpRunner } from '../follow-up-runner.js'
 import { toSessionUpdates } from '../project.js'
 import type { PrompterRouter } from '../prompter.js'
@@ -77,6 +78,8 @@ export type LocalContext = {
   sessionOwnership?: SessionPrincipalOwnership
   /** Trusted durable/live existence check. Supervisor implementations must not touch a worker kernel. */
   hasSessionFact?: (sessionId: string) => boolean
+  /** Whether the Host's session store holds a ledger for this key, read without opening it. */
+  hasSessionLedger?: (sessionId: string) => Promise<boolean>
   /** The same read-only check `systemPrompt.save` makes; absent means it cannot be made. */
   configurationReadOnly?: (context: CallContext) => Promise<boolean>
   /** Where session environments are kept; absent, every session environment is refused. */
@@ -745,17 +748,14 @@ export function registerAcp(
           await entry.session.enqueue('next-turn', {
             content,
             actor: unattended
-              ? {
-                  ...actor,
-                  attrs: {
-                    ...actor.attrs,
-                    interaction: 'unattended',
-                    ...(clarificationCallback ? { clarificationCallback: 'available' } : {}),
-                    ...(unattendedApproval === 'notify' || unattendedApproval === 'refuse'
-                      ? { unattendedApproval }
-                      : {}),
-                  },
-                }
+              ? unattendedActor(
+                  clarificationCallback
+                    ? { ...actor, attrs: { ...actor.attrs, clarificationCallback: 'available' } }
+                    : actor,
+                  unattendedApproval === 'notify' || unattendedApproval === 'refuse'
+                    ? unattendedApproval
+                    : undefined,
+                )
               : actor,
             kind: 'prompt',
             commandId,
@@ -788,6 +788,12 @@ export function registerAcp(
       await feedFor(entry).pushed(out.lastSeq, { timeoutMs: cx.quiescenceWaitMs })
       if (out.reason === 'error' && out.error?.code === 'AUTH')
         throw authPromptError(out.error, entry.session.preset?.model.route.primary)
+      if (out.error?.code === 'OVERFLOW')
+        throw rpcError('SEMANTIC_REJECTED', {
+          code: 'OVERFLOW',
+          turnEnd: { reason: out.reason },
+          error: out.error,
+        })
       if (out.reason === 'error')
         throw rpcError('INTERNAL_ERROR', {
           code: 'TURN_ERROR',
@@ -803,6 +809,10 @@ export function registerAcp(
             : {}),
         },
       }
+    } catch (error) {
+      if (publicErrorCode(error) === 'E_LEDGER_INTEGRITY')
+        throwSessionOpenRpcError({ code: 'E_LEDGER_INTEGRITY' }, p.sessionId)
+      throw error
     } finally {
       queued.cancel()
       const followUps =

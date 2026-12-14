@@ -97,6 +97,7 @@ import {
   createRuntimeTargetSlot,
   hostRuntimeTargetPort,
   runtimeTargetFailureMessage,
+  runtimeTargetFailurePhase,
 } from './runtime-target-slot.js'
 import { createWorkerServiceAuthority } from './service-authority.js'
 import { SharedSessionChannel, sessionPermissions } from './shared-session-channel.js'
@@ -637,7 +638,7 @@ export async function runWorker(
           generation: workerGeneration,
           digest: outcome.artifact.digest,
           identity: outcome.artifact.identity,
-          phase: 'apply',
+          phase: runtimeTargetFailurePhase(outcome.error),
           message: runtimeTargetFailureMessage(outcome.error),
         })
       }

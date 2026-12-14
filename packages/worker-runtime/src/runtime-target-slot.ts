@@ -1,4 +1,10 @@
-import { assertHostPublication, type Host, type PluginGenerationStatus } from '@agnes/host'
+import {
+  assertHostPublication,
+  type Host,
+  HostDependencyMissing,
+  HostPublicationError,
+  type PluginGenerationStatus,
+} from '@agnes/host'
 import {
   encodeRuntimeTargetArtifact,
   type RuntimeConvergenceReport,
@@ -225,8 +231,21 @@ export function createRuntimeTargetSlot<Result = void>(
   return new LatestRuntimeTargetSlot(port)
 }
 
+export function runtimeTargetFailurePhase(error: unknown): string {
+  if (error instanceof HostDependencyMissing) return 'dependency-missing'
+  return (error instanceof HostPublicationError ? error.report.failurePhase : undefined) ?? 'apply'
+}
+
 /** Preserve the plugin's original refusal through Host transaction wrappers; the admin redacts it. */
 export function runtimeTargetFailureMessage(error: unknown): string {
+  const missingServices =
+    error instanceof HostDependencyMissing
+      ? error.missingServices
+      : error instanceof HostPublicationError
+        ? error.report.missingServices
+        : undefined
+  // The supervisor attributes these observations against the qualified target's row declarations.
+  if (missingServices?.length) return JSON.stringify(missingServices)
   const seen = new Set<unknown>()
   let cause: unknown = error
   for (let depth = 0; depth < 8 && cause instanceof Error && !seen.has(cause); depth++) {

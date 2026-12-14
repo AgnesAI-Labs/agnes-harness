@@ -52,6 +52,7 @@ it('runs the fresh local-dev demo through registry and provider without credenti
   })
   try {
     expect(built.provider.models().some((model) => model.id === 'demo-model')).toBe(true)
+    expect(built.provider.catalogPricing?.('demo', 'demo-model')).toBeUndefined()
     for (let turn = 0; turn < 2; turn++) {
       const events = []
       for await (const event of built.provider.infer(fakeRequest({ route: 'demo', model: 'demo-model' }), {
@@ -125,7 +126,8 @@ it('runs the fresh local-dev demo through registry and provider without credenti
               input: 'synthetic-private-child-body',
               start: false,
             })
-            await child.run('synthetic-private-child-body')
+            // This fresh demo has no deployment price for a tree reservation.
+            await expect(child.run('synthetic-private-child-body')).rejects.toThrow('child turn ended budget')
             return { content: [{ type: 'text', text: 'actual student result' }] }
           },
         },

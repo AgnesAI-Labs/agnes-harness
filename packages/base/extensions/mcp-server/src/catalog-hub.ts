@@ -65,8 +65,8 @@ export type McpCatalogHub = Readonly<{
   /** Mounted servers that are not ready, ordered by name. */
   unready(visible?: (server: string) => boolean): readonly McpServerReadiness[]
   /**
-   * Records which of a server's tools its last catalog skipped or renamed, for the model's note.
-   * `undefined`, or nothing skipped or renamed, drops the server; the same claimant rule applies.
+   * Records catalog adjustments and withheld review states for the model's note.
+   * An empty adjustment drops the server; the same claimant rule applies.
    */
   adjusted(serverId: string, claimant: object, value?: McpCatalogAdjustment): void
   /** Servers whose catalog skipped or renamed tools, ordered by name. */
@@ -102,6 +102,7 @@ export type McpCatalogAdjustment = Readonly<{
   name: string
   skipped: readonly McpSkippedTool[]
   renamed: readonly McpRenamedTool[]
+  withheld?: Readonly<{ pending: boolean; rejected: boolean }>
 }>
 
 type Claimed<T> = Map<string, { claimant: object; value: T }>
@@ -179,7 +180,7 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
         .sort(byName)
     },
     adjusted(serverId, claimant, value) {
-      const some = value && (value.skipped.length > 0 || value.renamed.length > 0)
+      const some = value && (value.skipped.length > 0 || value.renamed.length > 0 || value.withheld)
       if (some) claim(adjustments, serverId, claimant, value)
       else if (adjustments.get(serverId)?.claimant === claimant) adjustments.delete(serverId)
     },
@@ -209,7 +210,7 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
             (row) =>
               row.name !== undefined && allowed(aliases.get(row.name) ?? mcpPublicToolName(id, row.name)),
           )
-          return skipped.length || renamed.length ? [{ ...value, renamed, skipped }] : []
+          return skipped.length || renamed.length || value.withheld ? [{ ...value, renamed, skipped }] : []
         })
         .sort(byName)
     },

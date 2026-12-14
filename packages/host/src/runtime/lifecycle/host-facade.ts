@@ -97,11 +97,15 @@ export function createHostFacade(base: Host, overrides: HostFacadeOverrides, cur
   return facade
 }
 
+export type MissingServicesByRow = readonly (readonly [rowId: string, names: readonly string[]])[]
+
 /** Publication may converge independently across compositions; retry the same desired input. */
 export type HostPublicationReport = Readonly<{
   operation: 'runtime-target' | 'skills' | 'models' | 'extension-rows'
   ok: boolean
   recovery: 'retry-same-input'
+  failurePhase?: 'dependency-missing'
+  missingServices?: MissingServicesByRow
   containers: readonly Readonly<{
     compositionHash: string
     status: 'applied' | 'failed'
@@ -109,6 +113,12 @@ export type HostPublicationReport = Readonly<{
   }>[]
 }>
 export type HostConvergenceReport = RuntimeConvergenceReport & { publication?: HostPublicationReport }
+
+export class HostDependencyMissing extends Error {
+  constructor(readonly missingServices: MissingServicesByRow = []) {
+    super('Container did not converge; inspect ordinaryConvergence for row failures')
+  }
+}
 
 export class HostPublicationError extends Error {
   constructor(readonly report: HostPublicationReport) {

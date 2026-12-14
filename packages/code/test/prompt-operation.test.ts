@@ -101,7 +101,7 @@ describe('the prompt operation', () => {
   })
   it('is a before-inference operation that contributes prompt text and the tail runtime context, nothing else', () => {
     const op = createPromptOperation(deps)
-    expect(op).toMatchObject({ name: 'code:prompts', slot: 'before-inference', replay: 'safe' })
+    expect(op).toMatchObject({ name: 'code:prompts', slot: 'core', replay: 'safe' })
     const c = op.contribute?.(ctxFor({}))
     expect(Object.keys(c ?? {})).toEqual(['promptSections', 'runtimeContext'])
   })

@@ -64,6 +64,20 @@ describe('MCP catalog JSON schema references', () => {
     expect(validateResourceControlCall('_agnes/v1/mcp.servers.tools.list', 'result', catalog).ok).toBe(true)
   })
 
+  it('carries review state and remote hints in catalog results', () => {
+    const catalog = page({})
+    const review = {
+      digest: 'b'.repeat(64),
+      state: 'pending',
+      publicName: 'mcp__pager__tool120',
+      annotations: { readOnlyHint: true },
+    }
+    catalog.items = catalog.items.map((item) => ({ ...item, review }))
+    expect(validateResourceControlCall('_agnes/v1/mcp.servers.tools.list', 'result', catalog).ok).toBe(true)
+    review.digest = 'invalid-digest'
+    expect(validateResourceControlCall('_agnes/v1/mcp.servers.tools.list', 'result', catalog).ok).toBe(false)
+  })
+
   it.each([undefined, () => undefined, Number.NaN, BigInt(1)])(
     'rejects non-JSON schema values %s',
     (value) => {

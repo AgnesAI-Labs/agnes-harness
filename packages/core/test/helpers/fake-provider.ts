@@ -6,6 +6,48 @@ export type FakeProvider = Provider & { calls: number; requests: RequestBody[] }
 
 const HASH = 'a'.repeat(64)
 
+export const offlineBounds: NonNullable<Provider['localBounds']> = (wire) => {
+  const bytes = Buffer.byteLength(JSON.stringify(wire))
+  return { inputTokens: bytes, requestBytes: bytes, outputTokens: wire.sampling?.maxTokens ?? null }
+}
+export function offlinePricing(
+  provider: Pick<Provider, 'models'>,
+  factor = 1,
+): NonNullable<Provider['catalogPricing']> {
+  return (route, model) => {
+    const match = provider.models().find((r) => r.route === route && r.id === model)
+    return (
+      match && {
+        unit: 'USD/1M tokens',
+        rounding: 'nearest-microcredit',
+        creditsPerUsd: factor,
+        rates: match.cost,
+      }
+    )
+  }
+}
+
+/** Fit a scripted transport with the same last-check/dispatch ordering as the adapter. */
+export function gatedFake(provider: FakeProvider) {
+  const infer = provider.infer.bind(provider)
+  Object.assign(provider, { physicalSendGate: true })
+  provider.infer = async function* (wire, options) {
+    const pricing = provider.catalogPricing?.(wire.route, wire.model)
+    const check = await options.beforePhysicalSend?.({
+      attemptId: 'offline-' + provider.calls,
+      route: wire.route,
+      model: wire.model,
+      sentHash: wire.derivedHash,
+      outputTokens: wire.sampling?.maxTokens ?? null,
+      ...(pricing ? { pricing } : {}),
+    })
+    check?.()
+    options.onPhysicalDispatch?.()
+    yield* infer(wire, options)
+  }
+  return provider
+}
+
 export const sentFor = (
   req: RequestBody,
   event: Extract<InferenceEvent, { type: 'sent' }> = sent(),

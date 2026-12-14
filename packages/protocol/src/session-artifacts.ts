@@ -12,10 +12,8 @@ export const SESSION_ARTIFACT_ROOT_EVENT_TYPES: readonly string[] = [
   'user/message',
   'inbox',
   'request/header',
-  'tool/result',
 ]
 const MAX_ROOTS = 256
-const ARTIFACT_URI = /^artifact:\/\/([0-9a-f]{64})$/u
 
 /**
  * Provenance candidates from validated server ledger rows. The caller still owns session/lane,
@@ -24,7 +22,19 @@ const ARTIFACT_URI = /^artifact:\/\/([0-9a-f]{64})$/u
  */
 export function sessionArtifactRoots(
   event: EventEnvelope,
-): readonly Readonly<{ sha256: string; mime: string; size?: number }>[] | undefined {
+  mode: 'committed-spill',
+): ReturnType<typeof committedSpillRoots>
+export function sessionArtifactRoots(
+  event: EventEnvelope,
+): readonly Readonly<{ sha256: string; mime: string; size?: number }>[] | undefined
+export function sessionArtifactRoots(
+  event: EventEnvelope,
+  mode?: 'committed-spill',
+):
+  | ReturnType<typeof committedSpillRoots>
+  | readonly Readonly<{ sha256: string; mime: string; size?: number }>[]
+  | undefined {
+  if (mode === 'committed-spill') return committedSpillRoots(event)
   if (event.type === ARTIFACT_REGISTERED_EVENT) {
     if (event.origin !== 'system' || event.trust !== 'trusted') return undefined
     const checked = validateAgainst<ArtifactRef>(
@@ -74,29 +84,41 @@ export function sessionArtifactRoots(
       return Object.freeze({ sha256: entry.sha256, mime: entry.mime })
     })
   }
-  if (event.type !== 'tool/result') return undefined
-  const data = event.data as { content?: unknown; isError?: unknown }
-  const deliverableResult = event.origin === 'tool:present' && event.trust === 'trusted'
-  const imageResult =
-    (['tool:computer_use', 'tool:document_read'].includes(event.origin) && event.trust === 'untrusted') ||
-    (event.origin === 'tool:read' && event.trust === 'trusted')
-  if ((!imageResult && !deliverableResult) || data.isError !== false) return undefined
-  if (!Array.isArray(data.content)) return undefined
-  const roots = new Map<string, Readonly<{ sha256: string; mime: string }>>()
-  for (const value of data.content) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
-    const block = value as Record<string, unknown>
-    if (block.type !== 'resource_link') continue
-    const match = typeof block.uri === 'string' ? ARTIFACT_URI.exec(block.uri) : null
-    if (
-      !match ||
-      typeof block.mimeType !== 'string' ||
-      (!deliverableResult && block.mimeType !== 'image/png' && block.mimeType !== 'image/jpeg')
-    )
-      continue
-    const sha256 = match[1] as string
-    roots.set(`${sha256}:${block.mimeType}`, Object.freeze({ sha256, mime: block.mimeType }))
-    if (roots.size > MAX_ROOTS) throw new Error('artifact roots invalid')
+  // Automatic tool media requires the independent registration made from its delivery.
+  return undefined
+}
+
+/** Only a verified storage page carries this private receipt metadata. Public events and links
+ * cannot attest a spill. A partial span, or one decoded JSON block, never grants whole-object get. */
+function committedSpillRoots(event: EventEnvelope) {
+  type Evidence = {
+    block: number
+    byteBounds: readonly [number, number]
+    spanSha: string
+    deps: import('../gen/ts/context-pipeline.js').AuthDep[]
+    artifact?: { objectSha: string; objectSize: number; codec: string; mime: string }
   }
-  return [...roots.values()]
+  const fields = (
+    event as EventEnvelope & {
+      ledgerContext?: {
+        member?: { id: string }
+        approval?: { effectId: string; evidence: Evidence[] }
+      }
+    }
+  ).ledgerContext
+  if (event.type !== 'tool/result' || !fields?.member?.id || !fields.approval?.effectId) return []
+  return fields.approval.evidence.flatMap((e) => {
+    const a = e.artifact
+    if (
+      !a ||
+      a.codec !== 'utf8' ||
+      e.block !== 0 ||
+      !a.mime.startsWith('text/') ||
+      e.byteBounds[0] !== 0 ||
+      e.byteBounds[1] !== a.objectSize ||
+      e.spanSha !== a.objectSha
+    )
+      return []
+    return [{ artifact: { sha256: a.objectSha, size: a.objectSize, mime: a.mime }, deps: e.deps }]
+  })
 }

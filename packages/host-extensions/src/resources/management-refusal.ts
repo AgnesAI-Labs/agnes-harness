@@ -35,6 +35,8 @@ const MCP_REFUSALS: Readonly<Record<string, string>> = Object.freeze({
     "this AGH deployment's MCP policy does not allow this executable. Use an allowed executable, or ask the user to change the deployment policy.",
   MCP_CREDENTIALS_USE_AGH_SETTINGS:
     'credentials cannot be set through mcp_manage. Prepare with secretBinding none and ask the user to add the credential in AGH Settings → MCP.',
+  MCP_TOOL_REVIEW_AUTHORITY_REQUIRED:
+    'tool definitions are reviewed by an administrator in AGH Settings → MCP. Leave toolReviews out of connection proposals.',
   MCP_PROPOSAL_LIMIT: 'too many proposals are open. Commit or cancel the ones already prepared, then retry.',
   MCP_REQUEST_LIMIT: 'too many mcp_manage requests are in progress. Wait for them to finish, then retry.',
   MCP_REQUEST_NOT_FOUND:

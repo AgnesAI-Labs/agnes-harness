@@ -46,7 +46,7 @@ export function createGroupQuestionHandler(deps: {
       (!delivery && question.length > MAX_QUESTION_CHARS) ||
       event.attachments.length > 0 ||
       (text.startsWith('/') && !summarized && !delivery) ||
-      !(remaining > 0)
+      !Number.isFinite(remaining)
     )
       return
     const binding = deps.direct(event.accountId)
@@ -60,20 +60,28 @@ export function createGroupQuestionHandler(deps: {
         current.deliveryEpoch === binding.deliveryEpoch
       )
     }
+    const lane = JSON.stringify([event.accountId, event.chat.id, event.chat.threadId])
+    const feedback =
+      remaining <= 0
+        ? '这条提问已过期，请重新发送。'
+        : active.has(lane) || active.size >= 16
+          ? '正在处理其他提问，请稍后重试。'
+          : undefined
     const runSignal = AbortSignal.any([
       signal,
-      AbortSignal.timeout(Math.min(delivery ? 180_000 : 75_000, remaining)),
+      AbortSignal.timeout(feedback ? 4_000 : Math.min(delivery ? 180_000 : 75_000, remaining)),
     ])
-    const lane = JSON.stringify([event.accountId, event.chat.id, event.chat.threadId])
-    if (active.has(lane) || active.size >= 16) return
-    active.add(lane)
+    if (!feedback) active.add(lane)
     try {
       if (!(await deps.verify(event, runSignal)) || !activeBinding()) return
       runSignal.throwIfAborted()
       const runner = deps.runner()
-      if (!(await runner.claim(event))) return
+      if (!(await runner.claim(event)) || !activeBinding()) return
+      runSignal.throwIfAborted()
       let blocks: Block[]
-      if (delivery && deps.deliver) {
+      if (feedback) {
+        blocks = [{ kind: 'text', markdown: feedback }]
+      } else if (delivery && deps.deliver) {
         blocks = await deps.deliver(binding, event, delivery[1] ?? '', runSignal)
       } else {
         const recent =
@@ -113,7 +121,7 @@ export function createGroupQuestionHandler(deps: {
         },
       )
     } finally {
-      active.delete(lane)
+      if (!feedback) active.delete(lane)
     }
   }
 }

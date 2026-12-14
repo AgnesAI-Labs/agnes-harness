@@ -85,6 +85,23 @@ describe('chooseCut', () => {
     })
   })
 
+  it('starts the turn at the actual input, not at runtime notes written after it', () => {
+    const note = (seq: number) => ({ ...u(seq), messageKind: 'runtime_context' as const })
+    // One turn only: the prompt, then runtime notes, then a long tool loop. No earlier history.
+    const single = [u(1), note(2), note(3), a(4), r(5), a(6), r(7), a(8), r(9)]
+    expect(chooseCut(single, 250)).toEqual({ keepFromSeq: 8, summarizeRange: [1, 7], inProgressTail: true })
+    // With an earlier turn, the prefix starts at the new prompt and keeps its notes.
+    const later = [u(1), a(2), u(3), note(4), note(5), a(6), r(7), a(8), r(9), a(10), r(11)]
+    expect(chooseCut(later, 250)).toEqual({
+      keepFromSeq: 10,
+      summarizeRange: [1, 2],
+      turnPrefixRange: [3, 9],
+    })
+    // A steer or follow-up still starts a turn.
+    const steer = [u(1), a(2), { ...u(3), messageKind: 'steer' as const }, a(4), r(5), a(6), r(7)]
+    expect(chooseCut(steer, 150)).toEqual({ keepFromSeq: 6, summarizeRange: [1, 2], turnPrefixRange: [3, 5] })
+  })
+
   it('cuts a tool loop that continues after an earlier summary', () => {
     const nodes = [s(1), a(2), r(3), a(4), r(5), a(6), r(7)]
     expect(chooseCut(nodes, 150)).toEqual({ keepFromSeq: 6, summarizeRange: [1, 5], inProgressTail: true })

@@ -75,7 +75,11 @@ export class ChannelBindings {
       if (event.chat.type === 'dm' && existing.chatId !== event.chat.id) return
       let changed = discovered !== undefined
       let accountUpgraded = false
-      if (!existing.accountId || !existing.chatType || existing.provisionalAccount) {
+      if (
+        !existing.accountId ||
+        existing.provisionalAccount ||
+        (!existing.chatType && event.chat.type !== 'thread')
+      ) {
         if (!existing.accountId || existing.provisionalAccount) accountUpgraded = true
         existing.accountId = event.accountId
         delete existing.provisionalAccount
@@ -263,7 +267,7 @@ export class ChannelBindings {
         if (
           !target?.accountId ||
           target.provisionalAccount ||
-          !target.chatType ||
+          (!target.chatType && !target.threadId) ||
           chatTargetId(target.accountId, target.key) !== target.id
         )
           continue
@@ -311,7 +315,7 @@ export class ChannelBindings {
           !target ||
           !this.ownsRoute(binding, target) ||
           !this.bindingWorkspaceAllowed(binding.workspace) ||
-          !target.chatType ||
+          (!target.chatType && !target.threadId) ||
           !(target.provisionalAccount
             ? this.fresh.has(target.id)
             : Boolean(target.accountId) && chatTargetId(target.accountId!, target.key) === target.id)

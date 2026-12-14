@@ -5,7 +5,7 @@ import {
   type PackageAdminService,
   requireLocalAdminAuthority,
 } from '@agnes/daemon-admin/packages/index'
-import type { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
+import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { type AdminMethodName, rpcError } from '@agnes/protocol'
 import type {
   AdminBundlesSave,
@@ -26,11 +26,15 @@ export function registerAppServerAdmin(
   authority: PackageAdminAuthorityResolver,
   administration?: PackageAdminService,
 ): void {
-  const register = (name: AdminMethodName, write: boolean, action: (input: unknown) => Promise<unknown>) =>
+  const register = (
+    name: AdminMethodName,
+    write: boolean,
+    action: (input: unknown, ctx: CallContext) => Promise<unknown>,
+  ) =>
     endpoint.register(name, async (input, ctx) => {
       requireLocalAdminAuthority(ctx, authority, write)
       try {
-        return await action(input)
+        return await action(input, ctx)
       } catch (error) {
         if (error && typeof error === 'object' && 'data' in error && 'code' in error) throw error
         const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
@@ -78,7 +82,12 @@ export function registerAppServerAdmin(
   register('_agnes/v1/admin.search.get', false, () => service.search('GET', 'search', {}))
   register('_agnes/v1/admin.search.save', true, (input) => service.search('PUT', 'search', input))
   register('_agnes/v1/admin.search.test', true, (input) => service.search('POST', 'search/test', input))
-  register('_agnes/v1/admin.history.search', false, (input) => service.history(input as AdminHistoryParams))
+  register('_agnes/v1/admin.history.search', false, async (input, ctx) => {
+    const handle = await service.bindHistoryAudit(ctx)
+    const page = await service.history(input as AdminHistoryParams, handle)
+    requireLocalAdminAuthority(ctx, authority, false)
+    return page
+  })
   register('_agnes/v1/admin.plan', true, (input) => service.plan(input as AdminPlanParams))
   register('_agnes/v1/admin.mcp.oauth.get', false, (input) => service.getMcpOAuth(input as AdminMcpOAuthGet))
   register('_agnes/v1/admin.mcp.oauth.complete', true, (input) =>

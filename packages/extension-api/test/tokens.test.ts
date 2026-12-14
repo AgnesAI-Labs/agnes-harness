@@ -18,5 +18,9 @@ describe('estimateTokens', () => {
   it('adds the two scripts per character in mixed text', () => {
     expect(estimateTokens('abcd中文测试')).toBe(Math.ceil(4 / 4 + 4 / 1.7))
     expect(estimateTokens('src/a.ts 修复')).toBe(Math.ceil(9 / 4 + 2 / 1.7))
+    // Preserve the current estimator for astral characters and isolated surrogate units too.
+    const mixed = '😀😀汉字𠀀\ud800—\udc00。日abc'
+    expect(estimateTokens(mixed)).toBe(Math.ceil(4 / 4 + 9 / 1.7))
+    expect(estimateTokens(mixed.repeat(97))).toBe(Math.ceil((4 * 97) / 4 + (9 * 97) / 1.7))
   })
 })

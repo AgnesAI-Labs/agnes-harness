@@ -198,12 +198,7 @@ export function runtimePluginSnapshotsFromPins(
       key,
       Object.freeze({
         snapshot: Object.freeze({ ...pin.snapshot, snapshotId: pin.snapshot.integrity }),
-        enabled: inventory.packages.some(
-          (pkg) =>
-            pkg.id === pin.snapshot.packageId &&
-            pkg.enabled &&
-            pkg.entry.integrity === pin.snapshot.integrity,
-        ),
+        enabled: current?.enabled === true,
         generation: 1,
         trusted: true,
       }),

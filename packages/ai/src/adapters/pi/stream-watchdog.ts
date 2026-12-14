@@ -17,6 +17,31 @@ export async function observeAttempt(
   }
 }
 
+export const ABORTED = Symbol('aborted')
+
+/** Resolves when the run is cancelled, whoever cancelled it, and never rejects. */
+export function abortPromise(signal: AbortSignal): Promise<typeof ABORTED> {
+  return new Promise((resolve) => {
+    if (signal.aborted) resolve(ABORTED)
+    else signal.addEventListener('abort', () => resolve(ABORTED), { once: true })
+  })
+}
+
+/** Resolves after the delay, or as soon as the signal aborts. */
+export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((res) => {
+    const t = setTimeout(res, ms)
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(t)
+        res()
+      },
+      { once: true },
+    )
+  })
+}
+
 // The caller's first-content window and the whole stream's lifetime start together.
 // Only the former is discharged by model progress.
 export class StreamWatchdog {

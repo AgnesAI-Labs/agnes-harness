@@ -5,8 +5,10 @@ import type { CostLedger } from '@agnes/extension-api/seams'
 import { type InferenceEvent, type RequestBody, type Timing, validateAgainst } from '@agnes/protocol'
 import { CostLedger as CostLedgerSchema } from '@agnes/protocol/gen/session-v1'
 import { bestEffort } from '../best-effort.js'
-import { settleTreeSpend, takeTreeSpend } from '../child/runtime-budget.js'
+import { settleTreeSpend, type TreePermit, takeTreeSpend, treePermitOf } from '../child/runtime-budget.js'
 import type { RequestHeaderData } from '../request/derive.js'
+import { pricedOutputGate, primaryPriceGate } from '../request/primary-price-gate.js'
+import type { DecisionQuote } from '../request/side-call-bounds.js'
 import { runCoreReplacement } from '../step/reentry.js'
 import type { OpContext, SessionImpl } from '../step/session.js'
 import {
@@ -17,7 +19,9 @@ import {
   turnTimeLimit,
 } from '../step/time-limit.js'
 import { estimateTokens, interruptedInputTokens } from './model-tokens.js'
+import { type ActionRequirement, actionAnswer } from './turn/action-evidence.js'
 import { rememberMcpNames } from './turn/mcp-catalog.js'
+import { PrivateDraftSize } from './turn/private-draft.js'
 import { recordToolAvailability } from './turn/tool-availability.js'
 
 type Usage = Extract<InferenceEvent, { type: 'usage' }>
@@ -26,6 +30,10 @@ type AuditFields = Pick<CostLedger, 'route' | 'adapter' | 'endpointHost' | 'call
 
 /** Every optional control left out keeps the behaviour of a conversation request. */
 type ModelExecutionInput = {
+  sidePermit?: TreePermit
+  decision?: DecisionQuote
+  publicationCheck?: (() => void) | undefined
+  action?: ActionRequirement
   softClosing?: boolean
   wire: RequestBody
   effect: EffectHandle
@@ -58,6 +66,8 @@ type ModelExecutionInput = {
    * the `outcome` getter reads only a session stop as aborted and any other cut as an error.
    */
   outcomeFromCaller?: boolean
+  /** Private payment and raw-terminal observers for a bound physical request. */
+  transport?: Pick<import('../request/context-send.js').SendOptions, 'beforePhysicalSend' | 'observeTerminal'>
   /** Asks the provider not to retry the request itself. */
   retry?: false
   /** Sends to the provider directly, past any installed Inference replacement. */
@@ -129,6 +139,13 @@ function interruptible<T>(work: Promise<T>, signal: AbortSignal, late?: (value: 
   })
 }
 
+export function startInferenceEffect(s: SessionImpl, wire: RequestBody) {
+  return s.effects.start(
+    { kind: 'inference', replay: 'never', slot: wire.slot },
+    treePermitOf(s, wire)?.effectId,
+  )
+}
+
 /** Transport, receipts and spend belong to Core; retry and continuation policy belongs to the Loop. */
 export class ModelExecution {
   readonly controller = new AbortController()
@@ -136,8 +153,11 @@ export class ModelExecution {
   readonly signal: AbortSignal
   deadlineExpired = false
   private usage: Usage | undefined
+  reservationRefused = false
   private error: Failure | undefined
   private timing: Timing | undefined
+  private rawDraft?: PrivateDraftSize
+  private decodedDraft?: PrivateDraftSize
   private text = ''
   private thinking = ''
   private providerIterator: AsyncIterator<InferenceEvent> | undefined
@@ -202,6 +222,7 @@ export class ModelExecution {
   get mayHaveSent(): boolean {
     return this.dispatched
   }
+  private readonly primaryPermit
   private readonly turn
   private readonly op
 
@@ -209,6 +230,8 @@ export class ModelExecution {
     private readonly s: SessionImpl,
     private readonly input: ModelExecutionInput,
   ) {
+    this.primaryPermit = input.settleTreeBudget ? undefined : treePermitOf(s, input.wire)
+    if (this.primaryPermit) this.deferredTreeSpend = takeTreeSpend(s, () => this.dispatched, input.wire)
     this.turn = input.memory
     this.op = { turn: input.turnId, step: input.step }
     this.cancellation = AbortSignal.any([input.signal, s.ac.signal])
@@ -231,6 +254,9 @@ export class ModelExecution {
   async *stream(): AsyncIterable<InferenceEvent> {
     const { s, input } = this
     let iterator: AsyncIterator<InferenceEvent> | undefined
+    if (input.action) this.decodedDraft = new PrivateDraftSize()
+    const draft = this.decodedDraft
+    let hasCalls = false
     const limit = input.softClosing ? executionLimit(s) : turnTimeLimit(input.memory)
     const disarm =
       limit &&
@@ -248,13 +274,73 @@ export class ModelExecution {
     try {
       s.loopScope.assertAlive()
       this.signal.throwIfAborted()
+      const permit = input.sidePermit ?? this.primaryPermit
+      const priced = !!s.d.provider.catalogPricing?.(input.wire.route, input.wire.model)
+      const guarded = !!(
+        priced ||
+        s.d.log.contextIdentity ||
+        s.d.resolveAuthSnapshot ||
+        (permit && (permit.quote || s.d.provider.physicalSendGate))
+      )
+      if (
+        (input.decision && (!priced || permit || input.purpose !== 'side-call' || input.transport)) ||
+        ((priced || (permit && (permit.quote || typeof s.d.provider.catalogPricing === 'function'))) &&
+          !s.d.provider.physicalSendGate)
+      ) {
+        this.reservationRefused = true
+        this.error = {
+          type: 'error',
+          reason: 'error',
+          code: 'AUTH',
+          retryable: false,
+          message: 'Physical model send unavailable',
+        }
+        yield this.error
+        return
+      }
       const options = {
+        ...(guarded
+          ? {
+              onPhysicalDispatch: () => {
+                this.dispatched = true
+              },
+            }
+          : {}),
+        ...input.transport,
+        ...(priced && !permit
+          ? {
+              beforePhysicalSend:
+                input.decision?.beforePhysicalSend ??
+                pricedOutputGate(s, input.wire, input.transport?.beforePhysicalSend),
+            }
+          : {}),
+        ...(permit && (s.d.provider.physicalSendGate || input.transport?.beforePhysicalSend)
+          ? {
+              beforePhysicalSend: primaryPriceGate(
+                s,
+                input.wire,
+                permit,
+                input.transport?.beforePhysicalSend,
+                () => {
+                  this.reservationRefused = true
+                },
+              ),
+            }
+          : {}),
+        ...(draft
+          ? {
+              checkPrivateDelta: (stream: string, delta: string) => {
+                this.rawDraft ??= new PrivateDraftSize()
+                this.rawDraft.add(stream, delta)
+              },
+            }
+          : {}),
         signal: this.signal,
         ...(input.inputTokens === undefined ? {} : { inputTokens: input.inputTokens }),
         toolNames: input.wire.tools.map((tool) => tool.name),
         ...(input.retry === false ? { retry: false as const } : {}),
       }
-      recordToolAvailability(s, input.wire)
+      recordToolAvailability(s, input.wire, input.headerSeq)
       const send = () => {
         s.loopScope.assertAlive()
         if (limit?.hardTimeLimit && isDeadlineExceeded(limit, s.d.clock())) {
@@ -266,7 +352,7 @@ export class ModelExecution {
       }
       const source = await interruptible(
         Promise.resolve(
-          s.d.segments?.Inference && input.replaceable !== false
+          s.d.segments?.Inference && input.replaceable !== false && !guarded
             ? runCoreReplacement(
                 s,
                 'Inference',
@@ -290,7 +376,7 @@ export class ModelExecution {
       this.providerIterator = iterator
       // A provider stream does its work on the first read; a non-streaming one yields nothing until
       // its response arrives, so from here on the request may have left even with no event seen.
-      this.dispatched = !this.signal.aborted
+      this.dispatched = !guarded && !this.signal.aborted
       for (;;) {
         const active = iterator
         const next = await interruptible(
@@ -301,7 +387,24 @@ export class ModelExecution {
           ended = true
           break
         }
-        const event = next.value
+        input.publicationCheck?.()
+        let event = next.value
+        if (input.action && draft) {
+          input.action.check()
+          if (event.type === 'text_delta' || event.type === 'thinking_delta') {
+            if (!sent) throw new CoreError('E_ENVELOPE', 'missing sent')
+            draft.add(event.type, event.delta)
+            continue
+          }
+          if (event.type === 'toolcall_end') hasCalls = true
+          if (event.type === 'toolcall_delta' || event.type === 'media') continue
+          if (event.type === 'error')
+            event = { ...event, message: 'Action response interrupted before verification.' }
+          if (event.type === 'done') {
+            draft.finish()
+            event = { type: 'done', reason: event.reason, ...(event.timing ? { timing: event.timing } : {}) }
+          }
+        }
         if (event.type === 'sent') {
           if (sent) throw new CoreError('E_ENVELOPE', 'duplicate sent')
           const { stamp } = event
@@ -352,7 +455,7 @@ export class ModelExecution {
           this.error = event
           // Any other event before sent has already failed, so this error is the first event: the
           // request was refused before it was sent.
-          if (!sent) this.dispatched = false
+          if (!sent && !guarded) this.dispatched = false
         }
         if (event.type === 'done' || event.type === 'error') {
           this.timing = event.timing
@@ -363,8 +466,19 @@ export class ModelExecution {
             this.signal,
           )
           if (!tail.done) throw new CoreError('E_ENVELOPE', 'events after terminal')
+          input.publicationCheck?.()
           this.providerClosed = true
           ended = true
+        }
+        if (
+          input.action &&
+          input.publicIterator &&
+          event.type === 'done' &&
+          event.reason === 'stop' &&
+          !hasCalls
+        ) {
+          this.text = actionAnswer(input.action)
+          yield { type: 'text_delta', delta: this.text }
         }
         yield event
         if (event.type === 'done') return
@@ -387,7 +501,11 @@ export class ModelExecution {
           type: 'error',
           reason: this.cancellation.aborted ? 'aborted' : 'error',
           code: this.cancellation.aborted ? 'ABORTED' : 'TRANSPORT',
-          message: error instanceof Error ? error.message : String(error),
+          message: input.action
+            ? 'Action response interrupted before verification.'
+            : error instanceof Error
+              ? error.message
+              : String(error),
           retryable:
             !this.cancellation.aborted &&
             !this.completed &&
@@ -430,6 +548,27 @@ export class ModelExecution {
     ]
   }
 
+  /** Tool calls and their spend commit together. The preceding ledger row still describes
+   * the previous inference when Core reserves the replies for this completed request. */
+  receiptWindow(window?: { input: number; limit: number }) {
+    const { headerSeq, intentSeq } = this.input
+    const tokens = this.usage?.tokens
+    if (!window || !headerSeq || !tokens || this.outcome !== 'ok') return
+    const input = tokens.input + tokens.cacheRead + tokens.cacheWrite
+    if (input <= 0) return
+    return {
+      header: headerSeq,
+      intent: intentSeq,
+      limit: window.limit,
+      total: Math.max(window.input, input) + tokens.output,
+      withinLimits:
+        this.dispatched &&
+        input <= window.limit &&
+        tokens.output > 0 &&
+        tokens.output <= (this.input.wire.sampling?.maxTokens ?? 0),
+    }
+  }
+
   rows(outcome: EffectOutcome, interrupted: boolean): EventInput[] {
     const { usage, error, timing, input } = this
     if (this.cancellation.aborted) {
@@ -467,7 +606,8 @@ export class ModelExecution {
           : estimateWire
             ? interruptedInputTokens(input.wire, input.inputTokens, estimateRequestTokens(input.wire))
             : 0,
-        output: estimateTokens(this.text + this.thinking),
+        output:
+          (this.rawDraft ?? this.decodedDraft)?.estimatedTokens ?? estimateTokens(this.text + this.thinking),
         cacheRead: 0,
         cacheWrite: 0,
       },

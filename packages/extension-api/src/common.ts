@@ -22,6 +22,11 @@ export interface SessionRef {
   readonly telemetryConsent?: TelemetryConsent
   /** True when a profile-local consent change must be audited as this session starts. */
   readonly telemetryConsentPendingAudit?: boolean
+  /**
+   * Host-resolved owner of the session, from the same source as session history. Absent when
+   * unknown, never empty. Data about the session, not an authorization grant by itself.
+   */
+  readonly principal?: string
 }
 
 export interface LeaseView {

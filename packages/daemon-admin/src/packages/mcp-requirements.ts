@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { bundleRequiredMcp } from '@agnes/package-manager'
 import type { PackageMcpRequirement, PackagePresentation } from '@agnes/protocol'
 
-/** Ids of the MCP connections this profile has configured, enabled and trusted; undefined when unknown. */
+/** Ids of the MCP connections eligible for agent launch; undefined when unknown. */
 export type ConfiguredMcpReader = (profile: string) => Promise<ReadonlySet<string> | undefined>
 /**
  * The `profile.mcp` list this profile's admin-layer bundles write last, or undefined when they write
@@ -77,8 +77,8 @@ export async function readMcpFacts(
  * The one reading of a package's MCP requirements, for its status, its install review and an agent
  * launch. Ids that name an installed package are dropped. So is every id of a package that declares
  * a dependency (package.json `dependencies`) on a trusted, enabled MCP supplier: that supplier may
- * provide any id. An unrelated supplier changes nothing. The rest carry whether the connection is
- * configured, enabled and trusted. Never an install gate.
+ * provide any id. An unrelated supplier changes nothing. The rest carry whether the connection
+ * needs user action before agent launch. Never an install gate.
  */
 export function withMcpRequirements<T extends WithRequirements>(
   value: T,
@@ -140,7 +140,7 @@ export function withAdminLayer<T extends WithRequirements>(
   return { ...value, presentation: kept.length ? { ...presentation, requiredMcp: kept } : presentation }
 }
 
-/** The ids of required connections that are not configured, enabled and trusted, for the status reason. */
+/** Required connections that need attention before agent launch, for the status reason. */
 export function missingMcp(value: Pick<WithRequirements, 'mcpRequirements'>, bundle?: string): string[] {
   return (value.mcpRequirements ?? [])
     .filter((row) => !row.configured && (bundle === undefined || row.bundles.includes(bundle)))

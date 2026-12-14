@@ -66,7 +66,9 @@ export class SessionDelivery implements Redelivery {
    * at once. A message delivered anew, or one whose last submission got no confirmed answer, is first looked for: an
    * unconfirmed submission is resolved under its own id (the daemon answers from its receipt when it arrived), and a copy
    * the session holds counts as delivered. Otherwise it goes under the next attempt's id, never one the daemon saw for
-   * another copy, so neither its receipt nor a changed steer or follow-up refuses it.
+   * another copy, so neither its receipt nor a changed steer or follow-up refuses it. Nobody sits at these sessions, so
+   * every input says so: a decision nobody can answer, such as whether a call cut off by a crash happened, is refused
+   * back to the model and the turn goes on instead of waiting for a person forever.
    * @throws when whether the session holds the message cannot be read; the caller tries again later.
    */
   async deliver(sessionId: string, msg: { id: string; content: string; mode: 'steer' | 'followUp' }) {
@@ -85,8 +87,8 @@ export class SessionDelivery implements Redelivery {
     this.deps.store.set(name, { n: attempt.n, open: commandId })
     const busy = msg.mode === 'steer' && (await sessionHead(session)).opState !== null
     const seq = busy
-      ? await session.steer(msg.content, { commandId })
-      : await session.followUp(msg.content, { commandId })
+      ? await session.steer(msg.content, { commandId, unattended: true })
+      : await session.followUp(msg.content, { commandId, unattended: true })
     this.settled(name, attempt.n)
     return { seq }
   }

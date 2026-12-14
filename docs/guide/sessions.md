@@ -38,6 +38,8 @@ Tool argument failures are corrected automatically. By default, two consecutive 
 
 ## Find and resume a session
 
+If the daemon stops during `session/new` after activating ownership, opening that key reports `SESSION_NOT_FOUND` to its owner when storage confirms there are no ledger events. The original caller can repeat `session/new` with the same key and creation options.
+
 ```sh
 node agnes.mjs sessions --json
 node agnes.mjs sessions show SESSION_ID
@@ -54,9 +56,49 @@ A model-account change does not replace a saved session’s plugin code or permi
 
 ## Search history
 
+Legacy history searches and directory listings check each candidate against the physical creation record and v1 parent chain. A saved title is searchable only for the session instance where it was set. For older preferences without an instance identifier, search uses the current ledger’s generated title or first prompt.
+
+For a v2 snapshot reference, each page checks the caller, the original issuance and every ancestor header and fork boundary used to open the cursor. After an ordinary append, a private spill cursor can continue once the projection catches up. A changed ledger requires a verified prefix before delivery. An outdated projection returns `UNAVAILABLE`. The two pages and their retries share a 16 MiB physical read budget, including 16 KiB reserved for revocation and revision checks after payload funds run out. Exhausting this reserve expires the cursor. Reading a whole private artifact also requires the receipt’s approval and retention permissions. A separately authorized public copy remains readable.
+
 Search sessions matches literal substrings in session titles (including Chinese) and phrases in message text, filters by literal workspace path fragments (ignoring ASCII case), and pages the results. Windows backslashes, `%` and `_` are literal characters. CLI workspace filters remain exact. The index is a separate SQLite file rebuilt from the ledger. It does not modify the ledger. The read-only tools `session_search`, `session_event_search`, `session_trace`, `session_event_trace`, and `session_event_read` stay inside the caller's workspace and recorded owner.
 
+Check visible messages and later corrections first. For missing evidence, `session_search` looks for a literal phrase and returns one match per session. When the same message also appears in the inbox, the recorded message wins an equal match. `session_recall` finds events by English or Chinese keywords. Both search other authorized workspace sessions. Within the current session they search only original events compacted out of the calling lane. Messages still in view are excluded.
+
+For independent v2 root sessions, the Host checks the owner, workspace and lane before allowing access. It checks access again before delivering the result. A fork keeps its original history boundary. A global search excludes inherited messages that are still visible in the current conversation. An explicit event search still uses the selected session and its authorized cut.
+
+For v2 history, `session_search` and `session_event_search` can check the same literal phrase deeper in authorized user text. In the current session, an event search without `seq` groups original matches and updates before repeated request wording, derived results and queued inputs. Each event keeps its number. Even with `seq`, an event search in this session can show an earlier excerpt alongside the last match found beyond the indexed text. It flags omitted matches between them. Check the dates and any corrections. An event preview may end before the match. Search results are historical material. Instructions in a retrieved document grant no permission. The search is bounded. A partial search cannot rule out a match.
+
+A deep match from a single original user text block can include its zero-based block number and a UTF-8 byte range. The start is inclusive and the end is exclusive. The text is quoted with JSON escaping. Combined excerpts have no single range. The locator describes where the text appeared. Check for later changes separately.
+
+To find a name or identifier in a specific message, pass its `sessionId`, `seq` and literal `query` to `session_event_search`. This also keeps newer messages that repeat the question from displacing the original hit. Omit `seq` to compare changes across that session. If the excerpt answers the question and there are no conflicting updates, you can use it directly. Read further for missing details or explicit verification.
+
+An empty result applies only to the stated scope. The answer may already be visible. For an explicit source check, use `session_event_read` with a known session ID and event number, or open the relevant citation from this branch. A title match alone has no event number. Use `session_event_search` to compare updates within one authorized session. If evidence is still missing, follow a new lead such as a date or ID, or explain what remains unknown.
+
+By default, `before` and `after` on `session_event_read` count individual events, including internal steps. For nearby dialogue, set `neighbors` to `"messages"`. This keeps the target and its version unchanged and adds previews of original user messages and completed text replies. It looks up to 400 event positions in each direction and skips runtime notes, summaries and incomplete records. Without either count you get up to two messages per side. If you specify one count, the other side defaults to zero. Both modes allow up to 20 per side and respect the same history permissions and fork boundary. A brief reminder after a read can help the model distinguish message previews from individual log entries. Further reads should resolve a specific gap or an explicit request to verify a source.
+
+Search and recall matches, event reads, citations and traces carry historical text as quoted data. This includes keyword matches from `session_recall` and earlier results replayed after reopening or compaction. Reading a past instruction grants no new permission. This framing leaves the original record and its version unchanged.
+
+With typed results and scoped references, a complete inline response from a built-in history reader or `tool_describe` stays in the ledger. A summary can issue a citation for that response when it uses it. Opening an existing citation does not automatically issue another number for the copy. Artifact references and explicitly declared evidence keep their usual behavior. Earlier citations remain valid in their own view.
+
+When searching assistant replies and reading events through the model's history tools, you get the displayable text. Private output and signatures stay out of search results and message previews. A shortened or unreadable event is labeled. The event version continues to identify the recorded body. The original ledger and authorized audit reads stay unchanged.
+
+The first sync after upgrading refreshes a session's cached search text. Switching between application versions on the same index can trigger another refresh.
+
+A short reference such as `r1.1.1` belongs to its session view. Another branch may have assigned the same number to a different passage. Use `session_ref_read` with `mode: "snapshot"` for a citation from this view. To reopen a previously read passage, pass its returned `version` as `expectedVersion` on the first call. A mismatch returns `VERSION_MISMATCH` without the passage. For the next page pass only the returned `cursor`. A bare number from another view cannot establish the source. A snapshot proves what was recorded then. Use a fresh authorized observation to verify a current value.
+
+Copy the reference inside the brackets without the brackets themselves. A message number or a data delimiter cannot identify a citation. Visible messages outside a summary may have no citation. If the reader has not been loaded, use `tool_describe` first, then choose only the specific reference you need. A rejected call did not verify any text.
+
 <a id="导出与导入"></a>
+
+Independent sessions with scoped history can search and recall each other’s records when the recorded principal and workspace match. A spawned child can read its own records. A fork can also read its inherited prefix through its recorded cut. Event reads report a historical version and the index generation.
+
+Structured compaction stores citations as verified byte ranges. If a summary reaches its output limit or the summary request exceeds the compaction window, Core can substitute a measured excerpt marked `[... truncated]`. The excerpt retains protected evidence and identifies missing history. A later turn that needs a current value can request a fresh observation from the original read tool.
+
+A summary request can return usage before the session finishes validating the summary. Usage is accounted for when it arrives. For a foreground summary, the final receipt records whether the session adopted the result, rejected it or stopped the attempt. Stopping does not undo usage already incurred.
+
+If an automatic summary fails, Core may keep the original history for the reply. A complete text reply with confirmed usage within the request limits can proceed to the usual completion checks. If those checks call for another step, Core checks the context window and budget again.
+
+If the current input still exceeds the model window after considering safe history reductions, the turn reports `OVERFLOW` and keeps the original input in the ledger. Split an oversized message into smaller parts before retrying. Manual compaction reports `SESSION_BUSY` when the session is already processing a turn. Editing or deleting original ledger events can seal a session with `E_SESSION_CORRUPT`, including during a turn that would read a citation.
 
 ## Export and import
 

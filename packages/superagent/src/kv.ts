@@ -107,7 +107,11 @@ export const KV = {
    * Source's health entries as last changed, which outlive the running generation for setup checks and diagnosis.
    */
   feishu: {
-    delivery: family<'sending' | 'uncertain' | 'sent', [id: string]>('feishu-delivery:'),
+    /** A reply's result; a send without one keeps when it started (bare strings predate that). */
+    delivery: family<
+      'sending' | 'uncertain' | 'sent' | { state: 'sending' | 'uncertain'; at: string },
+      [id: string]
+    >('feishu-delivery:'),
     botChats: family<Record<string, boolean>, [bot: string]>('feishu-bot-chats:'),
     chats: record<Record<string, boolean>>('feishu-chats'),
     roots: record<Record<string, string>>('feishu-topic-roots'),

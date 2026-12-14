@@ -3,6 +3,7 @@ import type {
   InferenceEvent,
   ModelRecord,
   ProbeReport,
+  Provider,
   RequestBody,
   RouteDecl,
   ToolCall,
@@ -19,7 +20,10 @@ export type WireEvent =
   | (Extract<InferenceEvent, { type: 'error' }> & { dispatched: false })
   | { type: 'toolcall_end'; call: ToolCall }
 
-export type AdapterStreamOptions = {
+export type AdapterStreamOptions = Pick<
+  Parameters<Provider['infer']>[1],
+  'beforePhysicalSend' | 'observeTerminal' | 'checkPrivateDelta'
+> & {
   /** Called before network I/O with the actual serialized body digest, never credentials. */
   reportSent?: (report: SentReport) => void
   /** Immediately before actual transport dispatch, after local request capture. */
@@ -41,6 +45,7 @@ export type AdapterStreamOptions = {
  * job, so the same recovery rules apply to every adapter rather than being reimplemented per vendor.
  */
 export abstract class WireAdapter {
+  declare readonly physicalSendGate?: true
   declare readonly version?: string
   /**
    * True only for an adapter that reads `RequestBody.payload`. Anything else is treated as not
@@ -52,6 +57,11 @@ export abstract class WireAdapter {
   abstract routes(): RouteDecl[]
   abstract models(route: string): ModelRecord[]
   abstract stream(route: string, req: RequestBody, opts: AdapterStreamOptions): AsyncIterable<WireEvent>
+  /** Attests upper bounds on the final serialized request and tokenized input, entirely offline. */
+  localBounds?(
+    route: string,
+    prefixedRequest: RequestBody,
+  ): import('@agnes/protocol').RenderedBounds | undefined
   count?(route: string, req: RequestBody, opts: { signal: AbortSignal }): Promise<CountResult>
   refresh?(route: string, signal: AbortSignal): Promise<void>
   probe?(route: string, signal: AbortSignal): Promise<ProbeReport>

@@ -179,21 +179,19 @@ describe('plugins.tree RPC', () => {
     expect(disabled.actual).toBe('starting')
   })
 
-  it('fails closed on rollback when the package is no longer lifecycle-eligible', async () => {
+  it('fails closed on package rollback without a derived target', async () => {
     const tables = sqliteTables()
     const store = new CompositeTargetStore(tables.table('composite'), profile)
     const previous = artifact('ext:previous')
     const desired = artifact('ext:current')
     store.publishDesired(previous)
     store.publishDesired(desired)
-    const eligible = false
     let probed = false
     const adapter = createCompositeTargetActivation({
       store,
       probe: async () => {
         probed = true
       },
-      lifecycleEligible: () => eligible,
     })
     const result = await adapter.reconcile({
       profile,

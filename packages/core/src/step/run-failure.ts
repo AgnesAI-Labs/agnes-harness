@@ -97,7 +97,7 @@ export class FailureReceipts {
     if (freezeOnly) return
     s.decisions.revokeScope()
     s.loopScope.fail()
-    s.ac.abort()
+    s.abortRun()
     await drainClosingWork(s, this.pending)
   }
 }

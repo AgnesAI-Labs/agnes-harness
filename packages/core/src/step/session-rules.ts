@@ -525,7 +525,8 @@ function anchorOf({ sourceEventSeq, block, start, end }: Anchor): Anchor {
   return { sourceEventSeq, block, start, end }
 }
 
-// A checkpoint has authority only within a completed begin/replace/[settle]/end bracket.
+// A checkpoint has authority only within a completed begin/replace/[settle]/end bracket. A
+// structured replacement adds its context summary and reference rows after the replacement.
 // Recover by replaying the same transition that produced it; a verbatim offset alone is
 // not evidence that a rule survived to the checkpoint watermark.
 type Parsed = { lines: Map<number, Rule[]>; excluded: Set<number>; legacy?: boolean }
@@ -559,6 +560,19 @@ async function verifiedCut(s: SessionImpl, history: SurfaceCache, replacement: E
   if (start < 0 || end < start) return undefined
   const seqs = visible.slice(start, end + 1).map((n) => n.seq)
   return sameSeqs(seqs, replacement.sourceEventSeqs ?? []) ? seqs : undefined
+}
+
+// A structured replacement writes its context summary and reference rows directly after the
+// replacement, and the ledger admits them only in that batch. Read past them, so that either
+// bracket is checked at the same positions.
+async function bracketRows(s: SessionImpl, boundary: number, checkpoint: number) {
+  const before = (seq: number, limit: number) =>
+    s.scan({ fromSeq: Math.max(boundary + 1, seq - limit), toSeq: seq - 1, limit })
+  const rows = await before(checkpoint, 4)
+  const tail = rows.slice(rows.at(-2)?.type === 'effect/settled' ? -2 : -1)
+  let row = rows.at(-tail.length - 1)
+  while (row?.type === 'x/core/context-ref-batch') row = (await before(row.seq, 1))[0]
+  return row?.type === 'x/core/context-summary' ? [...(await before(row.seq, 3)), ...tail] : rows
 }
 
 // Serialize replay per session so concurrent and historical reads cannot advance the same mutable surface twice.
@@ -610,11 +624,7 @@ async function restoreSequential(s: SessionImpl, upto: number, parsed: Parsed): 
         data.items.length > MAX_ITEMS
       )
         continue
-      const rows = await s.scan({
-        fromSeq: Math.max(boundary + 1, row.seq - 4),
-        toSeq: row.seq - 1,
-        limit: 4,
-      })
+      const rows = await bracketRows(s, boundary, row.seq)
       const end = rows.at(-1)
       const index = rows.length - (rows.at(-2)?.type === 'effect/settled' ? 3 : 2)
       const replace = rows[index]

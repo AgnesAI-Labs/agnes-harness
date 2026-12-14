@@ -35,6 +35,7 @@ describe('the language a prompt is written in, from its script alone', () => {
     [undefined, 'corrige le bogue dans le fichier de configuration'],
     [undefined, 'Исправь ошибку в файле конфигурации'],
     [undefined, 'go'],
+    [undefined, 'O documento do projeto foi aprovado.'],
   ])('%s: %j', (language, text) => {
     expect(promptLanguage(text)).toBe(language)
   })

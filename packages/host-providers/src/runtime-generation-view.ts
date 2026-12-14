@@ -22,16 +22,7 @@ function copyRegistries(seed: GenerationRegistrySeed, owner?: string): Generatio
   for (const definition of seed.tools.list()) {
     const registered = seed.tools.resolve(definition.name)
     if (!registered || (owner && registered.source.source !== owner)) continue
-    tools.add(definition, {
-      source: registered.source.source,
-      trust: registered.source.trust,
-      ...(registered.source.pluginRowId ? { pluginRowId: registered.source.pluginRowId } : {}),
-      ...(registered.source.sideCall === true ? { sideCall: true as const } : {}),
-      ...(registered.packageIdentity === undefined ? {} : { packageIdentity: registered.packageIdentity }),
-      ...(registered.packageVersion === undefined ? {} : { packageVersion: registered.packageVersion }),
-      executionDomain: registered.executionDomain,
-      ...(registered.executionBinding ? { executionBinding: registered.executionBinding } : {}),
-    })
+    tools.copyRegistration(seed.tools, definition.name)
   }
   const resources = new ResourceRegistry()
   for (const registered of seed.resources.snapshot()) {

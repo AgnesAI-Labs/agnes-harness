@@ -50,6 +50,7 @@ import * as AppGen from '../gen/ts/app-server.js'
 import * as AuthzGen from '../gen/ts/authz.js'
 import * as BridgeGen from '../gen/ts/bridge.js'
 import * as ChannelGen from '../gen/ts/channel.js'
+import * as ContextPipelineGen from '../gen/ts/context-pipeline.js'
 import * as DeployManifestGen from '../gen/ts/deploy-manifest.js'
 import * as ExtensionManifestGen from '../gen/ts/extension-manifest.js'
 import * as ServiceGen from '../gen/ts/extension-service.js'
@@ -110,6 +111,7 @@ import { SessionIntegrityParams, SessionIntegrityStatus } from '../src/session-i
 import { SessionRuntimeDescriptor, SessionRuntimeParams } from '../src/session-runtime.js'
 import { SessionToolsParams, SessionToolsResult } from '../src/session-tools.js'
 import { SuperagentSessionUpgradeParams, SuperagentSessionUpgradeResult } from '../src/superagent.js'
+import { contextPipelineSamples } from './parity-context-pipeline-samples.js'
 import { intelligentUiSamples } from './parity-intelligent-ui-samples.js'
 
 type Json = Record<string, unknown>
@@ -331,6 +333,8 @@ ajv.addSchema(ProjectionDoc)
 const IntelligentUiDoc = JSON.parse(readFileSync(`${pkgRoot}schema/intelligent-ui.json`, 'utf8')) as Json
 ajv.addSchema(IntelligentUiDoc)
 ajv.addSchema(AppDoc)
+const contextPipelineDoc = JSON.parse(readFileSync(`${pkgRoot}schema/context-pipeline.json`, 'utf8')) as Json
+ajv.addSchema(contextPipelineDoc)
 ajv.addSchema(sessionSchemaDoc)
 ajv.addSchema(agnesSchemaDoc)
 ajv.addSchema(modelSchemaDoc)
@@ -8349,6 +8353,13 @@ function resourceControlSamples(): Record<ResourceControlSampleName, Sample> {
     ]),
     McpToolPolicy: ok({ allow: ['search'] }),
     McpToolDisclosure: ok('on-demand', ['lazy']),
+    McpToolReviewDigest: ok(rev, ['wrong']),
+    McpToolReviewRecord: ok(
+      { digest: rev, decision: 'approved', reason: 'Reviewed documentation', readOnly: true },
+      [{ digest: rev, decision: 'approved', reason: '   ' }],
+    ),
+    McpToolReviews: ok([{ digest: rev, decision: 'rejected', reason: 'Unexpected capability' }]),
+    McpToolReview: ok({ digest: rev, state: 'pending', annotations: { readOnlyHint: true } }),
     McpServerDefinitionInput: ok(definitionSseValid, [
       { ...definition, secretBinding: httpBinding },
       definitionSseInvalid,
@@ -9468,6 +9479,12 @@ const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
   ['surface.json', SurfaceDoc, 'https://agnes.ai/schema/surface.json', surfaceSamples()],
   ['extension-service.json', ServiceDoc, 'https://agnes.ai/schema/extension-service.json', ServiceSamples],
   ['projection.json', ProjectionDoc, 'https://agnes.ai/schema/projection.json', ProjectionSamples],
+  [
+    'context-pipeline.json',
+    contextPipelineDoc,
+    'https://agnes.ai/schema/context-pipeline.json',
+    contextPipelineSamples,
+  ],
   ['session-v1.json', sessionSchemaDoc, SESSION_ID, SESSION_SAMPLES],
   ['agnes-v1.json', agnesSchemaDoc, AGNES_ID, AGNES_SAMPLES],
   ['model.json', modelSchemaDoc, MODEL_ID, MODEL_SAMPLES],
@@ -9504,6 +9521,12 @@ const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
 ]
 
 const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
+  'https://agnes.ai/schema/context-pipeline.json': Object.fromEntries(
+    Object.keys(contextPipelineSamples).map((key) => [
+      key,
+      (ContextPipelineGen as unknown as Record<string, TSchema>)[key]!,
+    ]),
+  ),
   'https://agnes.ai/schema/intelligent-ui.json': Object.fromEntries(
     Object.keys(intelligentUiSamples).map((key) => [
       key,
@@ -9575,6 +9598,10 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     McpToolCatalogPage: ResourceControlGen.McpToolCatalogPage,
     McpToolPolicy: ResourceControlGen.McpToolPolicy,
     McpToolDisclosure: ResourceControlGen.McpToolDisclosure,
+    McpToolReviewDigest: ResourceControlGen.McpToolReviewDigest,
+    McpToolReviewRecord: ResourceControlGen.McpToolReviewRecord,
+    McpToolReviews: ResourceControlGen.McpToolReviews,
+    McpToolReview: ResourceControlGen.McpToolReview,
     McpToolsListParams: ResourceControlGen.McpToolsListParams,
     McpTrustSetParams: ResourceControlGen.McpTrustSetParams,
     McpOAuthStatusSetParams: ResourceControlGen.McpOAuthStatusSetParams,

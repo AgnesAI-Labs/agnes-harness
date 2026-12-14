@@ -94,6 +94,7 @@ export type WorkerMethod =
   | 'configuration.apply'
   | 'session.catalog'
   | 'agents.resolve'
+  | 'session.providerSelections'
   | 'session.runtime'
   | 'session.view'
   | 'systemPrompt.defaults'
