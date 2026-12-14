@@ -65,6 +65,7 @@ describe('toPresetView', () => {
         timeouts: { shell: 60000 },
         collapseRepeatedOutput: false,
         logicalChanges: false,
+        evalTweaks: [],
       },
       verifier: { timeoutMs: 30000, defaultTier: 0 },
       repair: { timeoutMs: 10000 },

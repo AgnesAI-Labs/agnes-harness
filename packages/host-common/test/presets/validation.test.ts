@@ -22,6 +22,18 @@ describe('merged preset production validation', () => {
       /E_PRESET_UNSUPPORTED/,
     )
   })
+  // FrontierHarness bench build: fh-lean turns on its changes by name; a misspelt name must not
+  // silently leave a change off, so both arms would run the same harness.
+  it('reads tools.eval_tweaks, defaults it to none and refuses an unknown name', () => {
+    expect(resolve({ name: 'custom' }).view.tools.evalTweaks).toEqual([])
+    expect(
+      resolve({ name: 'custom', tools: { eval_tweaks: ['arg-aliases', 'compact-job-list'] } }).view.tools
+        .evalTweaks,
+    ).toEqual(['arg-aliases', 'compact-job-list'])
+    expect(() => resolve({ name: 'custom', tools: { eval_tweaks: ['no-such-tweak'] } })).toThrow(
+      /E_PRESET_UNSUPPORTED/,
+    )
+  })
   it('refuses the retired model.id pin, retry alias and recovery spelling', () => {
     for (const fields of [
       { model: { id: { primary: 'legacy' } } },

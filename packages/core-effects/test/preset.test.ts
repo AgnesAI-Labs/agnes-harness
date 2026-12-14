@@ -50,6 +50,7 @@ describe('preset view', () => {
       outputMaxBytes: DEFAULT_OUTPUT_MAX_BYTES,
       collapseRepeatedOutput: false,
       logicalChanges: false,
+      evalTweaks: [],
     })
     expect(d.verifier).toEqual({ timeoutMs: 30000, defaultTier: 0 })
     expect(d.repair).toEqual({ timeoutMs: 10000 })
@@ -132,6 +133,7 @@ describe('preset view', () => {
           timeouts: { shell: 31 },
           collapse_repeated_output: true,
           logical_changes: true,
+          eval_tweaks: ['no-retry-hint'],
         },
         verifier: { timeout_ms: 37, default_tier: 2 },
         repair: { timeout_ms: 41 },
@@ -177,6 +179,7 @@ describe('preset view', () => {
         timeouts: { shell: 31 },
         collapseRepeatedOutput: true,
         logicalChanges: true,
+        evalTweaks: ['no-retry-hint'],
       },
       verifier: { timeoutMs: 37, defaultTier: 2 },
       repair: { timeoutMs: 41 },
