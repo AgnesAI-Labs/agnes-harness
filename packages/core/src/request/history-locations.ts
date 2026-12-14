@@ -100,7 +100,7 @@ function locations(history: ContextHistory, surface: readonly SurfaceNode[], bef
   // A later compaction can mask a previous replacement. Only follow its
   // recorded edges in this already authorized view, never an interval guess.
   for (const seq of masked) {
-    if (seq >= before || visible.has(seq)) continue
+    if (visible.has(seq)) continue
     const event = history.rows.get(seq)?.event
     if (event?.type === 'assistant/message' && typeof event.surfaceOp === 'object') {
       for (const child of event.sourceEventSeqs ?? []) {
@@ -109,6 +109,7 @@ function locations(history: ContextHistory, surface: readonly SurfaceNode[], bef
       }
       continue
     }
+    if (seq >= before) continue
     if (event?.type !== 'user/message' || event.origin !== 'principal' || event.trust !== 'trusted') continue
     const { content, kind, system } = event.data as UserMessage
     if (system || kind === 'runtime_context') continue

@@ -30,7 +30,12 @@ function recordIntro(text: string) {
 
 export function classifySource(event: Event, index: number): SourceBlock['purpose'] | 'mixed' {
   if (event.type === 'assistant/message') return 'derived'
-  if (event.type !== 'user/message' || event.origin !== 'principal' || event.trust !== 'trusted')
+  if (
+    event.type !== 'user/message' ||
+    event.origin !== 'principal' ||
+    event.actor.role !== 'owner' ||
+    event.trust !== 'trusted'
+  )
     return 'material'
   const data = event.data as UserMessage
   const block = data.content[index]

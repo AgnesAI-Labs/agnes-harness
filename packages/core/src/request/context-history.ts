@@ -235,7 +235,7 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
   s.contextWriter.observeAuthority(authEpoch, () => generation.current() && read.current() && send.current())
   // Locators are optional. Once selected, protect them through count and every
   // physical send with the search authority in addition to the model-read and send proofs.
-  let search: { proof: Snapshot; epoch: string; current: () => boolean } | undefined
+  const searches: { proof: Snapshot; epoch: string; current: () => boolean }[] = []
   async function searchLocations<T>(current: () => boolean, lookup: () => T | undefined) {
     let proof: Snapshot
     let epoch: string
@@ -258,7 +258,7 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     check()
     const result = lookup()
     if (!result) return
-    search = { proof, epoch, current }
+    searches.push({ proof, epoch, current })
     liveCheck()
     return result
   }
@@ -270,7 +270,7 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
         !send.current() ||
         authorize(read) !== authEpoch ||
         authorize(send) !== sendEpoch ||
-        (search && (!search.current() || authorize(search.proof) !== search.epoch))
+        searches.some((entry) => !entry.current() || authorize(entry.proof) !== entry.epoch)
       )
         denied()
     } catch (error) {
@@ -279,7 +279,11 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     }
   }
   const liveCheck = () => {
-    if (read.refresh?.() === false || send.refresh?.() === false || search?.proof.refresh?.() === false)
+    if (
+      read.refresh?.() === false ||
+      send.refresh?.() === false ||
+      searches.some((entry) => entry.proof.refresh?.() === false)
+    )
       denied()
     check()
   }
@@ -287,9 +291,11 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     try {
       const fresh = await snapshot('send', incarnation!)
       if (!fresh.deps.every(covered) || authorize(fresh) !== sendEpoch) denied()
-      if (search) {
+      if (searches.length) {
         const confirmed = await snapshot('search', incarnation!)
-        if (!confirmed.deps.every(covered) || authorize(confirmed) !== search.epoch) denied()
+        if (!confirmed.deps.every(covered)) denied()
+        const confirmedEpoch = authorize(confirmed)
+        if (searches.some((entry) => confirmedEpoch !== entry.epoch)) denied()
       }
       check()
       return liveCheck

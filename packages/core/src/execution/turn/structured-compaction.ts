@@ -284,7 +284,9 @@ export async function measureMinimum(
       issued.snapshotSources ||
       !(error instanceof CoreError) ||
       error.code !== 'E_BUDGET' ||
-      (error.detail?.recovery !== 'primary-window' && error.detail?.cut !== 'shorter')
+      (error.detail?.recovery !== 'primary-window' &&
+        error.detail?.cut !== 'shorter' &&
+        error.detail?.requestBytes !== 'oversize')
     )
       throw error
     const snapshots = readPreviewSnapshots(s, issued, minimum.effects)

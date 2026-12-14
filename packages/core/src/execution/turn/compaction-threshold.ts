@@ -95,6 +95,13 @@ export async function checkThreshold(
     )
     if (input > window - reserve) return 'optional'
   } catch (error) {
+    if (
+      error instanceof CoreError &&
+      error.code === 'E_BUDGET' &&
+      error.detail?.requestBytes === 'oversize' &&
+      acceptedThreshold(s, phase)
+    )
+      return
     return thresholdFailure(s, op, planning, error)
   }
   return retainOriginal(s, op, phase, planning)

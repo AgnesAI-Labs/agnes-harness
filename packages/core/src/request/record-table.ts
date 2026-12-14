@@ -160,5 +160,9 @@ export function matchingTableRow(
   const [, pattern, ...rows] = layout.text.split('\n')
   if (!pattern || hasUnquotedMatchOutside(pattern, term, -1, -1, [])) return
   const matches = rows.filter((row) => row.split('\t').includes(term))
-  if (matches.length === 1) return pattern + '\n' + matches[0]
+  if (
+    matches.length === 1 &&
+    !rows.some((row) => row !== matches[0] && hasUnquotedMatchOutside(row, term, -1, -1, []))
+  )
+    return pattern + '\n' + matches[0]
 }
