@@ -64,7 +64,7 @@ export function compositionToolGroups(
         packageId,
         reason: bundles.length
           ? 'bundle'
-          : tree.toolScope?.bundlePackages.includes(packageId)
+          : tree.toolScope?.activePackages.includes(packageId)
             ? 'selected-loop'
             : registered.source.trust === 'builtin'
               ? 'official-default'

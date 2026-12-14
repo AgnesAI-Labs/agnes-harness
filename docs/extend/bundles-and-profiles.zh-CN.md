@@ -8,11 +8,13 @@
 
 ## 会话工具可见范围
 
-启用发布组合包的 package 后，其 provider 可供选择。该 package 的工具只向选择其组合包（含继承的组合包）或组合包声明的精确 loop 的会话披露并开放执行。Default 会话保留官方工具和显式启用的通用插件。工具 allow/deny、只读、package 和 MCP 过滤继续生效；工具白名单不能授予其他组合包的工具。
+启用发布组合包的 package 后，其 provider 可供选择。默认情况下，该 package 的工具只向选择其组合包（含继承的组合包）或组合包声明的精确 loop 的会话披露并开放执行。Default 会话保留官方工具和显式启用的通用插件。
 
-编译后的工具归属范围随 composition 和代码 generation 固定，实时资源沿用现有过滤规则。旧保存绑定保留原范围；新建会话可应用隔离。resolved profile 新增可选的 Host 生成字段 `compositionToolScope`，不属于用户 manifest 设置。
+发布组合包的插件包也可以在包级声明 `agnes.sharedTools`（非空数组，最多 128 个唯一工具名，匹配 `^[A-Za-z_][A-Za-z0-9_]{0,63}$`，并受已声明 `capabilities.tools` 的前缀或名称范围约束）。当该包受信任且处于启用状态时，列入 `agnes.sharedTools` 的工具会在普通会话中可见并可调用，而同一包内未声明为共享的工具仍隔离在选择该包组合包或精确 loop 的会话中。声明 `agnes.sharedTools` 仅对声明包自身拥有的工具放宽 `bundle-ownership` 规则：`readOnly`、`toolPolicy.allow`/`deny`、会话工具过滤器、`package-enabled`、MCP 过滤、角色委派上限以及模型输入校验仍照常生效；列入其他包或内置工具的名称不会绕过其他包的隔离，也不会扩大权限。
 
-Web 设置 → 模型 → 运行配置 → 技术详情 → 所有对话附加组合 → 技术详情中的会话信息列出实际工具组及启用原因。示例工具明确标注其打包 fixture 来源；工作区问题应使用工作区文件读取工具。
+编译后的工具归属范围（`toolScope`，在非空时包含可选的 `sharedTools`）会与包的 lock/snapshot 元数据密封一致，并随 composition 和代码 generation 固定。启动后热安装、更新、禁用或卸载包时，新会话无需重启 daemon 即可立即应用最新 `sharedTools`，已有固定会话保留原有范围。实时资源沿用现有过滤规则。不含 `toolScope` 或不含 `toolScope.sharedTools` 的旧保存绑定可兼容恢复并保留原范围；新建会话可应用最新隔离。resolved profile 新增可选的 Host 生成字段 `compositionToolScope`，不属于用户 manifest 设置。
+
+Web 设置 → 模型 → 运行配置 → 技术详情 → 所有对话附加组合 → 技术详情中的会话信息列出实际工具组及启用原因：普通会话中来自已启用组合包插件的共享工具标注为 `enabled-plugin`，选择该包组合包或声明 loop 的会话仍分别标注为 `bundle` 或 `selected-loop`。示例工具明确标注其打包 fixture 来源；工作区问题应使用工作区文件读取工具。
 
 ## 格式与选择
 

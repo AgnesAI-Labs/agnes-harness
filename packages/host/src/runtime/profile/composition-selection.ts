@@ -33,7 +33,7 @@ export const effectiveCompositionTarget = (target: Parameters<typeof targetRows>
 /** Compile a preset tree into a separate Host profile, without changing an existing session. */
 export function profileForComposition(profile: ResolvedProfile, tree: ResolvedComposition): ResolvedProfile {
   const patch = tree.selection
-  const { hash: _hash, compaction: _compaction, ...rest } = profile
+  const { hash: _hash, compaction: _compaction, packageSharedTools: _sharedTools, ...rest } = profile
   const capabilities = resolveSessionCapabilities({
     composition: tree,
     installed: { modelAdapters: [...new Set((profile.provider.routes ?? []).map((route) => route.api))] },
@@ -81,7 +81,19 @@ export function profileForComposition(profile: ResolvedProfile, tree: ResolvedCo
       ),
       ...(Object.keys(providers).length ? { providers } : {}),
     } as CompositionPatch,
-    compositionToolScope: tree.toolScope ?? { bundlePackages: [], activePackages: [] },
+    compositionToolScope: tree.toolScope
+      ? {
+          bundlePackages: [...tree.toolScope.bundlePackages],
+          activePackages: [...tree.toolScope.activePackages],
+          ...(tree.toolScope.sharedTools
+            ? {
+                sharedTools: Object.fromEntries(
+                  Object.entries(tree.toolScope.sharedTools).map(([pkgId, tools]) => [pkgId, [...tools]]),
+                ),
+              }
+            : {}),
+        }
+      : { bundlePackages: [], activePackages: [] },
     compositionSources: tree.sources,
     ...(tree.sessionBundles !== undefined || tree.sources.loop?.layer === 'session'
       ? {

@@ -370,8 +370,13 @@ export async function createCompositionHost(
     undefined,
   )
   let displayedBundles = bootProfile.bundleCatalog
+  const { packageSharedTools: _profileSharedTools, ...baseProfile } = profile
   const initialTree = resolveComposition(
-    { ...profile, bundleCatalog: bootProfile.bundleCatalog },
+    {
+      ...baseProfile,
+      bundleCatalog: bootProfile.bundleCatalog,
+      ...(bootProfile.packageSharedTools ? { packageSharedTools: bootProfile.packageSharedTools } : {}),
+    },
     {
       preset: resolvePreset(profile.presets.default, presets, { limits: profile.limits }).doc,
       packageCatalog: bootProfile.packages,
@@ -545,7 +550,7 @@ export async function createCompositionHost(
               const tree =
                 parent?.tree ??
                 resolveComposition(
-                  { ...profile, ...admitted.scope },
+                  { ...baseProfile, ...admitted.scope },
                   {
                     packageCatalog: admissionProfile.packages,
                     preset: admitted.preset,

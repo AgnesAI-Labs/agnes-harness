@@ -2018,3 +2018,139 @@ it('a failed write is retried on the next change', async () => {
     rmSync(root, { recursive: true, force: true })
   }
 }, 90_000)
+
+it('admits hot-installed, updated, and disabled package sharedTools on new ordinary sessions while preserving existing pins', async () => {
+  const vendor = 'acme/suite'
+  const makeSuiteSource = (snapshotId: string, sharedTools: readonly string[], body: string) => {
+    const base = pluginSourceWith([{ exportName: 'plugin', rowId: `ext:${vendor}`, body }], {
+      vendor,
+      snapshotId,
+    })
+    const file = join(base.snapshot.directory, 'package.json')
+    const manifest = JSON.parse(readFileSync(file, 'utf8'))
+    manifest.agnes.bundles = { specialist: {} }
+    manifest.agnes.sharedTools = [...sharedTools]
+    writeFileSync(file, JSON.stringify(manifest))
+    return {
+      ...base,
+      enabled: true,
+      snapshot: {
+        ...base.snapshot,
+        treeIntegrity: hashDirectory(base.snapshot.directory, { exclude: [] }),
+        sharedTools: [...sharedTools],
+      },
+    }
+  }
+
+  const snap1 = `sha256-${'1'.repeat(64)}`
+  const snap2 = `sha256-${'2'.repeat(64)}`
+  const v1 = makeSuiteSource(
+    snap1,
+    ['suite_shared'],
+    "ctx.tools.register(tool('suite_shared')); ctx.tools.register(tool('suite_exclusive'))",
+  )
+  const v2 = makeSuiteSource(
+    snap2,
+    ['suite_shared_v2'],
+    "ctx.tools.register(tool('suite_shared_v2')); ctx.tools.register(tool('suite_exclusive'))",
+  )
+  let available: RuntimePluginSnapshot[] = []
+  const fixture = await pluginHost([], {
+    script: [],
+    disableSessionTitle: true,
+    extensionLoader: createLoader({ cacheDir: scratch(), hostRoot: process.cwd(), agnesVersion: '0.0.0' }),
+    runtimePluginCatalogue: [],
+    runtimePluginSources: async () => available,
+  })
+  const dataDir = fixture.dataDir
+  const profileDir = join(dataDir, 'profiles', 'local-dev')
+  const suiteRow = (snapshotId: string, disabled = false) =>
+    createPluginRow({
+      ...pluginRow(`ext:${vendor}`, 'plugin', disabled, { vendor, snapshotId }),
+      snapshotDigest: `sha256-${'8'.repeat(64)}`,
+      exportName: 'plugin',
+      inject: ['hooks', 'eventLog', 'self', 'tools'],
+    })
+
+  try {
+    // 1. Hot-install and enable bundle-bearing package with sharedTools (no daemon restart).
+    available = [v1]
+    expect((await fixture.host.applyRuntimeTarget(targetOf([suiteRow(snap1)]))).ok).toBe(true)
+
+    const ordinary = await fixture.host.createSession({ key: 'ordinary-v1', cwd: dataDir })
+    expect(ordinary.currentTools().resolve('suite_shared')).toBeDefined()
+    expect(ordinary.currentTools().resolve('suite_exclusive')).toBeUndefined()
+    const invokeResult = await ordinary
+      .currentTools()
+      .resolve('suite_shared')!
+      .execute({}, {
+        session: { key: ordinary.key, lane: ordinary.lane, workspaceRoot: ordinary.workspaceRoot },
+        signal: new AbortController().signal,
+      } as ToolContext)
+    expect(invokeResult).toMatchObject({ content: [{ type: 'text', text: 'suite_shared' }] })
+    expect(
+      fixture.host.compositionSessions?.().find((session) => session.sessionKey === ordinary.key)?.toolGroups,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          packageId: vendor,
+          reason: 'enabled-plugin',
+          bundles: [],
+          tools: ['suite_shared'],
+        }),
+      ]),
+    )
+    const store = new CompositionSessionStore(profileDir)
+    expect(store.read(ordinary.key)?.tree.toolScope?.sharedTools).toEqual({ [vendor]: ['suite_shared'] })
+
+    // Dedicated bundle session sees both shared and exclusive tools labeled 'bundle'.
+    const dedicated = await fixture.host.createSession({
+      key: 'dedicated-v1',
+      cwd: dataDir,
+      bundles: [`${vendor}#specialist`],
+    })
+    expect(dedicated.currentTools().resolve('suite_shared')).toBeDefined()
+    expect(dedicated.currentTools().resolve('suite_exclusive')).toBeDefined()
+    expect(
+      fixture.host.compositionSessions?.().find((session) => session.sessionKey === dedicated.key)
+        ?.toolGroups,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          packageId: vendor,
+          reason: 'bundle',
+          bundles: [`${vendor}#specialist`],
+          tools: expect.arrayContaining(['suite_shared', 'suite_exclusive']),
+        }),
+      ]),
+    )
+
+    // 2. Hot-update to v2 changes sharedTools on new ordinary sessions while keeping existing pin intact.
+    available = [v2]
+    expect((await fixture.host.applyRuntimeTarget(targetOf([suiteRow(snap2)]))).ok).toBe(true)
+    const ordinaryV2 = await fixture.host.createSession({ key: 'ordinary-v2', cwd: dataDir })
+    expect(ordinaryV2.currentTools().resolve('suite_shared_v2')).toBeDefined()
+    expect(ordinaryV2.currentTools().resolve('suite_shared')).toBeUndefined()
+    expect(ordinaryV2.currentTools().resolve('suite_exclusive')).toBeUndefined()
+    expect(store.read(ordinaryV2.key)?.tree.toolScope?.sharedTools).toEqual({ [vendor]: ['suite_shared_v2'] })
+    // Existing pinned session still retains its original scope and code pin.
+    expect(ordinary.currentTools().resolve('suite_shared')).toBeDefined()
+    expect(store.read(ordinary.key)?.tree.toolScope?.sharedTools).toEqual({ [vendor]: ['suite_shared'] })
+
+    // 3. Disabling/uninstalling removes sharedTools from new ordinary sessions while retaining existing pin.
+    available = []
+    expect((await fixture.host.applyRuntimeTarget(targetOf([suiteRow(snap2, true)]))).ok).toBe(true)
+    const ordinaryAfterDisable = await fixture.host.createSession({ key: 'ordinary-disabled', cwd: dataDir })
+    expect(ordinaryAfterDisable.currentTools().resolve('suite_shared')).toBeUndefined()
+    expect(ordinaryAfterDisable.currentTools().resolve('suite_shared_v2')).toBeUndefined()
+    expect(store.read(ordinaryAfterDisable.key)?.tree.toolScope?.sharedTools).toBeUndefined()
+    expect(ordinary.currentTools().resolve('suite_shared')).toBeDefined()
+
+    await ordinaryAfterDisable.close()
+    await ordinaryV2.close()
+    await dedicated.close()
+    await ordinary.close()
+  } finally {
+    await fixture.host.close()
+  }
+}, 90_000)

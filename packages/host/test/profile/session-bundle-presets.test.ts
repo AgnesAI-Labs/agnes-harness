@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,10 +8,17 @@ import { parsePackageBundles } from '@agnes/host-common/profile/composition'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { createLoader } from '@agnes/host-extensions/ext-host/loader'
 import { CompositionSessionStore } from '@agnes/host-providers/profile/composition-state'
-import { hashDirectory, preflightPackageBundles } from '@agnes/package-manager'
+import {
+  emptyLock,
+  hashDirectory,
+  packageDir,
+  preflightPackageBundles,
+  writeLock,
+} from '@agnes/package-manager'
 import { createPluginRow, normalizePluginExport } from '@agnes/plugin-runtime/host'
 import { expect, it, vi } from 'vitest'
 import { sessionAdmission } from '../../src/runtime/profile/agent-plan.js'
+import { readConfigurationProfileInputs } from '../../src/runtime/profile/inputs.js'
 import { admitSessionBundlePresets } from '../../src/runtime/profile/session-bundle-presets.js'
 import { createTestHost, type TestHostOptions } from '../../testkit/index.js'
 import {
@@ -912,6 +919,122 @@ it('reads the installed plugin sources once per agent resolution and keeps nothi
     // A later resolution reads again, so a change between resolutions is never missed.
     expect(plans[2]).toEqual(plans[0])
     expect(plans[1]?.digest).not.toBe(plans[0]?.digest)
+  } finally {
+    await host.close()
+  }
+})
+
+it('loads boot packageSharedTools via profile inputs and updates them dynamically during session admission', async () => {
+  const home = scratch()
+  const profileDir = join(home, 'profiles', 'local-dev')
+  mkdirSync(profileDir, { recursive: true })
+  const pkgId = 'acme/boot-shared'
+  const installedDir = packageDir(join(home, 'data'), 'local-dev', pkgId)
+  mkdirSync(installedDir, { recursive: true })
+  writeFileSync(
+    join(installedDir, 'package.json'),
+    JSON.stringify({
+      name: pkgId,
+      version: '1.0.0',
+      type: 'module',
+      exports: './index.js',
+      agnes: {
+        plugins: [{ id: `ext:${pkgId}`, export: 'plugin', apiRange: '^5.0.0', inject: ['tools'] }],
+        bundles: { work: {} },
+        sharedTools: ['boot_tool'],
+      },
+    }),
+  )
+  const treeIntegrity = hashDirectory(installedDir, { exclude: [] })
+  const integrity = hashDirectory(installedDir)
+  writeLock(profileDir, {
+    ...emptyLock('local-dev', '0.1.0'),
+    resolvedProfileHash: `sha256-${'0'.repeat(64)}`,
+    seams: Object.fromEntries(
+      ['approval', 'checkpoint', 'billing', 'verifier', 'repair', 'artifacts', 'principals'].map((name) => [
+        name,
+        { provider: 'local' },
+      ]),
+    ),
+    packages: {
+      [pkgId]: {
+        version: '1.0.0',
+        integrity,
+        treeIntegrity,
+        source: { type: 'file', ref: 'file:boot-shared' },
+        trust: 'trusted',
+        license: 'MIT',
+        dependencies: {},
+        previous: null,
+        state: { installed: new Date(0).toISOString(), trusted: new Date(0).toISOString(), enabled: true },
+        sharedTools: ['boot_tool'],
+      },
+    },
+  })
+  const bootInputs = await readConfigurationProfileInputs({
+    home,
+    workspaceRoot: scratch(),
+    profile: 'local-dev',
+    agnesVersion: '0.1.0',
+  })
+  expect(bootInputs.packageSharedTools).toEqual({ [pkgId]: ['boot_tool'] })
+
+  // Dynamic sessionAdmission and admitSessionBundlePresets track hot add, update, and disable/removal.
+  const original = pluginSource("ctx.tools.register(tool('hot_v1')); ctx.tools.register(tool('hot_v2'))")
+  const manifestPath = join(original.snapshot.directory, 'package.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  manifest.agnes.bundles = { agent: {} }
+  manifest.agnes.sharedTools = ['hot_v1']
+  writeFileSync(manifestPath, JSON.stringify(manifest))
+  let liveSource: typeof original = {
+    ...original,
+    snapshot: {
+      ...original.snapshot,
+      treeIntegrity: hashDirectory(original.snapshot.directory, { exclude: [] }),
+      sharedTools: ['hot_v1'],
+    },
+  }
+  let available: (typeof original)[] = [liveSource]
+  const { host } = await createTestHost({ dataDir: scratch(), script: [], disableSessionTitle: true })
+  try {
+    const admissionOpts = {
+      dataDir: scratch(),
+      profileDir: scratch(),
+      workspaceRoot: scratch(),
+      hostRoot: process.cwd(),
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+      runtimePluginSources: async () => available,
+    }
+    const active = new Map([[VENDOR, liveSource.snapshot.snapshotId]])
+    const first = await sessionAdmission(host.profile, host.profile, admissionOpts, active)
+    expect(first.current.packageSharedTools).toEqual({ [VENDOR]: ['hot_v1'] })
+    const admittedFirst = admitSessionBundlePresets(first.current, host, {})
+    expect(admittedFirst.scope.packageSharedTools).toEqual({ [VENDOR]: ['hot_v1'] })
+
+    // Hot update changes sharedTools without restart.
+    manifest.agnes.sharedTools = ['hot_v2']
+    writeFileSync(manifestPath, JSON.stringify(manifest))
+    liveSource = {
+      ...liveSource,
+      snapshot: {
+        ...liveSource.snapshot,
+        treeIntegrity: hashDirectory(original.snapshot.directory, { exclude: [] }),
+        sharedTools: ['hot_v2'],
+      },
+    }
+    available = [liveSource]
+    const updated = await sessionAdmission(host.profile, host.profile, admissionOpts, active)
+    expect(updated.current.packageSharedTools).toEqual({ [VENDOR]: ['hot_v2'] })
+
+    // Disabling the plugin row drops packageSharedTools on new sessions even while installed.
+    const disabled = await sessionAdmission(host.profile, host.profile, admissionOpts, new Map())
+    expect(disabled.current.packageSharedTools).toBeUndefined()
+    expect(admitSessionBundlePresets(disabled.current, host, {}).scope.packageSharedTools).toBeUndefined()
+
+    // Uninstalling (removing from available) also drops packageSharedTools.
+    available = []
+    const uninstalled = await sessionAdmission(host.profile, host.profile, admissionOpts, new Map())
+    expect(uninstalled.current.packageSharedTools).toBeUndefined()
   } finally {
     await host.close()
   }
