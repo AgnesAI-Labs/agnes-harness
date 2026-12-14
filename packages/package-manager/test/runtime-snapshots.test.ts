@@ -1073,7 +1073,6 @@ it.each(['single', 'batch'] as const)('rechecks warmed installed bytes before a 
 })
 
 it('roundtrips sharedTools across lock, snapshot record, runtime snapshot, and validates legacy and tampered records', async () => {
-  // First verify a legacy snapshot record without sharedTools passes validation cleanly.
   const legacyMgr = await installTrusted()
   const legacyLock = readLock(profile, { profile: 'local-dev', agnesVersion: '0.1.0' }).packages[id]
   if (!legacyLock) throw new Error('missing legacy lock entry')
@@ -1083,7 +1082,6 @@ it('roundtrips sharedTools across lock, snapshot record, runtime snapshot, and v
   expect(validateRecord(legacyRecord)).toEqual(legacyRecord)
   expect('sharedTools' in recordEntry(legacyRecord)).toBe(false)
 
-  // Now update the package to declare bundles + sharedTools and verify full roundtrip.
   const manifestFile = join(sourceDir, 'package.json')
   const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'))
   manifest.version = '2.0.0'
@@ -1113,14 +1111,11 @@ it('roundtrips sharedTools across lock, snapshot record, runtime snapshot, and v
   expect(validateRecord(record).sharedTools).toEqual(['snap_alpha', 'snap_beta'])
   expect(recordEntry(record).sharedTools).toEqual(['snap_alpha', 'snap_beta'])
 
-  // Malformed sharedTools on a snapshot record is refused.
   for (const bad of [[], ['1invalid'], ['snap_alpha', 'snap_alpha'], 'snap_alpha']) {
     expect(() => validateRecord({ ...record, sharedTools: bad })).toThrow()
   }
-  // Tampering sharedTools without updating capabilityHash is refused by snapshot-identity.
   expect(() => validateRecord({ ...record, sharedTools: ['snap_alpha'] })).toThrow()
 
-  // Active pin roundtrip through disk state file preserves sharedTools on RuntimeSnapshot.
   const pinId = activeRuntimePinId({ packageId: id, integrity: row.entry.integrity })
   const pinned = await legacyMgr.pinRuntimeSnapshot(profile, {
     pinId,
@@ -1137,7 +1132,6 @@ it('roundtrips sharedTools across lock, snapshot record, runtime snapshot, and v
   const workerSnapshots = await legacyMgr.runtimePluginSnapshots(profile)
   expect(workerSnapshots[0]?.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
 
-  // Updating again preserves prior sharedTools on verifiedRollbackTarget and rollback RuntimeSnapshot.
   manifest.version = '3.0.0'
   manifest.agnes.sharedTools = ['snap_alpha']
   writeFileSync(manifestFile, JSON.stringify(manifest))

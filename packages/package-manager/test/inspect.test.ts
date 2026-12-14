@@ -699,7 +699,6 @@ it('sorts and seals valid agnes.sharedTools, preserves handoff checks, keeps leg
     },
   })
 
-  // Legacy package without sharedTools keeps exact capabilityHash and omits the sharedTools key.
   pkg({
     agnes: {
       plugins: [plugin],
@@ -722,7 +721,6 @@ it('sorts and seals valid agnes.sharedTools, preserves handoff checks, keeps leg
   await m.install(profile, source, { expectedIntegrity: legacyPreview.integrity })
   expect(lockBytes()).not.toContain('"sharedTools"')
 
-  // Adding sharedTools sorts, seals capabilityHash, emits sharedTools:<name> added + capability-change warning.
   pkg({
     agnes: {
       plugins: [plugin],
@@ -750,7 +748,6 @@ it('sorts and seals valid agnes.sharedTools, preserves handoff checks, keeps leg
   expect(addedPreview.capabilityDiff.removed).toEqual([])
   expect(addedPreview.warnings.some((w) => w.code === 'capability-change')).toBe(true)
 
-  // Updating lock persists sharedTools; subsequent modification diffs added and removed atoms.
   const updated = await m.update(profile, 'acme/pkg-a', source, {
     expectedIntegrity: addedPreview.integrity,
   })
@@ -771,7 +768,6 @@ it('sorts and seals valid agnes.sharedTools, preserves handoff checks, keeps leg
   expect(modifiedPreview.capabilityDiff.removed).toEqual(['sharedTools:acme_beta'])
   expect(modifiedPreview.warnings.some((w) => w.code === 'capability-change')).toBe(true)
 
-  // Removing sharedTools on update deletes entry.sharedTools while retaining previous.sharedTools.
   pkg({
     agnes: {
       plugins: [plugin],
@@ -789,7 +785,6 @@ it('sorts and seals valid agnes.sharedTools, preserves handoff checks, keeps leg
   expect('sharedTools' in afterRemove).toBe(false)
   expect(afterRemove.previous?.sharedTools).toEqual(['acme_alpha', 'acme_beta'])
 
-  // Preserves handoffs[].agent same-package check alongside sharedTools.
   json(join(sourceDir, 'agnes.client.json'), {
     client: {
       entry: './client.js',
@@ -862,7 +857,6 @@ it('rejects invalid agnes.sharedTools declarations and enforces static capabilit
     })
   }
 
-  // Multi-row capability consistency: union of prefixes and union of names across tool-injecting rows.
   pkg({
     agnes: {
       bundles,
@@ -894,7 +888,6 @@ it('rejects invalid agnes.sharedTools declarations and enforces static capabilit
   const multi = await m.inspect(profile, source)
   expect(multi.sharedTools).toEqual(['alpha_read', 'beta_read'])
 
-  // Mixed multi-row capability restrictions still reject tools permitted by neither row.
   pkg({
     agnes: {
       bundles,
@@ -945,7 +938,6 @@ it('rejects invalid agnes.sharedTools declarations and enforces static capabilit
     detail: { reason: 'shared-tools' },
   })
 
-  // If a tool-injecting row declares an empty prefix, prefix check does not reject.
   pkg({
     agnes: {
       bundles,

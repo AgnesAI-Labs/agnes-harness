@@ -888,7 +888,6 @@ it('exposes declared package sharedTools in ordinary sessions while keeping bund
     { builtin: 'local-dev', bundleCatalog: bundles, packageSharedTools: {} },
     env,
   )
-  // Omitting or passing empty sharedTools produces byte-identical profile and composition hashes.
   expect(emptySharedProfile.hash).toBe(legacyProfile.hash)
   expect(emptySharedProfile.packageSharedTools).toBeUndefined()
   const legacyTree = resolveComposition(legacyProfile)
@@ -896,7 +895,6 @@ it('exposes declared package sharedTools in ordinary sessions while keeping bund
   expect(legacyTree.toolScope).toEqual({ bundlePackages: ['acme/a', 'acme/b'], activePackages: [] })
   expect(Object.hasOwn(legacyTree.toolScope!, 'sharedTools')).toBe(false)
 
-  // Package A declares its own shared tool, plus names colliding with package B and builtin `read`.
   const profile = await resolveProfile(
     {
       builtin: 'local-dev',
@@ -954,13 +952,11 @@ it('exposes declared package sharedTools in ordinary sessions while keeping bund
     enabled: false,
     reasons: [{ rule: 'bundle-ownership', source: { layer: 'profile', name: 'bundle-scope' } }],
   })
-  // Listing package B's tool name inside package A's sharedTools cannot bypass package B's isolation.
   expect(ordinaryCaps.tools.find((tool) => tool.id === 'b_exclusive')).toMatchObject({
     enabled: false,
     reasons: [{ rule: 'bundle-ownership', source: { layer: 'profile', name: 'bundle-scope' } }],
   })
 
-  // Dedicated bundle session sees both shared and exclusive tools of package A; package B stays isolated.
   const dedicated = resolveComposition(profile, { sessionBundles: ['acme/a#work'] })
   const dedicatedCaps = resolveSessionCapabilities({
     composition: dedicated,
@@ -972,7 +968,6 @@ it('exposes declared package sharedTools in ordinary sessions while keeping bund
     'a_exclusive',
   ])
 
-  // Policy, session filter, and package-enabled checks still block shared tools and builtin names.
   const blockCases: readonly (readonly [string, Partial<SessionCapabilityInput>, string, string])[] = [
     ['readOnly', { selection: { toolPolicy: { readOnly: true } } }, 'a_shared', 'read-only'],
     ['policy-deny', { selection: { toolPolicy: { deny: ['a_shared'] } } }, 'a_shared', 'policy-deny'],
@@ -1002,7 +997,6 @@ it('exposes declared package sharedTools in ordinary sessions while keeping bund
     })
   }
 
-  // Tool group visibility distinguishes ordinary-session shared tools from bundle and loop sessions.
   const registry = new ToolRegistry()
   const makeTool = (name: string) =>
     defineTool({
@@ -1077,7 +1071,6 @@ it('validates persisted toolScope.sharedTools and saved packageSharedTools stric
     hash: `sha256-${sha256hex(canonicalJson(content))}`,
   })
 
-  // Legacy pinned trees without toolScope or without toolScope.sharedTools restore cleanly.
   const { hash: _h, toolScope: _ts, ...withoutToolScope } = validTree
   expect(checkResolvedComposition(rehash(withoutToolScope))).toMatchObject({ profile: 'local-dev' })
   expect(
@@ -1086,14 +1079,12 @@ it('validates persisted toolScope.sharedTools and saved packageSharedTools stric
     ),
   ).toMatchObject({ toolScope: { bundlePackages: ['acme/a'], activePackages: [] } })
 
-  // Hash tampering is refused even when the tampered shape is otherwise valid.
   const tampered = structuredClone(validTree) as unknown as {
     toolScope: { sharedTools: Record<string, string[]> }
   }
   tampered.toolScope.sharedTools['acme/a']!.push('a_extra')
   expect(() => checkResolvedComposition(tampered)).toThrow('hash does not match')
 
-  // Malformed toolScope records fail closed even if re-hashed.
   const invalidScopes: unknown[] = [
     { bundlePackages: ['acme/a'], activePackages: [], extra: true },
     { bundlePackages: ['acme/a'], activePackages: [], sharedTools: {} },
@@ -1244,7 +1235,6 @@ it('reads verified bundle catalogs and package sharedTools in one pass and fails
   expect(runtimeCatalog.packageSharedTools).toEqual({ 'acme/shared': ['a_shared', 'z_shared'] })
   expect(await readRuntimeBundles(runtimeSources)).toEqual(runtimeCatalog.bundles)
 
-  // Any mismatch between package.json and sealed lock/snapshot sharedTools fails closed.
   const { sharedTools: _dropLockShared, ...sharedLockWithoutDeclared } = lock.packages['acme/shared']
   const mismatchLocks: Lockfile[] = [
     {

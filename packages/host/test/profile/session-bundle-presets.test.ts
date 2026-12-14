@@ -979,7 +979,6 @@ it('loads boot packageSharedTools via profile inputs and updates them dynamicall
   })
   expect(bootInputs.packageSharedTools).toEqual({ [pkgId]: ['boot_tool'] })
 
-  // Dynamic sessionAdmission and admitSessionBundlePresets track hot add, update, and disable/removal.
   const original = pluginSource("ctx.tools.register(tool('hot_v1')); ctx.tools.register(tool('hot_v2'))")
   const manifestPath = join(original.snapshot.directory, 'package.json')
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
@@ -1011,7 +1010,6 @@ it('loads boot packageSharedTools via profile inputs and updates them dynamicall
     const admittedFirst = admitSessionBundlePresets(first.current, host, {})
     expect(admittedFirst.scope.packageSharedTools).toEqual({ [VENDOR]: ['hot_v1'] })
 
-    // Hot update changes sharedTools without restart.
     manifest.agnes.sharedTools = ['hot_v2']
     writeFileSync(manifestPath, JSON.stringify(manifest))
     liveSource = {
@@ -1026,12 +1024,10 @@ it('loads boot packageSharedTools via profile inputs and updates them dynamicall
     const updated = await sessionAdmission(host.profile, host.profile, admissionOpts, active)
     expect(updated.current.packageSharedTools).toEqual({ [VENDOR]: ['hot_v2'] })
 
-    // Disabling the plugin row drops packageSharedTools on new sessions even while installed.
     const disabled = await sessionAdmission(host.profile, host.profile, admissionOpts, new Map())
     expect(disabled.current.packageSharedTools).toBeUndefined()
     expect(admitSessionBundlePresets(disabled.current, host, {}).scope.packageSharedTools).toBeUndefined()
 
-    // Uninstalling (removing from available) also drops packageSharedTools.
     available = []
     const uninstalled = await sessionAdmission(host.profile, host.profile, admissionOpts, new Map())
     expect(uninstalled.current.packageSharedTools).toBeUndefined()

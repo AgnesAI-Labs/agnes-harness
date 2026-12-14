@@ -2073,7 +2073,6 @@ it('admits hot-installed, updated, and disabled package sharedTools on new ordin
     })
 
   try {
-    // 1. Hot-install and enable bundle-bearing package with sharedTools (no daemon restart).
     available = [v1]
     expect((await fixture.host.applyRuntimeTarget(targetOf([suiteRow(snap1)]))).ok).toBe(true)
 
@@ -2103,7 +2102,6 @@ it('admits hot-installed, updated, and disabled package sharedTools on new ordin
     const store = new CompositionSessionStore(profileDir)
     expect(store.read(ordinary.key)?.tree.toolScope?.sharedTools).toEqual({ [vendor]: ['suite_shared'] })
 
-    // Dedicated bundle session sees both shared and exclusive tools labeled 'bundle'.
     const dedicated = await fixture.host.createSession({
       key: 'dedicated-v1',
       cwd: dataDir,
@@ -2125,7 +2123,6 @@ it('admits hot-installed, updated, and disabled package sharedTools on new ordin
       ]),
     )
 
-    // 2. Hot-update to v2 changes sharedTools on new ordinary sessions while keeping existing pin intact.
     available = [v2]
     expect((await fixture.host.applyRuntimeTarget(targetOf([suiteRow(snap2)]))).ok).toBe(true)
     const ordinaryV2 = await fixture.host.createSession({ key: 'ordinary-v2', cwd: dataDir })
@@ -2133,11 +2130,9 @@ it('admits hot-installed, updated, and disabled package sharedTools on new ordin
     expect(ordinaryV2.currentTools().resolve('suite_shared')).toBeUndefined()
     expect(ordinaryV2.currentTools().resolve('suite_exclusive')).toBeUndefined()
     expect(store.read(ordinaryV2.key)?.tree.toolScope?.sharedTools).toEqual({ [vendor]: ['suite_shared_v2'] })
-    // Existing pinned session still retains its original scope and code pin.
     expect(ordinary.currentTools().resolve('suite_shared')).toBeDefined()
     expect(store.read(ordinary.key)?.tree.toolScope?.sharedTools).toEqual({ [vendor]: ['suite_shared'] })
 
-    // 3. Disabling/uninstalling removes sharedTools from new ordinary sessions while retaining existing pin.
     available = []
     expect((await fixture.host.applyRuntimeTarget(targetOf([suiteRow(snap2, true)]))).ok).toBe(true)
     const ordinaryAfterDisable = await fixture.host.createSession({ key: 'ordinary-disabled', cwd: dataDir })
