@@ -1,6 +1,7 @@
 import type { UITurn, UiSurfaceRecord } from '@agnes/protocol'
 import { rendersInAnswer, UiLocaleProvider } from '@agnes/web-ui'
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { TurnNavigationCards, useNavigationCards } from './navigation-cards.js'
 import { BoundSurface, type UiPlacementBinding } from './placements.js'
 
 /** The session's placement binding, set while the intelligent UI is mounted. */
@@ -66,6 +67,7 @@ export function turnSurfaceIds(
 
 export function TurnViews({ turn, surfaceIds = [] }: { turn: UITurn; surfaceIds?: readonly string[] }) {
   const { binding, client, version: current } = useIntelligentBinding()
+  const { snapshot: navigationSnapshot } = useNavigationCards()
   const named = surfaceIds.join('\n')
   useEffect(() => {
     if (!client) return
@@ -81,19 +83,27 @@ export function TurnViews({ turn, surfaceIds = [] }: { turn: UITurn; surfaceIds?
         : [],
     [client, current, named, turn.startSeq, turn.endSeq],
   )
-  if (!binding || !client || !views.length) return null
+  const hasSurfaces = Boolean(binding && client && views.length > 0)
+  const hasNavigationCards =
+    turn.status === 'completed' && (navigationSnapshot.byTurn.get(turn.id)?.length ?? 0) > 0
+  if (!hasSurfaces && !hasNavigationCards) return null
   return (
-    <UiLocaleProvider source={binding.locale}>
-      {views.map((id) => (
-        <BoundSurface
-          key={`${id}:${client.knownRecord(id)?.surface.revision}:${client.knownRecord(id)?.status}`}
-          binding={binding}
-          client={client}
-          id={id}
-          placement="inline"
-          inAnswer={true}
-        />
-      ))}
-    </UiLocaleProvider>
+    <>
+      {hasSurfaces && binding && client && (
+        <UiLocaleProvider source={binding.locale}>
+          {views.map((id) => (
+            <BoundSurface
+              key={`${id}:${client.knownRecord(id)?.surface.revision}:${client.knownRecord(id)?.status}`}
+              binding={binding}
+              client={client}
+              id={id}
+              placement="inline"
+              inAnswer={true}
+            />
+          ))}
+        </UiLocaleProvider>
+      )}
+      {hasNavigationCards && <TurnNavigationCards turn={turn} locale={binding?.locale} />}
+    </>
   )
 }

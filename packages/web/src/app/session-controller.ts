@@ -242,7 +242,7 @@ export function createSessionController(
       const settingsHash =
         url.searchParams.has('settings') && url.hash.startsWith('#settings-subsection-') ? url.hash : ''
       url.hash = settingsHash
-      history.replaceState(null, '', preserveRouteParams(url))
+      history.replaceState(history.state, '', preserveRouteParams(url))
       let opened = false
       const selected = () => context.sessionBinding.isCurrent(epoch, loaded)
       const liveProjection = createLiveProjection(loaded, context.client, {

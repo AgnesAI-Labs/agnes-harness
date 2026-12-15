@@ -6,7 +6,7 @@ import { homeNavigation } from '@agnes/web-client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { installBackendFrameBridge } from '../src/backends/frame-bridge.js'
 import * as frameContext from '../src/backends/frame-context.js'
-import { executeLocalBackendCommand } from '../src/backends/local-workbench-bus.js'
+import { executeLocalBackendCommand, installWorkbenchHistory } from '../src/backends/local-workbench-bus.js'
 import { bindHomeRouting } from '../src/pages/host.js'
 
 afterEach(() => {
@@ -454,5 +454,176 @@ it('a plugin home page cannot call managedInput.decide through HomePageData.call
     source.dispose()
     await ctx.fiber.dispose()
     host.remove()
+  }
+})
+
+it('preserves full plugin selection in history.state without leaking ?kind=, supports same-page card switches, and keeps cold deep links intact', async () => {
+  const { Context } = await import('@agnes/cordis')
+  const { homeEntries, LocaleService } = await import('@agnes/web-client')
+  const { createDocumentLocaleSource } = await import('@agnes/web-ui')
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { HomePageHost } = await import('../src/pages/host.js')
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+  history.replaceState(null, '', '/?session=s1')
+  const stopRouting = bindHomeRouting()
+  const ctx = new Context()
+  const locale = new LocaleService(ctx, 'en')
+  const source = createDocumentLocaleSource({})
+  const host = document.body.appendChild(document.createElement('main'))
+  const root = createRoot(host)
+  const receivedSelections: unknown[] = []
+  function TasksPage({ context }: { context: import('@agnes/web-client').UiExtensionContext }) {
+    receivedSelections.push(context.selection)
+    return createElement(
+      'div',
+      { 'data-testid': 'plugin-selection' },
+      JSON.stringify(context.selection ?? null),
+    )
+  }
+  const remove = homeEntries.registerAdditive(
+    '@acme/workbench',
+    { id: 'tasks', order: 1, icon: 'activity', titleKey: 'tasks', component: TasksPage },
+    { approvedAt: '2026-01-01T00:00:00.000Z', owner: '@acme/workbench', index: 0 },
+    () => {},
+  )
+  try {
+    await act(async () =>
+      root.render(
+        createElement(HomePageHost, {
+          locale,
+          source: source.source,
+          data: {
+            call: async () => ({}),
+            sessionId: () => 's1',
+            openSettings: () => undefined,
+            startDraft: () => undefined,
+          },
+          onActive: () => undefined,
+        }),
+      ),
+    )
+
+    const initialLength = history.length
+    const firstSelection = { kind: 'training', projectId: 'p1', taskId: 'j42' }
+    await act(async () => {
+      homeNavigation.openRef('@acme/workbench#tasks', firstSelection)
+    })
+    const params = new URLSearchParams(location.search)
+    expect(params.get('session')).toBe('s1')
+    expect(params.get('page')).toBe('tasks')
+    expect(params.get('pagePackage')).toBe('@acme/workbench')
+    expect(params.get('kind')).toBeNull()
+    expect(history.length).toBe(initialLength + 1)
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection: firstSelection },
+    })
+    expect(receivedSelections.at(-1)).toEqual(firstSelection)
+
+    // Switching to another task card on the same plugin page uses replaceState (no extra history entry).
+    const secondSelection = { kind: 'training', projectId: 'p1', taskId: 'j99' }
+    await act(async () => {
+      homeNavigation.openRef('@acme/workbench#tasks', secondSelection)
+    })
+    expect(history.length).toBe(initialLength + 1)
+    expect(new URLSearchParams(location.search).get('kind')).toBeNull()
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection: secondSelection },
+    })
+    expect(receivedSelections.at(-1)).toEqual(secondSelection)
+
+    // Popstate/reload restores full structured selection from history.state.
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }))
+    })
+    expect(homeNavigation.getSnapshot()).toEqual({
+      id: 'tasks',
+      pageRef: '@acme/workbench#tasks',
+      selection: secondSelection,
+    })
+
+    // Closing plugin page restores ?session=s1 and clears aghHomeSelection.
+    await act(async () => {
+      homeNavigation.close()
+    })
+    const closedParams = new URLSearchParams(location.search)
+    expect(closedParams.get('session')).toBe('s1')
+    expect(closedParams.get('page')).toBeNull()
+    expect(closedParams.get('pagePackage')).toBeNull()
+    expect((history.state as Record<string, unknown> | null)?.aghHomeSelection).toBeUndefined()
+
+    // Cold deep-link with history.state = null keeps tab/segment fallback intact.
+    history.replaceState(null, '', '/?page=tasks&pagePackage=%40acme%2Fworkbench&tab=runs&segment=active')
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(homeNavigation.getSnapshot()).toEqual({
+      id: 'tasks',
+      pageRef: '@acme/workbench#tasks',
+      selection: { tab: 'runs', segment: 'active' },
+    })
+
+    // Built-in page keeps ?kind= query parameter support intact.
+    await act(async () => {
+      homeNavigation.open('plugins', { tab: 'all', kind: 'mcp' })
+    })
+    expect(new URLSearchParams(location.search).get('kind')).toBe('mcp')
+  } finally {
+    await act(async () => {
+      remove()
+      root.unmount()
+    })
+    stopRouting()
+    source.dispose()
+    await ctx.fiber.dispose()
+    host.remove()
+  }
+})
+
+it('preserves aghHomeSelection across session-controller and local-workbench-bus replaceState calls', () => {
+  history.replaceState(null, '', '/?session=s1')
+  let cloudActive = false
+  const uninstallHistory = installWorkbenchHistory({
+    suspending: () => false,
+    diagnosticsCloud: () => false,
+    cloudActive: () => cloudActive,
+    localRoute: { current: '/?session=s1' },
+    coalesceNextPush: { current: false },
+    onCloudDiagnostics: () => {},
+  })
+  const stopRouting = bindHomeRouting()
+  try {
+    const selection = { kind: 'training', projectId: 'p1', taskId: 'j42' }
+    homeNavigation.openRef('@acme/workbench#tasks', selection)
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection },
+    })
+
+    // Session controller preserving history.state keeps aghHomeSelection intact.
+    history.replaceState(history.state, '', '/?session=s2&page=tasks&pagePackage=%40acme%2Fworkbench')
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection },
+      aghLocalRoute: '/?session=s2&page=tasks&pagePackage=%40acme%2Fworkbench',
+    })
+
+    // Even a null replaceState under local-workbench-bus preserves existing history.state keys.
+    history.replaceState(null, '', '/?session=s3&page=tasks&pagePackage=%40acme%2Fworkbench')
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection },
+    })
+
+    // Under cloudActive, switching selection updates aghHomeSelection and closing clears it cleanly.
+    cloudActive = true
+    const updated = { kind: 'training', projectId: 'p1', taskId: 'j100' }
+    homeNavigation.openRef('@acme/workbench#tasks', updated)
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection: updated },
+    })
+    homeNavigation.close()
+    expect((history.state as Record<string, unknown> | null)?.aghHomeSelection).toBeUndefined()
+  } finally {
+    stopRouting()
+    uninstallHistory()
   }
 })

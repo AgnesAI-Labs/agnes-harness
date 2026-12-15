@@ -1,3 +1,4 @@
+import { NAVIGATION_CARD_LIMITS } from '@agnes/protocol'
 import type { PluginAdminSources } from '@agnes/web-admin/admin/plugins/admin'
 import {
   homeEntries,
@@ -247,6 +248,65 @@ const LEGACY_PAGES: Readonly<Record<string, string>> = {
 }
 
 const PAGE_ID = /^[a-z][a-z0-9.-]*$/
+const HOME_SELECTION_STATE_KEY = 'aghHomeSelection'
+const utf8Encoder = new TextEncoder()
+
+type SavedHomeSelection = Readonly<{ pageRef: string; selection: unknown }>
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function cloneBoundedSelection(value: unknown): unknown {
+  if (value === undefined) return undefined
+  try {
+    const serialized = JSON.stringify(value)
+    if (typeof serialized !== 'string') return undefined
+    if (utf8Encoder.encode(serialized).byteLength > NAVIGATION_CARD_LIMITS.maxSelectionBytes) return undefined
+    return structuredClone(value)
+  } catch {
+    return undefined
+  }
+}
+
+function readSavedHomeSelection(state: unknown, pageRef: string): unknown {
+  if (!isPlainRecord(state)) return undefined
+  const saved = state[HOME_SELECTION_STATE_KEY]
+  if (!isPlainRecord(saved)) return undefined
+  if (saved.pageRef !== pageRef || !Object.hasOwn(saved, 'selection') || saved.selection === undefined)
+    return undefined
+  return cloneBoundedSelection(saved.selection)
+}
+
+function sameSavedHomeSelection(state: unknown, next: SavedHomeSelection | undefined): boolean {
+  const current = isPlainRecord(state) ? state[HOME_SELECTION_STATE_KEY] : undefined
+  if (next === undefined) return current === undefined
+  if (!isPlainRecord(current) || current.pageRef !== next.pageRef) return false
+  try {
+    return JSON.stringify(current.selection) === JSON.stringify(next.selection)
+  } catch {
+    return false
+  }
+}
+
+function mergeHistoryState(
+  patch?: Readonly<Record<string, unknown>>,
+  omitKeys?: readonly string[],
+): Record<string, unknown> {
+  const base: Record<string, unknown> = isPlainRecord(history.state) ? { ...history.state } : {}
+  if (omitKeys) {
+    for (const key of omitKeys) delete base[key]
+  }
+  if (patch) {
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete base[key]
+      else base[key] = value
+    }
+  }
+  return base
+}
 
 /**
  * Keep `?page=<id>` (and `&tab=<name>` when the selection names a tab) in step with the requested
@@ -265,10 +325,6 @@ export function bindHomeRouting(): () => void {
         const tab = params.get('tab')
         const segment = params.get('segment')
         const kind = params.get('kind')
-        const selection =
-          tab || segment || kind
-            ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}), ...(kind ? { kind } : {}) }
-            : undefined
         const owner = params.get('pagePackage')
         const destination = !owner && Object.hasOwn(LEGACY_PAGES, page) ? (LEGACY_PAGES[page] ?? page) : page
         if (destination !== page) {
@@ -276,8 +332,23 @@ export function bindHomeRouting(): () => void {
           url.searchParams.set('page', destination)
           history.replaceState(history.state, '', preserveRouteParams(url))
         }
-        if (owner) homeNavigation.openRef(`${owner}#${destination}`, selection)
-        else homeNavigation.open(destination, selection)
+        if (owner) {
+          const ref = `${owner}#${destination}`
+          const saved = readSavedHomeSelection(history.state, ref)
+          const selection =
+            saved !== undefined
+              ? saved
+              : tab || segment
+                ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}) }
+                : undefined
+          homeNavigation.openRef(ref, selection)
+        } else {
+          const selection =
+            tab || segment || kind
+              ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}), ...(kind ? { kind } : {}) }
+              : undefined
+          homeNavigation.open(destination, selection)
+        }
       } else homeNavigation.close()
     } finally {
       restoring = false
@@ -293,7 +364,8 @@ export function bindHomeRouting(): () => void {
     const url = localLocationUrl()
     const before = url.href
     const scopedSkills = skillsWorkspaceId(url.searchParams)
-    const selection = requested?.selection as { tab?: unknown; segment?: unknown; kind?: unknown } | undefined
+    const isPluginPage = Boolean(requested?.pageRef)
+    const selection = isPlainRecord(requested?.selection) ? requested.selection : undefined
     const tab = selection?.tab
     const segment = selection?.segment
     const kind = selection?.kind
@@ -312,13 +384,25 @@ export function bindHomeRouting(): () => void {
     else url.searchParams.delete('tab')
     if (requested && typeof segment === 'string') url.searchParams.set('segment', segment)
     else url.searchParams.delete('segment')
-    if (requested && typeof kind === 'string') url.searchParams.set('kind', kind)
+    if (requested && !isPluginPage && typeof kind === 'string') url.searchParams.set('kind', kind)
     else url.searchParams.delete('kind')
     // A plain tab click neither creates a scoped link nor carries that scope to another page.
     if (!isDraftRoute(url.searchParams) && scopedSkills !== skillsWorkspaceId(url.searchParams))
       url.searchParams.delete('workspaceId')
     const address = preserveRouteParams(url)
-    if (new URL(address, url.origin).href !== before) history.pushState(null, '', address)
+    const urlChanged = new URL(address, url.origin).href !== before
+    const clonedSelection = isPluginPage ? cloneBoundedSelection(requested?.selection) : undefined
+    const savedSelection: SavedHomeSelection | undefined =
+      requested?.pageRef && clonedSelection !== undefined
+        ? { pageRef: requested.pageRef, selection: clonedSelection }
+        : undefined
+    const selectionChanged = !sameSavedHomeSelection(history.state, savedSelection)
+    const nextState =
+      savedSelection !== undefined
+        ? mergeHistoryState({ [HOME_SELECTION_STATE_KEY]: savedSelection })
+        : mergeHistoryState(undefined, [HOME_SELECTION_STATE_KEY])
+    if (urlChanged) history.pushState(nextState, '', address)
+    else if (selectionChanged) history.replaceState(nextState, '', address)
   })
   window.addEventListener('popstate', readLocation)
   return () => {

@@ -1283,8 +1283,8 @@ const settings = createSettingsController({
   onError: showError,
   onOpen: () => {
     const address = searchParamRoute('settings')
-    if (!address.read().length)
-      history.pushState(null, '', address.href([settingsRegion.form()?.dataset.settingsSection ?? 'model']))
+    const section = settingsRegion.form()?.dataset.settingsSection ?? 'model'
+    if (!address.read().length) history.pushState(history.state, '', address.href([section]))
   },
   onClose: () => {
     pluginUiEntries.close('settings')
@@ -1766,7 +1766,7 @@ async function beginNewDraft(
   const settingsHash =
     url.searchParams.has('settings') && url.hash.startsWith('#settings-subsection-') ? url.hash : ''
   url.hash = settingsHash
-  history.replaceState(null, '', preserveRouteParams(url))
+  history.replaceState(history.state, '', preserveRouteParams(url))
   topbarRuntime.setTaskTitle(t('app.newSession.defaultTitle'))
   if (initialPrompt) composerRuntime.setDraft(initialPrompt)
   render()
