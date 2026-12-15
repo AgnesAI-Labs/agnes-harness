@@ -92,7 +92,11 @@ import {
   validateEndpoint,
 } from './configuration-endpoint.js'
 import { ConfigurationError, type ConfigurationErrorCode } from './configuration-error.js'
-import { readModelConfiguration, writeModelConfiguration } from './configuration-model-storage.js'
+import {
+  type ModelRole,
+  readModelConfiguration,
+  writeModelConfiguration,
+} from './configuration-model-storage.js'
 import {
   applyInputOverrides,
   checkedConfigModel,
@@ -123,6 +127,7 @@ import {
 } from './configuration-payload-only.js'
 import { presentationSnapshot, updatePresentation } from './configuration-presentation.js'
 import { configurationRegistry } from './configuration-providers.js'
+import { inputObject, parseModel, parseSaveInput, stringField } from './configuration-request.js'
 import {
   CONFIGURATION_FILE,
   createSkinConfiguration,
@@ -142,6 +147,12 @@ const { configurationProviders, providerCatalogues, providerFor } = configuratio
   getApiKeyProvider,
   getSubscriptionProvider,
 })
+
+const modelRole: ModelRole = (id) => {
+  const entry = providerFor(id)
+  if (compatible.isCompatibleEntry(entry)) return 'compatible'
+  return isPayloadOnlyEntry(entry) ? 'payload-only' : 'catalogue'
+}
 
 export { CONFIGURATION_ERROR_CODES } from './configuration-error.js'
 export { ConfigurationError, type ConfigurationErrorCode }
@@ -221,6 +232,8 @@ type StoredConfigurationV1 = {
 }
 
 type StoredAccount = StoredConfigurationV1['provider'] & {
+  modelSelection?: string[]
+  modelOverrides?: ConfigModel[]
   accountId: string
   label: string
   route: string
@@ -285,31 +298,10 @@ function retainedConfiguration(current: StoredConfiguration | undefined) {
   }
 }
 
-function inputObject(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  return value
-}
-
-function stringField(value: unknown, max: number, nonempty = true): string {
-  if (
-    typeof value !== 'string' ||
-    value.length > max ||
-    !SAFE_TEXT.test(value) ||
-    (nonempty && value.length === 0)
-  )
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  return value
-}
-
 function parseApiKey(value: unknown): string {
   const key = stringField(value, 65_536)
   if (!isUsableCredential(key)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
   return key.trim()
-}
-
-function parseModel(value: unknown): string {
-  if (typeof value !== 'string' || !MODEL.test(value)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  return value
 }
 
 function providerEndpoint(entry: ConfigurationProvider, value: unknown): string {
@@ -358,61 +350,6 @@ function parseTestInput(value: unknown): {
       ? {}
       : { credentialRef: parsePayloadOnlyCredentialRef(input.credentialRef, entry.api) }),
     ...(input.model === undefined ? {} : { model: parseModel(input.model) }),
-  }
-}
-
-function parseSaveInput(value: unknown): {
-  entry: ConfigurationProvider
-  baseUrl: string
-  model: string
-  expectedRevision?: number
-  apiKey?: string
-  models?: unknown
-  credentialRef?: string
-} {
-  const input = inputObject(value)
-  if (
-    !Object.keys(input).every((key) =>
-      [
-        'providerId',
-        'baseUrl',
-        'apiKey',
-        'model',
-        'models',
-        'credentialRef',
-        'expectedRevision',
-        'accountId',
-        'label',
-        'enabled',
-        'makeDefault',
-        'defaultSettings',
-        'networkTimeouts',
-      ].includes(key),
-    )
-  )
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  const parsed = parseTestInput({
-    providerId: input.providerId,
-    ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
-    ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
-  })
-  // Compatible accounts declare models; catalogue accounts may only override known models
-  // through input-only rows. Credential references remain exclusive to payload accounts.
-  if (!isPayloadOnlyEntry(parsed.entry) && input.credentialRef)
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  if (input.networkTimeouts !== undefined) checkedNetworkTimeouts(input.networkTimeouts)
-  const model = parseModel(input.model)
-  if (
-    input.expectedRevision !== undefined &&
-    (!Number.isSafeInteger(input.expectedRevision) || (input.expectedRevision as number) < 0)
-  )
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  return {
-    ...parsed,
-    model,
-    ...(input.models === undefined ? {} : { models: input.models }),
-    ...(input.credentialRef === undefined ? {} : { credentialRef: stringField(input.credentialRef, 2048) }),
-    ...(input.expectedRevision === undefined ? {} : { expectedRevision: input.expectedRevision as number }),
   }
 }
 
@@ -508,7 +445,9 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
   for (const row of value.accounts) {
     if (
       !isRecord(row) ||
-      ![9, 10, 11].includes(Object.keys(row).length) ||
+      ![9, 10, 11].includes(
+        Object.keys(row).filter((key) => key !== 'modelSelection' && key !== 'modelOverrides').length,
+      ) ||
       !Object.keys(row).every((key) =>
         [
           'id',
@@ -522,6 +461,8 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
           'enabled',
           'authType',
           'networkTimeouts',
+          'modelSelection',
+          'modelOverrides',
         ].includes(key),
       ) ||
       typeof row.accountId !== 'string' ||
@@ -585,6 +526,8 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
     if (!validRef && !legacyRef && !genericRef) return undefined
     accounts.push({
       ...decoded.provider,
+      ...(row.modelSelection === undefined ? {} : { modelSelection: row.modelSelection as string[] }),
+      ...(row.modelOverrides === undefined ? {} : { modelOverrides: row.modelOverrides as ConfigModel[] }),
       accountId: row.accountId,
       label: row.label,
       route,
@@ -697,7 +640,7 @@ export function createConfigurationService(
   const loadState = async (): Promise<StoredConfiguration | undefined> => {
     if (loading) return loading
     loading = (async () => {
-      const stored = await readModelConfiguration(configPath)
+      const stored = await readModelConfiguration(configPath, modelRole)
       if (stored !== undefined) {
         const state = decodeState(stored, profile)
         if (!state) throw new ConfigurationError('CONFIG_INVALID_STATE', configPath)
@@ -969,11 +912,11 @@ export function createConfigurationService(
     await ensureDirectory(home)
     await ensureDirectory(join(home, 'profiles'))
     await ensureDirectory(profileDir)
-    await writeModelConfiguration(configPath, state)
+    await writeModelConfiguration(configPath, state, modelRole)
   }
 
   const saveInternal = async (input: ConfigSaveInput): Promise<ConfigSnapshot> => {
-    const parsed = parseSaveInput(input)
+    const parsed = parseSaveInput(input, parseTestInput)
     chatModels.requireModel(parsed.model, isPayloadOnlyEntry(parsed.entry))
     const current = await loadState()
     const revision = current?.revision ?? 0
