@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "license": "Apache-2.0",
-  "description": "FrontierHarness Arena eval presets (bench build only): fh-std and fh-lean.",
+  "description": "FrontierHarness Arena eval presets (bench build only): fh-std, fh-lean and fh-lean-l9off.",
   "files": [
     "README.md"
   ],
@@ -58,6 +58,20 @@
             },
             "subagent": {
               "max_depth": 0
+            }
+          },
+          "fh-lean-l9off": {
+            "name": "fh-lean-l9off",
+            "extends": "fh-lean",
+            "tools": {
+              "eval_tweaks": [
+                "no-unattended-note",
+                "no-retry-hint",
+                "arg-aliases",
+                "compact-job-list",
+                "short-shell-text",
+                "no-turn-time-note"
+              ]
             }
           }
         }
