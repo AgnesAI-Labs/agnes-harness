@@ -1097,11 +1097,15 @@ describe('PiAdapter', () => {
 
   it('reports stream failures without using the successful handshake as the error status', async () => {
     const sse = (data: string) =>
-      new Response(`data: ${data}\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+      new Response(`data: ${data}\n\n`, {
+        headers: { 'content-type': 'text/event-stream', 'x-request-id': 'header_1' },
+      })
     const send = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(
-        sse('{"error":{"message":"429 Too Many Requests","type":"rate_limit_exceeded"}}'),
+        sse(
+          '{"error":{"message":"429 Too Many Requests (request id: body12345)","type":"rate_limit_exceeded"}}',
+        ),
       )
       .mockResolvedValueOnce(sse('[DONE]'))
       .mockImplementation(async () => new Response('Bad request', { status: 400 }))
@@ -1114,7 +1118,10 @@ describe('PiAdapter', () => {
           reportRetry: (retry) => retries.push(retry),
         }),
       )
-      expect(retries).toMatchObject([{ code: 'RATE_LIMIT', status: 429 }, { code: 'TRANSPORT' }])
+      expect(retries).toMatchObject([
+        { code: 'RATE_LIMIT', status: 429, requestId: 'header_1' },
+        { code: 'TRANSPORT' },
+      ])
       expect(retries[1]).not.toHaveProperty('status')
     } finally {
       send.mockRestore()
@@ -1432,6 +1439,16 @@ describe('redact', () => {
   it('keeps a status code and a request id and drops everything else', () => {
     expect(redact('HTTP 503 upstream from sk-live-abc')).toBe('status=503')
     expect(redact('429 rate limited req_abc123def')).toBe('status=429 requestId=req_abc123def')
+    expect(redact('429 Rate limit exceeded, requested 20 per minute')).toBe('status=429')
+    expect(redact('429 requested 20 (request id: 20261215test_001)')).toBe(
+      'status=429 requestId=20261215test_001',
+    )
+    expect(redact('429 req_synthetic_123456789ABCDEF')).toBe(
+      'status=429 requestId=req_synthetic_123456789ABCDEF',
+    )
+    expect(redact('429 {"error":{"message":"requested 20","request_id":"server_id-001"}}')).toBe(
+      'status=429 requestId=server_id-001',
+    )
     expect(redact('connection reset by peer')).toBe('status=?')
     expect(redact('failed 4f8c2b1a-1111-2222-3333-444455556666')).toBe(
       'status=? requestId=4f8c2b1a-1111-2222-3333-444455556666',

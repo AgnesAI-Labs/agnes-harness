@@ -503,16 +503,22 @@ export function statedRetryAfterMs(text: string): number | undefined {
  */
 export function redact(text: string): string {
   const status = /\b([1-5]\d{2})\b/.exec(text)?.[1]
+  const body = gatewayError(text)
+  const message = body ? (body.message ?? '') : text
   const reqId =
-    /req[_-]?[A-Za-z0-9]{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.exec(text)?.[0] ??
-    REQUEST_ID_LABEL.exec(text)?.[1]
+    body?.requestId ??
+    REQUEST_ID_LABEL.exec(message)?.[1] ??
+    /\breq[_-][A-Za-z0-9_-]{6,124}(?![A-Za-z0-9_-])|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/.exec(
+      message,
+    )?.[0]
   return [status ? `status=${status}` : 'status=?', reqId ? `requestId=${reqId}` : '']
     .filter(Boolean)
     .join(' ')
 }
 
 /** New API style gateways (Agnes, llm.sg) append "(request id: 2026…)" to their messages. */
-const REQUEST_ID_LABEL = /request id:\s*([A-Za-z0-9-]{6,64})/i
+const REQUEST_ID_LABEL = /\brequest id:\s*((?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128})(?![a-z0-9_-])/iu
+const REQUEST_ID = /^(?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128}$/iu
 const STATUS_PREFIX = /^\s*(?:(?:error:?|HTTP)\s*)?([1-5]\d{2})\b[\s:]*/i
 const REQUEST_ID_NOTE = /\s*[(（]\s*request id:[^)）]*[)）]/gi
 /** Anything that could be key material, a bearer value or a URL carrying parameters. */
@@ -528,7 +534,7 @@ const NOTE_MAX = 160
  */
 export function quotaNote(text: string): string | undefined {
   const body = text.replace(STATUS_PREFIX, '')
-  const note = (bodyMessage(body) ?? body).replace(REQUEST_ID_NOTE, '').replace(/\s+/g, ' ').trim()
+  const note = (gatewayError(body)?.message ?? body).replace(REQUEST_ID_NOTE, '').replace(/\s+/g, ' ').trim()
   if (!note || note.length > NOTE_MAX || SECRETISH.test(note)) return undefined
   return note
 }
@@ -549,7 +555,7 @@ function safeErrorJson(body: string): boolean {
       if (key === 'code' && (entry === null || typeof entry === 'number')) return true
       if (typeof entry !== 'string') return false
       if (key === 'code' || key === 'type') return /^[\w.-]*$/u.test(entry) && !SECRETISH.test(entry)
-      if (/^request[_-]?id$/iu.test(key)) return /^(?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128}$/iu.test(entry)
+      if (/^request[_-]?id$/iu.test(key)) return REQUEST_ID.test(entry)
       if (key !== 'message') return false
       const text = entry.replace(/[(（]request id:\s*(?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128}[)）]/giu, '')
       return !SECRETISH.test(text) && !PRIVATE_RETRY_TEXT.test(text)
@@ -589,18 +595,21 @@ function rateLimitNote(text: string): string | undefined {
   return english.test(note) || chinese.test(note) ? note : undefined
 }
 
-/** A gateway whose body is passed through raw keeps its readable words in `message`. */
-function bodyMessage(body: string): string | undefined {
+/** Read only the gateway's envelope and error fields, never arbitrary nested metadata. */
+function gatewayError(body: string) {
   const start = body.indexOf('{')
   const end = body.lastIndexOf('}')
   if (start < 0 || end <= start) return undefined
   try {
-    const parsed = JSON.parse(body.slice(start, end + 1)) as {
-      message?: unknown
-      error?: { message?: unknown }
-    }
+    type Fields = { message?: unknown; request_id?: unknown; requestId?: unknown; 'request-id'?: unknown }
+    const parsed = JSON.parse(body.slice(start, end + 1)) as Fields & { error?: Fields }
     const message = parsed.error?.message ?? parsed.message
-    return typeof message === 'string' ? message : undefined
+    const id = (row?: Fields) => row?.request_id ?? row?.requestId ?? row?.['request-id']
+    const requestId = id(parsed) ?? id(parsed.error)
+    return {
+      message: typeof message === 'string' ? message : undefined,
+      requestId: typeof requestId === 'string' && REQUEST_ID.test(requestId) ? requestId : undefined,
+    }
   } catch {
     return undefined
   }

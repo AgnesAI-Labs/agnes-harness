@@ -14,12 +14,13 @@ export function observeRetry(
   diagnostic?: string,
 ): void {
   const headers: Record<string, string> = responseHeaders ?? {}
-  const requestId =
-    /\brequestId=([A-Za-z0-9_-]+)/u.exec(error.message)?.[1] ??
-    headers['x-oneapi-request-id'] ??
-    headers['x-request-id'] ??
-    headers['request-id'] ??
-    error.requestId
+  const requestId = [
+    headers['x-oneapi-request-id'],
+    headers['x-request-id'],
+    headers['request-id'],
+    error.requestId,
+    /\brequestId=([A-Za-z0-9_-]+)/u.exec(error.message)?.[1],
+  ].find((id) => id && /^(?!(?:sk|pk|rk)-)[A-Za-z0-9_-]{1,128}$/iu.test(id))
   try {
     reportRetry?.({
       attempt,
@@ -28,7 +29,7 @@ export function observeRetry(
       code: error.code,
       ...retryErrorDetails(diagnostic, error.code),
       ...(status !== undefined && status >= 400 && status < 600 ? { status } : {}),
-      ...(requestId && /^(?!(?:sk|pk|rk)-)[A-Za-z0-9_-]{1,128}$/iu.test(requestId) ? { requestId } : {}),
+      ...(requestId ? { requestId } : {}),
     })
   } catch {
     /* Progress reporting must not interrupt the scheduled retry. */
