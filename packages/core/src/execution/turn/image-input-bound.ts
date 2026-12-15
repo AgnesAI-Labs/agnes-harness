@@ -63,18 +63,23 @@ export async function fallbackImageInputTokens(
   if (!fallback) return null
   const priced = typeof s.d.provider.catalogPricing === 'function'
   const record = s.d.provider.models().find((r) => r.route === wire.route && r.id === wire.model)
+  // A request that is charged needs the bound to be authoritative for the exact request. One for a
+  // model without a price, under no hard cap, is charged nothing: the host's estimate admits it.
+  const charged =
+    s.turn?.hardBudgetCap !== undefined || !!s.d.provider.catalogPricing?.(wire.route, wire.model) || !priced
   if (
-    (priced && !record) ||
-    wire.contractId !== null ||
-    record?.contract_id != null ||
-    Object.keys(record?.compat ?? {}).length > 0 ||
-    Object.keys(record?.thinkingLevelMap ?? {}).length > 0 ||
-    (wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off') ||
-    Object.entries(record?.samplingParams ?? {}).some(
-      ([key, value]) =>
-        !Number.isFinite(value) ||
-        !['temperature', 'top_p', 'max_tokens', 'max_output_tokens', 'max_completion_tokens'].includes(key),
-    )
+    charged &&
+    ((priced && !record) ||
+      wire.contractId !== null ||
+      record?.contract_id != null ||
+      Object.keys(record?.compat ?? {}).length > 0 ||
+      Object.keys(record?.thinkingLevelMap ?? {}).length > 0 ||
+      (wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off') ||
+      Object.entries(record?.samplingParams ?? {}).some(
+        ([key, value]) =>
+          !Number.isFinite(value) ||
+          !['temperature', 'top_p', 'max_tokens', 'max_output_tokens', 'max_completion_tokens'].includes(key),
+      ))
   )
     return null
   try {
