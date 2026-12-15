@@ -176,7 +176,7 @@ import {
 } from './control.js'
 import { askApprovalAnswer } from './decision-delivery.js'
 import { DecisionCommands, type DecisionSource } from './decisions.js'
-import { claimedInputEvents, claimedTurnState } from './delivery-marker.js'
+import * as delivery from './delivery-marker.js'
 import { assertCurrentDomainDecisions } from './domain-decision.js'
 import { sysEvent } from './events.js'
 import { appendExtensionEvent, prepareExtensionEvent } from './ext-events.js'
@@ -1524,7 +1524,7 @@ export class SessionImpl {
             ...(item.kind === 'steer'
               ? [this.controls.fact('steer', 'queued', msg.actor, { itemId: item.itemId })]
               : []),
-            ...inboxOverrideEvents(this.d.actor, item.itemId, msg, this.d.clock()),
+            ...inboxOverrideEvents(this.d.actor, item.itemId, msg, this.d.clock(), this.lane),
           ],
           { beforeFullVerify: 'allow' },
         )
@@ -1555,6 +1555,7 @@ export class SessionImpl {
           }),
           this.ev('x/core/queued-input-removed', { itemId, admissionId, by }, { ignorable: true }),
           this.controls.fact('steer', 'withdrawn', by, { itemId, admissionId }),
+          ...(await delivery.clearInboxNavigationCardEvents(this, itemId)),
         ],
         { beforeFullVerify: 'allow' },
       )
@@ -1652,26 +1653,25 @@ export class SessionImpl {
       const turn = this.lastTurnNumber() + 1
       const budget = await inboxBudget(this, item.itemId)
       const { stepCap, timeLimit } = await inboxTurnCaps(this, item.itemId)
+      const claimedInput = await delivery.claimedInputWithNavigationCard(this, item, this.lane)
       await this.d.log.append(
         [
           inboxEvent(this.lane, this.d.actor, rest),
-          ...(await claimedInputEvents(this, item, this.lane)),
-          {
-            type: 'turn/start',
-            origin: 'system',
-            trust: 'trusted',
-            actor: this.d.actor,
-            lane: this.lane,
-            data: { turn, trigger: TRIGGER[item.kind ?? 'prompt'], inputTainted: inputTainted(item) },
-          },
+          ...claimedInput.preTurn,
+          this.ev('turn/start', {
+            turn,
+            trigger: TRIGGER[item.kind ?? 'prompt'],
+            inputTainted: inputTainted(item),
+          }),
           ...(item.kind === 'steer'
             ? [this.controls.fact('steer', 'delivered', item.actor, { itemId: item.itemId })]
             : []),
           ...turnOverrideEvents(this.d.actor, turn, budget, stepCap, timeLimit),
+          ...claimedInput.postTurnStart,
         ],
         {
           expectedRegisterSeq: { register: 'op.state', key: this.lane, seq: this.opSeq() },
-          opStateAt: (firstSeq) => claimedTurnState(this, turn, firstSeq),
+          opStateAt: (firstSeq) => delivery.claimedTurnState(this, turn, firstSeq),
         },
       )
       this.hooks.resetTurn?.()

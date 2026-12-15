@@ -54,6 +54,7 @@ import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
 import { deferredMarker } from './deferred-marker.js'
 import { searchCatalogAdmission } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
+import { extractRawToolNavigationCard, toolNavigationCardRows } from './navigation-card.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
 import { type NestedPark, parkOutcome } from './nested-parks.js'
 import { approvalContinuation } from './parked.js'
@@ -1477,6 +1478,7 @@ export async function approveAndExecute(
     } else {
       result = observation.result
     }
+    const rawNavigationCard = extractRawToolNavigationCard(result)
     const terminalSignal = AbortSignal.any([parent, s.ac.signal])
     const verdict = await s.d.runtime.verify('tool', await toolVerifyInput(s, call, true), terminalSignal)
     // A transform hook: an extension may override the result surfaced to the ledger and to the
@@ -1561,6 +1563,9 @@ export async function approveAndExecute(
             : []),
         ]
     resultRows.push(...(await executedNotes(s, call.name, o, resultRows)))
+    const succeeded = !failed && !cancelled && !result.isError && !recordedResult.isError
+    if (succeeded && !deferred && settledDispatchPhase === 'responded')
+      resultRows.push(...toolNavigationCardRows(s, def, call, rawNavigationCard))
     const addReminders = () => {
       if (!cancelled && !terminalSignal.aborted) resultRows.unshift(...toolReminderRows(s, call, reminders))
     }
@@ -1631,7 +1636,6 @@ export async function approveAndExecute(
         { reminderSignal: terminalSignal },
       )
     }
-    const succeeded = !failed && !cancelled && !result.isError && !recordedResult.isError
     if (!deferred && succeeded && verdict.verdict === 'pass')
       await fence.markUncertainEffectsVerified(s, call.toolUseId, fenceCall)
     if (!deferred) onToolSettled(s, call.name, recordedResult, cancelled ? 'CANCELLED' : undefined)
