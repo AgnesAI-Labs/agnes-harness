@@ -549,9 +549,10 @@
     background: var(--agnes-bg-surface);
     box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
-  /* Align the schedule form header, cards, and footer actions on one shared column width. */
+  /* Align the schedule form header, cards, error and footer actions on one shared column width. */
   .home-page-push:has(> .agh-push-body:not([hidden]) > .schedule-form) > .agh-push-header-host:not([hidden]),
   .schedule-form,
+  .schedule-form + .agh-banner,
   .schedule-form ~ .home-push-actions {
     width: min(100%, 44rem);
   }

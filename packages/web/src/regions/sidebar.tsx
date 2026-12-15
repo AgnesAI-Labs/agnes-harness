@@ -109,6 +109,14 @@ export function SidebarDshFrame({
                   localNavigation={
                     <div className="backend-session-native">
                       {dependencies.renderLeadingNavigation?.(options)}
+                      {grouping === 'list' && (
+                        <div className="sidebar-section-heading">
+                          <p className="section-label">
+                            <SessionListLabel t={dependencies.translate} />
+                          </p>
+                          <div className="sidebar-section-heading-tools">{options.headingTools}</div>
+                        </div>
+                      )}
                       {dependencies.renderNavigation(options)}
                     </div>
                   }
