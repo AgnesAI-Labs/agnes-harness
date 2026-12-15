@@ -29,6 +29,7 @@ const compat = {
 const chat = { id: 'chat', name: 'My Chat', contextWindow: 32000, maxTokens: 4000 }
 const mapping = { high: 'intensive', low: 'quick' }
 const custom = { ...chat, thinkingEfforts: mapping, defaultSettings: { thinking: 'high' as const } }
+const dynamic = { providerId: 'deepseek', accountId: 'dynamic', model: 'chat' }
 
 it('projects the configured effort and preserves hidden legacy budgets on an ordinary edit', async () => {
   const { open } = await setup()
@@ -104,6 +105,40 @@ it('rejects conflicting limits, invalid defaults, mismatched selections and boun
   expect(await open().modelSlots()).toMatchObject({ revision: 4, slots })
   await service.save({ ...account, apiKey: 'rotated', modelSelection: ['chat', 'other'] })
 })
+it('updates only the preferences edited by a legacy catalogue client across reads and live routes', async () => {
+  const { open, data } = await setup()
+  data[0] = { ...data[0], input_modalities: ['text', 'image'] }
+  const service = open()
+  await service.save({
+    ...dynamic,
+    apiKey: 'fixture',
+    modelSelection: ['chat'],
+    models: [
+      { ...custom, input: ['text', 'image'], mediaCapabilities: ['image'], mediaWire: 'openai-images' },
+    ],
+  })
+  const legacy = { id: 'chat', name: 'chat', input: ['text' as const] }
+  const saved = await service.save({
+    ...dynamic,
+    models: [{ ...legacy, mediaCapabilities: [] }],
+    defaultSettings: { thinking: 'low' },
+  })
+  const cold = open()
+  for (const models of [
+    saved.accounts?.[0]?.models,
+    (await cold.get()).accounts?.[0]?.models,
+    (await cold.profileInput()).provider?.routes?.[0]?.models,
+  ]) {
+    expect(models).toMatchObject([{ name: chat.name, input: ['text'], defaultSettings: { thinking: 'low' } }])
+    expect(models?.[0]?.mediaCapabilities).toBeUndefined()
+    expect(models?.[0]?.mediaWire).toBeUndefined()
+  }
+  await cold.save({ ...dynamic, models: [{ ...legacy, inputUserOverride: false }] })
+  expect((await open().get()).accounts?.[0]?.models).toMatchObject([
+    { ...custom, input: ['text', 'image'], defaultSettings: { thinking: 'low' } },
+  ])
+})
+
 it('keeps explicit dynamic selections and preferences through refresh, restart and old client saves', async () => {
   const { open, data } = await setup()
   const service = open(),

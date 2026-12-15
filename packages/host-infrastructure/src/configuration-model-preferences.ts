@@ -124,6 +124,42 @@ function checkSelection(input: ConfigSaveInput, models: ConfigModel[], declared:
   return selected
 }
 
+function mergeOverride(saved: ConfigModel | undefined, patch: ConfigModel) {
+  const override: ConfigModel = { ...saved, ...patch }
+  if (patch.mediaCapabilities !== undefined && !patch.mediaWire) delete override.mediaWire
+  if (override.inputUserOverride === false) {
+    delete override.input
+    delete override.inputUserOverride
+  } else if (override.input) override.inputUserOverride = true
+  if (override.defaultSettings?.thinking && override.thinkingEfforts === undefined) override.reasoning = true
+  else delete override.reasoning
+  return checkedConfigModel(override)
+}
+
+// Older clients send input/media declarations and the primary model's defaults separately.
+// Validate their narrower payload before merging it into any saved editor preferences.
+function legacyCatalogue(input: ConfigSaveInput, models: ConfigModel[], existing?: Account) {
+  const preferences = copyPreferences(existing)
+  const selection = preferences.modelSelection && new Set(preferences.modelSelection)
+  const updated = applyInputOverrides(
+    selection ? models.filter((m) => selection.has(m.id)) : models,
+    input.models,
+  )
+  if (!preferences.modelOverrides) return { ...preferences, models: updated }
+  const edits = new Map(input.models?.map((model) => [model.id, model]))
+  preferences.modelOverrides = preferences.modelOverrides.map((saved) => {
+    const edit = edits.get(saved.id)
+    const settings = saved.id === input.model ? input.defaultSettings : undefined
+    if (!edit && settings === undefined) return saved
+    // The legacy name identifies the catalogue row. Only the editor can change an alias.
+    const patch = { ...edit, id: saved.id, name: saved.name }
+    if (settings !== undefined)
+      patch.defaultSettings = settings.thinking ? { thinking: settings.thinking } : {}
+    return mergeOverride(saved, patch)
+  })
+  return { ...preferences, models: selectedModels(updated, preferences) }
+}
+
 export function prepareModels(
   input: ConfigSaveInput,
   models: ConfigModel[],
@@ -147,9 +183,7 @@ export function prepareModels(
         }),
       }
     }
-    const preferences = copyPreferences(existing)
-    const updated = applyInputOverrides(selectedModels(models, preferences), input.models)
-    return { ...preferences, models: updated }
+    return legacyCatalogue(input, models, existing)
   }
   const selected = checkSelection(input, models, declared)
   if (declared) {
@@ -188,21 +222,7 @@ export function prepareModels(
       if (patch.defaultSettings?.thinking && !supportsModelSettings(next, patch.defaultSettings))
         throw invalid()
       if (patch.input && patch.inputUserOverride !== false) next.inputUserOverride = true
-      const override: ConfigModel = { ...saved, ...patch }
-      if (
-        override.mediaCapabilities !== undefined &&
-        !patch.mediaWire &&
-        patch.mediaCapabilities !== undefined
-      )
-        delete override.mediaWire
-      if (override.inputUserOverride === false) {
-        delete override.input
-        delete override.inputUserOverride
-      } else if (override.input) override.inputUserOverride = true
-      if (override.defaultSettings?.thinking && override.thinkingEfforts === undefined)
-        override.reasoning = true
-      else delete override.reasoning
-      overrides.set(model.id, checkedConfigModel(override))
+      overrides.set(model.id, mergeOverride(saved, patch))
       return checkEditorModel(next)
     })
   // Keep preferences for temporarily unavailable models, but not for an explicit removal.
