@@ -278,7 +278,10 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
                   </p>
                 </div>
                 <p id="config-context-window-error" className="account-field-error" />
-                <p id="config-account-guard">{t('accounts.guard')}</p>
+                <p id="config-account-guard" className="agnes-settings-note">
+                  <Icon name="info" />
+                  <span>{t('accounts.guard')}</span>
+                </p>
               </div>
             </div>
             <div className="config-detail-footer">

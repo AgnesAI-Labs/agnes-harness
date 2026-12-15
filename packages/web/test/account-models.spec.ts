@@ -74,6 +74,15 @@ test('edits account models inline and confirms discovery inside the settings dia
   await page.locator('[role=menuitem]').filter({ hasText: '编辑' }).click()
   const manager = page.locator('#config-account-model-manager')
   await expect(manager).toBeVisible()
+  const guard = page.locator('#config-account-guard')
+  await expect(guard).toBeVisible()
+  const guardGap = () =>
+    guard.evaluate((note) => {
+      const list = document.querySelector('.account-model-list')
+      if (!list) throw new Error('Missing model list')
+      return note.getBoundingClientRect().top - list.getBoundingClientRect().bottom
+    })
+  expect(await guardGap()).toBeGreaterThanOrEqual(12)
   await expect(page.locator('#config-base-url')).toBeVisible()
   const key = page.locator('#config-api-key')
   const help = page.locator('#config-key-help-toggle')
@@ -201,6 +210,8 @@ test('edits account models inline and confirms discovery inside the settings dia
   await settle()
   expect(await scrollTop()).toBe(bottom)
   await page.setViewportSize({ width: 390, height: 720 })
+  expect(await guardGap()).toBeGreaterThanOrEqual(12)
+  expect(await guard.evaluate((note) => note.scrollWidth <= note.clientWidth)).toBe(true)
   await expect
     .poll(() => manager.evaluate((node) => node.scrollWidth - node.clientWidth))
     .toBeLessThanOrEqual(1)
