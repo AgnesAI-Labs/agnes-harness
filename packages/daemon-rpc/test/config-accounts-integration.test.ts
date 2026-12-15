@@ -72,9 +72,27 @@ it('persists multiple accounts through the real SDK, config RPC and Host with a 
       expectedRevision: 2,
     })
     expect(result.provider?.route).toBe('account-personal')
+    const probe = { accountId: 'work', providerId: 'openai' }
+    const preview = await client.config.test({ ...probe, previewOnly: true })
+    expect(preview.models.map((m) => m.id)).toEqual([model])
     expect(applied).toEqual([1, 2, 3])
+    const patch = {
+      id: model,
+      name: 'Work chat',
+      thinkingEfforts: { high: 'deep' },
+      defaultSettings: { thinking: 'high' as const },
+    }
+    const edited = await client.config.save({
+      ...probe,
+      expectedRevision: 3,
+      model,
+      modelSelection: [model],
+      models: [patch],
+    })
+    expect(edited.accounts?.find((row) => row.accountId === 'work')?.models).toMatchObject([patch])
+    expect(applied).toEqual([1, 2, 3, 4])
     const reload = createConfigurationService({ home, profile: 'local-dev' })
-    expect(await reload.get()).toEqual(result)
+    expect(await reload.get()).toEqual(edited)
     expect((await reload.profileInput()).provider?.routes?.map((route) => route.route)).toEqual([
       'account-personal',
       'account-work',

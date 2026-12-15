@@ -50,6 +50,13 @@ it('projects the configured effort and preserves hidden legacy budgets on an ord
     thinkingLevelMap: mapping,
     defaultSettings: { thinking: 'high', contextWindow: 24000 },
   })
+  // Pre-editor clients may send the entire row returned by config.get back to config.save.
+  const echo = (await reopened.get()).accounts?.[0]?.models ?? []
+  await reopened.save({ ...compat, models: echo, label: 'Legacy client' })
+  expect((await open().get()).accounts?.[0]?.models[0]?.thinkingEfforts).toEqual(mapping)
+  await expect(
+    reopened.save({ ...compat, models: [{ ...custom, thinkingEfforts: { high: 'changed' } }] }),
+  ).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
   await reopened.save({ ...compat, modelSelection: ['chat'], models: [{ ...chat, thinkingEfforts: false }] })
   expect((await open().profileInput()).provider?.routes?.[0]?.models?.[0]).toMatchObject({
     reasoning: false,
@@ -88,7 +95,12 @@ it('keeps explicit dynamic selections and preferences through refresh, restart a
   const { open, data } = await setup()
   const service = open(),
     account = { providerId: 'deepseek', accountId: 'dynamic', model: 'chat' }
-  await service.save({ ...account, apiKey: 'fixture', modelSelection: ['chat'], models: [custom] })
+  await service.save({ ...account, apiKey: 'fixture', defaultSettings: { contextWindow: 24000 } })
+  await service.save({ ...account, modelSelection: ['chat'], models: [custom] })
+  expect((await open().get()).accounts?.[0]?.models[0]?.defaultSettings).toEqual({
+    contextWindow: 24000,
+    thinking: 'high',
+  })
   data.push({ id: 'new-model' })
   const cold = open()
   expect((await cold.test({ ...account, previewOnly: true })).models.map((m) => m.id)).toEqual([
@@ -115,6 +127,7 @@ it('previews explicit gateway mappings without changing existing choices or gues
   expect(preview.models[0]).toMatchObject({ reasoning: true, thinkingLevelMap: mapping })
   expect(preview.models[1]?.thinkingLevelMap).toBeUndefined()
   expect((await service.get()).revision).toBe(0)
+  expect((await service.test(compat)).models[0]?.thinkingLevelMap).toBeUndefined()
   await service.save({ ...compat, modelSelection: ['chat'], models: [{ ...chat, thinkingEfforts: false }] })
   expect((await service.test({ ...compat, previewOnly: true })).models[0]?.thinkingEfforts).toBe(false)
   await expect(

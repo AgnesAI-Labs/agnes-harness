@@ -41,7 +41,11 @@ function defaults(model: ConfigModel, previous: ConfigModel | undefined, patch: 
 }
 
 function project(model: ConfigModel, override: ConfigModel) {
-  const next = { ...model, ...override }
+  // A stored preference may carry a reasoning marker solely for validating its
+  // default. Only a real mapping may introduce reasoning on a new catalogue.
+  const { reasoning: _marker, ...fields } = override
+  const next = { ...model, ...fields }
+  if (override.defaultSettings !== undefined) defaults(next, model, override)
   if (override.thinkingEfforts === false) {
     next.reasoning = false
     delete next.thinkingLevelMap
@@ -54,6 +58,12 @@ function project(model: ConfigModel, override: ConfigModel) {
   return next
 }
 
+function refreshed(model: ConfigModel, override: ConfigModel) {
+  const next = project(model, override)
+  if (next.contextWindow && next.maxTokens) next.maxTokens = Math.min(next.maxTokens, next.contextWindow)
+  return revalidateDefaults(next, next.defaultSettings)
+}
+
 /** A refresh can remove candidates. A preference must never create a route for a missing id. */
 export function selectedModels(models: ConfigModel[], account: Preferences) {
   if (!account.modelSelection) return models
@@ -64,9 +74,7 @@ export function selectedModels(models: ConfigModel[], account: Preferences) {
     .map((model) => {
       const override = overrides.get(model.id)
       if (!override) return model
-      const next = project(model, override)
-      if (next.contextWindow && next.maxTokens) next.maxTokens = Math.min(next.maxTokens, next.contextWindow)
-      return revalidateDefaults(next, next.defaultSettings)
+      return refreshed(model, override)
     })
 }
 
@@ -157,12 +165,10 @@ export function prepareModels(
     .map((model) => {
       const patch = patches.get(model.id)
       const saved = overrides.get(model.id)
-      if (!patch)
-        return saved
-          ? (selectedModels([model], { modelSelection: [model.id], modelOverrides: [saved] })[0] ?? model)
-          : model
+      if (!patch) return saved ? refreshed(model, saved) : model
       const next = project(saved ? project(model, saved) : model, patch)
-      if (patch.defaultSettings !== undefined) defaults(next, prior.get(model.id), patch)
+      if (patch.defaultSettings?.thinking && !supportsModelSettings(next, patch.defaultSettings))
+        throw invalid()
       if (patch.input && patch.inputUserOverride !== false) next.inputUserOverride = true
       const override: ConfigModel = { ...saved, ...patch }
       if (

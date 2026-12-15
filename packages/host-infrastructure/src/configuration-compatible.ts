@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type {
   AuxiliaryModelSlots,
   ConfigModel,
@@ -93,8 +94,8 @@ function requireAddress(entry: CompatibleEntry, baseUrl: string): void {
 }
 
 /**
- * Declared models may specify input types and limits. Reasoning and audio capabilities remain
- * adapter-owned; missing limits take their defaults.
+ * Accept effort mappings from the editor. Older clients can echo a previously saved
+ * mapping on the same connection, but cannot create or change one.
  */
 function compatibleModels(
   entry: CompatibleEntry,
@@ -103,10 +104,12 @@ function compatibleModels(
   chatModelAllowed: (id: string) => boolean,
   knownModel: KnownModels,
   selection?: Pick<ConfigSaveInput, 'model' | 'defaultSettings' | 'modelSelection'>,
+  previous?: readonly ConfigModel[],
 ): ConfigModel[] {
   requireAddress(entry, baseUrl)
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MODELS)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  const efforts = new Map(previous?.map((m) => [m.id, m.thinkingEfforts]))
   const models = value.map((row) => {
     const candidate =
       row !== null &&
@@ -123,7 +126,9 @@ function compatibleModels(
       model === undefined ||
       model.reasoning !== undefined ||
       model.thinkingLevelMap !== undefined ||
-      (model.thinkingEfforts !== undefined && !selection?.modelSelection) ||
+      (model.thinkingEfforts !== undefined &&
+        !selection?.modelSelection &&
+        !isDeepStrictEqual(model.thinkingEfforts, efforts.get(model.id))) ||
       model.audioRole !== undefined
     )
       throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -158,6 +163,7 @@ function compatibleModels(
 async function testCompatibleAccount(
   args: {
     entry: CompatibleEntry
+    preview?: boolean
     baseUrl: string
     apiKey: string | undefined
     row: Readonly<{ models: ConfigModel[]; credentialRef: string; baseUrl: string }> | undefined
@@ -205,7 +211,7 @@ async function testCompatibleAccount(
       return revalidateDefaults(
         {
           ...structuredClone(base),
-          ...(mapping && base.thinkingEfforts === undefined
+          ...(args.preview && mapping && base.thinkingEfforts === undefined
             ? { reasoning: true, thinkingLevelMap: mapping }
             : {}),
           ...(contextWindow === undefined
@@ -349,7 +355,8 @@ export function chatModelPolicy(chatModelAllowed: (id: string) => boolean, known
       baseUrl: string,
       value: unknown,
       selection?: Pick<ConfigSaveInput, 'model' | 'defaultSettings' | 'modelSelection'>,
-    ) => compatibleModels(entry, baseUrl, value, chatModelAllowed, knownModel, selection),
+      previous?: readonly ConfigModel[],
+    ) => compatibleModels(entry, baseUrl, value, chatModelAllowed, knownModel, selection, previous),
     testCompatibleAccount: (
       args: Parameters<typeof testCompatibleAccount>[0],
       deps: Omit<Parameters<typeof testCompatibleAccount>[1], 'chatModelAllowed' | 'knownModel'>,

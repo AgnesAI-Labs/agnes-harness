@@ -836,7 +836,7 @@ export function createConfigurationService(
       )
     if (compatible.isCompatibleEntry(parsed.entry))
       return chatModels.testCompatibleAccount(
-        { entry: parsed.entry, baseUrl, apiKey: parsed.apiKey, row },
+        { entry: parsed.entry, baseUrl, apiKey: parsed.apiKey, row, preview: mode === 'preview' },
         { list, readCredential, catalogFacts },
       )
     const { storedCredential, sameConnection } = await catalogueConnection(
@@ -986,6 +986,10 @@ export function createConfigurationService(
       baseUrl,
       ...(parsed.apiKey === undefined ? {} : { apiKey: parsed.apiKey }),
     }
+    const prior =
+      existing && (await catalogueConnection(existing, baseUrl, parsed.apiKey, readCredential)).sameConnection
+        ? existing
+        : undefined
     const reset = resetInputOverrides(parsed.models)
     const result = labelOnlyUpdate
       ? {
@@ -996,7 +1000,10 @@ export function createConfigurationService(
           verified: true,
         }
       : compatible.isCompatibleEntry(entry) && parsed.models !== undefined
-        ? { models: chatModels.compatibleModels(entry, baseUrl, parsed.models, input), verified: true }
+        ? {
+            models: chatModels.compatibleModels(entry, baseUrl, parsed.models, input, prior?.models),
+            verified: true,
+          }
         : oauthEntry
           ? {
               models: configModels((await staticCatalogue(entry)).records, existing?.models),
@@ -1008,10 +1015,6 @@ export function createConfigurationService(
         test(probe, undefined, reset, 'save'),
       )
     if (!result.verified) throw new ConfigurationError('CONFIG_TEST_FAILED')
-    const prior =
-      existing && (await catalogueConnection(existing, baseUrl, parsed.apiKey, readCredential)).sameConnection
-        ? existing
-        : undefined
     const prepared = prepareModels(
       input,
       result.models,
