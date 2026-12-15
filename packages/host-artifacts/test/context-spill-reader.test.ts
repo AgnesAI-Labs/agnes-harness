@@ -16,7 +16,7 @@ it('distinguishes object absence from database faults, validates empty endpoints
   const storage = createSqliteStorage({ file: join(dir, 'sessions.db') })
   const contextPipeline = {
     assembly: 'layered',
-    summary: 'structured-sync',
+    summary: 'legacy',
     refs: 'scoped-v1',
     results: 'typed',
   } as const

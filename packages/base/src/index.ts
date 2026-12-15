@@ -225,11 +225,7 @@ export const presets: Record<string, PresetDoc> = {
   ),
 }
 
-export type { CompactionQualityConfig } from '../extensions/compaction/src/engine.js'
-export {
-  createDefaultCompactionEngine,
-  resolveCompactionQualityConfig,
-} from '../extensions/compaction/src/engine.js'
+export { createDefaultCompactionEngine } from '../extensions/compaction/src/engine.js'
 export { sandboxToolPolicies } from '../extensions/sandbox/src/tool-policies.js'
 
 import type { ProviderPluginContext } from '@agnes/extension-api'

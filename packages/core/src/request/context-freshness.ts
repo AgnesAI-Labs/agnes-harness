@@ -229,71 +229,51 @@ export function observationFreshness(
   admitted: readonly string[] = [],
 ) {
   const selected = new Set(visible)
-  const summarizedTools = new Set<number>()
-  const dependencies = new Map<string, number>()
   const unknown = new Set<number>()
   history.check()
   // A legacy summary can itself be a source of a later replacement. Visit only its
   // committed, earlier source rows within the replaced interval and authorized view.
   for (const seq of selected) {
-    const summary = history.summaries.get(seq)?.summary
-    if (!summary) {
-      const row = history.rows.get(seq)
-      const op = row?.event.surfaceOp
-      if (!row || row.event.type !== 'assistant/message' || typeof op !== 'object' || op.op !== 'replace')
-        continue
-      const sources = row.event.sourceEventSeqs
-      if (
-        !sources?.length ||
-        row.event.trust !== 'trusted' ||
-        !['system', 'model'].includes(row.event.origin)
-      ) {
-        unknown.add(seq)
-        continue
-      }
-      for (const source of sources) {
-        const dep = history.rows.get(source)?.origin
-        if (
-          !dep ||
-          source >= seq ||
-          source < op.start ||
-          source > op.end ||
-          !history.deps.some(
-            (d) =>
-              d.origin.incarnation === dep.incarnation &&
-              d.origin.session === dep.session &&
-              d.origin.lane === dep.lane &&
-              d.requiredSeq >= source,
-          )
-        )
-          unknown.add(seq)
-        else selected.add(source)
-      }
+    const row = history.rows.get(seq)
+    const op = row?.event.surfaceOp
+    if (!row || row.event.type !== 'assistant/message' || typeof op !== 'object' || op.op !== 'replace')
+      continue
+    const sources = row.event.sourceEventSeqs
+    if (
+      !sources?.length ||
+      row.event.trust !== 'trusted' ||
+      !['system', 'model'].includes(row.event.origin)
+    ) {
+      unknown.add(seq)
       continue
     }
-    for (const block of summary.sourceBlocks) {
-      if (canonicalJson(history.rows.get(block.origin.seq)?.origin) !== canonicalJson(block.origin)) continue
-      selected.add(block.origin.seq)
-      if (block.role === 'tool') summarizedTools.add(block.origin.seq)
-    }
-    for (const dep of [...summary.modelBlock.deps, ...summary.sourceBlocks.flatMap((b) => b.deps)]) {
-      const key = canonicalJson(dep.origin)
-      dependencies.set(key, Math.max(dependencies.get(key) ?? 0, dep.requiredSeq))
+    for (const source of sources) {
+      const dep = history.rows.get(source)?.origin
+      if (
+        !dep ||
+        source >= seq ||
+        source < op.start ||
+        source > op.end ||
+        !history.deps.some(
+          (d) =>
+            d.origin.incarnation === dep.incarnation &&
+            d.origin.session === dep.session &&
+            d.origin.lane === dep.lane &&
+            d.requiredSeq >= source,
+        )
+      )
+        unknown.add(seq)
+      else selected.add(source)
     }
   }
   const stale = new Map<number, string>()
   const failures = new Map([...history.failedChecks].filter(([seq]) => selected.has(seq)))
   const refreshTools = new Set<string>()
-  let historicalOnly = false
   let sourceSeq = 0
   for (const { origin, event } of history.rows.values()) {
     if (event.type !== 'tool/result') continue
-    const { session, incarnation, lane, seq: receipt } = origin
-    if (
-      !selected.has(receipt) &&
-      (dependencies.get(canonicalJson({ session, incarnation, lane })) ?? 0) < receipt
-    )
-      continue
+    const { lane, seq: receipt } = origin
+    if (!selected.has(receipt)) continue
     const record = log.contextToolRetention(lane, event.id, receipt)
     if (
       !record ||
@@ -304,11 +284,7 @@ export function observationFreshness(
     const { stamp } = record
     const observed = Date.parse(stamp.observedAt)
     const age = stamp.policy.maxAgeMs
-    // A protected, transient receipt survives as evidence of what happened.
-    // It supplies neither a current value nor permission to replay its call.
-    const past = stamp.policy.volatility === 'transient' && summarizedTools.has(receipt)
     if (
-      !past &&
       stamp.policy.volatility !== 'volatile' &&
       (age === undefined || (Number.isFinite(observed) && now >= observed && now - observed < age))
     )
@@ -318,7 +294,6 @@ export function observationFreshness(
       (age === undefined || age === 0 || (now >= observed && now - observed < age))
     )
       continue
-    historicalOnly ||= past
     const refreshTool = history.receiptHints?.get(receipt)?.refreshTool
     if (
       refreshTool &&
@@ -334,17 +309,13 @@ export function observationFreshness(
     sourceSeq = Math.max(sourceSeq, event.seq)
   }
   for (const name of failures.values()) refreshTools.delete(name)
-  const revision = sha256Hex(
-    canonicalJson([[...stale], [...unknown], [...refreshTools], [...failures], historicalOnly]),
-  )
+  const revision = sha256Hex(canonicalJson([[...stale], [...unknown], [...refreshTools], [...failures]]))
   const sample = [...stale.keys()].slice(-16).join(', ')
   const advice = refreshTools.size ? ` (re-invoke ${[...refreshTools].slice(-8).join(', ')} if relevant)` : ''
   const observations = stale.size
     ? `${stale.size} historical tool observation${stale.size === 1 ? '' : 's'} (recent rows ${sample}). ` +
-      (historicalOnly
-        ? 'For a current value, check the corresponding authorized live source. If the check is missing or incomplete, the current value is unknown. Report prior values separately as history. Never repeat one-time queries or side effects.'
-        : 'Use already visible text for document facts and past observations. Use the latest check for current values. Missing fields are unknown. ' +
-          `Verify current state or explicit rechecks with authorized read-only tools${advice}. Never repeat side effects.`)
+      'Use already visible text for document facts and past observations. Use the latest check for current values. Missing fields are unknown. ' +
+      `Verify current state or explicit rechecks with authorized read-only tools${advice}. Never repeat side effects.`
     : ''
   const text = [
     observations,

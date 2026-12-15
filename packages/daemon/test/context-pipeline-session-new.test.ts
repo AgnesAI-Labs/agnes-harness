@@ -23,7 +23,7 @@ const pins = {
   results: 'typed',
   assembly: 'layered',
   refs: 'scoped-v1',
-  summary: 'structured-sync',
+  summary: 'legacy',
 } as const
 
 /** session/new as the daemon serves it: admission in daemon-rpc, the session opened in a shared worker. */

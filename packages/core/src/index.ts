@@ -306,8 +306,8 @@ export { type DispatchContext, HOOK_UNHANDLED, HookEngine, WORKSPACE_HOOK_SANDBO
 export { type SessionHookInputs, SessionHookPort } from './hooks/port.js'
 export type { CoreDiagName, KernelOptions, SessionOptions } from './kernel.js'
 export { CORE_DIAG_NAMES, Kernel, KernelChildren } from './kernel.js'
-export { createSessionWorkSideCall } from './loop/background-side-call.js'
 export { type CoreLoopEventRegistry, LoopEventRegistry } from './loop/events.js'
+export { createSessionWorkSideCall } from './loop/session-work-side-call.js'
 export {
   AUXILIARY_VISION_MAX_EDGE,
   AUXILIARY_VISION_PURPOSE,

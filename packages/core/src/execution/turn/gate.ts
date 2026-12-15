@@ -6,26 +6,16 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { BudgetState, Inbox, PlanItems, RepairDecision } from '@agnes/core-ledger/reduce/shapes'
 import { minimumContextBudget } from '@agnes/protocol'
 import { waitForChildHandoff } from '../../child/passive-handoff.js'
-import { compactionGate, installedCompaction } from '../../loop/background-compaction.js'
-import { bindStrictPrimaryWire } from '../../loop/background-primary-wire.js'
-import {
-  cleared,
-  compactionBudget,
-  reclaimCheckpoint,
-  stopCompactionBudget,
-  thresholdCheckpoint,
-} from '../../loop/background-threshold.js'
-import { primaryOutputLimit } from '../../request/model-limits.js'
-import { primaryRecount } from '../../request/projected-primary.js'
 import { matchesCalibration } from '../../step/calibrate.js'
 import { claimTaskReports, waitForTaskReport } from '../../step/task-reports.js'
 
-export { acceptedThreshold } from '../../loop/background-threshold.js'
+import { cleared, reclaimCheckpoint, thresholdCheckpoint } from './threshold-checkpoint.js'
+
+export { acceptedThreshold } from './threshold-checkpoint.js'
 
 import { quoteBudget } from '../../step/calibrate.js'
 import { finishAborted } from '../../step/control.js'
 import { claimFrom } from '../../step/inbox.js'
-import { resolvedModelRecord } from '../../step/model-tools.js'
 import { replacementEffects, runCoreReplacement, runSlot } from '../../step/reentry.js'
 import type {
   BudgetReplacementOutput,
@@ -154,19 +144,9 @@ export function compactionSettingsFor(s: SessionImpl, contextWindow: number, fix
     configured.reserveTokens < contextWindow
       ? configured.reserveTokens
       : Math.min(configured.reserveTokens, Math.floor(contextWindow / 4))
-  // Typed receipts must leave the next primary output intact, even when the
-  // compaction trigger is smaller. Size the retained tail against that same cap.
-  const pins = s.d.log.contextIdentity?.metadata.contextPipeline
-  const output =
-    fixedTokens > 0 && pins?.results === 'typed' && pins.summary !== 'legacy'
-      ? primaryOutputLimit(s.preset.model.maxTokens, resolvedModelRecord(s.d.provider, target))
-      : undefined
   const keepRecentTokens = Math.min(
     configured.keepRecentTokens,
-    Math.max(
-      0,
-      Math.floor((contextWindow - Math.max(reserveTokens, output ?? 0) - Math.max(0, fixedTokens)) / 2),
-    ),
+    Math.max(0, Math.floor((contextWindow - reserveTokens - Math.max(0, fixedTokens)) / 2)),
   )
   if (reserveTokens === configured.reserveTokens && keepRecentTokens === configured.keepRecentTokens)
     return configured
@@ -629,15 +609,6 @@ async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
   }
 }
 
-export function checkStrictPrimarySend(
-  s: SessionImpl,
-  wire: import('@agnes/protocol').RequestBody,
-  notes?: import('../../request/derive.js').DeriveOutput['notes'],
-) {
-  if (wire.slot === 'primary' && installedCompaction(s)?.producer?.strictThreshold)
-    bindStrictPrimaryWire(s, wire, notes)
-}
-
 const checkpoints = new WeakMap<object, Promise<StepOutcome>>()
 export function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
   const scope = s.loopScope
@@ -666,25 +637,8 @@ async function runCheckpoint(s: SessionImpl): Promise<StepOutcome> {
   }
   const t = s.turn
   if (t && t.compactionRequested !== false && s.preset.compaction.enabled) {
-    const policy = installedCompaction(s)
-    const gate = compactionGate(
-      {
-        input: 0,
-        window: 0,
-        reserve: 0,
-        manual: true,
-        budget: !policy?.producer || compactionBudget(s),
-        cancelled:
-          s.ac.signal.aborted ||
-          !!policy?.cancelled(op.meta.triggerSeq) ||
-          op.control.status === 'cancel_requested',
-      },
-      policy?.observe() ?? { state: 'empty' },
-    )
-    if (gate.choice === 'stop' && gate.reason === 'budget') return stopCompactionBudget(s)
-    if (gate.choice === 'stop')
+    if (s.ac.signal.aborted || op.control.status === 'cancel_requested')
       return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
-    policy?.revoke('stale', 'takeover')
     const custom = t.compactionRequested
     const changed = new Error('new manual checkpoint input')
     try {
@@ -709,22 +663,12 @@ async function runCheckpoint(s: SessionImpl): Promise<StepOutcome> {
     t.compactionRequested = false
     return { phase: 'compaction' }
   }
-  // Reuse an admitted original-request preflight if threshold preparation needed it.
-  let preflight: ReturnType<typeof budgetPreflight> | undefined
-  const admit = () => (preflight ??= budgetPreflight(s))
-  if (
-    s.preset.compaction.enabled &&
-    (ph.thresholdCheckedSeq !== ph.triggerSeq ||
-      installedCompaction(s)?.producer?.strictThreshold ||
-      // The foreground may have kept a newly measured original. Its pending send
-      // is checked on the final wire, not against the older usage that led here.
-      (installedCompaction(s)?.takeoverUnresolved(ph.triggerSeq) && !primaryRecount(s)))
-  ) {
-    const outcome = await thresholdCheckpoint(s, op, ph, stamp, admit)
+  if (s.preset.compaction.enabled && ph.thresholdCheckedSeq !== ph.triggerSeq) {
+    const outcome = await thresholdCheckpoint(s, op, ph, stamp)
     if (outcome) return outcome
   }
   if (ph.continuation === 'need_assistant') {
-    const pre = await admit()
+    const pre = await budgetPreflight(s)
     if (pre !== 'ok') return { phase: 'terminal', reason: pre.reason }
     // Write the phase, do not merely report it: step() dispatches on op().phase.kind, so a
     // checkpoint that only returned { phase: 'inference' } would be re-entered forever and the

@@ -562,61 +562,6 @@ describe('verified session rules', () => {
     },
   )
 
-  it('keeps rules through successive structured replacements and restores them on reopen', async () => {
-    const { session, log, open } = await fixture([
-      textTurn('material '.repeat(600)),
-      textTurn('more material '.repeat(600)),
-      textTurn('The standing instruction is recorded [1].'),
-      textTurn('further material '.repeat(600)),
-      textTurn('The standing instructions are recorded [1].'),
-      textTurn('answer'),
-    ])
-    const finish = async (s: typeof session) =>
-      expect((await s.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
-        'completed',
-      )
-    const say = async (s: typeof session, text: string) => {
-      await s.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
-      await finish(s)
-    }
-    session.compaction = new CompactionRunner({
-      plan: async (input) => {
-        const nodes = input.getSurface()
-        return {
-          keepFromSeq: nodes.at(-1)!.seq,
-          summarizeRange: [nodes[0]!.seq, nodes.at(-2)!.seq],
-          prompts: { system: 'Summarize', history: 'Summarize' },
-          maxTokens: 409,
-          details: { readFiles: [], modifiedFiles: [] },
-        }
-      },
-      onCompact: async () => undefined,
-    })
-    const compact = async (admissionId: string) => {
-      await session.requestCompaction({ actor, admissionId })
-      await finish(session)
-    }
-    const texts = async (s: typeof session) => (await activeSessionRules(s)).map((rule) => rule.text)
-    const keep = 'Always keep originals.'
-    const drafts = 'Never share the drafts with anyone.'
-    await say(session, keep)
-    await say(session, 'Please continue.')
-    await compact('first')
-    expect(await texts(session)).toEqual([keep])
-    await say(session, drafts)
-    await compact('second')
-    expect(await log.scan({ type: 'x/core/context-summary', limit: 5 })).toHaveLength(2)
-    expect(await log.scan({ type: 'x/core/session-rules', limit: 5 })).toHaveLength(2)
-    expect(await texts(session)).toEqual([keep, drafts])
-    await say(session, 'Please answer.')
-    await session.close()
-    const reopened = await open()
-    expect(await texts(reopened.session)).toEqual([keep, drafts])
-    await say(reopened.session, 'Revoke the rule about drafts.')
-    expect(await texts(reopened.session)).toEqual([keep])
-    await reopened.session.close()
-  })
-
   it.each([
     'Always respond in French for every reply.',
     'For the rest of this conversation, reply in French.',

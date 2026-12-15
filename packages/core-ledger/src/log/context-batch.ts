@@ -117,8 +117,6 @@ export function classifyContextBatch(
       tool = i
     }
   }
-  if (pins?.summary && pins.summary !== 'legacy' && replace >= 0 && summary < 0)
-    relation('structured replacement requires its summary')
   const protocol = summary >= 0 || refs.length > 0 || tool >= 0 || retention >= 0
   if (!protocol) return { history, protocol }
   if (!privileged || !pins || duplicateId)

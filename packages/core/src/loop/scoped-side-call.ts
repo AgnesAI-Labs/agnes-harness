@@ -86,4 +86,4 @@ export function toolSideCallPort(session: SessionImpl, source: ToolSource, scope
     : undefined
 }
 
-export { createSessionWorkSideCall } from './background-side-call.js'
+export { createSessionWorkSideCall } from './session-work-side-call.js'

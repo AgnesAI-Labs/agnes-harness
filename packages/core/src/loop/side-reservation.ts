@@ -2,7 +2,6 @@ import { hasDurableReservations } from '@agnes/core-child-control/child/store'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import { reservedEffectId } from '../child/primary-permit.js'
-import { excludedAttempts } from '../orchestrator/context-paid-attempt.js'
 import type { SessionImpl } from '../step/session.js'
 
 // The local prefix starts after the fork cut. An inherited marker belongs to the parent's writer.
@@ -15,26 +14,13 @@ export async function recoverModelReservations(s: SessionImpl) {
     for (const row of page)
       if (trusted(row)) pending.set(reservedEffectId(s.key, (row.data as { effectId: string }).effectId), row)
   if (!pending.size) return
-  for await (const page of read(['effect/intent', 'x/core/side-call-intent', 'x/core/compaction-attempt']))
+  for await (const page of read(['effect/intent', 'x/core/side-call-intent']))
     for (const row of page) {
       const d = row.data as { effectId?: string; binding?: { effectId: string } }
       const id = d.binding?.effectId ?? d.effectId
       if (id && trusted(row)) pending.delete(id)
     }
   for (const marker of pending.values()) await releaseOldHold(s, marker)
-}
-
-export async function releaseUnsentSideReservation(s: SessionImpl, row: Event, groups: Map<string, Event[]>) {
-  const { effectId } = row.data as { effectId: string }
-  const related = groups.get(effectId) ?? []
-  if (
-    !effectId.startsWith('side:') &&
-    !related.some((r) => r.type === 'x/core/compaction-intent' && r.seq < row.seq)
-  )
-    return
-  const excluded = excludedAttempts(related)
-  if (related.some((r) => r.type === 'x/core/compaction-attempt' && !excluded.has(r.seq))) return
-  await releaseOldHold(s, row)
 }
 
 async function releaseOldHold(s: SessionImpl, row: Event) {
@@ -52,7 +38,7 @@ async function releaseOldHold(s: SessionImpl, row: Event) {
   }
   if (
     !d.writerEpoch ||
-    d.writerEpoch === s.contextWriter.writerEpoch ||
+    d.writerEpoch === s.writerEpoch ||
     d.incarnation !== s.d.log.contextIdentity?.incarnation
   )
     return

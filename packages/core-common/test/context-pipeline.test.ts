@@ -43,10 +43,10 @@ describe('context pipeline vocabulary', () => {
     })
     for (const assembly of ['legacy', 'layered'])
       for (const results of ['legacy', 'typed'])
-        for (const summary of ['legacy', 'structured-sync', 'structured-async'])
+        for (const summary of ['legacy', 'structured-sync'])
           for (const refs of ['legacy', 'scoped-v1'])
             expect(C.isContextPipelinePins({ assembly, results, summary, refs })).toBe(
-              refs === 'scoped-v1' || (results === 'legacy' && summary === 'legacy'),
+              summary === 'legacy' && (refs === 'scoped-v1' || results === 'legacy'),
             )
     for (const bad of [
       {},

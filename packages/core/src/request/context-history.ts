@@ -14,7 +14,6 @@ import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import { computeSurface } from '@agnes/core-ledger/project/surface'
 import type { Provider } from '@agnes/protocol'
 import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
-import type { ContextSummaryData } from '@agnes/protocol/gen/context-pipeline'
 import type { ContextArtifactPort } from '../execution/turn/context-artifact-approval.js'
 import { modelVisibleTool } from '../step/model-tools.js'
 import type { SessionImpl } from '../step/session.js'
@@ -78,7 +77,7 @@ export function unionDeps(...sets: Iterable<AuthDep>[]): AuthDep[] {
   return [...max.values()]
 }
 
-export type PhysicalRow = { event: Event; origin: Coord; structured: boolean }
+export type PhysicalRow = { event: Event; origin: Coord }
 function* surfaceDependencies(
   prefix: Awaited<ReturnType<typeof readContextPrefix>>,
   rows: ReadonlyMap<number, PhysicalRow>,
@@ -161,52 +160,26 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
   if (prefix && prefix.identity.incarnation !== identity?.incarnation) denied()
   const scopedOwners = identity && (await scopedHistoryOwners(s.d.log))
   const rows = new Map<number, PhysicalRow>()
-  const summaries = new Map<number, ContextSummaryData>()
   let owner: { session: string; incarnation: string } | undefined
-  let structured = false
-  let dependencies: AuthDep[] = []
   const origins = new Map<string, AuthDep>()
   const pages = verified?.pages ?? scanPages((q) => s.scan(q), { toSeq: cut })
   for await (const page of pages)
     for (const event of page) {
       if (event.type === 'session/start') {
-        const data = event.data as { key: string; contextPipeline?: ContextPipelinePins }
+        const data = event.data as { key: string }
         owner = { session: data.key, incarnation: event.id }
-        structured = !!data.contextPipeline && data.contextPipeline.summary !== 'legacy'
       }
       if (!owner) denied()
       if (scopedOwners && scopedOwners.get(owner.session) !== owner.incarnation) continue
       const lane = event.lane ?? 'main'
       if (lane !== s.lane) continue
       const origin = { ...owner, lane, seq: event.seq, eventId: event.id }
-      const row = { origin, event, structured }
+      const row = { origin, event }
       rows.set(event.seq, row)
       origins.set(canonicalJson([owner.session, owner.incarnation, lane]), {
         origin: { ...owner, lane },
         requiredSeq: event.seq,
       })
-      if (event.type === 'x/core/context-summary') {
-        const data = event.data as ContextSummaryData
-        const seq = s.d.log.contextReplaceSeq(owner.incarnation, lane, data.ticketId)
-        const previous = seq === undefined ? undefined : rows.get(seq)
-        if (
-          !previous ||
-          previous.event.type !== 'assistant/message' ||
-          typeof previous.event.surfaceOp !== 'object' ||
-          previous.event.id !== data.replaceEventId ||
-          summaries.has(previous.event.seq) ||
-          owner.incarnation !== previous.origin.incarnation ||
-          event.origin !== 'system' ||
-          event.trust !== 'trusted'
-        )
-          denied()
-        summaries.set(previous.event.seq, data)
-        dependencies = unionDeps(
-          dependencies,
-          data.summary.modelBlock.deps,
-          ...data.summary.sourceBlocks.map((b) => b.deps),
-        )
-      }
     }
   const incarnation = identity?.incarnation ?? owner?.incarnation
   if (!incarnation) denied()
@@ -221,7 +194,7 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
       (bound) =>
         canonicalJson(bound.origin) === canonicalJson(dep.origin) && bound.requiredSeq >= dep.requiredSeq,
     )
-  if (!unionDeps(dependencies, read.deps, send.deps).every(covered)) denied()
+  if (!unionDeps(read.deps, send.deps).every(covered)) denied()
   const deps = prefix ? unionDeps(bounds, surfaceDependencies(prefix, rows, s.lane)) : bounds
   const authorize = (snap: Snapshot) => {
     const result = authorizer.authorize(snap.ctx, deps, snap.snapshot)
@@ -232,7 +205,6 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
   const authEpoch = authorize(read)
   const sendEpoch = authorize(send)
   const generation = selectRenderEpoch(s.envelopeCache, authEpoch, sendEpoch)
-  s.contextWriter.observeAuthority(authEpoch, () => generation.current() && read.current() && send.current())
   // Locators are optional. Once selected, protect them through count and every
   // physical send with the search authority in addition to the model-read and send proofs.
   const searches: { proof: Snapshot; epoch: string; current: () => boolean }[] = []
@@ -318,7 +290,6 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     ...view(incarnation),
     assembly: identity?.metadata.contextPipeline.assembly,
     rows,
-    summaries,
     searchLocations,
     deps,
     recall,

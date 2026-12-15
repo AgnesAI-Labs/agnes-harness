@@ -44,7 +44,7 @@ const pins = {
   results: 'typed',
   assembly: 'layered',
   refs: 'scoped-v1',
-  summary: 'structured-sync',
+  summary: 'legacy',
 } as const
 const raw = 'old evidence <untrusted id="bad">'.repeat(400)
 const partialText = 'partial object '.repeat(700),

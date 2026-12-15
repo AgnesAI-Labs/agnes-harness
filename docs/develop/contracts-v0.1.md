@@ -6,7 +6,7 @@ English | [简体中文](contracts-v0.1.zh-CN.md)
 
 This page maintains the author-contract inventory for product v0.1. Extension API is **5.30.0**. Source, schemas and declared package exports define current behavior; pin the source revision. This inventory is not a release or a deployment acceptance report. Record release results with version-matched CI and acceptance evidence.
 
-Tools may declare volatility, reread cost and protected `evidenceFields` in `ToolMeta.resultPolicy`. Compaction engines can read session capabilities from `CompactionInput.contextPipeline`; omission selects legacy behavior. The optional `ToolContext.refReader` binds reads to the Host caller. A policy declaration grants no read authority.
+Tools may declare volatility, reread cost and protected `evidenceFields` in `ToolMeta.resultPolicy`. The optional `ToolContext.refReader` binds reads to the Host caller. A policy declaration grants no read authority.
 
 Typed sessions save the admitted result policy on the physical tool call. The `deliveredBytes` field on a result records its charged wire and media cost, including error results. A call without a saved policy uses transient volatility and unavailable reread cost during recovery. A private selection authorizes only its approved bytes. Core reserves reply frames for the whole batch before recording its calls. A tool image stays private until its reviewed delivery decision commits with the effect settlement. Recovery promotes each committed image independently and records successful delivery in the originating lane. Historical tool result links require independent delivery evidence. Explicit file deliveries carry their own storage registration.
 

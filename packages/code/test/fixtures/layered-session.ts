@@ -5,7 +5,7 @@ export async function layeredSession(options: Parameters<typeof openSession>[0])
   const pins = {
     assembly: 'layered',
     results: 'typed',
-    summary: 'structured-sync',
+    summary: 'legacy',
     refs: 'scoped-v1',
   } as const
   try {

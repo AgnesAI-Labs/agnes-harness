@@ -32,7 +32,7 @@ it('reads an independently registered public copy while identical private bytes 
     results: 'typed',
     assembly: 'layered',
     refs: 'scoped-v1',
-    summary: 'structured-sync',
+    summary: 'legacy',
   } as const
   const log = await SessionLogImpl.open({
     storage,

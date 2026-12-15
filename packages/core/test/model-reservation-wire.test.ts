@@ -2,13 +2,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createProvider, getApiKeyProvider, NullContractStore, PARSER_VERSION, PiAdapter } from '@agnes/ai'
+import { createProvider, NullContractStore, PARSER_VERSION, PiAdapter } from '@agnes/ai'
 import { fakeModel } from '@agnes/ai/testkit'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { ReserveRequest } from '@agnes/extension-api'
 import { createProductionImageInputTokenFallback } from '@agnes/host'
-import { startWireCapture } from '@agnes/host/testkit'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { Provider } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
@@ -16,8 +15,6 @@ import { createSideCallPort } from '../src/loop/side-call.js'
 import { sideCallRequests } from '../src/loop/side-call-request.js'
 import { createSideCallEffectPort } from '../src/orchestrator/side-call-effect-port.js'
 import { executeSideCall } from '../src/orchestrator/side-call-executor.js'
-import { CompactionRunner } from '../src/step/compaction-runner.js'
-import { fixture as structuredSession } from './helpers/context-pipeline.js'
 import { actor, openSession } from './helpers/open-session.js'
 
 const png = {
@@ -412,7 +409,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
               ...(session.d.log.contextIdentity
                 ? { incarnation: session.d.log.contextIdentity.incarnation }
                 : {}),
-              writerEpoch: session.contextWriter.writerEpoch,
+              writerEpoch: session.writerEpoch,
             },
             { ignorable: true },
           ),
@@ -544,179 +541,3 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
-
-it.each(['structured-sync', 'structured-async'] as const)(
-  'commits %s with a real Pi count in a 2048-token window',
-  async (summary) => {
-    const api = summary === 'structured-sync' ? 'openai-responses' : 'openai-completions'
-    const doc = '这批设备已经完成巡检。'.repeat(620)
-    const replies = ['已收到。', '巡检已经完成。[2]', '已完成巡检。']
-    const server = await startWireCapture(() => ({ text: replies.shift() ?? 'unexpected' }))
-    try {
-      const route = 'default'
-      const baseUrl = server.baseUrl(api)
-      const model = fakeModel({ id: 'm', route, api, baseUrl, maxTokens: 512, contextWindow: 32000 })
-      const provider = createProvider({
-        adapters: [
-          new PiAdapter({
-            manualRoutes: [{ route, api, baseUrl, models: [model], credentialRef: 'secret://fixture/model' }],
-            maxRetries: 0,
-          }),
-        ],
-        routes: { primary: { route, model: 'm' }, compaction: { route, model: 'm' } },
-        contract: new NullContractStore(),
-        clock: Date.now,
-        secrets: () => 'loopback',
-        pricing: { creditsPerUsd: 1 },
-      })
-      const { session, log } = await structuredSession([], {
-        summary,
-        deps: {
-          provider,
-          contract: { contract_id: null, parser_version: PARSER_VERSION },
-          compaction: new CompactionRunner({
-            async plan(payload) {
-              const nodes = payload.getSurface()
-              return {
-                keepFromSeq: nodes.at(-1)!.seq,
-                summarizeRange: [nodes[0]!.seq, nodes.at(-2)!.seq],
-                maxTokens: 300,
-                prompts: { system: '写中文摘要并引用来源。', history: '总结巡检记录。' },
-                details: { readFiles: [], modifiedFiles: [] },
-              }
-            },
-            onCompact: async () => {},
-          }),
-        },
-      })
-      const run = () => session.run({ until: 'turn-end', signal: new AbortController().signal })
-      session.preset.model.maxTokens = 256
-      await session.enqueue('next-turn', {
-        actor,
-        content: [
-          { type: 'text', text: '请阅读巡检记录。' },
-          {
-            type: 'text',
-            text: doc,
-            reference: {
-              source: 'session',
-              id: 'inspection',
-              label: '巡检记录',
-              hash: sha256Hex(doc),
-              truncated: false,
-            },
-          },
-        ],
-      })
-      const seed = await run()
-      expect(seed, JSON.stringify(seed)).toMatchObject({ reason: 'completed' })
-      session.preset.model.contextWindow = { primary: 2048, compaction: 32000 }
-      session.preset.compaction.reserveTokens = 512
-      session.preset.compaction.keepRecentTokens = 1
-      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: '巡检结果是什么？' }] })
-      const outcome = await run()
-      const failures = await log.scan({ type: 'x/core/compaction-failed', limit: 10 })
-      expect(failures.map((e) => e.data)).toEqual([])
-      expect(outcome).toMatchObject({ reason: 'completed' })
-      const [commit] = await log.scan({ type: 'x/core/context-summary', limit: 1 })
-      expect(commit?.data).toMatchObject({
-        summary: { schema: 'agh.summary/1' },
-        primaryProjection: { modelSnapshot: expect.stringMatching(/^pi-local-v1:/) },
-      })
-      expect(server.requests).toHaveLength(3)
-      expect(server.requests[1]!.raw).toContain(doc)
-      expect(server.requests[2]!.raw).toContain('巡检已经完成')
-      expect(server.requests[2]!.raw).not.toContain(doc)
-    } finally {
-      await server.close()
-    }
-  },
-)
-
-it.each(['implicit', 'explicit', 'image', 'image reserved', 'image contract', 'image prompt default'])(
-  'admits the exact final wire on a structured primary (%s)',
-  async (mode) => {
-    const server = await startWireCapture(() => ({ text: 'ok' }))
-    try {
-      const api = 'openai-completions',
-        baseUrl = server.baseUrl(api),
-        route = 'default'
-      const image = mode.startsWith('image')
-      const huggingface = getApiKeyProvider('huggingface')!
-      const record = image
-        ? fakeModel({
-            id: 'vision',
-            route,
-            input: ['text', 'image'],
-            contextWindow: 8192,
-            maxTokens: 8192,
-            cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 },
-            inputLimits: { maxRequestBytes: 1_048_576 },
-            ...(mode === 'image contract' ? { contract_id: 'fixture@1' } : {}),
-            ...(mode === 'image prompt default'
-              ? { compat: { chatTemplateKwargs: { instruction: 'extra prompt' } } }
-              : {}),
-          })
-        : (await huggingface.createAdapter({ modelIds: ['meta-llama/Llama-3.2-3B-Instruct'] })).models(
-            'huggingface',
-          )[0]!
-      if (!image) expect(record).toMatchObject({ contextWindow: 131072, maxTokens: 131072 })
-      const model = { ...record, route, baseUrl }
-      const provider = createProvider({
-        adapters: [
-          new PiAdapter({
-            manualRoutes: [{ route, api, baseUrl, models: [model], credentialRef: 'secret://test/key' }],
-            maxRetries: 0,
-          }),
-        ],
-        routes: { primary: { route, model: model.id } },
-        contract: model.contract_id
-          ? {
-              prefixHash: () => sha256Hex('image policy'),
-              prefixBytes: () => Buffer.from('image policy'),
-              tools: () => [],
-              syntax: () => ({ toolCallFormats: ['native'] }),
-            }
-          : new NullContractStore(),
-        clock: Date.now,
-        secrets: () => 'loopback',
-        ...(mode === 'image reserved' ? { pricing: { creditsPerUsd: 1 } } : {}),
-      })
-      const preset = presetDefaults()
-      preset.model.id.primary = model.id
-      if (mode === 'image reserved') preset.treeBudgetCredits = 1
-      if (image || mode === 'explicit') preset.model.maxTokens = image ? 128 : 131072
-      const { session } = await structuredSession([], {
-        deps: {
-          provider,
-          preset,
-          imageInputTokenFallback: createProductionImageInputTokenFallback(),
-          contract: { contract_id: model.contract_id, parser_version: PARSER_VERSION },
-        },
-      })
-      await session.enqueue('next-turn', {
-        actor,
-        content: image ? [png] : [{ type: 'text', text: 'Hello' }],
-      })
-      await session.acceptInput()
-      const allowed = mode === 'implicit' || mode === 'image' || mode === 'image reserved'
-      expect(await session.runInference()).toMatchObject(
-        allowed ? { phase: 'checkpoint' } : { phase: 'terminal', reason: 'budget' },
-      )
-      expect(server.requests).toHaveLength(allowed ? 1 : 0)
-      if (allowed) {
-        const body = server.requests[0]!.body as { max_tokens?: number; max_completion_tokens?: number }
-        const cap = body.max_tokens ?? body.max_completion_tokens
-        if (image) {
-          expect(cap).toBe(128)
-          expect(server.requests[0]!.raw).toContain(png.data)
-        } else {
-          expect(cap).toBeGreaterThan(0)
-          expect(cap).toBeLessThan(131072)
-        }
-      }
-    } finally {
-      await server.close()
-    }
-  },
-)

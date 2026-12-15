@@ -1,9 +1,7 @@
-import { ticketId } from '@agnes/core-common/context-pipeline'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
-import type { RequestBody } from '@agnes/protocol'
 import type { SessionImpl } from '../../step/session.js'
-import type { SummaryFailure, SummarySegment } from './compaction-summary.js'
+import type { SummaryFailure } from './compaction-summary.js'
 
 const CONFIG_CODES = new Set([
   'AUTH',
@@ -28,45 +26,23 @@ export function classify(code: string | undefined, retryable: boolean, message?:
 }
 
 /** A throw is treated as transport trouble unless it names a code that says otherwise. */
-export function thrownFailure(error: unknown): [kind: SummaryFailure, why: string, disposition: string] {
+export function thrownFailure(error: unknown): [kind: SummaryFailure, why: string] {
   const raw = (error as { code?: unknown } | null)?.code
   const code = typeof raw === 'string' && /^[A-Z0-9_]{1,32}$/.test(raw) ? raw : undefined
   return [
     code === 'E_BUDGET' ? 'budget' : classify(code, true, error instanceof Error ? error.message : undefined),
     code ? `summary provider error ${code}` : 'summary transport failed',
-    code === 'E_BUDGET'
-      ? 'budget'
-      : code === 'E_ENVELOPE' || code === 'E_CAS'
-        ? 'dispatch-refused'
-        : 'transport-error',
   ]
 }
 
 /** Writes the summary request's effect intent and adds the effect to the running compaction phase. */
 export async function recordSummaryIntent(
   s: SessionImpl,
-  segment: SummarySegment,
   effect: ReturnType<SessionImpl['effects']['start']>,
-  wire: RequestBody,
   op: OpStateObj,
   signal: AbortSignal,
 ) {
-  const intent = segment.paid
-    ? [
-        effect.intent,
-        s.ev(
-          'x/core/compaction-intent',
-          {
-            ...segment.paid,
-            effectId: effect.effectId,
-            ticketId: ticketId(segment.issued!.plan.ticket),
-            requestHash: wire.derivedHash,
-          },
-          { ignorable: true },
-        ),
-      ]
-    : [effect.intent]
-  await s.transition(intent, (current) => {
+  await s.transition([effect.intent], (current) => {
     if (
       !current ||
       current.phase.kind !== 'compaction' ||

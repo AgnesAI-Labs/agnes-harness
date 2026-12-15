@@ -7,14 +7,11 @@ import { createContextAppendAuthority } from '@agnes/core-ledger'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import { type Provider, type RequestBody, sha256Hex } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
-import { bindChildLifecycle, revokeChildLifecycle } from '../src/child/lifecycle.js'
 import { prepareInferenceRequest } from '../src/execution/turn/inference.js'
 import { type ContextPorts, freezeContextHistory } from '../src/request/context-history.js'
 import { bindPreparedWire, bindWire, invalidateContext } from '../src/request/context-send.js'
 import { toProviderRequest } from '../src/request/to-provider.js'
 import { calibrationFingerprint } from '../src/step/calibrate.js'
-import { contextConfigHash } from '../src/step/context-writer.js'
-import { FailureReceipts } from '../src/step/run-failure.js'
 import type { SessionImpl } from '../src/step/session.js'
 import { fakeProvider, offlinePricing, textTurn } from './helpers/fake-provider.js'
 import { actor, openSession } from './helpers/open-session.js'
@@ -103,7 +100,7 @@ async function countedSession(
   const contextPipeline = {
     assembly: 'layered',
     results: 'typed',
-    summary: 'structured-sync',
+    summary: 'legacy',
     refs: 'scoped-v1',
   } as const
   const preset = presetDefaults()
@@ -393,80 +390,3 @@ it('counts the branded wire on its selected route only while the send authorizat
   body = { ...body }
   await expect(count(await bind(), options)).resolves.toEqual({ source: 'unsupported' })
 })
-
-it.each(['failure', 'parent'] as const)(
-  'revokes a live writer and wakes waiters synchronously on %s abort',
-  async (path) => {
-    const provider = fakeProvider([])
-    const { session: parent, storage } = await openSession({ provider, key: 'parent' })
-    sessions.push(parent)
-    let target = parent
-    if (path === 'parent') {
-      await storage.ensureRootScope('parent', 10000n)
-      const admitted = await storage.createDelegatedChild({
-        childKey: 'child',
-        parentKey: 'parent',
-        boundarySeq: 0,
-        creationId: 'c',
-        kind: 'spawn',
-        rootTaskId: 'parent',
-        runtimeOwnerSessionKey: 'parent',
-        generationDepth: 1,
-        generationLimit: 2,
-        maxFanOut: 4,
-        inputHash: 'f'.repeat(64),
-        inputText: 'work',
-        cwd: '/w',
-        actorId: 'test',
-        isolation: 'shared',
-        workspaceId: 'w',
-        treeCapMicro: 10000n,
-        childCapMicro: null,
-        writerRunId: 'child-run',
-        fresh: true,
-      })
-      expect(admitted.status).toBe('created')
-      target = (await openSession({ provider, storage, key: 'child', writerRunId: 'child-run' })).session
-      sessions.push(target)
-      await bindChildLifecycle(target, parent)
-    }
-    const s = target,
-      revision = s.contextAbortRevision
-    s.contextWriter.observeAuthority('epoch', () => true)
-    const { ticket } = s.contextWriter.issue(
-      { mode: 'async', language: 'en', required: [], maxSummaryTokens: 3 },
-      {
-        session: s.key,
-        incarnation: '',
-        lane: s.lane,
-        baseUpto: s.lastSeq,
-        range: { startSeq: 1, endSeq: 1 },
-        baseGeneration: s.d.surface.replaceGeneration,
-        writerEpoch: s.contextWriter.writerEpoch,
-        sourceHash: 'hash',
-        authEpoch: 'epoch',
-        configHash: contextConfigHash(s),
-        abortRevision: revision,
-        admittedInputStamp: s.admittedInputStamp,
-      },
-      'job',
-    )
-    s.contextWriter.assertCurrent(ticket)
-    const order: string[] = []
-    const detach = s.onCancelled(() => {
-      order.push('cancelled-' + s.contextAbortRevision)
-      try {
-        s.contextWriter.assertCurrent(ticket)
-      } catch {
-        order.push('revoked')
-      }
-    })
-    s.ac.signal.addEventListener('abort', () => order.push('signal'))
-    const drained =
-      path === 'failure' ? new FailureReceipts().drain(s, false) : revokeChildLifecycle(parent, 'closed')
-    expect(order).toEqual(['cancelled-' + (revision + 1), 'revoked', 'signal'])
-    if (path === 'parent') expect(s.ac.signal.reason).toBe('closed')
-    detach()
-    await drained
-  },
-)

@@ -136,7 +136,7 @@
           "properties": {
             "assembly": { "enum": ["legacy", "layered"] },
             "results": { "enum": ["legacy", "typed"] },
-            "summary": { "enum": ["legacy", "structured-sync", "structured-async"] },
+            "summary": { "const": "legacy" },
             "refs": { "const": "scoped-v1" }
           }
         }

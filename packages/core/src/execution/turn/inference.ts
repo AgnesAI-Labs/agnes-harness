@@ -59,7 +59,6 @@ import {
   treePermitOf,
 } from '../../child/runtime-budget.js'
 import type { RuntimePromptPreload } from '../../kernel.js'
-import { measuredPrimaryCount } from '../../loop/background-primary-wire.js'
 import { beforeLoopModelRequest, loopEventContext } from '../../loop/events.js'
 import { loopRequestHistory, loopTailNote, withLoopSampling } from '../../loop/request-options.js'
 import type { Contribution, Merged } from '../../request/contribute.js'
@@ -80,9 +79,8 @@ import {
   withExperienceRows,
 } from '../../request/experience.js'
 import { experienceForRequest } from '../../request/experience-room.js'
-import { fitsPrimaryBounds, inputBound, primaryOutputLimit } from '../../request/model-limits.js'
+import { fitsPrimaryBounds, inputBound } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
-import { primaryRecount, verifyProjectedPrimary } from '../../request/projected-primary.js'
 import { orderContextEntries } from '../../request/session-context.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { attemptProviderCount, countCalibration, type ProviderCountAttempt } from '../../step/calibrate.js'
@@ -93,13 +91,7 @@ import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
 import { ModelExecution } from '../model-execution.js'
 import { coreContextEntries, hookedContextEntries } from './context-entries.js'
-import {
-  beforePrimaryStep,
-  builtinBudgetPreflight,
-  checkStrictPrimarySend,
-  contextBudgetError,
-  contextWindowFor,
-} from './gate.js'
+import { beforePrimaryStep, builtinBudgetPreflight, contextBudgetError, contextWindowFor } from './gate.js'
 import { hostImageMeasurement, measureImageInput, wireImageCount } from './image-input-bound.js'
 import {
   admittedInputTokens,
@@ -457,7 +449,6 @@ export async function prepareInferenceRequest(
   )
   // A loop's own message list is not the conversation the entries are compared against.
   if (options.messages) merged.entries = []
-  const identity = s.d.log.contextIdentity
   const { surface, imageIndices, requiredImageSeqs, omittedThrough } = await attachmentSurface(
     s,
     loopRequestHistory(s, merged, options),
@@ -548,10 +539,7 @@ export async function prepareInferenceRequest(
       out.header.attachmentImagesOmittedThrough ?? 0,
       omittedThrough,
     )
-  const outputLimit =
-    identity && identity.metadata.contextPipeline.summary !== 'legacy'
-      ? primaryOutputLimit(s.preset.model.maxTokens, inlineImageModel)
-      : s.preset.model.maxTokens
+  const outputLimit = s.preset.model.maxTokens
   if (slot === 'primary' && outputLimit !== undefined) {
     const { request, derivedHash } = remintRequestWithMaxTokens(out.request, out.media, outputLimit)
     out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
@@ -639,9 +627,7 @@ export async function admitInferenceRequest(
     const overCap = await preparedWireOverCap(s, cap, estimate, target.model)
     if (overCap) return overCap
   }
-  const strictBounds =
-    typeof s.d.provider.catalogPricing === 'function' ||
-    (!!s.d.log.contextIdentity && s.d.log.contextIdentity.metadata.contextPipeline.summary !== 'legacy')
+  const strictBounds = typeof s.d.provider.catalogPricing === 'function'
   const pricedWire = !!s.d.provider.catalogPricing?.(target.route, target.model)
   const requested = requestedOutputLimit(initial.request, wire)
   if (treeApplies || pricedWire) {
@@ -651,7 +637,7 @@ export async function admitInferenceRequest(
     }
     if (record) wire = remint(record.maxTokens)
   }
-  let earlyCount: ProviderCountAttempt | undefined = measuredPrimaryCount(s, wire)
+  let earlyCount: ProviderCountAttempt | undefined
   const hostImages = hostImageMeasurement(s, out.header.media, estimate)
   const imageCount = wireImageCount(wire)
   let imageInputTokens: number | undefined
@@ -788,24 +774,13 @@ export async function admitInferenceRequest(
     await releaseTreeReservation(s, owner)
     return finishAborted(s)
   }
-  let projection: Awaited<ReturnType<typeof verifyProjectedPrimary>>
-  try {
-    checkStrictPrimarySend(s, wire, initial.notes)
-    projection = await verifyProjectedPrimary(s, wire, initial, cal.attempt ?? earlyCount, hostImages.tokens)
-  } catch (error) {
-    await releaseTreeReservation(s, owner)
-    if (!(error instanceof CoreError && error.code === 'E_BUDGET')) throw error
-    await s.endTurn('budget')
-    return { phase: 'terminal', reason: 'budget' }
-  }
   admittedAssembly(initial, out)
   bindToolAvailability(initial, wire)
-  bindPreparedWire(wire, initial, projection?.check)
+  bindPreparedWire(wire, initial)
   bindPrimaryPermit(owner, wire)
   return {
     output: out,
     wire,
-    ...(projection ? { window: projection.window } : {}),
     ...(imageCount ? { inputTokens: admittedInputTokens(wire, earlyCount) } : {}),
     calibration: cal,
   }
@@ -883,7 +858,6 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   await releaseTreeReservationOnError(s, wire, () =>
     recordRequestComposition(s, out, wire, step, actionBinding(preparedOutput)),
   )
-  const retained = primaryRecount(s)
   const offered = new Set(wire.tools.map((tool) => tool.name))
   const started = await releaseTreeReservationOnError(s, wire, () =>
     commitInferenceDispatch(s, op, t, out, wire, cal, preparedOutput.stamp, revision, step, attempt, slot),
@@ -1297,9 +1271,6 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
             { latestAssistantSeq: assistantSeq },
           )
     })
-    // The receipt belongs to this committed answer, never to a continuation or a tool exchange.
-    const answered = complete && !action && !empty && calls.length === 0
-    if (answered && retained?.useOutputLimitOnly && measured?.withinLimits) retained.answeredAt = s.opSeq()
     if (planned.length && usesLayeredAssembly(s))
       rememberToolStep(t, wire, effect.effectId, step, effectIntentSeq)
     return {

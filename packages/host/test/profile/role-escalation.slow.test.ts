@@ -67,7 +67,7 @@ it('keeps an adopted role’s fresh ledger separate from a structured parent', a
   const contextPipeline = {
     assembly: 'layered',
     results: 'typed',
-    summary: 'structured-sync',
+    summary: 'legacy',
     refs: 'scoped-v1',
   } as const
   const f = await setupRoleEscalation(

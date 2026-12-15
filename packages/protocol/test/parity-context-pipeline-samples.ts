@@ -33,7 +33,7 @@ const summary = {
   refTable: [{ source: 0, provisionalId: 0, ref: 'r1.1.1' }],
   coverage: { status: 'complete-for-range', omittedSources: [], gaps: [] },
 }
-const pins = { assembly: 'layered', results: 'typed', summary: 'structured-sync', refs: 'scoped-v1' }
+const pins = { assembly: 'layered', results: 'typed', summary: 'legacy', refs: 'scoped-v1' }
 const diag = {
   v: 1,
   session: 'session',

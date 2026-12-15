@@ -1,4 +1,5 @@
 import { DEFAULT_CONTEXT_PIPELINE_PINS } from '@agnes/core-common/context-pipeline'
+import { defaultIds } from '@agnes/core-common/ids'
 import { LEGACY_LOOP } from '@agnes/core-common/loop/registry'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStateObj, opMark, withPhase } from '@agnes/core-common/step/op-state'
@@ -126,13 +127,10 @@ import { turnWaitEvent } from '../execution/turn-wait.js'
 // A type-only import, erased at compile time, so it is not a runtime cycle back to the kernel.
 import type { CoreDiagName, SessionOptions } from '../kernel.js'
 import { Listeners } from '../listeners.js'
-import { releaseAbandonedTakeover } from '../loop/background-takeover-hold.js'
 import { LoopChildren } from '../loop/children.js'
 import { SessionControls } from '../loop/controls.js'
 import { type CoreLoopEventRegistry, LoopEventRegistry } from '../loop/events.js'
-import { scheduleReceiptReplay } from '../loop/late-receipt.js'
 import { drivenOutcome, isAdmissionEnding, publicOutcome, shouldStopLoop } from '../loop/outcome.js'
-import { bindPrimaryResend } from '../loop/overflow-recovery.js'
 import { createLoopContext, disposeLoopContext } from '../loop/ports.js'
 import { settleSideCalls } from '../loop/side-call-receipts.js'
 import { recoverModelReservations } from '../loop/side-reservation.js'
@@ -168,7 +166,6 @@ import type {
 import type { HumanAnswerCommand, HumanAnswerContext } from './approval-callback.js'
 import { restoreSessionGrants } from './approval-grants.js'
 import { runCompaction } from './compaction.js'
-import { SessionCompactionWriter } from './context-writer.js'
 import {
   type AbortResult,
   abortSession,
@@ -762,7 +759,6 @@ export class SessionImpl {
   }
   private revokeRunAuthority() {
     this.abortRevision++
-    this.contextWriter.revoke()
     this.listeners.cancelled.emit()
   }
   abortRun(reason?: unknown) {
@@ -771,11 +767,11 @@ export class SessionImpl {
   }
   readonly admissionListeners = new Set<() => void>()
   latestAdmissionSeq = 0
-  catchUpSummaryReceipts?: (requireRecovery?: boolean) => Promise<void>
   admissionHistoryReady?: Promise<void>
   restoringAdmissions = false
   admittedInputStamp = 0
-  readonly contextWriter = new SessionCompactionWriter(this)
+  /** Names this open of the lane as the owner of the reservations it makes. */
+  readonly writerEpoch = defaultIds().nonce()
   ac = new AbortController()
   /** `close()` is final, so a closed session must not be handed a fresh signal by the next `run()`. */
   private closing = false
@@ -841,12 +837,7 @@ export class SessionImpl {
       ...deps,
       ...(deps.log.contextIdentity || deps.resolveAuthSnapshot
         ? {
-            provider: contextProvider(
-              deps.provider,
-              this.envelopeCache,
-              () => bindPrimaryResend(this),
-              () => this.catchUpSummaryReceipts?.(),
-            ),
+            provider: contextProvider(deps.provider, this.envelopeCache),
           }
         : {}),
       get actor() {
@@ -1147,12 +1138,9 @@ export class SessionImpl {
       if (!this.initialModelSettingsRestored)
         this.restoreInitialModelSettings(this.state.session.modelSettings)
       await recoverModelReservations(this)
-      scheduleReceiptReplay(this)
       await recoverResultImages(this)
       await this.restoreYolo()
       await this.restoreGrants()
-      if (this.d.log.contextIdentity?.metadata.contextPipeline.summary === 'structured-async')
-        await releaseAbandonedTakeover(this)
       await this.initializeLoop(this.d.loopResume ?? true)
       return
     }
@@ -1211,7 +1199,6 @@ export class SessionImpl {
         },
       },
     ])
-    scheduleReceiptReplay(this)
     this.restoreInitialModelSettings(modelSettings)
     await this.initializeLoop()
   }
@@ -1478,7 +1465,6 @@ export class SessionImpl {
       return result.seqs
     }).catch((error: unknown) => finishStoppedAdmission(this, turnNumber, error))
     if (!seqs) return this.lastSeq
-    await releaseAbandonedTakeover(this)
     await notifyCommittedTurnHook(this, { turn: turnNumber, reason, endSeq: seqs[seqs.length - 1] as number })
     this.turnEndError = extra.error
     // Between turns: a proposed refinement is applied now, before any queued input opens a turn.
@@ -2518,7 +2504,6 @@ export class SessionImpl {
   }
 
   private async guardProjection(): Promise<void> {
-    await this.catchUpSummaryReceipts?.()
     // A history that failed verification is refused as such, so a client can say why.
     this.d.log.sealCheck()
     if (this.closingOrClosed || this.d.log.isClosed) throw new CoreError('E_CLOSED', 'session closed')

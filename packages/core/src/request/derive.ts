@@ -575,9 +575,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   if (quote && !input.surface.includes(quote.node))
     throw new CoreError('E_ENVELOPE', 'summary quote must name a node in its own history')
   const quotedTrigger = quote
-    ? quote.node.event.trust === 'untrusted' ||
-      historyEvidence(quote.node.event) ||
-      (quote.node.kind === 'summary' && input.history?.rows.get(quote.node.seq)?.structured)
+    ? quote.node.event.trust === 'untrusted' || historyEvidence(quote.node.event)
       ? wrapUntrusted(quote.node, input.envelopeNonceFor(quote.node.seq) ?? input.nonce, quote.text, -1)
       : sanitize(quote.text)
     : undefined

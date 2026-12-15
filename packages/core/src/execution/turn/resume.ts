@@ -4,10 +4,7 @@ import { isNestedCall } from '@agnes/core-ledger'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { EffectNode } from '@agnes/core-ledger/reduce/state'
 import { reconcileInferenceTreeCost } from '../../child/recovered-spend.js'
-import { releaseAbandonedTakeover } from '../../loop/background-takeover-hold.js'
-import { spentOverflowResend } from '../../loop/overflow-recovery.js'
 import { anySideCallInFlight, settleSideCalls } from '../../loop/side-call-receipts.js'
-import { paidEffectsSince } from '../../orchestrator/context-paid-attempt.js'
 import { closeTurn } from '../../step/control.js'
 import type { SessionImpl } from '../../step/session.js'
 import { requestTimeout } from '../../step/time-limit.js'
@@ -82,11 +79,7 @@ async function recoverInference(
     )
     return 'error'
   }
-  if (
-    attempt !== undefined &&
-    attempt + 1 < s.preset.model.retry.maxAttempts &&
-    !(await spentOverflowResend(s, cur.meta.triggerSeq, root.intentSeq))
-  ) {
+  if (attempt !== undefined && attempt + 1 < s.preset.model.retry.maxAttempts) {
     await s.transition(
       [
         cost,
@@ -167,12 +160,11 @@ export async function resumeSession(s: SessionImpl, o: { mode?: ResumeMode } = {
       continue
     }
     if (root.kind === 'compaction') {
-      const outcome = (await paidEffectsSince(s, root.intentSeq)).has(root.effectId) ? 'unknown' : 'error'
+      const outcome = 'error'
       await s.transition(
         [s.ev('effect/settled', { effectId: root.effectId, outcome })],
         cur.phase.kind === 'compaction' ? withPhase(cur, cur.phase.resumeAfter as OpStateObj['phase']) : cur,
       )
-      if (outcome === 'error') await releaseAbandonedTakeover(s)
       await s.diag('compaction-failed', { effectId: root.effectId, reason: 'interrupted' })
       actions.push({ effectId: root.effectId, action: outcome })
       continue
@@ -248,7 +240,7 @@ export async function closeInterrupted(
       )
   }
   for (const root of s.pendingEffects()) await readCosts(root)
-  settle(sideCallRows, inferenceCosts, await paidEffectsSince(s, op.meta.triggerSeq))
+  settle(sideCallRows, inferenceCosts)
   // Nothing reads a result once the session closes. A nested call closed as unknown gets the
   // unknown note; an outer one, the nested calls that had already written under it. The closers in
   // `events` are not on the ledger yet, so the list holds only nested calls that settled before.

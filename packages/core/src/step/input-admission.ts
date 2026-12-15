@@ -28,7 +28,6 @@ export function observeInputAdmission(s: SessionImpl) {
     seen.add(id)
     s.latestAdmissionSeq = Math.max(s.latestAdmissionSeq, seq)
     s.admittedInputStamp++
-    s.contextWriter.revoke()
     for (const wake of s.admissionListeners) wake()
   }
   if (cut > 0) {

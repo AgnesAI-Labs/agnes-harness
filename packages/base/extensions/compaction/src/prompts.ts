@@ -44,14 +44,3 @@ export function buildPrompts(options: {
   const history = options.inProgressTail ? `${template}\n${IN_PROGRESS_NOTE}` : template
   return options.hasPrefix ? { system, history, prefix: PREFIX_TEMPLATE } : { system, history }
 }
-
-export function structuredPrompts(language: 'zh' | 'en', instructions?: string): CompactionPlan['prompts'] {
-  const zh = language === 'zh'
-  const system = zh
-    ? '为接手的人写简短记录。保留否定、例外和不确定性，区分请求、计划、已经发生的操作和经过核实的结果。'
-    : 'Write concise handover notes. Preserve negations, exceptions and uncertainty. Distinguish requests and plans from actions taken and verified results.'
-  const history = zh
-    ? '仅记录接手人还需要知道的变化与证据。有更正时写明原决定及覆盖它的新决定。区分本轮回复要求与持续有效的规则。略去收悉、重复内容和运行时提示。'
-    : 'Record changes and evidence still needed by the next reader. Identify what later corrections supersede. Separate one-turn instructions from lasting constraints. Omit acknowledgments, repetitions and runtime notices.'
-  return { system: instructions ? system + '\n' + instructions : system, history }
-}

@@ -17,7 +17,7 @@ import { ev } from '../../../host/test/adapters/events.js'
 import { openConfiguredPersistence } from '../../src/adapters/storage-provider.js'
 import { createSqliteStorage, type SqliteStorage } from '../../src/adapters/storage-sqlite.js'
 
-const pins = { assembly: 'layered', summary: 'structured-sync', results: 'typed', refs: 'scoped-v1' } as const
+const pins = { assembly: 'layered', summary: 'legacy', results: 'typed', refs: 'scoped-v1' } as const
 const ids = defaultIds()
 let storage: SqliteStorage, dir: string
 const logs: SessionLogImpl[] = []

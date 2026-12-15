@@ -96,12 +96,7 @@ export function selectRenderEpoch(cache: Cache, authEpoch: string, sendEpoch: st
 
 /** Protect all consumers of the session provider, including extension paths that
  * do not yet know how to freeze history. Such a call has no bound wire. */
-export function contextProvider(
-  provider: Provider,
-  consumer: ContextHistory['consumer'],
-  bindPrimary?: () => ((attemptId: string) => Promise<void | (() => void)>) | undefined,
-  catchUpReceipts?: () => Promise<void> | undefined,
-): Provider {
+export function contextProvider(provider: Provider, consumer: ContextHistory['consumer']): Provider {
   providers.set(consumer, provider)
   function bound(wire: RequestBody) {
     const binding = epochs.get(consumer)?.wires.get(wire)
@@ -142,16 +137,13 @@ export function contextProvider(
       return (wire: RequestBody, options: SendOptions) => {
         const binding = bound(wire)
         if (!target.physicalSendGate) denied()
-        const authorizePrimary = primaryWires.has(wire) ? bindPrimary?.() : undefined
         const beforePhysicalSend: NonNullable<SendOptions['beforePhysicalSend']> = async (
           attempt,
           transport,
         ) => {
           if (attempt.route !== wire.route || attempt.model !== wire.model) denied()
-          await catchUpReceipts?.()
           const auth = await Promise.all(binding.histories.map((history) => history.beforeSend(attempt)))
           for (const verify of binding.checks) verify()
-          const primary = await authorizePrimary?.(attempt.attemptId)
           const caller = await options.beforePhysicalSend?.(attempt, transport)
           const check = () => {
             if (
@@ -160,7 +152,6 @@ export function contextProvider(
               epochs.get(consumer)?.wires.get(wire) !== binding
             )
               denied()
-            if (primary) primary()
             for (const verify of auth) verify?.()
             for (const verify of binding.checks) verify()
             options.signal.throwIfAborted()

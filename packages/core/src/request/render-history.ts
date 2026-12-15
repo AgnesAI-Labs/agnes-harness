@@ -15,7 +15,7 @@ import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
 import { inheritRenderedImage } from './legacy-image-surface.js'
 import type { RequestMessage } from './mint.js'
-import { historyEvidence, structuredBlocks } from './structured-history.js'
+import { historyEvidence } from './structured-history.js'
 
 type Block = Record<string, unknown>
 export const blocksOf = (v: unknown): Block[] => (Array.isArray(v) ? (v as Block[]) : [])
@@ -121,13 +121,8 @@ export function toMessage(
   const memoizable = node.seq > 0
   const source = history?.rows.get(node.seq)
   if (history && node.seq > 0 && (!source || source.event.id !== node.event.id)) denied()
-  const replacement = source?.event.type === 'assistant/message' && typeof source.event.surfaceOp === 'object'
-  if (source?.structured && replacement && node.kind !== 'summary') denied()
   if (source && (source.event.trust !== node.event.trust || source.event.origin !== node.event.origin))
     denied()
-  const structured = node.kind === 'summary' && source?.structured
-  const companion = structured && history?.summaries.get(node.seq)
-  if (structured && (!companion || companion.replaceEventId !== node.event.id)) denied()
   history?.check()
   const memoKey = history
     ? canonicalJson([
@@ -136,26 +131,10 @@ export function toMessage(
         history.rendererPolicyHash,
         history.authEpoch,
         nonce,
-        sha256Hex(canonicalJson([node.event, companion || null])),
+        sha256Hex(canonicalJson([node.event, null])),
       ])
     : `${node.seq}\0${nonce}`
   const cached = memoizable ? envelopeCache.get(memoKey) : undefined
-  if (history && companion) {
-    const content =
-      cached?.map(({ text }) => ({ type: 'text' as const, text })) ??
-      structuredBlocks(
-        history,
-        node.seq - 1,
-        companion.summary as unknown as import('@agnes/core-common/context-pipeline').StructuredSummaryV1,
-        nonce,
-      )
-    if (!cached)
-      envelopeCache.set(
-        memoKey,
-        content.map((block) => ({ source: block.text, dataNote: false, text: block.text })),
-      )
-    return { role: 'assistant', seq: node.seq, content }
-  }
   const produced: { source: string; dataNote: boolean; text: string }[] = []
   // One region per wrapped block, numbered within the node, so no two envelopes in the request
   // carry the same id — see wrapUntrusted. The count and order are a function of the node's own

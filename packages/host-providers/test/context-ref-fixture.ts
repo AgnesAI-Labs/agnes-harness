@@ -13,7 +13,7 @@ export const pins = {
   refs: 'scoped-v1',
   results: 'typed',
   assembly: 'layered',
-  summary: 'structured-sync',
+  summary: 'legacy',
 } as const
 export const key = 'main-session',
   ref = 'r1.1.1',

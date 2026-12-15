@@ -23,10 +23,9 @@ import { bundledHistoryTool, historyToolKind } from '@agnes/protocol/bundled-his
 import { requestMediaRoute } from '../../orchestrator/request-media.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { sanitize, wrapNoteData } from '../../request/envelope.js'
-import { primaryOutputLimit } from '../../request/model-limits.js'
 import { textOf } from '../../request/render-history.js'
 import { historyEvidence } from '../../request/structured-history.js'
-import { resolvedModelInput, resolvedModelRecord } from '../../step/model-tools.js'
+import { resolvedModelInput } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import {
   compactionSettingsFor,
@@ -203,13 +202,7 @@ function retentionBudget(s: SessionImpl, toolUseId: string, measured?: ReceiptWi
     )
       return
     const target = { route: model.route, model: model.id }
-    const summary = s.d.log.contextIdentity?.metadata.contextPipeline.summary
-    const record =
-      (summary === 'structured-sync' || summary === 'structured-async') &&
-      resolvedModelRecord(s.d.provider, target)
-    request = { header, ...target, outputLimit: record ? primaryOutputLimit(configured, record) : undefined }
-    if (record && measured?.header === header && measured.intent === sent.sourceEventSeqs[1])
-      request.measured = measured
+    request = { header, ...target, outputLimit: undefined }
     state.sent = request
   }
   const prepareBudget = async () => {

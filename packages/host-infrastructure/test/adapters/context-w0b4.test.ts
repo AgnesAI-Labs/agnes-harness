@@ -12,7 +12,7 @@ import { afterEach, assert, expect, it } from 'vitest'
 import { ev } from '../../../host/test/adapters/events.js'
 import { createSqliteStorage } from '../../src/adapters/storage-sqlite.js'
 
-const pins = { assembly: 'layered', summary: 'structured-sync', refs: 'scoped-v1', results: 'typed' } as const
+const pins = { assembly: 'layered', summary: 'legacy', refs: 'scoped-v1', results: 'typed' } as const
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()

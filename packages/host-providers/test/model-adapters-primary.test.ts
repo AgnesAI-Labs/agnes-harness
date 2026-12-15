@@ -148,7 +148,7 @@ it.each(scenarios)(
       )
       const pins = {
         assembly: 'layered',
-        summary: 'structured-sync',
+        summary: 'legacy',
         refs: 'scoped-v1',
         results: 'typed',
       } as const

@@ -13,7 +13,7 @@ import { record } from './side-call-session.js'
 export const pins = {
   assembly: 'layered',
   results: 'typed',
-  summary: 'structured-sync',
+  summary: 'legacy',
   refs: 'scoped-v1',
 } as const
 export const cleanup: (() => Promise<void>)[] = []
@@ -24,7 +24,7 @@ export async function fixture(
   scripts: Script[] = [textTurn('done')],
   options: {
     assembly?: 'legacy' | 'layered'
-    summary?: 'legacy' | 'structured-sync' | 'structured-async'
+    summary?: 'legacy'
     rawReason?: string
     missingUsage?: boolean
     cachedRead?: number
