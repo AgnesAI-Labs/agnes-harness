@@ -44,7 +44,7 @@ export function ModelRetryRow({
         </span>
       }
     >
-      {retry.attempts.map(({ attempt, delayMs, code, status }) => {
+      {retry.attempts.map(({ attempt, delayMs, code, status, message, requestId }) => {
         const cause = t(
           code === 'RATE_LIMIT'
             ? 'turn.retry.rateLimit'
@@ -60,6 +60,8 @@ export function ModelRetryRow({
               {t('turn.retry.delay', { delay: t('turn.duration.ms', { n: delayMs }) })}
             </div>
             <div>{t('turn.retry.reason', { reason })}</div>
+            {message && <div>{t('turn.error.providerNote', { note: message })}</div>}
+            {requestId && <div>{t('turn.retry.requestId', { requestId })}</div>}
           </div>
         )
       })}

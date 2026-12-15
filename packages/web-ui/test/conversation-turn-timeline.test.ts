@@ -489,7 +489,15 @@ describe('turn timeline', () => {
 
   it('groups model retries between tool steps and keeps the details open when the request settles', async () => {
     const read = tool('read', 'read', { path: 'intro' })
-    const first = { attempt: 1, maxRetries: 5, delayMs: 477, code: 'RATE_LIMIT' as const, status: 429 }
+    const first = {
+      attempt: 1,
+      maxRetries: 5,
+      delayMs: 477,
+      code: 'RATE_LIMIT' as const,
+      status: 429,
+      message: 'Rate limit exceeded',
+      requestId: 'req_example_1',
+    }
     const retry = {
       seq: seq++,
       effectId: 'request',
@@ -505,15 +513,18 @@ describe('turn timeline', () => {
     await click(toggle)
     expect(row?.textContent).toContain('477 毫秒')
     expect(row?.textContent).toContain('HTTP 429')
+    expect(row?.textContent).toContain('Rate limit exceeded')
+    expect(row?.textContent).toContain('req_example_1')
     const streaming = [...nodes, say('reply', '已恢复', { streaming: true, effectId: 'request' })]
     await render(streaming, turn(streaming, { modelRetries: [retry] }))
     expect(toggle?.textContent).toContain('已重试模型请求 (1/5)')
-    retry.attempts.push({ ...first, attempt: 2, delayMs: 1050 })
+    retry.attempts.push({ ...first, attempt: 2, delayMs: 1050, requestId: 'req_example_2' })
     await render(nodes, turn(nodes, { modelRetries: [{ ...retry, outcome: 'ok' }] }))
     expect(host.querySelectorAll('[data-testid="model-retry"]')).toHaveLength(1)
     expect(toggle?.getAttribute('aria-expanded')).toBe('true')
     expect(toggle?.textContent).toContain('已重试模型请求 (2/5)')
     expect(row?.textContent).toContain('1050 毫秒')
+    expect(row?.textContent).toContain('req_example_2')
     const write = wrapper('write')
     assert.exists(write)
     expect(row?.compareDocumentPosition(write)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)

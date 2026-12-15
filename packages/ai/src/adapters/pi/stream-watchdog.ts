@@ -1,6 +1,6 @@
 import type { ModelAdapterAttemptObservation } from '@agnes/extension-api'
-import type { AiErrorCode } from '@agnes/protocol'
-import type { AdapterStreamOptions } from '../../adapter.js'
+import type { ResponseMeta } from '@agnes/protocol'
+import type { AdapterStreamOptions, WireEvent } from '../../adapter.js'
 import { observeBounded } from '../../passive-observer.js'
 
 export function observeRetry(
@@ -8,11 +8,27 @@ export function observeRetry(
   attempt: number,
   maxRetries: number,
   delayMs: number,
-  code: AiErrorCode,
-  status?: number,
+  error: Extract<WireEvent, { type: 'error' }>,
+  { status, headers: responseHeaders }: ResponseMeta,
+  message?: string,
 ): void {
+  const headers: Record<string, string> = responseHeaders ?? {}
+  const requestId =
+    /\brequestId=([A-Za-z0-9_-]+)/u.exec(error.message)?.[1] ??
+    headers['x-oneapi-request-id'] ??
+    headers['x-request-id'] ??
+    headers['request-id'] ??
+    error.requestId
   try {
-    reportRetry?.({ attempt, maxRetries, delayMs, code, ...(status === undefined ? {} : { status }) })
+    reportRetry?.({
+      attempt,
+      maxRetries,
+      delayMs,
+      code: error.code,
+      ...(status === undefined ? {} : { status }),
+      ...(message ? { message } : {}),
+      ...(requestId && /^(?!(?:sk|pk|rk)-)[A-Za-z0-9_-]{1,128}$/iu.test(requestId) ? { requestId } : {}),
+    })
   } catch {
     /* Progress reporting must not interrupt the scheduled retry. */
   }

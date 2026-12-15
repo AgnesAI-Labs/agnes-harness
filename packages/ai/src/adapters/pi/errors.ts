@@ -533,6 +533,23 @@ export function quotaNote(text: string): string | undefined {
   return note
 }
 
+/** Retry rows may show a short throttle notice, never the response body or echoed request. */
+export function rateLimitNote(text: string | undefined): string | undefined {
+  if (!text) return undefined
+  const note = quotaNote(text)
+  if (
+    !note ||
+    /[{}[\]<>/@"\x60]|\b(?:prompt|input|authorization|password|secret|cookie|token|key)\b|密钥|密码|提示词|输入内容/iu.test(
+      note,
+    )
+  )
+    return undefined
+  const english =
+    /^(?:you(?:['’]ve| have) reached the (?:api )?rate limit|(?:api )?rate limit (?:exceeded|reached)|too many requests[,.])/iu
+  const chinese = /^(?:请求(?:过于频繁|频率超限)|[您你]?已达到.{0,24}(?:速率限制|请求频率限制))/u
+  return english.test(note) || chinese.test(note) ? note : undefined
+}
+
 /** A gateway whose body is passed through raw keeps its readable words in `message`. */
 function bodyMessage(body: string): string | undefined {
   const start = body.indexOf('{')

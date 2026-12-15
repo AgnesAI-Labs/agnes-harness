@@ -5296,7 +5296,13 @@
         "maxRetries": { "type": "integer", "minimum": 1 },
         "delayMs": { "type": "integer", "minimum": 0 },
         "code": { "$ref": "model.json#/$defs/AiErrorCode" },
-        "status": { "type": "integer", "minimum": 100, "maximum": 599 }
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "message": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Screened provider rate limit explanation."
+        },
+        "requestId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" }
       }
     },
     "UITurn": {

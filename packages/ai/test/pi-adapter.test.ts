@@ -1094,6 +1094,46 @@ describe('PiAdapter', () => {
     },
   )
 
+  it('keeps the safe gateway explanation and request id on each retry without exposing other response content', async () => {
+    const localized =
+      '您已达到免费用户的 API 速率限制。升级 Agent Plan 即可解锁更高限额，继续不间断使用 API。'
+    const message =
+      'You’ve reached the API rate limit for free users. Upgrade to an Agent Plan to unlock higher limits and continue using the API without interruption.'
+    const { impl } = fakeStream([
+      [
+        err(
+          `429 ${JSON.stringify({ error: { message: `${message} (request id: 20261129test001)`, debug: 'private prompt' } })}`,
+        ),
+      ],
+      [
+        err(
+          `429: ${JSON.stringify({ message: `${localized} (request id: 20261129test003)`, type: 'AgnesAI_error' })}`,
+        ),
+      ],
+      [err('429 Rate limit exceeded for sk-live123456789 (request id: 20261129test002)')],
+      [err('429 Too many requests at https://example.com/?token=private')],
+      [err('503 private prompt')],
+      [{ type: 'done', reason: 'stop', message: assistant() }],
+    ])
+    const adapter = bound({ manualRoutes: [route], streamImpl: impl, sleep: async () => {} })
+    const retries: unknown[] = []
+    await collect(
+      adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), {
+        ...opts(),
+        timeoutMs: { firstToken: 30_000, total: 30_000 },
+        reportRetry: (retry) => retries.push(retry),
+      }),
+    )
+    expect(retries).toMatchObject([
+      { code: 'RATE_LIMIT', message, requestId: '20261129test001' },
+      { code: 'RATE_LIMIT', message: localized, requestId: '20261129test003' },
+      { code: 'RATE_LIMIT', requestId: '20261129test002' },
+      { code: 'RATE_LIMIT' },
+      { code: 'TRANSPORT' },
+    ])
+    expect(JSON.stringify(retries)).not.toMatch(/private|sk-live|https:|debug/)
+  })
+
   it.each(['503 upstream', '429 Too Many Requests, retry-after: 0'])(
     'stops when the attempt ledger cannot commit for %s',
     async (failure) => {

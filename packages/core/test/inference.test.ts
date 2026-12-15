@@ -1489,6 +1489,8 @@ describe('Inference segment', () => {
           delayMs: attempt * 500,
           code: 'RATE_LIMIT',
           status: 429,
+          message: 'Rate limit exceeded',
+          requestId: `req_test_${attempt}`,
         })
       }
       yield* infer(req, options)
@@ -1504,8 +1506,8 @@ describe('Inference segment', () => {
         effectId: turn.usage.calls[0]?.id,
         outcome: 'ok',
         attempts: [
-          { attempt: 1, status: 429 },
-          { attempt: 2, delayMs: 1000 },
+          { attempt: 1, status: 429, message: 'Rate limit exceeded', requestId: 'req_test_1' },
+          { attempt: 2, delayMs: 1000, requestId: 'req_test_2' },
         ],
       },
     ])
