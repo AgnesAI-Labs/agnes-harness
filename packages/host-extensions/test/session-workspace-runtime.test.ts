@@ -849,6 +849,46 @@ it('keeps session process activity across invocation return, including cleanup f
   await other.readiness.revoke()
 })
 
+it('passes a process release through, so a kept job outlives the session instead of being stopped', async () => {
+  let released = 0
+  const built = await runtime('release-owner', [], {
+    seam: {
+      enforcement: () => ({ level: 'none', scope: [] }),
+      forWorkspace: async () => {
+        throw new Error('not used')
+      },
+      confine: async (argv) => argv,
+      exec: async () => ({ code: 0, stdout: '', stderr: '', truncated: false }),
+      fsPolicy: () => policy(),
+      openProcess: async () => ({
+        enforcement: { level: 'none', scope: [] },
+        exited: new Promise(() => undefined),
+        onOutput: () => () => {},
+        write: async () => {},
+        resize: async () => {},
+        signal: async () => {},
+        close: async () => {},
+        release: async () => {
+          released++
+        },
+      }),
+    },
+  })
+  const table = new SessionWorkspaceRuntimeTable()
+  const owner = await table.open(built.value.binding, async () => built.value)
+  const process = await table
+    .invocation('release-owner')
+    .run((view) => view.hookSandbox().openProcess!({ argv: ['shell'], cwd: '/work' }))
+  expect(owner.hasActiveProcesses?.()).toBe(true)
+  expect(process.release).toBeTypeOf('function')
+  await process.release!()
+  expect(released).toBe(1)
+  // A released tree is no longer the session's: it does not hold the session busy.
+  expect(owner.hasActiveProcesses?.()).toBe(false)
+  await table.closeAll()
+  await built.readiness.revoke()
+})
+
 it('preserves snapshot ownership through the Host and Core invocation wrappers', async () => {
   let saved: unknown
   const built = await runtime('owner-session', [], {
