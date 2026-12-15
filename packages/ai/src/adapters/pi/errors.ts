@@ -1,4 +1,4 @@
-import type { AiErrorCode } from '@agnes/protocol'
+import type { AiErrorCode, ModelRetryAttempt } from '@agnes/protocol'
 import { type AssistantMessage, isContextOverflow } from '@earendil-works/pi-ai'
 
 import { diagnosticStatus, permanentClientError, streamDisconnect } from '../../retry.js'
@@ -503,17 +503,23 @@ export function statedRetryAfterMs(text: string): number | undefined {
  */
 export function redact(text: string): string {
   const status = /\b([1-5]\d{2})\b/.exec(text)?.[1]
+  const body = gatewayError(text)
+  const message = body ? (body.message ?? '') : text
   const reqId =
-    /req[_-]?[A-Za-z0-9]{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.exec(text)?.[0] ??
-    REQUEST_ID_LABEL.exec(text)?.[1]
+    body?.requestId ??
+    REQUEST_ID_LABEL.exec(message)?.[1] ??
+    /\breq[_-][A-Za-z0-9_-]{6,124}(?![A-Za-z0-9_-])|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/.exec(
+      message,
+    )?.[0]
   return [status ? `status=${status}` : 'status=?', reqId ? `requestId=${reqId}` : '']
     .filter(Boolean)
     .join(' ')
 }
 
 /** New API style gateways (Agnes, llm.sg) append "(request id: 2026…)" to their messages. */
-const REQUEST_ID_LABEL = /request id:\s*([A-Za-z0-9-]{6,64})/i
-const STATUS_PREFIX = /^\s*(?:error:?\s*)?[1-5]\d{2}\b[\s:]*/i
+const REQUEST_ID_LABEL = /\brequest id:\s*((?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128})(?![a-z0-9_-])/iu
+const REQUEST_ID = /^(?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128}$/iu
+const STATUS_PREFIX = /^\s*(?:(?:error:?|HTTP)\s*)?([1-5]\d{2})\b[\s:]*/i
 const REQUEST_ID_NOTE = /\s*[(（]\s*request id:[^)）]*[)）]/gi
 /** Anything that could be key material, a bearer value or a URL carrying parameters. */
 const SECRETISH =
@@ -528,23 +534,82 @@ const NOTE_MAX = 160
  */
 export function quotaNote(text: string): string | undefined {
   const body = text.replace(STATUS_PREFIX, '')
-  const note = (bodyMessage(body) ?? body).replace(REQUEST_ID_NOTE, '').replace(/\s+/g, ' ').trim()
+  const note = (gatewayError(body)?.message ?? body).replace(REQUEST_ID_NOTE, '').replace(/\s+/g, ' ').trim()
   if (!note || note.length > NOTE_MAX || SECRETISH.test(note)) return undefined
   return note
 }
 
-/** A gateway whose body is passed through raw keeps its readable words in `message`. */
-function bodyMessage(body: string): string | undefined {
+const PRIVATE_RETRY_TEXT =
+  /[{}[\]<>/@"\x60]|(?:^|[^a-z])(?:prompt|input|authorization|password|secret|cookie|token|key|email)(?:[^a-z]|$)|密钥|密码|提示词|输入内容/iu
+
+// Only echo a flat error or its standard wrapper. Check decoded values before retaining the SDK text.
+function safeErrorJson(body: string): boolean {
+  if (!body.startsWith('{') || body.length > 4000) return false
+  let fields = 0
+  function allowed(value: unknown, root: boolean): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+    return Object.entries(value).every(([key, entry]) => {
+      fields++
+      if (root && key === 'error') return allowed(entry, false)
+      if (key === 'param') return entry === null || entry === ''
+      if (key === 'code' && (entry === null || typeof entry === 'number')) return true
+      if (typeof entry !== 'string') return false
+      if (key === 'code' || key === 'type') return /^[\w.-]*$/u.test(entry) && !SECRETISH.test(entry)
+      if (/^request[_-]?id$/iu.test(key)) return REQUEST_ID.test(entry)
+      if (key !== 'message') return false
+      const text = entry.replace(/[(（]request id:\s*(?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128}[)）]/giu, '')
+      return !SECRETISH.test(text) && !PRIVATE_RETRY_TEXT.test(text)
+    })
+  }
+  try {
+    // JSON.parse keeps only the last value of a duplicate key. The original text would expose both.
+    return (
+      allowed(JSON.parse(body), true) &&
+      body.replace(/"(?:[^"\\]|\\.)*"/gu, '').split(':').length === fields + 1
+    )
+  } catch {
+    return false
+  }
+}
+
+export function retryErrorDetails(
+  text: string | undefined,
+  code: AiErrorCode,
+): Pick<ModelRetryAttempt, 'message' | 'status'> {
+  if (!text) return {}
+  const prefix = STATUS_PREFIX.exec(text)
+  const body = text.slice(prefix?.[0].length).trim()
+  const message = safeErrorJson(body) ? body : code === 'RATE_LIMIT' ? rateLimitNote(text) : undefined
+  return {
+    ...(prefix && Number(prefix[1]) >= 400 ? { status: Number(prefix[1]) } : {}),
+    ...(message ? { message } : {}),
+  }
+}
+
+function rateLimitNote(text: string): string | undefined {
+  const note = quotaNote(text)
+  if (!note || PRIVATE_RETRY_TEXT.test(note)) return undefined
+  const english =
+    /^(?:you(?:['’]ve| have) reached the (?:api )?rate limit|(?:api )?rate limit (?:exceeded|reached)|too many requests[,.])/iu
+  const chinese = /^(?:请求(?:过于频繁|频率超限)|[您你]?已达到.{0,24}(?:速率限制|请求频率限制))/u
+  return english.test(note) || chinese.test(note) ? note : undefined
+}
+
+/** Read only the gateway's envelope and error fields, never arbitrary nested metadata. */
+function gatewayError(body: string) {
   const start = body.indexOf('{')
   const end = body.lastIndexOf('}')
   if (start < 0 || end <= start) return undefined
   try {
-    const parsed = JSON.parse(body.slice(start, end + 1)) as {
-      message?: unknown
-      error?: { message?: unknown }
-    }
+    type Fields = { message?: unknown; request_id?: unknown; requestId?: unknown; 'request-id'?: unknown }
+    const parsed = JSON.parse(body.slice(start, end + 1)) as Fields & { error?: Fields }
     const message = parsed.error?.message ?? parsed.message
-    return typeof message === 'string' ? message : undefined
+    const id = (row?: Fields) => row?.request_id ?? row?.requestId ?? row?.['request-id']
+    const requestId = id(parsed) ?? id(parsed.error)
+    return {
+      message: typeof message === 'string' ? message : undefined,
+      requestId: typeof requestId === 'string' && REQUEST_ID.test(requestId) ? requestId : undefined,
+    }
   } catch {
     return undefined
   }

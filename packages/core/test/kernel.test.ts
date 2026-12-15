@@ -421,7 +421,8 @@ describe('Kernel (I1 assembly)', () => {
 
   it('the diagnostic name set is closed and holds the names written outside the kernel', () => {
     expect(new Set(CORE_DIAG_NAMES).size).toBe(CORE_DIAG_NAMES.length)
-    expect(CORE_DIAG_NAMES).toHaveLength(27)
+    expect(CORE_DIAG_NAMES).toHaveLength(28)
+    expect(CORE_DIAG_NAMES).toContain('model-retry')
     expect(CORE_DIAG_NAMES).toContain('ledger-tail-recovered')
     expect(CORE_DIAG_NAMES).toContain('request-media-window')
     expect(CORE_DIAG_NAMES).toContain('registers-rebuilt')

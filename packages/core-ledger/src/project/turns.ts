@@ -1,4 +1,14 @@
-import type { CostLedger, EventEnvelope, UINode, UITurn, UITurnCall, UITurnUsage } from '@agnes/protocol'
+import {
+  type CostLedger,
+  type EffectSettled,
+  type EventEnvelope,
+  type UINode,
+  type UITurn,
+  type UITurnCall,
+  type UITurnUsage,
+  validateAgainst,
+} from '@agnes/protocol'
+import { ModelRetryAttempt } from '@agnes/protocol/gen/agnes-v1'
 import { callTiming } from './call-timing.js'
 import { clipUtf16 } from './clip.js'
 import { addCredits } from './credits-math.js'
@@ -6,6 +16,10 @@ import { SideCallDisplay } from './side-call-display.js'
 import { createTraceState, hydrateTraceState, type TraceFoldState, traceFold } from './trace.js'
 
 type TurnEndReason = NonNullable<UITurn['reason']>
+
+// Every page containing a node also carries its whole turn. Reserve space for the nodes and trace.
+const RETRY_DETAIL_BYTES = 32 * 1024
+const encoder = new TextEncoder()
 
 const emptyTotals = (): UITurnUsage['totals'] => ({
   input: 0,
@@ -129,6 +143,10 @@ export class TurnProjection {
   private readonly byId = new Map<string, UITurn>()
   private readonly physicalTurns = new Map<number, string>()
   private readonly effectTurns = new Map<string, string>()
+  private readonly retryDetails = new WeakMap<
+    UITurn,
+    { bytes: number; entries: { retry: ModelRetryAttempt; bytes: number }[] }
+  >()
   private readonly costTurns = new Map<number, string>()
   private readonly requestModels = new Map<number, string>()
   private readonly assistantRows = new Map<number, { id: string; model?: string }>()
@@ -238,6 +256,40 @@ export class TurnProjection {
         if (typeof effectId === 'string' && this.current) this.effectTurns.set(effectId, this.current)
         break
       }
+      case 'x/core/model-retry': {
+        const turn = this.current ? this.byId.get(this.current) : undefined
+        const effectId = data?.effectId
+        if (
+          !turn ||
+          event.origin !== 'system' ||
+          event.trust !== 'trusted' ||
+          typeof effectId !== 'string' ||
+          this.effectTurns.get(effectId) !== turn.id ||
+          !validateAgainst(ModelRetryAttempt, data?.retry).ok
+        )
+          break
+        const retry = { ...(data?.retry as ModelRetryAttempt) }
+        this.limitRetryDetails(turn, retry)
+        const retryAt = Date.parse(event.ts) + retry.delayMs
+        turn.modelRetries ??= []
+        const last = turn.modelRetries.at(-1)
+        if (last?.effectId === effectId) {
+          last.attempts.push(retry)
+          last.retryAt = retryAt
+        } else turn.modelRetries.push({ effectId, seq: event.seq, attempts: [retry], retryAt })
+        changed.add(turn.id)
+        break
+      }
+      case 'effect/settled': {
+        const turn = this.current ? this.byId.get(this.current) : undefined
+        const last = turn?.modelRetries?.at(-1)
+        const settled = event.data as EffectSettled
+        if (turn && last && last.effectId === settled.effectId) {
+          last.outcome = settled.outcome
+          changed.add(turn.id)
+        }
+        break
+      }
       case 'request/header': {
         const model = data?.model
         if (typeof model === 'string') this.requestModels.set(event.seq, model)
@@ -328,6 +380,26 @@ export class TurnProjection {
     }
     this.applyTrace(event, owner)
     return { changed, ...(owner ? { owner } : {}) }
+  }
+
+  private limitRetryDetails(turn: UITurn, retry: ModelRetryAttempt): void {
+    const { message, requestId } = retry
+    if (message === undefined && requestId === undefined) return
+    let details = this.retryDetails.get(turn)
+    if (!details) {
+      details = { bytes: 0, entries: [] }
+      this.retryDetails.set(turn, details)
+    }
+    const bytes = encoder.encode(JSON.stringify({ message, requestId })).byteLength
+    details.entries.push({ retry, bytes })
+    details.bytes += bytes
+    while (details.bytes > RETRY_DETAIL_BYTES) {
+      const oldest = details.entries.shift()
+      if (!oldest) break
+      details.bytes -= oldest.bytes
+      delete oldest.retry.message
+      delete oldest.retry.requestId
+    }
   }
 
   private usageOf(turn: UITurn): { sum: UsageSum; counted: Set<string> } {
