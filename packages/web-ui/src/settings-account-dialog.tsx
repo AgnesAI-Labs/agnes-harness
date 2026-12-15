@@ -207,7 +207,10 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
                   <div className="account-field-pair">
                     <div className="account-field">
                       <Field className="form-field" label={t('accounts.defaultModelLabel')}>
-                        <SettingsOptionSelect id="config-model" />
+                        <SettingsOptionSelect
+                          id="config-model"
+                          modelLabel={t('accounts.defaultModelLabel')}
+                        />
                       </Field>
                     </div>
                     <div className="account-field">

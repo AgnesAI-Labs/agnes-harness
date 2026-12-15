@@ -3,6 +3,7 @@ import {
   Disclosure,
   Field,
   MetaText,
+  ModelFieldSelect,
   PushPage,
   Segmented,
   SessionPicker,
@@ -621,7 +622,7 @@ export function ScheduleEditor({
               )}
               {(choices.models.length > 0 || model !== '') && (
                 <Field label={ux('model')} hint={agent ? ux('agentSelection') : undefined}>
-                  <SettingsPickerSelect
+                  <ModelFieldSelect
                     data-testid="schedules-model"
                     label={ux('model')}
                     disabled={busy || agent}
@@ -637,11 +638,11 @@ export function ScheduleEditor({
                       </option>
                     ) : null}
                     {choices.models.map((item) => (
-                      <option key={item.key} value={item.key}>
+                      <option data-model-id={item.model} key={item.key} value={item.key}>
                         {item.label}
                       </option>
                     ))}
-                  </SettingsPickerSelect>
+                  </ModelFieldSelect>
                 </Field>
               )}
             </>

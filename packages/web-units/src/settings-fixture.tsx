@@ -6,6 +6,7 @@ import {
   mountSettingsSelectOptions,
   SettingsInput,
   SettingsModelPane,
+  SettingsOptionSelect,
   SettingsSelect,
 } from '@agnes/web-ui'
 import { flushSync } from 'react-dom'
@@ -162,7 +163,10 @@ function SettingsFixture() {
                   <div className="account-field">
                     <label className="form-field" htmlFor="config-model">
                       <span>{text('settings-shell.defaultModelLabel', '模型')}</span>
-                      <SettingsSelect id="config-model" />
+                      <SettingsOptionSelect
+                        id="config-model"
+                        modelLabel={text('settings-shell.defaultModelLabel', '模型')}
+                      />
                     </label>
                   </div>
                   <div className="account-field">
@@ -278,7 +282,7 @@ export function renderSettingsMarkup(container: HTMLElement): () => void {
   const root = createRegionRenderer(container)
   flushSync(() => root.render(<SettingsFixture />))
   const dispose: (() => void)[] = []
-  for (const id of ['config-provider', 'config-auth-method', 'config-model', 'config-thinking']) {
+  for (const id of ['config-provider', 'config-auth-method', 'config-thinking']) {
     const select = container.querySelector<HTMLSelectElement>(`#${id}`)
     if (!select) throw new Error(`missing settings select #${id}`)
     dispose.push(mountSettingsSelectOptions(select))

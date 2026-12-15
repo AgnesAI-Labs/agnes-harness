@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { AuxiliaryModelOption } from './auxiliary-model-fields.js'
 import { reportSuccess } from './feedback.js'
 import { fallbackT, type Translate } from './locales/index.js'
+import { ModelFieldSelect } from './model-picker/field.js'
 import { SettingsState } from './settings-layout.js'
-import { Select } from './ui/select.js'
 
 /** Effective session routes and resolved defaults supplied by the host. */
 export type SessionAuxiliarySnapshot = AuxiliaryModelSlots & { defaults?: AuxiliaryModelSlots }
@@ -72,18 +72,18 @@ export function SessionAuxiliaryModels({
         return (
           <div className="model-picker-aux-row" key={slot}>
             <div className="model-picker-aux-head">
-              <label id={`${id}-label`} htmlFor={id}>
+              <label id={`${id}-label`} htmlFor={`${id}-trigger`}>
                 {t(`modelSettings.slots.${slot}Session`)}
               </label>
               <small>{t(`modelSettings.slots.${slot}SessionHelp`)}</small>
             </div>
-            <Select<string>
+            <ModelFieldSelect
+              label={t(`modelSettings.slots.${slot}Session`)}
               id={id}
               data-testid={id}
               aria-labelledby={`${id}-label`}
               value={value}
               disabled={disabled || busy}
-              getPopupContainer={(trigger) => trigger.parentElement ?? trigger}
               options={[
                 {
                   value: '',
@@ -103,11 +103,12 @@ export function SessionAuxiliaryModels({
                   : []),
                 ...models.map((model) => ({
                   value: JSON.stringify([model.route, model.id]),
+                  modelId: model.id,
                   // The model leads; its account follows to tell same-named models apart.
                   label: `${model.name ?? model.id} · ${model.label ?? model.route}`,
                 })),
               ]}
-              onChange={(value) => void apply(slot, value)}
+              onChange={(event) => void apply(slot, event.target.value)}
             />
           </div>
         )

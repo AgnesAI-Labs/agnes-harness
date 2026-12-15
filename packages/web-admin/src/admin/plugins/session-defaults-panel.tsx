@@ -8,6 +8,7 @@ import {
 } from '@agnes/protocol'
 import {
   fallbackT,
+  ModelFieldSelect,
   reportSuccess,
   Select,
   SettingsBlock,
@@ -205,13 +206,14 @@ export function SessionDefaultsPanel({
         {catalog && (
           <SettingsItem label={t('defaults.model')}>
             {(staleModel || staleAdapter) && staleTag}
-            <Select<string>
+            <ModelFieldSelect
+              label={t('defaults.model')}
               aria-label={t('defaults.model')}
               data-testid="primary-session-default-model"
               value={value.adapter && value.model ? JSON.stringify([value.adapter, value.model]) : ''}
               disabled={locked}
-              popupMatchSelectWidth={false}
-              onChange={(next) => {
+              onChange={(event) => {
+                const next = event.target.value
                 if (!next) set({ adapter: '', model: '' })
                 else {
                   const [adapter, model] = JSON.parse(next) as [string, string]
@@ -232,6 +234,7 @@ export function SessionDefaultsPanel({
                 ...defaultAdapterChoices(catalog.adapters).flatMap((adapter) =>
                   adapter.models.map((model) => ({
                     value: JSON.stringify([identity(adapter), model.id]),
+                    modelId: model.id,
                     label: `${model.label ?? model.id} · ${adapter.label ?? adapter.id}`,
                   })),
                 ),
@@ -316,21 +319,22 @@ export function SessionDefaultsPanel({
             </SettingsDrill>
             <SettingsItem label={t('defaults.model')}>
               {staleModel && staleTag}
-              <Select<string>
+              <ModelFieldSelect
+                label={t('defaults.model')}
                 aria-label={t('defaults.model')}
                 data-testid="session-default-model"
-                value={selectedAdapter ? value.model || null : ''}
+                value={selectedAdapter ? value.model : ''}
                 disabled={locked || !selectedAdapter}
-                popupMatchSelectWidth={false}
-                onChange={(next) => set({ model: next })}
-                options={
-                  selectedAdapter
-                    ? selectedAdapter.models.map((entry) => ({
-                        value: entry.id,
-                        label: entry.label ?? entry.id,
-                      }))
-                    : [{ value: '', label: t('defaults.model-follow') }]
-                }
+                onChange={(event) => set({ model: event.target.value })}
+                options={[
+                  ...(!selectedAdapter || !value.model
+                    ? [{ value: '', label: t('defaults.model-follow'), disabled: !!selectedAdapter }]
+                    : []),
+                  ...(selectedAdapter?.models ?? []).map((entry) => ({
+                    value: entry.id,
+                    label: entry.label ?? entry.id,
+                  })),
+                ]}
               />
             </SettingsItem>
             {EVERYDAY_SLOTS.map((kind) => slotRow(kind, false))}

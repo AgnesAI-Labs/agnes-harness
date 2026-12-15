@@ -6,13 +6,13 @@ import {
   Field,
   Icon,
   Menu,
+  ModelFieldSelect,
   preserveRouteParams,
   reportSuccess,
   SettingsBlock,
   SettingsDrill,
   SettingsGroup,
   SettingsInfo,
-  SettingsSelect,
   SettingsSubpage,
   SettingsTag,
   StateSwitch,
@@ -403,6 +403,13 @@ export function MediaModelsPanel({
 
     const requestedId = editingAccountId[kind] ?? readMediaAccountParam()
     const editingAccount = requestedId ? dedicated.find((row) => row.accountId === requestedId) : dedicated[0]
+    const modelLabel = isImage
+      ? zh
+        ? '默认生图模型'
+        : 'Default image model'
+      : zh
+        ? '默认生视频模型'
+        : 'Default video model'
     const badgeGlyph = isImage ? (zh ? '图' : 'I') : zh ? '视' : 'V'
 
     return (
@@ -411,15 +418,7 @@ export function MediaModelsPanel({
 
         <SettingsBlock bare>
           <Field
-            label={
-              isImage
-                ? zh
-                  ? '默认生图模型'
-                  : 'Default image model'
-                : zh
-                  ? '默认生视频模型'
-                  : 'Default video model'
-            }
+            label={modelLabel}
             hint={
               isImage
                 ? zh
@@ -430,7 +429,8 @@ export function MediaModelsPanel({
                   : 'Used automatically for video generation. Choose from existing or dedicated accounts.'
             }
           >
-            <SettingsSelect
+            <ModelFieldSelect
+              label={modelLabel}
               data-testid={`media-slot-${kind}`}
               value={value}
               disabled={!effectiveCanSave || !slotsState?.canSave || busy}
@@ -453,7 +453,11 @@ export function MediaModelsPanel({
                   }
                 >
                   {dedicatedOpts.map((opt) => (
-                    <option key={`${opt.route}:${opt.model}`} value={JSON.stringify([opt.route, opt.model])}>
+                    <option
+                      data-model-id={opt.model}
+                      key={`${opt.route}:${opt.model}`}
+                      value={JSON.stringify([opt.route, opt.model])}
+                    >
                       {opt.label}
                     </option>
                   ))}
@@ -462,13 +466,17 @@ export function MediaModelsPanel({
               {existingOpts.length > 0 && (
                 <optgroup label={zh ? '已有账户模型' : 'Existing account models'}>
                   {existingOpts.map((opt) => (
-                    <option key={`${opt.route}:${opt.model}`} value={JSON.stringify([opt.route, opt.model])}>
+                    <option
+                      data-model-id={opt.model}
+                      key={`${opt.route}:${opt.model}`}
+                      value={JSON.stringify([opt.route, opt.model])}
+                    >
                       {opt.label}
                     </option>
                   ))}
                 </optgroup>
               )}
-            </SettingsSelect>
+            </ModelFieldSelect>
           </Field>
         </SettingsBlock>
 
