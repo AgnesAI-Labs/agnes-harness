@@ -770,7 +770,7 @@ it('connects an OpenAI-compatible endpoint with its own model ids, with or witho
     id: 'hand-typed',
     api: 'openai-completions',
     reasoning: false,
-    input: ['text'],
+    input: ['text', 'image'],
     toolCallFormats: ['native'],
     thinkingReplay: 'drop',
     contextWindow: 128000,
@@ -2559,7 +2559,7 @@ it('follows compatible input removal after an ordinary save while preserving an 
   expect(
     (await service.profileInput()).provider?.routes?.find((r) => r.route !== 'account-second')?.models?.[0]
       ?.input,
-  ).toEqual(['text'])
+  ).toEqual(['text', 'image'])
   await service.account({
     accountId: 'second',
     action: 'remove',

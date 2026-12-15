@@ -233,7 +233,7 @@ export async function reconcileDeclaredInputs(
 }
 
 /**
- * A declared model as a chat record: declared input or text fallback, native tool calls. A model the known-model table
+ * A declared model as a chat record: declared input, else text and images, native tool calls. A model the known-model table
  * describes replays its reasoning signature and takes the table's limits unless the
  * person gave their own; any other model has the default capacity and drops reasoning. Reasoning
  * stays false for every record: a declared model has no thinking-level map, so with
@@ -254,7 +254,9 @@ function compatibleModelRecord(
     route: account.route,
     baseUrl: account.baseUrl,
     reasoning: false,
-    input: [...(known?.input ?? ['text'])],
+    // A model nobody described is taken to read images: declaring it text-only withholds the image
+    // from a model that could have read it, and the account's own `input` still narrows it.
+    input: [...(known?.input ?? ['text', 'image'])],
     ...(model.cost ? {} : { pricingUnknown: true as const }),
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: model.contextWindow ?? known?.contextWindow ?? CONTEXT_WINDOW,
