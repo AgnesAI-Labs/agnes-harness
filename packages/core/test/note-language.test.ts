@@ -204,4 +204,42 @@ describe('Core notes keep the model in the language of the task', () => {
     )
     expect(texts.some((text) => /\ncore:unattended-run\n/.test(text))).toBe(sent)
   })
+  // FrontierHarness bench build: the per-request measured time is never written, so each request
+  // breaks the cached prefix at the previous one's note; fh-lean drops it and keeps the threshold
+  // notices, which are written once and re-sent only when they change.
+  it.each([
+    [[], true],
+    [['no-turn-time-note' as const], false],
+  ])('sends the per-request turn time unless eval_tweaks %j drops it', async (evalTweaks, sent) => {
+    let now = T0
+    const registry = new ToolRegistry()
+    registry.add(
+      readTool(async () => {
+        now += 10_000
+        return { content: [{ type: 'text' as const, text: 'ok' }] }
+      }),
+      { source: 'agnes/tools-core', trust: 'builtin' },
+    )
+    const provider = fakeProvider([toolTurn('read', {}), toolTurn('read', {}), textTurn('done')])
+    const base = presetDefaults()
+    const preset = { ...base, tools: { ...base.tools, evalTweaks } }
+    const { session } = await openSession({ provider, registry, preset, clock: () => now })
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'Check the files' }],
+      actor: { ...actor, attrs: { interaction: 'unattended' } },
+      timeLimitMs: 100_000,
+    })
+    await session.acceptInput()
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    const texts = provider.requests.map((request) =>
+      request.messages.flatMap((message) =>
+        message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])),
+      ),
+    )
+    expect(provider.requests.length).toBe(3)
+    for (const request of texts) {
+      expect(request.some((text) => text.startsWith(`${REQUEST_NOTE_OPEN}[turn time]\n`))).toBe(sent)
+      expect(request.some((text) => /\ncore:turn-limits\n/.test(text))).toBe(true)
+    }
+  })
 })
