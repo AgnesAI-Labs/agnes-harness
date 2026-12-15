@@ -6,7 +6,6 @@ import { onCompactionCommitted, replaceMode } from '../../refinement/triggers.js
 import { elideSpan } from '../../step/compaction-elide.js'
 import type { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
-import { prepareSessionRules } from '../../step/session-rules.js'
 import { replacementSavings } from './compaction-size.js'
 import type { SummaryResult } from './compaction-summary.js'
 import {
@@ -207,13 +206,8 @@ async function commitReplace(
   const opSeq = s.opSeq()
   let seqs: Seq[]
   try {
-    const { event: evidence } = await prepareSessionRules(s, [
-      ...a.replace.nodes,
-      ...(a.replace.prefixNodes ?? []),
-    ])
-    a.signal.throwIfAborted()
     const surface = s.surface()
-    const batch = [...events, evidence]
+    const batch = events
     let savings: number
     try {
       savings = await replacementSavings(s, surface, a.replace, batch, replaceIndex, a.calls)

@@ -38,8 +38,6 @@ Core compares the entries with what the visible conversation already told the mo
 
 `getSurface()` exposes `messageKind` to distinguish actual input from the harness's own `context` and `notice` messages. Compaction plans selecting user questions should skip those notes.
 
-When compaction replaces conversation history, Core records bounded, verbatim spans for recognized recurring instructions in the user's own messages. It verifies the source before presenting a session constraint again. Quoted blocks, code fences, external references and tool results are excluded. A later direct revocation can withdraw a constraint before the next compaction. A direct update such as “Rule update: for this session reply in English” supersedes an earlier reply-language rule. Other constraints remain active. Recurring Chinese scopes such as “本会话” and “之后每次都” are also recognized. Recognized rules are limited to 32 entries of up to 400 characters each and share a prompt budget.
-
 A separate read-only note lists reusable session approval scopes that still match the actor, lane, tool definition and policy. Core checks each call before execution. An unlisted or revoked scope can still require a new human decision. Older notes remain visible until their history is compacted.
 
 ## Opt-in context pipeline

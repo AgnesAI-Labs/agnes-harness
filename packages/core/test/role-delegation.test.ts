@@ -24,7 +24,6 @@ import { toolMemoryPort } from '../src/execution/turn/memory-approval.js'
 import { Kernel } from '../src/kernel.js'
 import { dispatchLoopEvent } from '../src/loop/events.js'
 import { resolveValidatedToolCallPolicy } from '../src/registry/tool-policy.js'
-import { activeSessionRules, prepareSessionRules } from '../src/step/session-rules.js'
 import { defaultLoops } from '../testkit/loops.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
@@ -36,7 +35,6 @@ import {
   testWorkspaceInvocation,
   writeTool,
 } from './helpers/open-session.js'
-import { checkpointRules } from './helpers/rule-checkpoint.js'
 
 const options = { actor, resolvedProfileHash: 'review', cwd: '/w', writerRunId: 'review' }
 const captured = (): RoleDelegation => ({
@@ -726,11 +724,8 @@ it('keeps resident role dispatches out of human rules across turns and cold repl
       const turn = turns.find((r) => r.seq > rows[index]!.seq)
       expect(turn?.data).toMatchObject({ inputTainted: index >= 2 })
     }
-    await checkpointRules(child)
-    expect((await activeSessionRules(child)).map((r) => r.text)).toEqual([direct])
     await child.d.log.close()
     const reopened = await cold.session(child.key, options)
-    expect((await activeSessionRules(reopened)).map((r) => r.text)).toEqual([direct])
     let conversation!: PluginProjectionDef<{ trusted_user_inputs: { text: string }[] }>
     const register = () => () => {}
     const dispose = judgmentPlugin.apply({
@@ -840,7 +835,6 @@ it.each([false, undefined])(
         effect,
         JSON.stringify({ prompts, results: await restored.scan({ type: 'tool/result', limit: 10 }) }),
       ).toHaveBeenCalledTimes(parentTainted === false ? 1 : 0)
-      expect((await prepareSessionRules(restored, restored.surface())).after).toEqual([])
       expect(prompts).toHaveLength(parentTainted === false ? 0 : 1)
       if (parentTainted === undefined) {
         expect(prompts[0]).toMatch(/taint/i)

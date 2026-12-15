@@ -5,12 +5,10 @@ import { expect, it } from 'vitest'
 import { planPorts } from '../src/execution/turn/plan.js'
 import { Kernel } from '../src/kernel.js'
 import { CompactionRunner } from '../src/step/compaction.js'
-import { activeSessionRules } from '../src/step/session-rules.js'
 import { defaultLoops } from '../testkit/loops.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, noTimers, readTool, testFsOps, testWorkspaceInvocation } from './helpers/open-session.js'
-import { checkpointRules } from './helpers/rule-checkpoint.js'
 
 const logger = {
   debug: () => undefined,
@@ -95,15 +93,6 @@ it('compacts a fork child over the tool results it inherited from its parent', a
   const parent = await k.session('parent', { ...sessionOpts, writerRunId: 'r1' })
   await parent.enqueue('next-turn', { content: [{ type: 'text', text: 'Always read two files.' }], actor })
   expect((await parent.run({ until: 'turn-end', signal: signal() })).reason).toBe('completed')
-  await checkpointRules(
-    parent,
-    'parent summary',
-    parent
-      .surface()
-      .filter((node) => node.kind === 'user' && (node.event.data as { kind?: string }).kind !== 'context')
-      .slice(0, 1),
-  )
-  expect(await activeSessionRules(parent)).toHaveLength(1)
   const inheritedResult = parent
     .surface()
     .filter((node) => node.kind === 'tool_result')
@@ -115,7 +104,6 @@ it('compacts a fork child over the tool results it inherited from its parent', a
     writerRunId: 'r2',
     parent: { key: 'parent', boundarySeq: parent.lastSeq },
   })
-  expect(await activeSessionRules(child)).toEqual([])
   // The child's ledger state starts empty of calls; its surface carries the parent's prefix.
   expect(child.surface().some((node) => node.seq === inheritedResult)).toBe(true)
   await child.enqueue('next-turn', { content: [{ type: 'text', text: 'and one more' }], actor })
@@ -155,7 +143,6 @@ it('compacts a fork child over the tool results it inherited from its parent', a
   const replace = rows.find((row) => typeof row.surfaceOp === 'object')
   expect(replace?.surfaceOp).toMatchObject({ op: 'replace', end: inheritedResult })
   expect(child.surface()[0]?.kind).toBe('summary')
-  expect(await activeSessionRules(child)).toEqual([])
   expect(child.surface().some((node) => node.seq === inheritedResult)).toBe(false)
   expect(liveNotes()).toHaveLength(0)
   await child.enqueue('next-turn', { content: [{ type: 'text', text: 'continue after compaction' }], actor })

@@ -243,41 +243,6 @@ describe('production compaction phase', () => {
     await reopened.session.close()
   })
 
-  it('settles its compaction intent when public Stop interrupts evidence collection', async () => {
-    const { session, log } = await history(textTurn('S'))
-    session.compaction = new CompactionRunner({
-      plan: async (input) => plan(input),
-      onCompact: async () => undefined,
-    })
-    await session.requestCompaction({ actor, admissionId: 'stop-during-checkpoint' })
-    const read = session.scan.bind(session)
-    let stopped = false
-    session.scan = async (q) => {
-      if (
-        !stopped &&
-        q.type === 'x/core/session-rules' &&
-        [...session.state.pendingEffects.values()].some((e) => e.kind === 'compaction')
-      ) {
-        const spends = await log.scan({ type: 'cost/ledger', limit: 100 })
-        expect(spends.some((row) => (row.data as { purpose?: string }).purpose === 'compaction')).toBe(true)
-        stopped = true
-        await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'queued follow-up' }] })
-        await session.abort(actor)
-      }
-      return read(q)
-    }
-    await session.run({ until: 'turn-end', signal: signal() })
-    expect(stopped).toBe(true)
-    expect(session.pendingEffects()).toEqual([])
-    expect(session.surface().some((n) => n.kind === 'summary')).toBe(false)
-    expect((await log.scan({ type: 'x/core/compaction-failed', limit: 5 })).at(-1)?.data).toMatchObject({
-      reason: 'compaction cancelled',
-    })
-    expect((await session.run({ until: 'turn-end', signal: signal() })).reason).toBe('completed')
-    expect(session.surface().some((n) => JSON.stringify(n.event.data).includes('queued follow-up'))).toBe(
-      true,
-    )
-  })
   it.each(['elision', 'summary', 'invalid'] as const)(
     'runs an independent engine (%s) through validated Core replacements and usage',
     async (mode) => {
@@ -320,10 +285,6 @@ describe('production compaction phase', () => {
         JSON.stringify(await log.scan({ type: 'x/core/compaction-failed', limit: 5 })),
       ).toHaveLength(mode === 'invalid' ? 0 : 1)
       expect(observedSeq).toBe(replacements[0]?.seq)
-      const evidence = await log.scan({ type: 'x/core/session-rules', limit: 5 })
-      expect(evidence).toHaveLength(replacements.length)
-      if (mode !== 'invalid')
-        expect(evidence[0]?.sourceEventSeqs).toEqual([replacements[0]?.sourceEventSeqs?.[0]])
       expect(provider.requests).toHaveLength(mode === 'summary' ? 3 : 2)
       const costs = await log.scan({ type: 'cost/ledger', limit: 100 })
       expect(costs.filter((row) => (row.data as { purpose?: string }).purpose === 'compaction')).toHaveLength(
@@ -2080,10 +2041,6 @@ describe('routing a summary that is unavailable', () => {
     expect(h.observedSeq()).toBe(o.replaces[0]?.seq)
     expect(o.begins[0]?.data).toMatchObject({ mode: 'elided', cause: expect.stringMatching(cause) })
     const tx = h.commits.find((types) => types.includes('x/core/compaction-end')) ?? []
-    expect(tx).toContain('x/core/session-rules')
-    expect(o.rows.find((row) => row.type === 'x/core/session-rules')?.sourceEventSeqs).toEqual([
-      o.replaces[0]?.sourceEventSeqs?.[0],
-    ])
     if (withCall) {
       expect(tx).toEqual(
         expect.arrayContaining(['effect/settled', 'x/core/compaction-begin', 'assistant/message']),
