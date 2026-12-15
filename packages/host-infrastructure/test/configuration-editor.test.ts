@@ -139,6 +139,32 @@ it('updates only the preferences edited by a legacy catalogue client across read
   ])
 })
 
+it('restores catalogue inputs immediately and after reopening an edited model', async () => {
+  const { open, data } = await setup()
+  data[0] = { ...data[0], input_modalities: ['text', 'image'] }
+  const service = open()
+  const fields = { ...dynamic, modelSelection: ['chat'] }
+  const model = { id: 'chat', name: 'Alias' }
+  await service.save({
+    ...fields,
+    apiKey: 'fixture',
+    models: [{ ...model, input: ['text'], inputUserOverride: true }],
+  })
+  const saved = await service.save({
+    ...fields,
+    ...unchanged,
+    models: [{ ...model, inputUserOverride: false }],
+  })
+  for (const models of [
+    saved.accounts?.[0]?.models,
+    (await service.profileInput()).provider?.routes?.[0]?.models,
+    (await open().get()).accounts?.[0]?.models,
+  ]) {
+    expect(models?.[0]).toMatchObject({ ...model, input: ['text', 'image'] })
+    expect(models?.[0]?.inputUserOverride).not.toBe(true)
+  }
+})
+
 it('keeps explicit dynamic selections and preferences through refresh, restart and old client saves', async () => {
   const { open, data } = await setup()
   const service = open(),
@@ -619,7 +645,15 @@ it('protects exact secondary route bindings when removing a model or changing th
   await expect(
     svc.save({ providerId, accountId, model, modelSelection: [...selection, extra.id] }),
   ).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
-  await svc.account({ accountId, action: 'remove', expectedRevision: saved.revision })
+  const declared = records.find((m) => m.id === model)
+  if (!declared) throw new Error('Missing subscription model')
+  const edit = { providerId, accountId, model, modelSelection: selection, ...unchanged }
+  const input = declared.input.includes('image') ? ['text' as const] : ['image' as const]
+  const alias = { id: model, name: 'Work' }
+  await svc.save({ ...edit, models: [{ ...alias, input, inputUserOverride: true }] })
+  const reset = await svc.save({ ...edit, models: [{ ...alias, inputUserOverride: false }] })
+  expect(reset.accounts?.[0]?.models.find((m) => m.id === model)?.input).toEqual(declared.input)
+  await svc.account({ accountId, action: 'remove', expectedRevision: reset.revision })
   expect((await svc.modelSlots()).slots).toEqual({ verifier: null })
 })
 

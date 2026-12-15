@@ -2208,6 +2208,35 @@ it.each([true, false])(
   },
 )
 
+it.each(['openai-compatible', 'deepseek'])(
+  'restores catalogue inputs in the %s inline editor',
+  async (id) => {
+    const models: ConfigModel[] = [{ id: 'a', name: 'A', input: ['text'], inputUserOverride: true }]
+    const h = await setup(
+      [{ ...account('relay'), providerId: id, model: 'a', models }],
+      [{ ...OPENAI, id, modelEditor: true, explicitModelRemovals: true }],
+    )
+    await h.click('button[aria-label="编辑 relay"]')
+    await h.click('[data-model-id="a"] .account-model-toggle')
+    const region = () => document.querySelector('[data-model-id="a"] .model-editor-capabilities')
+    const inherit = await vi.waitFor(() => {
+      const button = Array.from(region()?.querySelectorAll('button') ?? []).find(
+        (b) => b.textContent === zhT('accounts.input.inherit'),
+      )
+      if (!button) throw new Error('Missing input reset')
+      return button
+    })
+    inherit.click()
+    await vi.waitFor(() => expect(region()?.textContent).toContain(zhT('accounts.input.pending')))
+    await h.click('#config-save')
+    await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+    const saved = h.config.save.mock.calls[0]?.[0].models?.[0]
+    expect(saved).toMatchObject({ id: 'a', inputUserOverride: false })
+    expect(saved).not.toHaveProperty('input')
+    h.controller.close()
+  },
+)
+
 it('shows pending inheritance when a saved input override is reset', async () => {
   const models = [{ id: 'a', name: 'A', input: ['text'] as ('text' | 'image')[], inputUserOverride: true }]
   const h = await setup(

@@ -746,7 +746,7 @@ export function createConfigurationService(
     return row
   }
 
-  const subscriptionProbe = async (row: StoredAccount, callerSignal?: AbortSignal) => {
+  const subscriptionProbe = async (row: StoredAccount, reset: Set<string>, callerSignal?: AbortSignal) => {
     const provider = getSubscriptionProvider(row.id)
     if (!provider) throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
     const timeout = AbortSignal.timeout(45_000)
@@ -755,7 +755,8 @@ export function createConfigurationService(
     try {
       const runtime = subscriptionAuth(provider.id, store)
       const auth = await runtime.resolve(signal)
-      const models = configModels(await runtime.available(signal), row.models)
+      const saved = reset.size ? explicitModelInputs(row.models, reset) : row.models
+      const models = configModels(await runtime.available(signal), saved)
       return { models, verify: (model: string) => verifySubscriptionAuth(provider.id, auth, model, signal) }
     } catch (error) {
       if (error instanceof ConfigurationError) throw error
@@ -829,7 +830,7 @@ export function createConfigurationService(
     )
     if (row?.authType === 'oauth' && parsed.apiKey === undefined) {
       if (!isSubscriptionCredential(storedCredential, row.id)) return { models: [], verified: false }
-      const probe = await subscriptionProbe(row, callerSignal)
+      const probe = await subscriptionProbe(row, reset, callerSignal)
       const model = parsed.model ?? row.model
       if (!probe.models.some((entry) => entry.id === model))
         throw new ConfigurationError('CONFIG_SUBSCRIPTION_MODEL')
@@ -999,7 +1000,7 @@ export function createConfigurationService(
           })
         : undefined
     const reset = resetInputOverrides(parsed.models)
-    const subscription = oauthEntry && !labelOnlyUpdate ? await subscriptionProbe(existing) : undefined
+    const subscription = oauthEntry && !labelOnlyUpdate ? await subscriptionProbe(existing, reset) : undefined
     const result = labelOnlyUpdate
       ? {
           models:

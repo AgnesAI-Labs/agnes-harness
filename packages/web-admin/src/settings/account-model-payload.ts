@@ -21,7 +21,7 @@ function declaration(model: ConfigModel): ConfigModel {
   }
   if (model.limitsUserOverride) next.limitsUserOverride = true
   if (model.cost) next.cost = model.cost
-  if (model.input) next.input = model.input
+  if (model.input && model.inputUserOverride !== false) next.input = model.input
   if (model.inputUserOverride !== undefined) next.inputUserOverride = model.inputUserOverride
   if (model.mediaCapabilities) next.mediaCapabilities = model.mediaCapabilities
   if (model.mediaWire) next.mediaWire = model.mediaWire
@@ -54,7 +54,7 @@ function override(model: ConfigModel, base: ConfigModel): ConfigModel | undefine
     changed = true
   }
   if (differs(model.input, base.input) || model.inputUserOverride !== base.inputUserOverride) {
-    patch.input = model.input ?? ['text']
+    if (model.inputUserOverride !== false) patch.input = model.input ?? ['text']
     patch.inputUserOverride = model.inputUserOverride ?? true
     changed = true
   }

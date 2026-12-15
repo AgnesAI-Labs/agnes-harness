@@ -295,7 +295,12 @@ export function prepareModels(
       const next = project(saved ? project(model, saved) : model, patch)
       if (patch.defaultSettings?.thinking && !supportsModelSettings(next, patch.defaultSettings))
         throw invalid()
-      if (patch.input && patch.inputUserOverride !== false) next.inputUserOverride = true
+      if (patch.inputUserOverride === false) {
+        // The fresh listing already excluded this override. Do not project the old input back onto it.
+        if (model.input) next.input = model.input
+        else delete next.input
+        delete next.inputUserOverride
+      } else if (patch.input) next.inputUserOverride = true
       overrides.set(model.id, mergeOverride(saved, patch))
       // Apply the same ceiling as a fresh read. A conflicting explicit output
       // limit must still fail, including when only its context was edited.

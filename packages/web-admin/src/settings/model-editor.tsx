@@ -1,6 +1,13 @@
 import type { ConfigModel, MediaKind, MediaWire } from '@agnes/protocol'
 import { tr } from '@agnes/web-foundation/locale-bridge'
-import { Field, fallbackT, SettingsCheckbox, SettingsInput, SettingsPickerSelect } from '@agnes/web-ui'
+import {
+  Button,
+  Field,
+  fallbackT,
+  SettingsCheckbox,
+  SettingsInput,
+  SettingsPickerSelect,
+} from '@agnes/web-ui'
 import { useId } from 'react'
 import { invalidReasoning, ModelReasoning } from './model-editor-reasoning.js'
 
@@ -143,23 +150,41 @@ export function ModelEditor({
       <div className="model-editor-section model-editor-capabilities">
         <div className="model-editor-line">
           <strong>{tr('accounts.input.types')}</strong>
-          {(['text', 'image'] as const).map((type) => (
-            <SettingsCheckbox
-              key={type}
-              value={type}
-              label={tr(`accounts.input.${type}`)}
-              checked={input.includes(type)}
-              disabled={disabled || (input.length === 1 && input.includes(type))}
-              onChange={(e) =>
-                patch({
-                  input: (['text', 'image'] as const).filter((value) =>
-                    value === type ? e.currentTarget.checked : input.includes(value),
-                  ),
-                  inputUserOverride: true,
-                })
-              }
-            />
-          ))}
+          {model.inputUserOverride === false ? (
+            <span className="field-hint" role="status">
+              {tr('accounts.input.pending')}
+            </span>
+          ) : (
+            <>
+              {(['text', 'image'] as const).map((type) => (
+                <SettingsCheckbox
+                  key={type}
+                  value={type}
+                  label={tr(`accounts.input.${type}`)}
+                  checked={input.includes(type)}
+                  disabled={disabled || (input.length === 1 && input.includes(type))}
+                  onChange={(e) =>
+                    patch({
+                      input: (['text', 'image'] as const).filter((value) =>
+                        value === type ? e.currentTarget.checked : input.includes(value),
+                      ),
+                      inputUserOverride: true,
+                    })
+                  }
+                />
+              ))}
+              {model.inputUserOverride && (
+                <Button
+                  appearance="link"
+                  htmlType="button"
+                  disabled={disabled}
+                  onClick={() => patch({ inputUserOverride: false })}
+                >
+                  {tr('accounts.input.inherit')}
+                </Button>
+              )}
+            </>
+          )}
         </div>
         <div className="model-editor-line">
           <strong>{zh ? '媒体生成能力' : 'Media generation'}</strong>
