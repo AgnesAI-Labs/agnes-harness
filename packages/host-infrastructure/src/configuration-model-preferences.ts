@@ -58,10 +58,13 @@ function project(model: ConfigModel, override: ConfigModel) {
   return next
 }
 
-function refreshed(model: ConfigModel, override: ConfigModel) {
-  const next = project(model, override)
+function automaticLimits(next: ConfigModel) {
   if (next.contextWindow && next.maxTokens) next.maxTokens = Math.min(next.maxTokens, next.contextWindow)
   return revalidateDefaults(next, next.defaultSettings)
+}
+
+function refreshed(model: ConfigModel, override: ConfigModel) {
+  return automaticLimits(project(model, override))
 }
 
 /** A refresh can remove candidates. A preference must never create a route for a missing id. */
@@ -268,8 +271,13 @@ export function prepareModels(
         throw invalid()
       if (patch.input && patch.inputUserOverride !== false) next.inputUserOverride = true
       overrides.set(model.id, mergeOverride(saved, patch))
-      // Explicit settings were checked above. A capacity-only patch can invalidate an inherited budget.
-      return checkEditorModel(revalidateDefaults(next, next.defaultSettings))
+      // Apply the same ceiling as a fresh read. A conflicting explicit output
+      // limit must still fail, including when only its context was edited.
+      const explicit =
+        patch.maxTokens !== undefined || (patch.contextWindow !== undefined && saved?.maxTokens !== undefined)
+      return checkEditorModel(
+        explicit ? revalidateDefaults(next, next.defaultSettings) : automaticLimits(next),
+      )
     })
   return {
     models: updated,

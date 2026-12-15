@@ -491,3 +491,30 @@ it('can save metadata when a dynamic listing is offline without accepting new mo
   offline = false
   expect((await svc.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat', 'other'])
 })
+
+it('retains automatic output limits across an alias edit and a missing default model', async () => {
+  const { open, data } = await setup()
+  const svc = open()
+  const fixed = { ...dynamic, modelSelection: ['chat', 'other'] }
+  const fields = { ...fixed, ...unchanged }
+  await svc.save({ ...fixed, apiKey: 'fixture', models: [{ ...chat, contextWindow: 4096, maxTokens: 2048 }] })
+  const alias = { id: 'chat', name: 'Short context' }
+  await svc.save({ ...fields, models: [alias], modelLimitResets: [{ id: 'chat', field: 'maxTokens' }] })
+  await expect(svc.save({ ...fields, models: [{ ...alias, maxTokens: 8192 }] })).rejects.toMatchObject({
+    code: 'CONFIG_INVALID_INPUT',
+  })
+  const original = data.shift()
+  if (!original) throw new Error('Missing primary model')
+  const missing = await svc.save({ ...fields, label: 'Renamed', models: [] })
+  expect(missing.accounts?.[0]?.model).toBe('chat')
+  expect(missing.accounts?.[0]?.models.map((m) => m.id)).toEqual(['other'])
+  expect(missing.provider).toBeNull()
+  data.unshift(original)
+  const cold = open()
+  await cold.save({ ...fields, models: [{ ...alias, name: 'Recovered' }] })
+  expect((await open().profileInput()).provider?.routes?.[0]?.models?.[0]).toMatchObject({
+    name: 'Recovered',
+    contextWindow: 4096,
+    maxTokens: 4096,
+  })
+})
