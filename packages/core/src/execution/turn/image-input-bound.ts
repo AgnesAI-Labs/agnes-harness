@@ -68,8 +68,6 @@ export async function fallbackImageInputTokens(
     wire.contractId !== null ||
     record?.contract_id != null ||
     Object.keys(record?.compat ?? {}).length > 0 ||
-    Object.keys(record?.thinkingLevelMap ?? {}).length > 0 ||
-    (wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off') ||
     Object.entries(record?.samplingParams ?? {}).some(
       ([key, value]) =>
         !Number.isFinite(value) ||
@@ -84,12 +82,16 @@ export async function fallbackImageInputTokens(
       'imageInputTokenFallback',
       signal,
     )
+    // A thinking level adds a few rendered fields (an effort or budget value) that the serialized
+    // wire does not carry; count their declared mapping on top so the bound stays an upper bound.
+    const thinking = wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off'
+    const margin = thinking ? Buffer.byteLength(JSON.stringify(record?.thinkingLevelMap ?? {})) + 64 : 0
     return bound &&
       bound.imageCount === imageCount &&
       Number.isSafeInteger(bound.imageCount) &&
       Number.isSafeInteger(bound.tokens) &&
       bound.tokens > 0
-      ? bound.tokens
+      ? bound.tokens + margin
       : null
   } catch (error) {
     await s.diag('budget-recount', {
