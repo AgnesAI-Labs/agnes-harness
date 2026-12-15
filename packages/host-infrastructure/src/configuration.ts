@@ -608,6 +608,17 @@ export function createConfigurationService(
       configuredCredential(row.credentialRef, providerFor(row.id, row.authType), row.authType),
     )
 
+  // Some older editors expanded subscriptions to the static catalogue. Restrict
+  // those rows at read time as well, without rewriting the user's configuration.
+  const entitledModels = async (row: StoredAccount) => {
+    if (row.authType !== 'oauth') return row.models
+    const credential = await readCredential(row.credentialRef)
+    if (!isSubscriptionCredential(credential, row.id)) return []
+    if (!credential.availableModelIds) return row.models
+    const allowed = new Set(credential.availableModelIds)
+    return row.models.filter((model) => allowed.has(model.id))
+  }
+
   const accountSnapshot = async (
     row: StoredAccount,
     revision: number,
@@ -622,7 +633,11 @@ export function createConfigurationService(
         : []
       : compatible.declaresModels(entry)
         ? chatModels.models(row.models, isPayloadOnlyEntry(entry), inputs)
-        : await staticAccountModels(staticCatalogue(entry), row, unavailable ?? new Set())
+        : await staticAccountModels(
+            staticCatalogue(entry),
+            availability.credentialConfigured ? { ...row, models: await entitledModels(row) } : row,
+            unavailable ?? new Set(),
+          )
     return projectConfigAccount(row, selectedModels(models, row), availability)
   }
 
@@ -687,7 +702,7 @@ export function createConfigurationService(
         return result
       const saved = dynamicChat(entry, row.authType)
         ? await installedModels(row, state!.revision)
-        : row.models
+        : await entitledModels(row)
       const records = new Map(
         catalogueRecords(
           { ...entry, baseUrl: row.baseUrl },
@@ -728,6 +743,23 @@ export function createConfigurationService(
     const row = state?.accounts.find((entry) => entry.accountId === id)
     if (row && row.id !== input.providerId) throw new ConfigurationError('CONFIG_INVALID_INPUT')
     return row
+  }
+
+  const subscriptionProbe = async (row: StoredAccount, callerSignal?: AbortSignal) => {
+    const provider = getSubscriptionProvider(row.id)
+    if (!provider) throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
+    const timeout = AbortSignal.timeout(45_000)
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
+    const store = subscriptionCredentials(home, row.credentialRef, provider.id)
+    try {
+      const runtime = subscriptionAuth(provider.id, store)
+      const auth = await runtime.resolve(signal)
+      const models = configModels(await runtime.available(signal), row.models)
+      return { models, verify: (model: string) => verifySubscriptionAuth(provider.id, auth, model, signal) }
+    } catch (error) {
+      if (error instanceof ConfigurationError) throw error
+      throw new ConfigurationError('CONFIG_SUBSCRIPTION_AUTH')
+    }
   }
 
   const test = async (
@@ -787,30 +819,19 @@ export function createConfigurationService(
       parsed.apiKey,
       readCredential,
     )
-    let models = configModels(
+    if (row?.authType === 'oauth' && parsed.apiKey === undefined) {
+      if (!isSubscriptionCredential(storedCredential, row.id)) return { models: [], verified: false }
+      const probe = await subscriptionProbe(row, callerSignal)
+      const model = parsed.model ?? row.model
+      if (!probe.models.some((entry) => entry.id === model))
+        throw new ConfigurationError('CONFIG_SUBSCRIPTION_MODEL')
+      await probe.verify(model)
+      return { models: probe.models, verified: true }
+    }
+    const models = configModels(
       (await staticCatalogue(parsed.entry)).records,
       sameConnection ? row?.models : undefined,
     )
-    if (row?.authType === 'oauth' && parsed.apiKey === undefined) {
-      const provider = getSubscriptionProvider(row.id)
-      if (!provider || !isSubscriptionCredential(storedCredential, row.id)) return { models, verified: false }
-      try {
-        const timeout = AbortSignal.timeout(45_000)
-        const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
-        const store = subscriptionCredentials(home, row.credentialRef, provider.id)
-        const runtime = subscriptionAuth(provider.id, store)
-        const auth = await runtime.resolve(signal)
-        models = configModels(await runtime.available(signal), row.models)
-        const model = parsed.model ?? row.model
-        if (!models.some((entry) => entry.id === model))
-          throw new ConfigurationError('CONFIG_SUBSCRIPTION_MODEL')
-        await verifySubscriptionAuth(provider.id, auth, model, signal)
-        return { models, verified: true }
-      } catch (error) {
-        if (error instanceof ConfigurationError) throw error
-        throw new ConfigurationError('CONFIG_SUBSCRIPTION_AUTH')
-      }
-    }
     if (
       parsed.apiKey === undefined &&
       (storedCredential === null ||
@@ -966,6 +987,7 @@ export function createConfigurationService(
           })
         : undefined
     const reset = resetInputOverrides(parsed.models)
+    const subscription = oauthEntry && !labelOnlyUpdate ? await subscriptionProbe(existing) : undefined
     const result = labelOnlyUpdate
       ? {
           models:
@@ -979,11 +1001,8 @@ export function createConfigurationService(
             models: chatModels.compatibleModels(entry, baseUrl, parsed.models, input, prior?.models),
             verified: true,
           }
-        : oauthEntry
-          ? {
-              models: configModels((await staticCatalogue(entry)).records, existing?.models),
-              verified: true,
-            }
+        : subscription
+          ? { models: subscription.models, verified: true }
           : await test(
               isDynamic && prior?.model === parsed.model ? probe : { ...probe, model: parsed.model },
               undefined,
@@ -1030,22 +1049,7 @@ export function createConfigurationService(
       )
     if (!result.models.some((model) => model.id === parsed.model))
       throw new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
-    if (oauthEntry && !labelOnlyUpdate) {
-      if (!existing) throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
-      const signal = AbortSignal.timeout(45_000)
-      const provider = getSubscriptionProvider(existing.id)
-      if (!provider) throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
-      let auth: Awaited<ReturnType<typeof subscriptionCredentialAuth>>
-      try {
-        auth = await subscriptionAuth(
-          provider.id,
-          subscriptionCredentials(home, existing.credentialRef, provider.id),
-        ).resolve(signal)
-      } catch {
-        throw new ConfigurationError('CONFIG_SUBSCRIPTION_AUTH')
-      }
-      await verifySubscriptionAuth(provider.id, auth, parsed.model, signal)
-    }
+    await subscription?.verify(parsed.model)
     const before =
       existing && parsed.apiKey === undefined ? await readCredential(existing.credentialRef) : null
     const key =
@@ -1487,7 +1491,7 @@ export function createConfigurationService(
           const catalogue = await staticCatalogue(entry)
           const saved = dynamicChat(entry, row.authType)
             ? await installedModels(row, state.revision)
-            : row.models
+            : await entitledModels(row)
           const records = catalogueRecords(
             { ...entry, baseUrl: row.baseUrl },
             row.authType,

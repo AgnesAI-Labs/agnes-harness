@@ -246,11 +246,13 @@ export function prepareModels(
     delete remaining[reset.field]
     overrides.set(reset.id, remaining)
   }
-  const followCatalogue = input.preserveModelSelection && existing && !existing.modelSelection
+  const followCatalogue = dynamic && input.preserveModelSelection && existing && !existing.modelSelection
   if (input.removedModelIds !== undefined) {
     const removed = new Set(input.removedModelIds)
     // An editor's snapshot can be older than either the save probe or the published catalogue.
-    for (const id of existing?.modelSelection ?? prior.keys()) if (!removed.has(id)) selected.add(id)
+    for (const id of existing?.modelSelection ?? prior.keys()) {
+      if (!removed.has(id) && (dynamic || offered.has(id) || existing?.modelSelection)) selected.add(id)
+    }
     if (followCatalogue) for (const id of offered) selected.add(id)
     for (const id of removed) overrides.delete(id)
   } else {

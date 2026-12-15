@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getApiKeyProvider, getSubscriptionProvider } from '@agnes/ai'
@@ -344,7 +344,7 @@ it.each(['fast', 'verifier'] as const)(
 
 it('rejects an oversized legacy merge without corrupting the last readable revision', async () => {
   const { open, data } = await setup()
-  data.push(...Array.from({ length: 4094 }, (_, i) => ({ id: 'model-' + i })))
+  data.push(...Array.from({ length: 4094 }, (_, i) => ({ id: `model-${i}` })))
   const svc = open()
   await svc.save({ ...dynamic, apiKey: 'fixture' })
   data.pop()
@@ -416,7 +416,9 @@ it('protects exact secondary route bindings when removing a model or changing th
     accountId = 'multi'
   const records = getSubscriptionProvider(providerId)?.models() ?? []
   const model = records.find((m) => m.api === 'anthropic-messages')?.id
-  if (!model) throw new Error('Missing primary transport')
+  const secondary = records.find((m) => m.api === 'openai-responses')?.id
+  if (!model || !secondary) throw new Error('Missing transport')
+  const availableModelIds = [model, secondary]
   const svc = createConfigurationService({
     home,
     profile: 'test',
@@ -430,7 +432,7 @@ it('protects exact secondary route bindings when removing a model or changing th
         access: 'fixture-access',
         refresh: 'fixture-refresh',
         expires: Date.now() + 3600000,
-        availableModelIds: records.map((m) => m.id),
+        availableModelIds,
       }))
     },
   })
@@ -454,6 +456,15 @@ it('protects exact secondary route bindings when removing a model or changing th
     expect((await oauth({ action: 'poll', operationId }, owner, signal)).state).toBe('ready'),
   )
   await oauth({ action: 'commit', operationId, model }, owner, signal)
+  // Older editors could persist the entire static catalogue on a rename.
+  const path = join(home, 'profiles', 'test', 'configuration.json')
+  const historical = JSON.parse(await readFile(path, 'utf8'))
+  const extra = records.find((m) => !availableModelIds.includes(m.id))
+  if (!extra) throw new Error('Missing unentitled model')
+  historical.accounts[0].models.push({ id: extra.id, name: extra.name })
+  await writeFile(path, JSON.stringify(historical))
+  expect((await svc.get()).accounts?.[0]?.models).toHaveLength(2)
+  expect((await svc.profileInput()).provider?.routes?.flatMap((r) => r.models ?? [])).toHaveLength(2)
   const alt = (await svc.profileInput()).provider?.routes?.find((r) => r.api === 'openai-responses')
   if (!alt?.models?.[0]) throw new Error('Missing secondary transport')
   const target = { route: alt.route, model: alt.models[0].id }
@@ -471,6 +482,14 @@ it('protects exact secondary route bindings when removing a model or changing th
     svc.save({ ...account, model: target.model, modelSelection: selection, ...unchanged }),
   ).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
   const saved = await svc.save({ ...account, modelSelection: selection, ...unchanged, label: 'Updated' })
+  expect(JSON.parse(await readFile(path, 'utf8')).accounts[0].models).toHaveLength(2)
+  expect(selection.sort()).toEqual(availableModelIds.sort())
+  expect(saved.accounts?.[0]?.models.map((m) => m.id).sort()).toEqual(availableModelIds)
+  const routes = (await svc.profileInput()).provider?.routes
+  expect(routes?.flatMap((r) => r.models?.map((m) => m.id) ?? []).sort()).toEqual(availableModelIds)
+  await expect(
+    svc.save({ providerId, accountId, model, modelSelection: [...selection, extra.id] }),
+  ).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
   await svc.account({ accountId, action: 'remove', expectedRevision: saved.revision })
   expect((await svc.modelSlots()).slots).toEqual({ verifier: null })
 })
