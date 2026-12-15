@@ -304,11 +304,11 @@ export function createAccountModels(ctx: {
       if (!verified) return
       excluded = new Set(result.excludedModelIds)
       if (ctx.explicitRemovals() && savedIds && result.retainedModels) {
-        // Compatible previews include retainedModels only for a matching endpoint and key.
+        // Verified previews include retainedModels only for a matching endpoint and key.
         // Restore in place so the open discovery dialog keeps its pending request.
         const account = ctx.account()
         const draft = savedConnection?.draft
-        if (ctx.compatible() && account && draft && savedConnection?.target === key(account.accountId)) {
+        if (account && draft && savedConnection?.target === key(account.accountId)) {
           const pending = selection
           const current = ui.models.value
           loadSelection(account, account.models, draft.models)

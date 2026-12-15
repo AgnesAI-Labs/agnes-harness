@@ -486,6 +486,25 @@ it('allows a rename after a published, unbound model disappears during editing',
   expect((await open().get()).accounts?.[0]?.models.map((m) => m.id)).toEqual([...ids, 'fourth'])
 })
 
+it.each(['deepseek', 'agnes-ai'])(
+  'keeps %s following the catalogue on a matching key preview and save',
+  async (providerId) => {
+    const { open, data } = await setup()
+    const svc = open()
+    const account = { ...dynamic, providerId, apiKey: 'fixture' }
+    await svc.save(account)
+    const request = { ...preview, ...account }
+    expect(await svc.test({ ...request, apiKey: 'rotated' })).not.toHaveProperty('retainedModels')
+    expect(await svc.test({ ...account, previewOnly: true })).not.toHaveProperty('retainedModels')
+    expect((await svc.test(request)).retainedModels).toEqual([])
+    await svc.save({ ...account, ...unchanged, modelSelection: ['chat', 'other'], models: [] })
+    data.push({ id: 'new' })
+    expect((await open().get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat', 'other', 'new'])
+    await svc.save({ ...account, modelSelection: ['chat'], removedModelIds: ['other', 'new'], models: [] })
+    expect((await open().get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat'])
+  },
+)
+
 it('keeps legacy accounts following the catalogue until an explicit membership edit', async () => {
   const { open, data } = await setup()
   const svc = open()

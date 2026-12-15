@@ -202,7 +202,8 @@ export function previewRetained(result: ConfigTestResult, account: Account, publ
   if (!result.verified) return result
   const visible = new Set(result.models.map((m) => m.id).filter((id) => !published || published.has(id)))
   const retainedModels = selectedModels(retainedChoices(account, visible), account)
-  return retainedModels.length ? { ...result, retainedModels } : result
+  // An empty list also confirms the saved connection for a negotiated preview.
+  return { ...result, retainedModels }
 }
 
 export function prepareModels(

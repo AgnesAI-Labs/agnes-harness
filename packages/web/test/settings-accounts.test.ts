@@ -972,6 +972,58 @@ it.each([
   },
 )
 
+it.each(['keep', 'remove', 'rotate'])(
+  'reconciles a DeepSeek key preview before saving (%s)',
+  async (action) => {
+    const row = {
+      ...account('work'),
+      providerId: 'deepseek',
+      models: [
+        { id: 'm', name: 'Primary' },
+        { id: 'other', name: 'Secondary' },
+      ],
+    }
+    const h = await setup(
+      [row],
+      [{ ...OPENAI, id: row.providerId, modelEditor: true, explicitModelRemovals: true }],
+    )
+    h.doc.documentElement.lang = 'en'
+    await h.click('button[aria-label="编辑 work"]')
+    const same = action !== 'rotate'
+    const input = h.input('config-api-key')
+    input.value = same ? 'fixture' : 'rotated'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    h.config.test.mockResolvedValue({
+      verified: true,
+      models: row.models,
+      ...(same ? { retainedModels: [] } : {}),
+    })
+    await h.click(discoverModels)
+    const box = (id: string) =>
+      document.querySelector<HTMLInputElement>(`.account-discovery-list input[value="${id}"]`)
+    await vi.waitFor(() => expect(box('other')).toBeTruthy())
+    expect(box('m')?.checked).toBe(same)
+    expect(box('other')?.checked).toBe(same)
+    if (action === 'remove') box('other')?.click()
+    if (!same) box('m')?.click()
+    await clickDialogAction('Update list')
+    if (action === 'remove') {
+      await vi.waitFor(() =>
+        expect(document.querySelector('.account-model-removals')?.textContent).toContain('Secondary'),
+      )
+      await clickDialogAction('Remove')
+    }
+    await vi.waitFor(() => expect(document.querySelector('.account-discovery-list')).toBeNull())
+    await h.click('#config-save')
+    await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+    const payload = h.config.save.mock.calls[0]?.[0]
+    expect(payload?.modelSelection).toEqual(action === 'keep' ? ['m', 'other'] : ['m'])
+    expect(payload?.removedModelIds).toEqual(action === 'remove' ? ['other'] : [])
+    expect(payload?.preserveModelSelection).toBe(action === 'keep' ? true : undefined)
+    h.controller.close()
+  },
+)
+
 it('restores edits, the chosen default and confirmed removals after a temporary connection', async () => {
   const id = 'openai-compatible'
   const models = ['normal', 'manual', 'old'].map((id) => ({ id, name: id }))
