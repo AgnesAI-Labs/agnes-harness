@@ -34,6 +34,7 @@ it('serializes two prebuilt schemas at the commit head, including a stable retry
   await fresh.model.complete(await fresh.prepareRequest({ tools: ['read'] }), signal)
   expect(fake.requests[0]!.system).not.toContain('Answer directly')
   expect(fake.requests[0]!.system).not.toContain('requested lookup')
+  expect(fake.requests[0]!.system).not.toContain('missing required choice')
   expect(fake.requests[1]!.system).toContain('Answer directly')
   expect(fake.requests[1]!.system).toContain('type, range, scope and units')
   expect(fake.requests[1]!.system).toContain('user input, authorized evidence or a documented default')
@@ -41,13 +42,11 @@ it('serializes two prebuilt schemas at the commit head, including a stable retry
   expect(fake.requests[1]!.system).toContain('normal approval')
   expect(fake.requests[1]!.system).toContain('paid or one-time')
   expect(fake.requests[1]!.system).toContain('ask for the missing')
+  expect(fake.requests[1]!.system).toContain('required')
   expect(fake.requests[2]!.system).toBe(fake.requests[1]!.system)
-  for (const [index, wire] of fake.requests.entries()) {
-    const split = wire.messages.length - (wire.requestOnlyMessages ?? 0)
-    expect(JSON.stringify(wire.messages.slice(0, split))).not.toContain('[tool selection]')
-    const notes = JSON.stringify(wire.messages.slice(split))
-    expect(notes.match(/\[tool selection\]/g) ?? []).toHaveLength(index === 0 ? 0 : 1)
-    if (index) expect(notes).toContain('required')
+  for (const wire of fake.requests) {
+    expect(wire.requestOnlyMessages).toBeUndefined()
+    expect(JSON.stringify(wire.messages)).not.toContain('[tool selection]')
   }
   const rows = await resumed.scan({ type: 'x/core/context-breakdown', toSeq: resumed.lastSeq })
   expect(
@@ -393,8 +392,10 @@ it.each([4000, 4001])('uses the admitted model schema at %i estimated auto token
     expect(wire.system).toBe(fake.requests[0]!.system)
     return JSON.stringify(wire.messages.slice(split))
   })
-  expect(notes[0]).toContain(eager ? 'required' : 'before discovery')
-  const selection = notes[eager ? 0 : 1]!
+  expect(fake.requests[0]!.system).toContain('required')
+  expect(fake.requests[0]!.system).toContain('before discovery')
+  expect(notes[0]).not.toContain('[tool selection]')
+  const selection = eager ? fake.requests[0]!.system : notes[1]!
   expect(selection).toContain('authorized lookup')
   expect(selection).toContain('only the user')
   expect(selection).toContain('near matches')
@@ -430,7 +431,7 @@ it.each(['read', 'write'] as const)(
     const notes = fake.requests.map((r) =>
       JSON.stringify(r.messages.slice(r.messages.length - (r.requestOnlyMessages ?? 0))),
     )
-    expect(notes.map((n) => n.includes('[tool selection]'))).toEqual([true, kind === 'write', false])
+    expect(notes.map((n) => n.includes('[tool selection]'))).toEqual([false, kind === 'write', false])
     expect(notes[1]).not.toContain('Pick the first target')
     if (kind === 'write') {
       expect(notes[1]).toContain('near matches')
@@ -753,4 +754,55 @@ it('discovers and executes an image helper using the model of the selecting slot
     const result = await ctx.tools.execute(selected.call, signal)
     expect(result.isError === true).toBe(slot === 'primary')
   }
+})
+
+it('keeps consecutive layered requests exact byte-identical prefixes across a timed turn until the low-time window', async () => {
+  let now = 1_757_203_200_000
+  const delays = [10_000, 10_000, 10_000, 220_000]
+  const read = readTool(async () => {
+    now += delays.shift() ?? 0
+    return { content: [{ type: 'text', text: 'line one\nline two' }] }
+  }) as ToolDef
+  const write = writeTool(async () => {
+    now += delays.shift() ?? 0
+    return { content: [{ type: 'text', text: 'saved' }] }
+  }) as ToolDef
+  const { session, fake } = await fixture(
+    [
+      toolTurn('read', {}),
+      toolTurn('write_note', {}),
+      toolTurn('read', {}),
+      toolTurn('write_note', {}),
+      textTurn('done'),
+    ],
+    {
+      tool: write,
+      readSource: read,
+      deps: { clock: () => now },
+    },
+  )
+  await session.enqueue('next-turn', {
+    actor,
+    content: [{ type: 'text', text: 'Inspect the file and apply the fix.' }],
+    timeLimitMs: 300_000,
+  })
+  expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+    'completed',
+  )
+  // Requests 0..3 occur at 0s, 10s, 20s, 30s elapsed (> 60s left); request 4 at 250s elapsed (50s left).
+  expect(fake.requests).toHaveLength(5)
+  for (let k = 0; k < 4; k++) {
+    const cur = fake.requests[k]!
+    const next = fake.requests[k + 1]!
+    expect(cur.system).toBe(fake.requests[0]!.system)
+    expect(cur.tools).toEqual(fake.requests[0]!.tools)
+    expect(cur.requestOnlyMessages).toBeUndefined()
+    expect(JSON.stringify(cur.messages)).not.toContain('[tool selection]')
+    expect(JSON.stringify(cur.messages)).not.toContain('[turn time]')
+    expect(JSON.stringify(next.messages.slice(0, cur.messages.length))).toBe(JSON.stringify(cur.messages))
+  }
+  const finalReq = fake.requests[4]!
+  expect(finalReq.system).toBe(fake.requests[0]!.system)
+  expect(finalReq.requestOnlyMessages).toBe(1)
+  expect(JSON.stringify(finalReq.messages.at(-1))).toContain('[turn time]')
 })

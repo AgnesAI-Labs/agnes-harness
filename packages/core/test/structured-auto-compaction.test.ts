@@ -18,6 +18,7 @@ import { projectUsage } from '@agnes/core-ledger/project/usage'
 import type { CompactionInput, ToolDef } from '@agnes/extension-api'
 import type { CostLedger } from '@agnes/extension-api/seams'
 import { contextTransportQuota } from '@agnes/host/testkit/context-quota'
+import { createContextSpillStore } from '@agnes/host-artifacts'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { Provider } from '@agnes/protocol'
 import type { ContextRefBatchData } from '@agnes/protocol/gen/context-pipeline'
@@ -4499,3 +4500,729 @@ it.each(foregroundOutcomes)(
     expect(await session.scan({ type: 'cost/ledger', limit: 10 })).toEqual(costs)
   },
 )
+
+it.each(['summary', 'summary-with-runtime-note', 'file-excerpt', 'structured-async'] as const)(
+  'compacts earlier Turn-1 multi-step file reads in a compact window without overflow (%s)',
+  async (mode) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agh-turn1-burst-'))
+    const storage = createSqliteStorage({ file: join(dir, 'ledger.db') })
+    cleanup.push(async () => {
+      await storage.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+    const pins = {
+      assembly: 'layered',
+      summary: mode === 'structured-async' ? 'structured-async' : 'structured-sync',
+      results: 'typed',
+      refs: 'scoped-v1',
+    } as const
+    // 4×10.5KB UTF-8 files (~4,500 tokens each -> ~18,500+ total tokens, exceeding the 18k window
+    // unless earlier Turn-1 steps are compacted cleanly before later reads settle).
+    const files = new Map<string, string>(
+      [1, 2, 3, 4].map((n) => [
+        `file-${n}.txt`,
+        `FILE-${n}-HEAD token=ALPHA-${n}\n` +
+          `第${n}份审计记录：核对库存编号与交付批次，记录保持不变。\n`.repeat(180) +
+          `FILE-${n}-TAIL\n`,
+      ]),
+    )
+    const scripts: Script[] = [
+      toolTurn('read', { path: 'file-1.txt' }),
+      toolTurn('read', { path: 'file-2.txt' }),
+      toolTurn('read', { path: 'file-3.txt' }),
+      toolTurn('read', { path: 'file-4.txt' }),
+      textTurn('All four files reviewed.'),
+    ]
+    const primaryScript = fakeProvider(scripts)
+    const requests: Parameters<Provider['infer']>[0][] = []
+    const provider: Provider = {
+      models: () => [record({ contextWindow: 18_000, maxTokens: 1024 })],
+      async count(wire) {
+        const reading = {
+          source: 'local-tokenizer' as const,
+          modelSnapshot: 'fixture-1',
+          boundHash: wire.derivedHash,
+          tokens: offlineCount(wire),
+        }
+        const message = wire.messages[0]
+        if (wire.messages.length !== 1 || message?.role !== 'assistant' || wire.system || wire.tools.length)
+          return reading
+        const tokens = message.content.reduce(
+          (n, b) => n + (b.text.match(/\p{ASCII}{1,4}|\P{ASCII}/gu)?.length ?? 0),
+          0,
+        )
+        return { ...reading, contentTokens: wire.slot === 'primary' ? { input: tokens } : { output: tokens } }
+      },
+      localBounds: (wire) => ({
+        inputTokens: Infinity,
+        requestBytes: Infinity,
+        outputTokens: wire.sampling?.maxTokens ?? null,
+      }),
+      physicalSendGate: true,
+      async *infer(wire, opts) {
+        const attemptId = 'attempt-' + (requests.length + 1)
+        const gate = await opts.beforePhysicalSend!(
+          {
+            attemptId,
+            route: wire.route,
+            model: wire.model,
+            sentHash: wire.derivedHash,
+            outputTokens: wire.sampling?.maxTokens ?? null,
+            ...(provider.catalogPricing ? { pricing: provider.catalogPricing(wire.route, wire.model)! } : {}),
+          },
+          { drained: Promise.resolve() },
+        )
+        gate?.()
+        opts.onPhysicalDispatch?.()
+        requests.push(wire)
+        const summary = wire.kind === 'summary'
+        const scripted = summary
+          ? fakeProvider([textTurn('The earlier Turn-1 file reads are completed [1].')])
+          : primaryScript
+        for await (const e of scripted.infer(wire, opts)) {
+          if (e.type === 'done')
+            opts.observeTerminal?.({
+              attemptId,
+              provider: 'fixture',
+              account: 'isolated',
+              finishReasons: [e.reason],
+              inputTotal: 10,
+              buckets: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+              output: 5,
+            })
+          yield e
+        }
+      },
+    }
+    provider.catalogPricing = offlinePricing(provider)
+    const registry = new ToolRegistry()
+    let sessionRef: Awaited<ReturnType<typeof openSession>>['session'] | undefined
+    const read = readTool(async (args) => {
+      const path = String((args as { path: string }).path)
+      const text = files.get(path) ?? ''
+      // Interleave a runtime_context note inside Turn 1 (as live-notes / freshness notes do)
+      // to verify intra-turn language detection still resolves the owner's opening prompt.
+      if (mode === 'summary-with-runtime-note' && path === 'file-2.txt' && sessionRef)
+        await sessionRef.append([
+          sessionRef.ev('user/message', {
+            kind: 'runtime_context',
+            content: [{ type: 'text', text: '[hook context]\nCurrent time: 2026-12-15T00:00:00Z' }],
+          }),
+        ])
+      return {
+        content: [{ type: 'text', text }],
+        structured: { sourceObservation: { captureComplete: true, viewComplete: true, version: 'v1' } },
+      }
+    }) as ToolDef
+    registry.add(
+      {
+        ...read,
+        parameters: Type.Object({ path: Type.String() }),
+        meta: {
+          ...read.meta,
+          paths: [{ arg: 'path', access: 'read' }],
+          resultPolicy: { volatility: 'volatile', rereadCost: 'cheap' },
+        },
+      },
+      { source: 'agnes/tools-core', trust: 'builtin', packageIdentity: '@agnes/tools-core' },
+    )
+    const spills = mode === 'file-excerpt' ? createContextSpillStore(dir) : undefined
+    const artifactPort = spills
+      ? Object.assign(spills.approval, {
+          stage: async (scope: Parameters<typeof spills.stage>[0], text: string) => {
+            await spills.stage(scope, text)
+          },
+        })
+      : undefined
+    const start = {
+      type: 'session/start',
+      origin: 'system' as const,
+      trust: 'trusted' as const,
+      actor,
+      data: {
+        key: 'k',
+        contextPipeline: pins,
+        agnesVersion: 'test',
+        resolvedProfileHash: null,
+        preset: null,
+      },
+    }
+    const { session: s, log } = await openSession({
+      registry,
+      provider,
+      ...(artifactPort ? { contextArtifactApproval: artifactPort } : {}),
+      clock: Date.now,
+      seams: fakeSeams(),
+      tracked: { storage, contextPipeline: pins, contextStart: [start] },
+      historyAuthorizer: { authorize: () => ({ allow: true, authEpoch: 'a'.repeat(64) }) },
+      resolveAuthSnapshot: async ({ session, incarnation, lane, purpose }) => ({
+        ctx: {
+          principal: 'p',
+          workspace: 'w',
+          workspaceBindingHash: 'f'.repeat(64),
+          viewSession: session,
+          viewIncarnation: incarnation,
+          lane,
+          purpose,
+        },
+        current: () => true,
+        snapshot: {} as VerifiedAuthSnapshot,
+        deps: [],
+      }),
+    })
+    sessionRef = s
+    cleanup.push(() => s.close())
+    s.preset.model.contextWindow = { primary: 18_000, compaction: 128_000 }
+    s.preset.model.maxTokens = 1024
+    s.preset.compaction.reserveTokens = 4500
+    s.preset.compaction.keepRecentTokens = 4000
+    const { createDefaultCompactionEngine } = await import(
+      new URL('../../base/extensions/compaction/src/engine.ts', import.meta.url).href
+    )
+    const engine = await createDefaultCompactionEngine().create()
+    s.compaction = new CompactionRunner({ engine, onCompact: async () => {} })
+
+    const prompt = 'Read all four files sequentially and report the findings.'
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
+    const outcome = await s.run({ until: 'turn-end', signal })
+    const failures = await log.scan({ type: 'x/core/compaction-failed', limit: 10 })
+    expect(failures.map((f) => f.data)).toEqual([])
+    expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
+
+    const summaries = (await log.scan({ type: 'x/core/context-summary', limit: 10 })).map(
+      (e) => (e.data as unknown as { summary: StructuredSummaryV1 }).summary,
+    )
+    expect(summaries.length).toBeGreaterThanOrEqual(1)
+    const summaryCalls = requests.filter((w) => w.kind === 'summary')
+    if (mode === 'file-excerpt') {
+      expect(summaryCalls).toHaveLength(0)
+      expect(summaries.every((entry) => entry.rendererVersion === '5')).toBe(true)
+    } else {
+      expect(summaryCalls.length).toBeGreaterThanOrEqual(1)
+      expect(summaries.every((entry) => entry.language === 'en')).toBe(true)
+    }
+    expect(summaries.every((entry) => entry.effects.length >= 1)).toBe(true)
+
+    // Opening prompt stays unmasked at surface[0], and final inference keeps both opening prompt
+    // and latest step (file-4) verbatim with valid message alternation.
+    const finalPrimary = requests.filter((w) => w.kind === 'inference').at(-1)!
+    expect(s.surface()[0]?.kind).toBe('user')
+    expect(JSON.stringify(s.surface()[0]?.event.data)).toContain(prompt)
+    expect(JSON.stringify(finalPrimary.messages)).toContain(prompt)
+    expect(JSON.stringify(finalPrimary.messages)).toContain('FILE-4-HEAD')
+    expect(JSON.stringify(finalPrimary.messages)).toContain('FILE-4-TAIL')
+    if (mode === 'summary-with-runtime-note') {
+      // Interleaved runtime note is rebuilt as a user message after the summary, keeping valid alternation.
+      expect(
+        finalPrimary.messages.some(
+          (m, idx) =>
+            idx > 0 && m.role === 'assistant' && finalPrimary.messages[idx - 1]?.role === 'assistant',
+        ),
+      ).toBe(false)
+    } else {
+      expect(JSON.stringify(finalPrimary.messages)).toContain(
+        '[harness] Earlier context was compacted into the summary above; the current turn continues.',
+      )
+    }
+    expect(offlineCount(finalPrimary) + 1024).toBeLessThanOrEqual(18_000)
+  },
+)
+
+it('enforces active-turn fail-closed invariants: giant prompt overflows, single step overflows, closed turns compact first, and Turn-2 intra-turn preserves opening prompt', async () => {
+  const { createDefaultCompactionEngine } = await import(
+    new URL('../../base/extensions/compaction/src/engine.ts', import.meta.url).href
+  )
+
+  // 1. Single giant Turn-1 user prompt with no tool steps still fails with OVERFLOW.
+  {
+    const { s, provider, log } = await setup({ summary: 'structured-sync' })
+    const engine = await createDefaultCompactionEngine().create()
+    s.compaction = new CompactionRunner({ engine, onCompact: async () => {} })
+    provider.models = () => [record({ contextWindow: 4096, maxTokens: 512 })]
+    s.preset.model.contextWindow = { primary: 4096, compaction: 128_000 }
+    s.preset.model.maxTokens = 512
+    s.preset.compaction.reserveTokens = 1024
+    await s.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'Oversized Turn-1 input without tool steps. '.repeat(600) }],
+    })
+    const outcome = await s.run({ until: 'turn-end', signal })
+    const tail = (await log.scan({ limit: 40 })).map((e) => [e.seq, e.type, e.data])
+    expect(outcome.reason).not.toBe('completed')
+    expect(outcome.error?.code, JSON.stringify({ outcome, tail: tail.slice(-6) })).toBe('OVERFLOW')
+  }
+
+  // 2. Single giant Turn-1 tool step cannot mask the only step before the model sees it -> OVERFLOW.
+  {
+    const { s, provider } = await setup({
+      summary: 'structured-sync',
+      tool: 'transient',
+      previewText: '超长单步返回结果。'.repeat(1200),
+    })
+    const engine = await createDefaultCompactionEngine().create()
+    s.compaction = new CompactionRunner({ engine, onCompact: async () => {} })
+    provider.models = () => [record({ contextWindow: 4096, maxTokens: 512 })]
+    s.preset.model.contextWindow = { primary: 4096, compaction: 128_000 }
+    s.preset.model.maxTokens = 512
+    s.preset.compaction.reserveTokens = 1024
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read one giant file.' }] })
+    const outcome = await s.run({ until: 'turn-end', signal })
+    expect(outcome.reason).not.toBe('completed')
+    expect(outcome.error?.code, JSON.stringify(outcome)).toBe('OVERFLOW')
+  }
+
+  // 2b. A rogue plan trying to mask Turn 1's opening user prompt is refused even when Turn 1 has 2+ steps.
+  {
+    const { s, log, provider } = await setup({ summary: 'structured-sync' })
+    provider.models = () => [record({ contextWindow: 4096, maxTokens: 512 })]
+    s.preset.model.contextWindow = { primary: 4096, compaction: 128_000 }
+    s.preset.model.maxTokens = 512
+    s.preset.compaction.reserveTokens = 1024
+    const read = readTool(async (args) => ({
+      content: [{ type: 'text', text: `data:${JSON.stringify(args)} ` + '记录内容。'.repeat(350) }],
+    })) as ToolDef
+    s.d.registry.add(read, { source: 'agnes/base', trust: 'builtin' })
+    let rogueAttempted = false
+    const fake = fakeProvider([toolTurn('read', { id: 1 }), toolTurn('read', { id: 2 }), textTurn('done')])
+    const origInfer = s.d.provider.infer.bind(s.d.provider)
+    vi.spyOn(s.d.provider, 'infer').mockImplementation((wire, opts) =>
+      wire.kind === 'summary' ? origInfer(wire, opts) : fake.infer(wire, opts),
+    )
+    s.compaction = new CompactionRunner({
+      engine: {
+        shouldCompact: () =>
+          !rogueAttempted && s.surface().filter((n) => n.kind === 'tool_result').length >= 2,
+        compact: async ({ conversation }) => {
+          rogueAttempted = true
+          const firstTool = conversation.find((n) => n.kind === 'tool_result')!
+          const next = conversation[conversation.indexOf(firstTool) + 1]!
+          return {
+            kind: 'plan',
+            plan: {
+              summarizeRange: [conversation[0]!.seq, firstTool.seq],
+              keepFromSeq: next.seq,
+              maxTokens: 256,
+              prompts: { system: 'Summarize.', history: 'Summarize.' },
+              details: { readFiles: [], modifiedFiles: [] },
+            },
+          }
+        },
+      },
+      onCompact: async () => {},
+    })
+    await s.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'Do not mask this opening prompt.' }],
+    })
+    await s.run({ until: 'turn-end', signal })
+    expect(rogueAttempted).toBe(true)
+    const failed = await log.scan({ type: 'x/core/compaction-failed', limit: 5 })
+    expect(
+      failed.some((e) => String((e.data as { reason?: string }).reason).includes('mask the active turn')),
+    ).toBe(true)
+    expect(s.surface()[0]?.kind).toBe('user')
+    expect(JSON.stringify(s.surface()[0]?.event.data)).toContain('Do not mask this opening prompt.')
+  }
+
+  // 2c. A rogue plan trying to skip a closed Turn 1 directly into active Turn 2's tool steps is rejected.
+  {
+    const { s, log, provider } = await setup({ summary: 'structured-sync' })
+    provider.models = () => [record({ contextWindow: 4096, maxTokens: 512 })]
+    s.preset.model.contextWindow = { primary: 4096, compaction: 128_000 }
+    s.preset.model.maxTokens = 512
+    s.preset.compaction.reserveTokens = 1024
+    const read = readTool(async (args) => ({
+      content: [{ type: 'text', text: `data:${JSON.stringify(args)} ` + '记录内容。'.repeat(350) }],
+    })) as ToolDef
+    s.d.registry.add(read, { source: 'agnes/base', trust: 'builtin' })
+    let rogueAttempted = false
+    const fake = fakeProvider([
+      textTurn('Turn 1 is complete.'),
+      toolTurn('read', { id: 1 }),
+      toolTurn('read', { id: 2 }),
+      textTurn('done'),
+    ])
+    const origInfer = s.d.provider.infer.bind(s.d.provider)
+    vi.spyOn(s.d.provider, 'infer').mockImplementation((wire, opts) =>
+      wire.kind === 'summary' ? origInfer(wire, opts) : fake.infer(wire, opts),
+    )
+    await s.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'Please record this first turn.' }],
+    })
+    expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    s.compaction = new CompactionRunner({
+      engine: {
+        shouldCompact: () =>
+          !rogueAttempted && s.surface().filter((n) => n.kind === 'tool_result').length >= 2,
+        compact: async ({ conversation }) => {
+          rogueAttempted = true
+          const firstToolIdx = conversation.findIndex((n) => n.kind === 'tool_result')
+          return {
+            kind: 'plan',
+            plan: {
+              summarizeRange: [conversation[firstToolIdx - 1]!.seq, conversation[firstToolIdx]!.seq],
+              keepFromSeq: conversation[firstToolIdx + 1]!.seq,
+              maxTokens: 256,
+              prompts: { system: 'Summarize.', history: 'Summarize.' },
+              details: { readFiles: [], modifiedFiles: [] },
+            },
+          }
+        },
+      },
+      onCompact: async () => {},
+    })
+    await s.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'Please read the files for turn two.' }],
+    })
+    await s.run({ until: 'turn-end', signal })
+    expect(rogueAttempted).toBe(true)
+    const failed = await log.scan({ type: 'x/core/compaction-failed', limit: 5 })
+    expect(
+      failed.some((e) => String((e.data as { reason?: string }).reason).includes('mask the active turn')),
+    ).toBe(true)
+  }
+
+  // 3. Turn 2 compacts closed Turn 1 first, and once Turn 1 is compacted into a summary, Turn 2 safely compacts
+  //    its own earlier tool steps without pulling previousSummarySeq across Turn 2's opening prompt.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agh-turn2-intra-'))
+    const storage = createSqliteStorage({ file: join(dir, 'ledger.db') })
+    cleanup.push(async () => {
+      await storage.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+    const pins = {
+      assembly: 'layered',
+      summary: 'structured-sync',
+      results: 'typed',
+      refs: 'scoped-v1',
+    } as const
+    const payload = (label: string) =>
+      `${label}-START\n` +
+      `第${label}份审计记录：核对库存编号与交付批次，记录保持不变。\n`.repeat(180) +
+      `${label}-END\n`
+    const primaryScript = fakeProvider([
+      textTurn(
+        'Turn 1 background summary ready. ' + '第一轮详细历史记录用于测试先压缩已结束轮次。'.repeat(300),
+      ),
+      toolTurn('read', { path: 't2-a.txt' }),
+      toolTurn('read', { path: 't2-b.txt' }),
+      toolTurn('read', { path: 't2-c.txt' }),
+      toolTurn('read', { path: 't2-d.txt' }),
+      textTurn('Turn 2 completed with all four files.'),
+    ])
+    const requests: Parameters<Provider['infer']>[0][] = []
+    const provider: Provider = {
+      models: () => [record({ contextWindow: 18_000, maxTokens: 1024 })],
+      async count(wire) {
+        const reading = {
+          source: 'local-tokenizer' as const,
+          modelSnapshot: 'fixture-1',
+          boundHash: wire.derivedHash,
+          tokens: offlineCount(wire),
+        }
+        const message = wire.messages[0]
+        if (wire.messages.length !== 1 || message?.role !== 'assistant' || wire.system || wire.tools.length)
+          return reading
+        const tokens = message.content.reduce(
+          (n, b) => n + (b.text.match(/\p{ASCII}{1,4}|\P{ASCII}/gu)?.length ?? 0),
+          0,
+        )
+        return { ...reading, contentTokens: wire.slot === 'primary' ? { input: tokens } : { output: tokens } }
+      },
+      localBounds: (wire) => ({
+        inputTokens: Infinity,
+        requestBytes: Infinity,
+        outputTokens: wire.sampling?.maxTokens ?? null,
+      }),
+      physicalSendGate: true,
+      async *infer(wire, opts) {
+        const attemptId = 'attempt-' + (requests.length + 1)
+        const gate = await opts.beforePhysicalSend!(
+          {
+            attemptId,
+            route: wire.route,
+            model: wire.model,
+            sentHash: wire.derivedHash,
+            outputTokens: wire.sampling?.maxTokens ?? null,
+            ...(provider.catalogPricing ? { pricing: provider.catalogPricing(wire.route, wire.model)! } : {}),
+          },
+          { drained: Promise.resolve() },
+        )
+        gate?.()
+        opts.onPhysicalDispatch?.()
+        requests.push(wire)
+        const summary = wire.kind === 'summary'
+        const scripted = summary
+          ? fakeProvider([textTurn('The prior history is compacted safely [1].')])
+          : primaryScript
+        for await (const e of scripted.infer(wire, opts)) {
+          if (e.type === 'done')
+            opts.observeTerminal?.({
+              attemptId,
+              provider: 'fixture',
+              account: 'isolated',
+              finishReasons: [e.reason],
+              inputTotal: 10,
+              buckets: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+              output: 5,
+            })
+          yield e
+        }
+      },
+    }
+    provider.catalogPricing = offlinePricing(provider)
+    const registry = new ToolRegistry()
+    const read = readTool(async (args) => ({
+      content: [{ type: 'text', text: payload(String((args as { path: string }).path)) }],
+      structured: { sourceObservation: { captureComplete: true, viewComplete: true, version: 'v1' } },
+    })) as ToolDef
+    registry.add(
+      {
+        ...read,
+        parameters: Type.Object({ path: Type.String() }),
+        meta: {
+          ...read.meta,
+          paths: [{ arg: 'path', access: 'read' }],
+          resultPolicy: { volatility: 'volatile', rereadCost: 'cheap' },
+        },
+      },
+      { source: 'agnes/tools-core', trust: 'builtin', packageIdentity: '@agnes/tools-core' },
+    )
+    const start = {
+      type: 'session/start',
+      origin: 'system' as const,
+      trust: 'trusted' as const,
+      actor,
+      data: {
+        key: 'k',
+        contextPipeline: pins,
+        agnesVersion: 'test',
+        resolvedProfileHash: null,
+        preset: null,
+      },
+    }
+    const { session: s, log } = await openSession({
+      registry,
+      provider,
+      clock: Date.now,
+      seams: fakeSeams(),
+      tracked: { storage, contextPipeline: pins, contextStart: [start] },
+      historyAuthorizer: { authorize: () => ({ allow: true, authEpoch: 'a'.repeat(64) }) },
+      resolveAuthSnapshot: async ({ session, incarnation, lane, purpose }) => ({
+        ctx: {
+          principal: 'p',
+          workspace: 'w',
+          workspaceBindingHash: 'f'.repeat(64),
+          viewSession: session,
+          viewIncarnation: incarnation,
+          lane,
+          purpose,
+        },
+        current: () => true,
+        snapshot: {} as VerifiedAuthSnapshot,
+        deps: [],
+      }),
+    })
+    cleanup.push(() => s.close())
+    s.preset.model.contextWindow = { primary: 18_000, compaction: 128_000 }
+    s.preset.model.maxTokens = 1024
+    s.preset.compaction.reserveTokens = 4500
+    s.preset.compaction.keepRecentTokens = 4000
+    const engine = await createDefaultCompactionEngine().create()
+    s.compaction = new CompactionRunner({ engine, onCompact: async () => {} })
+
+    // Turn 1: establishes closed history.
+    await s.enqueue('next-turn', {
+      actor,
+      content: [
+        { type: 'text', text: 'Please remember this rule: preserve the audit trail for the review.' },
+      ],
+    })
+    expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    const turn1EndSeq = s.surface().at(-1)!.seq
+
+    // Turn 2: runs 4 large sequential reads; first compaction must compact Turn 1, second must compact
+    // earlier Turn-2 steps while keeping Turn 2's opening user prompt unmasked.
+    const turn2Prompt = 'Inspect t2-a, t2-b, t2-c, and t2-d and summarize.'
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: turn2Prompt }] })
+    const outcome = await s.run({ until: 'turn-end', signal })
+    expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
+
+    const begins = await log.scan({ type: 'x/core/compaction-begin', limit: 10 })
+    expect(begins.length).toBeGreaterThanOrEqual(2)
+    // First compaction targets closed Turn 1 (end <= turn1EndSeq).
+    expect((begins[0]!.data as { range: [number, number] }).range[1]).toBeLessThanOrEqual(turn1EndSeq)
+    // Later compaction targets intra-turn Turn-2 steps strictly after Turn 2's opening prompt.
+    const turn2UserNode = s
+      .surface()
+      .find((n) => n.kind === 'user' && JSON.stringify(n.event.data).includes(turn2Prompt))
+    expect(turn2UserNode).toBeDefined()
+    expect((begins.at(-1)!.data as { range: [number, number] }).range[0]).toBeGreaterThan(turn2UserNode!.seq)
+    const finalPrimary = requests.filter((w) => w.kind === 'inference').at(-1)!
+    expect(JSON.stringify(finalPrimary.messages)).toContain(turn2Prompt)
+    expect(JSON.stringify(finalPrimary.messages)).toContain('t2-d.txt-START')
+  }
+
+  // 4. Tiny closed Turn 1 cannot satisfy primary-window alone during a Turn-2 multi-file burst ->
+  //    Core tries closed Turn 1 first, then falls back cleanly to earlier completed Turn-2 steps.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agh-turn2-tiny-t1-'))
+    const storage = createSqliteStorage({ file: join(dir, 'ledger.db') })
+    cleanup.push(async () => {
+      await storage.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+    const pins = {
+      assembly: 'layered',
+      summary: 'structured-sync',
+      results: 'typed',
+      refs: 'scoped-v1',
+    } as const
+    const payload = (label: string) =>
+      `${label}-START\n` +
+      `第${label}份审计记录：核对库存编号与交付批次，记录保持不变。\n`.repeat(180) +
+      `${label}-END\n`
+    const primaryScript = fakeProvider([
+      textTurn('Ready.'),
+      toolTurn('read', { path: 'b1.txt' }),
+      toolTurn('read', { path: 'b2.txt' }),
+      toolTurn('read', { path: 'b3.txt' }),
+      toolTurn('read', { path: 'b4.txt' }),
+      textTurn('Burst complete.'),
+    ])
+    const requests: Parameters<Provider['infer']>[0][] = []
+    const provider: Provider = {
+      models: () => [record({ contextWindow: 18_000, maxTokens: 1024 })],
+      async count(wire) {
+        const reading = {
+          source: 'local-tokenizer' as const,
+          modelSnapshot: 'fixture-1',
+          boundHash: wire.derivedHash,
+          tokens: offlineCount(wire),
+        }
+        const message = wire.messages[0]
+        if (wire.messages.length !== 1 || message?.role !== 'assistant' || wire.system || wire.tools.length)
+          return reading
+        const tokens = message.content.reduce(
+          (n, b) => n + (b.text.match(/\p{ASCII}{1,4}|\P{ASCII}/gu)?.length ?? 0),
+          0,
+        )
+        return { ...reading, contentTokens: wire.slot === 'primary' ? { input: tokens } : { output: tokens } }
+      },
+      localBounds: (wire) => ({
+        inputTokens: Infinity,
+        requestBytes: Infinity,
+        outputTokens: wire.sampling?.maxTokens ?? null,
+      }),
+      physicalSendGate: true,
+      async *infer(wire, opts) {
+        const attemptId = 'attempt-' + (requests.length + 1)
+        const gate = await opts.beforePhysicalSend!(
+          {
+            attemptId,
+            route: wire.route,
+            model: wire.model,
+            sentHash: wire.derivedHash,
+            outputTokens: wire.sampling?.maxTokens ?? null,
+            ...(provider.catalogPricing ? { pricing: provider.catalogPricing(wire.route, wire.model)! } : {}),
+          },
+          { drained: Promise.resolve() },
+        )
+        gate?.()
+        opts.onPhysicalDispatch?.()
+        requests.push(wire)
+        const summary = wire.kind === 'summary'
+        const scripted = summary
+          ? fakeProvider([textTurn('The earlier Turn-2 file reads are compacted safely [1].')])
+          : primaryScript
+        for await (const e of scripted.infer(wire, opts)) {
+          if (e.type === 'done')
+            opts.observeTerminal?.({
+              attemptId,
+              provider: 'fixture',
+              account: 'isolated',
+              finishReasons: [e.reason],
+              inputTotal: 10,
+              buckets: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+              output: 5,
+            })
+          yield e
+        }
+      },
+    }
+    provider.catalogPricing = offlinePricing(provider)
+    const registry = new ToolRegistry()
+    const read = readTool(async (args) => ({
+      content: [{ type: 'text', text: payload(String((args as { path: string }).path)) }],
+      structured: { sourceObservation: { captureComplete: true, viewComplete: true, version: 'v1' } },
+    })) as ToolDef
+    registry.add(
+      {
+        ...read,
+        parameters: Type.Object({ path: Type.String() }),
+        meta: {
+          ...read.meta,
+          paths: [{ arg: 'path', access: 'read' }],
+          resultPolicy: { volatility: 'volatile', rereadCost: 'cheap' },
+        },
+      },
+      { source: 'agnes/tools-core', trust: 'builtin', packageIdentity: '@agnes/tools-core' },
+    )
+    const start = {
+      type: 'session/start',
+      origin: 'system' as const,
+      trust: 'trusted' as const,
+      actor,
+      data: {
+        key: 'k',
+        contextPipeline: pins,
+        agnesVersion: 'test',
+        resolvedProfileHash: null,
+        preset: null,
+      },
+    }
+    const { session: s } = await openSession({
+      registry,
+      provider,
+      clock: Date.now,
+      seams: fakeSeams(),
+      tracked: { storage, contextPipeline: pins, contextStart: [start] },
+      historyAuthorizer: { authorize: () => ({ allow: true, authEpoch: 'a'.repeat(64) }) },
+      resolveAuthSnapshot: async ({ session, incarnation, lane, purpose }) => ({
+        ctx: {
+          principal: 'p',
+          workspace: 'w',
+          workspaceBindingHash: 'f'.repeat(64),
+          viewSession: session,
+          viewIncarnation: incarnation,
+          lane,
+          purpose,
+        },
+        current: () => true,
+        snapshot: {} as VerifiedAuthSnapshot,
+        deps: [],
+      }),
+    })
+    cleanup.push(() => s.close())
+    s.preset.model.contextWindow = { primary: 18_000, compaction: 128_000 }
+    s.preset.model.maxTokens = 1024
+    s.preset.compaction.reserveTokens = 4500
+    s.preset.compaction.keepRecentTokens = 4000
+    const engine = await createDefaultCompactionEngine().create()
+    s.compaction = new CompactionRunner({ engine, onCompact: async () => {} })
+
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Hello.' }] })
+    expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    const turn2Prompt = 'Read b1 through b4 and summarize the findings.'
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: turn2Prompt }] })
+    const outcome = await s.run({ until: 'turn-end', signal })
+    expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
+    const finalPrimary = requests.filter((w) => w.kind === 'inference').at(-1)!
+    expect(JSON.stringify(finalPrimary.messages)).toContain('Hello.')
+    expect(JSON.stringify(finalPrimary.messages)).toContain(turn2Prompt)
+    expect(JSON.stringify(finalPrimary.messages)).toContain('b4.txt-START')
+  }
+})

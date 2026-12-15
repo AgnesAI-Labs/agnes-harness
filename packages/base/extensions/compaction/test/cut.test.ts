@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chooseCut, nodeTokensEstimate, pairClosed } from '../src/cut.js'
+import { chooseCut, nodeTokensEstimate, pairClosed, planningSurface } from '../src/cut.js'
 
 const u = (seq: number, tokensEstimate = 100) => ({
   seq,
@@ -175,5 +175,77 @@ describe('chooseCut', () => {
   it('uses the conservative fallback for invalid estimates', () => {
     expect(nodeTokensEstimate({ seq: 1, type: 'user/message' })).toBe(64)
     expect(nodeTokensEstimate({ seq: 1, type: 'user/message', tokensEstimate: Number.NaN })).toBe(64)
+  })
+
+  it('falls back to completed intra-turn tool steps only when no closed prior turn exists', () => {
+    const note = (seq: number) => ({ ...u(seq), messageKind: 'runtime_context' as const })
+    const steer = (seq: number) => ({ ...u(seq), messageKind: 'steer' as const })
+
+    // Turn 1 sequential 4-step burst: preserves opening user message and trailing kept step(s).
+    const burst = [u(1), a(2), r(3, 3000), a(4), r(5, 3000), a(6), r(7, 3000), a(8), r(9, 3000)]
+    expect(chooseCut(burst, 7000, true, 1)).toEqual({ keepFromSeq: 6, summarizeRange: [2, 5] })
+    expect(chooseCut(burst, 0, true, 1)).toEqual({ keepFromSeq: 8, summarizeRange: [2, 7] })
+
+    // Leading runtime_context notes after the active prompt stay unmasked.
+    expect(chooseCut([u(1), note(2), a(3), r(4, 3000), a(5), r(6, 3000)], 0, true, 1)).toEqual({
+      keepFromSeq: 5,
+      summarizeRange: [3, 4],
+    })
+
+    // After a prior summary (with or without a runtime note), no closed turn remains -> intra-turn fallback.
+    expect(chooseCut([s(1), u(2), a(3), r(4, 3000), a(5), r(6, 3000)], 0, true, 2)).toEqual({
+      keepFromSeq: 5,
+      summarizeRange: [3, 4],
+    })
+    expect(chooseCut([s(1), note(2), u(3), a(4), r(5, 3000), a(6), r(7, 3000)], 0, true, 3)).toEqual({
+      keepFromSeq: 6,
+      summarizeRange: [4, 5],
+    })
+
+    // Repeated intra-turn compaction replaces the prior intra-turn summary instead of stacking.
+    expect(chooseCut([u(1), s(10), a(4), r(5, 3000), a(6), r(7, 3000)], 0, true, 1)).toEqual({
+      keepFromSeq: 6,
+      summarizeRange: [10, 5],
+    })
+    // Never re-summarizes a lone intra-turn summary, a single step, or a single giant prompt.
+    expect(chooseCut([u(1), s(10), a(4), r(5, 3000)], 0, true, 1)).toBeNull()
+    expect(chooseCut([u(1), a(2), r(3, 50000)], 0, true, 1)).toBeNull()
+    expect(chooseCut([u(1, 50000)], 0, true, 1)).toBeNull()
+
+    // Always prefers a completed prior turn before touching the active turn, even if keepRecentTokens
+    // lands inside Turn 1 (returns null so the planner retries with budget 0 and compacts Turn 1).
+    const twoTurns = [u(1), a(2), u(3), a(4), r(5), a(6), r(7)]
+    expect(chooseCut(twoTurns, 550, true, 3)).toBeNull()
+    expect(chooseCut(twoTurns, 0, true, 3)).toEqual({ keepFromSeq: 3, summarizeRange: [1, 2] })
+
+    // Never crosses a mid-turn steer or a pinned node, and keeps parallel batches closed.
+    const withSteer = [u(1), a(2), r(3, 100), steer(4), a(5), r(6, 5000), a(7), r(8, 100)]
+    expect(chooseCut(withSteer, 0, true, 1)).toEqual({ keepFromSeq: 7, summarizeRange: [5, 6] })
+    const parallel = [u(1), a(2), r(3, 2000), r(4, 2000), a(5), r(6, 2000)]
+    expect(chooseCut(parallel, 0, true, 1)).toEqual({ keepFromSeq: 5, summarizeRange: [2, 4] })
+    const pinnedFirst = [u(1), { ...a(2), pinned: true }, r(3), a(4), r(5), a(6), r(7)]
+    expect(chooseCut(pinnedFirst, 0, true, 1)).toEqual({ keepFromSeq: 6, summarizeRange: [4, 5] })
+  })
+
+  it('restores real ledger pins on active-turn nodes without clearing pre-active pins', () => {
+    const synthetic = [
+      { ...u(1), pinned: true },
+      a(2),
+      { ...u(3), pinned: true },
+      { ...a(4), pinned: true },
+      { ...r(5), pinned: true },
+    ]
+    const restored = planningSurface(
+      synthetic,
+      [
+        { seq: 1, pinned: false },
+        { seq: 2, pinned: false },
+        { seq: 3, pinned: false },
+        { seq: 4, pinned: true },
+        { seq: 5, pinned: false },
+      ],
+      3,
+    )
+    expect(restored.map((n) => n.pinned)).toEqual([true, undefined, false, true, false])
   })
 })

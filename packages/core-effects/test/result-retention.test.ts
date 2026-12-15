@@ -195,3 +195,21 @@ it('bounds physical media and ledger costs across guarded delivery and hook repl
   expect(a.allocated).toBe(retentionCost(final, a))
   expect(a.cut).toBe(false)
 })
+
+it('starts the [Observed ...] freshness note on a new line when tool output lacks a trailing newline', async () => {
+  const volatile: ResultPolicy = { volatility: 'volatile', rereadCost: 'cheap' }
+  const join = (blocks: ToolResult['content']) =>
+    blocks.map((b) => (b.type === 'text' ? b.text : '')).join('')
+
+  const noTrailing = await boundTyped(text('const answer = 42'), attempt(volatile))
+  expect(join(noTrailing)).toBe(`const answer = 42\n[Observed ${time}.]`)
+
+  const withTrailing = await boundTyped(text('const answer = 42\n'), attempt(volatile))
+  expect(join(withTrailing)).toBe(`const answer = 42\n[Observed ${time}.]`)
+
+  const empty = await boundTyped(text(''), attempt(volatile))
+  expect(join(empty)).toBe(`[Observed ${time}.]`)
+
+  const cut = await boundTyped(text('head\n' + 'x'.repeat(2000) + '\nlastLine'), attempt(volatile, 256))
+  expect(join(cut)).toMatch(/\n\[Observed 2026-01-01T00:00:00\.000Z\.\]$/)
+})

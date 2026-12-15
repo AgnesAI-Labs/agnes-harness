@@ -108,14 +108,12 @@ it.each([
     expect(executed).toEqual([])
     expect(await lastText(session)).toContain(`specify ${missing}`)
     const first = fake.requests[0]!
-    const notes = JSON.stringify(
-      first.messages.slice(first.messages.length - (first.requestOnlyMessages ?? 0)),
-    )
-    expect(notes).toContain('destination')
-    expect(notes).toContain('exact wording')
-    expect(notes).toContain('verified source')
-    expect(notes).toContain('Defaults cannot')
-    expect(notes).not.toContain('invented')
+    expect(first.requestOnlyMessages).toBeUndefined()
+    expect(first.system).toContain('destination')
+    expect(first.system).toContain('exact wording')
+    expect(first.system).toContain('verified source')
+    expect(first.system).toContain('Defaults cannot')
+    expect(first.system).not.toContain('invented')
     await send(session, clarify)
     expect(executed).toEqual([post])
     expect(await lastText(session)).toContain(
@@ -180,7 +178,8 @@ it('keeps drafts local before and after a confirmed post, even across reopen', a
   await send(session, 'Draft a response for thread-7 thanking them for the update. Wait for confirmation.')
   expect(received).toEqual([])
   expect(await lastText(session)).toContain(draft.body)
-  expect(JSON.stringify(fake.requests[0]!.messages)).toContain('Create requested drafts')
+  expect(fake.requests[0]!.system).toContain('Create requested drafts')
+  expect(JSON.stringify(fake.requests[0]!.messages)).not.toContain('[tool selection]')
   expect(JSON.stringify(fake.requests[1]!.messages)).not.toContain('[tool selection]')
   await send(session, 'post ' + JSON.stringify(draft))
   expect(received).toEqual([draft])
@@ -254,7 +253,7 @@ it.each([true, false])(
     await send(session, `Use write_note to save the review at ${path}`)
     expect(received).toEqual([{ path }])
     expect(await lastText(session)).toContain('Note saved')
-    const guidance = JSON.stringify(fake.requests[0]!.messages)
+    const guidance = fake.requests[0]!.system
     expect(guidance.includes('Create requested drafts')).toBe(literal)
     if (!literal) {
       expect(guidance).toContain('relative paths')
@@ -320,7 +319,7 @@ it.each([
     )
     const outcome = await send(session, 'post from doc to thread-7')
     expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
-    expect(JSON.stringify(fake.requests[0]!.messages)).toContain('authorized lookup')
+    expect(fake.requests[0]!.system).toContain('authorized lookup')
     expect(JSON.stringify(fake.requests[1]!.messages)).not.toContain('[tool selection]')
     const admitted = complete && !incompleteReceipt
     expect(executed).toEqual(admitted ? [args] : [])

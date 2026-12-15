@@ -73,21 +73,63 @@ function revealedChoice(
   })
 }
 
-function recommendation(history: ContextHistory, tools: readonly ToolDef[], surface: readonly SurfaceNode[]) {
-  const operations = tools.filter((tool) => !discovery(tool))
-  if (!operations.length)
-    return 'If only the user can choose a missing target or scope, ask before discovery. For a clear task, choose your own search terms.'
-  const localWriter = operations.some(
+function isLocalWriter(operations: readonly ToolDef[]) {
+  return operations.some(
     ({ meta }) => !meta.isOpenWorld && !meta.outward && meta.paths?.some((p) => p.access === 'write'),
   )
-  if (
-    localWriter &&
+}
+
+function isResumingWritingPlan(
+  history: ContextHistory,
+  tools: readonly ToolDef[],
+  surface: readonly SurfaceNode[],
+) {
+  const operations = tools.filter((tool) => !discovery(tool))
+  return (
+    isLocalWriter(operations) &&
     surface.some(
       (n) =>
         n.kind === 'summary' &&
         history.summaries.get(n.seq)?.summary.effects.some((e) => e.executionOutcome === 'ok'),
     )
   )
+}
+
+/**
+ * Static tool-selection guidance folded into the fixed system prefix (`toolGuidance`), so ordinary
+ * turns never append an ephemeral request-only `[tool selection]` tail message that would break
+ * automatic prefix KV-caching between step 1 and step 2.
+ *
+ * Intentionally coarse-grained (read-only vs literal-delivery vs general write) so disclosing an
+ * additional read-only or ordinary write tool via `tool_describe` keeps the cached system prompt
+ * stable.
+ */
+export function staticToolSelectionGuidance(tools: readonly ToolDef[]): string {
+  const operations = tools.filter((tool) => !discovery(tool))
+  const readOnly = tools.every((t) => t.meta.isReadOnly && !t.meta.isDestructive)
+  const lookup = ' Use an authorized lookup for missing facts.'
+  if (readOnly)
+    return (
+      'Skip near matches. Ask once before discovery or dependent calls if only the user can supply a missing required choice. Omit unspecified optional fields.' +
+      lookup
+    )
+  if (operations.some(literalInput))
+    return (
+      'Create requested drafts from the brief. For literal delivery use the chosen destination and exact wording from the user or verified source. Defaults cannot supply either or grant approval.' +
+      lookup
+    )
+  return (
+    'Skip near matches. Ask once before dependent calls if only the user can supply a missing required choice. Draft from the brief when asked; use documented defaults only for options and respect relative paths.' +
+    lookup
+  )
+}
+
+function recommendation(history: ContextHistory, tools: readonly ToolDef[], surface: readonly SurfaceNode[]) {
+  const operations = tools.filter((tool) => !discovery(tool))
+  if (!operations.length)
+    return 'If only the user can choose a missing target or scope, ask before discovery. For a clear task, choose your own search terms.'
+  const localWriter = isLocalWriter(operations)
+  if (isResumingWritingPlan(history, tools, surface))
     return 'When resuming a writing plan, use current instructions and receipts to find the next unfinished step. Within scope, draft from the brief without waiting for optional background. Respect required sources, exact wording, relative paths, approvals and stopping points. Never repeat completed or uncertain writes.'
   const choice = 'Check the requested outcome first. Skip near matches even if the arguments fit.'
   const write = operations.some(canChangeState)
@@ -118,7 +160,10 @@ export function toolSelectionNote(
 ) {
   const end = surface.findLastIndex((node) => !rebuilt(node))
   if (end < 0) return
-  const input = revealedChoice(history, surface, end, tools)
+  const revealed = revealedChoice(history, surface, end, tools)
+  const resuming = !revealed && isResumingWritingPlan(history, tools, surface)
+  if (!revealed && !resuming) return
+  const input = revealed
     ? surface.findLast((n) => n.kind === 'user' && (n.event.data as UserMessage).kind !== 'runtime_context')
         ?.event
     : surface[end]!.event

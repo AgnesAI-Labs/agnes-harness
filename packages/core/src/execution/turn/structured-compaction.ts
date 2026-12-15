@@ -23,6 +23,7 @@ import type { SessionImpl } from '../../step/session.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { liveProjection, type PhysicalAdmission } from './compaction-admission.js'
 import { type Attempt, foregroundBracket } from './compaction-commit.js'
+import { isIntraTurnRange } from './compaction-cuts.js'
 import { dialogueBlocks, type indexOriginals, sources } from './compaction-originals.js'
 import { countContent, measureProjection, type PrimarySnapshot } from './compaction-projection.js'
 import { type CompactionPlan, hasSyncTerminal, type Prefix } from './compaction-summary.js'
@@ -86,6 +87,7 @@ export async function startPlanning(s: SessionImpl, baseUpto = s.lastSeq, signal
     retained,
     signal,
     active,
+    closedInsufficient: false,
     primary: undefined as PrimarySnapshot | undefined,
     history,
     surface,
@@ -118,8 +120,31 @@ export function budgetPlanning(
   }
 }
 
+function rangeSummaryLanguage(
+  p: Planning,
+  blocks: SourceBlock[],
+  seqs: readonly number[],
+  instructions?: string,
+) {
+  const from = p.surface.findIndex((n) => n.seq === seqs[0])
+  const end = p.surface.findIndex((n) => n.seq === seqs.at(-1))
+  const opening = p.surface[p.active]
+  const hasOwnerUser = blocks.some((b) => {
+    if (b.role !== 'user') return false
+    const data = p.history.rows.get(b.origin.seq)?.event.data as
+      | { kind?: string; system?: boolean }
+      | undefined
+    return !data?.system && data?.kind !== 'runtime_context'
+  })
+  const languageBlocks =
+    opening && !hasOwnerUser && isIntraTurnRange(p, from, end)
+      ? [...sources(p, [opening.seq]).blocks, ...blocks]
+      : blocks
+  return summaryLanguage(p, languageBlocks, seqs.at(-1)!, instructions)
+}
+
 export function rangeLanguage(p: Planning, seqs: readonly number[], instructions?: string) {
-  return summaryLanguage(p, sources(p, seqs).blocks, seqs.at(-1)!, instructions)
+  return rangeSummaryLanguage(p, sources(p, seqs).blocks, seqs, instructions)
 }
 
 const projectionReserveBytes = 4096
@@ -171,9 +196,13 @@ export function planStructured(
   boundary = p.stamps.baseUpto,
   source: SummarySource = 'model',
 ) {
+  const from = p.surface.findIndex((n) => n.seq === a.replace.start)
+  const end = p.surface.findIndex((n) => n.seq === a.replace.end)
   if (
     p.active < 0 ||
-    p.surface.findIndex((n) => n.seq === a.replace.end) >= p.active ||
+    from < 0 ||
+    end < from ||
+    (end >= p.active && !isIntraTurnRange(p, from, end)) ||
     a.replace.seqs.some((seq) => seq > boundary)
   )
     throw new CoreError('E_ENVELOPE', 'selected range would mask the active turn or exceed the completed cut')
@@ -199,7 +228,7 @@ export function planStructured(
   // language of a draft that could never be stored.
   if (originals.size) checkEvidenceSize(blocks)
   const visible = p.budget.visible
-  const language = summaryLanguage(p, blocks, a.replace.end, a.plan.customInstructions)
+  const language = rangeSummaryLanguage(p, blocks, a.replace.seqs, a.plan.customInstructions)
   const spec: Omit<FrozenPlan, 'ticket' | 'mode'> = {
     language,
     maxSummaryTokens: source === 'model' ? Math.min(visible, a.plan.maxTokens) : visible,

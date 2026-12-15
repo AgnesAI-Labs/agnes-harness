@@ -91,6 +91,7 @@ describe("the ticket branch on a worker's gh pr create", () => {
       }),
     )
     const other = { command: 'cd repo && gh pr create --head readme/agent/x --fill' }
+    const windowsQuoted = { command: '& "C:\\Program Files\\GitHub CLI\\gh.exe" pr create --fill' }
     for (const key of ['superagent:worker:t1', 'superagent:worker:t1/01HXCHILD']) {
       expect(hooks.toolCall(key, 'shell', other), key).toEqual({
         allow: false,
@@ -98,6 +99,10 @@ describe("the ticket branch on a worker's gh pr create", () => {
           "This ticket's PRs use branch agent/x; push your commits there and open the PR with gh pr create --head agent/x.",
       })
       expect(hooks.toolCall(key, 'shell', { command: 'gh pr create --fill' }), key).toEqual({
+        allow: false,
+        reason: "Open this ticket's PR with gh pr create --head agent/x.",
+      })
+      expect(hooks.toolCall(key, 'shell', windowsQuoted), key).toEqual({
         allow: false,
         reason: "Open this ticket's PR with gh pr create --head agent/x.",
       })

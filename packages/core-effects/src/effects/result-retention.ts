@@ -227,6 +227,18 @@ function businessSlice(
   })
 }
 
+function endsWithNewlineOrEmpty(blocks: Content): boolean {
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i]!
+    if (b.type === 'text') {
+      if (!b.text) continue
+      return b.text.endsWith('\n')
+    }
+    return false
+  }
+  return true
+}
+
 function select(
   input: Content,
   a: RetentionAttempt,
@@ -241,13 +253,18 @@ function select(
   const proof = candidates(input, a, prior, replacement)
   const content = input.map((b) => (b.type === 'text' ? textBlock(clean(b.text)) : b))
   if (a.ambiguous) notices.push(textBlock('[Declared evidence is ambiguous. Do not act on it.]'))
+  const uncutNotices =
+    notices[0]?.type === 'text' && notices[0].text.startsWith('\n') && endsWithNewlineOrEmpty(content)
+      ? [textBlock(notices[0].text.slice(1)), ...notices.slice(1)]
+      : notices
   a.maintenance = new Set([
     ...(a.maintenance ?? []),
     '[Partial tool output.]',
     '[Evidence unavailable. Do not act on this observation.]',
     ...notices.flatMap((b) => (b.type === 'text' ? [b.text] : [])),
+    ...uncutNotices.flatMap((b) => (b.type === 'text' ? [b.text] : [])),
   ])
-  const full = [...content, ...notices]
+  const full = [...content, ...uncutNotices]
   if (!force && full.length <= 256 && retentionCost(full, a) <= limit) {
     // Changing a block invalidates its offsets. Rebuild an explicit field block below if necessary.
     if (
@@ -288,7 +305,7 @@ function select(
     mandatory.splice(
       0,
       mandatory.length,
-      textBlock(mandatory.map((b) => (b as { text: string }).text).join('\n')),
+      textBlock(mandatory.map((b) => (b as { text: string }).text.replace(/^\n/, '')).join('\n')),
     )
   }
   if (!fits(mandatory)) {
@@ -495,7 +512,7 @@ export function retentionOf(context: object) {
 function freshnessNote(a: RetentionAttempt) {
   if (a.policy.volatility !== 'volatile' && a.policy.maxAgeMs === undefined) return []
   const age = a.policy.maxAgeMs === undefined ? '' : ', maximum age ' + a.policy.maxAgeMs + ' ms'
-  return [textBlock('[Observed ' + a.observedAt + age + '.]')]
+  return [textBlock('\n[Observed ' + a.observedAt + age + '.]')]
 }
 
 export async function boundTyped(content: Content, a: RetentionAttempt) {

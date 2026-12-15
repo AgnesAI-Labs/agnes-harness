@@ -275,15 +275,17 @@ export class ModelExecution {
       this.signal.throwIfAborted()
       const permit = input.sidePermit ?? this.primaryPermit
       const priced = !!s.d.provider.catalogPricing?.(input.wire.route, input.wire.model)
+      const quoted = !!(permit && (permit.quote || permit.unpricedQuote))
       const guarded = !!(
         priced ||
         s.d.log.contextIdentity ||
         s.d.resolveAuthSnapshot ||
-        (permit && (permit.quote || s.d.provider.physicalSendGate))
+        quoted ||
+        (permit && s.d.provider.physicalSendGate)
       )
       if (
         (input.decision && (!priced || permit || input.purpose !== 'side-call' || input.transport)) ||
-        ((priced || (permit && (permit.quote || typeof s.d.provider.catalogPricing === 'function'))) &&
+        ((priced || quoted || (permit && typeof s.d.provider.catalogPricing === 'function')) &&
           !s.d.provider.physicalSendGate)
       ) {
         this.reservationRefused = true

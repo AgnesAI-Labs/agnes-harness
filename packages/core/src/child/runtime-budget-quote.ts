@@ -37,7 +37,7 @@ export function reservationQuote(
   hardCap: number | undefined,
   input: number,
   opts: TreeRootOptions,
-) {
+): { upper: number; pricing?: CatalogPricing; unpriced?: true; maxTokens?: number } | undefined {
   const complete =
     model &&
     Number.isFinite(model.maxTokens) &&
@@ -60,15 +60,45 @@ export function reservationQuote(
     return
   const hasCatalogPricing = typeof s.d.provider.catalogPricing === 'function'
   if (hasCatalogPricing || opts.backgroundSummary || opts.syncSummary || opts.takeover) {
+    if (!model || !Number.isSafeInteger(model.maxTokens) || model.maxTokens <= 0) return
     const price = s.d.provider.catalogPricing?.(target.route, target.model)
-    if (!price || !model || !Number.isSafeInteger(model.maxTokens) || model.maxTokens <= 0) return
-    const pricing = structuredClone(price)
+    if (price) {
+      const pricing = structuredClone(price)
+      try {
+        const upper = summaryQuote(s, target, input, opts.maxOutputTokens ?? model.maxTokens, pricing)
+        return {
+          upper: hardCap === undefined ? upper : Math.max(upper, ratedCredits(model, input, opts)),
+          pricing,
+          maxTokens: model.maxTokens,
+        }
+      } catch (error) {
+        if (!(error instanceof CoreError) || error.code !== 'E_BUDGET') throw error
+        return
+      }
+    }
+    // Without a deployment credits rate, admit non-hard-bounded reservations on the same USD
+    // fallback (creditsPerUsd = 1) that @agnes/ai and summaryPrice use, while keeping hard caps,
+    // takeover escrows, and unlisted or malformed models fail-closed.
+    if (
+      hardCap !== undefined ||
+      opts.takeover ||
+      !complete ||
+      !Number.isSafeInteger(input) ||
+      input < 0 ||
+      (opts.creditsPerUsd !== undefined &&
+        (!Number.isFinite(opts.creditsPerUsd) || opts.creditsPerUsd <= 0)) ||
+      (opts.maxOutputTokens !== undefined &&
+        (!Number.isSafeInteger(opts.maxOutputTokens) || opts.maxOutputTokens <= 0)) ||
+      !Number.isFinite(model.cost.cacheRead) ||
+      !Number.isFinite(model.cost.cacheWrite) ||
+      Object.values(model.cost).some((rate) => rate < 0)
+    )
+      return
     try {
-      const upper = summaryQuote(s, target, input, opts.maxOutputTokens ?? model.maxTokens, pricing)
       return {
-        upper: hardCap === undefined ? upper : Math.max(upper, ratedCredits(model, input, opts)),
-        pricing,
-        maxTokens: model.maxTokens,
+        upper: ratedCredits(model, input, opts),
+        unpriced: true,
+        maxTokens: Math.min(opts.maxOutputTokens ?? Infinity, model.maxTokens),
       }
     } catch (error) {
       if (!(error instanceof CoreError) || error.code !== 'E_BUDGET') throw error
@@ -85,11 +115,14 @@ export function reservationQuote(
 }
 
 function ratedCredits(model: ModelRecord, input: number, opts: TreeRootOptions) {
+  const rate = opts.creditsPerUsd ?? 1
+  if (!Number.isFinite(rate) || rate <= 0)
+    throw new CoreError('E_BUDGET', 'model pricing rate must be a finite positive number')
   return conservativeModelCredits(
     input,
     Math.min(opts.maxOutputTokens ?? Infinity, model.maxTokens),
     model.cost,
-    opts.creditsPerUsd ?? 1,
+    rate,
   )
 }
 

@@ -1,11 +1,35 @@
+import { resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { openPrivateArtifactDatabase } from '@agnes/host-artifacts/private-artifact-store'
+
+const DEFAULT_CONTEXT_MAX_CONCURRENT = 16
+const FOREGROUND_RETRY_MIN_MS = 25
+const FOREGROUND_RETRY_MAX_MS = 250
+const FOREGROUND_WAIT_TIMEOUT_MS = 60_000
+
+const slotWaiters = new Map<string, Set<() => void>>()
+const waiterKey = (dir: string) => resolve(dir)
+
+function notifySlotWaiter(dir: string): void {
+  const key = waiterKey(dir)
+  const waiters = slotWaiters.get(key)
+  if (!waiters || waiters.size === 0) return
+  const next = waiters.values().next().value
+  if (!next) return
+  waiters.delete(next)
+  if (waiters.size === 0) slotWaiters.delete(key)
+  next()
+}
+
+function isSkippedBusy(error: unknown): boolean {
+  return (error as { code?: string })?.code === 'skipped-busy'
+}
 
 const configuration = (dir: string) =>
   openPrivateArtifactDatabase(dir, 'context-transport-quota.db', 'Context transport quota')
 
 /** Called by the supervisor before it admits workers. An old live permit pins its configuration. */
-export function configureContextQuota(dir: string, maxConcurrent = 2): void {
+export function configureContextQuota(dir: string, maxConcurrent = DEFAULT_CONTEXT_MAX_CONCURRENT): void {
   if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 1024)
     throw new RangeError('invalid context transport concurrency')
   const db = configuration(dir)
@@ -40,7 +64,11 @@ export function acquireContextTransport(dir: string, priority: 'background' | 'f
             slot.close()
           } finally {
             slot = undefined
-            config.close()
+            try {
+              config.close()
+            } finally {
+              notifySlotWaiter(dir)
+            }
           }
         }
       } catch (error) {
@@ -59,6 +87,115 @@ export function acquireContextTransport(dir: string, priority: 'background' | 'f
 // Keep the SQLite descriptors strongly reachable even when a failed transport abandons
 // its promise. An unproven drain can only be recovered by the owning process exiting.
 const inFlight = new Set<() => void>()
+
+/** Waits for a foreground transport slot on contention without leaking permits or listeners on cancel. */
+async function acquireForegroundTransport(
+  dir: string,
+  opts: {
+    isCancelled: () => boolean
+    drained: Promise<void>
+    signals: readonly (AbortSignal | undefined)[]
+    onClose: Set<() => void>
+    maxWaitMs?: number
+  },
+): Promise<() => void> {
+  const { isCancelled, drained, signals, onClose, maxWaitMs = FOREGROUND_WAIT_TIMEOUT_MS } = opts
+  if (isCancelled()) throw new Error('physical transport cancelled')
+  let lastBusy: unknown
+  try {
+    return acquireContextTransport(dir, 'foreground')
+  } catch (error) {
+    if (!isSkippedBusy(error)) throw error
+    lastBusy = error
+  }
+
+  let wakeCurrent: ((reason: 'release' | 'timer' | 'cancelled') => void) | undefined
+  let done = false
+  const onCancel = () => wakeCurrent?.('cancelled')
+  const attachedSignals: AbortSignal[] = []
+  try {
+    for (const signal of signals) {
+      if (!signal || attachedSignals.includes(signal)) continue
+      if (signal.aborted) throw new Error('physical transport cancelled')
+      signal.addEventListener('abort', onCancel, { once: true })
+      attachedSignals.push(signal)
+    }
+    onClose.add(onCancel)
+    void drained.then(
+      () => {
+        if (!done) onCancel()
+      },
+      () => {
+        if (!done) onCancel()
+      },
+    )
+
+    const deadline = performance.now() + maxWaitMs
+    let backoffMs = FOREGROUND_RETRY_MIN_MS
+    for (;;) {
+      if (isCancelled()) throw new Error('physical transport cancelled')
+      const remainingMs = deadline - performance.now()
+      if (remainingMs <= 0) throw lastBusy
+      const jitter = 0.75 + Math.random() * 0.5
+      const delayMs = Math.max(
+        1,
+        Math.min(remainingMs, FOREGROUND_RETRY_MAX_MS, Math.round(backoffMs * jitter)),
+      )
+      const reason = await new Promise<'release' | 'timer' | 'cancelled'>((resolve) => {
+        if (isCancelled()) {
+          resolve('cancelled')
+          return
+        }
+        let settled = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const finish = (why: 'release' | 'timer' | 'cancelled') => {
+          if (settled) return
+          settled = true
+          if (wakeCurrent === finish) wakeCurrent = undefined
+          if (timer !== undefined) clearTimeout(timer)
+          const key = waiterKey(dir)
+          const waiters = slotWaiters.get(key)
+          if (waiters) {
+            waiters.delete(onRelease)
+            if (waiters.size === 0) slotWaiters.delete(key)
+          }
+          resolve(why)
+        }
+        const onRelease = () => finish('release')
+        wakeCurrent = finish
+        const key = waiterKey(dir)
+        let waiters = slotWaiters.get(key)
+        if (!waiters) {
+          waiters = new Set()
+          slotWaiters.set(key, waiters)
+        }
+        waiters.add(onRelease)
+        timer = setTimeout(() => finish('timer'), delayMs)
+      })
+      if (isCancelled()) {
+        if (reason === 'release') notifySlotWaiter(dir)
+        throw new Error('physical transport cancelled')
+      }
+      try {
+        const release = acquireContextTransport(dir, 'foreground')
+        if (isCancelled()) {
+          release()
+          throw new Error('physical transport cancelled')
+        }
+        return release
+      } catch (error) {
+        if (!isSkippedBusy(error)) throw error
+        lastBusy = error
+        backoffMs = Math.min(FOREGROUND_RETRY_MAX_MS, backoffMs * 2)
+      }
+    }
+  } finally {
+    done = true
+    wakeCurrent = undefined
+    onClose.delete(onCancel)
+    for (const signal of attachedSignals) signal.removeEventListener('abort', onCancel)
+  }
+}
 
 /** Raw counters survive a writer close even when the dispatcher delivers its terminal later. */
 function receiptStore(dir: string) {
@@ -184,6 +321,7 @@ export function contextTransportQuota(dir: string) {
             if (!target.physicalSendGate || !options.beforePhysicalSend)
               throw new Error('physical admission unavailable')
             let closed = false
+            const onClose = new Set<() => void>()
             let busy: unknown
             const proofWrites: Promise<void>[] = []
             try {
@@ -202,12 +340,24 @@ export function contextTransportQuota(dir: string) {
                       ended = true
                     },
                   )
+                  const isCancelled = () =>
+                    closed || ended || options.signal.aborted || Boolean(transport?.signal?.aborted)
                   try {
                     const check = await options.beforePhysicalSend!(attempt, transport)
-                    if (closed || ended || options.signal.aborted || transport?.signal?.aborted)
-                      throw new Error('physical transport cancelled')
+                    if (isCancelled()) throw new Error('physical transport cancelled')
+                    const reserved = reservations.get(attempt.attemptId)
                     const release =
-                      reservations.get(attempt.attemptId) ?? acquireContextTransport(dir, 'foreground')
+                      reserved ??
+                      (await acquireForegroundTransport(dir, {
+                        isCancelled,
+                        drained,
+                        signals: [options.signal, transport?.signal],
+                        onClose,
+                      }))
+                    if (!reserved && isCancelled()) {
+                      release()
+                      throw new Error('physical transport cancelled')
+                    }
                     const notSent = refusals.get(attempt.attemptId)
                     refusals.delete(attempt.attemptId)
                     reservations.delete(attempt.attemptId)
@@ -222,8 +372,7 @@ export function contextTransportQuota(dir: string) {
                     let authorized = false
                     return () => {
                       try {
-                        if (closed || ended || options.signal.aborted || transport?.signal?.aborted)
-                          throw new Error('physical transport cancelled')
+                        if (isCancelled()) throw new Error('physical transport cancelled')
                         check?.()
                         transport?.signal?.throwIfAborted()
                         authorized = true
@@ -234,7 +383,7 @@ export function contextTransportQuota(dir: string) {
                     }
                   } catch (error) {
                     await refusals.get(attempt.attemptId)?.()
-                    if ((error as { code?: string })?.code === 'skipped-busy') busy = error
+                    if (isSkippedBusy(error)) busy = error
                     throw error
                   }
                 },
@@ -246,6 +395,8 @@ export function contextTransportQuota(dir: string) {
               if (busy) throw busy
             } finally {
               closed = true
+              for (const notify of onClose) notify()
+              onClose.clear()
               await Promise.all(proofWrites)
             }
           }

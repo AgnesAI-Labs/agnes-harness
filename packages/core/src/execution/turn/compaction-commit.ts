@@ -13,6 +13,7 @@ import { elideSpan, structuredExcerpt } from '../../step/compaction-elide.js'
 import type { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import { prepareSessionRules } from '../../step/session-rules.js'
+import { intraTurnCitationId } from './compaction-cuts.js'
 import { primaryProjection } from './compaction-projection.js'
 import { fitsAfterFailure, rememberRetainedFailure } from './compaction-retry.js'
 import { replacementSavings } from './compaction-size.js'
@@ -560,6 +561,7 @@ async function recoverExcerpt(
       })?.id
       if (id !== undefined) issued.citable.add(id)
     }
+    if (id === undefined) id = intraTurnCitationId(issued, a.replace, sameSources ? prior : undefined)
     if (id === undefined) throw new CoreError('E_ENVELOPE', 'No safe cited excerpt')
     // A rejected manual draft contributes no text or markers. Its admitted
     // source list limits which originals can get optional lookup handles.

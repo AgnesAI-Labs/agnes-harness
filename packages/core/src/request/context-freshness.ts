@@ -216,7 +216,8 @@ export function confirmRepeatedReads(history: ContextHistory, messages: RequestM
     if (prior.seq >= read.callSeq) continue
     const time = new Date(prior.observedAt).toISOString()
     const notice = `[Read verified. The same file version and complete text are visible in row ${prior.seq} (${time}).]\n`
-    if (notice.length < read.text.length) block.text = notice + block.text.slice(read.text.length)
+    if (notice.length < read.text.length)
+      block.text = notice + block.text.slice(read.text.length).replace(/^\n/, '')
   }
 }
 

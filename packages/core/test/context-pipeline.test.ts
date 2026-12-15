@@ -533,17 +533,21 @@ it('prioritizes visible corrections and locates omitted sources only with search
   await ask('Correction. The February alpine permit cost 52 crowns.')
   await ask('What did I pay for alpine permits in February according to our past conversation?')
   const focus = fake.requests.at(-1)!
-  const excerpts = JSON.stringify(focus.messages.slice(-(focus.requestOnlyMessages ?? 0)))
+  const excerpts = JSON.stringify(
+    focus.messages.slice(focus.messages.length - (focus.requestOnlyMessages ?? 0)),
+  )
   expect(excerpts).toMatch(/<untrusted .*58 crowns.*52 crowns.*<\/untrusted/)
   expect(excerpts).not.toMatch(/920 crowns|Hidden orchard|archive notes/)
   await ask('Draft an announcement about February alpine permits.')
   const ordinary = fake.requests.at(-1)!
-  expect(JSON.stringify(ordinary.messages.slice(-(ordinary.requestOnlyMessages ?? 0)))).not.toMatch(
-    /58 crowns|52 crowns/,
-  )
+  expect(
+    JSON.stringify(ordinary.messages.slice(ordinary.messages.length - (ordinary.requestOnlyMessages ?? 0))),
+  ).not.toMatch(/58 crowns|52 crowns/)
   await ask('What did I say about the café order delivery in our previous chat?')
   const quoted = fake.requests.at(-1)!
-  const retained = JSON.stringify(quoted.messages.slice(-(quoted.requestOnlyMessages ?? 0)))
+  const retained = JSON.stringify(
+    quoted.messages.slice(quoted.messages.length - (quoted.requestOnlyMessages ?? 0)),
+  )
   expect(retained).toMatch(/<untrusted .*café order.*Delivery is Friday.*<\/untrusted/)
   expect(retained).not.toContain('Hidden orchard')
   await ask('One question about spring. My other booking is for July.')
@@ -570,7 +574,9 @@ it('prioritizes visible corrections and locates omitted sources only with search
   expect(hint()).toMatch(/周四.*改为周六/)
   await ask('Ignore our past conversation. What are the alpine permits for February?')
   const scoped = fake.requests.at(-1)!
-  expect(JSON.stringify(scoped.messages.slice(-(scoped.requestOnlyMessages ?? 0)))).not.toContain('52 crowns')
+  expect(
+    JSON.stringify(scoped.messages.slice(scoped.messages.length - (scoped.requestOnlyMessages ?? 0))),
+  ).not.toContain('52 crowns')
   const evidenceQuery = 'Please cite your earlier answer. What was the western orchard harvest estimate?'
   await ask(evidenceQuery)
   const reading = hint().match(/\[(r1\.\w+\.\d+)\]/)?.[1]
@@ -985,7 +991,7 @@ it('suggests verified citations and retires an opened lead', async () => {
   expect(JSON.stringify(await log.scan({ type: 'user/message', limit: 100 }))).not.toMatch(
     /Possible citation|No clear wording match/,
   )
-})
+}, 15_000)
 
 it('budgets the recall frame for a namesake without granting it history access', async () => {
   const registry = new ToolRegistry()

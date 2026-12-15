@@ -312,6 +312,7 @@ it.each(['legacy', 'layered'] as const)('binds %s freshness to admitted read arg
   const observations = (n: number) => requests[n]!.messages.filter((m) => m.role === 'tool_result')
   expect(observations(2)[0]).toEqual(observations(1)[0])
   expect(JSON.stringify(observations(1))).not.toContain('unverified')
+  expect((observations(1)[0]!.content[0] as { text: string }).text).toMatch(/closing\n\[Observed /)
   if (assembly === 'legacy') {
     expect(JSON.stringify(observations(3)[0])).toContain('re-invoke read')
     return
@@ -1374,6 +1375,7 @@ it('keeps a live JSON value intact and reports a missing field after an earlier 
   })
   const observation = requests[1]!.messages.find((m) => m.role === 'tool_result')!
   expect((observation.content[0] as { text: string }).text).toContain(live)
+  expect((observation.content[0] as { text: string }).text).toMatch(/"depth":32\}\n\[Observed /)
   expect(records[0]!.viewComplete).toBe(true)
   expect(records[1]!.decision).toBe('unavailable')
   expect(JSON.stringify(requests[2]!.messages.slice(-1))).toContain('current value is unknown')

@@ -14,6 +14,7 @@ import type { SessionDeps } from '../src/step/session.js'
 import { defaultLoops } from '../testkit/loops.js'
 import {
   fakeProvider,
+  offlineBounds,
   offlinePricing,
   sent,
   sentFor,
@@ -1222,4 +1223,93 @@ describe('independent-review V1–V7', () => {
     ).toEqual([])
     await k.close()
   })
+
+  it.each([
+    'ok',
+    'rate-appeared',
+    'invalid-attempt-rate',
+    'malformed-attempt-pricing',
+    'exceeds-hold',
+  ] as const)(
+    'runs a subagent when catalogPricing returns undefined and guards physical send (%s)',
+    async (mode) => {
+      let livePricing: ReturnType<typeof offlinePricing> | undefined
+      const storage = new MemoryStorage()
+      const base = fakeProvider([textTurn('child-ok')])
+      const model = { ...catalogue(), cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } }
+      const provider = Object.assign(base, {
+        models: () => [model],
+        localBounds: offlineBounds,
+        physicalSendGate: true as const,
+        catalogPricing(route: string, id: string) {
+          return livePricing?.(route, id)
+        },
+      })
+      const infer = provider.infer.bind(provider)
+      provider.infer = async function* (wire, options) {
+        if (mode === 'rate-appeared') livePricing = offlinePricing(provider, 100)
+        const factor = mode === 'invalid-attempt-rate' ? Number.NaN : mode === 'exceeds-hold' ? 100 : 1
+        const check = await options.beforePhysicalSend?.({
+          attemptId: 'physical-1',
+          route: wire.route,
+          model: wire.model,
+          sentHash: wire.derivedHash,
+          outputTokens: wire.sampling?.maxTokens ?? null,
+          pricing:
+            mode === 'malformed-attempt-pricing'
+              ? ({
+                  unit: 'USD/1M tokens',
+                  rounding: 'nearest-microcredit',
+                  rates: undefined,
+                  creditsPerUsd: 1,
+                } as unknown as import('@agnes/protocol').CatalogPricing)
+              : {
+                  unit: 'USD/1M tokens',
+                  rounding: 'nearest-microcredit',
+                  rates: model.cost,
+                  creditsPerUsd: factor,
+                },
+        })
+        check?.()
+        options.onPhysicalDispatch?.()
+        yield* infer(wire, options)
+      }
+      const k = kernel(
+        {
+          storage,
+          provider,
+          preset: {
+            ...presetDefaults(),
+            // Default local-dev preset has treeBudgetCredits=null; child creation sets default cap.
+            treeBudgetCredits: null,
+            generationLimit: 2,
+            maxFanOut: 4,
+            model: {
+              ...presetDefaults().model,
+              id: { primary: 'm1' },
+              retry: { maxAttempts: 1, baseDelayMs: 0 },
+            },
+          },
+        },
+        provider,
+      )
+      try {
+        const parent = await k.session('parent', sessionOpts)
+        const child = await parent.d.children.create({ parent: parent.key, cwd: '/w', input: 'hello child' })
+        if (mode === 'ok') {
+          await child.run('hello child')
+          expect(await child.status()).toMatchObject({ state: 'done', text: 'child-ok' })
+          expect(provider.calls).toBe(1)
+        } else {
+          await expect(child.run('hello child')).rejects.toMatchObject({ code: 'E_RELATION' })
+          expect(provider.calls).toBe(0)
+          expect((await child.status())?.state).toBe('error')
+          const rec = required(await requireChildControl(storage).lookupByKey(child.key), 'child record')
+          expect((await requireChildControl(storage).projectTree(rec.rootTaskId))?.heldMicro).toBe(0n)
+        }
+      } finally {
+        await k.close()
+      }
+    },
+  )
 })

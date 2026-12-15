@@ -1,8 +1,8 @@
 import { canonicalJson } from '@agnes/core-common/request/hash'
-import { type OpStateObj, type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
+import type { OpStateObj, OpStatePhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
-import type { CompactionModelPort, CompactionOutput } from '@agnes/extension-api'
+import type { CompactionOutput } from '@agnes/extension-api'
 import { childReceiptNarrative } from '../../child/receipts.js'
 import { HookBlockedError } from '../../hooks/block.js'
 import { installedCompaction } from '../../loop/background-compaction.js'
@@ -17,11 +17,19 @@ import {
   elide,
   finishCompaction,
   leaveWithoutEffect,
-  rangePlan,
   resumeAfterInput,
 } from './compaction-commit.js'
-import { type CutOffer, compactionCuts, cutRefusal, priorSummaryAttempts } from './compaction-cuts.js'
-import { engineInput, plannerPayload } from './compaction-input.js'
+import {
+  type CutOffer,
+  compactionCuts,
+  cutRefusal,
+  expansionStops,
+  priorSummaryAttempts,
+  shortenCandidates,
+  suffixCandidates,
+  tryIntraTurnFallback,
+} from './compaction-cuts.js'
+import { engineInput, engineModel, plannerPayload } from './compaction-input.js'
 import { renderStructured } from './compaction-producer.js'
 import { prepareProjectionContext } from './compaction-projection.js'
 import {
@@ -72,83 +80,6 @@ import {
   withinSummaryCap,
 } from './compaction-summary.js'
 import { summaryInputTokens, summaryRequest } from './compaction-summary-request.js'
-
-/** Model access for independent engines shares safe derivation, tree budget and durable spend. */
-function engineModel(
-  s: SessionImpl,
-  surface: readonly SurfaceNode[],
-  calls: readonly ToolCallForSummary[],
-  prefix: Prefix,
-  signal: AbortSignal,
-  planning?: Planning,
-  remember?: (issued: Issued) => void,
-): CompactionModelPort {
-  return {
-    async summarize(request, requestSignal) {
-      const callSignal = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal
-      callSignal.throwIfAborted()
-      const plan = {
-        ...rangePlan(request.range, surface),
-        prompts: { system: request.system, history: request.instruction },
-        maxTokens: request.maxTokens,
-      }
-      const replace = summaryRange(plan, surface)
-      const target = resolveModel(s, 'compaction')
-      const record = s.d.provider
-        .models()
-        .find((record) => record.route === target.route && record.id === target.model)
-      if (record?.maxTokens && record.maxTokens > 0)
-        plan.maxTokens = Math.min(plan.maxTokens, record.maxTokens)
-      const selectedCalls = calls.filter((call) => replace.seqs.includes(call.assistantSeq))
-      const segment: SummarySegment = { nodes: replace.nodes, instruction: request.instruction, wide: false }
-      if (planning) {
-        const issued = await issueStructured(s, planning, { replace, plan })
-        segment.issued = issued
-        segment.paid = { logicalId: issued.plan.ticket.logicalId, segment: 0 }
-      }
-      const prepared = await summaryRequest(s, plan, segment, selectedCalls, target, prefix)
-      const { wire } = prepared
-      if (planning) segment.frozen = prepared
-      if (
-        !planning &&
-        summaryInputTokens(wire) + plan.maxTokens >
-          contextWindowFor(s, target.route, target.model, 'compaction')
-      )
-        throw new CoreError('E_ENVELOPE', 'engine summary request exceeds the compaction model window')
-      const effect = s.effects.start({ kind: 'compaction', replay: 'never', slot: 'compaction' })
-      const current = s.op() as OpStateObj
-      if (current.phase.kind !== 'compaction')
-        throw new CoreError('E_RELATION', 'engine model call outside compaction')
-      await s.transition(
-        [effect.intent],
-        withPhase(current, {
-          ...current.phase,
-          effectIds: [...(current.phase.effectIds ?? []), effect.effectId],
-        }),
-      )
-      let settled = false
-      try {
-        const result = await summarizeWithRetry(s, plan, segment, selectedCalls, target, prefix, callSignal)
-        if (segment.issued) remember?.(segment.issued)
-        const recorded = !s.turn?.ledgerFailed
-        await s.d.log.append([effect.settle(callSignal.aborted ? 'aborted' : result.failed ? 'error' : 'ok')])
-        settled = true
-        callSignal.throwIfAborted()
-        if (!recorded) throw new CoreError('E_ENVELOPE', 'engine summary usage could not be recorded')
-        if (result.reservationRefused) {
-          if (!result.ended && s.op()) await s.endTurn('budget')
-          throw new CoreError('E_BUDGET', 'engine summary budget refused', {
-            ended: result.ended ?? 'budget',
-          })
-        }
-        if (result.failed) throw new CoreError('E_ENVELOPE', result.cause ?? 'engine summary request failed')
-        return result.text
-      } finally {
-        if (!settled) await s.d.log.append([effect.settle(callSignal.aborted ? 'aborted' : 'error')])
-      }
-    },
-  }
-}
 
 /** Executes one compaction attempt and writes at most one replace. */
 export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promise<StepOutcome> {
@@ -292,7 +223,11 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     })
     if (choice && 'phase' in choice) return choice
     plan = choice
-    if (selected.kind === 'unhandled' && output?.kind === 'plan') offer = output as CutOffer
+    if (
+      selected.kind === 'unhandled' &&
+      (output?.kind === 'plan' || (output?.kind === 'replacement' && plan))
+    )
+      offer = output as CutOffer
   } catch (error) {
     if (error instanceof CoreError && (error.code === 'E_LANE_BUSY' || error.code === 'E_CLOSED')) throw error
     if (!s.op() && error instanceof CoreError && error.code === 'E_BUDGET')
@@ -653,8 +588,18 @@ function structuredCandidates(s: SessionImpl, p: Planning, initial: Attempt, pre
 }
 
 async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attempt, offer?: CutOffer) {
-  const { from, end, through, subrange, completedEnds, nextCut, smallerCut, expand, preferCitations } =
-    compactionCuts(s, p, initial, offer)
+  const {
+    from,
+    end,
+    through,
+    intraTurn,
+    subrange,
+    completedEnds,
+    nextCut,
+    smallerCut,
+    expand,
+    preferCitations,
+  } = compactionCuts(s, p, initial, offer)
   const { automatic, prior, prepare, finish, hasFallback } = structuredCandidates(
     s,
     p,
@@ -744,13 +689,11 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
     if (keep !== undefined) upper = p.surface.findIndex((n) => n.seq === keep) - 1
   }
   // Shortening leaves more of the old tail in the primary window. If even
-  // the measured minimum cannot fit, try the nearest later completed turn.
+  // the measured minimum cannot fit, try the nearest later completed boundary.
   if (failure.detail?.recovery === 'primary-window' && through > end) {
-    const closed = completedEnds()
-    for (let i = end + 1, probes = 1; i <= through && i < p.active && probes < 32; i++) {
-      const node = p.surface[i]!
-      if (node.pinned) break
-      if (!closed.has(node.seq) || p.surface[i + 1]?.kind !== 'user') continue
+    let probes = 1
+    for (const i of expansionStops(p, from, end, through, intraTurn, completedEnds())) {
+      if (probes >= 32) break
       const next = subrange(from, i)
       if (!next) continue
       probes++
@@ -790,19 +733,11 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
     }
   }
   const shorten = async (start: number, limit: number) => {
-    const collect = (closed?: ReturnType<typeof completedEnds>) => {
-      const cuts: [number, number][] = []
-      for (let i = start; i <= limit; i++) {
-        if (closed && !closed.has(p.surface[i]!.seq)) continue
-        if (p.surface[i + 1]?.kind === 'user' || p.surface[i + 1]?.kind === 'assistant') cuts.push([start, i])
-      }
-      return cuts
-    }
     if (preferCitations) {
-      const whole = await search(collect(completedEnds()))
+      const whole = await search(shortenCandidates(p, start, limit, intraTurn, completedEnds()))
       if (whole || hasFallback()) return whole
     }
-    return search(collect())
+    return search(shortenCandidates(p, start, limit, intraTurn))
   }
   if (
     failure.detail?.recovery === 'persistence' ||
@@ -829,24 +764,28 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
   const segment = await shorten(from, upper)
   if (segment) return segment
   // A single dense owner message can exceed the companion limit even at
-  // the first cut. Keep that exchange intact. Only try complete later turns
+  // the first cut. Keep that exchange intact. Only try complete later ranges
   // within the original proposal, never widen a manual or pinned boundary.
   if (
     (failure.detail?.recovery === 'persistence' || failure.detail?.keepRefusal !== undefined) &&
     automatic
   ) {
-    const closed = completedEnds()
-    const suffixes: [number, number][] = []
-    let last: number | undefined
-    for (let i = end; i > from; i--) {
-      const node = p.surface[i]!
-      if (node.pinned || node.kind === 'summary' || node.seq === failure.detail?.keepRefusal) break
-      if (last === undefined && closed.has(node.seq)) last = i
-      if (last !== undefined && node.kind === 'user' && closed.has(p.surface[i - 1]!.seq))
-        suffixes.push([i, last])
-    }
-    const later = await search(suffixes)
+    const later = await search(
+      suffixCandidates(
+        p,
+        from,
+        end,
+        intraTurn,
+        completedEnds(),
+        failure.detail?.keepRefusal as number | undefined,
+      ),
+    )
     if (later) return later
   }
+  const intra = await tryIntraTurnFallback(
+    { p, initial, failure, intraTurn, hasFallback: hasFallback() },
+    { subrange, prepare, search, expected },
+  )
+  if (intra) return intra
   return finish(failure)
 }
