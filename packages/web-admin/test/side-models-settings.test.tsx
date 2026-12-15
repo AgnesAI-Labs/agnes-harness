@@ -349,6 +349,17 @@ it('offers edit, copy, test and remove in the row menu and tests the saved entry
   )
   await menuItem(host, 'jev', 'side-model-menu-edit-jev')
   expect(input(host, 'side-label')?.value).toBe('Jev')
+  await click(host, 'side-model-row-add')
+  await click(host, 'side-model-row-remove-0')
+  expect(host.querySelector('[role="dialog"]')?.textContent).toContain(JEV_MODEL.id)
+  expect(input(host, 'side-model-id-0')?.value).toBe(JEV_MODEL.id)
+  const confirm = [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+    (button) => button.textContent === 'Remove',
+  )
+  expect(confirm).toBeDefined()
+  await act(async () => confirm?.click())
+  expect(input(host, 'side-model-id-0')?.value).toBe('')
+  expect(api.save).not.toHaveBeenCalled()
 })
 
 it('shows the group copy in zh-CN when the document is zh-CN', async () => {

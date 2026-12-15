@@ -3,6 +3,7 @@ import { tr } from '@agnes/web-foundation/locale-bridge'
 import { Button, ConfirmDialog, Icon, SearchBar, SettingsCheckbox } from '@agnes/web-ui'
 import { useState } from 'react'
 import { catalogueErrorText } from './account-compatible.js'
+import { ModelRemovalDialog } from './model-removal-dialog.js'
 
 export function modelText(zh: string, en: string) {
   return typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('zh')
@@ -41,6 +42,7 @@ export function ModelDiscovery({ models, removed, defaultId, disabled, discover,
   const [preview, setPreview] = useState<Preview>()
   const [query, setQuery] = useState('')
   const [changes, setChanges] = useState(new Map<string, boolean>())
+  const [confirming, setConfirming] = useState(false)
 
   async function fetchModels() {
     const pending: Preview = { loading: true }
@@ -87,11 +89,17 @@ export function ModelDiscovery({ models, removed, defaultId, disabled, discover,
     setChanges(next)
   }
 
+  const removing = ({ id }: ConfigModel) => id !== defaultId && changes.get(id) === false
+  const removals = models.filter(removing)
+  const added = list.filter(({ id }) => changes.get(id) && !chosen.has(id))
   function apply() {
-    const kept = models.filter(({ id }) => id === defaultId || changes.get(id) !== false)
-    const added = list.filter(({ id }) => changes.get(id) && !chosen.has(id))
+    if (removals.length && !confirming) {
+      setConfirming(true)
+      return
+    }
+    setConfirming(false)
     setPreview(undefined)
-    if (kept.length !== models.length || added.length) onApply([...kept, ...added])
+    if (removals.length || added.length) onApply([...models.filter((model) => !removing(model)), ...added])
   }
 
   const cancel = () => setPreview(undefined)
@@ -105,7 +113,16 @@ export function ModelDiscovery({ models, removed, defaultId, disabled, discover,
       >
         {tr('accounts.compatible.fetch')}
       </Button>
-      {preview && (
+      {confirming && (
+        <ModelRemovalDialog
+          models={removals}
+          addedCount={added.length}
+          disabled={disabled}
+          onCancel={() => setConfirming(false)}
+          onConfirm={apply}
+        />
+      )}
+      {preview && !confirming && (
         <ConfirmDialog
           open
           centered

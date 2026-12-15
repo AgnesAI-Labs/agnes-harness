@@ -17,6 +17,7 @@ import {
   modelText,
   modelTitle,
 } from './model-manager-discovery.js'
+import { ModelRemovalDialog } from './model-removal-dialog.js'
 
 type ManagerProps = {
   models: readonly ConfigModel[]
@@ -166,6 +167,8 @@ export function AccountModelManager({
   const [expanded, setExpanded] = useState(new Map<string, boolean>())
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState<ConfigModel>()
+  const [removalId, setRemovalId] = useState<string>()
+  const removal = models.find((model) => model.id === removalId)
   const list = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const target = useRef<string>()
@@ -304,7 +307,7 @@ export function AccountModelManager({
               setExpanded(new Map(expanded).set(model.id, opening))
             }}
             onEdit={(next) => onChange(models.map((item) => (item.id === model.id ? next : item)))}
-            onRemove={() => changeSelection(models.filter((item) => item.id !== model.id))}
+            onRemove={() => setRemovalId(model.id)}
           />
         ))}
         {!shown.length && !adding && (
@@ -315,6 +318,17 @@ export function AccountModelManager({
           </div>
         )}
       </div>
+      {removal && (
+        <ModelRemovalDialog
+          models={[removal]}
+          disabled={disabled || removal.id === defaultId}
+          onCancel={() => setRemovalId(undefined)}
+          onConfirm={() => {
+            setRemovalId(undefined)
+            changeSelection(models.filter((item) => item.id !== removal.id))
+          }}
+        />
+      )}
     </div>
   )
 }

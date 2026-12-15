@@ -172,6 +172,20 @@
   .account-discovery-footer {
     justify-content: end;
   }
+  .account-model-removals {
+    max-height: 35dvh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    margin: 0 0 var(--s12);
+    padding: 0;
+    list-style: none;
+  }
+  .account-model-removals li + li {
+    margin-block-start: var(--s8);
+  }
+  .account-model-removals small {
+    color: var(--agnes-text-tertiary);
+  }
   .account-discovery-list {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
