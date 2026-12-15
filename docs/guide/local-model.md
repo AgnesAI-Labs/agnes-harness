@@ -18,7 +18,7 @@ These addresses are examples; use the address configured on your server. The ada
 
 ## Configure through Web
 
-For a local server that supports OpenAI `/chat/completions`, you can also use **Settings → Models → Add account → OpenAI-compatible endpoint** without installing the optional adapter above. Enter the server URL, list or type its model IDs, test and save, then choose the model in a new conversation. Leave the API key empty only when the server accepts keyless requests: inference sends the placeholder bearer `no-key`; model listing sends no credential. These account models keep native tool calls; their text/image input types can be configured per model. Set a context budget appropriate for your loaded model; a discovered ID alone does not prove its capacity. Use the profile route below when you need explicit capability metadata or the local adapter’s discovery/recording controls.
+For a local server that supports OpenAI `/chat/completions`, you can also use **Settings → Models & accounts → Add account → OpenAI-compatible endpoint** without installing the optional adapter above. Enter the server URL, list or type its model IDs, test and save, then choose the model in a new conversation. Leave the API key empty only when the server accepts keyless requests: inference sends the placeholder bearer `no-key`; model listing sends no credential. These account models keep native tool calls; their text/image input types can be configured per model. Set the context window and maximum output tokens for the loaded model. An ID alone does not establish capacity. Use the profile route below when you need explicit capability metadata or the local adapter’s discovery/recording controls.
 
 ## Profile route
 

@@ -7523,7 +7523,10 @@
       "additionalProperties": false,
       "required": ["id", "label", "api", "baseUrl"],
       "properties": {
-        "modelEditor": { "const": true, "description": "Negotiated support for preview-only discovery and explicit account model selection." },
+        "modelEditor": {
+          "const": true,
+          "description": "Negotiated support for preview-only discovery and explicit account model selection."
+        },
         "authType": { "enum": ["api-key", "oauth"] },
         "authMethods": {
           "type": "array",
@@ -7714,7 +7717,10 @@
       "additionalProperties": false,
       "required": ["providerId"],
       "properties": {
-        "previewOnly": { "const": true, "description": "List candidates without publishing a change to an installed catalogue." },
+        "previewOnly": {
+          "const": true,
+          "description": "List candidates without publishing a change to an installed catalogue."
+        },
         "providerId": {
           "type": "string",
           "minLength": 1,
