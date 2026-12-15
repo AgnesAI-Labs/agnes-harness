@@ -187,9 +187,11 @@ Closing the browser, disconnecting the page, or stopping `serve` affects the cli
 Edit an account in **Settings → Models & accounts**. The connection section shows the server URL and API key. Expand **Advanced options** for the account name and network timeouts. Sign in first for subscription accounts.
 
 1. Choose **Fetch models** to search and select models. Existing choices are checked. **Update list** changes the draft. Cancel discards the pending selection. Manually added models absent from the results stay in the draft. For OpenAI-compatible accounts, you can also add a model by ID.
-2. Open one or more model rows. Enter the ID when adding a model and edit its display name at any time. The context window is the model capacity. The output limit caps a single response. Adjust the context budget for a conversation in its model picker.
+2. Open one or more model rows. Enter the ID when adding a model and edit its display name at any time. The context window is the model capacity. The output limit caps a single response. For catalogue models, clear either limit to follow the provider's value for that field. Adjust the context budget for a conversation in its model picker.
 3. For reasoning models, choose the default effort and expand **Reasoning levels** to review the API values. For manual models, turn on **Supports reasoning** before entering the values documented by your provider. Only declare image or video generation if the service supports it.
-4. Choose the account's default model separately and save the account. Reassign a default or auxiliary model before removing it. Catalogue accounts use only selected models that are still available.
+4. Choose the account's default model separately and save the account. Reassign a default or auxiliary model before removing it, even when changing the API key. Confirm removals before saving.
+
+If a provider temporarily stops listing a selected model, the model is unavailable for new requests. Saving other edits on the same connection keeps its selection and preferences. Refresh the catalogue after the model returns to use it again. Models you explicitly removed stay unselected.
 
 Older servers use the previous editor. Back up the complete configuration and credentials before downgrading. An older program may show the entire catalogue. Saving again in that version can discard newer model selections and reasoning mappings.
 

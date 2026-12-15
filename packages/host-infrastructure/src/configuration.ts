@@ -992,9 +992,25 @@ export function createConfigurationService(
       baseUrl,
       ...(parsed.apiKey === undefined ? {} : { apiKey: parsed.apiKey }),
     }
-    const prior =
-      existing && (await catalogueConnection(existing, baseUrl, parsed.apiKey, readCredential)).sameConnection
-        ? existing
+    const { sameConnection, storedCredential } = await catalogueConnection(
+      existing,
+      baseUrl,
+      parsed.apiKey,
+      readCredential,
+    )
+    const prior = sameConnection ? existing : undefined
+    const visibleIds =
+      input.modelSelection &&
+      prior?.modelSelection &&
+      storedCredential?.kind === 'api-key' &&
+      dynamicChat(entry, prior.authType)
+        ? dynamic.publishedIds({
+            provider: entry.id,
+            account: id,
+            endpoint: baseUrl,
+            key: storedCredential.value,
+            revision,
+          })
         : undefined
     const reset = resetInputOverrides(parsed.models)
     const result = labelOnlyUpdate
@@ -1026,7 +1042,7 @@ export function createConfigurationService(
         test(probe, undefined, reset, 'save'),
       )
     if (!result.verified) throw new ConfigurationError('CONFIG_TEST_FAILED')
-    const prepared = prepareModels(input, result.models, compatible.declaresModels(entry), prior)
+    const prepared = prepareModels(input, result.models, compatible.declaresModels(entry), prior, visibleIds)
     result.models = prepared.models
     requireBoundModels(existing?.route, result.models, current?.modelSlots)
     if (!result.models.some((model) => model.id === parsed.model))

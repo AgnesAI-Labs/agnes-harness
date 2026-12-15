@@ -231,6 +231,39 @@ it.each([
   },
 )
 
+it.each(['before', 'after'])(
+  'restores an unavailable selection when it returns %s saving the account',
+  async (when) => {
+    const { open, data } = await setup()
+    const service = open()
+    const both = { ...dynamic, modelSelection: ['chat', 'other'] }
+    const other = { id: 'other', name: 'My other model' }
+    await service.save({ ...both, apiKey: 'fixture', models: [other] })
+    data.pop()
+    await service.test(dynamic)
+    const visible = (await service.get()).accounts?.[0]?.models.map((m) => m.id) ?? []
+    expect(visible).toEqual(['chat'])
+    if (when === 'before') data.push({ id: 'other' })
+    await service.save({ ...dynamic, modelSelection: visible, models: [], label: 'Renamed' })
+    if (when === 'after') {
+      expect((await open().profileInput()).provider?.routes?.[0]?.models?.map((m) => m.id)).toEqual(['chat'])
+      data.push({ id: 'other' })
+    }
+    await service.test(dynamic)
+    expect((await service.get()).accounts?.[0]?.models).toMatchObject([{ id: 'chat' }, other])
+    const cold = open()
+    expect((await cold.profileInput()).provider?.routes?.[0]?.models).toMatchObject([{ id: 'chat' }, other])
+    // A visible row removed by the user stays removed even if the save probe no longer lists it.
+    data.pop()
+    await cold.save({ ...dynamic, modelSelection: ['chat'], models: [] })
+    data.push({ id: 'other' })
+    await cold.test(dynamic)
+    expect((await cold.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat'])
+    await cold.save(both)
+    expect((await open().get()).accounts?.[0]?.models[1]?.name).toBe('other')
+  },
+)
+
 it('previews explicit gateway mappings without changing existing choices or guessing capabilities', async () => {
   const { open, data } = await setup()
   data[0] = { id: 'chat', thinking_level_map: mapping }

@@ -104,6 +104,10 @@ export function dynamicCatalogues(isChatModelId: (id: string) => boolean, knownM
     published.set(id, structuredClone(models))
   }
   return {
+    publishedIds(scope: Identity) {
+      const rows = published.get(identity(scope))
+      return rows && new Set(rows.map((row) => row.id))
+    },
     saved(scope: Identity, models: ConfigModel[]) {
       publish(scope, models)
       const id = identity(scope),

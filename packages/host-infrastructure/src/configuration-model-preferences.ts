@@ -165,6 +165,7 @@ export function prepareModels(
   models: ConfigModel[],
   declared: boolean,
   existing: Account | undefined,
+  publishedIds?: ReadonlySet<string>,
 ): Preferences & { models: ConfigModel[] } {
   const prior = new Map(existing?.models.map((m) => [m.id, m]))
   if (input.modelSelection === undefined) {
@@ -212,6 +213,14 @@ export function prepareModels(
     delete remaining[reset.field]
     overrides.set(reset.id, remaining)
   }
+  // A save probe can differ from the published catalogue the editor used. Only
+  // omissions of visible choices express removal. Never route an absent model.
+  const visible = publishedIds ?? new Set(models.map((model) => model.id))
+  for (const id of existing?.modelSelection ?? []) {
+    if (!visible.has(id)) selected.add(id)
+  }
+  if (selected.size > 4096) throw invalid()
+  for (const id of visible) if (!selected.has(id)) overrides.delete(id)
   const updated = models
     .filter((m) => selected.has(m.id))
     .map((model) => {
@@ -226,8 +235,6 @@ export function prepareModels(
       // Explicit settings were checked above. A capacity-only patch can invalidate an inherited budget.
       return checkEditorModel(revalidateDefaults(next, next.defaultSettings))
     })
-  // Keep preferences for temporarily unavailable models, but not for an explicit removal.
-  for (const model of models) if (!selected.has(model.id)) overrides.delete(model.id)
   return {
     models: updated,
     modelSelection: [...selected],
