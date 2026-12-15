@@ -52,7 +52,8 @@
                 "arg-aliases",
                 "compact-job-list",
                 "short-shell-text",
-                "no-turn-time-note"
+                "no-turn-time-note",
+                "plain-turn-limits"
               ]
             },
             "subagent": {
