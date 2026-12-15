@@ -210,7 +210,7 @@ export async function testDynamicAccount(
     scope: Identity
     row: { baseUrl: string; credentialRef: string; models: ConfigModel[] } | undefined
     model: string | undefined
-    mode: 'read' | 'test' | 'save'
+    mode: 'read' | 'test' | 'save' | 'preview'
     changed: (() => Promise<void>) | undefined
     reviewed: ModelRecord[]
     readCredential: (ref: string) => Promise<{ kind: string; provider: string; value?: string } | null>
@@ -233,7 +233,7 @@ export async function testDynamicAccount(
       (await input.revision()) === scope.revision && (!same || (await installedKey()) === scope.key),
     input.reviewed,
     same ? row.models : [],
-    same && input.mode !== 'save',
+    same && (input.mode === 'test' || input.mode === 'read'),
     input.mode === 'test' ? input.changed : undefined,
   )
   if (input.model && result.verified && !result.models.some((m) => m.id === input.model))

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { getApiKeyProvider } from '@agnes/ai'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { createConfigurationService } from '@agnes/host'
+import { rpcError } from '@agnes/protocol'
 import { createClient } from '@agnes/sdk'
 import { createPrivateDirectorySync } from '@agnes/system-node'
 import { expect, it } from 'vitest'
@@ -37,12 +38,14 @@ it('persists multiple accounts through the real SDK, config RPC and Host with a 
     return { protocolVersion: 1, agentCapabilities: {}, _meta: { agnes: { agnesVersion: '0.0.0' } } }
   })
   const applied: number[] = []
-  registerConfiguration(ep, service, async (snapshot) => {
+  registerConfiguration(ep, Object.assign(service, { modelEditor: true as const }), async (snapshot) => {
     applied.push(snapshot.revision)
     return snapshot
   })
   const client = createClient({ transport: { kind: 'inproc', endpoint: ep } })
   try {
+    expect((await client.config.providers()).providers[0]).not.toHaveProperty('modelEditor')
+    expect((await client.config.providers({ modelEditor: true })).providers[0]?.modelEditor).toBe(true)
     const baseUrl = `http://127.0.0.1:${address.port}/v1`
     await client.config.save({
       accountId: 'work',
@@ -80,5 +83,23 @@ it('persists multiple accounts through the real SDK, config RPC and Host with a 
     await client.close()
     await new Promise<void>((resolve) => server.close(() => resolve()))
     await rm(fixtureRoot, { recursive: true, force: true })
+  }
+})
+
+it('can open settings against an older daemon that rejects provider discovery options', async () => {
+  const ep = new LocalEndpoint({ clock: Date.now, principalId: 'previous' })
+  ep.register('initialize', async () => {
+    ep.conn.initialized = true
+    return { protocolVersion: 1, agentCapabilities: {}, _meta: { agnes: { agnesVersion: '0.0.0' } } }
+  })
+  ep.register('_agnes/v1/config.providers', async (params) => {
+    if (Object.keys(params as object).length) throw rpcError('INVALID_PARAMS')
+    return { providers: [] }
+  })
+  const client = createClient({ transport: { kind: 'inproc', endpoint: ep } })
+  try {
+    expect(await client.config.providers({ modelEditor: true })).toEqual({ providers: [] })
+  } finally {
+    await client.close()
   }
 })

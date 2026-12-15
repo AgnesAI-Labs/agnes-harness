@@ -171,7 +171,13 @@ export function registerConfiguration(
       return s.saveModelSlots({ ...input, slots: sanitizedSlots })
     }),
   )
-  endpoint.register('_agnes/v1/config.providers', (_params, context) => invoke(context, (s) => s.providers()))
+  endpoint.register('_agnes/v1/config.providers', (params, context) =>
+    invoke(context, async (service) => {
+      const result = await service.providers()
+      if (!(params as { modelEditor?: boolean }).modelEditor || !service.modelEditor) return result
+      return { providers: result.providers.map((provider) => ({ ...provider, modelEditor: true as const })) }
+    }),
+  )
   endpoint.register('_agnes/v1/config.test', (params, context) =>
     invoke(context, async (s) => {
       let catalogueEffect: 'new-sessions' | 'restart-required' | undefined

@@ -7523,6 +7523,7 @@
       "additionalProperties": false,
       "required": ["id", "label", "api", "baseUrl"],
       "properties": {
+        "modelEditor": { "const": true, "description": "Negotiated support for preview-only discovery and explicit account model selection." },
         "authType": { "enum": ["api-key", "oauth"] },
         "authMethods": {
           "type": "array",
@@ -7713,6 +7714,7 @@
       "additionalProperties": false,
       "required": ["providerId"],
       "properties": {
+        "previewOnly": { "const": true, "description": "List candidates without publishing a change to an installed catalogue." },
         "providerId": {
           "type": "string",
           "minLength": 1,
@@ -7747,6 +7749,14 @@
       "additionalProperties": false,
       "required": ["providerId", "model"],
       "properties": {
+        "modelSelection": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "minItems": 1,
+          "maxItems": 4096,
+          "uniqueItems": true,
+          "description": "Explicit selected chat model IDs. When present, models supplies compatible declarations or catalogue preference patches. Omission preserves the legacy save contract."
+        },
         "networkTimeouts": {
           "type": "object",
           "additionalProperties": false,
@@ -7854,6 +7864,13 @@
             "status": { "type": "integer", "minimum": 100, "maximum": 599 }
           }
         }
+      }
+    },
+    "ConfigProvidersParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "modelEditor": { "const": true }
       }
     },
     "ConfigProvidersResult": {

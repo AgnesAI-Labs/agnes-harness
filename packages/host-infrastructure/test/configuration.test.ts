@@ -2902,3 +2902,23 @@ it('rejects a manually named model later advertised as output-only while keeping
   const saved = await service.save({ ...input, model: 'unlisted' })
   expect(saved.accounts?.[0]?.models.map((m) => m.id)).toEqual(['unlisted'])
 })
+
+it('previews new dynamic models without publishing them or invalidating the installed catalogue', async () => {
+  let ids = ['active']
+  const service = createConfigurationService({
+    home: await home(),
+    profile: 'test',
+    request: async () => Response.json({ data: ids.map((id) => ({ id })) }),
+  })
+  const input = { providerId: 'deepseek', accountId: 'preview' }
+  const before = await service.save({ ...input, model: 'active', apiKey: 'fake' })
+  ids = ['active', 'candidate']
+  const changed = vi.fn(async () => {})
+  const result = await service.test({ ...input, previewOnly: true }, undefined, changed)
+  expect(result.models.map((m) => m.id)).toEqual(ids)
+  expect(changed).not.toHaveBeenCalled()
+  expect(await service.get()).toEqual(before)
+  await service.test(input, undefined, changed)
+  expect(changed).toHaveBeenCalled()
+  expect((await service.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(ids)
+})

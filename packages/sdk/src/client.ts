@@ -365,7 +365,17 @@ export class Client {
     account: (input: ConfigAccountInput): Promise<ConfigSnapshot> =>
       this.call('_agnes/v1/config.account', input),
     get: (): Promise<ConfigSnapshot> => this.call('_agnes/v1/config.get', {}),
-    providers: (): Promise<ConfigProvidersResult> => this.call('_agnes/v1/config.providers', {}),
+    providers: async (options?: { modelEditor: true }): Promise<ConfigProvidersResult> => {
+      if (options?.modelEditor) {
+        try {
+          return await this.call('_agnes/v1/config.providers', options)
+        } catch (error) {
+          // Older daemons validate an empty object. Only retry this read on invalid params.
+          if (!(error instanceof JsonRpcError && error.code === -32602)) throw error
+        }
+      }
+      return this.call('_agnes/v1/config.providers', {})
+    },
     test: (input: ConfigTestInput): Promise<ConfigTestResult> =>
       this.call(
         '_agnes/v1/config.test',

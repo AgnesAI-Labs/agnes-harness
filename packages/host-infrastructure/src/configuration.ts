@@ -147,6 +147,7 @@ export { CONFIGURATION_ERROR_CODES } from './configuration-error.js'
 export { ConfigurationError, type ConfigurationErrorCode }
 
 export interface ConfigurationService {
+  readonly modelEditor?: true
   application?(): Promise<ApplicationConfigSnapshot>
   saveApplication?(input: ApplicationConfigSnapshot): Promise<ApplicationConfigSnapshot>
   skin?(): Promise<SkinStoredSnapshot>
@@ -330,9 +331,11 @@ function parseTestInput(value: unknown): {
   const input = inputObject(value)
   if (
     !Object.keys(input).every((key) =>
-      ['providerId', 'baseUrl', 'apiKey', 'credentialRef', 'accountId', 'model'].includes(key),
+      ['providerId', 'baseUrl', 'apiKey', 'credentialRef', 'accountId', 'model', 'previewOnly'].includes(key),
     )
   )
+    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  if (input.previewOnly !== undefined && input.previewOnly !== true)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
   const entry = providerFor(input.providerId)
   const baseUrl = providerEndpoint(entry, input.baseUrl)
@@ -846,11 +849,12 @@ export function createConfigurationService(
     input: ConfigTestInput,
     callerSignal?: AbortSignal,
     reset = new Set<string>(),
-    mode: 'read' | 'test' | 'save' = 'test',
+    mode: 'read' | 'test' | 'save' | 'preview' = 'test',
     changed?: () => Promise<void>,
   ): Promise<ConfigTestResult> => {
     callerSignal?.throwIfAborted()
     const parsed = parseTestInput(input)
+    if (input.previewOnly) mode = 'preview'
     const state = await loadState()
     const accountRow = selectedAccount(state, input)
     const row =
