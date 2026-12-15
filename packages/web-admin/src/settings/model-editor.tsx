@@ -95,7 +95,7 @@ export function ModelEditor({
               onChange(next)
             }}
           />
-          <small aria-hidden="true">Tokens</small>
+          <small aria-hidden="true">{zh ? 'Token' : 'tokens'}</small>
         </span>
       </Field>
     )

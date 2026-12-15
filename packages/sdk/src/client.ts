@@ -33,9 +33,6 @@ import {
   type MethodSpec,
   type PageSessionMeta,
   parseAgentRef,
-  parseLoopSelection,
-  parseSessionBundles,
-  parseSystemPromptAppend,
   projectClientModuleRows,
   rpcError,
   type SessionApprovalGrant,
@@ -366,15 +363,12 @@ export class Client {
       this.call('_agnes/v1/config.account', input),
     get: (): Promise<ConfigSnapshot> => this.call('_agnes/v1/config.get', {}),
     providers: async (options?: { modelEditor: true }): Promise<ConfigProvidersResult> => {
-      if (options?.modelEditor) {
-        try {
-          return await this.call('_agnes/v1/config.providers', options)
-        } catch (error) {
-          // Older daemons validate an empty object. Only retry this read on invalid params.
-          if (!(error instanceof JsonRpcError && error.code === -32602)) throw error
-        }
+      try {
+        return await this.call('_agnes/v1/config.providers', options ?? {})
+      } catch (error) {
+        if (!options?.modelEditor || !(error instanceof JsonRpcError) || error.code !== -32602) throw error
+        return this.call('_agnes/v1/config.providers', {})
       }
-      return this.call('_agnes/v1/config.providers', {})
     },
     test: (input: ConfigTestInput): Promise<ConfigTestResult> =>
       this.call(

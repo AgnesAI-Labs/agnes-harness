@@ -158,10 +158,13 @@ it('validates additions, blocks saving only while adding and reveals errors hidd
 })
 
 it('ignores retired previews, handles failures and never selects or applies candidates implicitly', async () => {
-  const slow = Promise.withResolvers<ConfigTestResult>()
+  let complete: (result: ConfigTestResult) => void = () => {}
+  const slow = new Promise<ConfigTestResult>((resolve) => {
+    complete = resolve
+  })
   const discover = vi
     .fn<Props['discover']>()
-    .mockReturnValueOnce(slow.promise)
+    .mockReturnValueOnce(slow)
     .mockResolvedValueOnce({ verified: false, models: [], catalogueError: { reason: 'timeout' } })
     .mockRejectedValueOnce(new Error('private transport details'))
     .mockResolvedValue({ verified: true, models: [model('fresh')] })
@@ -169,7 +172,7 @@ it('ignores retired previews, handles failures and never selects or applies cand
   await fetchModels()
   await click(button('Cancel'))
   await fetchModels()
-  await act(async () => slow.resolve({ verified: true, models: [model('stale')] }))
+  await act(async () => complete({ verified: true, models: [model('stale')] }))
   expect(element('[role="alert"]').textContent).toContain('time')
   await click(button('Retry'))
   expect(element('[role="alert"]').textContent).not.toContain('private')

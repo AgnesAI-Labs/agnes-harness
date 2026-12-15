@@ -1,6 +1,6 @@
 import type { ConfigModel, ConfigTestResult } from '@agnes/protocol'
 import { tr } from '@agnes/web-foundation/locale-bridge'
-import { Button, Dialog, Icon, SearchBar, SettingsCheckbox } from '@agnes/web-ui'
+import { Button, ConfirmDialog, Icon, SearchBar, SettingsCheckbox } from '@agnes/web-ui'
 import { useState } from 'react'
 import { catalogueErrorText } from './account-compatible.js'
 
@@ -106,33 +106,26 @@ export function ModelDiscovery({ models, removed, defaultId, disabled, discover,
         {tr('accounts.compatible.fetch')}
       </Button>
       {preview && (
-        <Dialog
+        <ConfirmDialog
           open
           centered
           width={460}
           title={modelText('选择模型', 'Choose models')}
           onCancel={cancel}
-          footer={
-            <div className="account-discovery-footer">
-              {!error && (
-                <small role="status">
-                  {modelText('已选', 'Selected')} {list.filter(checked).length} / {list.length}
-                </small>
-              )}
-              <Button onClick={cancel}>{tr('accounts.cancel')}</Button>
-              {!preview.loading &&
-                (error ? (
-                  <Button appearance="primary" disabled={disabled} onClick={fetchModels}>
-                    {modelText('重试', 'Retry')}
-                  </Button>
-                ) : (
-                  <Button appearance="primary" disabled={disabled || !list.length} onClick={apply}>
-                    {modelText('更新列表', 'Update list')}
-                  </Button>
-                ))}
-            </div>
+          cancelLabel={tr('accounts.cancel')}
+          confirmLabel={
+            error && !preview.loading ? modelText('重试', 'Retry') : modelText('更新列表', 'Update list')
           }
+          confirmDisabled={disabled || preview.loading || (!error && !list.length)}
+          onConfirm={error ? fetchModels : apply}
         >
+          {!error && (
+            <div className="account-discovery-footer">
+              <small role="status">
+                {modelText('已选', 'Selected')} {list.filter(checked).length} / {list.length}
+              </small>
+            </div>
+          )}
           {preview.loading ? (
             <div role="status">{modelText('正在获取模型…', 'Fetching models…')}</div>
           ) : error ? (
@@ -189,7 +182,7 @@ export function ModelDiscovery({ models, removed, defaultId, disabled, discover,
               </div>
             </>
           )}
-        </Dialog>
+        </ConfirmDialog>
       )}
     </>
   )
