@@ -1,7 +1,10 @@
 import type { ConfigAccount, ConfigModel, ConfigSaveInput } from '@agnes/protocol'
 import { COMPATIBLE_PROVIDER } from './account-tiles.js'
 
-export type AccountModelPayload = Pick<ConfigSaveInput, 'modelLimitResets'> & {
+export type AccountModelPayload = Pick<
+  ConfigSaveInput,
+  'modelLimitResets' | 'removedModelIds' | 'preserveModelSelection'
+> & {
   modelSelection: string[]
   models: ConfigModel[]
 }
@@ -63,6 +66,24 @@ function override(model: ConfigModel, base: ConfigModel): ConfigModel | undefine
   return changed ? patch : undefined
 }
 
+// The override baseline also contains newly discovered models. Only the saved
+// membership and confirmed removals of hidden choices belong in this comparison.
+export function modelMembership(
+  initial: ReadonlySet<string>,
+  selected: readonly ConfigModel[],
+  retained: ReadonlyMap<string, ConfigModel>,
+  removed: ReadonlyMap<string, ConfigModel>,
+) {
+  const current = new Set(selected.map((model) => model.id))
+  const ids = new Set([...initial].filter((id) => !current.has(id)))
+  for (const id of removed.keys()) if (retained.has(id) && !current.has(id)) ids.add(id)
+  const added = selected.some((model) => !initial.has(model.id) && !retained.has(model.id))
+  return {
+    removedModelIds: [...ids],
+    ...(!ids.size && !added ? { preserveModelSelection: true as const } : {}),
+  }
+}
+
 export function accountModelPayload(
   selected: readonly ConfigModel[],
   compatible: boolean,
@@ -100,6 +121,7 @@ export function switchModelPayload(
   model: string,
   expectedRevision: number,
   editor: boolean,
+  explicitRemovals = false,
 ): ConfigSaveInput {
   const compatible = account.providerId === COMPATIBLE_PROVIDER
   const target = account.models.find((entry) => entry.id === model)
@@ -113,6 +135,7 @@ export function switchModelPayload(
     model,
     ...(account.networkTimeouts ? { networkTimeouts: account.networkTimeouts } : {}),
     expectedRevision,
+    ...(editor && explicitRemovals ? { removedModelIds: [], preserveModelSelection: true } : {}),
     ...(editor
       ? accountModelPayload(account.models, compatible)
       : {

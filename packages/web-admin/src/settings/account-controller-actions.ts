@@ -48,6 +48,7 @@ type Translator = (key: string, vars?: Record<string, string | number>) => strin
 
 export async function runAccountConnectionTest(params: {
   automatic: boolean
+  includeRetainedModels?: boolean
   preview?: ((result: ConfigTestResult) => void) | undefined
   client: Client['config']
   isOAuth: boolean
@@ -123,6 +124,7 @@ export async function runAccountConnectionTest(params: {
     const result = await params.client.test({
       ...testRequest,
       ...(params.preview ? { previewOnly: true } : {}),
+      ...(params.preview && params.includeRetainedModels ? { includeRetainedModels: true } : {}),
       ...(params.isOAuth && params.selectedModel ? { model: params.selectedModel } : {}),
     })
     if (!params.ownsTest()) return
@@ -341,7 +343,7 @@ export async function runAccountRowAction(params: {
 export async function runAccountModelSwitch(params: {
   client: Client['config']
   account: ConfigAccount
-  editor: boolean
+  editor: ConfigProvider | undefined
   model: string
   expectedRevision: number
   isCurrent(): boolean
@@ -357,7 +359,13 @@ export async function runAccountModelSwitch(params: {
   params.updateButtons()
   try {
     const saved = await params.client.save(
-      switchModelPayload(params.account, params.model, params.expectedRevision, params.editor),
+      switchModelPayload(
+        params.account,
+        params.model,
+        params.expectedRevision,
+        !!params.editor,
+        params.editor?.explicitModelRemovals,
+      ),
     )
     reportAccountSaved(saved.effect)
     try {
@@ -751,7 +759,7 @@ export function oauthReadyNotice(
 export function createAccountRowMutations(ctx: {
   client: Client['config']
   canMutate(): boolean
-  supportsEditor(provider: string): boolean
+  editorProvider(provider: string): ConfigProvider | undefined
   getConfiguration(): ConfigSnapshot | undefined
   getLifecycle(): number
   isCurrent(token: number): boolean
@@ -802,7 +810,7 @@ export function createAccountRowMutations(ctx: {
         ...shared(ctx.getLifecycle(), config.revision),
         account: row,
         model,
-        editor: ctx.supportsEditor(row.providerId),
+        editor: ctx.editorProvider(row.providerId),
       })
     },
   }

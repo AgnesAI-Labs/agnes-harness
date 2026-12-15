@@ -5,7 +5,7 @@ import { compatibleModelsPanel } from './account-compatible.js'
 import { buildModelDraftKey } from './account-controller-helpers.js'
 import type { accountForm } from './account-form.js'
 import { accountModelInputs } from './account-model-inputs.js'
-import { accountModelPayload, legacyDeclaration } from './account-model-payload.js'
+import { accountModelPayload, legacyDeclaration, modelMembership } from './account-model-payload.js'
 import { modelChoiceLabel } from './account-save.js'
 import {
   canUseSavedModelsOf,
@@ -16,7 +16,18 @@ import { option, optionalElement, type SettingsElements } from './dialog.js'
 import { modelEditorError } from './model-editor.js'
 import { AccountModelManager } from './model-manager.js'
 
-export type ModelDraftSnapshot = { models: ConfigModel[]; original: ConfigModel[] }
+export type ModelDraftSnapshot = {
+  models: ConfigModel[]
+  original: ConfigModel[]
+  savedIds: ReadonlySet<string> | undefined
+  missingDefault: string | undefined
+  retained: ConfigModel[]
+  removed: ConfigModel[]
+}
+
+function indexModels(models: readonly ConfigModel[]) {
+  return new Map(models.map((model) => [model.id, model]))
+}
 
 export function createAccountModels(ctx: {
   ui: SettingsElements
@@ -28,6 +39,7 @@ export function createAccountModels(ctx: {
   account(): ConfigAccount | undefined
   providerId(): string
   compatible(): boolean
+  explicitRemovals(): boolean
   choose(models: readonly ConfigModel[], current: string): string
   discover(): Promise<ConfigTestResult>
   legacyFetch(): void
@@ -43,10 +55,27 @@ export function createAccountModels(ctx: {
   let focusError: { id: string } | undefined
   let selection: ConfigModel[] = []
   let original = new Map<string, ConfigModel>()
+  let retained = new Map<string, ConfigModel>()
+  let removed = new Map<string, ConfigModel>()
+  // Keep the account's visible IDs pinned to the draft revision across warm refreshes.
+  let savedIds: ReadonlySet<string> | undefined
+  let missingDefault: string | undefined
+  const keepingMissingDefault = () =>
+    !!missingDefault && ctx.explicitRemovals() && ui.models.value === missingDefault
+  const membership = () =>
+    ctx.explicitRemovals() && savedIds ? modelMembership(savedIds, selection, retained, removed) : undefined
   let verified = false
   let excluded = new Set<string>()
   let legacy: ConfigTestResult | undefined
-  const result = (): ConfigTestResult | undefined => (active() ? { models: selection, verified } : legacy)
+  function result(): ConfigTestResult | undefined {
+    if (!active()) return legacy
+    // Only the default picker needs this option. Never create a catalogue row or a model override.
+    if (missingDefault && ctx.explicitRemovals() && !removed.has(missingDefault)) {
+      const name = `${missingDefault} · ${tr('modelSettings.slots.unavailable')}`
+      return { models: [...selection, { id: missingDefault, name }], verified }
+    }
+    return { models: selection, verified }
+  }
   const chosen = () => result()?.models.find((entry) => entry.id === ui.models.value)
   const drafts = new Map<string, ModelSettings>()
   const key = (id: string) => buildModelDraftKey(ctx.providerId(), ui.authMethod.value, ui.baseUrl.value, id)
@@ -102,6 +131,8 @@ export function createAccountModels(ctx: {
       <AccountModelManager
         key={generation}
         models={selection}
+        removed={removed}
+        retained={ctx.explicitRemovals() ? retained : undefined}
         defaultId={ui.models.value}
         allowAdd={ctx.compatible()}
         disabled={disabled}
@@ -113,9 +144,10 @@ export function createAccountModels(ctx: {
           ctx.changed()
           ctx.update()
         }}
-        onChange={(next) => {
+        onChange={(next, cache) => {
           if (epoch !== generation || disabled) return
           for (const model of next) if (!original.has(model.id)) original.set(model.id, model)
+          if (cache) removed = cache
           selection = next
           focusError = undefined
           ctx.changed()
@@ -140,7 +172,25 @@ export function createAccountModels(ctx: {
     adding = false
     focusError = undefined
     selection = restored?.models ?? [...saved]
-    original = new Map((restored?.original ?? saved).map((model) => [model.id, model]))
+    savedIds = restored ? restored.savedIds : account && new Set(account.models.map((model) => model.id))
+    original = indexModels(restored?.original ?? saved)
+    retained = indexModels(restored?.retained ?? [])
+    removed = indexModels(restored?.removed ?? [])
+    missingDefault = restored?.missingDefault
+    // Preserve the saved default until the user switches. Host validates catalogue membership.
+    if (
+      !restored &&
+      sameConnection &&
+      sameAccount &&
+      ctx.explicitRemovals() &&
+      account.authType === 'api-key' &&
+      !ctx.compatible() &&
+      !ui.apiKey.value.trim() &&
+      !savedIds?.has(account.model)
+    ) {
+      missingDefault = account.model
+      retained.set(account.model, { id: account.model, name: account.model })
+    }
     verified = false
     excluded.clear()
   }
@@ -192,22 +242,51 @@ export function createAccountModels(ctx: {
       if (!active()) drafts.set(key(ui.models.value), readSettings())
     },
     legacyModels: () => inputs.models(compatible.models((id) => drafts.get(key(id)))).map(legacyDeclaration),
-    signature: () => (active() ? JSON.stringify([selection, adding]) : inputs.signature()),
-    snapshot: () => (active() ? { models: selection, original: [...original.values()] } : undefined),
+    signature: () =>
+      active() ? JSON.stringify([selection, adding, membership()?.removedModelIds]) : inputs.signature(),
+    snapshot: () =>
+      active()
+        ? {
+            models: selection,
+            original: [...original.values()],
+            savedIds,
+            missingDefault,
+            retained: [...retained.values()],
+            removed: [...removed.values()],
+          }
+        : undefined,
     adding: () => active() && adding,
-    payload: () => (active() ? accountModelPayload(selection, ctx.compatible(), original) : undefined),
+    payload() {
+      if (!active()) return undefined
+      const payload = accountModelPayload(selection, ctx.compatible(), original)
+      // The wire selection must include the default, even for an account-only edit.
+      if (missingDefault && keepingMissingDefault()) payload.modelSelection.push(missingDefault)
+      return { ...payload, ...membership() }
+    },
     probe(result: ConfigTestResult) {
       verified = result.verified && !result.catalogueError
-      if (verified) excluded = new Set(result.excludedModelIds)
+      if (!verified) return
+      excluded = new Set(result.excludedModelIds)
+      if (ctx.explicitRemovals() && savedIds && result.retainedModels) {
+        // A later catalogue can recover a retained ID without returning it again.
+        retained = new Map(retained)
+        for (const model of result.retainedModels) if (!savedIds.has(model.id)) retained.set(model.id, model)
+      }
     },
     validate() {
       if (!active()) return true
-      if (adding || !chosen() || !selection.length) return false
+      if (adding || !chosen()) return false
+      const count = selection.length + (keepingMissingDefault() ? 1 : 0)
+      if ((membership()?.removedModelIds.length ?? 0) > 4096 || count > 4096) {
+        const message = tr('settings.config.invalidInput')
+        form.error(new Error(message), message)
+        return false
+      }
       const ids = new Set<string>()
       for (const model of selection) {
         const message = excluded.has(model.id)
           ? tr('settings.config.modelUnavailable')
-          : ids.has(model.id) || selection.length > 4096
+          : ids.has(model.id)
             ? tr('settings.config.invalidInput')
             : modelEditorError(model)
         if (message) {

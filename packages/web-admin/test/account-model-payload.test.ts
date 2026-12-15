@@ -79,6 +79,12 @@ it('projects compatible discovery maps and preserves explicit overrides when swi
     { ...declaration, thinkingEfforts: { high: 'custom' } },
   ])
   expect(next).not.toHaveProperty('defaultSettings')
+  expect(next).not.toHaveProperty('removedModelIds')
+  expect(switchModelPayload(row, explicit.id, 7, true, true)).toEqual({
+    ...next,
+    removedModelIds: [],
+    preserveModelSelection: true,
+  })
   const legacy = switchModelPayload(row, explicit.id, 7, false)
   expect(legacy).not.toHaveProperty('modelSelection')
   expect(legacy).not.toHaveProperty('defaultSettings')

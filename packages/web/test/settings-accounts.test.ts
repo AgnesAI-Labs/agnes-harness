@@ -88,7 +88,7 @@ async function setup(
     providers: vi.fn<Client['config']['providers']>(async (options) => ({
       providers: options?.modelEditor ? providers : providers.map(({ modelEditor, ...provider }) => provider),
     })),
-    test: vi.fn(async () => ({ verified: true, models: account('work').models })),
+    test: vi.fn<Client['config']['test']>(async () => ({ verified: true, models: account('work').models })),
     save: vi.fn<Client['config']['save']>(async () => snapshot),
     account: vi.fn(
       async (): Promise<ConfigSnapshot> => ({ ...snapshot, revision: 5, defaultAccountId: 'personal' }),
@@ -759,7 +759,7 @@ it.each(['openai-compatible', 'deepseek'])(
     }
     const row = { ...account('work'), providerId, model: configured.id, models: [configured] }
     const h = await setup([row], [{ ...OPENAI, id: providerId, label: providerId, modelEditor: true }])
-    expect(h.config.providers).toHaveBeenCalledWith({ modelEditor: true })
+    expect(h.config.providers).toHaveBeenCalledWith({ modelEditor: true, explicitModelRemovals: true })
     h.doc.documentElement.lang = 'zh-CN'
     await h.click('button[aria-label="编辑 work"]')
     const manager = '#config-account-model-manager'
@@ -772,16 +772,6 @@ it.each(['openai-compatible', 'deepseek'])(
         .map((el) => el.value)
         .filter(Boolean)
         .sort()
-    const clickAction = async (scope: string, label: string) => {
-      const button = await vi.waitFor(() => {
-        const action = [...document.querySelectorAll<HTMLButtonElement>(`${scope} button`)].find(
-          (el) => el.textContent?.trim() === label,
-        )
-        if (!action || action.disabled) throw new Error(`Missing enabled action ${label} in ${scope}`)
-        return action
-      })
-      button.click()
-    }
     const edit = async (selector: string, value: string) => {
       const field = await vi.waitFor(() => {
         const el = document.querySelector<HTMLInputElement>(`${manager} ${selector}`)
@@ -800,7 +790,7 @@ it.each(['openai-compatible', 'deepseek'])(
       await h.click(add)
       await edit('input[aria-label="模型 ID"]:not([readonly])', 'Org/Manual')
       expect(h.input('config-save').disabled).toBe(true)
-      await clickAction('.account-model-create', '添加到列表')
+      await clickDialogAction('添加到列表', '.account-model-create')
     } else {
       expect(h.doc.querySelector(add)).toBeNull()
     }
@@ -823,6 +813,8 @@ it.each(['openai-compatible', 'deepseek'])(
           previewOnly: true,
         }),
       )
+      expect(h.config.test.mock.calls.at(-1)?.[0]).not.toHaveProperty('includeRetainedModels')
+      expect(document.querySelector(candidate('Org/Manual'))).toBeNull()
       expect(document.querySelector<HTMLInputElement>(candidate('chat'))?.checked).toBe(true)
       expect(document.querySelector<HTMLInputElement>(candidate('extra'))?.checked).toBe(false)
       await h.click(candidate('extra'))
@@ -833,12 +825,12 @@ it.each(['openai-compatible', 'deepseek'])(
       expect(options()).toEqual(original)
     }
     await preview()
-    await clickAction('[role="dialog"]', zhT('accounts.cancel'))
+    await clickDialogAction(zhT('accounts.cancel'))
     await vi.waitFor(() => expect(h.doc.querySelector('.account-discovery-list')).toBeNull())
     expect(rows()).toEqual(original)
     expect(options()).toEqual(original)
     await preview()
-    await clickAction('[role="dialog"]', '更新列表')
+    await clickDialogAction('更新列表')
     const selected = [...original, extra.id].sort()
     await vi.waitFor(() => expect(options()).toEqual(selected))
     expect(rows()).toEqual(selected)
@@ -857,6 +849,8 @@ it.each(['openai-compatible', 'deepseek'])(
       model: extra.id,
     })
     expect(saved?.modelSelection?.slice().sort()).toEqual(selected)
+    expect(saved).not.toHaveProperty('removedModelIds')
+    expect(saved).not.toHaveProperty('preserveModelSelection')
     expect(saved?.defaultSettings).toBeUndefined()
     if (compatible) {
       expect(saved?.models).toHaveLength(selected.length)
@@ -870,6 +864,298 @@ it.each(['openai-compatible', 'deepseek'])(
     h.controller.close()
   },
 )
+
+const discoverModels = '#config-account-model-manager [data-testid="compatible-fetch-models"]'
+
+async function clickDialogAction(label: string, scope = '[role=dialog]') {
+  const button = await vi.waitFor(() => {
+    const item = [...document.querySelectorAll<HTMLButtonElement>(`${scope} button`)].find(
+      (b) => b.textContent?.trim() === label && !b.disabled,
+    )
+    if (!item) throw new Error(label)
+    return item
+  })
+  button.click()
+}
+
+it('restores a new compatible account draft and saves only its selected models', async () => {
+  const id = 'openai-compatible'
+  const h = await setup([], [{ ...OPENAI, id, modelEditor: true, explicitModelRemovals: true }])
+  h.doc.documentElement.lang = 'en'
+  await h.click('#config-add-account')
+  await h.click('#config-provider-choices [data-provider="openai-compatible"]')
+  h.input('config-base-url').value = 'https://relay.example/v1'
+  h.input('config-base-url').dispatchEvent(new Event('input', { bubbles: true }))
+  const choice = '.account-discovery-list input[value=m]'
+  await h.click(discoverModels)
+  await vi.waitFor(() => expect(document.querySelector(choice)).toBeTruthy())
+  await h.click(choice)
+  await clickDialogAction('Update list')
+  await vi.waitFor(() => expect(h.input('config-model').value).toBe('m'))
+  await h.click('[data-testid="settings-subpage-back"]')
+  history.replaceState(null, '', '/')
+  ;(window as Window).dispatchEvent(new (window as Window).Event('popstate'))
+  await vi.waitFor(() => expect(h.doc.querySelector('[data-testid="account-page-add"]')).toBeNull())
+  await settle()
+  await h.click('[data-settings-drill="add-account"]')
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-testid="account-page-add"] [data-model-id="m"]')).toBeTruthy(),
+  )
+  await h.click('#config-save')
+  await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+  const payload = h.config.save.mock.calls[0]?.[0]
+  expect(payload?.modelSelection).toEqual(['m'])
+  expect(payload).not.toHaveProperty('removedModelIds')
+  expect(payload).not.toHaveProperty('preserveModelSelection')
+  h.controller.close()
+})
+
+it.each(['openai-compatible', 'deepseek'])('preserves %s membership on rename after preview', async (id) => {
+  const row = { ...account('work'), providerId: id }
+  const h = await setup([row], [{ ...OPENAI, id, modelEditor: true, explicitModelRemovals: true }])
+  h.doc.documentElement.lang = 'en'
+  await h.click('button[aria-label="编辑 work"]')
+  h.config.test.mockResolvedValue({
+    verified: true,
+    models: [],
+    retainedModels: [{ id: 'hidden', name: 'Hidden' }],
+  })
+  await h.click(discoverModels)
+  await vi.waitFor(() =>
+    expect(document.querySelector('.account-discovery-list')?.textContent).toContain(
+      'Not in the latest list',
+    ),
+  )
+  expect(h.config.test).toHaveBeenCalledWith(
+    expect.objectContaining({ previewOnly: true, includeRetainedModels: true }),
+  )
+  expect(document.querySelector<HTMLInputElement>('.account-discovery-list input[value=m]')?.disabled).toBe(
+    true,
+  )
+  expect(
+    document.querySelector<HTMLInputElement>('.account-discovery-list input[value=hidden]')?.checked,
+  ).toBe(true)
+  await clickDialogAction('Update list')
+  await vi.waitFor(() => expect(document.querySelector('.account-discovery-list')).toBeNull())
+  h.input('config-account-name').value = 'Renamed'
+  await h.click('#config-save')
+  await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+  expect(h.config.save.mock.calls[0]?.[0]).toMatchObject({
+    label: 'Renamed',
+    modelSelection: ['m'],
+    removedModelIds: [],
+    preserveModelSelection: true,
+  })
+  h.controller.close()
+})
+
+it.each(['rename', 'switch', 'empty', 'new key', 'compatible'])(
+  'keeps an absent saved default local to the same catalogue connection (%s)',
+  async (edit) => {
+    const providerId = edit === 'compatible' ? 'openai-compatible' : 'openai'
+    const row = { ...account('work'), providerId, model: 'offline' }
+    if (edit === 'empty') row.models = []
+    const h = await setup(
+      [row],
+      [{ ...OPENAI, id: row.providerId, modelEditor: true, explicitModelRemovals: true }],
+    )
+    h.doc.documentElement.lang = 'en'
+    await h.click('button[aria-label="编辑 work"]')
+    const picker = h.input('config-model')
+    if (edit === 'compatible') {
+      expect(picker.value).toBe('m')
+      expect(document.querySelector('#config-model option[value=offline]')).toBeNull()
+      h.controller.close()
+      return
+    }
+    expect(picker.value).toBe('offline')
+    expect(document.querySelector('[data-model-id="offline"]')).toBeNull()
+    expect(row.models.some((model) => model.id === 'offline')).toBe(false)
+    if (edit === 'new key') {
+      h.input('config-api-key').value = 'new-key'
+      h.input('config-api-key').dispatchEvent(new Event('input', { bubbles: true }))
+      expect(picker.value).toBe('')
+      expect(document.querySelector('#config-model option[value=offline]')).toBeNull()
+      h.controller.close()
+      return
+    }
+    if (edit === 'switch') {
+      h.config.test.mockResolvedValue({
+        verified: true,
+        models: row.models,
+        retainedModels: [{ id: 'offline', name: 'Offline' }],
+      })
+      await h.click(discoverModels)
+      await vi.waitFor(() =>
+        expect(
+          document.querySelector<HTMLInputElement>('.account-discovery-list input[value=offline]')?.disabled,
+        ).toBe(true),
+      )
+      await clickDialogAction('Update list')
+      await vi.waitFor(() => expect(document.querySelector('.account-discovery-list')).toBeNull())
+      picker.value = 'm'
+      picker.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    h.input('config-account-name').value = 'Renamed'
+    await h.click('#config-save')
+    await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+    const payload = h.config.save.mock.calls[0]?.[0]
+    const model = edit === 'switch' ? 'm' : 'offline'
+    expect(payload).toMatchObject({
+      model,
+      label: 'Renamed',
+      models: [],
+      removedModelIds: [],
+      preserveModelSelection: true,
+    })
+    expect(payload?.modelSelection).toContain(model)
+    if (edit !== 'switch') expect(h.config.test).not.toHaveBeenCalled()
+    h.controller.close()
+  },
+)
+
+it('clears only a hidden choice on a second preview even when the server omits retained data', async () => {
+  const h = await setup([account('work')], [{ ...OPENAI, modelEditor: true, explicitModelRemovals: true }])
+  h.doc.documentElement.lang = 'zh-CN'
+  await h.click('button[aria-label="编辑 work"]')
+  const preview = { verified: true, models: account('work').models }
+  h.config.test
+    .mockResolvedValueOnce({
+      ...preview,
+      retainedModels: [{ id: 'hidden', name: 'Hidden' }],
+    })
+    .mockResolvedValue(preview)
+  const hidden = '.account-discovery-list input[value=hidden]'
+  const checked = () => document.querySelector<HTMLInputElement>(hidden)?.checked
+  await h.click(discoverModels)
+  await vi.waitFor(() => expect(checked()).toBe(true))
+  await h.click(hidden)
+  await clickDialogAction('更新列表')
+  await vi.waitFor(() => expect(document.querySelector('.account-model-removals')).toBeTruthy())
+  await clickDialogAction('取消')
+  await vi.waitFor(() => expect(checked()).toBe(false))
+  await clickDialogAction(zhT('accounts.cancel'))
+  await vi.waitFor(() => expect(document.querySelector('.account-discovery-list')).toBeNull())
+  await h.click(discoverModels)
+  await vi.waitFor(() => expect(checked()).toBe(true))
+  await h.click(hidden)
+  await clickDialogAction('更新列表')
+  await clickDialogAction('确认移除')
+  await vi.waitFor(() => expect(document.querySelector('.account-model-removals')).toBeNull())
+  await h.click('#config-save')
+  await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+  const payload = h.config.save.mock.calls[0]?.[0]
+  expect(payload?.modelSelection).toEqual(['m'])
+  expect(payload?.removedModelIds).toEqual(['hidden'])
+  expect(payload).not.toHaveProperty('preserveModelSelection')
+  h.controller.close()
+})
+
+it.each([true, false])(
+  'keeps the original visible IDs across a silent refresh (restore B: %s)',
+  async (restore) => {
+    const row = account('work')
+    const b = { id: 'B', name: 'Saved alias' }
+    const h = await setup(
+      [{ ...row, models: [...row.models, b] }],
+      [{ ...OPENAI, modelEditor: true, explicitModelRemovals: true }],
+    )
+    h.doc.documentElement.lang = 'en'
+    await h.click('button[aria-label="编辑 work"]')
+    const snapshot = await h.config.get()
+    const remote = { ...row, models: [...row.models, { id: 'remote', name: 'Remote' }] }
+    h.config.get.mockResolvedValueOnce({ ...snapshot, revision: 5, accounts: [remote] })
+    await h.controller.open()
+    h.config.test.mockResolvedValue({
+      verified: true,
+      models: row.models,
+      retainedModels: [{ id: 'B', name: 'Upstream' }],
+    })
+    const choice = '.account-discovery-list input[value=B]'
+    const checked = () => document.querySelector<HTMLInputElement>(choice)?.checked
+    const visible = () => document.querySelector('[data-model-id="B"]')
+    await h.click(discoverModels)
+    await vi.waitFor(() => expect(checked()).toBe(true))
+    expect(document.querySelectorAll(choice)).toHaveLength(1)
+    await h.click(choice)
+    await clickDialogAction('Update list')
+    await clickDialogAction('Remove')
+    await vi.waitFor(() => expect(visible()).toBeNull())
+    await h.click(discoverModels)
+    await vi.waitFor(() => expect(checked()).toBe(false))
+    if (restore) await h.click(choice)
+    await clickDialogAction('Update list')
+    await vi.waitFor(() => expect(document.querySelector('.account-discovery-list')).toBeNull())
+    if (restore) await vi.waitFor(() => expect(visible()?.textContent).toContain('Saved alias'))
+    else expect(visible()).toBeNull()
+    await h.click('#config-save')
+    await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+    const payload = h.config.save.mock.calls[0]?.[0]
+    expect(payload).toMatchObject({
+      expectedRevision: 4,
+      modelSelection: restore ? ['m', 'B'] : ['m'],
+      removedModelIds: restore ? [] : ['B'],
+    })
+    expect(payload?.preserveModelSelection).toBe(restore ? true : undefined)
+    h.controller.close()
+  },
+)
+
+it('confirms hidden removals, remembers them on recovery and saves only the final ID changes', async () => {
+  const saved = { id: 'old', name: 'Old' }
+  const row = account('work')
+  row.models.push(saved)
+  const h = await setup([row], [{ ...OPENAI, modelEditor: true, explicitModelRemovals: true }])
+  h.doc.documentElement.lang = 'en'
+  await h.click('button[aria-label="编辑 work"]')
+  const hidden = { id: 'hidden', name: 'Hidden' }
+  const recovered = { id: 'back', name: 'Back' }
+  const fresh = { id: 'new', name: 'New' }
+  const preview = {
+    verified: true,
+    models: [recovered, fresh, fresh],
+    retainedModels: [hidden, recovered, hidden, saved],
+  }
+  h.config.test
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValue({ verified: true, models: [hidden, recovered, fresh] })
+  const box = (id: string) =>
+    document.querySelector<HTMLInputElement>(`.account-discovery-list input[value="${id}"]`)
+  const fetch = async () => {
+    await h.click(discoverModels)
+    await vi.waitFor(() => expect(box('new')).toBeTruthy())
+  }
+  await fetch()
+  expect(box('back')?.checked).toBe(true)
+  expect(box('hidden')?.checked).toBe(true)
+  expect(box('old')?.checked).toBe(true)
+  expect(document.querySelectorAll('.account-discovery-list input')).toHaveLength(5)
+  box('hidden')?.click()
+  box('back')?.click()
+  await clickDialogAction('Update list')
+  await vi.waitFor(() =>
+    expect(document.querySelector('.account-model-removals')?.textContent).toContain('Hidden'),
+  )
+  await clickDialogAction('Remove')
+  await vi.waitFor(() => expect(document.querySelector('.account-model-removals')).toBeNull())
+  await fetch()
+  expect(box('hidden')?.checked).toBe(false)
+  expect(box('back')?.checked).toBe(false)
+  expect(box('old')?.checked).toBe(true)
+  box('back')?.click()
+  box('old')?.click()
+  box('new')?.click()
+  await clickDialogAction('Update list')
+  await clickDialogAction('Remove')
+  await vi.waitFor(() => expect(document.querySelector('[data-model-id="new"]')).toBeTruthy())
+  await h.click('#config-save')
+  await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+  const payload = h.config.save.mock.calls[0]?.[0]
+  expect(payload?.modelSelection).toEqual(['m', 'new'])
+  expect(payload?.removedModelIds?.slice().sort()).toEqual(['hidden', 'old'])
+  expect(payload).not.toHaveProperty('preserveModelSelection')
+  h.controller.close()
+})
 
 it('saves explicit budget corrections for every selected relay model after shrinking', async () => {
   const models = ['a', 'b'].map((id) => ({

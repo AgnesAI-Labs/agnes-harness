@@ -34,10 +34,14 @@ test('edits account models inline and confirms discovery inside the settings dia
             profile:'demo', revision:4, configured:true, accounts:[account], defaultAccountId:'work',
             effect:'new-sessions', provider:{id, route:account.route, baseUrl, model:'alpha', credentialConfigured:true}
           }),
-          providers: async () => ({providers:[
-            {id, label:'Example', api:'openai-completions', baseUrl, modelEditor:true}
+          providers: async (options) => ({providers:[
+            {id, label:'Example', api:'openai-completions', baseUrl, modelEditor:options.modelEditor, explicitModelRemovals:options.explicitModelRemovals}
           ]}),
-          test: async () => ({verified:true, models:[...models, {id:'new', name:'new'}]})
+          test: async () => ({verified:true, models:[...models.slice(1,-1), {id:'new', name:'new'}]}),
+          save: async ({modelSelection, removedModelIds, preserveModelSelection}) => {
+            document.body.dataset.saved = JSON.stringify({modelSelection, removedModelIds, preserveModelSelection})
+            return config.get()
+          }
         }
         const controller = createSettingsController({
           client:{config}, onSaved:async()=>{}, onError:console.error, onClose:()=>{}
@@ -126,7 +130,20 @@ test('edits account models inline and confirms discovery inside the settings dia
   const modal = page.locator('.agnes-ui-dialog[role=dialog]')
   await expect(modal).toBeVisible()
   await expect(modal.locator('input[value=beta]')).toBeChecked()
-  await modal.locator('input[value=new]').check()
+  const missing = modal.getByRole('group', { name: '未在最新列表中找到' })
+  await expect(missing.getByRole('checkbox')).toHaveCount(2)
+  await expect(missing.locator('small')).toHaveText('2')
+  await expect(modal.locator('input[value=alpha]')).toBeDisabled()
+  const search = modal.getByRole('searchbox')
+  await search.fill('BET')
+  await expect(missing.locator('small')).toHaveText('1')
+  await expect(modal.locator('input[value=beta]')).toBeChecked()
+  await expect(modal.locator('input[value=alpha]')).toHaveCount(0)
+  await search.clear()
+  await modal.getByRole('button', { name: '全选', exact: true }).click()
+  await modal.getByRole('button', { name: '取消全选' }).click()
+  await expect(modal.locator('input[value=beta]')).toBeChecked()
+  await modal.getByRole('button', { name: '全选', exact: true }).click()
   await modal.getByRole('button', { name: '更新列表' }).click()
   await expect(manager.locator('[data-model-id=new]')).toBeVisible()
   const remove = manager.getByRole('button', { name: '移除 new', exact: true })
@@ -250,4 +267,10 @@ test('edits account models inline and confirms discovery inside the settings dia
   await expect(toggle('beta')).toHaveCount(0)
   await expect(toggle('new')).toHaveCount(0)
   await expect(toggle('alpha')).toBeVisible()
+  await page.locator('#config-save').click()
+  await expect(page.locator('body')).toHaveAttribute('data-saved', /modelSelection/)
+  const saved = JSON.parse((await page.locator('body').getAttribute('data-saved')) ?? '{}')
+  expect(saved.removedModelIds).toEqual(['beta'])
+  expect(saved.modelSelection).toHaveLength(11)
+  expect(saved).not.toHaveProperty('preserveModelSelection')
 })

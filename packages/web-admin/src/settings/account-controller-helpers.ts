@@ -548,7 +548,10 @@ export async function loadConfigurationBundle(
   client: Client['config'],
   tr: Translator,
 ): Promise<{ snapshot: ConfigSnapshot; providers: ConfigProvider[] }> {
-  const [snapshot, result] = await Promise.all([client.get(), client.providers({ modelEditor: true })])
+  const [snapshot, result] = await Promise.all([
+    client.get(),
+    client.providers({ modelEditor: true, explicitModelRemovals: true }),
+  ])
   return { snapshot, providers: normalizeProviders(result.providers, tr) }
 }
 
@@ -608,7 +611,7 @@ export function buildConfigSnapshotSignature(
     snapshot.revision,
     snapshot.defaultAccountId ?? '',
     snapshot.configured ? 1 : 0,
-    providers.map((p) => `${p.id}:${p.baseUrl}:${!!p.modelEditor}`).join(','),
+    providers.map((p) => `${p.id}:${p.baseUrl}:${!!p.modelEditor}:${!!p.explicitModelRemovals}`).join(','),
     (snapshot.accounts ?? [])
       .map((a) => `${a.accountId}:${a.enabled}:${a.model}:${a.label}:${a.baseUrl}:${a.credentialConfigured}`)
       .join(','),

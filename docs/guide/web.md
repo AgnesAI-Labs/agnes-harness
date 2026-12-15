@@ -191,7 +191,9 @@ Edit an account in **Settings → Models & accounts**. The connection section sh
 3. For reasoning models, choose the default effort and expand **Reasoning levels** to review the API values. For manual models, turn on **Supports reasoning** before entering the values documented by your provider. Only declare image or video generation if the service supports it.
 4. Choose the account's default model separately and save the account. Reassign a default or auxiliary model before removing it, even when changing the API key. Confirm removals before saving.
 
-If a provider temporarily stops listing a selected model, the model is unavailable for new requests. Saving other edits on the same connection keeps its selection and preferences. Refresh the catalogue after the model returns to use it again. Models you explicitly removed stay unselected.
+After a successful fetch, **Not in the latest list** shows selected models missing from the results. They stay checked. Select all and Deselect all apply only to the matching models above that group. To remove a missing model, uncheck it individually, choose **Update list**, confirm the removal and save the account. OpenAI-compatible accounts can keep using manually added IDs if the provider accepts them.
+
+Built-in DeepSeek and Agnes AI accounts retain missing choices and settings. Once the service confirms a model is missing, new requests cannot use it. Fetch and save on the same connection when the model returns. Explicitly removed models stay unselected. Accounts that follow the provider's list continue to do so after edits to the account name, timeouts or model preferences. Adding or removing a model switches to a fixed selection.
 
 Older servers use the previous editor. Back up the complete configuration and credentials before downgrading. An older program may show the entire catalogue. Saving again in that version can discard newer model selections and reasoning mappings.
 

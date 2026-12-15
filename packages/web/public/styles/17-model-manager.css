@@ -202,6 +202,27 @@
   .account-discovery-list label:hover {
     background: var(--agnes-bg-hover);
   }
+  .account-discovery-missing {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .account-discovery-missing legend {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    width: 100%;
+    padding: var(--s8);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+  }
+  .account-discovery-missing:not(:first-child) legend {
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
   @container (max-width: 610px) {
     .account-model-tools > .agh-search-bar {
       order: 3;

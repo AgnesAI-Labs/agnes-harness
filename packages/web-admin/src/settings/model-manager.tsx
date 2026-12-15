@@ -24,14 +24,17 @@ type ManagerProps = {
   defaultId: string
   allowAdd: boolean
   disabled: boolean
-  onChange: (models: ConfigModel[]) => void
+  removed: ReadonlyMap<string, ConfigModel>
+  retained: ReadonlyMap<string, ConfigModel> | undefined
+  onChange: (models: ConfigModel[], removed?: Map<string, ConfigModel>) => void
   discover: () => Promise<ConfigTestResult>
   onAddingChange: (adding: boolean) => void
   focusError?: { id: string }
 }
 
-function addError(model: ConfigModel, models: readonly ConfigModel[]) {
-  if (models.some((item) => item.id === model.id)) return modelText('模型已存在', 'This model already exists')
+function addError(model: ConfigModel, models: readonly ConfigModel[], retained: boolean) {
+  if (retained || models.some((item) => item.id === model.id))
+    return modelText('模型已存在', 'This model already exists')
   return modelEditorError(model)
 }
 
@@ -154,6 +157,8 @@ function ModelRow({ model, initial, expanded, isDefault, disabled, onToggle, onR
 /** Mount once per account/connection draft so removed models and pending discoveries stay local. */
 export function AccountModelManager({
   models,
+  removed,
+  retained,
   defaultId,
   allowAdd,
   disabled,
@@ -163,7 +168,6 @@ export function AccountModelManager({
   focusError,
 }: ManagerProps) {
   const [initial] = useState(() => new Map(models.map((model) => [model.id, model])))
-  const [removed, setRemoved] = useState(new Map<string, ConfigModel>())
   const [expanded, setExpanded] = useState(new Map<string, boolean>())
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState<ConfigModel>()
@@ -174,7 +178,7 @@ export function AccountModelManager({
   const target = useRef<string>()
   const creating = !!adding
   const shown = models.filter((model) => matchesModel(model, query))
-  const error = adding && addError(adding, models)
+  const error = adding && addError(adding, models, !!retained?.has(adding.id) && !removed.has(adding.id))
   const addLabel = modelText('添加模型', 'Add model')
 
   useLayoutEffect(() => {
@@ -202,19 +206,11 @@ export function AccountModelManager({
     if (row) return revealModelRow(row)
   }, [expanded])
 
-  function changeSelection(next: ConfigModel[]) {
-    const kept = new Set(next.map((model) => model.id))
-    const cache = new Map(removed)
+  function changeSelection(next: ConfigModel[], cache: Map<string, ConfigModel>) {
     const open = new Map(expanded)
-    for (const model of models) {
-      if (!kept.has(model.id)) {
-        cache.set(model.id, model)
-        open.delete(model.id)
-      }
-    }
-    setRemoved(cache)
+    for (const id of cache.keys()) open.delete(id)
     setExpanded(open)
-    onChange(next)
+    onChange(next, cache)
   }
 
   function finishAdd() {
@@ -228,7 +224,9 @@ export function AccountModelManager({
     setQuery('')
     target.current = model.id
     setExpanded(new Map(expanded).set(model.id, true))
-    onChange([model, ...models])
+    const cache = new Map(removed)
+    cache.delete(model.id)
+    onChange([model, ...models], cache)
     finishAdd()
   }
 
@@ -262,12 +260,13 @@ export function AccountModelManager({
           <ModelDiscovery
             models={models}
             removed={removed}
+            retained={retained}
             defaultId={defaultId}
             disabled={disabled}
             discover={discover}
-            onApply={(next) => {
+            onApply={(next, cache) => {
               setQuery('')
-              changeSelection(next)
+              changeSelection(next, cache)
             }}
           />
         </div>
@@ -325,7 +324,10 @@ export function AccountModelManager({
           onCancel={() => setRemovalId(undefined)}
           onConfirm={() => {
             setRemovalId(undefined)
-            changeSelection(models.filter((item) => item.id !== removal.id))
+            changeSelection(
+              models.filter((item) => item.id !== removal.id),
+              new Map(removed).set(removal.id, removal),
+            )
           }}
         />
       )}

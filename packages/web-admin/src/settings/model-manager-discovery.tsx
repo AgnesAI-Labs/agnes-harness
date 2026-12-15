@@ -32,13 +32,22 @@ type Preview = { loading: true } | { loading: false; result: ConfigTestResult | 
 type DiscoveryProps = {
   models: readonly ConfigModel[]
   removed: ReadonlyMap<string, ConfigModel>
+  retained: ReadonlyMap<string, ConfigModel> | undefined
   defaultId: string
   disabled: boolean
   discover: () => Promise<ConfigTestResult>
-  onApply: (next: ConfigModel[]) => void
+  onApply: (next: ConfigModel[], removed: Map<string, ConfigModel>) => void
 }
 
-export function ModelDiscovery({ models, removed, defaultId, disabled, discover, onApply }: DiscoveryProps) {
+export function ModelDiscovery({
+  models,
+  removed,
+  retained,
+  defaultId,
+  disabled,
+  discover,
+  onApply,
+}: DiscoveryProps) {
   const [preview, setPreview] = useState<Preview>()
   const [query, setQuery] = useState('')
   const [changes, setChanges] = useState(new Map<string, boolean>())
@@ -74,24 +83,35 @@ export function ModelDiscovery({ models, removed, defaultId, disabled, discover,
       candidates.set(model.id, chosen.get(model.id) ?? removed.get(model.id) ?? model)
   }
 
-  const list = [...candidates.values()]
-  const shown = list.filter((model) => matchesModel(model, query))
+  // Retained IDs are already selected on the host. Keep them out of the visible
+  // account projection, even if the latest preview has recovered them.
+  const hidden = result?.verified && !error ? retained : undefined
+  const missing = new Map<string, ConfigModel>()
+  if (hidden) {
+    for (const model of [...models, ...removed.values(), ...hidden.values()]) {
+      if (!candidates.has(model.id) && !missing.has(model.id)) missing.set(model.id, model)
+    }
+  }
+  const list = [...candidates.values(), ...missing.values()]
+  const shown = [...candidates.values()].filter((model) => matchesModel(model, query))
+  const absent = [...missing.values()].filter((model) => matchesModel(model, query))
+  const selected = (id: string) => chosen.has(id) || (!!hidden?.has(id) && !removed.has(id))
   const editable = shown.filter((model) => model.id !== defaultId)
-  const checked = ({ id }: ConfigModel) => id === defaultId || (changes.get(id) ?? chosen.has(id))
+  const checked = ({ id }: ConfigModel) => id === defaultId || (changes.get(id) ?? selected(id))
   const all = editable.length > 0 && editable.every(checked)
 
   function select(rows: ConfigModel[], value: boolean) {
     const next = new Map(changes)
     for (const { id } of rows) {
-      if (chosen.has(id) === value) next.delete(id)
+      if (selected(id) === value) next.delete(id)
       else next.set(id, value)
     }
     setChanges(next)
   }
 
   const removing = ({ id }: ConfigModel) => id !== defaultId && changes.get(id) === false
-  const removals = models.filter(removing)
-  const added = list.filter(({ id }) => changes.get(id) && !chosen.has(id))
+  const removals = list.filter(removing)
+  const added = list.filter(({ id }) => changes.get(id) && !chosen.has(id) && !hidden?.has(id))
   function apply() {
     if (removals.length && !confirming) {
       setConfirming(true)
@@ -99,7 +119,30 @@ export function ModelDiscovery({ models, removed, defaultId, disabled, discover,
     }
     setConfirming(false)
     setPreview(undefined)
-    if (removals.length || added.length) onApply([...models.filter((model) => !removing(model)), ...added])
+    if (!changes.size) return
+    const cache = new Map(removed)
+    for (const model of removals) cache.set(model.id, model)
+    for (const [id, checked] of changes) if (checked) cache.delete(id)
+    onApply([...models.filter((model) => !removing(model)), ...added], cache)
+  }
+
+  function renderChoice(model: ConfigModel) {
+    return (
+      <SettingsCheckbox
+        key={model.id}
+        title={model.id}
+        value={model.id}
+        label={
+          <span title={model.id}>
+            {modelTitle(model)}
+            {modelTitle(model) !== model.id && <small> {model.id}</small>}
+          </span>
+        }
+        checked={checked(model)}
+        disabled={disabled || model.id === defaultId}
+        onChange={(event) => select([model], event.target.checked)}
+      />
+    )
   }
 
   const cancel = () => setPreview(undefined)
@@ -173,23 +216,17 @@ export function ModelDiscovery({ models, removed, defaultId, disabled, discover,
                 }
               />
               <div className="account-discovery-list">
-                {shown.map((model) => (
-                  <SettingsCheckbox
-                    key={model.id}
-                    title={model.id}
-                    value={model.id}
-                    label={
-                      <span title={model.id}>
-                        {modelTitle(model)}
-                        {modelTitle(model) !== model.id && <small> {model.id}</small>}
-                      </span>
-                    }
-                    checked={checked(model)}
-                    disabled={disabled || model.id === defaultId}
-                    onChange={(event) => select([model], event.target.checked)}
-                  />
-                ))}
-                {!shown.length && (
+                {shown.map(renderChoice)}
+                {!!absent.length && (
+                  <fieldset className="account-discovery-missing">
+                    <legend>
+                      {modelText('未在最新列表中找到', 'Not in the latest list')}
+                      <small>{absent.length}</small>
+                    </legend>
+                    {absent.map(renderChoice)}
+                  </fieldset>
+                )}
+                {!shown.length && !absent.length && (
                   <div role="status">
                     {list.length
                       ? modelText('没有匹配的模型', 'No matching models')

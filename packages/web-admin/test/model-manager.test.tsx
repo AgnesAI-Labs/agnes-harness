@@ -22,13 +22,15 @@ function mount(options: Partial<Props> = {}, lang = 'zh-CN') {
   root = createRoot(document.body.appendChild(document.createElement('div')))
   const props: Props = {
     models: [],
+    removed: new Map(),
+    retained: undefined,
     defaultId: '',
     allowAdd: true,
     disabled: false,
     discover: async () => ({ verified: true, models: [] }),
     onAddingChange: vi.fn(),
-    onChange(next) {
-      render({ models: next })
+    onChange(next, removed) {
+      render({ models: next, removed: removed ?? props.removed })
     },
     ...options,
   }
@@ -142,14 +144,15 @@ it('keeps edits and omitted models across filtered discovery, explicit deselecti
 })
 
 it('validates additions, blocks saving only while adding and reveals errors hidden by search', async () => {
-  const { props, update } = mount({ models: [model('id')], allowAdd: false })
+  const retained = new Map([['saved', model('saved')]])
+  const { props, update } = mount({ models: [model('id')], retained, allowAdd: false })
   expect(document.querySelector('[data-testid="account-add-model"]')).toBeNull()
   update({ allowAdd: true })
   const start = () => click(element('[data-testid="account-add-model"]'))
   await start()
   expect(props.onAddingChange).toHaveBeenLastCalledWith(true)
   const id = 'input[aria-label="模型 ID"]'
-  for (const invalid of ['', 'id', 'two words', 'x'.repeat(257)]) {
+  for (const invalid of ['', 'id', 'saved', 'two words', 'x'.repeat(257)]) {
     input(id, invalid)
     expect(button('添加到列表').disabled).toBe(true)
   }

@@ -180,7 +180,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   const providerId = () => ui.provider.value.split(':')[0] ?? ''
   const isCompatible = () => providerId() === COMPATIBLE_PROVIDER
   const keyAuth = smart.createKeyTargetAuth(providerId, () => activePresetKey, ui, isCompatible)
-  const supportsEditor = (id: string) => providers.some((row) => row.id === id && row.modelEditor === true)
+  const editorProvider = (id: string) => providers.find((row) => row.id === id && row.modelEditor === true)
   const models = createAccountModels({
     ui,
     form,
@@ -189,13 +189,14 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       !!editingId &&
       !inlineHost &&
       accountStep === 'connection' &&
-      supportsEditor(providerId()) &&
+      !!editorProvider(providerId()) &&
       (!isOAuth() || (selectedAccount()?.authType === 'oauth' && !oauth.operation())),
     disabled: () => !connected || testPending || savePending || !!oauth.operation(),
     visible: editorVisible,
     account: selectedAccount,
     providerId,
     compatible: isCompatible,
+    explicitRemovals: () => editorProvider(providerId())?.explicitModelRemovals === true,
     choose: (rows, current) =>
       draftGuard.resolveModelSelection(rows, current, savedProvider()?.model, preferredModelHint),
     changed: () => {
@@ -502,6 +503,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     const generation = ++testGeneration
     await runAccountConnectionTest({
       automatic,
+      includeRetainedModels: editorProvider(providerId())?.explicitModelRemovals === true,
       preview: models.active()
         ? (next) => {
             models.probe(next)
@@ -767,7 +769,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
   const { accountAction, selectPrimaryModel } = createAccountRowMutations({
     client: options.client.config,
-    supportsEditor,
+    editorProvider,
     canMutate: () => connected && !savePending && !testPending,
     getConfiguration: () => configuration,
     getLifecycle: () => lifecycle,
