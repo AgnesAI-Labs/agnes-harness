@@ -3,7 +3,7 @@ import type { ModelRecord, RequestBody } from '@agnes/protocol'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ManualRoute } from '../src/adapters/pi/index.js'
 import type { WireEvent } from '../src/index.js'
-import { PiAdapter } from '../src/index.js'
+import { fetchProviderModels, PiAdapter } from '../src/index.js'
 import { fakeModel, fakeRequest } from '../testkit/index.js'
 import { assertLoopbackOnly, installLoopbackOnly, restoreLoopbackOnly } from './loopback-only.js'
 
@@ -265,6 +265,55 @@ const run = async (
 }
 
 describe('the request goes to the endpoint the route declared', () => {
+  it('uses discovered thinking values on the OpenAI-compatible wire and refuses missing levels', async () => {
+    const api = 'openai-completions'
+    const baseUrl = `${declaredUrl()}/v1`
+    const credential = 'BOUND-KEY'
+    const id = 'relay-reasoner'
+    stall = (response) => {
+      if (response.req.url === '/v1/models?detail=true') {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ data: [{ id, thinkingLevelMap: { high: 'deep', off: 'none' } }] }))
+        return
+      }
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(
+        'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      )
+    }
+    try {
+      const catalogue = await fetchProviderModels({ api, baseUrl, credential })
+      if ('failure' in catalogue) throw new Error(catalogue.failure.reason)
+      const thinkingLevelMap = catalogue.thinkingLevelMaps?.[id]
+      if (!thinkingLevelMap) throw new Error('missing discovered thinking map')
+      const model = { id, reasoning: true, thinkingLevelMap }
+      const cases = [
+        [{ model, sampling: { thinking: 'high' } }, 'deep'],
+        [{ model, sampling: { thinking: 'off' } }, 'none'],
+        [{ model }, 'none'], // With no selection, pi uses the declared off value.
+        [{ model: { ...model, thinkingLevelMap: { high: 'deep' } } }, undefined],
+        [{ model: { id, reasoning: false } }, undefined],
+      ] as const
+      for (const [options, effort] of cases) {
+        const events = await run(api, credential, baseUrl, options)
+        expect(events.at(-1)).toMatchObject({ type: 'done' })
+        const body = JSON.parse(hits.at(-1)?.body ?? '{}')
+        expect(body.model).toBe(id)
+        expect(body.reasoning_effort).toBe(effort)
+        expect(body).not.toHaveProperty('thinkingLevelMap')
+      }
+      expect(await run(api, credential, baseUrl, { model, sampling: { thinking: 'low' } })).toMatchObject([
+        { type: 'error', code: 'FORMAT', retryable: false },
+      ])
+      expect(hits).toMatchObject([
+        { where: 'DECLARED', url: '/v1/models?detail=true' },
+        ...cases.map(() => ({ where: 'DECLARED', url: '/v1/chat/completions' })),
+      ])
+    } finally {
+      stall = undefined
+    }
+  })
+
   it('recovers an HTTP 200 stream that closes before its first completion frame', async () => {
     let requests = 0
     stall = (response) => {
