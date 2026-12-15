@@ -3,10 +3,10 @@
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { expect, it } from 'vitest'
+import { assert, expect, it } from 'vitest'
 import { SettingsAccountDialog } from '../src/settings-account-dialog.js'
 
-it('uses the injected catalog for provider, base URL and API key field labels', () => {
+it('keeps translated account fields and model controls mounted across dialog and inline setup', () => {
   const host = document.createElement('div')
   document.body.append(host)
   const inline = document.body.appendChild(document.createElement('div'))
@@ -20,6 +20,7 @@ it('uses the injected catalog for provider, base URL and API key field labels', 
     'accounts.keyHelp': '在哪里获取 · translated',
     'accounts.keyHelpText': '密钥说明 · translated',
     'accounts.showKey': '显示密钥 · translated',
+    'accounts.validationLegend': '默认模型 · translated',
     'accounts.defaultThinkingLabel': '思考等级 · translated',
     'accounts.contextBudgetLabel': '上下文预算 · translated',
     'accounts.contextBudgetPlaceholder': '自动预算 · translated',
@@ -34,48 +35,53 @@ it('uses the injected catalog for provider, base URL and API key field labels', 
         }),
       ),
     )
-    const advanced = host.querySelector<HTMLElement>('#config-account-advanced')!
+    const advanced = host.querySelector<HTMLElement>('#config-account-advanced')
+    assert(advanced)
     expect(advanced.dataset.open).toBe('false')
-    // Optional Base URL lives inside Advanced options in natural DOM/Tab order by default;
-    // OpenAI-compatible accounts move the same portal host into #config-endpoint-top-slot.
-    for (const id of ['config-account-name', 'config-base-url', 'config-account-network'])
+    for (const id of ['config-account-name', 'config-account-network'])
       expect(advanced.querySelector(`#${id}`)).not.toBeNull()
-    expect(host.querySelector('#config-endpoint-top-slot')).not.toBeNull()
-    // The provider, how it connects, the key and its result, and the default model group
-    // with its context budget are the main area.
-    const main = [
-      'config-provider-card',
+    const endpoint = host.querySelector<HTMLInputElement>('#config-base-url')
+    assert(endpoint)
+    expect(endpoint.closest('#config-endpoint-top-slot > #config-endpoint-host')).not.toBeNull()
+    expect(advanced.contains(endpoint)).toBe(false)
+    const footer = host.querySelector('.config-detail-footer')
+    assert(footer)
+    expect(footer.querySelector('#config-model-fields #config-model')).not.toBeNull()
+    expect(footer.querySelector('#config-model-trigger')).not.toBeNull()
+    expect(footer.querySelector('#config-account-cancel')).not.toBeNull()
+    expect(footer.querySelector('#config-save')).not.toBeNull()
+    // Controller hosts stay mounted in both modes, including when the body moves to first run.
+    for (const id of [
       'config-auth-method',
-      'config-api-key',
+      'config-oauth-controls',
       'config-state',
       'config-error',
       'config-test',
       'config-model-lock',
-      'config-model',
       'config-thinking',
-      'config-context-window',
-    ]
-    for (const id of main) {
-      expect(host.querySelector(`#${id}`)).not.toBeNull()
+      'config-model-inputs',
+      'config-compatible-models',
+      'config-account-model-manager',
+    ]) {
+      expect(host.querySelectorAll(`#${id}`)).toHaveLength(1)
       expect(advanced.querySelector(`#${id}`)).toBeNull()
     }
-    // Reading order: the provider, how it connects, the key, its result, what it unlocks, then advanced options (including optional Base URL).
     const order = [
       ...host.querySelectorAll(
-        '#config-provider-card, #config-auth-method, #config-api-key, #config-state, #config-model, #config-context-window, #config-account-advanced, #config-account-name, #config-base-url, #config-account-network',
+        '#config-provider-card, #config-auth-method, #config-base-url, #config-api-key, #config-account-advanced, #config-account-name, #config-account-network, #config-account-model-manager, #config-model, #config-save',
       ),
     ].map((element) => element.id)
     expect(order).toEqual([
       'config-provider-card',
       'config-auth-method',
+      'config-base-url',
       'config-api-key',
-      'config-state',
-      'config-model',
-      'config-context-window',
       'config-account-advanced',
       'config-account-name',
-      'config-base-url',
       'config-account-network',
+      'config-account-model-manager',
+      'config-model',
+      'config-save',
     ])
     expect(host.querySelectorAll('.agh-btn--primary')).toHaveLength(1)
     const labelOf = (id: string) => host.querySelector(`label[for="${id}"]`)?.textContent
@@ -84,7 +90,9 @@ it('uses the injected catalog for provider, base URL and API key field labels', 
     expect(labelOf('config-base-url')).toContain('服务地址')
     expect(labelOf('config-api-key')).toContain('API Key · translated')
     expect(labelOf('config-thinking')).toContain('思考等级 · translated')
-    // The budget names the model's capacity beside its label and its unit inside the field.
+    expect(labelOf('config-model-trigger')).toContain('默认模型 · translated')
+    // Old drafts can still round-trip the budget, but there is no editable control.
+    expect(host.querySelector('#config-context-window')?.closest('[hidden]')).not.toBeNull()
     expect(labelOf('config-context-window')).toContain('上下文预算 · translated')
     expect(host.querySelector('#config-model-capacity')?.closest('label')?.htmlFor).toBe(
       'config-context-window',
@@ -95,14 +103,16 @@ it('uses the injected catalog for provider, base URL and API key field labels', 
     expect(host.querySelector('#config-model-settings-hint')?.textContent).toBe(
       '新会话沿用默认值 · translated',
     )
-    const key = host.querySelector<HTMLInputElement>('#config-api-key')!
+    const key = host.querySelector<HTMLInputElement>('#config-api-key')
+    assert(key)
     expect(key.type).toBe('password')
     expect(key.autocomplete).toBe('new-password')
     // A new account asks for a key; the edit page's keep-current text is the controller's.
     expect(key.placeholder).toBe('粘贴 API Key · translated')
     expect(key.getAttribute('aria-describedby')).toBe('config-key-hint')
     // 「在哪里获取？」 opens its note in place, between the label and the key.
-    const help = host.querySelector<HTMLButtonElement>('button[aria-controls="config-key-help"]')!
+    const help = host.querySelector<HTMLButtonElement>('button[aria-controls="config-key-help"]')
+    assert(help)
     expect(help.textContent).toBe('在哪里获取 · translated')
     expect(help.getAttribute('aria-expanded')).toBe('false')
     expect(host.querySelector<HTMLElement>('#config-key-help')?.hidden).toBe(true)
@@ -124,14 +134,23 @@ it('uses the injected catalog for provider, base URL and API key field labels', 
     expect(host.querySelector<HTMLInputElement>('#config-account-name')?.maxLength).toBe(128)
     expect(host.querySelector<HTMLInputElement>('#config-context-window')?.maxLength).toBe(32)
     expect(host.querySelector<HTMLButtonElement>('#config-save')?.getAttribute('form')).toBe('config-form')
-    const body = host.querySelector<HTMLElement>('.account-dialog-body')!
+    const body = host.querySelector<HTMLElement>('.account-dialog-body')
+    assert(body)
+    endpoint.value = 'https://example.test/v1'
     inline.append(body)
-    const name = body.querySelector<HTMLInputElement>('#config-account-name')!
+    expect(body.querySelector('#config-base-url')).toBe(endpoint)
+    expect(body.querySelector('#config-account-model-manager')).not.toBeNull()
+    expect(body.querySelector('#config-model')).not.toBeNull()
+    const name = body.querySelector<HTMLInputElement>('#config-account-name')
+    assert(name)
     name.value = 'Preserved inline draft'
     flushSync(() => advanced.querySelector<HTMLButtonElement>('.agh-disclosure-summary')?.click())
     expect(advanced.dataset.open).toBe('true')
+    expect(endpoint.value).toBe('https://example.test/v1')
     expect(name.value).toBe('Preserved inline draft')
-    host.querySelector('#account-dialog')!.append(body)
+    const dialog = host.querySelector('#account-dialog')
+    assert(dialog)
+    dialog.append(body)
     flushSync(() => advanced.querySelector<HTMLButtonElement>('.agh-disclosure-summary')?.click())
     expect(advanced.dataset.open).toBe('false')
     expect(name.value).toBe('Preserved inline draft')

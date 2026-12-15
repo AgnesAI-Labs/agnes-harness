@@ -1,0 +1,276 @@
+import type { ConfigModel, ConfigTestResult } from '@agnes/protocol'
+import { Button, ExpandTrack, Icon, IconButton, SearchBar, SettingsTag } from '@agnes/web-ui'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { ModelEditor, modelEditorError } from './model-editor.js'
+import {
+  ModelDiscovery,
+  matchesModel,
+  modelSearchLabels,
+  modelText,
+  modelTitle,
+} from './model-manager-discovery.js'
+
+type ManagerProps = {
+  models: readonly ConfigModel[]
+  defaultId: string
+  allowAdd: boolean
+  disabled: boolean
+  onChange: (models: ConfigModel[]) => void
+  discover: () => Promise<ConfigTestResult>
+  onAddingChange: (adding: boolean) => void
+  focusError?: { id: string }
+}
+
+function capacity(value: number | undefined) {
+  if (!value) return '—'
+  if (value % 1_000_000 === 0) return `${value / 1_000_000}M`
+  return value % 1000 === 0 ? `${value / 1000}K` : String(value)
+}
+
+function addError(model: ConfigModel, models: readonly ConfigModel[]) {
+  if (models.some((item) => item.id === model.id)) return modelText('模型已存在', 'This model already exists')
+  return modelEditorError(model)
+}
+
+type RowProps = {
+  model: ConfigModel
+  initial: ConfigModel | undefined
+  expanded: boolean | undefined
+  isDefault: boolean
+  disabled: boolean
+  onToggle: () => void
+  onRemove: () => void
+  onEdit: (model: ConfigModel) => void
+}
+
+function ModelRow({ model, initial, expanded, isDefault, disabled, onToggle, onRemove, onEdit }: RowProps) {
+  const panel = useId()
+  const title = modelTitle(model)
+  const error = modelEditorError(model)
+  const edited = initial !== model && JSON.stringify(initial) !== JSON.stringify(model)
+  return (
+    <div
+      className="account-model-row"
+      data-model-id={model.id}
+      data-open={!!expanded}
+      onTransitionEnd={(event) => {
+        if (
+          expanded &&
+          event.target instanceof HTMLElement &&
+          event.target.id === panel &&
+          event.propertyName === 'grid-template-rows'
+        )
+          event.currentTarget.scrollIntoView?.({ block: 'nearest' })
+      }}
+    >
+      <div className="account-model-summary">
+        <Button
+          appearance="ghost"
+          className="account-model-toggle"
+          title={model.id}
+          aria-expanded={!!expanded}
+          aria-controls={panel}
+          onClick={onToggle}
+        >
+          <Icon name="chevron-right" />
+          <span className="account-model-name">{title}</span>
+          {title !== model.id && <small className="account-model-id">{model.id}</small>}
+          {isDefault && <SettingsTag tone="brand">{modelText('默认', 'Default')}</SettingsTag>}
+          {edited && <span className="account-model-dot" title={modelText('未保存', 'Unsaved')} />}
+          {error && !expanded && (
+            <span className="account-model-error" title={error}>
+              !
+            </span>
+          )}
+          <small className="account-model-capacity">{capacity(model.contextWindow)}</small>
+        </Button>
+        <IconButton
+          name="trash-2"
+          label={modelText('移除 ', 'Remove ') + title}
+          disabled={disabled || isDefault}
+          {...(isDefault
+            ? { disabledReason: modelText('请先更换默认模型', 'Choose another default model first') }
+            : {})}
+          onClick={onRemove}
+        />
+      </div>
+      <ExpandTrack id={panel} open={!!expanded}>
+        {expanded !== undefined && <ModelEditor model={model} disabled={disabled} onChange={onEdit} />}
+        {expanded && error && (
+          <div role="alert" className="account-model-error">
+            {error}
+          </div>
+        )}
+      </ExpandTrack>
+    </div>
+  )
+}
+
+/** Mount once per account/connection draft so removed models and pending discoveries stay local. */
+export function AccountModelManager({
+  models,
+  defaultId,
+  allowAdd,
+  disabled,
+  onChange,
+  discover,
+  onAddingChange,
+  focusError,
+}: ManagerProps) {
+  const [initial] = useState(() => new Map(models.map((model) => [model.id, model])))
+  const [removed, setRemoved] = useState(new Map<string, ConfigModel>())
+  const [expanded, setExpanded] = useState(new Map<string, boolean>())
+  const [query, setQuery] = useState('')
+  const [adding, setAdding] = useState<ConfigModel>()
+  const list = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const target = useRef<string>()
+  const creating = !!adding
+  const shown = models.filter((model) => matchesModel(model, query))
+  const error = adding && addError(adding, models)
+  const addLabel = modelText('添加模型', 'Add model')
+
+  useLayoutEffect(() => {
+    if (creating) list.current?.querySelector<HTMLInputElement>('input')?.focus()
+  }, [creating])
+
+  useLayoutEffect(() => {
+    if (!focusError) return
+    setQuery('')
+    target.current = focusError.id
+    setExpanded((prev) => new Map(prev).set(focusError.id, true))
+  }, [focusError])
+
+  useLayoutEffect(() => {
+    const id = target.current
+    if (id === undefined || !expanded.get(id)) return
+    target.current = undefined
+    const row = Array.from(list.current?.querySelectorAll<HTMLElement>('[data-model-id]') ?? []).find(
+      (node) => node.dataset.modelId === id,
+    )
+    const field =
+      row?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+      row?.querySelector<HTMLElement>('.account-model-toggle')
+    field?.focus({ preventScroll: true })
+    row?.scrollIntoView?.({ block: 'nearest' })
+  }, [expanded])
+
+  function changeSelection(next: ConfigModel[]) {
+    const kept = new Set(next.map((model) => model.id))
+    const cache = new Map(removed)
+    const open = new Map(expanded)
+    for (const model of models) {
+      if (!kept.has(model.id)) {
+        cache.set(model.id, model)
+        open.delete(model.id)
+      }
+    }
+    setRemoved(cache)
+    setExpanded(open)
+    onChange(next)
+  }
+
+  function finishAdd() {
+    setAdding(undefined)
+    onAddingChange(false)
+  }
+
+  function add() {
+    if (!adding || error || disabled || !allowAdd) return
+    const model = { ...adding, name: modelTitle(adding) }
+    setQuery('')
+    target.current = model.id
+    setExpanded(new Map(expanded).set(model.id, true))
+    onChange([model, ...models])
+    finishAdd()
+  }
+
+  function cancel() {
+    finishAdd()
+    queueMicrotask(() => trigger.current?.focus())
+  }
+
+  return (
+    <div className="account-model-manager">
+      <div className="account-model-tools">
+        <strong>{modelText('模型管理', 'Manage models')}</strong>
+        <small>{models.length}</small>
+        <SearchBar {...modelSearchLabels()} value={query} onChange={setQuery} />
+        <div className="account-model-actions">
+          {allowAdd && (
+            <Button
+              ref={trigger}
+              data-testid="account-add-model"
+              icon={<Icon name="plus" />}
+              disabled={disabled || !!adding}
+              onClick={() => {
+                setQuery('')
+                setAdding({ id: '', name: '' })
+                onAddingChange(true)
+              }}
+            >
+              {addLabel}
+            </Button>
+          )}
+          <ModelDiscovery
+            models={models}
+            removed={removed}
+            defaultId={defaultId}
+            disabled={disabled}
+            discover={discover}
+            onApply={(next) => {
+              setQuery('')
+              changeSelection(next)
+            }}
+          />
+        </div>
+      </div>
+      <div className="account-model-list" ref={list}>
+        {adding && (
+          <div className="account-model-row" data-open="true">
+            <div className="account-model-summary">
+              <Button appearance="ghost" className="account-model-toggle" onClick={cancel}>
+                <Icon name="chevron-down" />
+                {addLabel}
+              </Button>
+            </div>
+            <ModelEditor model={adding} adding disabled={disabled || !allowAdd} onChange={setAdding} />
+            <div className="account-model-create">
+              <small role="status" className="account-model-error">
+                {adding.id && error}
+              </small>
+              <Button onClick={cancel}>{modelText('取消添加', 'Cancel')}</Button>
+              <Button appearance="primary" disabled={disabled || !allowAdd || !!error} onClick={add}>
+                {modelText('添加到列表', 'Add to list')}
+              </Button>
+            </div>
+          </div>
+        )}
+        {shown.map((model) => (
+          <ModelRow
+            key={model.id}
+            model={model}
+            initial={initial.get(model.id)}
+            expanded={expanded.get(model.id)}
+            disabled={disabled}
+            isDefault={model.id === defaultId}
+            onToggle={() => {
+              const opening = !expanded.get(model.id)
+              target.current = opening ? model.id : undefined
+              setExpanded(new Map(expanded).set(model.id, opening))
+            }}
+            onEdit={(next) => onChange(models.map((item) => (item.id === model.id ? next : item)))}
+            onRemove={() => changeSelection(models.filter((item) => item.id !== model.id))}
+          />
+        ))}
+        {!shown.length && !adding && (
+          <div role="status" className="account-model-empty">
+            {models.length
+              ? modelText('没有匹配的模型', 'No matching models')
+              : modelText('尚未添加模型', 'No models added yet')}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
