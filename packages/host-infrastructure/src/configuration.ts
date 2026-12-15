@@ -991,13 +991,10 @@ export function createConfigurationService(
       (input.preserveModelSelection || (input.removedModelIds === undefined && prior.modelSelection)) &&
       storedCredential?.kind === 'api-key' &&
       dynamicChat(entry, prior.authType)
-        ? dynamic.publishedIds({
-            provider: entry.id,
-            account: id,
-            endpoint: baseUrl,
-            key: storedCredential.value,
-            revision,
-          })
+        ? dynamic.publishedIds(
+            { provider: entry.id, account: id, endpoint: baseUrl, key: storedCredential.value, revision },
+            input.preserveModelSelection ? input.modelSelection : undefined,
+          )
         : undefined
     const reset = resetInputOverrides(parsed.models)
     const subscription = oauthEntry && !labelOnlyUpdate ? await subscriptionProbe(existing, reset) : undefined

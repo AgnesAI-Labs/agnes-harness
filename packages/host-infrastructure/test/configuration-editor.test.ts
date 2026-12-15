@@ -161,7 +161,7 @@ it('restores catalogue inputs immediately and after reopening an edited model', 
     (await open().get()).accounts?.[0]?.models,
   ]) {
     expect(models?.[0]).toMatchObject({ ...model, input: ['text', 'image'] })
-    expect(models?.[0]?.inputUserOverride).not.toBe(true)
+    expect(models?.[0]).not.toHaveProperty('inputUserOverride', true)
   }
 })
 
@@ -456,35 +456,61 @@ it.each(['legacy', 'current', 'stale'])(
   },
 )
 
-it('allows a rename after a published, unbound model disappears during editing', async () => {
-  const { open, data } = await setup()
-  await open().save({ ...dynamic, apiKey: 'fixture' })
-  data.push({ id: 'third' })
-  const svc = open()
-  const ids = (await svc.get()).accounts?.[0]?.models.map((m) => m.id) ?? []
-  expect(ids).toEqual(['chat', 'other', 'third'])
-  data.pop()
-  const edit = { ...dynamic, ...unchanged, label: 'Renamed', modelSelection: ids, models: [] }
-  for (const invalid of [
-    { ...edit, modelSelection: [...ids, 'invented'] },
-    { ...edit, apiKey: 'rotated' },
-    { ...edit, model: 'third' },
-    { ...dynamic, modelSelection: ids, models: [], removedModelIds: [] },
-  ])
-    await expect(svc.save(invalid)).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
-  await expect(svc.save({ ...edit, models: [{ id: 'third', name: 'Edited' }] })).rejects.toMatchObject({
-    code: 'CONFIG_INVALID_INPUT',
-  })
-  const saved = await svc.save(edit)
-  expect(saved.accounts?.[0]?.label).toBe('Renamed')
-  expect(saved.accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat', 'other'])
-  expect((await svc.profileInput()).provider?.routes?.[0]?.models?.map((m) => m.id)).toEqual([
-    'chat',
-    'other',
-  ])
-  data.push({ id: 'third' }, { id: 'fourth' })
-  expect((await open().get()).accounts?.[0]?.models.map((m) => m.id)).toEqual([...ids, 'fourth'])
-})
+it.each([false, true])(
+  'allows a rename when an unbound model disappears during editing (refresh: %s)',
+  async (refresh) => {
+    const { open, data } = await setup()
+    await open().save({ ...dynamic, apiKey: 'fixture' })
+    data.push({ id: 'third' })
+    const svc = open()
+    const initial = await svc.get()
+    const ids = initial.accounts?.[0]?.models.map((m) => m.id) ?? []
+    expect(ids).toEqual(['chat', 'other', 'third'])
+    data.pop()
+    const edit = {
+      ...dynamic,
+      ...unchanged,
+      expectedRevision: initial.revision,
+      label: 'Renamed',
+      modelSelection: ids,
+      models: [],
+    }
+    if (refresh) {
+      data.push({ id: 'different' })
+      await svc.test(dynamic)
+      expect((await svc.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat', 'other', 'different'])
+      data.pop()
+      await svc.test(dynamic)
+      expect((await svc.get()).revision).toBe(initial.revision)
+      await expect(svc.save({ ...edit, modelSelection: [...ids, 'different'] })).rejects.toMatchObject({
+        code: 'CONFIG_MODEL_UNAVAILABLE',
+      })
+      await expect(open().save(edit)).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
+    }
+    for (const invalid of [
+      { ...edit, modelSelection: [...ids, 'invented'] },
+      { ...edit, apiKey: 'rotated' },
+      { ...edit, model: 'third' },
+      { ...dynamic, modelSelection: ids, models: [], removedModelIds: [] },
+    ])
+      await expect(svc.save(invalid)).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
+    await expect(svc.save({ ...edit, models: [{ id: 'third', name: 'Edited' }] })).rejects.toMatchObject({
+      code: 'CONFIG_INVALID_INPUT',
+    })
+    const saved = await svc.save(edit)
+    expect(saved.accounts?.[0]?.label).toBe('Renamed')
+    expect(saved.accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat', 'other'])
+    expect((await svc.profileInput()).provider?.routes?.[0]?.models?.map((m) => m.id)).toEqual([
+      'chat',
+      'other',
+    ])
+    await expect(svc.save({ ...edit, expectedRevision: saved.revision })).rejects.toMatchObject({
+      code: 'CONFIG_MODEL_UNAVAILABLE',
+    })
+    data.push({ id: 'third' }, { id: 'fourth' })
+    expect((await open().get()).accounts?.[0]?.models.map((m) => m.id)).toEqual([...ids, 'fourth'])
+  },
+)
 
 it.each(['deepseek', 'agnes-ai'])(
   'keeps %s following the catalogue on a matching key preview and save',
