@@ -5,11 +5,31 @@ import {
   enqueueSystemInput,
   type Host,
   type HostSession,
+  isValidNavigationCardPackageId,
   SessionEnvironmentStore,
 } from '@agnes/host'
-import { type Actor, parseSessionEnvironment, rpcError, sha256Hex } from '@agnes/protocol'
+import {
+  type Actor,
+  type NavigationCardPayload,
+  parseNavigationCardPayload,
+  parseSessionEnvironment,
+  rpcError,
+  sha256Hex,
+} from '@agnes/protocol'
 import type { WorkerCommandFrame } from './frames.js'
 import { profileStreamEndpoint } from './profile-stream-server.js'
+
+function parseBoundNavigationCard(
+  raw: unknown,
+): { packageId: string; card: NavigationCardPayload } | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const proto = Object.getPrototypeOf(raw)
+  if (proto !== Object.prototype && proto !== null) return undefined
+  const record = raw as { packageId?: unknown; card?: unknown }
+  if (!isValidNavigationCardPackageId(record.packageId)) return undefined
+  const parsed = parseNavigationCardPayload(record.card)
+  return parsed.ok ? { packageId: record.packageId, card: parsed.value } : undefined
+}
 
 export async function deliverBoundSystemInput(
   session: HostSession,
@@ -24,12 +44,16 @@ export async function deliverBoundSystemInput(
     p.generationId !== (host.sessionGeneration?.(session.key) ?? host.profile.hash)
   )
     throw rpcError('CAPABILITY_DENIED')
+  const navigationCard = parseBoundNavigationCard(p.navigationCard)
   return enqueueSystemInput(
     session,
     String(p.commandId),
     p.system as import('@agnes/protocol').SystemInput,
     p.actor as Actor,
     new AbortController().signal,
+    'next-turn',
+    false,
+    navigationCard,
   )
 }
 

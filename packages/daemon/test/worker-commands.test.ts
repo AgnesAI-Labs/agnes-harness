@@ -130,6 +130,103 @@ describe('worker command dispatch against a real host+session', () => {
     }
   })
 
+  it('reads navigation cards in the worker and hands the page across the frame unchanged', async () => {
+    const t = await openTestHost()
+    try {
+      const session = await t.host.createSession({ cwd: t.dataDir })
+      const card = (id: string) => ({
+        surface: {
+          id,
+          revision: 1,
+          title: `Card ${id}`,
+          placement: { inline: true, workbench: false, preferred: 'inline' },
+          components: [
+            {
+              id: 'detail',
+              kind: 'detail-card',
+              dataKey: 'summary',
+              fields: [{ key: 'status', label: 'Status' }],
+            },
+          ],
+          data: { summary: { status: 'Ready' } },
+          actions: [],
+        },
+        navigation: { label: `Open ${id}`, pageId: 'items.detail', selection: { id } },
+      })
+      const turn = (turnNumber: number, id: string) => [
+        session.ev('turn/start', { turn: turnNumber, trigger: 'prompt' }),
+        session.ev(
+          'x/core/turn-navigation-card',
+          {
+            version: 1,
+            packageId: '@acme/demo',
+            source: { kind: 'tool', toolUseId: `call-${id}`, callSeq: turnNumber },
+            card: card(id),
+          },
+          { origin: 'system', trust: 'trusted', ignorable: true },
+        ),
+        session.ev('turn/end', { reason: 'completed', lastAssistantSeq: null }),
+      ]
+      const first = (await session.append(turn(1, 'c1'))).seqs
+      const second = (await session.append(turn(2, 'c2'))).seqs
+      const link = {
+        alive: true,
+        async command(method: string, params: Record<string, unknown>) {
+          const result = await handleCommand(
+            session,
+            { kind: 'command', requestId: '1', method: method as 'readNavigationCardsPage', params },
+            { host: t.host, aborts: new Map() },
+          )
+          return JSON.parse(encodeFrame({ kind: 'reply', requestId: '1', result }).toString()).result
+        },
+      }
+      const remote = new RemoteSession(session.key, 'writer', 1, link as never, t.dataDir)
+      await expect(remote.readNavigationCardsPage({ afterSeq: 0, limit: 1 })).resolves.toEqual({
+        ok: true,
+        page: {
+          upto: first[2],
+          nextAfterSeq: first[2],
+          items: [
+            {
+              seq: first[1],
+              completedSeq: first[2],
+              turnId: 'turn:1',
+              packageId: '@acme/demo',
+              source: { kind: 'tool', toolUseId: 'call-c1', callSeq: 1 },
+              ...card('c1'),
+            },
+          ],
+        },
+      })
+      await expect(
+        remote.readNavigationCardsPage({ afterSeq: first[2] as number, limit: 100 }),
+      ).resolves.toEqual({
+        ok: true,
+        page: {
+          upto: session.lastSeq,
+          items: [
+            {
+              seq: second[1],
+              completedSeq: second[2],
+              turnId: 'turn:2',
+              packageId: '@acme/demo',
+              source: { kind: 'tool', toolUseId: 'call-c2', callSeq: 2 },
+              ...card('c2'),
+            },
+          ],
+        },
+      })
+      await expect(
+        remote.readNavigationCardsPage({ afterSeq: session.lastSeq + 1, limit: 1 }),
+      ).resolves.toEqual({
+        ok: false,
+        reason: 'after-seq-out-of-range',
+      })
+    } finally {
+      await t.close()
+    }
+  })
+
   it('maps enqueue/run/latest/scan and aborts a run by runId', async () => {
     const t = await openTestHost({ script: [say('hi')] })
     const session = await t.host.createSession({ cwd: t.dataDir })

@@ -1,5 +1,18 @@
-import { additiveServiceGuard, enqueueSystemInput, type Host, type HostSession, withLock } from '@agnes/host'
-import { type Actor, rpcError, type SystemInput } from '@agnes/protocol'
+import {
+  additiveServiceGuard,
+  enqueueSystemInput,
+  type Host,
+  type HostSession,
+  isValidNavigationCardPackageId,
+  withLock,
+} from '@agnes/host'
+import {
+  type Actor,
+  type NavigationCardPayload,
+  parseNavigationCardPayload,
+  rpcError,
+  type SystemInput,
+} from '@agnes/protocol'
 import { deliverBoundSystemInput } from './profile-commands.js'
 
 /** The process writing the ledger owns the approval lock until Core's durable append settles. */
@@ -44,6 +57,23 @@ export async function deliverHandoffInput(
     integrity: proof.integrity,
     capability: { name: proof.service },
   }
+  let navigationCard: { packageId: string; card: NavigationCardPayload } | undefined
+  if (input.navigationCard !== undefined) {
+    const raw = input.navigationCard
+    const proto = raw && typeof raw === 'object' ? Object.getPrototypeOf(raw) : undefined
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      Array.isArray(raw) ||
+      (proto !== Object.prototype && proto !== null) ||
+      !('packageId' in raw) ||
+      !isValidNavigationCardPackageId(raw.packageId) ||
+      raw.packageId !== proof.packageId
+    )
+      throw rpcError('CAPABILITY_DENIED')
+    const parsed = parseNavigationCardPayload((raw as { card?: unknown }).card)
+    if (parsed.ok) navigationCard = { packageId: proof.packageId, card: parsed.value }
+  }
   return withLock(directory, async () => {
     try {
       additiveServiceGuard(host, proof, directory)(entry, 'client-web')
@@ -60,6 +90,7 @@ export async function deliverHandoffInput(
         new AbortController().signal,
         'next-turn',
         true,
+        navigationCard,
       )
     } catch (error) {
       if (

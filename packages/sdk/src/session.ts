@@ -13,7 +13,7 @@ import * as scoped from './scoped-prompt.js'
 
 export type { PermissionOption, PermissionOutcome, PermissionRequest } from './permission.js'
 export { toContentBlocks } from './prompt-budget.js'
-export type { DeliverablesOptions, ToolDetail } from './session-tool-records.js'
+export type { DeliverablesOptions, NavigationCardsOptions, ToolDetail } from './session-tool-records.js'
 
 import {
   type AcpStopReason,
@@ -33,6 +33,7 @@ import {
   type SessionJobsControlParams,
   type SessionJobsControlResult,
   type SessionJobsReadResult,
+  type SessionNavigationCardsResult,
   type SessionPreviewParams,
   type SessionProjectUIHistoryParams,
   type SessionProjectUIOpeningParams,
@@ -66,12 +67,7 @@ import type { Client } from './client.js'
 import { JsonRpcError, ProtocolViolation, TransportClosed } from './errors.js'
 import { notifyListeners } from './events.js'
 import { SessionReads } from './session-reads.js'
-import {
-  checkDeliverablesPage,
-  type DeliverablesOptions,
-  readToolDetail,
-  type ToolDetail,
-} from './session-tool-records.js'
+import * as toolRecords from './session-tool-records.js'
 // A handle on one conversation. It owns two things the client cannot own for it:
 // the running position in that session's event stream (cursor, generation), and the
 // assembly of a turn's outcome out of two independent arrivals - the prompt response
@@ -748,14 +744,18 @@ export class Session {
     callSeq: number,
     resultSeq?: number,
     opts: { signal?: AbortSignal } = {},
-  ): Promise<ToolDetail> {
-    return readToolDetail(this.client, this.id, callSeq, resultSeq, opts)
+  ): Promise<toolRecords.ToolDetail> {
+    return toolRecords.readToolDetail(this.client, this.id, callSeq, resultSeq, opts)
   }
 
   /** One bounded page of durable deliverable results recorded after `afterSeq`; continue from `nextAfterSeq`. */
-  async deliverables(opts: DeliverablesOptions = {}): Promise<SessionDeliverablesResult> {
-    const params = { ...opts, sessionId: this.id }
-    return checkDeliverablesPage(params, await this.reads.read('_agnes/v1/session.deliverables', params))
+  deliverables(opts?: toolRecords.DeliverablesOptions): Promise<SessionDeliverablesResult> {
+    return toolRecords.readDeliverables(this.reads, this.id, opts)
+  }
+
+  /** One bounded page of completed-turn navigation cards after `afterSeq`; continue from `nextAfterSeq`. */
+  navigationCards(opts?: toolRecords.NavigationCardsOptions): Promise<SessionNavigationCardsResult> {
+    return toolRecords.readNavigationCards(this.reads, this.id, opts)
   }
 
   async prompt(

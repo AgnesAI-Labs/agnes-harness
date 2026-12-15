@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { PluginWakeBinding } from '@agnes/host-extensions/profile/wakes'
-import type { BoundWakeEnqueueParams, BoundWakeReceipt } from '@agnes/protocol'
-import { inspectJsonData, jcs, rpcError, validateAgainst } from '@agnes/protocol'
+import type { BoundWakeEnqueueParams, BoundWakeReceipt, NavigationCardPayload } from '@agnes/protocol'
+import { inspectJsonData, jcs, parseNavigationCardPayload, rpcError, validateAgainst } from '@agnes/protocol'
 import { BoundWakeEnqueueParams as EnqueueSchema } from '@agnes/protocol/gen/extension-service'
 import type { JobRow, JobsRepo } from './repo.js'
 
@@ -27,6 +27,12 @@ export class BoundWakeService {
     const checked = inspectJsonData(raw, 65536)
     if (!checked.ok || !validateAgainst(EnqueueSchema, checked.value).ok) throw rpcError('INVALID_PARAMS')
     const input = JSON.parse(jcs(checked.value)) as BoundWakeEnqueueParams
+    let navigationCard: NavigationCardPayload | undefined
+    if (input.navigationCard !== undefined) {
+      const parsed = parseNavigationCardPayload(input.navigationCard)
+      if (!parsed.ok) throw rpcError('INVALID_PARAMS', { reason: parsed.reason })
+      navigationCard = parsed.value
+    }
     const { binding, active } = await this.deps.resolve(input.target.bindingId, credential)
     const wakeId = `wake:${createHash('sha256')
       .update(jcs({ owner: binding.producerOwner, bindingId: binding.bindingId, key: input.idempotencyKey }))
@@ -42,6 +48,7 @@ export class BoundWakeService {
           bindingId: binding.bindingId,
           event: input.event,
           delivery: input.delivery ?? 'next-turn',
+          ...(navigationCard ? { navigationCard } : {}),
         },
       },
       schedule: { kind: 'once' },
@@ -94,6 +101,7 @@ export async function deliverBoundWake(
       commandId: string,
       event: { name: string; summary: string; data?: import('@agnes/protocol').JsonValue },
       signal: AbortSignal,
+      navigationCard?: NavigationCardPayload,
     ): Promise<number>
   },
 ): Promise<{ reason: string; seq?: number; code?: string }> {
@@ -109,9 +117,12 @@ export async function deliverBoundWake(
   }
   if (binding.sessionId !== job.sessionKey) return { reason: 'refused', code: 'TARGET_CHANGED' }
   signal.throwIfAborted()
+  const parsedCard =
+    payload.navigationCard === undefined ? undefined : parseNavigationCardPayload(payload.navigationCard)
+  const navigationCard = parsedCard?.ok ? parsedCard.value : undefined
   try {
     // Delivery always falls back to next-turn. A notification never becomes a user approval.
-    const seq = await deps.deliver(binding, job.idempotencyKey, payload.event, signal)
+    const seq = await deps.deliver(binding, job.idempotencyKey, payload.event, signal, navigationCard)
     return { reason: 'delivered', seq }
   } catch (error) {
     const code = (error as { data?: { code?: string } })?.data?.code

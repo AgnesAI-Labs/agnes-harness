@@ -2,8 +2,13 @@ export const PACKAGE_NAME = '@agnes/host' as const
 
 // Ledger paging for the packages that reach core only through host.
 export {
+  isValidNavigationCardPackageId,
+  type NavigationCardsPage,
+  type NavigationCardsPageOptions,
+  type NavigationCardsRange,
   projectDeliverableSources,
   projectFactChain,
+  projectNavigationCards,
   projectTreeSpend,
   REQUEST_MEDIA_ARTIFACT_RECLAIMED,
   SCAN_PAGE_MAX,

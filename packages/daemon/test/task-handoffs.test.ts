@@ -26,9 +26,10 @@ import {
   withLock,
   writeLock,
 } from '@agnes/package-manager'
-import { rpcError } from '@agnes/protocol'
+import { type NavigationCardPayload, rpcError } from '@agnes/protocol'
 import { handleCommand } from '@agnes/worker-runtime'
 import { expect, it } from 'vitest'
+import { createBoundWakeDelivery } from '../src/supervisor/handoff-wakes.js'
 import { createSupervisorProfileServices } from '../src/supervisor/profile-services.js'
 import { adaptHostTables } from '../src/supervisor/storage-adapters.js'
 import { createTaskHandoffEngine, type TaskHandoffEngine } from '../src/supervisor/task-handoffs.js'
@@ -597,3 +598,175 @@ it('keeps the first slot when bound wake authorization cannot read the approval 
       await input.session.close()
     }
   }))
+
+it('attributes wake navigationCard from locked handoff proof or producerPackageId, drops when absent, and skips on refusal', async () => {
+  const card: NavigationCardPayload = {
+    surface: {
+      id: 'task-card',
+      revision: 1,
+      title: 'Task Update',
+      placement: { inline: true, workbench: false, preferred: 'inline' },
+      components: [
+        {
+          id: 'detail',
+          kind: 'detail-card',
+          dataKey: 'summary',
+          fields: [{ key: 'status', label: 'Status' }],
+        },
+      ],
+      data: { summary: { status: 'Ready' } },
+      actions: [],
+    },
+    navigation: {
+      label: 'Open Task',
+      pageId: 'tasks.detail',
+      selection: { taskId: 'task-1' },
+    },
+  }
+  const delivered: Array<Record<string, unknown>> = []
+  let bindingOverrides: Record<string, unknown> = {}
+  let owned = true
+  const makeBinding = () => ({
+    bindingId: 'b-1',
+    sessionId: 'sess-1',
+    profileId: profile,
+    activationId: 'active',
+    producerOwner: 'plugin/0123456789abcdef',
+    producerIntegrity: proof.integrity,
+    laneId: 'main',
+    generationId: profile,
+    actorId: 'local',
+    ...bindingOverrides,
+  })
+  const baseInput = {
+    profile,
+    profileHash: profile,
+    clock: () => 42,
+    repo: undefined,
+    runtime: {
+      profileDirectory: async () => '/unused',
+      manager: {
+        inventory: async () => ({
+          packages: [{ id: '@sample/tasks', enabled: true, trusted: true, blockers: [], entry: lockEntry }],
+        }),
+      },
+    },
+    ownership: { resolve: () => (owned ? { principalId: 'local' } : undefined) },
+    workspaces: {
+      restoreBinding: async () => ({ workspaceId: 'ws-1', canonicalRoot: '/project' }),
+    },
+    registry: {
+      open: async () => ({
+        inflight: true,
+        session: {
+          deliverSystemInput: async (params: Record<string, unknown>) => {
+            delivered.push(params)
+            return delivered.length
+          },
+        },
+      }),
+    },
+    pool: {
+      acquireSharedWorker: async () => ({
+        command: async () => makeBinding(),
+      }),
+    },
+  } as unknown as Parameters<typeof createSupervisorProfileServices>[0]
+  const services = createSupervisorProfileServices(baseInput)
+  // Direct handoff-wakes delivery harness with a stub wakeBindings to cover legacy bindings missing producerPackageId
+  // without weakening service-worker.ts producer authority checks.
+  const directDelivery = createBoundWakeDelivery(baseInput, {
+    read: async () => makeBinding(),
+    resolve: async () => ({ binding: makeBinding(), active: true }),
+    require: async () => makeBinding(),
+  })
+
+  const makeJob = (idempotencyKey: string) => ({
+    idempotencyKey,
+    sessionKey: 'sess-1',
+    profileHash: profile,
+    payload: {
+      pluginNotification: {
+        bindingId: 'b-1',
+        event: { name: 'tasks.done', summary: 'Task finished' },
+        delivery: 'next-turn' as const,
+        navigationCard: card,
+      },
+    },
+    schedule: { kind: 'once' as const },
+    status: 'active' as const,
+    attempts: 0,
+    maxAttempts: 8,
+    backoffMs: 1000,
+    delayUntil: 42,
+    stalledCounter: 0,
+    protected: true,
+    createdAt: 42,
+    updatedAt: 42,
+  })
+  const signal = new AbortController().signal
+
+  // 1. Regular bound wake with valid producerPackageId forwards trusted packageId + card.
+  bindingOverrides = { producerPackageId: '@sample/tasks' }
+  await expect(services.boundWake(makeJob('wake:trusted'), signal)).resolves.toEqual({
+    reason: 'delivered',
+    seq: 1,
+  })
+  expect(delivered[0]).toMatchObject({
+    commandId: 'wake:trusted',
+    navigationCard: { packageId: '@sample/tasks', card },
+  })
+
+  // 2. Missing producerPackageId is still refused by service-worker producer authority, and when a
+  // legacy/stub binding reaches handoff-wakes directly it drops the card without guessing producerOwner.
+  bindingOverrides = {}
+  await expect(services.boundWake(makeJob('wake:missing-pkg-auth'), signal)).resolves.toEqual({
+    reason: 'refused',
+    code: 'TARGET_REVOKED',
+  })
+  expect(delivered).toHaveLength(1)
+  await expect(directDelivery.boundWake(makeJob('wake:missing-pkg'), signal)).resolves.toEqual({
+    reason: 'delivered',
+    seq: 2,
+  })
+  expect(delivered[1]).toMatchObject({ commandId: 'wake:missing-pkg' })
+  expect(delivered[1]).not.toHaveProperty('navigationCard')
+
+  // 3. Rejected wake never calls deliverSystemInput and emits no card.
+  owned = false
+  bindingOverrides = { producerPackageId: '@sample/tasks' }
+  await expect(services.boundWake(makeJob('wake:rejected'), signal)).resolves.toEqual({
+    reason: 'refused',
+    code: 'TARGET_REVOKED',
+  })
+  expect(delivered).toHaveLength(2)
+
+  // 4. Handoff wake attributes lockedHandoff.proof.packageId through the real handoff delivery path.
+  await fixture(async ({ directory, engine, jobs }) => {
+    const input = await inputFixture(directory, engine())
+    try {
+      const [job] = jobs().claimDue(42, 'worker', 1_000, 1)
+      if (!job || !('pluginNotification' in job.payload)) throw new Error('missing handoff wake job')
+      const jobWithCard = {
+        ...job,
+        payload: {
+          pluginNotification: {
+            ...job.payload.pluginNotification,
+            navigationCard: card,
+          },
+        },
+      }
+      await expect(input.boundWake(jobWithCard, signal)).resolves.toMatchObject({ reason: 'delivered' })
+      const inboxCards = await input.session.scan({ type: 'x/core/inbox-navigation-card', limit: 10 })
+      expect(inboxCards).toHaveLength(1)
+      expect(inboxCards[0]?.data).toMatchObject({
+        version: 1,
+        packageId: proof.packageId,
+        commandId: input.commandId,
+        card,
+      })
+    } finally {
+      await input.session.close()
+    }
+  })
+})

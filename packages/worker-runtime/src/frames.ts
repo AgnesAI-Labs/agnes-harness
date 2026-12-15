@@ -38,6 +38,7 @@ export type SessionMethod =
   | 'revokeApprovalGrant'
   | 'readToolDetail'
   | 'readDeliverables'
+  | 'readNavigationCardsPage'
   | 'feedback.draft'
   | 'btw'
   | 'channels.group.answer'

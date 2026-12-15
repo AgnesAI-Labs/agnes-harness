@@ -24,7 +24,6 @@ import {
   type WorkerResourceBootstrapInput,
   type WorkerResourceState,
 } from '@agnes/resource-control-worker'
-import { readDeliverablesPage } from './deliverables.js'
 import { explicitTurnTools, turnCatalogEvidence } from './explicit-turn-tools.js'
 import { sessionFileUpload } from './file-upload.js'
 import type { SessionCommandFrame, WorkerCommandFrame } from './frames.js'
@@ -35,12 +34,12 @@ import type { McpRowRuntime } from './mcp-row-runtime.js'
 import { noticeConnectingMcp } from './mcp-turn-notice.js'
 import { selectSessionModel } from './model-selection.js'
 import { isProfileCommand, profileServiceCommand } from './profile-commands.js'
+import { RECORD_READ_COMMANDS, recordReadCommand } from './record-read-commands.js'
 import { commandReferences } from './references.js'
 import { sessionServiceCommand } from './service-commands.js'
 import { auditSessionHistory } from './session-integrity.js'
 import { SIDE_CALL_COMMANDS, workerSideCall } from './side-question.js'
 import { refreshSkills } from './skills-refresh.js'
-import { readToolDetailPage } from './tool-detail.js'
 import { sessionWorkspaceChanges } from './workspace-changes.js'
 import { sessionWorkspaceFiles } from './workspace-files.js'
 import { sessionUndo, sessionUndoPreview } from './workspace-undo.js'
@@ -330,6 +329,7 @@ export async function handleCommand(
 ): Promise<unknown> {
   const p = cmd.params
   if (cmd.method in GRANT_COMMANDS) return grantCommand(o.host, session, cmd)
+  if (cmd.method in RECORD_READ_COMMANDS) return recordReadCommand(session, cmd)
   if (Object.hasOwn(SIDE_CALL_COMMANDS, cmd.method)) return workerSideCall(session, cmd, o.aborts)
   switch (cmd.method) {
     case 'ui.action': {
@@ -517,15 +517,6 @@ export async function handleCommand(
       const capabilities = o.host?.sessionCapabilities?.(session.key)
       return { ...session.toolCatalog(), ...(capabilities ? { capabilities } : {}) }
     }
-    case 'readToolDetail':
-      return readToolDetailPage(session, {
-        callSeq: Number(p.callSeq),
-        ...(p.resultSeq === undefined ? {} : { resultSeq: Number(p.resultSeq) }),
-        offset: Number(p.offset),
-        maxBytes: Number(p.maxBytes),
-      })
-    case 'readDeliverables':
-      return readDeliverablesPage(session, { afterSeq: Number(p.afterSeq), limit: Number(p.limit) })
     case 'previewSnapshot':
       return session.previewSnapshot()
     case 'latest':

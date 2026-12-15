@@ -1,6 +1,6 @@
 import { deliverBoundWake } from '@agnes/daemon-foundation/jobs/bound-wakes'
 import type { HandoffStartProof } from '@agnes/daemon-foundation/storage/task-handoffs'
-import { createPackageUiApprovalAssertion } from '@agnes/host'
+import { createPackageUiApprovalAssertion, isValidNavigationCardPackageId } from '@agnes/host'
 import { rpcError } from '@agnes/protocol'
 import type { SupervisorProfileServicesInput } from './profile-services.js'
 import type { workerWakeBindings } from './service-worker.js'
@@ -30,7 +30,7 @@ export function createBoundWakeDelivery(
     const candidate = handoffs?.engine.wake(job.sessionKey, job.idempotencyKey)
     return deliverBoundWake(job, signal, {
       requireTarget: candidate ? wakeBindings.read : wakeBindings.require,
-      deliver: async (target, commandId, event, deliverySignal) => {
+      deliver: async (target, commandId, event, deliverySignal, navigationCard) => {
         const task = target.handoff ? candidate : undefined
         if (target.handoff && (!task || !handoffs)) throw rpcError('CAPABILITY_DENIED')
         if (!input.ownership.resolve(target.sessionId)) throw rpcError('CAPABILITY_DENIED')
@@ -79,10 +79,16 @@ export function createBoundWakeDelivery(
             throw error
           }
         } else await wakeBindings.require(target.bindingId)
+        const cardPackageId = task && lockedHandoff ? lockedHandoff.proof.packageId : target.producerPackageId
+        const trustedNavigationCard =
+          navigationCard && isValidNavigationCardPackageId(cardPackageId)
+            ? { packageId: cardPackageId, card: navigationCard }
+            : undefined
         const seq = await entry.session
           .deliverSystemInput({
             commandId,
             ...(lockedHandoff ? { handoff: lockedHandoff } : {}),
+            ...(trustedNavigationCard ? { navigationCard: trustedNavigationCard } : {}),
             laneId: target.laneId,
             generationId: target.generationId,
             targetActorId: target.actorId,

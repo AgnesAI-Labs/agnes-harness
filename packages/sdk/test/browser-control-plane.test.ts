@@ -81,7 +81,7 @@ it('rejects raw admin and Extension Service calls from the browser client before
   ).rejects.toMatchObject({ kind: 'unsupported' })
 })
 
-it('leaves session reads such as deliverables to the browser client', async () => {
+it('leaves session reads such as deliverables and navigationCards to the browser client', async () => {
   const page = { sessionId: 'session-a', upto: 0, items: [] }
   const call = vi.spyOn(BaseClient.prototype, 'call').mockResolvedValue(page)
   try {
@@ -94,13 +94,27 @@ it('leaves session reads such as deliverables to the browser client', async () =
       { sessionId: 'session-a', afterSeq: 0 },
       undefined,
     )
+    await expect(
+      client.call('_agnes/v1/session.navigationCards', { sessionId: 'session-a', afterSeq: 0 }),
+    ).resolves.toEqual(page)
+    expect(call).toHaveBeenCalledWith(
+      '_agnes/v1/session.navigationCards',
+      { sessionId: 'session-a', afterSeq: 0 },
+      undefined,
+    )
   } finally {
     call.mockRestore()
   }
 })
 
 it('lets browser code request the additive roster without exposing its admin routes', async () => {
-  const roster = { revision: 'one', serverTime: '2026-12-08T00:00:00.000Z', modules: [], statuses: [], rows: [] }
+  const roster = {
+    revision: 'one',
+    serverTime: '2026-12-08T00:00:00.000Z',
+    modules: [],
+    statuses: [],
+    rows: [],
+  }
   const call = vi.spyOn(BaseClient.prototype, 'call').mockResolvedValue(roster)
   try {
     const client = createClient({ transport: { kind: 'ws', url: 'ws://127.0.0.1/unused' } })

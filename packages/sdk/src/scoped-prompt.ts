@@ -109,6 +109,7 @@ export function scopedSession(session: Session, subscription: Session, onFinish:
     'capabilities',
     'readToolDetail',
     'deliverables',
+    'navigationCards',
     'workspaceChanges',
     'workspaceList',
     'workspaceRead',

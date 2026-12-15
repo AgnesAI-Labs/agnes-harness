@@ -170,3 +170,128 @@ describe('Session.deliverables', () => {
     await client.close()
   })
 })
+
+describe('Session.navigationCards', () => {
+  const cardItem = (
+    seq: number,
+    completedSeq: number,
+    id = `card-${seq}`,
+    overrides: Record<string, unknown> = {},
+  ) => ({
+    seq,
+    completedSeq,
+    turnId: `turn:${completedSeq}`,
+    packageId: '@acme/reports',
+    source: { kind: 'tool' as const, toolUseId: `t${seq}`, callSeq: Math.max(1, seq - 1) },
+    surface: {
+      id,
+      revision: 1,
+      title: `Card ${id}`,
+      placement: { inline: true, workbench: false, preferred: 'inline' as const },
+      components: [
+        {
+          id: 'detail',
+          kind: 'detail-card' as const,
+          dataKey: 'summary',
+          fields: [{ key: 'status', label: 'Status' }],
+        },
+      ],
+      data: { summary: { status: 'Ready' } },
+      actions: [],
+    },
+    navigation: {
+      label: `Open ${id}`,
+      pageId: 'reports.detail',
+      selection: { id },
+    },
+    ...overrides,
+  })
+  function navigationCards(read: Handler) {
+    const f = fakeEndpoint({
+      initialize: init,
+      '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 12, resolvedProfileHash: null }),
+      '_agnes/v1/session.navigationCards': read,
+    })
+    const client = createClient({
+      transport: { kind: 'inproc', endpoint: f.endpoint },
+      journal: memoryJournal(),
+      authProviders: providers,
+    })
+    return { f, client }
+  }
+
+  it('reads one page after the given seq without moving the attach cursor', async () => {
+    const page = {
+      sessionId: 's',
+      upto: 9,
+      items: [cardItem(3, 6, 'a'), cardItem(4, 6, 'b'), cardItem(7, 9, 'c')],
+      nextAfterSeq: 9,
+    }
+    const { f, client } = navigationCards(() => page)
+    const session = await client.session.attach('s')
+    const before = session.cursor()
+    await expect(session.navigationCards({ afterSeq: 2, limit: 3 })).resolves.toEqual(page)
+    expect(session.cursor()).toEqual(before)
+    expect(f.calls.filter((call) => call.method === '_agnes/v1/session.navigationCards')).toEqual([
+      expect.objectContaining({ params: { sessionId: 's', afterSeq: 2, limit: 3 } }),
+    ])
+    await client.close()
+  })
+
+  it.each([
+    ['another session', { sessionId: 'other', upto: 9, items: [] }],
+    ['upto before the cut', { sessionId: 's', upto: 1, items: [] }],
+    ['an item at the cut', { sessionId: 's', upto: 9, items: [cardItem(1, 2)] }],
+    ['a completedSeq past upto', { sessionId: 's', upto: 7, items: [cardItem(3, 8)] }],
+    ['a card seq not before completedSeq', { sessionId: 's', upto: 9, items: [cardItem(6, 6)] }],
+    ['completedSeq decreasing', { sessionId: 's', upto: 9, items: [cardItem(4, 8), cardItem(5, 6)] }],
+    [
+      'duplicate seq in the same completed turn',
+      { sessionId: 's', upto: 9, items: [cardItem(4, 6, 'a'), cardItem(4, 6, 'b')] },
+    ],
+    [
+      'decreasing seq in the same completed turn',
+      { sessionId: 's', upto: 9, items: [cardItem(5, 6, 'a'), cardItem(4, 6, 'b')] },
+    ],
+    [
+      'more items than asked',
+      { sessionId: 's', upto: 9, items: [cardItem(3, 4), cardItem(5, 6), cardItem(7, 8)] },
+    ],
+    ['a continuation of an empty page', { sessionId: 's', upto: 3, items: [], nextAfterSeq: 3 }],
+    ['a continuation at the cut', { sessionId: 's', upto: 2, items: [], nextAfterSeq: 2 }],
+    [
+      'a continuation off the last item',
+      { sessionId: 's', upto: 9, items: [cardItem(3, 4)], nextAfterSeq: 9 },
+    ],
+    ['a continuation away from upto', { sessionId: 's', upto: 9, items: [cardItem(3, 4)], nextAfterSeq: 4 }],
+    [
+      'non-inline placement payload',
+      {
+        sessionId: 's',
+        upto: 9,
+        items: [
+          cardItem(3, 6, 'bad-placement', {
+            surface: { ...cardItem(3, 6).surface, placement: { inline: true, workbench: true } },
+          }),
+        ],
+      },
+    ],
+    [
+      'credential key in selection payload',
+      {
+        sessionId: 's',
+        upto: 9,
+        items: [
+          cardItem(3, 6, 'bad-secret', {
+            navigation: { label: 'Open', pageId: 'reports.detail', selection: { token: 'secret' } },
+          }),
+        ],
+      },
+    ],
+  ])('refuses %s', async (_name, page) => {
+    const { client } = navigationCards(() => page)
+    const session = await client.session.attach('s')
+    await expect(session.navigationCards({ afterSeq: 2, limit: 2 })).rejects.toBeInstanceOf(ProtocolViolation)
+    await client.close()
+  })
+})
