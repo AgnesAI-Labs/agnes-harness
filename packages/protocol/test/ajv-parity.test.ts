@@ -634,6 +634,7 @@ const AGNES_DEFS: Record<string, TSchema> = {
   UITurnCall: AgnesGen.UITurnCall,
   UITurnUsage: AgnesGen.UITurnUsage,
   UISpan: AgnesGen.UISpan,
+  ModelRetryAttempt: AgnesGen.ModelRetryAttempt,
   UITurn: AgnesGen.UITurn,
   UIOperationState: AgnesGen.UIOperationState,
   UITimeline: AgnesGen.UITimeline,
@@ -3392,6 +3393,23 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     ],
     note: 'trace tree node; children required; kind closed',
   },
+  ModelRetryAttempt: {
+    valid: {
+      attempt: 1,
+      maxRetries: 5,
+      delayMs: 477,
+      code: 'RATE_LIMIT',
+      status: 429,
+      message: '{"message":"Too many requests"}',
+      requestId: 'req_example',
+    },
+    invalid: [
+      { attempt: 0, maxRetries: 5, delayMs: 477, code: 'RATE_LIMIT' },
+      { attempt: 1, maxRetries: 5, delayMs: -1, code: 'TRANSPORT' },
+      { attempt: 1, maxRetries: 5, delayMs: 0, code: 'RATE_LIMIT', message: rep(4001) },
+    ],
+    note: 'scheduled model retries are one-based with nonnegative delays and bounded diagnostics',
+  },
   UITurn: {
     valid: {
       id: 'turn:1',
@@ -3404,6 +3422,15 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       status: 'completed',
       reason: 'completed',
       nodeIds: ['u1', 'a1'],
+      modelRetries: [
+        {
+          effectId: 'inference-1',
+          seq: 4,
+          retryAt: 1789257600477,
+          attempts: [{ attempt: 1, maxRetries: 5, delayMs: 477, code: 'RATE_LIMIT' }],
+          outcome: 'ok',
+        },
+      ],
       usage: {
         totals: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, reasoning: 1 },
         reasoningComplete: true,

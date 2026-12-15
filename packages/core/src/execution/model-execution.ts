@@ -263,14 +263,12 @@ export class ModelExecution {
           this.controller.abort('turn deadline reached')
         }
         this.signal.throwIfAborted()
+        if (input.purpose === 'side-call' || input.retry === false)
+          return s.d.provider.infer(input.wire, options)
         return s.d.provider.infer(input.wire, {
           ...options,
           reportRetry: (retry) => {
-            if (
-              input.purpose !== 'side-call' &&
-              !this.signal.aborted &&
-              validateAgainst(ModelRetryAttempt, retry).ok
-            )
+            if (!this.signal.aborted && validateAgainst(ModelRetryAttempt, retry).ok)
               void s.diag('model-retry', { effectId: input.effect.effectId, retry })
           },
         })
