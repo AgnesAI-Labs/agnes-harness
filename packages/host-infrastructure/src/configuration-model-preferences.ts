@@ -96,7 +96,12 @@ export function requireBoundModels(
   }
 }
 
-function checkSelection(input: ConfigSaveInput, models: ConfigModel[], declared: boolean) {
+function checkSelection(
+  input: ConfigSaveInput,
+  models: ConfigModel[],
+  declared: boolean,
+  published?: ReadonlySet<string>,
+) {
   const selection = input.modelSelection
   if (
     !Array.isArray(selection) ||
@@ -108,7 +113,13 @@ function checkSelection(input: ConfigSaveInput, models: ConfigModel[], declared:
   const selected = new Set(selection.map(parseModel))
   if (selected.size !== selection.length || !selected.has(input.model)) throw invalid()
   const offered = new Set(models.map((m) => m.id))
-  if (selection.some((id) => !offered.has(id))) throw unavailable()
+  for (const id of selected) {
+    if (offered.has(id)) continue
+    // A transient auto-discovered row can disappear between opening and saving.
+    // Its ID validates the draft only. It must not become a persisted or routable model.
+    if (!published?.has(id)) throw unavailable()
+    selected.delete(id)
+  }
   if (declared && (input.modelLimitResets || !input.models || models.length !== selection.length))
     throw invalid()
   const seen = new Set<string>()
@@ -228,7 +239,8 @@ export function prepareModels(
     }
     return legacyCatalogue(input, models, existing)
   }
-  const selected = checkSelection(input, models, declared)
+  const followCatalogue = dynamic && input.preserveModelSelection && existing && !existing.modelSelection
+  const selected = checkSelection(input, models, declared, followCatalogue ? publishedIds : undefined)
   if (declared) {
     if (input.removedModelIds && existing) {
       const removed = new Set(input.removedModelIds)
@@ -259,7 +271,6 @@ export function prepareModels(
     delete remaining[reset.field]
     overrides.set(reset.id, remaining)
   }
-  const followCatalogue = dynamic && input.preserveModelSelection && existing && !existing.modelSelection
   if (input.removedModelIds !== undefined) {
     const removed = new Set(input.removedModelIds)
     // An editor's snapshot can be older than either the save probe or the published catalogue.
@@ -297,7 +308,8 @@ export function prepareModels(
   return {
     models: updated,
     ...(followCatalogue ? {} : { modelSelection: [...selected] }),
-    ...(overrides.size ? { modelOverrides: [...overrides.values()] } : {}),
+    // An empty override list records an editor reset without freezing catalogue membership.
+    ...(overrides.size || followCatalogue ? { modelOverrides: [...overrides.values()] } : {}),
   }
 }
 

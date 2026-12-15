@@ -218,7 +218,13 @@ export async function testDynamicAccount(
   input: {
     scope: Identity
     row:
-      | { baseUrl: string; credentialRef: string; models: ConfigModel[]; modelSelection?: string[] }
+      | {
+          baseUrl: string
+          credentialRef: string
+          models: ConfigModel[]
+          modelSelection?: string[]
+          modelOverrides?: ConfigModel[]
+        }
       | undefined
     model: string | undefined
     mode: 'read' | 'test' | 'save' | 'editor' | 'preview'
@@ -240,7 +246,8 @@ export async function testDynamicAccount(
   // Editor accounts store each explicit ceiling in modelOverrides. The materialized
   // 128K/8192 marker guards legacy decoding, but must not cap the next discovery.
   const saved = same ? row.models : []
-  const editor = input.mode === 'editor' || row?.modelSelection !== undefined
+  const editor =
+    input.mode === 'editor' || row?.modelSelection !== undefined || row?.modelOverrides !== undefined
   const result = await cache.refresh(
     scope,
     input.list,

@@ -231,6 +231,33 @@ it.each([
   },
 )
 
+it.each([true, false])(
+  'clears automatic catalogue ceilings across restarts (previous override: %s)',
+  async (customized) => {
+    const { open, data } = await setup()
+    data[0] = { id: 'chat', context_window: 128000, max_output_tokens: 8192 }
+    const svc = open()
+    await svc.save({ ...dynamic, apiKey: 'fixture' })
+    const edit = { ...dynamic, ...unchanged, modelSelection: ['chat', 'other'] }
+    if (customized) await svc.save({ ...edit, models: [{ ...chat, contextWindow: 64000, maxTokens: 4096 }] })
+    await svc.save({
+      ...edit,
+      models: [],
+      modelLimitResets: [
+        { id: 'chat', field: 'contextWindow' },
+        { id: 'chat', field: 'maxTokens' },
+      ],
+    })
+    data[0] = { id: 'chat', context_window: 160000, max_output_tokens: 12000 }
+    data.push({ id: 'new' })
+    const expected = { contextWindow: 160000, maxTokens: 12000 }
+    const models = (await open().get()).accounts?.[0]?.models
+    expect(models?.[0]).toMatchObject(expected)
+    expect(models?.map((m) => m.id)).toContain('new')
+    expect((await open().profileInput()).provider?.routes?.[0]?.models?.[0]).toMatchObject(expected)
+  },
+)
+
 it.each(['before', 'after'])(
   'restores an unavailable selection when it returns %s saving the account',
   async (when) => {
@@ -402,6 +429,36 @@ it.each(['legacy', 'current', 'stale'])(
     expect((await cold.profileInput()).provider?.routes?.[0]?.models?.map((m) => m.id)).toContain('third')
   },
 )
+
+it('allows a rename after a published, unbound model disappears during editing', async () => {
+  const { open, data } = await setup()
+  await open().save({ ...dynamic, apiKey: 'fixture' })
+  data.push({ id: 'third' })
+  const svc = open()
+  const ids = (await svc.get()).accounts?.[0]?.models.map((m) => m.id) ?? []
+  expect(ids).toEqual(['chat', 'other', 'third'])
+  data.pop()
+  const edit = { ...dynamic, ...unchanged, label: 'Renamed', modelSelection: ids, models: [] }
+  for (const invalid of [
+    { ...edit, modelSelection: [...ids, 'invented'] },
+    { ...edit, apiKey: 'rotated' },
+    { ...edit, model: 'third' },
+    { ...dynamic, modelSelection: ids, models: [], removedModelIds: [] },
+  ])
+    await expect(svc.save(invalid)).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
+  await expect(svc.save({ ...edit, models: [{ id: 'third', name: 'Edited' }] })).rejects.toMatchObject({
+    code: 'CONFIG_INVALID_INPUT',
+  })
+  const saved = await svc.save(edit)
+  expect(saved.accounts?.[0]?.label).toBe('Renamed')
+  expect(saved.accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat', 'other'])
+  expect((await svc.profileInput()).provider?.routes?.[0]?.models?.map((m) => m.id)).toEqual([
+    'chat',
+    'other',
+  ])
+  data.push({ id: 'third' }, { id: 'fourth' })
+  expect((await open().get()).accounts?.[0]?.models.map((m) => m.id)).toEqual([...ids, 'fourth'])
+})
 
 it('keeps legacy accounts following the catalogue until an explicit membership edit', async () => {
   const { open, data } = await setup()

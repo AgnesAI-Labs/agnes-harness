@@ -978,9 +978,9 @@ export function createConfigurationService(
     const prior = sameConnection ? existing : undefined
     const isDynamic = dynamicChat(entry, oauthEntry ? 'oauth' : 'api-key')
     const visibleIds =
-      input.removedModelIds === undefined &&
       input.modelSelection &&
-      prior?.modelSelection &&
+      prior &&
+      (input.preserveModelSelection || (input.removedModelIds === undefined && prior.modelSelection)) &&
       storedCredential?.kind === 'api-key' &&
       dynamicChat(entry, prior.authType)
         ? dynamic.publishedIds({
