@@ -134,7 +134,7 @@
               "type": "array",
               "uniqueItems": true,
               "items": {
-                "enum": ["no-unattended-note", "no-retry-hint", "arg-aliases", "compact-job-list", "short-shell-text", "no-turn-time-note"]
+                "enum": ["no-unattended-note", "no-retry-hint", "arg-aliases", "compact-job-list", "short-shell-text", "no-turn-time-note", "plain-turn-limits"]
               },
               "description": "Bench build only: named eval-harness changes to turn on. Default none preserves existing behaviour."
             },

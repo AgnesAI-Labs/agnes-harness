@@ -131,8 +131,28 @@ function remaining(limits: TurnLimits, kind: Kind, threshold: number): string {
 
 const KIND_NAME: Record<Kind, string> = { time: 'time limit', steps: 'step limit', credits: 'credit limit' }
 
-export function limitNoteText(limits: TurnLimits, notice: LimitNotice, language?: string): string {
+/**
+ * `plain` (bench build, the `plain-turn-limits` eval tweak) states the limits without advice up to
+ * the half-way mark: the standard wording there tells the model that finishing early is expected and
+ * that the time left is no budget for extra checks. The later notes are the same either way.
+ */
+export function limitNoteText(
+  limits: TurnLimits,
+  notice: LimitNotice,
+  language?: string,
+  plain?: boolean,
+): string {
   const all = describe(limits)
+  if (plain && notice.level === 0)
+    return withNoteLanguage(
+      `${TITLE}\nThis turn has limits: ${all}. When one is reached the turn ends, and what is finished and checked by then is the result.`,
+      language,
+    )
+  if (plain && notice.level === 1)
+    return withNoteLanguage(
+      `${TITLE}\n${Math.round(LIMIT_THRESHOLDS[0] * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, LIMIT_THRESHOLDS[0])}.\nLimits for this turn: ${all}.`,
+      language,
+    )
   if (notice.level === 0)
     return withNoteLanguage(
       `${TITLE}\nThis turn has limits: ${all}. When one is reached the turn ends, and what is finished and checked by then is the result. Plan the work to fit, and do the core of the request first. Finishing early is expected: once the requested result works and its check passes, end the turn with your reply. A result that has never been run has not passed a check: run it once before ending. What is left of a limit is a ceiling, not a budget for extra confidence checks, broader test sweeps or refinements the request did not ask for.`,
@@ -164,7 +184,7 @@ export function turnLimitSection(
     order: 114,
     source: 'core',
     text:
-      limitNoteText(limits, notice, language) +
+      limitNoteText(limits, notice, language, s.preset.tools.evalTweaks.includes('plain-turn-limits')) +
       (limits.steps && limits.steps.max <= 4 && limits.steps.used === limits.steps.max - 1
         ? '\nThis is the last regular step. Finish the requested work and report the result.'
         : ''),

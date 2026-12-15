@@ -585,7 +585,9 @@ export async function prepareInferenceRequest(
   const language = await turnLanguage(s, t, op.meta.triggerSeq)
   // Bench build: fh-lean drops the per-request time; it is never written, so it breaks the cached
   // prefix every request. The threshold notices still tell the model how much time is left.
-  const turnTime = s.preset.tools.evalTweaks.includes('no-turn-time-note') ? undefined : turnTimeNote(s, t, language)
+  const turnTime = s.preset.tools.evalTweaks.includes('no-turn-time-note')
+    ? undefined
+    : turnTimeNote(s, t, language)
   const progressCheck = await progressCheckNote(s, t, op, language)
   // A loop that brings its own message list (`options.messages`) gets no task experience: that list
   // is not the surface, so the frozen-snapshot check could never see a note it had sent.
