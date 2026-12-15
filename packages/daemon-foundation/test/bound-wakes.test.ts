@@ -190,7 +190,6 @@ describe('durable bound notifications', () => {
     })
     const card = sampleNavigationCard('wake-card-1')
     try {
-      // Without navigationCard: payload omits navigationCard key entirely.
       const plain = await service.enqueue({ ...input, idempotencyKey: 'plain-key' }, 'producer')
       const plainJob = repo.get(plain.wakeId)
       if (!plainJob) throw new Error('missing plain wake job')
@@ -209,12 +208,10 @@ describe('durable bound notifications', () => {
       ).toEqual({ reason: 'delivered', seq: 11 })
       expect(seenPlainCard).toBeUndefined()
 
-      // Same idempotencyKey with a navigationCard produces the exact same wakeId hash and conflicts with plain.
       await expect(
         service.enqueue({ ...input, idempotencyKey: 'plain-key', navigationCard: card }, 'producer'),
       ).rejects.toMatchObject({ data: { reason: 'JOB_IDENTITY_CONFLICT' } })
 
-      // With valid navigationCard: enqueues cleanly, retries idempotently, and delivers the parsed card.
       const withCard = await service.enqueue(
         { ...input, idempotencyKey: 'card-key', navigationCard: card },
         'producer',
@@ -236,7 +233,6 @@ describe('durable bound notifications', () => {
       ).toEqual({ reason: 'delivered', seq: 12 })
       expect(deliveredCard).toEqual(card)
 
-      // Invalid navigationCard payloads (schema-valid UiSurface that fail card rules) are rejected on enqueue.
       const invalidWorkbench: NavigationCardPayload = {
         ...card,
         surface: { ...card.surface, placement: { inline: true, workbench: true } },
@@ -262,7 +258,6 @@ describe('durable bound notifications', () => {
         data: { code: 'INVALID_PARAMS', reason: expect.stringContaining('credential') },
       })
 
-      // Damaged queued job with invalid navigationCard still delivers the wake (drops only the card).
       const damagedJob = {
         ...cardJob,
         payload: {

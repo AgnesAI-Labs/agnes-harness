@@ -61,7 +61,6 @@ export type ResolvedNavigationTarget =
   | { readonly ok: true; readonly ref: string; readonly entry: HomeEntry }
   | { readonly ok: false }
 
-/** Real-time host check: only currently authorized additive pages owned by `packageId` can open. */
 export function resolveNavigationTarget(packageId: string, pageId: string): ResolvedNavigationTarget {
   if (
     packageId.length < 1 ||
@@ -76,6 +75,10 @@ export function resolveNavigationTarget(packageId: string, pageId: string): Reso
   return { ok: true, ref, entry }
 }
 
+function useHomeEntriesVersion(): number {
+  return useSyncExternalStore(homeEntries.subscribe, homeEntries.getSnapshot)
+}
+
 export function TurnNavigationCards({
   turn,
   locale,
@@ -84,8 +87,7 @@ export function TurnNavigationCards({
   locale?: UiLocaleSource | undefined
 }) {
   const { snapshot, locale: boundLocale } = useNavigationCards()
-  // Live subscription so plugin disable/revoke updates card disabled state immediately.
-  useSyncExternalStore(homeEntries.subscribe, homeEntries.getSnapshot)
+  useHomeEntriesVersion()
   if (turn.status !== 'completed') return null
   const cards = snapshot.byTurn.get(turn.id)
   if (!cards?.length) return null

@@ -222,7 +222,6 @@ describe('parseNavigationCardPayload', () => {
     })
     expect(parseNavigationCardPayload(validPayload({ surface: nestedBinding })).ok).toBe(false)
 
-    // surface.data (0) -> summary (1) -> meta (2) -> 6 nested objects -> leaf at depth 8 (allowed)
     const maxDepthOk = validSurface({
       data: {
         summary: {
@@ -235,7 +234,6 @@ describe('parseNavigationCardPayload', () => {
     })
     expect(parseNavigationCardPayload(validPayload({ surface: maxDepthOk })).ok).toBe(true)
 
-    // leaf at depth 9 (rejected)
     const tooDeep = validSurface({
       data: {
         summary: {
@@ -248,7 +246,6 @@ describe('parseNavigationCardPayload', () => {
     })
     expect(parseNavigationCardPayload(validPayload({ surface: tooDeep })).ok).toBe(false)
 
-    // Multi-byte UTF-8 overflow: 6000 CJK chars = 18000 UTF-8 bytes > 16384 even though .length < 16384
     const oversizedSurface = validSurface({
       data: {
         summary: {
@@ -324,7 +321,6 @@ describe('parseNavigationCardPayload', () => {
       ).toBe(false)
     }
 
-    // Benign https text in surface data without signed URL params is allowed.
     const benignLink = validSurface({
       data: { summary: { version: 'https://example.com/releases/123', state: 'ready', note: 'ok' } },
     })
@@ -364,7 +360,6 @@ describe('parseNavigationCardPayload', () => {
       ).ok,
     ).toBe(false)
 
-    // Exactly 64 keys allowed, 65 keys rejected across nested objects.
     const sixtyFourKeys = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`k${i}`, i]))
     expect(
       parseNavigationCardPayload(
@@ -378,7 +373,6 @@ describe('parseNavigationCardPayload', () => {
       ).ok,
     ).toBe(false)
 
-    // Selection depth 8 allowed, depth 9 rejected.
     expect(
       parseNavigationCardPayload(
         validPayload({ navigation: { label: 'Open', pageId: 'acme.board', selection: nestObject(8, 'ok') } }),
@@ -390,14 +384,12 @@ describe('parseNavigationCardPayload', () => {
       ).ok,
     ).toBe(false)
 
-    // Selection UTF-8 byte cap: 1500 CJK chars = 4500 UTF-8 bytes > 4096 even though .length < 4096
     expect(
       parseNavigationCardPayload(
         validPayload({ navigation: { label: 'Open', pageId: 'acme.board', selection: '汉'.repeat(1500) } }),
       ).ok,
     ).toBe(false)
 
-    // Rejects non-JSON values inside selection.
     for (const badSelection of [
       Number.NaN,
       Number.NEGATIVE_INFINITY,
@@ -414,7 +406,6 @@ describe('parseNavigationCardPayload', () => {
       ).toBe(false)
     }
 
-    // Rejects sensitive credential key names (case-insensitive).
     for (const secretKey of [
       'token',
       'Token',
@@ -449,7 +440,6 @@ describe('parseNavigationCardPayload', () => {
       ).toBe(false)
     }
 
-    // Rejects URI schemes in selection strings.
     for (const uri of [
       'http://example.com',
       'https://example.com',

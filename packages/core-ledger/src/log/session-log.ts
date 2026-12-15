@@ -122,7 +122,6 @@ export class SessionLogImpl {
   private faultCause: CoreError | undefined
   /** Each queued item's delivery marker, so a claim reads it without a scan (see delivery-marker.ts). */
   readonly deliveryMarkers = new DeliveryMarkerIndex((q) => this.scan(q))
-  /** Each queued item's pending navigation card, read without per-claim scans (see navigation-card.ts). */
   readonly navigationCards = new NavigationCardMarkerIndex((q) => this.scan(q))
 
   /**

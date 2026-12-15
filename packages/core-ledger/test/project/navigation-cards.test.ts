@@ -166,7 +166,6 @@ describe('projectNavigationCards', () => {
       cardRow(8, 'acme/board', validCard('post-resume')),
       turnEnd(9, 'completed'),
     ]
-    // Parked turns must not emit cards prematurely.
     expect(await projectNavigationCards(readerFor(events), { lane: 'main', afterSeq: 0, toSeq: 3 })).toEqual(
       [],
     )
@@ -232,15 +231,11 @@ describe('projectNavigationCards', () => {
     const events: Event[] = [
       turnStart(1, 1),
       cardRow(2, 'acme/board', validCard('shared-id', 'First snapshot', 'started')),
-      // Same package + same surface.id inside the same turn -> dropped.
       cardRow(3, 'acme/board', validCard('shared-id', 'Duplicate in-turn', 'updated')),
-      // Different package + same surface.id -> kept.
       cardRow(4, '@other/tracker', validCard('shared-id', 'Other package snapshot', 'started')),
-      // Same package + distinct surface.id (started vs finished) -> kept.
       cardRow(5, 'acme/board', validCard('run-1-finished', 'Finished snapshot', 'done')),
       turnEnd(6, 'completed'),
       turnStart(7, 2),
-      // Same package + same surface.id in a later turn -> dropped (first-write-wins across branch).
       cardRow(8, 'acme/board', validCard('shared-id', 'Duplicate later turn', 'overwritten')),
       turnEnd(9, 'completed'),
     ]
@@ -251,7 +246,6 @@ describe('projectNavigationCards', () => {
       ['acme/board', 'run-1-finished', 'Finished snapshot', 'turn:1'],
     ])
 
-    // Cap at 16 distinct cards per logical turn; overflowed cards do not poison later turns.
     const capEvents: Event[] = [turnStart(1, 1)]
     for (let i = 1; i <= 20; i++) capEvents.push(cardRow(i + 1, 'acme/board', validCard(`c-${i}`)))
     capEvents.push(turnEnd(22, 'completed'))
@@ -318,7 +312,6 @@ describe('projectNavigationCards', () => {
     ]
     const read = readerFor(events)
 
-    // Count limit cuts at whole completed-turn boundaries (never splits Turn 2).
     const page1 = await projectNavigationCards(
       read,
       { lane: 'main', afterSeq: 0, toSeq: 40 },
@@ -343,7 +336,6 @@ describe('projectNavigationCards', () => {
     expect(page3.upto).toBe(40)
     expect(page3.items.map((c) => c.surface.id)).toEqual(['t3-a', 't3-b'])
 
-    // Byte-budget fits cuts before Turn 2 without dropping sibling cards inside Turn 2.
     const t1Bytes = JSON.stringify(page1.items).length
     const bytePage = await projectNavigationCards(
       read,
@@ -353,7 +345,6 @@ describe('projectNavigationCards', () => {
     expect(bytePage.upto).toBe(10)
     expect(bytePage.items.map((c) => c.surface.id)).toEqual(['t1-a', 't1-b'])
 
-    // If the very first completed turn cannot fit, returns upto === afterSeq and items === [].
     const tooLarge = await projectNavigationCards(
       read,
       { lane: 'main', afterSeq: 0, toSeq: 40 },
@@ -510,10 +501,8 @@ describe('projectNavigationCards', () => {
 
   it('skips foreign, untrusted, out-of-turn, and malformed rows without throwing', async () => {
     const events = [
-      // Orphan outside any open turn
       cardRow(1, 'acme/board', validCard('orphan')),
       turnStart(2, 1),
-      // Foreign / imported / untrusted rows
       cardRow(3, 'acme/board', validCard('imported'), undefined, {
         origin: 'import:agnes',
         trust: 'untrusted',
@@ -523,7 +512,6 @@ describe('projectNavigationCards', () => {
         origin: 'ext:acme/board',
         trust: 'trusted',
       }),
-      // Malformed rows
       makeRow(6, TURN_NAVIGATION_CARD_EVENT, { version: 2, packageId: 'acme/board' }, { ignorable: true }),
       makeRow(
         7,
@@ -558,7 +546,6 @@ describe('projectNavigationCards', () => {
         },
         { ignorable: true },
       ),
-      // One valid card survives untouched
       cardRow(10, 'acme/board', validCard('good')),
       turnEnd(11, 'completed'),
     ]
@@ -595,11 +582,12 @@ describe('NavigationCardMarkerIndex & inboxNavigationCardOf', () => {
       { origin: 'import:agnes', trust: 'untrusted', ignorable: true },
     )
 
-    expect(inboxNavigationCardOf(setRow)).toEqual([
-      'item-1',
-      { packageId: 'acme/board', commandId: 'cmd-1', card },
-    ])
-    expect(inboxNavigationCardOf(clearRow)).toEqual(['item-1', null])
+    expect(inboxNavigationCardOf(setRow)).toEqual({
+      kind: 'set',
+      itemId: 'item-1',
+      entry: { packageId: 'acme/board', commandId: 'cmd-1', card },
+    })
+    expect(inboxNavigationCardOf(clearRow)).toEqual({ kind: 'clear', itemId: 'item-1' })
     expect(inboxNavigationCardOf(foreignRow)).toBeUndefined()
 
     let calls = 0
@@ -612,10 +600,9 @@ describe('NavigationCardMarkerIndex & inboxNavigationCardOf', () => {
     await expect(index.get('item-1')).resolves.toEqual({ packageId: 'acme/board', commandId: 'cmd-1', card })
     await expect(index.get('item-2')).resolves.toBeUndefined()
 
-    // Live observe applies clearing rows without rescanning.
     const callsBeforeObserve = calls
     index.observe([clearRow])
-    await expect(index.get('item-1')).resolves.toBeNull()
+    await expect(index.get('item-1')).resolves.toBeUndefined()
     expect(calls).toBe(callsBeforeObserve)
   })
 })

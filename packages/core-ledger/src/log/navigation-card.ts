@@ -8,19 +8,9 @@ import {
 import { scanPages } from './scan-pages.js'
 import type { ScanQuery } from './storage.js'
 
-/**
- * Navigation card metadata travels in ignorable `x/core/*` side-rows, never inside closed ledger rows
- * (`inbox`, `user/message`, `tool/result`), so earlier releases can still open and write the ledger
- * and model prompt derivation never sees card payloads.
- *
- * `x/core/inbox-navigation-card`: `{ version: 1, itemId, packageId, commandId, card }` when attaching
- * a wake card to a queued item, or `{ version: 1, itemId }` when clearing it (e.g. on edit/withdraw).
- */
 export const INBOX_NAVIGATION_CARD_EVENT = 'x/core/inbox-navigation-card'
-/** `{ version: 1, packageId, source, card }`, written inside an open turn for a tool or wake card. */
 export const TURN_NAVIGATION_CARD_EVENT = 'x/core/turn-navigation-card'
 
-/** Canonical package id syntax (one segment, `scope/name`, or `@scope/name`), bounded to 256 chars. */
 export const NAVIGATION_CARD_PACKAGE_ID_PATTERN =
   /^(?:@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)?)$/
 
@@ -126,14 +116,11 @@ export function turnNavigationCardEvent(actor: Actor, lane: string, entry: TurnN
   }
 }
 
-/**
- * The item an inbox-navigation-card row Core wrote is about, and the pending card it binds: `null`
- * for a clearing row (or a row for that item whose card failed validation), `undefined` for any
- * foreign, untrusted, or structurally unrelated row.
- */
-export function inboxNavigationCardOf(
-  event: MarkerRow,
-): [itemId: string, entry: InboxNavigationCard | null] | undefined {
+export type InboxNavigationCardParse =
+  | { readonly kind: 'set'; readonly itemId: string; readonly entry: InboxNavigationCard }
+  | { readonly kind: 'clear'; readonly itemId: string }
+
+export function inboxNavigationCardOf(event: MarkerRow): InboxNavigationCardParse | undefined {
   if (event.type !== INBOX_NAVIGATION_CARD_EVENT || !coreRow(event)) return undefined
   const data = asPlainObject(event.data)
   if (data?.version !== 1 || !nonEmptyId(data.itemId)) return undefined
@@ -146,20 +133,20 @@ export function inboxNavigationCardOf(
   ) {
     const parsed = parseNavigationCardPayload(data.card)
     if (parsed.ok) {
-      return [
-        data.itemId,
-        {
+      return {
+        kind: 'set',
+        itemId: data.itemId,
+        entry: {
           packageId: data.packageId,
           commandId: data.commandId,
           card: parsed.value,
         },
-      ]
+      }
     }
   }
-  return [data.itemId, null]
+  return { kind: 'clear', itemId: data.itemId }
 }
 
-/** The validated turn navigation card Core wrote on a row, or `undefined` if foreign or malformed. */
 export function turnNavigationCardOf(event: MarkerRow): TurnNavigationCard | undefined {
   if (event.type !== TURN_NAVIGATION_CARD_EVENT || !coreRow(event)) return undefined
   const data = asPlainObject(event.data)
@@ -178,19 +165,14 @@ export function turnNavigationCardOf(event: MarkerRow): TurnNavigationCard | und
   }
 }
 
-/**
- * Each queued item's pending navigation card in one session, built lazily on first `get(itemId)` via
- * paged scan and kept current by `observe(rows)` on every committed append.
- */
 export class NavigationCardMarkerIndex {
-  private cards?: Map<string, InboxNavigationCard | null>
-  private building: Promise<Map<string, InboxNavigationCard | null>> | undefined
+  private cards?: Map<string, InboxNavigationCard>
+  private building: Promise<Map<string, InboxNavigationCard>> | undefined
   private pending: MarkerRow[] = []
 
   constructor(private readonly scan: (q: ScanQuery) => Promise<Event[]>) {}
 
-  /** The newest Core-written card for `itemId`; `null` when cleared, `undefined` when never attached. */
-  async get(itemId: string): Promise<InboxNavigationCard | null | undefined> {
+  async get(itemId: string): Promise<InboxNavigationCard | undefined> {
     if (this.cards) return this.cards.get(itemId)
     this.building ??= this.build().catch((error: unknown) => {
       this.building = undefined
@@ -200,7 +182,6 @@ export class NavigationCardMarkerIndex {
     return (await this.building).get(itemId)
   }
 
-  /** Takes the rows of a committed batch. */
   observe(rows: readonly MarkerRow[]): void {
     const marked = rows.filter((row) => row.type === INBOX_NAVIGATION_CARD_EVENT)
     if (!marked.length) return
@@ -208,8 +189,8 @@ export class NavigationCardMarkerIndex {
     else if (this.building) this.pending.push(...marked)
   }
 
-  private async build(): Promise<Map<string, InboxNavigationCard | null>> {
-    const cards = new Map<string, InboxNavigationCard | null>()
+  private async build(): Promise<Map<string, InboxNavigationCard>> {
+    const cards = new Map<string, InboxNavigationCard>()
     let through = 0
     for await (const page of scanPages((q) => this.scan(q), {
       type: INBOX_NAVIGATION_CARD_EVENT,
@@ -227,7 +208,9 @@ export class NavigationCardMarkerIndex {
   }
 }
 
-function apply(cards: Map<string, InboxNavigationCard | null>, row: MarkerRow): void {
+function apply(cards: Map<string, InboxNavigationCard>, row: MarkerRow): void {
   const marked = inboxNavigationCardOf(row)
-  if (marked) cards.set(marked[0], marked[1])
+  if (!marked) return
+  if (marked.kind === 'set') cards.set(marked.itemId, marked.entry)
+  else cards.delete(marked.itemId)
 }

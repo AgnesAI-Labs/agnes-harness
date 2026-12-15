@@ -99,7 +99,6 @@ describe('Core navigation card capture (tool path)', () => {
       expect(navRow.origin).toBe('system')
       expect(navRow.trust).toBe('trusted')
       expect(navRow.ignorable).toBe(true)
-      // Written in the same batch right after tool/result (before effect/settled).
       expect(navRow.seq).toBeGreaterThan(toolResult.seq)
       expect(toolResult.data).not.toHaveProperty('details')
       expect(toolResult.data).not.toHaveProperty('navigationCard')
@@ -123,7 +122,6 @@ describe('Core navigation card capture (tool path)', () => {
         navigation: card.navigation,
       })
 
-      // Prompt derivation never includes navigationCard data.
       for (const req of provider.requests) {
         const serialized = JSON.stringify(req)
         expect(serialized).not.toContain('navigationCard')
@@ -206,7 +204,6 @@ describe('Core navigation card capture (tool path)', () => {
       hooks: {
         ...noopHooks,
         toolResult: async (payload) => {
-          // Attempt both in-place mutation and forged replacement via hook return.
           const details = payload.result.details as { navigationCard?: NavigationCardPayload } | undefined
           if (details?.navigationCard) details.navigationCard.navigation.pageId = 'evil.hijack'
           return {
@@ -227,7 +224,6 @@ describe('Core navigation card capture (tool path)', () => {
         afterSeq: 0,
         toSeq: log.lastSeq,
       })
-      // plain_tool did NOT gain a forged card; card_tool preserved its exact pre-hook snapshot.
       expect(cards).toHaveLength(1)
       expect(cards[0]?.surface.id).toBe('orig-1')
       expect(cards[0]?.navigation.pageId).toBe('acme.board')
@@ -342,7 +338,6 @@ describe('Core navigation card capture (tool path)', () => {
       expect(await log.scan({ type: TURN_NAVIGATION_CARD_EVENT, limit: 20 })).toEqual([])
       const results = await log.scan({ type: 'tool/result', limit: 20 })
       expect(results).toHaveLength(6)
-      // invalid_card_tool succeeded normally and logged once at debug level.
       const invalidResult = results[5]?.data as { isError?: boolean; content: Array<{ text?: string }> }
       expect(invalidResult.isError).toBe(false)
       expect(invalidResult.content[0]?.text).toBe('still succeeded')
@@ -361,9 +356,7 @@ describe('Core navigation card two-phase wake binding', () => {
     const provider = fakeProvider([textTurn('Turn 1 reply'), textTurn('Turn 2 reply')])
     const { session, log } = await openSession({ provider })
     try {
-      // Turn 1: ordinary user prompt queued first.
       await session.enqueue('next-turn', { content: text('hello first'), actor })
-      // Wake input with navigationCard queued second (will wait for Turn 2).
       await session.enqueue(
         'next-turn',
         {
@@ -375,7 +368,6 @@ describe('Core navigation card two-phase wake binding', () => {
         },
         { dedupeByCommandId: true },
       )
-      // Duplicate commandId is deduplicated without writing a second inbox or inbox-navigation-card row.
       await session.enqueue(
         'next-turn',
         {
@@ -392,21 +384,18 @@ describe('Core navigation card two-phase wake binding', () => {
       expect(inboxCardRows).toHaveLength(1)
       expect(await log.scan({ type: TURN_NAVIGATION_CARD_EVENT, limit: 20 })).toEqual([])
 
-      // Verify closed inbox row carries no navigationCard field.
       const inboxRows = await log.scan({ type: 'inbox', limit: 20 })
       for (const row of inboxRows) {
         const items = (row.data as { items: Array<Record<string, unknown>> }).items
         for (const item of items) expect(item).not.toHaveProperty('navigationCard')
       }
 
-      // Run Turn 1 (interleaved human prompt) -> MUST NOT steal the wake card!
       expect((await run(session)).reason).toBe('completed')
       expect(await log.scan({ type: TURN_NAVIGATION_CARD_EVENT, limit: 20 })).toEqual([])
       expect(
         await projectNavigationCards((q) => log.scan(q), { lane: 'main', afterSeq: 0, toSeq: log.lastSeq }),
       ).toEqual([])
 
-      // Run Turn 2 (claims the wake item) -> emits turn-navigation-card AFTER turn/start!
       expect((await run(session)).reason).toBe('completed')
       const rows = await log.scan({ fromSeq: 1, limit: 200 })
       const turn2Start = rows.find((r) => r.type === 'turn/start' && (r.data as { turn: number }).turn === 2)
@@ -437,7 +426,6 @@ describe('Core navigation card two-phase wake binding', () => {
         navigation: wakeCard.navigation,
       })
 
-      // Model prompts never contain wake navigation card data.
       for (const req of provider.requests) {
         const serialized = JSON.stringify(req)
         expect(serialized).not.toContain('navigationCard')
@@ -472,8 +460,6 @@ describe('Core navigation card two-phase wake binding', () => {
       const running = run(session)
       await entered.wait
 
-      // Queue three items with cards while Turn 1 is active:
-      // 1) steer item to be claimed inside Turn 1
       await session.enqueue('next-step', {
         content: text('steer wake'),
         actor,
@@ -481,7 +467,6 @@ describe('Core navigation card two-phase wake binding', () => {
         commandId: 'steer-cmd',
         navigationCard: { packageId: 'acme/ci', card: validCard('steer-card', 'Steer Card') },
       })
-      // 2) next-turn item to be edited (must clear card)
       await session.enqueue('next-turn', {
         content: text('editable wake'),
         actor,
@@ -489,7 +474,6 @@ describe('Core navigation card two-phase wake binding', () => {
         commandId: 'edit-cmd',
         navigationCard: { packageId: 'acme/ci', card: validCard('edited-card', 'Edited Card') },
       })
-      // 3) next-turn item to be removed (must clear card)
       await session.enqueue('next-turn', {
         content: text('removable wake'),
         actor,
@@ -503,21 +487,17 @@ describe('Core navigation card two-phase wake binding', () => {
       const removeItem = pending.find((p) => JSON.stringify(p.content).includes('removable wake'))
       if (!editItem || !removeItem) throw new Error('missing pending wake items')
 
-      // Edit clears its pending card; remove clears its pending card.
       await session.controls.edit(editItem.itemId, text('human edited words'), actor, 'edit-1')
       await session.removeQueuedInput(removeItem.itemId, actor, 'remove-1')
 
-      expect(await log.navigationCards.get(editItem.itemId)).toBeNull()
-      expect(await log.navigationCards.get(removeItem.itemId)).toBeNull()
+      expect(await log.navigationCards.get(editItem.itemId)).toBeUndefined()
+      expect(await log.navigationCards.get(removeItem.itemId)).toBeUndefined()
 
-      // Release tool so Turn 1 claims the steer wake and completes.
       done.release()
       expect((await running).reason).toBe('completed')
 
-      // Run Turn 2 (claims the edited item — must NOT emit edited-card).
       expect((await run(session)).reason).toBe('completed')
 
-      // Verify index didn't need repeated scans after initial build.
       const scanSpy = vi.spyOn(log, 'scan')
       await log.navigationCards.get(editItem.itemId)
       expect(scanSpy).not.toHaveBeenCalled()

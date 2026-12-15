@@ -19,15 +19,6 @@ export type NavigationCardsPageOptions = {
 type PendingCandidate = { seq: Seq; entry: TurnNavigationCard }
 type CompletedTurnCards = { completedSeq: Seq; cards: SessionNavigationCard[] }
 
-/**
- * Completion-gated projection of session navigation cards on one lane.
- *
- * Always folds from sequence 1 through `toSeq` so forked ancestry prefixes, approval-resume logical
- * turn continuations (`parked` -> `approval-resume`), and branch-wide first-write-wins deduplication
- * on `(packageId, surface.id)` are exact. Cards are promoted only when their logical turn ends with
- * `reason === 'completed'`, anchored at `completedSeq = turnEnd.seq`. Pagination never splits a
- * single completed turn across `upto`.
- */
 export function projectNavigationCards(
   read: ScanRead<Event>,
   range: NavigationCardsRange,
@@ -109,7 +100,6 @@ export async function projectNavigationCards(
         const turnId = currentTurnId
         currentTurnId = undefined
         const reason = (event.data as { reason?: unknown } | null)?.reason
-        // Approval pauses end the physical turn with `parked` while the logical turn stays resumable.
         if (reason === 'parked') continue
         const candidates = pendingByTurn.get(turnId)
         pendingByTurn.delete(turnId)

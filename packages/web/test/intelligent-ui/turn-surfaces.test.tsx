@@ -334,7 +334,6 @@ describe('completed-turn session navigation cards', () => {
       expect(rendered?.textContent).toContain('Training Job #42')
       expect(rendered?.textContent).toContain('Alpha')
       expect(rendered?.textContent).toContain('Open job details')
-      // HTML5 validity: sibling native button contains no block/flow descendants and wires ARIA labels.
       expect(trigger?.tagName).toBe('BUTTON')
       expect(trigger?.type).toBe('button')
       expect(trigger?.parentElement).toBe(rendered)
@@ -356,7 +355,6 @@ describe('completed-turn session navigation cards', () => {
         projectId: 'p1',
         taskId: 'j42',
       })
-      // Cloned selection: mutating opened selection does not mutate the stored card selection.
       const passedSelection = homeNavigation.getSnapshot()?.selection as Record<string, unknown>
       passedSelection.taskId = 'mutated'
       expect((card.navigation.selection as Record<string, unknown>).taskId).toBe('j42')
@@ -408,7 +406,6 @@ describe('completed-turn session navigation cards', () => {
     const card = navigationCardFixture()
     const locale = createDocumentLocaleSource({})
     const detachNav = attachNavigationCards(fakeNavigationCardsStore([card]), locale.source)
-    // Register a non-additive owned page for the same ref -> must stay disabled.
     const removeOwned = homeEntries.registerOwned('@acme/studio', {
       id: 'tasks',
       icon: 'activity',
@@ -416,7 +413,6 @@ describe('completed-turn session navigation cards', () => {
       order: 10,
       component: () => null,
     })
-    // Register an additive page owned by a DIFFERENT package -> cross-package must stay disabled.
     const removeOtherPkg = homeEntries.registerAdditive(
       '@other/pkg',
       {
@@ -449,7 +445,6 @@ describe('completed-turn session navigation cards', () => {
       })
       expect(openRefSpy).not.toHaveBeenCalled()
 
-      // Swap to an authorized additive entry, then revoke it live and verify card transitions to disabled.
       let removeAdditive = () => {}
       await act(async () => {
         removeOwned()

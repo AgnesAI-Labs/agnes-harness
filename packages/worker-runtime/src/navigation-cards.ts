@@ -19,19 +19,12 @@ type LedgerReader = {
 
 const encodedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8')
 
-/**
- * One page of completed-turn navigation cards whose turn completed after `afterSeq`, read at the
- * head inside the process that holds the ledger. A page holds at most `limit` items and one
- * tool-detail page of JSON; a cut page never splits a completed turn and ends at its last turn's
- * `completedSeq`, which is where the next page starts.
- */
 export async function readNavigationCardsPage(
   session: LedgerReader,
   input: NavigationCardsRead,
 ): Promise<NavigationCardsReadResult> {
   const head = session.lastSeq
   if (input.afterSeq > head) return { ok: false, reason: 'after-seq-out-of-range' }
-  // Reserve the envelope at the head, whose seq fields are at least as wide as any page cut.
   const envelope = encodedBytes({ sessionId: session.key, upto: head, items: [], nextAfterSeq: head })
   const { upto, items } = await projectNavigationCards(
     (q) => session.scan(q),

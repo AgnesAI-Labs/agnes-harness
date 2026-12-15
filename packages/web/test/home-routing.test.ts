@@ -521,7 +521,6 @@ it('preserves full plugin selection in history.state without leaking ?kind=, sup
     })
     expect(receivedSelections.at(-1)).toEqual(firstSelection)
 
-    // Switching to another task card on the same plugin page uses replaceState (no extra history entry).
     const secondSelection = { kind: 'training', projectId: 'p1', taskId: 'j99' }
     await act(async () => {
       homeNavigation.openRef('@acme/workbench#tasks', secondSelection)
@@ -533,7 +532,6 @@ it('preserves full plugin selection in history.state without leaking ?kind=, sup
     })
     expect(receivedSelections.at(-1)).toEqual(secondSelection)
 
-    // Popstate/reload restores full structured selection from history.state.
     await act(async () => {
       window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }))
     })
@@ -543,7 +541,6 @@ it('preserves full plugin selection in history.state without leaking ?kind=, sup
       selection: secondSelection,
     })
 
-    // Closing plugin page restores ?session=s1 and clears aghHomeSelection.
     await act(async () => {
       homeNavigation.close()
     })
@@ -553,7 +550,6 @@ it('preserves full plugin selection in history.state without leaking ?kind=, sup
     expect(closedParams.get('pagePackage')).toBeNull()
     expect((history.state as Record<string, unknown> | null)?.aghHomeSelection).toBeUndefined()
 
-    // Cold deep-link with history.state = null keeps tab/segment fallback intact.
     history.replaceState(null, '', '/?page=tasks&pagePackage=%40acme%2Fworkbench&tab=runs&segment=active')
     await act(async () => {
       window.dispatchEvent(new PopStateEvent('popstate'))
@@ -564,7 +560,6 @@ it('preserves full plugin selection in history.state without leaking ?kind=, sup
       selection: { tab: 'runs', segment: 'active' },
     })
 
-    // Built-in page keeps ?kind= query parameter support intact.
     await act(async () => {
       homeNavigation.open('plugins', { tab: 'all', kind: 'mcp' })
     })
@@ -600,20 +595,17 @@ it('preserves aghHomeSelection across session-controller and local-workbench-bus
       aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection },
     })
 
-    // Session controller preserving history.state keeps aghHomeSelection intact.
     history.replaceState(history.state, '', '/?session=s2&page=tasks&pagePackage=%40acme%2Fworkbench')
     expect(history.state).toMatchObject({
       aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection },
       aghLocalRoute: '/?session=s2&page=tasks&pagePackage=%40acme%2Fworkbench',
     })
 
-    // Even a null replaceState under local-workbench-bus preserves existing history.state keys.
     history.replaceState(null, '', '/?session=s3&page=tasks&pagePackage=%40acme%2Fworkbench')
     expect(history.state).toMatchObject({
       aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection },
     })
 
-    // Under cloudActive, switching selection updates aghHomeSelection and closing clears it cleanly.
     cloudActive = true
     const updated = { kind: 'training', projectId: 'p1', taskId: 'j100' }
     homeNavigation.openRef('@acme/workbench#tasks', updated)

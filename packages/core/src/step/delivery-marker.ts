@@ -68,10 +68,6 @@ export type ClaimedInputBatch = {
   postTurnStart: EventInput[]
 }
 
-/**
- * Claimed message rows plus any wake navigation card that must land after `turn/start` (so it falls
- * inside the claiming turn's `[startSeq, endSeq]` while preserving `triggerSeq = firstSeq + 1`).
- */
 export async function claimedInputWithNavigationCard(
   s: SessionImpl,
   item: InboxItem,
@@ -105,7 +101,6 @@ export async function claimedInputWithNavigationCard(
   }
 }
 
-/** Clearing row emitted when a queued item carrying a pending wake card is edited or withdrawn. */
 export async function clearInboxNavigationCardEvents(
   s: SessionImpl,
   itemId: string,

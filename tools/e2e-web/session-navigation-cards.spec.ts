@@ -136,9 +136,7 @@ test('session navigation cards cover tools, run_code, wakes, handoffs, persisten
       try {
         const parsed = JSON.parse(payload) as { method?: unknown }
         if (typeof parsed.method === 'string') method = parsed.method
-      } catch {
-        // Keep raw payload even for non-JSON frames.
-      }
+      } catch {}
       idleWsFrames.push({ ...(method ? { method } : {}), payload })
     })
   })
@@ -306,12 +304,10 @@ test('session navigation cards cover tools, run_code, wakes, handoffs, persisten
     await expect(turns.nth(3)).toHaveAttribute('data-status', 'completed', { timeout: 25_000 })
     await assertValidNavigationCardDom(turns.nth(3), 'job42-finished')
 
-    // Started and finished snapshots persist on their respective turns without overwriting each other.
     await expect(turns.nth(1).getByTestId('navigation-card-job42-started')).toBeVisible()
     await expect(turns.nth(2).locator('[data-testid^="navigation-card-"]')).toHaveCount(0)
     await expect(turns.nth(3).getByTestId('navigation-card-job42-finished')).toBeVisible()
 
-    // Verify the workbench handoff session received its initial attributed wake navigation card.
     const handoffUrl = `${runtime.url}/?session=${encodeURIComponent(handoffSessionId)}`
     await page.goto(handoffUrl)
     const handoffTurns = page.getByTestId('conversation-turn')
@@ -349,7 +345,6 @@ test('session navigation cards cover tools, run_code, wakes, handoffs, persisten
       )
       .toBe(true)
 
-    // Both tool calls have already committed x/core/turn-navigation-card, yet the turn is still running.
     await expect(runningTurn).toHaveAttribute('data-status', 'running')
     await expect(runningTurn.locator('[data-testid^="navigation-card-"]')).toHaveCount(0)
     expect((await ptcSession.navigationCards()).items).toEqual([])
@@ -405,7 +400,6 @@ test('session navigation cards cover tools, run_code, wakes, handoffs, persisten
       )
     })
 
-    // Reloading while on the plugin page preserves selection through history.state without leaking kind= into URL.
     await page.reload()
     await expectSelection(page, expectedSelection1)
     await expect(page).toHaveURL((url) => {
@@ -417,7 +411,6 @@ test('session navigation cards cover tools, run_code, wakes, handoffs, persisten
       )
     })
 
-    // Close button returns to the original session conversation.
     await page.getByTestId('studio-close').click()
     await expect(page.getByTestId('studio-workbench-page')).toBeHidden()
     await expect(page).toHaveURL(
@@ -426,7 +419,6 @@ test('session navigation cards cover tools, run_code, wakes, handoffs, persisten
     await expect(page.getByTestId('navigation-card-rc-1')).toBeVisible()
     await expect(page.getByTestId('navigation-card-rc-2')).toBeVisible()
 
-    // Keyboard Tab moves from card 1 trigger to card 2 trigger; Enter activates card 2.
     await trigger1.focus()
     await expect(trigger1).toBeFocused()
     await page.keyboard.press('Tab')
@@ -441,14 +433,12 @@ test('session navigation cards cover tools, run_code, wakes, handoffs, persisten
         !url.searchParams.has('kind'),
     )
 
-    // Browser back returns to the original session conversation.
     await page.goBack()
     await expect(page.getByTestId('studio-workbench-page')).toBeHidden()
     await expect(page).toHaveURL(
       (url) => url.searchParams.get('session') === ptcSession.id && !url.searchParams.has('page'),
     )
 
-    // Space activates card 1 (same-page switch back from card 2's selection to card 1's selection).
     await trigger1.focus()
     await expect(trigger1).toBeFocused()
     await page.keyboard.press('Space')
@@ -466,8 +456,6 @@ test('session navigation cards cover tools, run_code, wakes, handoffs, persisten
   })
 
   await test.step('60-second idle window records zero app HTTP requests and zero polling WebSocket frames', async () => {
-    // Give the demo-model session a persisted title so the shell's bounded untitled-session
-    // titleRefresh poller is not active during the idle window.
     await client.session.rename(mainSession.id, 'Navigation cards main session')
     await page.goto(mainSessionUrl)
     await expect(page.getByTestId('navigation-card-direct-1')).toBeVisible()

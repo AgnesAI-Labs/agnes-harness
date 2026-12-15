@@ -143,7 +143,6 @@ it('probes apis.list, silently degrades on older daemons, and re-probes after re
     })
     expect(store.getSnapshot().byTurn.size).toBe(0)
 
-    // In-place daemon upgrade: reconnect resets capability probe and loads cards.
     harness.setMethods(['_agnes/v1/session.deliverables', NAVIGATION_CARDS_METHOD])
     harness.emitClientEvent('reconnected', { attempts: 1 })
     await vi.waitFor(() => expect(store.getSnapshot().cards).toHaveLength(1))
@@ -201,7 +200,6 @@ it('drains paginated initial cards and uses strict event-driven incremental sync
   try {
     await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
     expect(harness.navigationCards.mock.calls.map(([p]) => p)).toEqual([{ afterSeq: 0 }, { afterSeq: 10 }])
-    // Sorted ascending by seq inside byTurn and cards.
     expect(store.getSnapshot().cards.map((item) => item.seq)).toEqual([3, 5])
     expect(
       store
@@ -214,7 +212,6 @@ it('drains paginated initial cards and uses strict event-driven incremental sync
     const notifications = vi.fn()
     const unsubscribe = store.subscribe(notifications)
 
-    // Ordinary turn starting while attached with no card event -> 0 RPC calls on turn/end.
     harness.emitSessionEvent('turn/start', { turn: 2, trigger: 'prompt' }, 12)
     harness.emitSessionEvent('turn/end', { reason: 'completed' }, 13)
     await Promise.resolve()
@@ -222,14 +219,12 @@ it('drains paginated initial cards and uses strict event-driven incremental sync
     expect(store.getSnapshot()).toBe(stableSnapshot)
     expect(notifications).not.toHaveBeenCalled()
 
-    // Card event followed by approval pause (`parked`) -> 0 RPC calls; sawCardEvent survives pause.
     includeTurn2 = true
     harness.emitSessionEvent('x/core/turn-navigation-card', {}, 15)
     harness.emitSessionEvent('turn/end', { reason: 'parked' }, 16)
     await Promise.resolve()
     expect(harness.navigationCards).toHaveBeenCalledTimes(2)
 
-    // Resumed logical turn completes -> 1 incremental RPC call from previous upto (12).
     harness.emitSessionEvent('turn/end', { reason: 'completed' }, 20)
     await vi.waitFor(() => expect(store.getSnapshot().cards).toHaveLength(3))
     expect(harness.navigationCards).toHaveBeenCalledTimes(3)
@@ -241,14 +236,12 @@ it('drains paginated initial cards and uses strict event-driven incremental sync
         ?.map((item) => item.surface.id),
     ).toEqual(['job-c'])
 
-    // Card event followed by failed/cancelled turn -> 0 RPC calls and flag cleared.
     harness.emitSessionEvent('x/core/turn-navigation-card', {}, 22)
     harness.emitSessionEvent('turn/end', { reason: 'aborted' }, 23)
     harness.emitSessionEvent('turn/end', { reason: 'completed' }, 25)
     await Promise.resolve()
     expect(harness.navigationCards).toHaveBeenCalledTimes(3)
 
-    // No-op refresh keeps snapshot referentially stable.
     const beforeNoOp = store.getSnapshot()
     notifications.mockClear()
     await store.refresh()
@@ -283,13 +276,11 @@ it.each(['gap', 'generationChanged'] as const)(
       await vi.waitFor(() => expect(store.getSnapshot().cards).toHaveLength(1))
       expect(store.getSnapshot().cards[0]?.surface.id).toBe('before')
 
-      // Event for another session must not trigger any RPC.
       harness.emitClientEvent(eventName, { sessionId: 'other-session', generation: 2, earliestSeq: 1 })
       await Promise.resolve()
       expect(harness.navigationCards).toHaveBeenCalledTimes(1)
       expect(store.getSnapshot().cards[0]?.surface.id).toBe('before')
 
-      // Event for current session drops cached cards and reloads from afterSeq: 0.
       rewritten = true
       harness.emitClientEvent(eventName, { sessionId: 's1', generation: 2, earliestSeq: 1 })
       await vi.waitFor(() => expect(store.getSnapshot().cards[0]?.surface.id).toBe('after'))
@@ -348,7 +339,6 @@ it('syncs on turn/end when attached mid-turn after a handoff wake or approval pa
     expect(harness.navigationCards).toHaveBeenCalledTimes(1)
     expect(store.getSnapshot().cards).toEqual([])
 
-    // Approval resume continues the in-flight turn from before attach; still syncs when it completes.
     harness.emitSessionEvent('turn/start', { turn: 2, trigger: 'approval-resume' }, 11)
     completed = true
     harness.emitSessionEvent('turn/end', { reason: 'completed' }, 14)
@@ -357,7 +347,6 @@ it('syncs on turn/end when attached mid-turn after a handoff wake or approval pa
     expect(harness.navigationCards).toHaveBeenLastCalledWith({ afterSeq: 10 })
     expect(store.getSnapshot().byTurn.get('turn:1')?.[0]?.surface.id).toBe('handoff-started')
 
-    // Subsequent ordinary turn without cards still makes 0 RPC calls.
     harness.emitSessionEvent('turn/start', { turn: 3, trigger: 'prompt' }, 15)
     harness.emitSessionEvent('turn/end', { reason: 'completed' }, 18)
     await Promise.resolve()

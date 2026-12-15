@@ -79,7 +79,6 @@ export function registerToolRecordReads(
   ep.register('_agnes/v1/session.navigationCards', async (params, c) => {
     const p = params as SessionNavigationCardsParams
     requireOwner('session.navigationCards', p.sessionId, c)
-    // The method schema bounds both values before a handler runs.
     const input = { afterSeq: p.afterSeq ?? 0, limit: p.limit ?? NAVIGATION_CARDS_DEFAULT_LIMIT }
     const session = cx.registry.require(p.sessionId).session as RecordReads
     const outcome = session.readNavigationCardsPage

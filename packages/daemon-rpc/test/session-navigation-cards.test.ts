@@ -135,13 +135,11 @@ describe('session.navigationCards', () => {
         session.ev('turn/end', { reason: 'completed', lastAssistantSeq: null }),
       ])
     ).seqs
-    // Turn 2 is aborted: its card must never appear.
     await session.append([
       session.ev('turn/start', { turn: 2, trigger: 'prompt' }),
       cardEvent(session, '@acme/reports', { kind: 'tool', toolUseId: 't2', callSeq: 2 }, makeCard('aborted')),
       session.ev('turn/end', { reason: 'aborted', lastAssistantSeq: null }),
     ])
-    // Turn 3 is still in progress when we read mid-turn.
     const mid = (
       await session.d.log.append(
         [
@@ -190,7 +188,6 @@ describe('session.navigationCards', () => {
       ],
     })
 
-    // Turn 3 now completes, and Turn 4 completes with cardC.
     const turn3End = (
       await session.d.log.append([session.ev('turn/end', { reason: 'completed', lastAssistantSeq: null })], {
         opState: { lane: 'main', data: null },
@@ -204,7 +201,6 @@ describe('session.navigationCards', () => {
       ])
     ).seqs
 
-    // Incremental read from first.upto catches Turn 3 (completed after first.upto) and Turn 4.
     const incremental = await readAllPages(ep, sessionId, first.upto, 1)
     expect(incremental.pages).toHaveLength(2)
     expect(incremental.pages[0]?.nextAfterSeq).toBe(turn3End)
@@ -246,7 +242,6 @@ describe('session.navigationCards', () => {
       await rpc(ep, '_agnes/v1/session.navigationCards', { sessionId, afterSeq: session.lastSeq + 1 }),
     ).toMatchObject({ error: { data: { code: 'INVALID_PARAMS', reason: 'after-seq-out-of-range' } } })
 
-    // A single completed turn with 2 cards cannot be split across limit: 1.
     await session.append([
       session.ev('turn/start', { turn: 1, trigger: 'prompt' }),
       cardEvent(session, '@acme/reports', { kind: 'tool', toolUseId: 'a', callSeq: 1 }, makeCard('one')),

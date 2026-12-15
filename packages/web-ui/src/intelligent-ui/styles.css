@@ -2305,7 +2305,6 @@
     padding-block: var(--s4);
   }
 
-  /* Clickable completed-turn navigation card wrapping a read-only detail-card. */
   .agnes-navigation-card {
     position: relative;
     cursor: pointer;

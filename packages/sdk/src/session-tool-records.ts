@@ -128,12 +128,6 @@ export function navigationCardsParams(
   }
 }
 
-/**
- * A navigation-cards page must continue the request: completed turns after `afterSeq` in ascending
- * `completedSeq` order (strictly increasing `seq` within the same completed turn) and no later than
- * `upto`, at most `limit` items, valid card payloads, and a continuation only at the end of a
- * non-empty page that advances past `afterSeq`.
- */
 export function checkNavigationCardsPage(
   params: SessionNavigationCardsParams,
   page: SessionNavigationCardsResult,

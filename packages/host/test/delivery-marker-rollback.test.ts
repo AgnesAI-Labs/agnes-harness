@@ -155,7 +155,6 @@ it('handles 20+ navigation cards alongside ui_render without triggering open-sur
   const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'agh-nav-cards-host-')))
   const baseDir = fileURLToPath(new URL('../../base', import.meta.url))
   const scripts = [
-    // Turn 1: emit 12 cards via plugin tool (plus wake-0 = 13 cards).
     [
       ...Array.from({ length: 12 }, (_, i) => ({
         type: 'toolcall_end' as const,
@@ -165,7 +164,6 @@ it('handles 20+ navigation cards alongside ui_render without triggering open-sur
       { type: 'done' as const, reason: 'toolUse' as const },
     ],
     say('Turn 1 complete.'),
-    // Turn 2: emit 10 more navigation cards (23 total > 16 liveSurfaces cap), then open and close a ui_render surface.
     [
       ...Array.from({ length: 10 }, (_, i) => ({
         type: 'toolcall_end' as const,
@@ -277,7 +275,6 @@ it('handles 20+ navigation cards alongside ui_render without triggering open-sur
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
 
-    // 1 wake card + 12 + 10 tool cards = 23 navigation cards (> 16 liveSurfaces cap).
     const cards = await projectNavigationCards((q) => session.scan(q), {
       lane: 'main',
       afterSeq: 0,
@@ -285,7 +282,6 @@ it('handles 20+ navigation cards alongside ui_render without triggering open-sur
     })
     expect(cards).toHaveLength(23)
 
-    // Closed inbox and user/message rows remain valid under pre-marker schemas.
     const closedRows = await session.scan({ type: ['inbox', 'user/message'], limit: 100 })
     for (const row of closedRows)
       expect(
@@ -293,7 +289,6 @@ it('handles 20+ navigation cards alongside ui_render without triggering open-sur
         `${row.type} #${row.seq}`,
       ).toEqual([])
 
-    // Model prompts never receive navigationCard payloads.
     for (const call of provider.calls) {
       const wire = JSON.stringify(call)
       expect(wire).not.toContain('navigationCard')
@@ -301,7 +296,6 @@ it('handles 20+ navigation cards alongside ui_render without triggering open-sur
       expect(wire).not.toContain('Open wake-0')
     }
 
-    // All 23 navigation cards do not occupy intelligent-ui liveSurfaces or trip assertMigrationSettled.
     const live = await session.intelligentUi?.read({ sessionId: session.key }, signal)
     expect(live?.surfaces).toEqual([])
     const closedPanel = await session.intelligentUi?.read(

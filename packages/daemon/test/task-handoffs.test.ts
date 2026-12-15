@@ -673,8 +673,6 @@ it('attributes wake navigationCard from locked handoff proof or producerPackageI
     },
   } as unknown as Parameters<typeof createSupervisorProfileServices>[0]
   const services = createSupervisorProfileServices(baseInput)
-  // Direct handoff-wakes delivery harness with a stub wakeBindings to cover legacy bindings missing producerPackageId
-  // without weakening service-worker.ts producer authority checks.
   const directDelivery = createBoundWakeDelivery(baseInput, {
     read: async () => makeBinding(),
     resolve: async () => ({ binding: makeBinding(), active: true }),
@@ -706,7 +704,6 @@ it('attributes wake navigationCard from locked handoff proof or producerPackageI
   })
   const signal = new AbortController().signal
 
-  // 1. Regular bound wake with valid producerPackageId forwards trusted packageId + card.
   bindingOverrides = { producerPackageId: '@sample/tasks' }
   await expect(services.boundWake(makeJob('wake:trusted'), signal)).resolves.toEqual({
     reason: 'delivered',
@@ -717,8 +714,6 @@ it('attributes wake navigationCard from locked handoff proof or producerPackageI
     navigationCard: { packageId: '@sample/tasks', card },
   })
 
-  // 2. Missing producerPackageId is still refused by service-worker producer authority, and when a
-  // legacy/stub binding reaches handoff-wakes directly it drops the card without guessing producerOwner.
   bindingOverrides = {}
   await expect(services.boundWake(makeJob('wake:missing-pkg-auth'), signal)).resolves.toEqual({
     reason: 'refused',
@@ -732,7 +727,6 @@ it('attributes wake navigationCard from locked handoff proof or producerPackageI
   expect(delivered[1]).toMatchObject({ commandId: 'wake:missing-pkg' })
   expect(delivered[1]).not.toHaveProperty('navigationCard')
 
-  // 3. Rejected wake never calls deliverSystemInput and emits no card.
   owned = false
   bindingOverrides = { producerPackageId: '@sample/tasks' }
   await expect(services.boundWake(makeJob('wake:rejected'), signal)).resolves.toEqual({
@@ -741,7 +735,6 @@ it('attributes wake navigationCard from locked handoff proof or producerPackageI
   })
   expect(delivered).toHaveLength(2)
 
-  // 4. Handoff wake attributes lockedHandoff.proof.packageId through the real handoff delivery path.
   await fixture(async ({ directory, engine, jobs }) => {
     const input = await inputFixture(directory, engine())
     try {

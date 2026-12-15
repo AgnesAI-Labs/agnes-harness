@@ -11,7 +11,7 @@ import type { PlannedCall } from './tools.js'
 
 const MCP_OWNER_PATTERN = /^agnes\/mcp-[a-z0-9-]+-[a-f0-9]{8}$/
 
-export type ExtractedToolNavigationCard =
+export type ToolNavigationCardSnapshot =
   | { readonly present: false }
   | { readonly present: true; readonly parsed: NavigationCardParseResult }
 
@@ -24,11 +24,7 @@ function isMcpToolDef(def: RegisteredTool): boolean {
   )
 }
 
-/**
- * Inspect, validate, and clone `result.details.navigationCard` BEFORE `afterToolResult` hooks run.
- * Cloning the validated payload ensures hooks can neither forge nor mutate a captured card in place.
- */
-export function extractRawToolNavigationCard(result: ToolResult): ExtractedToolNavigationCard {
+export function snapshotToolNavigationCard(result: ToolResult): ToolNavigationCardSnapshot {
   try {
     const details = result.details
     if (details === null || typeof details !== 'object' || Array.isArray(details)) return { present: false }
@@ -54,85 +50,25 @@ export function extractRawToolNavigationCard(result: ToolResult): ExtractedToolN
   }
 }
 
-export type ToolNavigationCardCapture = {
-  readonly session: SessionImpl
-  readonly def: RegisteredTool
-  readonly call: Pick<PlannedCall, 'toolUseId' | 'name' | 'argsSeq'>
-  readonly raw: ExtractedToolNavigationCard
-  readonly failed: boolean
-  readonly cancelled: boolean
-  readonly deferred: string | undefined
-  readonly settledDispatchPhase: 'may_have_sent' | 'responded'
-  readonly rawResult: ToolResult
-  readonly recordedResult: ToolResult
-}
-
-/** Build the optional `x/core/turn-navigation-card` side-row for an eligible trusted plugin tool call. */
-export function toolNavigationCardEvent(input: ToolNavigationCardCapture): EventInput | undefined {
-  const {
-    session,
-    def,
-    call,
-    raw,
-    failed,
-    cancelled,
-    deferred,
-    settledDispatchPhase,
-    rawResult,
-    recordedResult,
-  } = input
-  if (!raw.present) return undefined
-  if (
-    failed ||
-    cancelled ||
-    deferred !== undefined ||
-    settledDispatchPhase !== 'responded' ||
-    rawResult.isError === true ||
-    recordedResult.isError === true
-  )
-    return undefined
-  if (
-    def.source.trust !== 'trusted' ||
-    isMcpToolDef(def) ||
-    !isValidNavigationCardPackageId(def.packageIdentity)
-  )
-    return undefined
-  if (!raw.parsed.ok) {
-    session.d.logger.debug('ignored invalid tool navigation card', {
-      tool: call.name,
-      toolUseId: call.toolUseId,
-      packageId: def.packageIdentity,
-      reason: raw.parsed.reason,
-    })
-    return undefined
-  }
-  return turnNavigationCardEvent(session.d.actor, session.lane, {
-    packageId: def.packageIdentity,
-    source: { kind: 'tool', toolUseId: call.toolUseId, callSeq: call.argsSeq },
-    card: raw.parsed.value,
-  })
-}
-
-/** Concise batch helper for `approveAndExecute` after success/dispatch gates have already been checked. */
 export function toolNavigationCardRows(
   session: SessionImpl,
   def: RegisteredTool,
   call: Pick<PlannedCall, 'toolUseId' | 'name' | 'argsSeq'>,
-  raw: ExtractedToolNavigationCard,
+  snapshot: ToolNavigationCardSnapshot,
 ): EventInput[] {
-  if (!raw.present) return []
+  if (!snapshot.present) return []
   if (
     def.source.trust !== 'trusted' ||
     isMcpToolDef(def) ||
     !isValidNavigationCardPackageId(def.packageIdentity)
   )
     return []
-  if (!raw.parsed.ok) {
+  if (!snapshot.parsed.ok) {
     session.d.logger.debug('ignored invalid tool navigation card', {
       tool: call.name,
       toolUseId: call.toolUseId,
       packageId: def.packageIdentity,
-      reason: raw.parsed.reason,
+      reason: snapshot.parsed.reason,
     })
     return []
   }
@@ -140,7 +76,7 @@ export function toolNavigationCardRows(
     turnNavigationCardEvent(session.d.actor, session.lane, {
       packageId: def.packageIdentity,
       source: { kind: 'tool', toolUseId: call.toolUseId, callSeq: call.argsSeq },
-      card: raw.parsed.value,
+      card: snapshot.parsed.value,
     }),
   ]
 }

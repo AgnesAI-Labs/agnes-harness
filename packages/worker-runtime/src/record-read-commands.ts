@@ -3,7 +3,6 @@ import { readDeliverablesPage } from './deliverables.js'
 import { readNavigationCardsPage } from './navigation-cards.js'
 import { readToolDetailPage } from './tool-detail.js'
 
-/** Bounded ledger record read commands answered inside the worker that holds the ledger. */
 export const RECORD_READ_COMMANDS = {
   readToolDetail: true,
   readDeliverables: true,

@@ -23,11 +23,6 @@ export type EnqueueMsg = {
    * queueing nor what the model reads. Never from RPC payloads.
    */
   deliveredBy?: InputDeliverer
-  /**
-   * Backend-owned navigation card attached to a bound wake input. Stored beside the inbox item in an
-   * ignorable `x/core/inbox-navigation-card` row and promoted to `x/core/turn-navigation-card` when a
-   * turn claims the item; never written inside `inbox`, `user/message`, or `SystemInput.data`.
-   */
   navigationCard?: { packageId: string; card: NavigationCardPayload }
   /** Replaces `budget.per_request_cap` for the one next turn opened by this inbox item. The value
    * is ledger-bound to the item and turn, so worker recovery cannot lose or leak it. */
