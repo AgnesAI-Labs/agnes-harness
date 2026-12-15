@@ -96,6 +96,7 @@ import {
   previewRetained,
   requireBoundModels,
   selectedModels,
+  withBoundChoices,
 } from './configuration-model-preferences.js'
 import {
   MAX_MODELS,
@@ -862,7 +863,11 @@ export function createConfigurationService(
         list: () => list(parsed.entry.api, baseUrl, key),
       })
       return input.includeRetainedModels && sameConnection && accountRow
-        ? previewRetained(result, accountRow, dynamic.publishedIds(scope))
+        ? previewRetained(
+            result,
+            withBoundChoices(accountRow, state?.modelSlots),
+            dynamic.publishedIds(scope),
+          )
         : result
     }
     const probed = await list(parsed.entry.api, baseUrl, key)
@@ -1031,7 +1036,7 @@ export function createConfigurationService(
       input,
       result.models,
       compatible.declaresModels(entry),
-      prior,
+      isDynamic && prior ? withBoundChoices(prior, current?.modelSlots) : prior,
       visibleIds,
       isDynamic,
     )

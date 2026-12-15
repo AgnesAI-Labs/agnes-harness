@@ -166,6 +166,19 @@ function legacyCatalogue(input: ConfigSaveInput, models: ConfigModel[], existing
   return { ...preferences, models: selectedModels(updated, preferences) }
 }
 
+// Automatic catalogues can publish and bind a model between two account saves.
+// A saved slot proves prior selection on this route, never live availability.
+export function withBoundChoices(account: Account & { route: string }, slots?: AuxiliaryModelSlots): Account {
+  if (account.modelSelection || !slots) return account
+  const missing = new Set<string>()
+  for (const target of Object.values(slots)) {
+    if (target?.route === account.route && !account.models.some((model) => model.id === target.model))
+      missing.add(target.model)
+  }
+  if (!missing.size) return account
+  return { ...account, models: [...account.models, ...Array.from(missing, (id) => ({ id, name: id }))] }
+}
+
 // Only an existing selection on this connection can outlive a verified omission.
 // Older writers may have retained just the chosen ID and its sparse overrides.
 function retainedChoices(account: Account, offered: Set<string>) {

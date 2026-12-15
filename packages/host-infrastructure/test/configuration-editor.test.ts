@@ -358,6 +358,51 @@ it('rejects an oversized legacy merge without corrupting the last readable revis
   expect(snapshot.accounts?.[0]?.networkTimeouts).toBeUndefined()
 })
 
+it.each(['legacy', 'current', 'stale'])(
+  'retains a newly bound model after delisting on a %s edit',
+  async (client) => {
+    const { open, data } = await setup()
+    const svc = open()
+    await svc.save({ ...dynamic, apiKey: 'fixture' })
+    data.push({ id: 'third' })
+    await svc.test(dynamic)
+    expect((await svc.get()).accounts?.[0]?.models.map((m) => m.id)).toContain('third')
+    const target = { route: 'account-dynamic', model: 'third' }
+    await svc.saveModelSlots({ revision: 1, slots: { fast: target } })
+    data.pop()
+    await svc.test(dynamic)
+    const fields = { ...dynamic, modelSelection: ['chat', 'other'], models: [] }
+    expect((await svc.test(preview)).retainedModels).toMatchObject([{ id: 'third' }])
+    await expect(svc.save({ ...fields, removedModelIds: ['third'] })).rejects.toMatchObject({
+      code: 'CONFIG_MODEL_UNAVAILABLE',
+    })
+    await expect(svc.save({ ...fields, ...unchanged, apiKey: 'rotated' })).rejects.toMatchObject({
+      code: 'CONFIG_MODEL_UNAVAILABLE',
+    })
+    const edit =
+      client === 'legacy'
+        ? dynamic
+        : {
+            ...fields,
+            ...unchanged,
+            modelSelection: client === 'stale' ? ['chat', 'other', 'third'] : fields.modelSelection,
+          }
+    await svc.save({ ...edit, label: 'Renamed' })
+    const cold = open()
+    expect((await cold.modelSlots()).slots.fast).toEqual(target)
+    expect((await cold.profileInput()).provider?.routes?.[0]?.models?.map((m) => m.id)).toEqual([
+      'chat',
+      'other',
+    ])
+    await expect(cold.save({ ...fields, removedModelIds: ['third'] })).rejects.toMatchObject({
+      code: 'CONFIG_MODEL_UNAVAILABLE',
+    })
+    data.push({ id: 'third' })
+    await cold.test(dynamic)
+    expect((await cold.profileInput()).provider?.routes?.[0]?.models?.map((m) => m.id)).toContain('third')
+  },
+)
+
 it('keeps legacy accounts following the catalogue until an explicit membership edit', async () => {
   const { open, data } = await setup()
   const svc = open()
