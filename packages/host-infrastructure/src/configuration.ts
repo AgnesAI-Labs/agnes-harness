@@ -98,6 +98,7 @@ import {
   selectedModels,
 } from './configuration-model-preferences.js'
 import {
+  MAX_MODELS,
   type ModelRole,
   readModelConfiguration,
   writeModelConfiguration,
@@ -238,7 +239,6 @@ function legacyAccount(id: string): string {
 }
 
 const LOCK_FILE = 'configuration-lock.sqlite'
-const MAX_MODELS = 4096
 const PROFILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const MODEL = /^[^\p{Cc}\p{Z}\s]{1,256}$/u
 const SAFE_TEXT = /^[^\p{Cc}]*$/u

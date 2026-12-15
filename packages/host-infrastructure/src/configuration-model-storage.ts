@@ -12,7 +12,7 @@ type State = {
   revision: number
   accounts: ({ id: string; accountId: string; models: ConfigModel[] } & Preferences)[]
 }
-const MAX_MODELS = 4096
+export const MAX_MODELS = 4096
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const sidePath = (path: string, revision: number) => path + '.models-' + (revision % 2)
@@ -76,6 +76,8 @@ function takeReasoning(row: ConfigModel) {
 // configuration.json commits both files. Failed writes leave the preceding pair readable.
 export async function writeModelConfiguration(path: string, state: State, modelRole: ModelRole) {
   const invalid = () => new ConfigurationError('CONFIG_INVALID_INPUT')
+  // The merged list can exceed the decoder limit even when each source fits.
+  if (state.accounts.some(({ models }) => !models.length || models.length > MAX_MODELS)) throw invalid()
   if (Buffer.byteLength(JSON.stringify(state)) + 1 > MAX_CONFIG_BYTES) throw invalid()
   const extras: {
     account: string

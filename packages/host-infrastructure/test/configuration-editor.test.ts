@@ -342,6 +342,22 @@ it.each(['fast', 'verifier'] as const)(
   },
 )
 
+it('rejects an oversized legacy merge without corrupting the last readable revision', async () => {
+  const { open, data } = await setup()
+  data.push(...Array.from({ length: 4094 }, (_, i) => ({ id: 'model-' + i })))
+  const svc = open()
+  await svc.save({ ...dynamic, apiKey: 'fixture' })
+  data.pop()
+  data.push({ id: 'replacement' })
+  await expect(svc.save({ ...dynamic, networkTimeouts: { requestMs: 90000 } })).rejects.toMatchObject({
+    code: 'CONFIG_INVALID_INPUT',
+  })
+  const snapshot = await open().get()
+  expect(snapshot.revision).toBe(1)
+  expect(snapshot.accounts?.[0]?.models).toHaveLength(4096)
+  expect(snapshot.accounts?.[0]?.networkTimeouts).toBeUndefined()
+})
+
 it('keeps legacy accounts following the catalogue until an explicit membership edit', async () => {
   const { open, data } = await setup()
   const svc = open()
