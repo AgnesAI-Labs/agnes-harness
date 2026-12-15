@@ -223,7 +223,8 @@ export function prepareModels(
         throw invalid()
       if (patch.input && patch.inputUserOverride !== false) next.inputUserOverride = true
       overrides.set(model.id, mergeOverride(saved, patch))
-      return checkEditorModel(next)
+      // Explicit settings were checked above. A capacity-only patch can invalidate an inherited budget.
+      return checkEditorModel(revalidateDefaults(next, next.defaultSettings))
     })
   // Keep preferences for temporarily unavailable models, but not for an explicit removal.
   for (const model of models) if (!selected.has(model.id)) overrides.delete(model.id)

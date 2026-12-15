@@ -177,6 +177,31 @@ it('keeps explicit dynamic selections and preferences through refresh, restart a
   })
 })
 
+it('drops only a hidden budget that no longer fits after a capacity edit', async () => {
+  const { open, data } = await setup()
+  data[0] = { ...data[0], thinking_level_map: mapping }
+  const service = open()
+  const defaults = { contextWindow: 24000, thinking: 'high' as const }
+  await service.save({ ...dynamic, apiKey: 'fixture', defaultSettings: defaults })
+  const resize = (contextWindow: number) =>
+    service.save({
+      ...dynamic,
+      modelSelection: ['chat'],
+      models: [{ id: 'chat', name: 'Chat', contextWindow }],
+    })
+  expect((await resize(28000)).accounts?.[0]?.models[0]?.defaultSettings).toEqual(defaults)
+  await resize(16000)
+  const cold = open()
+  for (const model of [
+    (await cold.get()).accounts?.[0]?.models[0],
+    (await cold.profileInput()).provider?.routes?.[0]?.models?.[0],
+  ]) {
+    expect(model).toMatchObject({ contextWindow: 16000, maxTokens: 8192 })
+    expect(model?.defaultSettings).toEqual({ thinking: 'high' })
+  }
+  expect((await resize(32000)).accounts?.[0]?.models[0]?.defaultSettings).toEqual({ thinking: 'high' })
+})
+
 it.each([
   [['contextWindow'], 128000, 4096],
   [['maxTokens'], 64000, 8192],
