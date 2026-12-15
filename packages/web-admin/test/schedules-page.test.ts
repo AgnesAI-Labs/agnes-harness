@@ -464,9 +464,11 @@ it('creates a reminder on the session the user came from', async () => {
 })
 
 it('words a refused save by its code', async () => {
-  const daemon = api([], {
-    upsert: vi.fn(async () => Promise.reject({ data: { code: 'workspace_missing' } })),
-  })
+  const upsert = vi
+    .fn()
+    .mockRejectedValueOnce({ data: { code: 'workspace_missing' } })
+    .mockRejectedValueOnce({ data: { code: 'not_future' } })
+  const daemon = api([], { upsert })
   const host = await mount(createElement(SchedulesPage, { api: daemon, t }))
   await click('schedules-new', host)
   await act(async () => {
@@ -482,6 +484,17 @@ it('words a refused save by its code', async () => {
   expect(document.querySelector('[data-testid="schedules-form-error"] .agh-banner-copy')?.textContent).toBe(
     ux('reason.workspace_missing'),
   )
+  await click('schedules-kind-once')
+  await act(async () => fill('schedules-when', '2026-12-09T17:48'))
+  expect(document.querySelector('[data-testid="schedules-form-error"]')?.textContent).toContain(
+    ux('reason.workspace_missing'),
+  )
+  await submit()
+  expect(document.querySelector('[data-testid="schedules-form-error"]')?.textContent).toContain(
+    ux('reason.not_future'),
+  )
+  await act(async () => fill('schedules-when', '2026-12-09T17:55'))
+  expect(document.querySelector('[data-testid="schedules-form-error"]')).toBeNull()
 })
 
 it('lists where each task runs, filters by target, and links a session target', async () => {
@@ -953,6 +966,24 @@ it('keeps a period of seconds exact instead of rounding it to minutes (F03)', ()
   expect(every(120)).toMatchObject({ every: '2', unit: 'minutes' })
   expect(selectorOf(every(7200))).toEqual({ every_seconds: 7200 })
   expect(MIN_EVERY_SECONDS).toBe(60)
+})
+
+it('previews an interval from the current minute even after the list or editor was left open', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  try {
+    vi.setSystemTime(new Date(2026, 11, 9, 17, 24, 30))
+    await mount(createElement(SchedulesPage, { api: api(), t }))
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
+    await click('schedules-new')
+    await click('schedules-kind-every')
+    await act(async () => fill('schedules-when', '10'))
+    const preview = () => document.querySelector('[data-testid="schedules-preview"]')?.textContent
+    expect(preview()).toContain('17:39')
+    await act(async () => vi.advanceTimersByTimeAsync(30_000))
+    expect(preview()).toContain('17:40')
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('says the shortest period instead of saving one the service refuses (F03)', async () => {

@@ -458,10 +458,18 @@ export function createComposerController(
       queue: {
         items:
           context.current && context.projection?.sessionId === context.current.id
-            ? (context.projection.pendingInputs ?? []).map((item) => {
+            ? (context.projection.pendingInputs ?? []).flatMap((item, index) => {
                 const pending = context.sessionControls?.value.pending.find(
                   (candidate) => candidate.itemId === item.itemId,
                 )
+                // The first prompt reaches the inbox before turn/start and may precede its controls.
+                if (
+                  initialSubmissionPending &&
+                  !lastTurn &&
+                  index === 0 &&
+                  (!pending || pending.kind === 'prompt')
+                )
+                  return []
                 return {
                   ...item,
                   ...(pending?.kind ? { kind: pending.kind } : {}),

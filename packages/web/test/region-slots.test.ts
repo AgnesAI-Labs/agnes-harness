@@ -29,6 +29,7 @@ import {
   TRACE_SLOT,
   TRANSCRIPT_SLOT,
 } from '../src/region-slots.js'
+import { sidebarGrouping } from '../src/sidebar-grouping.js'
 import { zhLocaleService } from './helpers/locale.js'
 
 // A slot change commits in a few milliseconds, but a loaded runner has taken longer than the fixed
@@ -364,7 +365,23 @@ describe('migrated sidebar region', () => {
         expect(panel.querySelector('[data-section="workspaces"]')).toBeTruthy()
         expect(sidebar.querySelector('.sidebar-section-heading')).toBeNull()
       }, committed)
+      sidebarGrouping.setGrouping('list')
+      await vi.waitFor(() => {
+        const panel = getByRole(sidebar, 'tabpanel')
+        expect(panel.querySelector('[data-testid="session-inventory"]')).toBeTruthy()
+        expect(panel.querySelector('#workspace-add')).toBeTruthy()
+        expect(panel.querySelector('#session-view')).toBeTruthy()
+      }, committed)
+      sidebar.querySelector<HTMLButtonElement>('#session-view')?.click()
+      const grouped = await vi.waitFor(() => {
+        const item = document.querySelector<HTMLElement>('[data-testid="session-view-group-workspace"]')
+        if (!item) throw new Error('missing workspace view option')
+        return item
+      }, committed)
+      grouped.click()
+      await vi.waitFor(() => expect(sidebar.querySelector('[data-section="workspaces"]')).toBeTruthy())
     } finally {
+      sidebarGrouping.reset()
       unregister()
       localSidebarProjection.publish(undefined)
     }

@@ -231,7 +231,7 @@ export function SchedulesPage({
   const loading = list.loading
   // Failures of an action the reader took; a failed read shows where the list is.
   const [error, setError] = useState<unknown>()
-  const [formError, setFormError] = useState<string>()
+  const [formError, setFormError] = useState<unknown>()
   const setNotice = (message: string | undefined) => {
     if (message) reportSuccess('schedules', message)
   }
@@ -351,13 +351,13 @@ export function SchedulesPage({
       })) as { id?: string; code?: string; updated?: boolean }
       if (!request.isCurrent()) return
       if (result.updated === false) {
-        setFormError(failureText(result, ux, t))
+        setFormError(result)
         return
       }
       setNotice(t(editing ? 'schedulesSaved' : 'schedulesCreated'))
       nav.back()
     } catch (reason) {
-      if (request.isCurrent()) setFormError(failureText(reason, ux, t))
+      if (request.isCurrent()) setFormError(reason)
       return
     } finally {
       if (request.isCurrent()) setSaving(false)
@@ -506,12 +506,19 @@ export function SchedulesPage({
         pageId={formOpen && top ? top : schedulePageId(undefined)}
         editing={!!editing}
         draft={draft}
-        onDraft={setDraft}
+        onDraft={(next) => {
+          if (
+            codeOf(formError) === 'not_future' &&
+            (next.at !== draft.at || next.frequency !== draft.frequency)
+          )
+            setFormError(undefined)
+          setDraft(next)
+        }}
         choices={choices}
         workspaces={workspaces}
         sessions={sessions}
         busy={saving}
-        error={formError}
+        error={formError === undefined ? undefined : failureText(formError, ux, t)}
         t={t}
         ux={ux}
         onCancel={nav.back}
