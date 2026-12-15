@@ -337,8 +337,9 @@ it('names each model by its account and display name, and picks through the them
   expect(trigger.getAttribute('role')).toBe('combobox')
   await act(async () => trigger.click())
   const option = document.querySelector<HTMLElement>(
-    '#model-slot-fast-listbox [role=option][title="deepseek-v4-flash"]',
+    '#model-slot-fast-listbox [role=option][title$="deepseek-v4-flash"]',
   )
+  expect(option?.title).toBe('DeepSeek · DeepSeek V4.1 Flash\ndeepseek-v4-flash')
   expect(option?.textContent).toContain('DeepSeek · DeepSeek V4.1 Flash')
   await act(async () => option?.click())
   expect(state.slots.fast).toEqual({ route, model: 'deepseek-v4-flash' })

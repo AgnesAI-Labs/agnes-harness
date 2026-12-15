@@ -23,10 +23,13 @@ test('keeps model search and the selected row reachable below desktop chrome and
         id: 'Demo/vendor/very-long-model-name-with-a-common-prefix-variant-' + i,
         label: 'Demo', route: 'demo', contextWindow: 128000
       }))
+      const secondAccount = Array.from({length: 16}, (_, i) => ({
+        id: 'other-model-' + i, label: 'Other', route: 'other', contextWindow: 128000
+      }))
       const root = createRegionRenderer(document.querySelector('#mount'))
       root.render(<ModelPickerControl t={zhT}
         state={{accessibleName: 'Model', disabled: false, pending: false, label: options[39].id,
-          options, selected: options[39], settings: {capacity: 128000}}}
+          options: [...options, ...secondAccount], selected: options[39], settings: {capacity: 128000}}}
         onSettingsChange={async () => true} onSelect={async () => true} onError={console.error}/>)
       root.flush()
 
@@ -65,7 +68,35 @@ test('keeps model search and the selected row reachable below desktop chrome and
   await page.locator('#model').click()
   const menu = page.locator('.model-picker-surface')
   const search = menu.getByRole('combobox')
+  const list = menu.getByRole('listbox')
+  const counts = list.locator('.model-picker-group-count')
+  const expectPinned = async (account: string) => {
+    const heading = list.getByRole('group', { name: account }).locator('.model-picker-group-header')
+    await expect(heading).toHaveCSS('height', '32px')
+    const label = await heading.locator('.model-picker-group-title').boundingBox()
+    const count = await heading.locator('.model-picker-group-count').boundingBox()
+    if (!label || !count) throw new Error('Missing account name or model count')
+    const gap = count.x - (label.x + label.width)
+    expect(gap).toBeGreaterThan(0)
+    expect(gap).toBeLessThanOrEqual(8)
+    await expect
+      .poll(async () => {
+        const box = await list.boundingBox()
+        const title = await heading.boundingBox()
+        const active = await list.locator('[data-active="true"]').boundingBox()
+        return (
+          !!box &&
+          !!title &&
+          !!active &&
+          Math.abs(title.y - box.y) < 1 &&
+          active.y >= title.y + title.height - 1 &&
+          active.y + active.height <= box.y + box.height + 1
+        )
+      })
+      .toBe(true)
+  }
   await expect(search).toBeFocused()
+  await expect(counts).toHaveText(['40', '16'])
   for (const viewport of [
     { width: 1074, height: 746 },
     { width: 375, height: 520 },
@@ -88,15 +119,47 @@ test('keeps model search and the selected row reachable below desktop chrome and
     if (viewport.height < 400) {
       await expect(menu.getByRole('button', { name: '本会话' })).toBeInViewport({ ratio: 1 })
     }
+    const selected = menu.getByRole('option', { selected: true })
+    await expect(selected).toBeInViewport({ ratio: 0.99 })
+    const icon = await menu.locator('.model-picker-search svg').boundingBox()
+    const field = await search.boundingBox()
+    const row = await selected.boundingBox()
+    if (!icon || !field || !row) throw new Error('Search field, icon or selected model is missing')
+    expect(field.x).toBeCloseTo(row.x)
+    expect(field.width).toBeCloseTo(row.width)
+    expect(icon.x).toBeGreaterThan(field.x)
+    expect(icon.y + icon.height / 2).toBeCloseTo(field.y + field.height / 2)
+    const inset = await search.evaluate((el) => parseFloat(getComputedStyle(el).paddingInlineStart))
+    expect(field.x + inset).toBeGreaterThan(icon.x + icon.width)
+    await search.blur()
+    await page.mouse.click(icon.x + icon.width / 2, icon.y + icon.height / 2)
+    await expect(search).toBeFocused()
     await search.click({ trial: true })
-    await expect(menu.getByRole('option', { selected: true })).toBeInViewport({ ratio: 0.99 })
+    await expect(selected).toHaveCSS('height', '40px')
+    const name = selected.locator('.model-picker-model')
+    await expect(name).toHaveCSS('text-overflow', 'ellipsis')
+    await expect(name).toHaveCSS('white-space', 'nowrap')
+    expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+    await expect(selected.locator('.model-picker-capacity')).toHaveText('128K')
+    if (viewport.width === 1074) await expect(menu).toHaveCSS('width', '440px')
+    await expectPinned('Demo')
   }
+  // A short list exposes rows hidden behind the sticky header when navigating upward.
+  await page.locator('html').evaluate((el) => el.classList.add('dark'))
+  for (let i = 0; i < 4; i++) await search.press('ArrowDown')
+  await expectPinned('Other')
+  for (let i = 0; i < 4; i++) await search.press('ArrowUp')
+  await expectPinned('Demo')
   await menu.getByRole('button', { name: '本会话' }).click()
   await menu.locator('#model-picker-context').click()
   await menu.locator('.model-picker-back').click()
   await menu.getByRole('button', { name: '本会话' }).click()
+  await search.fill('-1')
+  await expect(counts).toHaveText(['11', '7'])
   await search.fill('variant-38')
+  await expect(counts).toHaveText(['1'])
   await expect(menu.getByRole('option')).toHaveCount(1)
+  await menu.getByRole('option').hover()
   await expect(menu.getByRole('option')).toHaveAttribute('title', /^Demo\/vendor\/.*variant-38$/)
   await expect(menu.locator('.model-picker-model')).toHaveText(/^vendor\/.*variant-38$/)
   await search.press('Enter')
@@ -111,6 +174,7 @@ test('keeps model search and the selected row reachable below desktop chrome and
   await fieldTrigger.click()
   await search.fill('shared')
   await expect(menu.getByRole('option')).toHaveCount(3)
+  await expect(menu.getByRole('option').first()).toHaveAttribute('title', 'Alpha\nshared')
   await search.press('ArrowDown')
   await search.press('Enter')
   await expect(dialog.locator('#field')).toHaveValue('second')

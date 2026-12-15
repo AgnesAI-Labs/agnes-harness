@@ -34,6 +34,11 @@ function displayName(option: ModelOption) {
   return prefix && name.startsWith(prefix) && name.length > prefix.length ? name.slice(prefix.length) : name
 }
 
+function modelTitle(option: ModelOption) {
+  const name = option.name?.trim() || option.id
+  return option.id && !name.includes(option.id) ? `${name}\n${option.id}` : name
+}
+
 export function ModelSelect<T extends ModelOption>({
   anchor,
   label,
@@ -104,9 +109,12 @@ export function ModelSelect<T extends ModelOption>({
     const reveal = () => {
       const item = list.ownerDocument.getElementById(activeId)
       if (!item) return
-      const bounds = list.getBoundingClientRect(),
-        row = item.getBoundingClientRect()
-      if (row.top < bounds.top) list.scrollTop += row.top - bounds.top
+      const bounds = list.getBoundingClientRect()
+      const row = item.getBoundingClientRect()
+      // When moving up across accounts, reserve space for the incoming sticky header.
+      const header = item.parentElement?.querySelector<HTMLElement>('.model-picker-group-header')
+      const top = bounds.top + (header?.offsetHeight ?? 0)
+      if (row.top < top) list.scrollTop += row.top - top
       else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom
     }
     reveal()
@@ -167,7 +175,7 @@ export function ModelSelect<T extends ModelOption>({
     >
       <div className="model-picker-body" hidden={session?.detail}>
         {searchable ? (
-          <div className="model-picker-search">
+          <div className="model-picker-search agh-search-bar-field">
             <Icon name="search" />
             <SettingsInput
               ref={search}
@@ -215,9 +223,10 @@ export function ModelSelect<T extends ModelOption>({
               className="model-picker-group"
             >
               {!group.label || (session && !showGroups) ? null : (
-                <p className="model-picker-group-title" aria-hidden="true">
-                  {group.label}
-                </p>
+                <div className="model-picker-group-header" aria-hidden="true" title={group.label}>
+                  <span className="model-picker-group-title">{group.label}</span>
+                  <span className="model-picker-group-count">{group.entries.length}</span>
+                </div>
               )}
               {group.entries.map(({ option, index }) => {
                 const selected = isSelected(option)
@@ -231,7 +240,7 @@ export function ModelSelect<T extends ModelOption>({
                     tabIndex={-1}
                     aria-selected={selected}
                     aria-disabled={busy || !!option.disabled}
-                    title={option.id || option.name}
+                    title={modelTitle(option)}
                     data-active={index === activeIndex}
                     onMouseMove={() => !option.disabled && setActive(index)}
                     onClick={() => select(option)}

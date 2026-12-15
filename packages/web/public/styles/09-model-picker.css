@@ -103,14 +103,11 @@
     flex: none;
   }
   .model-picker-search {
-    display: flex;
-    align-items: center;
-    gap: var(--s8);
-    padding: var(--s4) var(--s8);
+    padding-block: var(--s4);
   }
-  .model-picker-search input {
-    min-width: 0;
-    width: 100%;
+  .model-picker-search > input:focus-visible {
+    border-color: var(--agnes-action-indicator);
+    box-shadow: none;
   }
   .model-picker-list {
     flex: 1 1 auto;
@@ -124,10 +121,48 @@
   }
   .model-picker-group-title {
     margin: 0;
-    padding: var(--s8) var(--s12) var(--s4);
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
     font-weight: 600;
+  }
+  .model-picker-group + .model-picker-group::before {
+    content: "";
+    display: block;
+    margin: var(--s8) var(--s12) var(--s4);
+    border-top: 1px solid var(--agnes-line-primary);
+  }
+  .model-picker-group-header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    box-sizing: border-box;
+    height: var(--s32);
+    padding-inline: var(--s12);
+    background: var(--agnes-bg-popover);
+  }
+  .model-picker-group-header .model-picker-group-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .model-picker-group-count {
+    flex: none;
+    min-width: var(--s16);
+    padding-inline: var(--s4);
+    border-radius: var(--radius-pill);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--line-xs);
+    text-align: center;
+  }
+  .model-picker-section-head .model-picker-group-title {
+    padding: var(--s8) var(--s12) var(--s2);
   }
   .model-picker-section-head {
     display: flex;
@@ -150,6 +185,9 @@
     cursor: pointer;
     font-size: var(--font-size-sm);
   }
+  .model-picker-group-header ~ .model-picker-option {
+    padding-inline-start: var(--s20);
+  }
   .model-picker-option[data-active="true"] {
     color: var(--agnes-menu-active-text);
     background: var(--agnes-menu-active-bg);
@@ -166,10 +204,8 @@
   .model-picker-model {
     min-width: 0;
     overflow: hidden;
-    overflow-wrap: anywhere;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .model-picker-option[aria-disabled="true"] {
     color: var(--agnes-text-tertiary);
@@ -217,6 +253,8 @@
   .model-picker-nav {
     display: grid;
     grid-template-columns: 5.25rem minmax(0, 1fr) 1rem;
+    min-height: 2.25rem;
+    font-weight: var(--font-weight-regular);
   }
   :lang(en) .model-picker-nav {
     grid-template-columns: 8.5rem minmax(0, 1fr) 1rem;

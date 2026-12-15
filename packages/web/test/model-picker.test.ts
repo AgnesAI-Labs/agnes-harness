@@ -219,7 +219,7 @@ describe('model picker', () => {
     const { trigger, onSelect } = mountPicker({ options: [named], selected: undefined })
     await open(trigger)
     const entry = row('Full model name')
-    expect(entry.getAttribute('title')).toBe(currentModel.id)
+    expect(entry.getAttribute('title')).toBe(`${named.name}\n${currentModel.id}`)
     entry.click()
     await vi.waitFor(() => expect(onSelect).toHaveBeenCalledWith(named))
     expect(named.id).toBe(currentModel.id)
