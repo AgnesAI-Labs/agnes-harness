@@ -41,8 +41,8 @@ test('edits account models inline and confirms discovery inside the settings dia
             verified:true, models:[...models.slice(1,-1), {id:'new', name:'new'}],
             ...(includeRetainedModels && apiKey === 'fixture' ? {retainedModels:[models[0], models.at(-1)]} : {})
           }),
-          save: async ({modelSelection, removedModelIds, preserveModelSelection}) => {
-            document.body.dataset.saved = JSON.stringify({modelSelection, removedModelIds, preserveModelSelection})
+          save: async ({modelSelection, models, removedModelIds, preserveModelSelection}) => {
+            document.body.dataset.saved = JSON.stringify({modelSelection, models, removedModelIds, preserveModelSelection})
             return config.get()
           }
         }
@@ -95,6 +95,10 @@ test('edits account models inline and confirms discovery inside the settings dia
   const help = page.locator('#config-key-help-toggle')
   const note = page.locator('#config-key-help')
   const keyTop = () => key.evaluate((node) => node.getBoundingClientRect().top)
+  // Finish the subpage entrance before measuring the position across a real click.
+  await page.locator('.agnes-settings-subpage-body:visible').evaluate(async (body) => {
+    await Promise.all(body.getAnimations().map((animation) => animation.finished))
+  })
   const position = await keyTop()
   await help.click()
   await expect(note).toBeVisible()
@@ -248,6 +252,9 @@ test('edits account models inline and confirms discovery inside the settings dia
   await toggle('demo-3').click()
   await settle()
   expect(await scrollTop()).toBe(bottom)
+  await editor.getByRole('checkbox', { name: '图片', exact: true }).check()
+  await editor.getByRole('button', { name: '使用目录输入类型' }).click()
+  await expect(editor.getByText('保存后将使用目录中的输入类型。')).toBeVisible()
   await page.setViewportSize({ width: 390, height: 720 })
   expect(await guardGap()).toBeGreaterThanOrEqual(12)
   expect(await guard.evaluate((note) => note.scrollWidth <= note.clientWidth)).toBe(true)
@@ -281,5 +288,8 @@ test('edits account models inline and confirms discovery inside the settings dia
   const saved = JSON.parse((await page.locator('body').getAttribute('data-saved')) ?? '{}')
   expect(saved.removedModelIds).toEqual(['beta'])
   expect(saved.modelSelection).toHaveLength(11)
+  const alpha = saved.models.find((model: { id: string }) => model.id === 'alpha')
+  expect(alpha).toMatchObject({ inputUserOverride: false })
+  expect(alpha).not.toHaveProperty('input')
   expect(saved).not.toHaveProperty('preserveModelSelection')
 })
