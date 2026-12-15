@@ -2420,6 +2420,25 @@ it('lists image and video models for dedicated media accounts using either raw a
     slots: { image: { route: 'account-media-reused', model: 'gpt-image-2' } },
   })
   expect(slotsSaved.slots.image).toEqual({ route: 'account-media-reused', model: 'gpt-image-2' })
+  await expect(
+    reopened.save({
+      providerId: 'agnes-media-image',
+      accountId: 'media-reused',
+      baseUrl: server.baseUrl,
+      credentialRef: 'account://relay',
+      model: 'dall-e-3',
+      models: [
+        {
+          id: 'dall-e-3',
+          name: 'DALL-E',
+          contextWindow: 128000,
+          maxTokens: 8192,
+          mediaCapabilities: ['image'],
+          mediaWire: 'openai-images',
+        },
+      ],
+    }),
+  ).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
   await reopened.account({
     accountId: 'relay',
     action: 'remove',

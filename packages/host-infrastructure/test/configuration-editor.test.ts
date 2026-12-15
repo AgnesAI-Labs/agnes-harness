@@ -86,10 +86,23 @@ it('rejects conflicting limits, invalid defaults, mismatched selections and boun
   await expect(
     service.save({ ...compat, modelSelection: ['chat', 'other'], models: [chat] }),
   ).rejects.toThrow()
-  await expect(service.save({ ...compat, modelSelection: ['chat'], models: [chat] })).rejects.toMatchObject({
+  for (const change of [{ modelSelection: ['chat'] }, { modelSelection: ['chat'], apiKey: 'rotated' }, {}]) {
+    await expect(service.save({ ...compat, models: [chat], ...change })).rejects.toMatchObject({
+      code: 'CONFIG_MODEL_UNAVAILABLE',
+    })
+  }
+  expect(await open().get()).toEqual(before)
+  const account = { providerId: 'deepseek', accountId: 'dynamic', model: 'chat' }
+  await service.save({ ...account, apiKey: 'fixture', modelSelection: ['chat', 'other'] })
+  const slots = { verifier: { route: 'account-dynamic', model: 'other' } }
+  await service.saveModelSlots({ revision: 3, slots })
+  await expect(
+    service.save({ ...account, apiKey: 'rotated', modelSelection: ['chat'] }),
+  ).rejects.toMatchObject({
     code: 'CONFIG_MODEL_UNAVAILABLE',
   })
-  expect(await open().get()).toEqual(before)
+  expect(await open().modelSlots()).toMatchObject({ revision: 4, slots })
+  await service.save({ ...account, apiKey: 'rotated', modelSelection: ['chat', 'other'] })
 })
 it('keeps explicit dynamic selections and preferences through refresh, restart and old client saves', async () => {
   const { open, data } = await setup()

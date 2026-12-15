@@ -92,7 +92,12 @@ import {
   validateEndpoint,
 } from './configuration-endpoint.js'
 import { ConfigurationError, type ConfigurationErrorCode } from './configuration-error.js'
-import { copyPreferences, prepareModels, selectedModels } from './configuration-model-preferences.js'
+import {
+  copyPreferences,
+  prepareModels,
+  requireBoundModels,
+  selectedModels,
+} from './configuration-model-preferences.js'
 import {
   type ModelRole,
   readModelConfiguration,
@@ -956,6 +961,7 @@ export function createConfigurationService(
         label,
         baseUrl,
       })
+      requireBoundModels(existing?.route, row.models, current?.modelSlots)
       if (!(await configuredCredential(row.credentialRef, entry, 'api-key')))
         throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
       const next: StoredConfiguration = {
@@ -1015,14 +1021,9 @@ export function createConfigurationService(
         test(probe, undefined, reset, 'save'),
       )
     if (!result.verified) throw new ConfigurationError('CONFIG_TEST_FAILED')
-    const prepared = prepareModels(
-      input,
-      result.models,
-      compatible.declaresModels(entry),
-      prior,
-      current?.modelSlots,
-    )
+    const prepared = prepareModels(input, result.models, compatible.declaresModels(entry), prior)
     result.models = prepared.models
+    requireBoundModels(existing?.route, result.models, current?.modelSlots)
     if (!result.models.some((model) => model.id === parsed.model))
       throw new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
     if (oauthEntry && !labelOnlyUpdate) {

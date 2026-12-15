@@ -9,7 +9,7 @@ import {
 import { parseModel } from './configuration-request.js'
 
 type Preferences = { modelSelection?: string[]; modelOverrides?: ConfigModel[] }
-type Account = Preferences & { models: ConfigModel[]; route: string }
+type Account = Preferences & { models: ConfigModel[] }
 
 const invalid = () => new ConfigurationError('CONFIG_INVALID_INPUT')
 const unavailable = () => new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
@@ -78,13 +78,19 @@ export function selectedModels(models: ConfigModel[], account: Preferences) {
     })
 }
 
-function checkSelection(
-  input: ConfigSaveInput,
+// Bindings belong to the account route, even when the connection or client changes.
+export function requireBoundModels(
+  route: string | undefined,
   models: ConfigModel[],
-  existing: Account | undefined,
-  slots: AuxiliaryModelSlots | undefined,
-  declared: boolean,
+  slots?: AuxiliaryModelSlots,
 ) {
+  if (!route || !slots) return
+  for (const target of Object.values(slots)) {
+    if (target?.route === route && !models.some((model) => model.id === target.model)) throw unavailable()
+  }
+}
+
+function checkSelection(input: ConfigSaveInput, models: ConfigModel[], declared: boolean) {
   const selection = input.modelSelection
   if (
     !Array.isArray(selection) ||
@@ -99,10 +105,6 @@ function checkSelection(
   if (selection.some((id) => !offered.has(id))) throw unavailable()
   if (declared && (input.modelLimitResets || !input.models || models.length !== selection.length))
     throw invalid()
-  for (const target of Object.values(slots ?? {})) {
-    if (existing && target && target.route === existing.route && !selected.has(target.model))
-      throw unavailable()
-  }
   const seen = new Set<string>()
   if (input.models !== undefined && !Array.isArray(input.models)) throw invalid()
   for (const patch of input.models ?? []) {
@@ -127,7 +129,6 @@ export function prepareModels(
   models: ConfigModel[],
   declared: boolean,
   existing: Account | undefined,
-  slots: AuxiliaryModelSlots | undefined,
 ): Preferences & { models: ConfigModel[] } {
   const prior = new Map(existing?.models.map((m) => [m.id, m]))
   if (input.modelSelection === undefined) {
@@ -150,7 +151,7 @@ export function prepareModels(
     const updated = applyInputOverrides(selectedModels(models, preferences), input.models)
     return { ...preferences, models: updated }
   }
-  const selected = checkSelection(input, models, existing, slots, declared)
+  const selected = checkSelection(input, models, declared)
   if (declared) {
     return {
       models: models.map((model) => {
