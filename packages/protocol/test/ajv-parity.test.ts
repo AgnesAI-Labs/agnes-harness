@@ -59,6 +59,7 @@ import * as JobsGen from '../gen/ts/jobs.js'
 import * as LockfileGen from '../gen/ts/lockfile.js'
 import * as ManagedServiceGen from '../gen/ts/managed-service.js'
 import * as ModelGen from '../gen/ts/model.js'
+import * as NavigationCardGen from '../gen/ts/navigation-card.js'
 import * as PackageAdminGen from '../gen/ts/package-admin.js'
 import * as PluginStreamGen from '../gen/ts/plugin-stream.js'
 import * as PresetGen from '../gen/ts/preset.js'
@@ -330,6 +331,8 @@ const ProjectionDoc = JSON.parse(readFileSync(`${pkgRoot}schema/projection.json`
 ajv.addSchema(ProjectionDoc)
 const IntelligentUiDoc = JSON.parse(readFileSync(`${pkgRoot}schema/intelligent-ui.json`, 'utf8')) as Json
 ajv.addSchema(IntelligentUiDoc)
+const NavigationCardDoc = JSON.parse(readFileSync(`${pkgRoot}schema/navigation-card.json`, 'utf8')) as Json
+ajv.addSchema(NavigationCardDoc)
 ajv.addSchema(AppDoc)
 ajv.addSchema(sessionSchemaDoc)
 ajv.addSchema(agnesSchemaDoc)
@@ -385,6 +388,7 @@ ajv.addSchema({
 
 const SESSION_ID = 'https://agnes.ai/schema/session-v1.json'
 const AGNES_ID = 'https://agnes.ai/schema/agnes-v1.json'
+const NAVIGATION_CARD_ID = 'https://agnes.ai/schema/navigation-card.json'
 const MODEL_ID = 'https://agnes.ai/schema/model.json'
 const TOOLDEF_ID = 'https://agnes.ai/schema/tooldef.json'
 const HOOKS_ID = 'https://agnes.ai/schema/hooks.json'
@@ -627,6 +631,8 @@ const AGNES_DEFS: Record<string, TSchema> = {
   SessionDeliverablesParams: AgnesGen.SessionDeliverablesParams,
   SessionDeliverableSource: AgnesGen.SessionDeliverableSource,
   SessionDeliverablesResult: AgnesGen.SessionDeliverablesResult,
+  SessionNavigationCardsParams: AgnesGen.SessionNavigationCardsParams,
+  SessionNavigationCardsResult: AgnesGen.SessionNavigationCardsResult,
   SlotFillView: AgnesGen.SlotFillView,
   UINode: AgnesGen.UINode,
   UIPendingInput: AgnesGen.UIPendingInput,
@@ -3258,6 +3264,57 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       { sessionId: 's', upto: 9, items: [{ callSeq: 3, resultSeq: 5 }] },
     ],
     note: 'a page names the seq it covers and continues only through nextAfterSeq',
+  },
+  SessionNavigationCardsParams: {
+    valid: { sessionId: 's', afterSeq: 12, limit: 100 },
+    invalid: [
+      { sessionId: '' },
+      { sessionId: 's', afterSeq: -1 },
+      { sessionId: 's', limit: 0 },
+      { sessionId: 's', limit: 101 },
+      { sessionId: 's', extra: true },
+    ],
+    note: 'navigation card pages start after an exclusive seq and hold at most 100 items',
+  },
+  SessionNavigationCardsResult: {
+    valid: {
+      sessionId: 's',
+      upto: 9,
+      items: [
+        {
+          seq: 3,
+          completedSeq: 5,
+          turnId: 'turn:1',
+          packageId: 'acme/board',
+          source: { kind: 'tool', toolUseId: 'call-1', callSeq: 3 },
+          surface: {
+            id: 'card-1',
+            revision: 1,
+            title: 'Summary',
+            placement: { inline: true, workbench: false },
+            components: [
+              {
+                id: 'detail',
+                kind: 'detail-card',
+                dataKey: 'item',
+                fields: [{ key: 'status', label: 'Status' }],
+              },
+            ],
+            data: { item: { status: 'ok' } },
+            actions: [],
+          },
+          navigation: { label: 'Open board', pageId: 'acme.board', selection: { id: '1' } },
+        },
+      ],
+      nextAfterSeq: 9,
+    },
+    invalid: [
+      { sessionId: 's', items: [] },
+      { sessionId: 's', upto: -1, items: [] },
+      { sessionId: 's', upto: 9, items: [], nextAfterSeq: -1 },
+      { sessionId: 's', upto: 9, items: [{ seq: 3 }] },
+    ],
+    note: 'cross-file alias of navigation-card SessionNavigationCardsResult',
   },
   SlotFillView: {
     valid: { slot: 'status.line', extId: 'test/e', payload: { text: 'ok' } },
@@ -9616,6 +9673,99 @@ const TransportSamples = JSON.parse(readFileSync(`${pkgRoot}test/transport-sampl
   pluginStream: Record<string, Sample>
   managedService: Record<string, Sample>
 }
+const navigationCardSurface = {
+  id: 'card-1',
+  revision: 1,
+  title: 'Build summary',
+  placement: { inline: true, workbench: false, preferred: 'inline' },
+  components: [
+    {
+      id: 'detail',
+      kind: 'detail-card',
+      dataKey: 'item',
+      fields: [{ key: 'status', label: 'Status' }],
+    },
+  ],
+  data: { item: { status: 'ready' } },
+  actions: [],
+}
+const navigationCardTarget = {
+  label: 'Open board',
+  pageId: 'acme.board-1',
+  selection: { itemId: 'item-1' },
+}
+const navigationCardPayload = {
+  surface: navigationCardSurface,
+  navigation: navigationCardTarget,
+}
+const navigationCardToolItem = {
+  seq: 3,
+  completedSeq: 5,
+  turnId: 'turn:1',
+  packageId: 'acme/board',
+  source: { kind: 'tool', toolUseId: 'call-1', callSeq: 3 },
+  surface: navigationCardSurface,
+  navigation: navigationCardTarget,
+}
+const NavigationCardSamples: Record<string, Sample> = {
+  NavigationCardTarget: {
+    valid: navigationCardTarget,
+    invalid: [
+      { label: '', pageId: 'acme.board' },
+      { label: rep(129), pageId: 'acme.board' },
+      { label: 'Open', pageId: 'Acme.Board' },
+      { label: 'Open', pageId: 'acme.board', extra: true },
+    ],
+    note: 'navigation target label, pageId pattern, and optional JsonValue selection',
+  },
+  NavigationCardPayload: {
+    valid: navigationCardPayload,
+    invalid: [
+      { surface: navigationCardSurface },
+      { navigation: navigationCardTarget },
+      { ...navigationCardPayload, extra: true },
+    ],
+    note: 'navigation card payload pairs UiSurface and NavigationCardTarget',
+  },
+  NavigationCardSource: {
+    valid: { kind: 'tool', toolUseId: 'call-1', callSeq: 1 },
+    invalid: [
+      { kind: 'tool', toolUseId: '', callSeq: 1 },
+      { kind: 'tool', toolUseId: 'call-1', callSeq: 0 },
+      { kind: 'wake', commandId: '', messageId: 'msg-1' },
+      { kind: 'wake', commandId: 'cmd-1', messageId: 'msg-1', extra: true },
+      { kind: 'other', toolUseId: 'call-1', callSeq: 1 },
+    ],
+    note: 'discriminated tool or wake navigation card source',
+  },
+  SessionNavigationCard: {
+    valid: navigationCardToolItem,
+    invalid: [
+      { ...navigationCardToolItem, seq: 0 },
+      { ...navigationCardToolItem, completedSeq: 0 },
+      { ...navigationCardToolItem, turnId: '' },
+      { ...navigationCardToolItem, packageId: '' },
+      { ...navigationCardToolItem, extra: true },
+    ],
+    note: 'recorded session navigation card item',
+  },
+  SessionNavigationCardsParams: AGNES_SAMPLES.SessionNavigationCardsParams as Sample,
+  SessionNavigationCardsResult: {
+    valid: {
+      sessionId: 's',
+      upto: 5,
+      items: [navigationCardToolItem],
+      nextAfterSeq: 5,
+    },
+    invalid: [
+      { sessionId: '', upto: 0, items: [] },
+      { sessionId: 's', upto: -1, items: [] },
+      { sessionId: 's', upto: 0, items: [], nextAfterSeq: -1 },
+      { sessionId: 's', upto: 0, items: [], extra: true },
+    ],
+    note: 'paged session navigation cards result',
+  },
+}
 const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
   [
     'intelligent-ui.json',
@@ -9623,6 +9773,7 @@ const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
     'https://agnes.ai/schema/intelligent-ui.json',
     intelligentUiSamples,
   ],
+  ['navigation-card.json', NavigationCardDoc, NAVIGATION_CARD_ID, NavigationCardSamples],
   [
     'resource-control.json',
     ResourceControlDoc,
@@ -9676,6 +9827,14 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
       (IntelligentUiGen as unknown as Record<string, TSchema>)[key]!,
     ]),
   ),
+  [NAVIGATION_CARD_ID]: {
+    NavigationCardTarget: NavigationCardGen.NavigationCardTarget,
+    NavigationCardPayload: NavigationCardGen.NavigationCardPayload,
+    NavigationCardSource: NavigationCardGen.NavigationCardSource,
+    SessionNavigationCard: NavigationCardGen.SessionNavigationCard,
+    SessionNavigationCardsParams: NavigationCardGen.SessionNavigationCardsParams,
+    SessionNavigationCardsResult: NavigationCardGen.SessionNavigationCardsResult,
+  },
   'https://agnes.ai/schema/app-server-v1': Object.fromEntries(
     Object.keys(AppSamples).map((key) => [key, (AppGen as unknown as Record<string, TSchema>)[key]!]),
   ),
@@ -11103,6 +11262,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'SessionDeliverablesParams',
     result: 'SessionDeliverablesResult',
   },
+  '_agnes/v1/session.navigationCards': {
+    fileId: AGNES_ID,
+    params: 'SessionNavigationCardsParams',
+    result: 'SessionNavigationCardsResult',
+  },
   initialize: { fileId: ACP_ID, params: 'InitializeRequest', result: 'InitializeResponse' },
   'session/new': { fileId: ACP_ID, params: 'NewSessionRequest', result: 'NewSessionResponse' },
   'session/prompt': { fileId: ACP_ID, params: 'PromptRequest', result: 'PromptResponse' },
@@ -12344,6 +12508,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.projectUIHistory': AGNES_SAMPLES.SessionProjectUIHistoryParams as Sample,
   '_agnes/v1/session.readToolDetail': AGNES_SAMPLES.SessionReadToolDetailParams as Sample,
   '_agnes/v1/session.deliverables': AGNES_SAMPLES.SessionDeliverablesParams as Sample,
+  '_agnes/v1/session.navigationCards': AGNES_SAMPLES.SessionNavigationCardsParams as Sample,
   initialize: ACP_SAMPLES.InitializeRequest as Sample,
   'session/new': ACP_SAMPLES.NewSessionRequest as Sample,
   'session/prompt': ACP_SAMPLES.PromptRequest as Sample,
@@ -13207,6 +13372,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.projectUIHistory': AGNES_SAMPLES.UIHistoryPage as Sample,
   '_agnes/v1/session.readToolDetail': AGNES_SAMPLES.SessionReadToolDetailResult as Sample,
   '_agnes/v1/session.deliverables': AGNES_SAMPLES.SessionDeliverablesResult as Sample,
+  '_agnes/v1/session.navigationCards': AGNES_SAMPLES.SessionNavigationCardsResult as Sample,
   '_agnes/v1/session.fork': AGNES_SAMPLES.SessionIdParams as Sample,
   '_agnes/v1/session.btw': AGNES_SAMPLES.SessionBtwResult as Sample,
   '_agnes/v1/session.refine': AGNES_SAMPLES.SessionRefineResult as Sample,
@@ -13964,5 +14130,83 @@ describe('voice additions: ajv ↔ TypeBox parity on the language pattern and as
     // either library shows up here instead of silently moving the limit.
     expect(ajv(sample(60))).toBe(true)
     expect(ajv(sample(61))).toBe(true)
+  })
+})
+
+describe('navigation-card optional attachments and wake source parity', () => {
+  const wakeBase = {
+    target: { bindingId: 'binding-1' },
+    idempotencyKey: 'wake-1',
+    event: { name: 'report.done', summary: 'Done' },
+  }
+  const jobBase = {
+    idempotencyKey: 'job-1',
+    sessionKey: 'session-1',
+    payload: {
+      pluginNotification: {
+        bindingId: 'binding-1',
+        event: { name: 'report.done', summary: 'Done' },
+      },
+    },
+    schedule: { kind: 'once' },
+  }
+  const cases: Array<[string, string, string, unknown, boolean]> = [
+    [
+      'https://agnes.ai/schema/extension-service.json',
+      'BoundWakeEnqueueParams',
+      'with valid navigationCard',
+      { ...wakeBase, navigationCard: navigationCardPayload },
+      true,
+    ],
+    [
+      'https://agnes.ai/schema/extension-service.json',
+      'BoundWakeEnqueueParams',
+      'with invalid navigationCard',
+      { ...wakeBase, navigationCard: { surface: navigationCardSurface } },
+      false,
+    ],
+    [
+      'https://agnes.ai/schema/jobs.json',
+      'JobSpec',
+      'pluginNotification with valid navigationCard',
+      {
+        ...jobBase,
+        payload: {
+          pluginNotification: {
+            ...jobBase.payload.pluginNotification,
+            navigationCard: navigationCardPayload,
+          },
+        },
+      },
+      true,
+    ],
+    [
+      'https://agnes.ai/schema/jobs.json',
+      'JobSpec',
+      'pluginNotification with invalid navigationCard',
+      {
+        ...jobBase,
+        payload: {
+          pluginNotification: {
+            ...jobBase.payload.pluginNotification,
+            navigationCard: { navigation: navigationCardTarget },
+          },
+        },
+      },
+      false,
+    ],
+    [
+      NAVIGATION_CARD_ID,
+      'NavigationCardSource',
+      'wake source branch',
+      { kind: 'wake', commandId: 'cmd-1', messageId: 'msg-1' },
+      true,
+    ],
+  ]
+
+  it.each(cases)('%s %s: %s', (fileId, name, _label, sample, expected) => {
+    const schema = DEFS_BY_FILE[fileId]?.[name]
+    if (!schema) throw new Error(`missing generated schema ${name}`)
+    assertParity({ schema, check: ajvDef(fileId, name) }, fileId, name, sample, expected)
   })
 })

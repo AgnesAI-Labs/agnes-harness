@@ -94,6 +94,8 @@ Web 创建 SDK 连接时设置 `sessionRestoreHistory: 'none'`，使保留了工
 
 读取已交付文件时，使用 `_agnes/v1/session.deliverables` 获取交付物视图所需的来源，而不必拉取完整 UI 投影：即已有结果的 `present` 工具调用。传入 `sessionId`、不含边界的 `afterSeq`（默认 0）和 `limit`（1–200，默认 100）。每一项包含 `callSeq`、`resultSeq`、`toolUseId`、序号范围包含该调用的投影回合 `turnId`（有时才返回），以及 `structured`，即结果中按原样记录的结构化数据（结果没有时省略）；请像校验 `readToolDetail` 的结果一样校验它。调用与结果的配对方式与 UI 投影在会话主 lane 上配对工具节点完全一致，包括续写回合和分叉继承的回合；daemon 只读取工具行和回合行来查找它们。各项按 `resultSeq` 升序排列，`upto` 是本页覆盖到的账本序号。 被截断的页在结果边界停止，配对、结果替换和回合归属均截至该页的 `upto`；同一调用在后页出现新结果时会再次返回。重复结果也计入单页读取预算，因此一页可能少于 `limit` 项。单页最多 `limit` 项、JSON 不超过 262,144 字节；还有剩余时返回 `nextAfterSeq`（等于 `upto`），作为下一页的起点。要获取之后的新结果，把上一页的 `upto` 作为 `afterSeq` 传入：结果被替换的调用会带着新结果再次返回，因此请按 `callSeq` 保存各项。daemon 读取前会校验会话所有者。`afterSeq` 超过会话最后序号时返回 `INVALID_PARAMS`，原因是 `after-seq-out-of-range`；单项超过一页时原因是 `deliverable-too-large`，这类结果请改用 `readToolDetail` 读取。SDK 方法是 `Session.deliverables({ afterSeq?, limit? })`。
 
+读取会话导航卡片时，使用 `_agnes/v1/session.navigationCards` 按页获取不含边界的 `afterSeq`（默认 0）之后记录的只读内联 detail-card 导航卡片，单页最多 `limit`（1–100，默认 100）项。每项包含 `seq`、`completedSeq`、`turnId`、`packageId`、`source`（`tool` 或 `wake`）、`surface` 和 `navigation`（`label`、`pageId`、可选 `selection`），按序号升序返回，并附带 `upto` 以及仍有剩余时的 `nextAfterSeq`。
+
 写操作通常通过 clientId/commandId、expected revision/integrity 返回持久化 operation receipt，再查询最终状态。不要收到 receipt 就记录效果成功；不要未知结果后换 commandId 重做外部效果。
 
 ## Skills 写接口
@@ -118,7 +120,7 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 | 工具/扩展/hook | [tooldef](../../packages/protocol/schema/tooldef.json)、[extension-manifest](../../packages/protocol/schema/extension-manifest.json)、[hooks](../../packages/protocol/schema/hooks.json) |
 | 扩展服务/投影 | [extension-service](../../packages/protocol/schema/extension-service.json)、[projection](../../packages/protocol/schema/projection.json) |
 | 包/资源控制 | [package-admin](../../packages/protocol/schema/package-admin.json)、[resource-control](../../packages/protocol/schema/resource-control.json)、[lockfile](../../packages/protocol/schema/lockfile.json) |
-| 身份/部署/Surface | [authz](../../packages/protocol/schema/authz.json)、[deploy-manifest](../../packages/protocol/schema/deploy-manifest.json)、[surface](../../packages/protocol/schema/surface.json) |
+| 身份/部署/Surface | [authz](../../packages/protocol/schema/authz.json)、[deploy-manifest](../../packages/protocol/schema/deploy-manifest.json)、[surface](../../packages/protocol/schema/surface.json)、[navigation-card](../../packages/protocol/schema/navigation-card.json) |
 | ACP 差异与来源 | [UPSTREAM](../../packages/protocol/schema/acp/UPSTREAM.md)、[DEVIATIONS](../../packages/protocol/schema/acp/DEVIATIONS.md) |
 
 生成类型在[gen/ts](../../packages/protocol/gen/ts)。Schema 通过只证明形状，跨对象关联、授权、事务和实际执行仍由相应实现验证。

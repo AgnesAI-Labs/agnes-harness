@@ -223,6 +223,7 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/session.undo': 'client',
   '_agnes/v1/session.readToolDetail': 'client',
   '_agnes/v1/session.deliverables': 'client',
+  '_agnes/v1/session.navigationCards': 'client',
   '_agnes/v1/session.fork': 'client',
   '_agnes/v1/session.btw': 'client',
   '_agnes/v1/session.refine': 'client',

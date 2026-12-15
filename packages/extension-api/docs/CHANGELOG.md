@@ -55,6 +55,15 @@ system-input wake path, without owner-identity input or additional approval auth
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.31.0
+
+- Re-exported `NavigationCardPayload` and `NavigationCardTarget` from `@agnes/protocol` for read-only
+  inline detail-card navigation cards.
+- Added optional `navigationCard?: NavigationCardPayload` to `BoundWakeInput` and optional
+  `supportsNavigationCard?: true` capability probe to `BoundWakes`.
+- Documented the optional `ToolResult.details.navigationCard` convention while preserving
+  `ToolResult.details?: JsonValue`.
+
 ## 5.30.0
 
 - Bundle-bearing plugin packages may declare optional package-level `agnes.sharedTools` (1 to 128

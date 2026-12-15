@@ -174,6 +174,7 @@ export type MethodName =
   | '_agnes/v1/session.undo'
   | '_agnes/v1/session.readToolDetail'
   | '_agnes/v1/session.deliverables'
+  | '_agnes/v1/session.navigationCards'
   | '_agnes/v1/session.fork'
   | '_agnes/v1/session.btw'
   | '_agnes/v1/session.refine'
@@ -459,6 +460,10 @@ export const METHODS: Record<MethodName, MethodSpec> = {
     A.SessionReadToolDetailResult,
   ),
   '_agnes/v1/session.deliverables': clientRequest(A.SessionDeliverablesParams, A.SessionDeliverablesResult),
+  '_agnes/v1/session.navigationCards': clientRequest(
+    A.SessionNavigationCardsParams,
+    A.SessionNavigationCardsResult,
+  ),
   '_agnes/v1/session.fork': {
     kind: 'request',
     direction: 'c2s',

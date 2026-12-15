@@ -1,4 +1,9 @@
-import type { JsonValue, ProfileServiceCallResult, ProfileServiceReceipt } from '@agnes/protocol'
+import type {
+  JsonValue,
+  NavigationCardPayload,
+  ProfileServiceCallResult,
+  ProfileServiceReceipt,
+} from '@agnes/protocol'
 
 /** Host-selected profile and loader-selected owner. No profile, owner or actor selectors. */
 export interface ProfilePluginServices {
@@ -39,6 +44,7 @@ export interface BoundWakeInput {
   readonly idempotencyKey: string
   readonly event: { readonly name: string; readonly summary: string; readonly data?: JsonValue }
   readonly delivery?: 'next-turn' | 'follow-steer'
+  readonly navigationCard?: NavigationCardPayload
 }
 export interface BoundWakeReceipt {
   readonly wakeId: string
@@ -47,6 +53,7 @@ export interface BoundWakeReceipt {
 }
 /** Owner comes from the authenticated producer connection, never from this input. */
 export interface BoundWakes {
+  readonly supportsNavigationCard?: true
   enqueue(input: BoundWakeInput): Promise<BoundWakeReceipt>
   read(wakeId: string): Promise<BoundWakeReceipt>
 }

@@ -451,6 +451,14 @@ export type {
   ToolSchema,
 } from '../gen/ts/model.js'
 export type {
+  NavigationCardPayload,
+  NavigationCardSource,
+  NavigationCardTarget,
+  SessionNavigationCard,
+  SessionNavigationCardsParams,
+  SessionNavigationCardsResult,
+} from '../gen/ts/navigation-card.js'
+export type {
   PluginStreamClose,
   PluginStreamGrant,
   PluginStreamOpen,
@@ -680,6 +688,7 @@ export * from './methods.js'
 export { CURRENT_V, listMigrations, normalize, registerMigration, supportedVersions } from './migrate.js'
 export * from './model.js'
 export * from './model-slots.js'
+export * from './navigation-card.js'
 export * from './package-admin.js'
 export * from './package-admin-dtos.js'
 export {

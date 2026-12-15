@@ -3688,6 +3688,12 @@
         "nextAfterSeq": { "type": "integer", "minimum": 0 }
       }
     },
+    "SessionNavigationCardsParams": {
+      "$ref": "navigation-card.json#/$defs/SessionNavigationCardsParams"
+    },
+    "SessionNavigationCardsResult": {
+      "$ref": "navigation-card.json#/$defs/SessionNavigationCardsResult"
+    },
     "SlotFillView": {
       "type": "object",
       "additionalProperties": false,
