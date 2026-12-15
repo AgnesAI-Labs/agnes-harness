@@ -1,5 +1,22 @@
 import type { ModelAdapterAttemptObservation } from '@agnes/extension-api'
+import type { AiErrorCode } from '@agnes/protocol'
+import type { AdapterStreamOptions } from '../../adapter.js'
 import { observeBounded } from '../../passive-observer.js'
+
+export function observeRetry(
+  { reportRetry }: AdapterStreamOptions,
+  attempt: number,
+  maxRetries: number,
+  delayMs: number,
+  code: AiErrorCode,
+  status?: number,
+): void {
+  try {
+    reportRetry?.({ attempt, maxRetries, delayMs, code, ...(status === undefined ? {} : { status }) })
+  } catch {
+    /* Progress reporting must not interrupt the scheduled retry. */
+  }
+}
 
 export async function observeAttempt(
   report: ((event: ModelAdapterAttemptObservation) => Promise<void>) | undefined,

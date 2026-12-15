@@ -1,3 +1,4 @@
+import type { ModelRetryAttempt } from '../gen/ts/agnes-v1.js'
 import type {
   AiErrorCode,
   CountResult,
@@ -62,7 +63,13 @@ export interface Provider {
   /** retry=false disables adapter retries for this call without changing shared defaults. */
   infer(
     req: RequestBody,
-    opts: { signal: AbortSignal; toolNames: string[]; retry?: false; inputTokens?: number },
+    opts: {
+      signal: AbortSignal
+      toolNames: string[]
+      retry?: false
+      inputTokens?: number
+      reportRetry?: (retry: ModelRetryAttempt) => void
+    },
   ): AsyncIterable<InferenceEvent>
   /** Pin the deployment conversion and model tariff for this finalized transport request. */
   bindPricing?: ((req: RequestBody, model: ModelRecord) => number | undefined) | undefined

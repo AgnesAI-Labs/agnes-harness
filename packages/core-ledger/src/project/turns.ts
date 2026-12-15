@@ -1,4 +1,14 @@
-import type { CostLedger, EventEnvelope, UINode, UITurn, UITurnCall, UITurnUsage } from '@agnes/protocol'
+import {
+  type CostLedger,
+  type EffectSettled,
+  type EventEnvelope,
+  type UINode,
+  type UITurn,
+  type UITurnCall,
+  type UITurnUsage,
+  validateAgainst,
+} from '@agnes/protocol'
+import { ModelRetryAttempt } from '@agnes/protocol/gen/agnes-v1'
 import { callTiming } from './call-timing.js'
 import { clipUtf16 } from './clip.js'
 import { addCredits } from './credits-math.js'
@@ -236,6 +246,39 @@ export class TurnProjection {
       case 'effect/intent': {
         const effectId = data?.effectId
         if (typeof effectId === 'string' && this.current) this.effectTurns.set(effectId, this.current)
+        break
+      }
+      case 'x/core/model-retry': {
+        const turn = this.current ? this.byId.get(this.current) : undefined
+        const effectId = data?.effectId
+        if (
+          !turn ||
+          event.origin !== 'system' ||
+          event.trust !== 'trusted' ||
+          typeof effectId !== 'string' ||
+          this.effectTurns.get(effectId) !== turn.id ||
+          !validateAgainst(ModelRetryAttempt, data?.retry).ok
+        )
+          break
+        const retry = data?.retry as ModelRetryAttempt
+        const retryAt = Date.parse(event.ts) + retry.delayMs
+        turn.modelRetries ??= []
+        const last = turn.modelRetries.at(-1)
+        if (last?.effectId === effectId) {
+          last.attempts.push(retry)
+          last.retryAt = retryAt
+        } else turn.modelRetries.push({ effectId, seq: event.seq, attempts: [retry], retryAt })
+        changed.add(turn.id)
+        break
+      }
+      case 'effect/settled': {
+        const turn = this.current ? this.byId.get(this.current) : undefined
+        const last = turn?.modelRetries?.at(-1)
+        const settled = event.data as EffectSettled
+        if (turn && last && last.effectId === settled.effectId) {
+          last.outcome = settled.outcome
+          changed.add(turn.id)
+        }
         break
       }
       case 'request/header': {

@@ -138,6 +138,7 @@ export type {
   ModelRequestParams,
   ModelRequestResult,
   ModelRequestSnapshot,
+  ModelRetryAttempt,
   NewSessionMeta,
   PageSessionMeta,
   ParticipantListResult,

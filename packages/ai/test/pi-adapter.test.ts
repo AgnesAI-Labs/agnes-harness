@@ -1062,9 +1062,23 @@ describe('PiAdapter', () => {
           waits.push(ms)
         },
       })
-      const events = await collect(a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
+      const retries: unknown[] = []
+      const events = await collect(
+        a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), {
+          ...opts(),
+          reportRetry: (retry) => retries.push(retry),
+        }),
+      )
       expect(seen).toHaveLength(3)
       expect(waits).toHaveLength(2)
+      expect(retries).toEqual(
+        waits.map((delayMs, index) => ({
+          attempt: index + 1,
+          maxRetries: 2,
+          delayMs,
+          code: failure.startsWith('429') ? 'RATE_LIMIT' : 'TRANSPORT',
+        })),
+      )
       for (const [index, base] of [500, 1000].entries()) {
         expect(waits[index]).toBeGreaterThanOrEqual(base * 0.9)
         expect(waits[index]).toBeLessThanOrEqual(base * 1.1)
@@ -1245,12 +1259,16 @@ describe('PiAdapter', () => {
       })
       const request = fakeRequest({ route: 'gw', model: 'flash' })
       const results = []
-      for await (const event of provider.infer(request, { ...opts(), retry: false })) results.push(event)
+      const delays: number[] = []
+      const options = { ...opts(), reportRetry: ({ delayMs }: { delayMs: number }) => delays.push(delayMs) }
+      for await (const event of provider.infer(request, { ...options, retry: false })) results.push(event)
+      expect(delays).toEqual([])
       expect(results.at(-1)).toMatchObject({ type: 'error', retryable: true })
       expect(seen).toHaveLength(1)
       expect(waits).toEqual([])
       // A request override must not mutate the shared adapter's defaults.
-      for await (const event of provider.infer(request, opts())) results.push(event)
+      for await (const event of provider.infer(request, options)) results.push(event)
+      expect(delays).toEqual(waits)
       expect(seen).toHaveLength(4)
       expect(waits).toHaveLength(2)
     },

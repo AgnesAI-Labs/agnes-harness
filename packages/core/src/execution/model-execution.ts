@@ -3,6 +3,7 @@ import type { EffectHandle, EffectOutcome } from '@agnes/core-effects/effects/ef
 import { estimateRequestTokens } from '@agnes/extension-api/host'
 import type { CostLedger } from '@agnes/extension-api/seams'
 import { type InferenceEvent, type RequestBody, type Timing, validateAgainst } from '@agnes/protocol'
+import { ModelRetryAttempt } from '@agnes/protocol/gen/agnes-v1'
 import { CostLedger as CostLedgerSchema } from '@agnes/protocol/gen/session-v1'
 import { bestEffort } from '../best-effort.js'
 import { settleTreeSpend, takeTreeSpend } from '../child/runtime-budget.js'
@@ -262,7 +263,17 @@ export class ModelExecution {
           this.controller.abort('turn deadline reached')
         }
         this.signal.throwIfAborted()
-        return s.d.provider.infer(input.wire, options)
+        return s.d.provider.infer(input.wire, {
+          ...options,
+          reportRetry: (retry) => {
+            if (
+              input.purpose !== 'side-call' &&
+              !this.signal.aborted &&
+              validateAgainst(ModelRetryAttempt, retry).ok
+            )
+              void s.diag('model-retry', { effectId: input.effect.effectId, retry })
+          },
+        })
       }
       const source = await interruptible(
         Promise.resolve(

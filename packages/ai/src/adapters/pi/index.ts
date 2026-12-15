@@ -34,7 +34,7 @@ import { probeModelsEndpoint } from './probe-models.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
 import { defaultOutputCap, toPiModel, wireCompat } from './request-output.js'
 import { requireAbsoluteHttpUrl } from './route-url.js'
-import { observeAttempt, StreamAttempt, StreamWatchdog } from './stream-watchdog.js'
+import { observeAttempt, observeRetry, StreamAttempt, StreamWatchdog } from './stream-watchdog.js'
 import { toContext } from './to-context.js'
 import { measuredWireTokens, translateEvent, withResponse } from './translate.js'
 import { AMBIENT_CREDENTIAL_APIS, compatiblePayload, geminiToolSignatures, streamOverApi } from './wire.js'
@@ -918,6 +918,7 @@ export class PiAdapter extends WireAdapter {
             }
             return
           }
+          observeRetry(opts, attempt, this.maxRetries, retryAfter, retryError.code, wire.status)
         }
         watchdog.pauseFirst()
         preservePending = !!retryError
