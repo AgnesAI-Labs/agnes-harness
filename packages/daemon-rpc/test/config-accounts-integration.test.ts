@@ -38,7 +38,7 @@ it('persists multiple accounts through the real SDK, config RPC and Host with a 
     return { protocolVersion: 1, agentCapabilities: {}, _meta: { agnes: { agnesVersion: '0.0.0' } } }
   })
   const applied: number[] = []
-  registerConfiguration(ep, Object.assign(service, { modelEditor: true as const }), async (snapshot) => {
+  registerConfiguration(ep, service, async (snapshot) => {
     applied.push(snapshot.revision)
     return snapshot
   })

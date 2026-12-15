@@ -1,0 +1,198 @@
+import type { AuxiliaryModelSlots, ConfigModel, ConfigSaveInput } from '@agnes/protocol'
+import { ConfigurationError } from './configuration-error.js'
+import {
+  applyInputOverrides,
+  checkedConfigModel,
+  revalidateDefaults,
+  supportsModelSettings,
+} from './configuration-models.js'
+import { parseModel } from './configuration-request.js'
+
+type Preferences = { modelSelection?: string[]; modelOverrides?: ConfigModel[] }
+type Account = Preferences & { models: ConfigModel[]; route: string }
+
+const invalid = () => new ConfigurationError('CONFIG_INVALID_INPUT')
+const unavailable = () => new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
+
+function checkEditorModel(model: ConfigModel) {
+  const { contextWindow, maxTokens, mediaCapabilities, mediaWire } = model
+  if (contextWindow !== undefined && maxTokens !== undefined && maxTokens > contextWindow) throw invalid()
+  if (
+    mediaWire &&
+    (mediaCapabilities?.length !== 1 ||
+      (mediaWire === 'openai-videos') !== mediaCapabilities.includes('video'))
+  )
+    throw invalid()
+  return checkedConfigModel(model)
+}
+
+// Keep a valid historical budget hidden from the editor. The editor cannot write a new one.
+function defaults(model: ConfigModel, previous: ConfigModel | undefined, patch: ConfigModel) {
+  const contextWindow = previous?.defaultSettings?.contextWindow
+  const thinking = patch.defaultSettings?.thinking
+  const settings = {
+    ...(contextWindow !== undefined && supportsModelSettings(model, { contextWindow })
+      ? { contextWindow }
+      : {}),
+    ...(thinking === undefined ? {} : { thinking }),
+  }
+  if (Object.keys(settings).length) model.defaultSettings = settings
+  else delete model.defaultSettings
+}
+
+function project(model: ConfigModel, override: ConfigModel) {
+  const next = { ...model, ...override }
+  if (override.thinkingEfforts === false) {
+    next.reasoning = false
+    delete next.thinkingLevelMap
+  } else if (override.thinkingEfforts) {
+    next.reasoning = true
+    next.thinkingLevelMap = override.thinkingEfforts
+  }
+  if (override.mediaCapabilities !== undefined && !override.mediaWire) delete next.mediaWire
+  if (!next.mediaCapabilities?.length) delete next.mediaCapabilities
+  return next
+}
+
+/** A refresh can remove candidates. A preference must never create a route for a missing id. */
+export function selectedModels(models: ConfigModel[], account: Preferences) {
+  if (!account.modelSelection) return models
+  const selected = new Set(account.modelSelection)
+  const overrides = new Map(account.modelOverrides?.map((m) => [m.id, m]))
+  return models
+    .filter((m) => selected.has(m.id))
+    .map((model) => {
+      const override = overrides.get(model.id)
+      if (!override) return model
+      const next = project(model, override)
+      if (next.contextWindow && next.maxTokens) next.maxTokens = Math.min(next.maxTokens, next.contextWindow)
+      return revalidateDefaults(next, next.defaultSettings)
+    })
+}
+
+function checkSelection(
+  input: ConfigSaveInput,
+  models: ConfigModel[],
+  existing: Account | undefined,
+  slots: AuxiliaryModelSlots | undefined,
+  declared: boolean,
+) {
+  const selection = input.modelSelection
+  if (
+    !Array.isArray(selection) ||
+    !selection.length ||
+    selection.length > 4096 ||
+    input.defaultSettings !== undefined
+  )
+    throw invalid()
+  const selected = new Set(selection.map(parseModel))
+  if (selected.size !== selection.length || !selected.has(input.model)) throw invalid()
+  const offered = new Set(models.map((m) => m.id))
+  if (selection.some((id) => !offered.has(id))) throw unavailable()
+  if (declared && (!input.models || models.length !== selection.length)) throw invalid()
+  for (const target of Object.values(slots ?? {})) {
+    if (existing && target && target.route === existing.route && !selected.has(target.model))
+      throw unavailable()
+  }
+  const seen = new Set<string>()
+  if (input.models !== undefined && !Array.isArray(input.models)) throw invalid()
+  for (const patch of input.models ?? []) {
+    if (
+      !patch ||
+      !selected.has(patch.id) ||
+      seen.has(patch.id) ||
+      patch.defaultSettings?.contextWindow !== undefined ||
+      patch.reasoning !== undefined ||
+      patch.thinkingLevelMap !== undefined ||
+      patch.audioRole !== undefined ||
+      (!declared && patch.cost !== undefined)
+    )
+      throw invalid()
+    seen.add(patch.id)
+  }
+  return selected
+}
+
+export function prepareModels(
+  input: ConfigSaveInput,
+  models: ConfigModel[],
+  declared: boolean,
+  existing: Account | undefined,
+  slots: AuxiliaryModelSlots | undefined,
+): Preferences & { models: ConfigModel[] } {
+  const prior = new Map(existing?.models.map((m) => [m.id, m]))
+  if (input.modelSelection === undefined) {
+    if (declared) {
+      return {
+        models: models.map((model) => {
+          const saved = prior.get(model.id)
+          if (saved?.thinkingEfforts === undefined || model.thinkingEfforts !== undefined) return model
+          return checkedConfigModel({
+            ...model,
+            thinkingEfforts: saved.thinkingEfforts,
+            ...(!model.defaultSettings && saved.defaultSettings
+              ? { defaultSettings: saved.defaultSettings }
+              : {}),
+          })
+        }),
+      }
+    }
+    const preferences = copyPreferences(existing)
+    const updated = applyInputOverrides(selectedModels(models, preferences), input.models)
+    return { ...preferences, models: updated }
+  }
+  const selected = checkSelection(input, models, existing, slots, declared)
+  if (declared) {
+    return {
+      models: models.map((model) => {
+        defaults(model, prior.get(model.id), model)
+        return checkEditorModel(model)
+      }),
+    }
+  }
+  const overrides = new Map(existing?.modelOverrides?.map((m) => [m.id, m]))
+  const patches = new Map(input.models?.map((m) => [m.id, m]))
+  const updated = models
+    .filter((m) => selected.has(m.id))
+    .map((model) => {
+      const patch = patches.get(model.id)
+      const saved = overrides.get(model.id)
+      if (!patch)
+        return saved
+          ? (selectedModels([model], { modelSelection: [model.id], modelOverrides: [saved] })[0] ?? model)
+          : model
+      const next = project(saved ? project(model, saved) : model, patch)
+      if (patch.defaultSettings !== undefined) defaults(next, prior.get(model.id), patch)
+      if (patch.input && patch.inputUserOverride !== false) next.inputUserOverride = true
+      const override: ConfigModel = { ...saved, ...patch }
+      if (
+        override.mediaCapabilities !== undefined &&
+        !patch.mediaWire &&
+        patch.mediaCapabilities !== undefined
+      )
+        delete override.mediaWire
+      if (override.inputUserOverride === false) {
+        delete override.input
+        delete override.inputUserOverride
+      } else if (override.input) override.inputUserOverride = true
+      if (override.defaultSettings?.thinking && override.thinkingEfforts === undefined)
+        override.reasoning = true
+      else delete override.reasoning
+      overrides.set(model.id, checkedConfigModel(override))
+      return checkEditorModel(next)
+    })
+  // Keep preferences for temporarily unavailable models, but not for an explicit removal.
+  for (const model of models) if (!selected.has(model.id)) overrides.delete(model.id)
+  return {
+    models: updated,
+    modelSelection: [...selected],
+    ...(overrides.size ? { modelOverrides: [...overrides.values()] } : {}),
+  }
+}
+
+export function copyPreferences(account?: Preferences): Preferences {
+  return {
+    ...(account?.modelSelection ? { modelSelection: account.modelSelection } : {}),
+    ...(account?.modelOverrides ? { modelOverrides: account.modelOverrides } : {}),
+  }
+}

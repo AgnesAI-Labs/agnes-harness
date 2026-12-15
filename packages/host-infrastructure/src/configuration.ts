@@ -92,13 +92,13 @@ import {
   validateEndpoint,
 } from './configuration-endpoint.js'
 import { ConfigurationError, type ConfigurationErrorCode } from './configuration-error.js'
+import { copyPreferences, prepareModels, selectedModels } from './configuration-model-preferences.js'
 import {
   type ModelRole,
   readModelConfiguration,
   writeModelConfiguration,
 } from './configuration-model-storage.js'
 import {
-  applyInputOverrides,
   checkedConfigModel,
   configModel,
   configModels,
@@ -681,7 +681,7 @@ export function createConfigurationService(
       : compatible.declaresModels(entry)
         ? chatModels.models(row.models, isPayloadOnlyEntry(entry), inputs)
         : await staticAccountModels(staticCatalogue(entry), row, unavailable ?? new Set())
-    return projectConfigAccount(row, models, availability)
+    return projectConfigAccount(row, selectedModels(models, row), availability)
   }
 
   const snapshot = async (state: StoredConfiguration | undefined): Promise<ConfigSnapshot> => {
@@ -905,7 +905,7 @@ export function createConfigurationService(
   const installedModels = (row: StoredAccount, revision: number) =>
     installedDynamicModels(dynamic, row, revision, readCredential, () =>
       test({ accountId: row.accountId, providerId: row.id }, undefined, new Set(), 'read'),
-    )
+    ).then((models) => selectedModels(models, row))
 
   const persistState = async (state: StoredConfiguration, presentationOnly = false): Promise<void> => {
     if (!presentationOnly) state.executionRevision = state.revision
@@ -978,6 +978,7 @@ export function createConfigurationService(
       existing.baseUrl === baseUrl &&
       existing.model === parsed.model &&
       existing.label !== label &&
+      input.modelSelection === undefined &&
       parsed.models === undefined
     const probe = {
       providerId: entry.id,
@@ -1006,8 +1007,19 @@ export function createConfigurationService(
       result.models = await compatible.reconcileDeclaredInputs(result.models, reset, () =>
         test(probe, undefined, reset, 'save'),
       )
-    if (!compatible.declaresModels(entry)) result.models = applyInputOverrides(result.models, parsed.models)
     if (!result.verified) throw new ConfigurationError('CONFIG_TEST_FAILED')
+    const prior =
+      existing && (await catalogueConnection(existing, baseUrl, parsed.apiKey, readCredential)).sameConnection
+        ? existing
+        : undefined
+    const prepared = prepareModels(
+      input,
+      result.models,
+      compatible.declaresModels(entry),
+      prior,
+      current?.modelSlots,
+    )
+    result.models = prepared.models
     if (!result.models.some((model) => model.id === parsed.model))
       throw new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
     if (oauthEntry && !labelOnlyUpdate) {
@@ -1050,6 +1062,7 @@ export function createConfigurationService(
           ? { networkTimeouts: existing.networkTimeouts }
           : {}
         : { networkTimeouts: checkedNetworkTimeouts(input.networkTimeouts) }),
+      ...copyPreferences(prepared),
       models: result.models.map((model) => {
         const defaults =
           model.id === parsed.model && input.defaultSettings !== undefined
@@ -1243,7 +1256,7 @@ export function createConfigurationService(
           accountRef(providerFor(input.providerId, 'oauth'), profile, input.accountId, revision) +
           '-g' +
           randomUUID().replaceAll('-', '')
-        const models = subscriptionModels(input.providerId, credential).map((record) => {
+        const available = subscriptionModels(input.providerId, credential).map((record) => {
           const projected = configModel(
             record,
             existing?.models.find((m) => m.id === record.id),
@@ -1255,6 +1268,7 @@ export function createConfigurationService(
             ...(defaults === undefined ? {} : { defaultSettings: checkedDefaults(projected, defaults) }),
           }
         })
+        const models = selectedModels(available, existing ?? {})
         if (!models.some((m) => m.id === model)) throw new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
         const store = subscriptionCredentials(home, ref, input.providerId)
         await store.modify(input.providerId, async () => credential, { signal })
@@ -1267,6 +1281,7 @@ export function createConfigurationService(
             route: existing?.route ?? `account-${input.accountId}`,
             baseUrl: providerFor(input.providerId, 'oauth').baseUrl,
             credentialRef: ref,
+            ...copyPreferences(existing),
             models,
             model,
             enabled: existing?.enabled ?? true,
@@ -1297,6 +1312,7 @@ export function createConfigurationService(
     },
   })
   return {
+    modelEditor: true,
     oauth,
     savedCatalogueApplied: (snapshot) => savedApplications.get(snapshot)?.(),
     get,

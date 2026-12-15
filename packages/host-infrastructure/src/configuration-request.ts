@@ -47,6 +47,7 @@ export function parseSaveInput(
         'apiKey',
         'model',
         'models',
+        'modelSelection',
         'credentialRef',
         'expectedRevision',
         'accountId',
@@ -67,6 +68,11 @@ export function parseSaveInput(
   // Compatible accounts declare models; catalogue accounts may only override known models
   // through input-only rows. Credential references remain exclusive to payload accounts.
   if (!isPayloadOnlyEntry(parsed.entry) && input.credentialRef)
+    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  if (
+    input.modelSelection !== undefined &&
+    (isPayloadOnlyEntry(parsed.entry) || !Array.isArray(input.modelSelection))
+  )
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
   if (input.networkTimeouts !== undefined) checkedNetworkTimeouts(input.networkTimeouts)
   const model = parseModel(input.model)

@@ -54,8 +54,13 @@ function discoveredModels(
       record?.maxTokens ?? Infinity,
       own(listing.maxTokens, id) ?? record?.maxTokens ?? defaults?.maxTokens ?? 8192,
     )
+    const mapping = own(listing.thinkingLevelMaps, id)
     const model: ConfigModel = {
       ...(record ? configModel(record, pref) : { id, name: id, reasoning: false }),
+      ...(mapping && pref?.thinkingEfforts === undefined
+        ? { reasoning: true, thinkingLevelMap: mapping }
+        : {}),
+      ...(pref?.thinkingEfforts !== undefined ? { thinkingEfforts: pref.thinkingEfforts } : {}),
       ...(pref?.mediaCapabilities ? { mediaCapabilities: [...pref.mediaCapabilities] } : {}),
       ...(pref?.mediaWire ? { mediaWire: pref.mediaWire } : {}),
       ...(override ? { inputUserOverride: true } : {}),
@@ -276,6 +281,10 @@ export function catalogueRecords(
           ...(record.api !== entry.api ||
           record.baseUrl.replace(/\/$/, '') !== entry.baseUrl.replace(/\/$/, '')
             ? { pricingUnknown: true as const, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+            : {}),
+          name: model.name,
+          ...(model.reasoning && model.thinkingLevelMap
+            ? { reasoning: true, thinkingLevelMap: model.thinkingLevelMap }
             : {}),
           input: model.input ?? record.input,
           contextWindow: model.contextWindow ?? record.contextWindow,
