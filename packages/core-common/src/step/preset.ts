@@ -9,6 +9,7 @@ export type EvalTweak =
   | 'arg-aliases'
   | 'compact-job-list'
   | 'short-shell-text'
+  | 'no-turn-time-note'
 
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is

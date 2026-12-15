@@ -51,7 +51,8 @@
                 "no-retry-hint",
                 "arg-aliases",
                 "compact-job-list",
-                "short-shell-text"
+                "short-shell-text",
+                "no-turn-time-note"
               ]
             },
             "subagent": {
