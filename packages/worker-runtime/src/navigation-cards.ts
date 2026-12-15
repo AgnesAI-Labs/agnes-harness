@@ -1,8 +1,8 @@
 import { projectNavigationCards, type ScanRead } from '@agnes/host'
 import type { EventEnvelope, SessionNavigationCard } from '@agnes/protocol'
-import { TOOL_DETAIL_PAGE_BYTES } from './tool-detail.js'
 
 export const NAVIGATION_CARDS_DEFAULT_LIMIT = 100
+export const NAVIGATION_CARDS_PAGE_BYTES = 512 * 1024
 
 export type NavigationCardsRead = { afterSeq: number; limit: number }
 export type NavigationCardsPage = { upto: number; items: SessionNavigationCard[]; nextAfterSeq?: number }
@@ -31,7 +31,7 @@ export async function readNavigationCardsPage(
     { lane: session.lane, afterSeq: input.afterSeq, toSeq: head },
     {
       limit: input.limit,
-      fits: (items) => envelope + encodedBytes(items) - 2 <= TOOL_DETAIL_PAGE_BYTES,
+      fits: (items) => envelope + encodedBytes(items) - 2 <= NAVIGATION_CARDS_PAGE_BYTES,
     },
   )
   if (upto === head) return { ok: true, page: { upto, items } }

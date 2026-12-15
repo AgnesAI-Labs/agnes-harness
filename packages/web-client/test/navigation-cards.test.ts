@@ -162,19 +162,48 @@ it('probes apis.list, silently degrades on older daemons, and re-probes after re
   }
 })
 
-it('treats apis.list failure as unsupported without calling session.navigationCards', async () => {
+it('retries after a transient apis.list failure without calling session.navigationCards while unavailable', async () => {
+  const card = makeCard(4, 6, 'turn:1', 'recovered-1')
   const harness = createHarness({
     sessionId: 's1',
     readiness: 'ready',
     apisReject: true,
+    pages: () => ({ sessionId: 's1', upto: 6, items: [card] }),
   })
   const store = new NavigationCardsStore(harness.client, harness.session)
   try {
     await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
     expect(harness.apis).toHaveBeenCalledTimes(1)
     expect(harness.navigationCards).not.toHaveBeenCalled()
-    expect(store.getSnapshot().supported).toBe(false)
+    expect(store.getSnapshot().supported).toBeUndefined()
     expect(store.getSnapshot().cards).toEqual([])
+
+    harness.setMethods([NAVIGATION_CARDS_METHOD])
+    await store.refresh()
+    expect(harness.apis).toHaveBeenCalledTimes(2)
+    expect(harness.navigationCards).toHaveBeenCalledTimes(1)
+    expect(store.getSnapshot().supported).toBe(true)
+    expect(store.getSnapshot().cards.map((item) => item.surface.id)).toEqual(['recovered-1'])
+  } finally {
+    store.dispose()
+    await harness.ctx.fiber.dispose()
+  }
+})
+
+it('retains already-fetched pages when a later page fails during pagination', async () => {
+  const card1 = makeCard(3, 5, 'turn:1', 'page-1-card')
+  const harness = createHarness({
+    sessionId: 's1',
+    readiness: 'ready',
+    pages: ({ afterSeq = 0 }) => {
+      if (afterSeq === 0) return { sessionId: 's1', upto: 5, items: [card1], nextAfterSeq: 5 }
+      throw new Error('page 2 failed')
+    },
+  })
+  const store = new NavigationCardsStore(harness.client, harness.session)
+  try {
+    await vi.waitFor(() => expect(store.getSnapshot().loading).toBe(false))
+    expect(store.getSnapshot().cards.map((item) => item.surface.id)).toEqual(['page-1-card'])
   } finally {
     store.dispose()
     await harness.ctx.fiber.dispose()

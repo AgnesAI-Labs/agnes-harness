@@ -612,6 +612,19 @@ it('preserves aghHomeSelection across session-controller and local-workbench-bus
     expect(history.state).toMatchObject({
       aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection: updated },
     })
+
+    cloudActive = false
+    const withCustomSegmentA = { segment: 'training', taskId: 'j1' }
+    const withCustomSegmentB = { segment: 'training', taskId: 'j2' }
+    homeNavigation.openRef('@acme/workbench#tasks', withCustomSegmentA)
+    const lengthAfterFirst = history.length
+    expect(new URLSearchParams(location.search).get('segment')).toBeNull()
+    homeNavigation.openRef('@acme/workbench#tasks', withCustomSegmentB)
+    expect(history.length).toBe(lengthAfterFirst)
+    expect(history.state).toMatchObject({
+      aghHomeSelection: { pageRef: '@acme/workbench#tasks', selection: withCustomSegmentB },
+    })
+
     homeNavigation.close()
     expect((history.state as Record<string, unknown> | null)?.aghHomeSelection).toBeUndefined()
   } finally {

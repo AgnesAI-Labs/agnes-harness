@@ -248,6 +248,7 @@ const LEGACY_PAGES: Readonly<Record<string, string>> = {
 }
 
 const PAGE_ID = /^[a-z][a-z0-9.-]*$/
+const ROUTE_TAB_ID = /^[a-z][a-z0-9._-]{0,127}$/u
 const HOME_SELECTION_STATE_KEY = 'aghHomeSelection'
 const utf8Encoder = new TextEncoder()
 
@@ -369,10 +370,15 @@ export function bindHomeRouting(): () => void {
     const tab = selection?.tab
     const segment = selection?.segment
     const kind = selection?.kind
+    const urlTab = typeof tab === 'string' && (!isPluginPage || ROUTE_TAB_ID.test(tab)) ? tab : undefined
+    const urlSegment =
+      typeof segment === 'string' && (!isPluginPage || segment === 'market' || segment === 'installed')
+        ? segment
+        : undefined
     // A page opened inside a page (`view=…`) belongs to that page and tab; another one starts at its top.
     if (
       url.searchParams.get('page') !== (requested?.id ?? null) ||
-      url.searchParams.get('tab') !== (typeof tab === 'string' ? tab : null)
+      url.searchParams.get('tab') !== (urlTab ?? null)
     )
       url.searchParams.delete('view')
     if (requested) url.searchParams.set('page', requested.id)
@@ -380,9 +386,9 @@ export function bindHomeRouting(): () => void {
     if (requested?.pageRef)
       url.searchParams.set('pagePackage', requested.pageRef.slice(0, requested.pageRef.indexOf('#')))
     else url.searchParams.delete('pagePackage')
-    if (requested && typeof tab === 'string') url.searchParams.set('tab', tab)
+    if (requested && urlTab !== undefined) url.searchParams.set('tab', urlTab)
     else url.searchParams.delete('tab')
-    if (requested && typeof segment === 'string') url.searchParams.set('segment', segment)
+    if (requested && urlSegment !== undefined) url.searchParams.set('segment', urlSegment)
     else url.searchParams.delete('segment')
     if (requested && !isPluginPage && typeof kind === 'string') url.searchParams.set('kind', kind)
     else url.searchParams.delete('kind')

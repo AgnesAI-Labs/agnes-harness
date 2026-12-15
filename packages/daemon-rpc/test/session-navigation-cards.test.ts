@@ -253,6 +253,51 @@ describe('session.navigationCards', () => {
     })
   })
 
+  it('serves a single completed turn carrying 16 near-max-size valid cards without exceeding page byte limits', async () => {
+    const { ep, session, sessionId } = await setup()
+    const largeNotes = 'x'.repeat(15_000)
+    const largeSelection = { kind: 'training', blob: 'y'.repeat(3_900) }
+    const rows = [session.ev('turn/start', { turn: 1, trigger: 'prompt' })]
+    for (let i = 0; i < 16; i += 1) {
+      const card: NavigationCardPayload = {
+        surface: {
+          id: `large-card-${i}`,
+          revision: 1,
+          title: `Large Card ${i}`,
+          placement: { inline: true, workbench: false },
+          components: [
+            {
+              id: 'detail',
+              kind: 'detail-card',
+              dataKey: 'summary',
+              fields: [{ key: 'notes', label: 'Notes' }],
+            },
+          ],
+          data: { summary: { notes: largeNotes } },
+          actions: [],
+        },
+        navigation: {
+          label: `Open Large Card ${i}`,
+          pageId: 'workbench',
+          selection: largeSelection,
+        },
+      }
+      rows.push(
+        cardEvent(session, '@acme/reports', { kind: 'tool', toolUseId: `t-${i}`, callSeq: i + 1 }, card),
+      )
+    }
+    rows.push(session.ev('turn/end', { reason: 'completed', lastAssistantSeq: null }))
+    await session.append(rows)
+
+    const response = (await rpc(ep, '_agnes/v1/session.navigationCards', { sessionId })) as {
+      result?: { upto: number; items: Array<{ surface: { id: string } }>; nextAfterSeq?: number }
+      error?: unknown
+    }
+    expect(response.error).toBeUndefined()
+    expect(response.result?.items).toHaveLength(16)
+    expect(response.result?.nextAfterSeq).toBeUndefined()
+  })
+
   it('lets a worker-backed session read in the worker and preserves refusals', async () => {
     const endpoint = new LocalEndpoint({ clock: () => 1, principalId: 'owner' })
     endpoint.conn.initialized = true

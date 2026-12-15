@@ -179,28 +179,37 @@ export class NavigationCardsStore {
           continue
         }
         if (this.supported === undefined) {
-          const supported = await this.probeSupport()
+          const probe = await this.probeSupport()
           if (this.disposed || generation !== this.generation) continue
           if (baseline !== this.baseline) {
             this.requested = true
             continue
           }
-          this.supported = supported
+          if (probe === 'failed') {
+            this.publishCurrent(sessionId, undefined)
+            continue
+          }
+          this.supported = probe === 'supported'
         }
         if (!this.supported) {
           this.publishEmpty(sessionId, false)
           continue
         }
+        let changed = false
         try {
           let afterSeq: number | undefined = this.upto
-          let nextUpto = this.upto
-          const fetched: SessionNavigationCard[] = []
           const seenCursors = new Set<number>()
           while (afterSeq !== undefined) {
             const page = await handle.navigationCards({ afterSeq })
             if (this.disposed || generation !== this.generation || baseline !== this.baseline) break
-            for (const item of page.items) fetched.push(item)
-            if (page.upto > nextUpto) nextUpto = page.upto
+            if (page.upto > this.upto) this.upto = page.upto
+            for (const item of page.items) {
+              const existing = this.cardsBySeq.get(item.seq)
+              if (!existing || existing.completedSeq !== item.completedSeq) {
+                this.cardsBySeq.set(item.seq, item)
+                changed = true
+              }
+            }
             if (page.nextAfterSeq === undefined) break
             if (page.nextAfterSeq <= afterSeq || seenCursors.has(page.nextAfterSeq)) break
             seenCursors.add(page.nextAfterSeq)
@@ -210,15 +219,6 @@ export class NavigationCardsStore {
           if (baseline !== this.baseline) {
             this.requested = true
             continue
-          }
-          this.upto = nextUpto
-          let changed = false
-          for (const item of fetched) {
-            const existing = this.cardsBySeq.get(item.seq)
-            if (!existing || existing.completedSeq !== item.completedSeq) {
-              this.cardsBySeq.set(item.seq, item)
-              changed = true
-            }
           }
           if (
             changed ||
@@ -236,6 +236,7 @@ export class NavigationCardsStore {
             continue
           }
           if (
+            changed ||
             this.needsPublish ||
             this.snapshot.loading ||
             this.snapshot.sessionId !== sessionId ||
@@ -269,13 +270,15 @@ export class NavigationCardsStore {
     this.needsPublish = true
   }
 
-  private async probeSupport(): Promise<boolean> {
-    if (typeof this.client.apis !== 'function') return false
+  private async probeSupport(): Promise<'supported' | 'unsupported' | 'failed'> {
+    if (typeof this.client.apis !== 'function') return 'unsupported'
     try {
       const apis = await this.client.apis()
       return apis.families.some((family) => family.methods.includes(NAVIGATION_CARDS_METHOD))
+        ? 'supported'
+        : 'unsupported'
     } catch {
-      return false
+      return 'failed'
     }
   }
 
