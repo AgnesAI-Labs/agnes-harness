@@ -23,19 +23,19 @@ it('keeps official extensions and privileged CU tools in the built distribution'
   const model = provider.routes[0]?.models?.[0]
   if (!model) throw new Error('demo model missing')
   model.input = ['text', 'image']
-  writeFileSync(
-    join(profileDir, 'profile.yaml'),
-    JSON.stringify({
-      name: 'local-dev',
-      provider,
-      extensionIsolation: { extensions: { 'agnes/hooks-runner': 'preferred' } },
-    }),
-  )
+  const profilePath = join(profileDir, 'profile.yaml')
+  const profile = {
+    name: 'local-dev',
+    provider,
+    extensionIsolation: { extensions: { 'agnes/hooks-runner': 'preferred' } },
+  }
+  writeFileSync(profilePath, JSON.stringify(profile))
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) => !key.startsWith('AGNES_') && !key.startsWith('VITEST_') && key !== 'NODE_OPTIONS',
     ),
   )
+  env.HOME = home
   env.AGH_HOME = home
   const runText = async (args: string[]) => {
     const pending = execute(process.execPath, [cli, ...args, '--standalone'], {
@@ -89,9 +89,27 @@ it('keeps official extensions and privileged CU tools in the built distribution'
     // guards-allow-platform: CU tool exposure is supported on macOS; other hosts retain the remaining grant checks.
     if (process.platform === 'darwin')
       expect(tools.tools).toContainEqual(expect.objectContaining({ name: 'computer_use' }))
+    const coding = await run(['tools', '--preset', 'minimal-code', '--json'])
+    expect(coding.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([
+      'edit',
+      'job_kill',
+      'job_list',
+      'job_output',
+      'read',
+      'shell',
+      'write',
+    ])
     const result = await runText(['-p', 'call tool_search {"query":"skill remembering"}'])
     expect(result).toContain('Skill remembering')
     expect(result).toContain('Call skill_read with this exact name')
+    // A deployment's narrower list still wins over the local-dev template.
+    writeFileSync(
+      profilePath,
+      JSON.stringify({ ...profile, presets: { default: 'standard', allowed: ['standard'] } }),
+    )
+    await expect(run(['tools', '--preset', 'minimal-code', '--json'])).rejects.toMatchObject({
+      stderr: expect.stringContaining('E_PRESET_UNSUPPORTED'),
+    })
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

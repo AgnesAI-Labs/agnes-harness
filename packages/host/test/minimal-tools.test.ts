@@ -1,25 +1,14 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runtimes } from '@agnes/code'
-import type { PresetDoc } from '@agnes/host-common/presets/types'
+import { ScriptedProvider } from '@agnes/ai/testkit'
+import { presets as basePresets } from '@agnes/base'
+import { operations, presets, runtimes, systemPromptPlugin } from '@agnes/code'
+import { normalizePluginExport } from '@agnes/plugin-runtime/host'
 import type { InferenceEvent, JsonValue } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
-import { parse } from 'yaml'
 import { createTestHost } from '../testkit/index.js'
-
-const dirs = ['../../base/presets/', '../../code/presets/'].map((p) => new URL(p, import.meta.url))
-const docs: Record<string, PresetDoc> = Object.fromEntries(
-  dirs.flatMap((dir) =>
-    readdirSync(dir)
-      .filter((name) => name.endsWith('.yaml'))
-      .map((name) => {
-        const doc = parse(readFileSync(new URL(name, dir), 'utf8')) as PresetDoc
-        return [doc.name, doc] as const
-      }),
-  ),
-)
 
 const roots: string[] = []
 afterEach(() => {
@@ -39,14 +28,13 @@ it('shows the minimal recipe only the read tools and runs nothing else', async (
   const dataDir = mkdtempSync(join(tmpdir(), 'agnes-minimal-tools-'))
   roots.push(dataDir)
   const target = join(dataDir, 'blocked.txt')
-  const { base, ...product } = docs
   const { host } = await createTestHost({
     dataDir,
-    allowed: Object.keys(product),
+    allowed: ['standard', 'minimal'],
     packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
     packages: {
-      '@agnes/base': { presets: { base: base as PresetDoc } },
-      '@agnes/code': { presets: product, runtimes },
+      '@agnes/base': { presets: basePresets },
+      '@agnes/code': { presets, runtimes },
     },
     script: [call('write', { path: target, content: 'x' }), finish],
   })
@@ -72,4 +60,148 @@ it('shows the minimal recipe only the read tools and runs nothing else', async (
   expect(standard.currentTools().resolve('write')).toBeDefined()
   await standard.close()
   await host.close()
+})
+
+it('limits minimal-code at discovery, dispatch and every model request without granting writes', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agnes-minimal-code-'))
+  roots.push(dataDir)
+  const path = 'sample.txt'
+  const provider = new ScriptedProvider({
+    scripts: [
+      call('read', { path }),
+      call('write', { path, content: 'first' }),
+      call('read', { path }),
+      call('edit', { path, old_string: 'xyz', new_string: 'oops' }),
+      call('edit', { path, old_string: 'first', new_string: 'second' }),
+      call('tool_describe', { name: 'grep' }),
+      finish,
+      call('write', { path: 'blocked.txt', content: 'blocked' }),
+      finish,
+      finish,
+      call('read', { path }),
+      finish,
+      finish,
+      finish,
+    ],
+    onExhausted: 'error',
+  })
+  const { host } = await createTestHost({
+    dataDir,
+    allowed: ['standard', 'minimal-code'],
+    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+    packages: {
+      '@agnes/base': { presets: basePresets },
+      '@agnes/code': {
+        presets,
+        runtimes,
+        operations,
+        plugins: [
+          {
+            declaration: {
+              id: 'system-prompt:default',
+              export: 'systemPromptPlugin',
+              apiRange: '^5.0.0',
+              inject: ['providers'],
+              runtime: 'in-process',
+              default: true,
+            },
+            entry: normalizePluginExport(systemPromptPlugin),
+          },
+        ],
+      },
+    },
+    provider,
+    disableSessionTitle: true,
+  })
+  try {
+    const expected = ['edit', 'job_kill', 'job_list', 'job_output', 'read', 'shell', 'write']
+    for (const permission of ['workspace-write', 'read-only']) {
+      const session = await host.createSession({
+        cwd: dataDir,
+        key: permission,
+        preset: 'minimal-code',
+        permission,
+      })
+      expect(
+        session
+          .toolCatalog()
+          .tools.map((tool) => tool.name)
+          .sort(),
+      ).toEqual(expected)
+      expect(session.currentTools().resolve('tool_search')).toBeUndefined()
+      expect(session.currentTools().resolve('grep')).toBeUndefined()
+      await session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'Update the sample file.' }],
+        actor: session.d.actor,
+        kind: 'prompt',
+      })
+      const result = await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(result.reason).toBe('completed')
+      const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
+      if (permission === 'workspace-write') {
+        expect(readFileSync(join(dataDir, path), 'utf8')).toBe('second')
+        expect(results.at(-1)?.data).toMatchObject({ code: 'TOOL_NOT_FOUND', isError: true })
+      } else {
+        expect(results[0]?.data).toMatchObject({ code: 'E_FS_DENIED', isError: true })
+        expect(existsSync(join(dataDir, 'blocked.txt'))).toBe(false)
+      }
+      await session.close()
+    }
+    const messages = provider.calls.map((request) => JSON.stringify(request.messages)).join('\n')
+    expect(messages).toContain('path does not exist')
+    expect(messages).toContain('oldText not found')
+    expect(messages).not.toMatch(/use (?:ls|grep)\b/)
+    for (const request of provider.calls) {
+      expect(request.tools.map((tool) => tool.name).sort()).toEqual(expected)
+      const shell = request.tools.find((tool) => tool.name === 'shell')
+      for (const name of ['job_list', 'job_output', 'job_kill']) expect(shell?.description).toContain(name)
+      expect(request.system).toContain('Read the file before editing it.')
+      expect(request.system).not.toContain('For a deliverable, identify the explicit constraints')
+      expect(
+        request.system.match(/tool_search|tool_describe|session_search|skill_read|available_deferred_tools/g),
+      ).toBeNull()
+    }
+    // The same Host serves independently narrowed sessions. An earlier filter must not
+    // change the shared shell definition for the next full session.
+    for (const allow of [['edit', 'read', 'shell', 'write'], ['shell'], ['job_output', 'shell'], expected]) {
+      const session = await host.createSession({
+        cwd: dataDir,
+        key: `tools-${allow.join('-')}`,
+        preset: 'minimal-code',
+      })
+      if (allow !== expected) await session.setToolFilter({ allow })
+      const catalog = session.toolCatalog().tools
+      expect(catalog.map((t) => t.name).sort()).toEqual(allow)
+      await session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'Check the sample.' }],
+        actor: session.d.actor,
+        kind: 'prompt',
+      })
+      expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      const request = provider.calls.at(-1)
+      if (!request) throw new Error('Expected a model request from the narrowed session')
+      expect(request.tools.map((t) => t.name).sort()).toEqual(allow)
+      const shell = request.tools.find((t) => t.name === 'shell')?.description
+      expect(shell).toBe(catalog.find((t) => t.name === 'shell')?.description)
+      for (const name of ['job_list', 'job_output', 'job_kill']) {
+        if (allow.includes(name)) expect(shell).toContain(name)
+        else expect(shell).not.toContain(name)
+      }
+      if (allow !== expected) expect(shell).toContain('timeoutToBackground:false')
+      expect(request.system).toContain('Check the exit status of every shell result')
+      expect(request.system).not.toContain('For a deliverable, identify the explicit constraints')
+      expect(request.system).not.toMatch(
+        /session_(?:event|search|ref|recall)|skill_read|tool_search|tool_describe/,
+      )
+      if (allow.length === 1) {
+        const [rejected] = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
+        expect(rejected?.data).toMatchObject({ code: 'TOOL_NOT_FOUND', isError: true })
+      }
+      await session.close()
+    }
+  } finally {
+    await host.close()
+  }
 })

@@ -674,6 +674,22 @@ it('lists the jobs an unattended turn leaves running before it ends, once', asyn
     const done = await jobs.start('true', tool.cwd, tool)
     await jobs.kill(tool, done.id)
     expect(await hooks.turn_stopping(stopping, at(true))).toEqual({ action: 'stop' })
+    await hooks.context(
+      {
+        sections: [
+          { id: 'shell-foreground', order: 125, source: '@agnes/code', content: 'Foreground only.' },
+        ],
+        surfaceDigest: { nodes: 0, tokensEstimate: 0 },
+        getSurface: () => [],
+      },
+      at(true),
+    )
+    Object.assign(tool.session, { toolUseId: 'third' })
+    const pending = await jobs.start('long-command', tool.cwd, tool)
+    const reminder = await hooks.turn_stopping(stopping, at(true))
+    expect(reminder).toMatchObject({ action: 'continue', note: expect.stringContaining(pending.id) })
+    expect(JSON.stringify(reminder)).not.toContain('job_kill')
+    expect(await hooks.turn_stopping(stopping, at(true))).toEqual({ action: 'stop' })
   } finally {
     await jobs.dispose()
   }

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fakeModel, ScriptedProvider } from '@agnes/ai/testkit'
-import { sandboxImplementation, sandboxWorkspaceProbe } from '@agnes/base'
+import { presets as basePresets, sandboxImplementation, sandboxWorkspaceProbe } from '@agnes/base'
+import { operations, presets, runtimes } from '@agnes/code'
 import { createWin32Platform } from '@agnes/host-infrastructure/adapters/platform'
 import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import type { InferenceEvent, ToolCall } from '@agnes/protocol'
@@ -206,6 +207,76 @@ it.skipIf(process.platform === 'win32')(
       expect(finished.job).toMatchObject({ status: 'completed', code: 0 })
       expect(finished.completions.map((job) => job.id)).not.toContain(runId)
       await session.close()
+      expect(() => process.kill(pid, 0)).toThrow()
+    } finally {
+      await host.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)
+
+it.skipIf(process.platform === 'win32')(
+  'minimal-code can inspect and stop the same shell job after the foreground wait ends',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agnes-coding-jobs-'))
+    let jobId = ''
+    const provider = new ScriptedProvider({
+      scripts: [
+        call('shell', {
+          command: 'echo ready-$((6*7)); echo $$ > running.pid; exec sleep 30',
+          timeoutMs: 20,
+          timeoutToBackground: true,
+        }),
+        say('Started.'),
+        call('job_list', {}),
+        () => call('job_output', { jobId, waitMs: 100 }),
+        () => call('job_kill', { jobId }),
+        call('job_list', {}),
+        say('Stopped.'),
+      ],
+      onExhausted: 'error',
+    })
+    const { host } = await createTestHost({
+      dataDir: root,
+      provider,
+      disableSessionTitle: true,
+      allowed: ['standard', 'minimal-code'],
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../../base', import.meta.url)) },
+      packages: {
+        '@agnes/base': { presets: basePresets },
+        '@agnes/code': { presets, runtimes, operations },
+      },
+      sandboxSeam: createSandboxSeam(),
+    })
+    try {
+      const session = await host.createSession({
+        cwd: root,
+        preset: 'minimal-code',
+        permission: 'full-access',
+      })
+      const run = async (text: string) => {
+        await session.enqueue('next-turn', {
+          content: [{ type: 'text', text }],
+          actor: session.d.actor,
+          kind: 'prompt',
+        })
+        const result = await session.run({ until: 'turn-end', signal: new AbortController().signal })
+        expect(result.reason).toBe('completed')
+        return (await session.scan({ type: 'tool/result', toSeq: session.lastSeq })).map((row) => row.data)
+      }
+      const [started] = await run('Start a long command.')
+      expect(started).toMatchObject({ structured: { status: 'running', jobId: expect.any(String) } })
+      jobId = (started as { structured: { jobId: string } }).structured.jobId
+      await expect.poll(() => readFileSync(join(root, 'running.pid'), 'utf8')).toMatch(/^\d+\n$/)
+      const pid = Number(readFileSync(join(root, 'running.pid'), 'utf8'))
+      const [, listed, output, killed, final] = await run('Check its output and stop it.')
+      const running = { jobId, status: 'running', workerAlive: true }
+      const stopped = { jobId, status: 'killed', workerAlive: false }
+      expect(listed).toMatchObject({ structured: { jobs: [running] } })
+      expect(output).toMatchObject({ structured: running })
+      expect(JSON.stringify(output)).toContain('ready-42')
+      expect(killed).toMatchObject({ structured: stopped })
+      expect(final).toMatchObject({ structured: { jobs: [stopped] } })
       expect(() => process.kill(pid, 0)).toThrow()
     } finally {
       await host.close()

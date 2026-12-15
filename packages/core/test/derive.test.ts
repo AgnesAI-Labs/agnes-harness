@@ -1,4 +1,5 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import { presetDefaults } from '@agnes/core-common/step/preset'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import { computeSurface } from '@agnes/core-ledger/project/surface'
 import type { ToolDef } from '@agnes/extension-api'
@@ -10,6 +11,7 @@ import type { DeriveInput, DeriveOutput, RequestHeaderData } from '../src/reques
 import {
   assertKind,
   assertNonce,
+  deriveModelRequest,
   deriveRequest,
   headerEquals,
   remintAfterBeforeRequest,
@@ -99,6 +101,213 @@ const textAt = (out: DeriveOutput, i: number, j = 0): string => {
   if (!c || !('text' in c)) throw new Error(`no text block at ${i}/${j}`)
   return c.text
 }
+
+describe('optional tool output views', () => {
+  const text = (value: string) => ({ type: 'text', text: value })
+  const sourceObservation = { captureComplete: true, viewComplete: true }
+  const complete = { structured: { sourceObservation } }
+  const receipt = { exitCode: 0, timedOut: false, providerExecuted: true, signal: null }
+  const shell = { ...receipt, structured: { status: 'completed', stderr: '', truncated: false } }
+  const long = 'a private sample '.repeat(320)
+  type Result = { name?: string; value: string; data?: Record<string, unknown>; args?: object }
+  function fixture(batches: Result[][], owner = '@agnes/base') {
+    seq = 0
+    const events = [ev('user/message', { content: [text('Keep this request.')] })]
+    const calls: Array<{
+      assistantSeq: number
+      toolUseId: string
+      name: string
+      args: object
+      ordinal: number
+    }> = []
+    const registry = new ToolRegistry()
+    for (const name of ['read', 'shell', 'grep', 'job_output']) {
+      registry.add(
+        {
+          ...tool(name),
+          meta: {
+            isReadOnly: true,
+            isDestructive: false,
+            isConcurrencySafe: true,
+            isOpenWorld: name === 'shell',
+            replay: 'safe',
+          },
+        },
+        {
+          source: name === 'grep' ? 'agnes/tools-search' : 'agnes/tools-core',
+          trust: 'builtin',
+          packageIdentity: owner,
+        },
+      )
+    }
+    for (const batch of batches) {
+      const assistant = ev('assistant/message', {
+        content: [text('Keep this message.')],
+        stopReason: 'tool_use',
+      })
+      events.push(assistant)
+      for (const { name = 'read', value, data = complete, args = {} } of batch) {
+        const toolUseId = `id-${calls.length}`
+        calls.push({ assistantSeq: assistant.seq, toolUseId, name, args, ordinal: calls.length })
+        events.push(
+          ev(
+            'tool/result',
+            { toolUseId, content: [text(value)], isError: false, ...data },
+            { origin: `tool:${name}`, trust: name === 'shell' ? 'untrusted' : 'trusted' },
+          ),
+        )
+      }
+    }
+    const snapshot = registry.snapshot(0)
+    const input: DeriveInput = {
+      ...base(),
+      ...NO_RC,
+      disclosed: [...snapshot.defs],
+      surface: computeSurface(events, {}),
+      toolCalls: calls,
+    }
+    const render = (...sections: string[]) => {
+      const preset = presetDefaults()
+      preset.model.promptSections = ['tools-direct', ...sections]
+      return deriveModelRequest(input, { preset, snapshot })
+    }
+    return { input, render, snapshot }
+  }
+
+  it('masks complete old batches only on the selected request, preserving pairing and original events', () => {
+    const { input, render } = fixture([
+      [{ value: long }, { name: 'shell', value: long, data: shell }],
+      [{ value: long }, { value: long }],
+      [{ value: 'short' }],
+      [{ value: long }],
+    ])
+    const before = structuredClone(input.surface)
+    const original = deriveRequest(input)
+    const masked = render('history-mask')
+    expect(textAt(masked, 2)).toContain('output omitted')
+    expect(textAt(masked, 3)).toMatch(/^<untrusted .*output omitted.*<\/untrusted /)
+    expect(textAt(masked, 2) + textAt(masked, 3)).not.toContain('private')
+    const wire = (out: DeriveOutput) =>
+      toProviderRequest(out.request, { sessionKey: 'test', derivedHash: out.header.derived_hash })
+    const expected = wire(original)
+    for (const i of [2, 3]) {
+      const result = expected.messages[i]
+      const next = wire(masked).messages[i]
+      if (result?.role !== 'tool_result' || next?.role !== 'tool_result') throw new Error('missing receipt')
+      expect({ ...next, content: result.content }).toEqual(result)
+    }
+    expect(masked.request.messages.slice(0, 2)).toEqual(original.request.messages.slice(0, 2))
+    expect(masked.request.messages.slice(4)).toEqual(original.request.messages.slice(4))
+    expect(masked.header.derived_hash).not.toBe(original.header.derived_hash)
+    expect(masked.header.prompt_prefix_hash).toBe(original.header.prompt_prefix_hash)
+    expect(render('history-mask')).toEqual(masked)
+    expect(render()).toEqual(original)
+    expect(deriveRequest(input)).toEqual(original)
+    expect(input.surface).toEqual(before)
+  })
+
+  it('groups only verified grep rows, retaining line numbers, duplicates, limits and expansion paths', () => {
+    const structured = {
+      schema: 'agh.path-references/1',
+      references: ['a.ts', 'b.ts'].map((path) => ({ kind: 'file', path })),
+      total: 2,
+      truncated: false,
+    }
+    const value = 'a.ts:1:same\na.ts:3:same\na.ts:9:x:y\nb.ts:4:same'
+    const hit = { name: 'grep', value, data: { structured } }
+    const { render } = fixture([[hit]])
+    const grouped = render('grep-grouped')
+    expect(textAt(grouped, 2)).toBe('[4 matching lines in 2 files]\n"a.ts"\n1,3:same\n9:x:y\n"b.ts"\n4:same')
+    expect(render('grep-grouped', 'history-mask')).toEqual(grouped)
+    expect(textAt(render(), 2)).toBe(value)
+    const limit =
+      '[limit 4 reached; full output stored at artifact://sample; use read with that path and offset/limit]'
+    const page = fixture([
+      [
+        {
+          ...hit,
+          data: {
+            structured,
+            content: [text(`${value}\n${limit}`), { type: 'resource_link', uri: 'artifact://sample' }],
+          },
+        },
+      ],
+    ])
+    const result = textAt(page.render('grep-grouped'), 2)
+    expect(result).toContain('At least 4 matching lines')
+    expect(result).toContain(`${limit}[resource artifact://sample]`)
+    const incomplete = fixture([[{ ...hit, data: { structured: { ...structured, truncated: true } } }]])
+    expect(textAt(incomplete.render('grep-grouped'), 2)).toContain('At least 4 matching lines')
+    expect(render('history-mask')).toEqual(render())
+    for (const item of [
+      { ...hit, data: { structured, isError: true } },
+      { ...hit, args: { context: 1 } },
+      { ...hit, value: 'no matches' },
+      { ...hit, value: 'ambiguous:4:a.ts:1:payload' },
+      { ...hit, value: `${value}\nx.ts:2:not in the references` },
+      { ...hit, value: `${value}\n[unrecognized output]` },
+    ]) {
+      const { render } = fixture([[item]])
+      expect(render('grep-grouped')).toEqual(render())
+    }
+  })
+
+  it('leaves uncertain, failed, unfinished, mixed and small outputs intact across a moving window', () => {
+    const old: Result[] = [
+      { value: 'short' },
+      { value: long, data: { ...complete, isError: true } },
+      { value: long, data: { ...complete, partial: true } },
+      { value: long, data: { ...complete, artifactRefsTruncated: true } },
+      { value: long, data: { ...complete, deferred: true } },
+      {
+        value: long,
+        data: { structured: { sourceObservation: { captureComplete: true, viewComplete: false } } },
+      },
+      { value: long, data: { ...complete, content: [text(long), text('retain this note')] } },
+      { name: 'shell', value: long, data: { ...shell, exitCode: 1 } },
+      {
+        name: 'shell',
+        value: long,
+        data: { ...shell, structured: { ...shell.structured, status: 'running' } },
+      },
+      { name: 'shell', value: long, data: { ...shell, timedOut: true } },
+      { name: 'shell', value: long, data: { ...shell, signal: 'SIGTERM' } },
+      {
+        name: 'shell',
+        value: long,
+        data: { ...shell, structured: { ...shell.structured, truncated: true } },
+      },
+      {
+        name: 'shell',
+        value: long,
+        data: { ...shell, structured: { ...shell.structured, stderr: 'warning' } },
+      },
+      { name: 'shell', value: `${long}background job 47 started`, data: shell },
+      { name: 'job_output', value: long, data: shell },
+      { value: long, data: {} },
+    ]
+    const recent = [[{ value: 'a' }], [{ value: 'b' }], [{ value: 'c' }]]
+    const cases = [fixture([old, ...recent]), fixture([[{ value: long }], ...recent], 'other-package')]
+    for (const { render } of cases) expect(render('history-mask')).toEqual(render())
+    const { input, render, snapshot } = fixture([[{ value: long }], ...recent, [{ value: 'last' }]])
+    expect(textAt(render('history-mask'), 2)).toContain('output omitted')
+    const preset = presetDefaults()
+    preset.model.promptSections = ['history-mask', 'grep-grouped']
+    expect(deriveModelRequest(input, { preset, snapshot })).toEqual(render())
+    expect(render('grep-grouped')).toEqual(render())
+    input.disclosed = []
+    expect(render('history-mask')).toEqual(render())
+    input.disclosed = [...snapshot.defs]
+    input.model.slot = 'compaction'
+    expect(render('history-mask')).toEqual(render())
+    input.model.slot = 'primary'
+    input.kind = 'summary'
+    expect(render('history-mask')).toEqual(render())
+    input.kind = 'turn'
+    input.toolCalls = [...(input.toolCalls ?? [])].slice(0, -1)
+    expect(render('history-mask')).toEqual(render())
+  })
+})
 
 describe('deriveRequest', () => {
   it('carries authenticated delegation into the adapter without changing the wire or hash', () => {

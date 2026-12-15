@@ -46,6 +46,7 @@ describe('delivered preset schema conformance', () => {
       'channel',
       'claw',
       'minimal',
+      'minimal-code',
       'minimal-rl',
       'permission-full-access',
       'permission-read-only',

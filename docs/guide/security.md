@@ -88,6 +88,7 @@ A session makes two independent choices. The **permission** decides what the ses
 | --- | --- |
 | `standard` (the default) | The standard tool set; the model calls tools directly |
 | `minimal` | Shows the model only `read`, `grep`, `find` and `ls`; other tools, including extension and MCP tools, are hidden. This limits what the model sees: the permission still decides what those tools may do |
+| `minimal-code` | Inherits `standard` and offers only `read`, `write`, `edit`, `shell` and, when available, `job_output`, `job_list` and `job_kill`. Discovery, other extension tools and MCP tools are hidden. Session permissions and the sandbox still govern file changes and commands |
 | `ptc` | Programmatic tool calling: the model writes code that calls tools through `run_code`; see [Programmatic tools and workflows](code-workflows.md) |
 | `channel` | Deployment recipe for chat channels: replies suited to a chat and approvals that wait as cards in the conversation |
 | `claw` | Deployment recipe for unattended runs: an approval nobody can answer is parked. It requires L1 isolation, so `claw` with `full-access` is refused |
@@ -95,11 +96,23 @@ A session makes two independent choices. The **permission** decides what the ses
 Choose both when creating a session: CLI and headless runs take `--preset NAME` and `--permission LEVEL`, the SDK takes `createSession({ cwd, preset, permission })`, and the Web composer offers a preset menu (a default entry that follows the administrator's default preset, **Minimal tools** and **Programmatic tools**) beside a separate permission selector. Administrators set the default permission under **Settings → Permissions & security**, next to the default preset for new sessions. The profile's `presets` and `permissions` blocks list what may be chosen:
 
 ```yaml
-presets: { default: standard, allowed: [standard, minimal, ptc] }
+presets: { default: standard, allowed: [standard, minimal, ptc, minimal-code] }
 permissions: { default: workspace-write, allowed: [read-only, workspace-write, full-access] }
 ```
 
-The local and enterprise templates ship these blocks (the enterprise template allows `standard` and `ptc`). Recipe and permission grants are independent: narrowing `presets` does not change `permissions`. Without a configured permissions block the built-in default is `workspace-write`. An omitted permission, `--permission default` and `permission: 'default'` all follow the deployment default, including requests that name a recipe.
+The `local-dev` profile defaults to `standard`. The enterprise template allows only `standard` and `ptc`. Inspect the local recipe with `node agnes.mjs tools --preset minimal-code --json`. To narrow the tools further, use `--tools` when starting a new session.
+
+```sh
+node agnes.mjs --new --preset minimal-code
+node agnes.mjs --new --preset minimal-code --tools shell,read,write,edit
+node agnes.mjs --new --preset minimal-code --tools shell
+```
+
+Use the job controls offered in that session. Call `job_list` without arguments to check status. Pass a job ID to `job_output` to read output or to `job_kill` to stop an unneeded job. Without job controls, prefer foreground commands with `timeoutToBackground: false`. A command allowed to continue after a timeout can still be running. Check its state before retrying.
+
+`minimal-code` keeps the standard coding rules. The extra `delivery-check` prompt is off by default. To ask the model to compare the final result with explicit requirements, append `delivery-check` to the existing `model.prompt_sections` list in a custom preset. This adds guidance only when tools are available and grants no permissions.
+
+Recipe and permission grants are independent: narrowing `presets` does not change `permissions`. Without a configured permissions block the built-in default is `workspace-write`. An omitted permission, `--permission default` and `permission: 'default'` all follow the deployment default, including requests that name a recipe.
 
 The retired preset aliases `read-only`, `workspace-write` and `full-access` are refused, including in `presets.allowed`. Use `agh --preset standard --permission read-only` instead of `agh --preset read-only`. Retired profiles require a new, empty `AGH_HOME`; they are never converted or granted trust from old bytes. SQLite format refusals have the separate [data-directory recovery](install.md#data-format-and-upgrade) procedure, which preserves profiles. `--agent` cannot be combined with `--permission`; the agent's own launch decides.
 

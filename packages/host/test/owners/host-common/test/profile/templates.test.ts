@@ -26,7 +26,10 @@ describe('templates', () => {
       'verifier',
     ])
     expect(t.packages?.map((p) => p.id)).toEqual(['@agnes/ai', '@agnes/base', '@agnes/code'])
-    expect(t.presets).toEqual({ default: 'standard', allowed: ['standard', 'minimal', 'ptc'] })
+    expect(t.presets).toEqual({
+      default: 'standard',
+      allowed: ['standard', 'minimal', 'ptc', 'minimal-code'],
+    })
     expect(t.permissions).toEqual({
       default: 'workspace-write',
       allowed: ['read-only', 'workspace-write', 'full-access'],
@@ -36,6 +39,7 @@ describe('templates', () => {
   })
   it('enterprise routes principals at the governance package and demands a sandbox', () => {
     const t = loadTemplate('enterprise')
+    expect(t.presets).toEqual({ default: 'standard', allowed: ['standard', 'ptc'] })
     expect(t.providers?.principals).toEqual({ provider: 'enterprise' })
     expect(t.limits?.['sandbox.required']).toBe(1)
     expect(t.transports).toEqual([{ kind: 'unix' }])

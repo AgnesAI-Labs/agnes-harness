@@ -1,0 +1,1 @@
+Use only the tools offered here. Respect permissions and approvals. Report missing capabilities and continue independent work. Batch independent calls. If shell is available, combine steps that need no intermediate checks. Prefer foreground commands unless you can monitor and stop background work safely.

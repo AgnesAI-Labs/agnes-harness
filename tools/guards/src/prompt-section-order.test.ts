@@ -71,8 +71,11 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'core:session-rules', order: 122, owner: 'core' },
   // The knowledge base plugin's live note: titles of the workspace's trusted sources.
   { id: 'knowledge:index', order: 123, owner: 'knowledge' },
+  { id: 'tools-direct', order: 124, owner: 'code' },
+  { id: 'shell-foreground', order: 125, owner: 'code' },
   { id: 'memory:index', order: 131, owner: 'core' },
   { id: 'coding-doctrine', order: 130, owner: 'code' },
+  { id: 'delivery-check', order: 132, owner: 'code' },
   { id: 'code-doctrine', order: 140, owner: 'code' },
   { id: 'tools:sdk', order: 150, owner: 'code' },
   { id: 'core:deferred-tools', order: 155, owner: 'core' },

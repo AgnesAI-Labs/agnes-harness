@@ -186,10 +186,16 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
 export function jobHooks(jobs: ShellJobs) {
   const notices = new Map<string, string>()
   const listed = new Map<string, Set<string>>()
+  const foreground = new Set<string>()
   const keyOf = (ctx: Pick<HookContext, 'session'>) => ctx.session.key + '\0' + ctx.session.lane
   return {
-    async context(_payload: HookPayloadMap['context'], ctx: HookContext): Promise<HookReturnMap['context']> {
+    async context(payload: HookPayloadMap['context'], ctx: HookContext): Promise<HookReturnMap['context']> {
       const key = keyOf(ctx)
+      // turn_stopping has no ToolContext. Reuse this request's foreground guidance
+      // for its reminder only. It never controls whether a job runs or stops.
+      if (payload.sections?.some((s) => s.id === 'shell-foreground' && s.source === '@agnes/code'))
+        foreground.add(key)
+      else foreground.delete(key)
       const ended = jobs.announceCompletions(ownerOf(ctx))
       if (ended.length)
         notices.set(
@@ -233,6 +239,11 @@ export function jobHooks(jobs: ShellJobs) {
         running.map((job) => job.id),
       )
       const items = running.map((job) => `${job.id} (${job.command.slice(0, 120)})`).join(', ')
+      if (foreground.has(key))
+        return {
+          action: 'continue',
+          note: `Before you finish, check the work still running (${items}). Keep required services running. Stop only unneeded work you can identify and control safely. Report any unresolved work.`,
+        }
       return {
         action: 'continue',
         note: `Before you finish: ${running.length === 1 ? 'this background job is' : 'these background jobs are'} still running, and nobody will stop ${running.length === 1 ? 'it' : 'them'} after your answer: ${items}. Stop with job_kill each one the task does not need; leave running only what the task asks to stay up, such as a server it serves from. Then give your final answer.`,
@@ -242,6 +253,7 @@ export function jobHooks(jobs: ShellJobs) {
       await jobs.closeSession(ctx.session.key, ctx.session.lane)
       notices.delete(keyOf(ctx))
       listed.delete(keyOf(ctx))
+      foreground.delete(keyOf(ctx))
     },
   }
 }

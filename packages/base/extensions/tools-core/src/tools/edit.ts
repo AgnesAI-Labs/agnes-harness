@@ -135,7 +135,7 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
               'not_found',
               i,
               false,
-              `edit ${i + 1}: oldText not found.${stale}${earlier} No edits from this call were written; correct and resend the whole batch.\n${mismatchFeedback(text, oldText)}`,
+              `edit ${i + 1}: oldText not found.${stale}${earlier} No edits from this call were written; correct and resend the whole batch.\n${mismatchFeedback(ctx, text, oldText)}`,
             )
           }
           if (n > 1)

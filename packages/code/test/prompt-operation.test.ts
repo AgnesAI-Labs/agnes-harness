@@ -1,7 +1,7 @@
 import { type Enforcement, type OpContext, readPreset } from '@agnes/core'
 import { actor, fakeProvider, openSession, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it } from 'vitest'
-import { createPromptOperation, loadPreset, operations, PROMPT_SECTIONS } from '../src/index.js'
+import { createPromptOperation, loadPreset, loadPrompt, operations, PROMPT_SECTIONS } from '../src/index.js'
 
 const platform = {
   shell: () => 'posix',
@@ -197,6 +197,60 @@ describe('the prompt operation', () => {
       expect(c?.runtimeContext).not.toHaveProperty('tools')
       expect(JSON.stringify(c?.runtimeContext)).not.toContain('tool_search')
     }
+    // A derived recipe keeps its selected sections. Renaming one does not grant it guidance.
+    const preset = readPreset(loadPreset('minimal-code'), 'derived')
+    const direct = (disclosed: string[], recipe = preset) =>
+      contribute({ ...ctxFor({ disclosed }), preset: recipe })
+    const text = (sections: ReturnType<typeof direct>) => sections.map((s) => s.text).join('\n')
+    const defaults = direct(['shell'])
+    const shell = text(defaults)
+    expect(shell).not.toMatch(/tool_search|tool_describe|skill_read|session_search|job_kill/)
+    expect(shell).not.toContain(loadPrompt('delivery-check'))
+    expect(shell).toContain('Prefer foreground commands')
+    expect(shell).toContain(loadPrompt('coding-doctrine'))
+    const withCheck = {
+      ...preset,
+      model: {
+        ...preset.model,
+        promptSections: [...(preset.model.promptSections ?? []), 'delivery-check'],
+      },
+    }
+    const selected = direct(['shell'], withCheck)
+    const checks = selected.filter((s) => s.id === 'delivery-check').map((s) => s.text)
+    expect(checks).toEqual([loadPrompt('delivery-check')])
+    expect(checks[0]).toContain('original request')
+    expect(checks[0]).toContain('exact wording and format')
+    expect(selected.filter((s) => s.id !== 'delivery-check')).toEqual(defaults)
+    expect(text(direct(['shell', 'job_output', 'job_list', 'job_kill']))).not.toContain(
+      'Prefer foreground commands',
+    )
+    const empty = direct([])
+    expect(text(empty)).toContain('You have no tools')
+    expect(text(empty)).not.toMatch(/original request|Check the exit status/)
+    expect(direct([], withCheck)).toEqual(empty)
+    const short = {
+      ...preset,
+      model: {
+        ...preset.model,
+        promptSections: [...(preset.model.promptSections ?? []), 'tools-direct-short'],
+      },
+    }
+    const shorter = loadPrompt('tools-direct-short')
+    expect(shorter.length).toBeLessThan(loadPrompt('tools-direct').length)
+    expect(shorter).toContain('permissions and approvals')
+    for (const offered of [[], ['shell'], ['read', 'write', 'edit', 'shell'], ['shell', 'job_kill']]) {
+      expect(direct(offered, short)).toEqual(
+        direct(offered).map((s) => (s.id === 'tools-direct' && offered.length ? { ...s, text: shorter } : s)),
+      )
+    }
+    expect(
+      text(contribute(ctxFor({ promptSections: ['tools-available', 'tools-direct-short'] }))),
+    ).not.toContain(shorter)
+    expect(
+      contribute(ctxFor({ presetName: 'minimal-code' }))
+        .map((s) => s.text)
+        .join('\n'),
+    ).toContain('tool_search if offered')
   })
 
   // The two doctrine sections are the pair that can lie about what the model can do, so each is

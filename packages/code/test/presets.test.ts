@@ -295,6 +295,7 @@ describe('standard.yaml', () => {
     for (const name of PRESET_NAMES) {
       const named = (loadPreset(name).model as { prompt_sections?: string[] } | undefined)?.prompt_sections
       if (named === undefined) continue
+      expect(named, name).not.toContain('delivery-check')
       for (const id of named) expect(registered.has(id), `${name}: unregistered section ${id}`).toBe(true)
       // ... and in the frozen order, so a recipe cannot reorder the assembled prompt by listing
       // sections out of sequence.
@@ -390,6 +391,7 @@ describe('standard.yaml', () => {
       'standard-windows',
       'minimal',
       'ptc',
+      'minimal-code',
       'permission-read-only',
       'permission-workspace-write',
       'permission-full-access',
