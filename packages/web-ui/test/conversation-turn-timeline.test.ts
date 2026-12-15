@@ -489,13 +489,15 @@ describe('turn timeline', () => {
 
   it('groups model retries between tool steps and keeps the details open when the request settles', async () => {
     const read = tool('read', 'read', { path: 'intro' })
+    const message =
+      '{"code":"", "message":"Rate limit exceeded (request id: req_example_1)", "type":"AgnesAI_error"}'
     const first = {
       attempt: 1,
       maxRetries: 5,
       delayMs: 477,
       code: 'RATE_LIMIT' as const,
       status: 429,
-      message: 'Rate limit exceeded',
+      message,
       requestId: 'req_example_1',
     }
     const retry = {
@@ -511,19 +513,25 @@ describe('turn timeline', () => {
     expect(toggle?.textContent).toContain('等待重试模型请求 (1/5)')
     expect(toggle?.getAttribute('aria-expanded')).toBe('false')
     await click(toggle)
-    expect(row?.textContent).toContain('477 毫秒')
-    expect(row?.textContent).toContain('HTTP 429')
-    expect(row?.textContent).toContain('Rate limit exceeded')
-    expect(row?.textContent).toContain('req_example_1')
+    const lines = () =>
+      Array.from(host.querySelectorAll('.model-retry-detail > div'), (line) => line.textContent)
+    expect(lines()).toEqual(['重试延迟：477 毫秒', `失败原因：429:${message}`])
     const streaming = [...nodes, say('reply', '已恢复', { streaming: true, effectId: 'request' })]
     await render(streaming, turn(streaming, { modelRetries: [retry] }))
     expect(toggle?.textContent).toContain('已重试模型请求 (1/5)')
-    retry.attempts.push({ ...first, attempt: 2, delayMs: 1050, requestId: 'req_example_2' })
+    retry.attempts.push({
+      ...first,
+      attempt: 2,
+      delayMs: 1050,
+      message: 'Rate limit exceeded',
+      requestId: 'req_example_2',
+    })
     await render(nodes, turn(nodes, { modelRetries: [{ ...retry, outcome: 'ok' }] }))
     expect(host.querySelectorAll('[data-testid="model-retry"]')).toHaveLength(1)
     expect(toggle?.getAttribute('aria-expanded')).toBe('true')
     expect(toggle?.textContent).toContain('已重试模型请求 (2/5)')
-    expect(row?.textContent).toContain('1050 毫秒')
+    expect(lines()).toHaveLength(4)
+    expect(lines()[2]).toBe('重试延迟：1050 毫秒')
     expect(row?.textContent).toContain('req_example_2')
     const write = wrapper('write')
     assert.exists(write)

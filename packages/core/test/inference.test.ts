@@ -1481,6 +1481,11 @@ describe('Inference segment', () => {
   it('records adapter retries on the original inference for live and historical turn views', async () => {
     const { session, provider } = await primed([textTurn('done')])
     const infer = provider.infer
+    const message = JSON.stringify({
+      code: '',
+      message: 'Rate limit exceeded. '.repeat(10),
+      type: 'rate_limit',
+    })
     provider.infer = async function* (req, options) {
       for (const attempt of [1, 2]) {
         options.reportRetry?.({
@@ -1489,7 +1494,7 @@ describe('Inference segment', () => {
           delayMs: attempt * 500,
           code: 'RATE_LIMIT',
           status: 429,
-          message: 'Rate limit exceeded',
+          message,
           requestId: `req_test_${attempt}`,
         })
       }
@@ -1506,7 +1511,7 @@ describe('Inference segment', () => {
         effectId: turn.usage.calls[0]?.id,
         outcome: 'ok',
         attempts: [
-          { attempt: 1, status: 429, message: 'Rate limit exceeded', requestId: 'req_test_1' },
+          { attempt: 1, status: 429, message, requestId: 'req_test_1' },
           { attempt: 2, delayMs: 1000, requestId: 'req_test_2' },
         ],
       },

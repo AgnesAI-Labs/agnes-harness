@@ -1,4 +1,4 @@
-import type { AiErrorCode } from '@agnes/protocol'
+import type { AiErrorCode, ModelRetryAttempt } from '@agnes/protocol'
 import { type AssistantMessage, isContextOverflow } from '@earendil-works/pi-ai'
 
 import { diagnosticStatus, permanentClientError, streamDisconnect } from '../../retry.js'
@@ -513,7 +513,7 @@ export function redact(text: string): string {
 
 /** New API style gateways (Agnes, llm.sg) append "(request id: 2026…)" to their messages. */
 const REQUEST_ID_LABEL = /request id:\s*([A-Za-z0-9-]{6,64})/i
-const STATUS_PREFIX = /^\s*(?:error:?\s*)?[1-5]\d{2}\b[\s:]*/i
+const STATUS_PREFIX = /^\s*(?:(?:error:?|HTTP)\s*)?([1-5]\d{2})\b[\s:]*/i
 const REQUEST_ID_NOTE = /\s*[(（]\s*request id:[^)）]*[)）]/gi
 /** Anything that could be key material, a bearer value or a URL carrying parameters. */
 const SECRETISH =
@@ -533,9 +533,51 @@ export function quotaNote(text: string): string | undefined {
   return note
 }
 
-/** Retry rows may show a short throttle notice, never the response body or echoed request. */
-export function rateLimitNote(text: string | undefined): string | undefined {
-  if (!text) return undefined
+// Check decoded values, but keep the SDK's JSON text intact, including field order and escapes.
+function safeErrorJson(body: string): boolean {
+  if (!body.startsWith('{') || body.length > 4000) return false
+  let safe = true
+  try {
+    JSON.parse(body, (key, value) => {
+      if (
+        /^(?:request|input|messages|prompt|debug|headers|authorization|cookie|password|secret|api[_-]?key|(?:access[_-]?)?token)$/iu.test(
+          key,
+        )
+      )
+        safe = false
+      if (typeof value === 'string') {
+        if (/^request[_-]?id$/iu.test(key) && /^(?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128}$/iu.test(value))
+          return value
+        const text = value.replace(/[(（]request id:\s*(?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128}[)）]/giu, '')
+        if (
+          SECRETISH.test(text) ||
+          /https?:\/\/|\b(?:prompt|authorization|cookie|password)\b|密钥|密码|提示词/iu.test(text)
+        )
+          safe = false
+      }
+      return value
+    })
+    return safe
+  } catch {
+    return false
+  }
+}
+
+export function retryErrorDetails(
+  text: string | undefined,
+  code: AiErrorCode,
+): Pick<ModelRetryAttempt, 'message' | 'status'> {
+  if (!text) return {}
+  const prefix = STATUS_PREFIX.exec(text)
+  const body = text.slice(prefix?.[0].length).trim()
+  const message = safeErrorJson(body) ? body : code === 'RATE_LIMIT' ? rateLimitNote(text) : undefined
+  return {
+    ...(prefix ? { status: Number(prefix[1]) } : {}),
+    ...(message ? { message } : {}),
+  }
+}
+
+function rateLimitNote(text: string): string | undefined {
   const note = quotaNote(text)
   if (
     !note ||

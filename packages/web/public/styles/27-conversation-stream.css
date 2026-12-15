@@ -126,6 +126,7 @@
     order: 1;
   }
   .model-retry-detail {
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
     padding: 0 0 var(--s8) var(--s16);
     color: var(--agnes-text-secondary);

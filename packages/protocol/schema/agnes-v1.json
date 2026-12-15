@@ -5299,8 +5299,8 @@
         "status": { "type": "integer", "minimum": 100, "maximum": 599 },
         "message": {
           "type": "string",
-          "maxLength": 160,
-          "description": "Screened provider rate limit explanation."
+          "maxLength": 4000,
+          "description": "Screened provider error JSON as received from the SDK, or a short rate limit notice."
         },
         "requestId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" }
       }

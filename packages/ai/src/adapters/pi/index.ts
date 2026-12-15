@@ -26,7 +26,7 @@ import {
 import { attemptTransport } from './attempt-fetch.js'
 import { accumulateUsage } from './attempt-usage.js'
 import { keepCacheBreakpointOnHistory } from './cache-breakpoint.js'
-import { classifyPiException, invalidBadRequest, rateLimitNote, statedRetryAfterMs } from './errors.js'
+import { classifyPiException, invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError } from './input-limits.js'
 import { networkEvent, networkFailure, observable } from './network.js'
 import { probeInference } from './probe.js'
@@ -504,7 +504,7 @@ export class PiAdapter extends WireAdapter {
         if (opts.reportAttempt) await reportAttempt()
         let retryAfter: number | undefined
         let retryError: Extract<WireEvent, { type: 'error' }> | undefined
-        let retryMessage: string | undefined
+        let retryDiagnostic: string | undefined
         let requestAuth: ModelAuth | undefined
         if (this.resolveCredential) {
           try {
@@ -770,8 +770,7 @@ export class PiAdapter extends WireAdapter {
               ) {
                 retryAfter = w.retryAfterMs ?? nextRetryDelay(attempt + 1)
                 retryError = w
-                if (w.code === 'RATE_LIMIT' && next.value.type === 'error')
-                  retryMessage = rateLimitNote(next.value.error.errorMessage)
+                if (next.value.type === 'error') retryDiagnostic = next.value.error.errorMessage
                 // A zero-output EOF can use the transport budget. Bound repeated discarded generation
                 // separately, including output billed by the SDK without a corresponding delta.
                 const billedIncomplete =
@@ -921,7 +920,7 @@ export class PiAdapter extends WireAdapter {
             }
             return
           }
-          observeRetry(opts, attempt, this.maxRetries, retryAfter, retryError, wire, retryMessage)
+          observeRetry(opts, attempt, this.maxRetries, retryAfter, retryError, wire, retryDiagnostic)
         }
         watchdog.pauseFirst()
         preservePending = !!retryError

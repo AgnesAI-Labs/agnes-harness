@@ -2,6 +2,7 @@ import type { ModelAdapterAttemptObservation } from '@agnes/extension-api'
 import type { ResponseMeta } from '@agnes/protocol'
 import type { AdapterStreamOptions, WireEvent } from '../../adapter.js'
 import { observeBounded } from '../../passive-observer.js'
+import { retryErrorDetails } from './errors.js'
 
 export function observeRetry(
   { reportRetry }: AdapterStreamOptions,
@@ -10,7 +11,7 @@ export function observeRetry(
   delayMs: number,
   error: Extract<WireEvent, { type: 'error' }>,
   { status, headers: responseHeaders }: ResponseMeta,
-  message?: string,
+  diagnostic?: string,
 ): void {
   const headers: Record<string, string> = responseHeaders ?? {}
   const requestId =
@@ -25,8 +26,8 @@ export function observeRetry(
       maxRetries,
       delayMs,
       code: error.code,
+      ...retryErrorDetails(diagnostic, error.code),
       ...(status === undefined ? {} : { status }),
-      ...(message ? { message } : {}),
       ...(requestId && /^(?!(?:sk|pk|rk)-)[A-Za-z0-9_-]{1,128}$/iu.test(requestId) ? { requestId } : {}),
     })
   } catch {

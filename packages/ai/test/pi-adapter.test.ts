@@ -1076,6 +1076,7 @@ describe('PiAdapter', () => {
           attempt: index + 1,
           maxRetries: 2,
           delayMs,
+          ...(/^[45]/.test(failure) ? { status: Number(failure.slice(0, 3)) } : {}),
           code: failure.startsWith('429') ? 'RATE_LIMIT' : 'TRANSPORT',
         })),
       )
@@ -1094,9 +1095,10 @@ describe('PiAdapter', () => {
     },
   )
 
-  it('keeps the safe gateway explanation and request id on each retry without exposing other response content', async () => {
+  it('preserves the gateway JSON for retries and omits sensitive response data', async () => {
     const localized =
       '您已达到免费用户的 API 速率限制。升级 Agent Plan 即可解锁更高限额，继续不间断使用 API。'
+    const json = `{"code":"", "message":"${localized} (request id: 20261129test003)", "type":"AgnesAI_error"}`
     const message =
       'You’ve reached the API rate limit for free users. Upgrade to an Agent Plan to unlock higher limits and continue using the API without interruption.'
     const { impl } = fakeStream([
@@ -1105,14 +1107,10 @@ describe('PiAdapter', () => {
           `429 ${JSON.stringify({ error: { message: `${message} (request id: 20261129test001)`, debug: 'private prompt' } })}`,
         ),
       ],
-      [
-        err(
-          `429: ${JSON.stringify({ message: `${localized} (request id: 20261129test003)`, type: 'AgnesAI_error' })}`,
-        ),
-      ],
-      [err('429 Rate limit exceeded for sk-live123456789 (request id: 20261129test002)')],
+      [err(`429: ${json}`)],
+      [err('429: {"message":"Rate limit exceeded for sk-live123456789 (request id: 20261129test002)"}')],
       [err('429 Too many requests at https://example.com/?token=private')],
-      [err('503 private prompt')],
+      [err('503: {"error":{"type":"server_error","message":"Service busy"}}')],
       [{ type: 'done', reason: 'stop', message: assistant() }],
     ])
     const adapter = bound({ manualRoutes: [route], streamImpl: impl, sleep: async () => {} })
@@ -1126,10 +1124,14 @@ describe('PiAdapter', () => {
     )
     expect(retries).toMatchObject([
       { code: 'RATE_LIMIT', message, requestId: '20261129test001' },
-      { code: 'RATE_LIMIT', message: localized, requestId: '20261129test003' },
+      { code: 'RATE_LIMIT', status: 429, message: json, requestId: '20261129test003' },
       { code: 'RATE_LIMIT', requestId: '20261129test002' },
       { code: 'RATE_LIMIT' },
-      { code: 'TRANSPORT' },
+      {
+        code: 'TRANSPORT',
+        status: 503,
+        message: '{"error":{"type":"server_error","message":"Service busy"}}',
+      },
     ])
     expect(JSON.stringify(retries)).not.toMatch(/private|sk-live|https:|debug/)
   })

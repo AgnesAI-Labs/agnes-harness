@@ -52,16 +52,15 @@ export function ModelRetryRow({
               ? 'turn.retry.timeout'
               : 'turn.retry.transport',
         )
-        const reason = status ? `HTTP ${status} · ${cause}` : cause
+        const detail = message ?? cause
+        const reason = status ? `${status}:${detail}` : detail
         return (
           <div key={attempt} className="model-retry-detail">
+            <div>{t('turn.retry.delay', { delay: t('turn.duration.ms', { n: delayMs }) })}</div>
             <div>
-              {retry.attempts.length > 1 && `(${attempt}/${last.maxRetries}) `}
-              {t('turn.retry.delay', { delay: t('turn.duration.ms', { n: delayMs }) })}
+              {t('turn.retry.reason', { reason })}
+              {requestId && !message?.startsWith('{') && ` · ${t('turn.retry.requestId', { requestId })}`}
             </div>
-            <div>{t('turn.retry.reason', { reason })}</div>
-            {message && <div>{t('turn.error.providerNote', { note: message })}</div>}
-            {requestId && <div>{t('turn.retry.requestId', { requestId })}</div>}
           </div>
         )
       })}
