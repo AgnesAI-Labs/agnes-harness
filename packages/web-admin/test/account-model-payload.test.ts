@@ -1,6 +1,10 @@
 import type { ConfigAccount, ConfigModel } from '@agnes/protocol'
 import { expect, it } from 'vitest'
-import { accountModelPayload, switchModelPayload } from '../src/settings/account-model-payload.js'
+import {
+  accountModelPayload,
+  modelMembership,
+  switchModelPayload,
+} from '../src/settings/account-model-payload.js'
 
 const original: ConfigModel = {
   id: 'Org/Chat:v1',
@@ -43,6 +47,18 @@ it('sends only edited catalogue fields and explicit clears, leaving inherited va
     models: [{ id: original.id, name: original.name, mediaCapabilities: ['image'] }],
     modelLimitResets: [{ id: original.id, field: 'maxTokens' }],
   })
+})
+
+it('never reports an unconfirmed omission as a removal', () => {
+  const saved = new Set([original.id, other.id])
+  const hidden = { id: 'hidden', name: 'Hidden' }
+  const retained = new Map([[hidden.id, hidden]])
+  const removed = new Map<string, ConfigModel>()
+  const payload = () => modelMembership(saved, [original], retained, removed)
+  expect(payload()).toEqual({ removedModelIds: [] })
+  removed.set(hidden.id, hidden)
+  removed.set('draft-only', { id: 'draft-only', name: 'Draft' })
+  expect(payload()).toEqual({ removedModelIds: [hidden.id] })
 })
 
 it('projects compatible discovery maps and preserves explicit overrides when switching the default', () => {

@@ -66,8 +66,8 @@ function override(model: ConfigModel, base: ConfigModel): ConfigModel | undefine
   return changed ? patch : undefined
 }
 
-// The override baseline also contains newly discovered models. Only the saved
-// membership and confirmed removals of hidden choices belong in this comparison.
+// Resetting connection fields can empty the selection. Only a confirmed removal
+// of a previously visible or retained choice authorizes deleting that ID.
 export function modelMembership(
   initial: ReadonlySet<string>,
   selected: readonly ConfigModel[],
@@ -75,12 +75,16 @@ export function modelMembership(
   removed: ReadonlyMap<string, ConfigModel>,
 ) {
   const current = new Set(selected.map((model) => model.id))
-  const ids = new Set([...initial].filter((id) => !current.has(id)))
-  for (const id of removed.keys()) if (retained.has(id) && !current.has(id)) ids.add(id)
-  const added = selected.some((model) => !initial.has(model.id) && !retained.has(model.id))
+  const removedModelIds = [...removed.keys()].filter(
+    (id) => !current.has(id) && (initial.has(id) || retained.has(id)),
+  )
+  const unchanged =
+    !removedModelIds.length &&
+    [...initial].every((id) => current.has(id)) &&
+    selected.every((model) => initial.has(model.id) || retained.has(model.id))
   return {
-    removedModelIds: [...ids],
-    ...(!ids.size && !added ? { preserveModelSelection: true as const } : {}),
+    removedModelIds,
+    ...(unchanged ? { preserveModelSelection: true as const } : {}),
   }
 }
 

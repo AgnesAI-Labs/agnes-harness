@@ -383,9 +383,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     autoTest.cancel()
     const retest = !!result()?.verified
     const saved = selectedAccount()
-    models.reset(sameConnection, restored?.managedModels)
-    ui.models.value = ''
-    renderModels()
+    const defaultId = models.reset(sameConnection, restored?.managedModels)
+    renderModels(undefined, defaultId)
     if (clearError) form.clearErrors()
     const notice = resetTestNotice({
       retest,

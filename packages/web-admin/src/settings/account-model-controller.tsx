@@ -9,6 +9,7 @@ import { accountModelPayload, legacyDeclaration, modelMembership } from './accou
 import { modelChoiceLabel } from './account-save.js'
 import {
   canUseSavedModelsOf,
+  cleanApiKey,
   hasUnverifiedSavedChangesOf,
   normalizeBaseUrl,
 } from './account-smart-defaults.js'
@@ -60,6 +61,12 @@ export function createAccountModels(ctx: {
   // Keep the account's visible IDs pinned to the draft revision across warm refreshes.
   let savedIds: ReadonlySet<string> | undefined
   let missingDefault: string | undefined
+  let savedConnection:
+    | {
+        target: string
+        draft?: { models: ModelDraftSnapshot; defaultId: string }
+      }
+    | undefined
   const keepingMissingDefault = () =>
     !!missingDefault && ctx.explicitRemovals() && ui.models.value === missingDefault
   const membership = () =>
@@ -106,8 +113,7 @@ export function createAccountModels(ctx: {
         {},
     )
   }
-  function render(models: readonly ConfigModel[] = result()?.models ?? []) {
-    const current = ui.models.value
+  function render(models: readonly ConfigModel[] = result()?.models ?? [], current = ui.models.value) {
     setSettingsSelectOptions(ui.models, [
       option(modelChoiceLabel(models.length, catalogueKnown()), ''),
       ...models.map((model) => option(model.name.trim() || model.id, model.id)),
@@ -156,6 +162,17 @@ export function createAccountModels(ctx: {
       />,
     )
   }
+  function snapshot(): ModelDraftSnapshot {
+    return {
+      models: selection,
+      original: [...original.values()],
+      savedIds,
+      missingDefault,
+      retained: [...retained.values()],
+      removed: [...removed.values()],
+    }
+  }
+
   function reset(sameConnection = false, restored?: ModelDraftSnapshot) {
     const account = ctx.account()
     const sameAccount =
@@ -163,6 +180,27 @@ export function createAccountModels(ctx: {
       account.authType === ui.authMethod.value &&
       normalizeBaseUrl(account.baseUrl) === normalizeBaseUrl(ui.baseUrl.value)
     const saved = sameConnection && sameAccount ? account.models : []
+    const savedTarget =
+      sameAccount && !cleanApiKey(ui.apiKey.value)
+        ? buildModelDraftKey(
+            account.providerId,
+            ui.authMethod.value,
+            normalizeBaseUrl(account.baseUrl),
+            account.accountId,
+          )
+        : undefined
+    let defaultId = ''
+    if (!account || !active()) savedConnection = undefined
+    else if (sameConnection) savedConnection = savedTarget ? { target: savedTarget } : undefined
+    else if (savedConnection) {
+      // Keep just the original model draft across input events, never a key or temporary listing.
+      savedConnection.draft ??= { models: snapshot(), defaultId: ui.models.value }
+      if (savedTarget === savedConnection.target) {
+        restored = savedConnection.draft.models
+        defaultId = savedConnection.draft.defaultId
+        delete savedConnection.draft
+      }
+    }
     legacy = ctx.compatible()
       ? compatible.tested()
       : sameConnection && account?.models.length
@@ -172,7 +210,7 @@ export function createAccountModels(ctx: {
     adding = false
     focusError = undefined
     selection = restored?.models ?? [...saved]
-    savedIds = restored ? restored.savedIds : account && new Set(account.models.map((model) => model.id))
+    savedIds = restored ? restored.savedIds : account && new Set(saved.map((model) => model.id))
     original = indexModels(restored?.original ?? saved)
     retained = indexModels(restored?.retained ?? [])
     removed = indexModels(restored?.removed ?? [])
@@ -181,11 +219,10 @@ export function createAccountModels(ctx: {
     if (
       !restored &&
       sameConnection &&
-      sameAccount &&
+      savedTarget &&
       ctx.explicitRemovals() &&
-      account.authType === 'api-key' &&
+      account?.authType === 'api-key' &&
       !ctx.compatible() &&
-      !ui.apiKey.value.trim() &&
       !savedIds?.has(account.model)
     ) {
       missingDefault = account.model
@@ -193,6 +230,7 @@ export function createAccountModels(ctx: {
     }
     verified = false
     excluded.clear()
+    return defaultId
   }
   return {
     compatible,
@@ -244,17 +282,7 @@ export function createAccountModels(ctx: {
     legacyModels: () => inputs.models(compatible.models((id) => drafts.get(key(id)))).map(legacyDeclaration),
     signature: () =>
       active() ? JSON.stringify([selection, adding, membership()?.removedModelIds]) : inputs.signature(),
-    snapshot: () =>
-      active()
-        ? {
-            models: selection,
-            original: [...original.values()],
-            savedIds,
-            missingDefault,
-            retained: [...retained.values()],
-            removed: [...removed.values()],
-          }
-        : undefined,
+    snapshot: () => (active() ? snapshot() : undefined),
     adding: () => active() && adding,
     payload() {
       if (!active()) return undefined

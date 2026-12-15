@@ -910,6 +910,103 @@ it('restores a new compatible account draft and saves only its selected models',
   h.controller.close()
 })
 
+it.each([
+  ['config-api-key', true, true],
+  ['config-api-key', true, false],
+  ['config-base-url', true, true],
+  ['config-api-key', false, true],
+  ['config-base-url', false, true],
+] as const)(
+  'isolates the saved model draft on %s changes (reverted: %s, explicit removals: %s)',
+  async (field, revert, explicit) => {
+    const id = 'openai-compatible'
+    const normal = { id: 'normal', name: 'Saved normal', contextWindow: 32000 }
+    const manual = { id: 'manual', name: 'Manual' }
+    const row = { ...account('work'), providerId: id, model: normal.id, models: [normal, manual] }
+    const h = await setup(
+      [row],
+      [{ ...OPENAI, id, modelEditor: true, ...(explicit ? { explicitModelRemovals: true as const } : {}) }],
+    )
+    h.doc.documentElement.lang = 'en'
+    await h.click('button[aria-label="编辑 work"]')
+    const input = h.input(field)
+    const original = input.value
+    const change = (value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    change(field === 'config-api-key' ? 'temporary' : 'https://temporary.example/v1')
+    expect(h.input('config-model').value).toBe('')
+    if (revert) change(original)
+    const listed = { id: 'normal', name: 'Listed normal' }
+    h.config.test.mockResolvedValue({ verified: true, models: [listed] })
+    await h.click(discoverModels)
+    const choice = () =>
+      document.querySelector<HTMLInputElement>('.account-discovery-list input[value=normal]')
+    await vi.waitFor(() => expect(choice()).toBeTruthy())
+    if (!choice()?.checked) choice()?.click()
+    await clickDialogAction('Update list')
+    await vi.waitFor(() => expect(document.querySelector('.account-discovery-list')).toBeNull())
+    await h.click('#config-save')
+    await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+    const payload = h.config.save.mock.calls[0]?.[0]
+    expect(payload?.removedModelIds).toEqual(explicit ? [] : undefined)
+    expect(payload?.models).toEqual(revert ? [normal, manual] : [listed])
+    expect(payload?.modelSelection).toEqual(revert ? ['normal', 'manual'] : ['normal'])
+    expect(payload?.preserveModelSelection).toBe(explicit && revert ? true : undefined)
+    h.controller.close()
+  },
+)
+
+it('restores edits, the chosen default and confirmed removals after a temporary connection', async () => {
+  const id = 'openai-compatible'
+  const models = ['normal', 'manual', 'old'].map((id) => ({ id, name: id }))
+  const row = { ...account('work'), providerId: id, model: 'normal', models }
+  const h = await setup([row], [{ ...OPENAI, id, modelEditor: true, explicitModelRemovals: true }])
+  h.doc.documentElement.lang = 'en'
+  await h.click('button[aria-label="编辑 work"]')
+  const change = (id: string, value: string) => {
+    const field = h.input(id)
+    field.value = value
+    field.dispatchEvent(new Event(id === 'config-model' ? 'change' : 'input', { bubbles: true }))
+  }
+  change('config-model', 'manual')
+  await h.click('[data-model-id="normal"] .account-model-toggle')
+  const name = await vi.waitFor(() => {
+    const field = document.querySelector<HTMLInputElement>(
+      '[data-model-id="normal"] input[aria-label="Display name"]',
+    )
+    if (!field) throw new Error('Missing alias field')
+    return field
+  })
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(name), 'value')?.set?.call(name, 'Edited')
+  name.dispatchEvent(new Event('input', { bubbles: true }))
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-model-id="normal"]')?.textContent).toContain('Edited'),
+  )
+  await h.click('button[aria-label="Remove old"]')
+  await clickDialogAction('Remove')
+  await vi.waitFor(() => expect(document.querySelector('[data-model-id="old"]')).toBeNull())
+  change('config-api-key', 'temporary')
+  change('config-base-url', 'https://other.example/v1')
+  change('config-api-key', '')
+  expect(h.input('config-model').value).toBe('')
+  change('config-base-url', `${row.baseUrl}/`)
+  expect(h.input('config-model').value).toBe('manual')
+  await h.click('#config-save')
+  await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+  expect(h.config.save.mock.calls[0]?.[0]).toMatchObject({
+    model: 'manual',
+    modelSelection: ['normal', 'manual'],
+    removedModelIds: ['old'],
+    models: [
+      { id: 'normal', name: 'Edited' },
+      { id: 'manual', name: 'manual' },
+    ],
+  })
+  h.controller.close()
+})
+
 it.each(['openai-compatible', 'deepseek'])('preserves %s membership on rename after preview', async (id) => {
   const row = { ...account('work'), providerId: id }
   const h = await setup([row], [{ ...OPENAI, id, modelEditor: true, explicitModelRemovals: true }])
