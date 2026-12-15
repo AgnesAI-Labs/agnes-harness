@@ -17,7 +17,6 @@
   }
   .account-dialog-body {
     container: account-details / inline-size;
-    --account-gutter: var(--settings-gutter, var(--s20));
   }
   .account-dialog-body .config-detail-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -25,7 +24,7 @@
   }
   #config-form .account-page-host .account-dialog-body[data-page] .config-detail-grid {
     overflow-y: auto;
-    padding: var(--s16) var(--account-gutter) var(--s20);
+    padding: var(--s16) var(--settings-gutter, var(--s20)) var(--s20);
     scrollbar-width: thin;
   }
   .account-dialog-body .account-connect-hint {
@@ -177,7 +176,7 @@
   :is(#account-dialog, .account-page-host) .account-dialog-body[data-page] .config-detail-footer {
     flex-flow: row wrap;
     align-items: center;
-    padding: 0.875rem var(--account-gutter);
+    padding: 0.875rem var(--settings-gutter, var(--s20));
     gap: 0.625rem;
     border-top: 1px solid var(--agnes-line-primary);
     background: var(--agnes-bg-canvas);

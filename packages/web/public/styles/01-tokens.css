@@ -565,6 +565,7 @@
     --press-dim: 0.96;
     --transition-fast: var(--motion-fast) var(--motion-ease);
     --transition: var(--motion-base) var(--motion-ease);
+    --transition-model: 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
   }
   @media (max-width: 767px) {
     :root {

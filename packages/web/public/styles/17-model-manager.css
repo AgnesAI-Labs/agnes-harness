@@ -51,7 +51,6 @@
   }
 
   .account-model-list {
-    --model-motion: 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
     overflow: clip;
     border-radius: var(--radius-panel);
     background: var(--agnes-bg-canvas);
@@ -66,7 +65,7 @@
   .account-model-summary {
     gap: 5px;
     padding-inline-end: var(--s12);
-    transition: background-color var(--model-motion);
+    transition: background-color var(--transition-model);
   }
   .account-model-summary:hover {
     background: var(--agnes-bg-hover);
@@ -100,7 +99,7 @@
     width: 16px;
     height: 16px;
     color: var(--agnes-text-tertiary);
-    transition: transform var(--model-motion);
+    transition: transform var(--transition-model);
   }
   .account-model-toggle[aria-expanded="true"] > .icon {
     transform: rotate(90deg);
@@ -136,8 +135,8 @@
   }
   .account-model-list .agh-expand-track {
     transition:
-      grid-template-rows var(--model-motion),
-      opacity var(--model-motion);
+      grid-template-rows var(--transition-model),
+      opacity var(--transition-model);
   }
   .account-model-list .agh-expand-track[data-expanded="false"] > .agh-expand-clip {
     content-visibility: visible;
@@ -146,7 +145,7 @@
     --press-scale: 1;
   }
   .account-model-list .agh-disclosure-chevron {
-    transition: transform var(--model-motion);
+    transition: transform var(--transition-model);
   }
   .account-model-empty {
     color: var(--agnes-text-tertiary);
@@ -238,11 +237,6 @@
     .account-model-create,
     .account-model-row .agh-expand-clip > .account-model-error {
       padding-inline: var(--s12);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .account-model-list {
-      --model-motion: 0s;
     }
   }
 }

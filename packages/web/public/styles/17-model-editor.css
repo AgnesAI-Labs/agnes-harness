@@ -1,6 +1,5 @@
 @layer app {
   .model-editor {
-    --model-editor-motion: 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 15px;
@@ -108,12 +107,12 @@
     padding-block: 0 8px;
   }
   .model-editor-levels .agh-disclosure-chevron {
-    transition: transform var(--model-editor-motion);
+    transition: transform var(--transition-model);
   }
   .model-editor-levels .agh-expand-track {
     transition:
-      grid-template-rows var(--model-editor-motion),
-      opacity var(--model-editor-motion);
+      grid-template-rows var(--transition-model),
+      opacity var(--transition-model);
   }
   .model-editor-levels .agh-expand-clip {
     content-visibility: visible;
@@ -181,11 +180,6 @@
     }
     .model-editor-map-head {
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .model-editor {
-      --model-editor-motion: 0s;
     }
   }
 }
