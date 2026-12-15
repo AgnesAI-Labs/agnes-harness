@@ -533,31 +533,34 @@ export function quotaNote(text: string): string | undefined {
   return note
 }
 
-// Check decoded values, but keep the SDK's JSON text intact, including field order and escapes.
+const PRIVATE_RETRY_TEXT =
+  /[{}[\]<>/@"\x60]|(?:^|[^a-z])(?:prompt|input|authorization|password|secret|cookie|token|key|email)(?:[^a-z]|$)|密钥|密码|提示词|输入内容/iu
+
+// Only echo a flat error or its standard wrapper. Check decoded values before retaining the SDK text.
 function safeErrorJson(body: string): boolean {
   if (!body.startsWith('{') || body.length > 4000) return false
-  let safe = true
-  try {
-    JSON.parse(body, (key, value) => {
-      if (
-        /^(?:request|input|messages|prompt|debug|headers|authorization|cookie|password|secret|api[_-]?key|(?:access[_-]?)?token)$/iu.test(
-          key,
-        )
-      )
-        safe = false
-      if (typeof value === 'string') {
-        if (/^request[_-]?id$/iu.test(key) && /^(?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128}$/iu.test(value))
-          return value
-        const text = value.replace(/[(（]request id:\s*(?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128}[)）]/giu, '')
-        if (
-          SECRETISH.test(text) ||
-          /https?:\/\/|\b(?:prompt|authorization|cookie|password)\b|密钥|密码|提示词/iu.test(text)
-        )
-          safe = false
-      }
-      return value
+  let fields = 0
+  function allowed(value: unknown, root: boolean): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+    return Object.entries(value).every(([key, entry]) => {
+      fields++
+      if (root && key === 'error') return allowed(entry, false)
+      if (key === 'param') return entry === null || entry === ''
+      if (key === 'code' && (entry === null || typeof entry === 'number')) return true
+      if (typeof entry !== 'string') return false
+      if (key === 'code' || key === 'type') return /^[\w.-]*$/u.test(entry) && !SECRETISH.test(entry)
+      if (/^request[_-]?id$/iu.test(key)) return /^(?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128}$/iu.test(entry)
+      if (key !== 'message') return false
+      const text = entry.replace(/[(（]request id:\s*(?!(?:sk|pk|rk)-)[a-z0-9_-]{6,128}[)）]/giu, '')
+      return !SECRETISH.test(text) && !PRIVATE_RETRY_TEXT.test(text)
     })
-    return safe
+  }
+  try {
+    // JSON.parse keeps only the last value of a duplicate key. The original text would expose both.
+    return (
+      allowed(JSON.parse(body), true) &&
+      body.replace(/"(?:[^"\\]|\\.)*"/gu, '').split(':').length === fields + 1
+    )
   } catch {
     return false
   }
@@ -579,13 +582,7 @@ export function retryErrorDetails(
 
 function rateLimitNote(text: string): string | undefined {
   const note = quotaNote(text)
-  if (
-    !note ||
-    /[{}[\]<>/@"\x60]|\b(?:prompt|input|authorization|password|secret|cookie|token|key)\b|密钥|密码|提示词|输入内容/iu.test(
-      note,
-    )
-  )
-    return undefined
+  if (!note || PRIVATE_RETRY_TEXT.test(note)) return undefined
   const english =
     /^(?:you(?:['’]ve| have) reached the (?:api )?rate limit|(?:api )?rate limit (?:exceeded|reached)|too many requests[,.])/iu
   const chinese = /^(?:请求(?:过于频繁|频率超限)|[您你]?已达到.{0,24}(?:速率限制|请求频率限制))/u

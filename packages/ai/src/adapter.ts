@@ -31,7 +31,7 @@ export type AdapterStreamOptions = {
   toolNames: string[]
   /** A caller can disable this call's retries, but cannot increase the adapter's retry budget. */
   retry?: false
-  /** Only scheduled retries, with no provider response body. */
+  /** Scheduled retries may include a screened provider error or a short rate limit notice. */
   reportRetry?: (retry: import('@agnes/protocol').ModelRetryAttempt) => void
   sessionKey: string
   timeoutMs: { firstToken: number; total: number }

@@ -1137,9 +1137,18 @@ describe('PiAdapter', () => {
       [err('429: {"message":"Rate limit exceeded for sk-live123456789 (request id: 20261129test002)"}')],
       [err('429 Too many requests at https://example.com/?token=private')],
       [err('503: {"error":{"type":"server_error","message":"Service busy"}}')],
+      [
+        err(
+          '429: {"error":{"message":"Please try later","metadata":{"input_text":"private","client_secret":"private"}}}',
+        ),
+      ],
+      [err('429: {"message":"Rate limit exceeded, client_secret=private"}')],
+      [err('429: {"message":"Rate limit exceeded for demo@example.invalid"}')],
+      [err('429: {"message":"private","message":"Too many requests"}')],
+      [err('429: {"message":"Too many requests","code":{"value":"private"}}')],
       [{ type: 'done', reason: 'stop', message: assistant() }],
     ])
-    const adapter = bound({ manualRoutes: [route], streamImpl: impl, sleep: async () => {} })
+    const adapter = bound({ manualRoutes: [route], streamImpl: impl, maxRetries: 10, sleep: async () => {} })
     const retries: unknown[] = []
     await collect(
       adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), {
@@ -1158,8 +1167,9 @@ describe('PiAdapter', () => {
         status: 503,
         message: '{"error":{"type":"server_error","message":"Service busy"}}',
       },
+      ...Array.from({ length: 5 }, () => ({ code: 'RATE_LIMIT' })),
     ])
-    expect(JSON.stringify(retries)).not.toMatch(/private|sk-live|https:|debug/)
+    expect(JSON.stringify(retries)).not.toMatch(/private|sk-live|https:|debug|example\.invalid/)
   })
 
   it.each(['503 upstream', '429 Too Many Requests, retry-after: 0'])(
