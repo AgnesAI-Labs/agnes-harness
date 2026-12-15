@@ -51,6 +51,12 @@ export function wireImageCount(wire: WireBody): number {
   return count
 }
 
+/**
+ * Upper bound, in bytes, of what a thinking level renders into a request: the whole declared mapping
+ * plus room for the field name. A token covers at least one byte, so this also bounds the tokens.
+ */
+const thinkingRenderBound = (map: unknown): number => Buffer.byteLength(JSON.stringify(map ?? {})) + 64
+
 export async function fallbackImageInputTokens(
   s: SessionImpl,
   wire: WireBody,
@@ -85,7 +91,7 @@ export async function fallbackImageInputTokens(
     // A thinking level adds a few rendered fields (an effort or budget value) that the serialized
     // wire does not carry; count their declared mapping on top so the bound stays an upper bound.
     const thinking = wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off'
-    const margin = thinking ? Buffer.byteLength(JSON.stringify(record?.thinkingLevelMap ?? {})) + 64 : 0
+    const margin = thinking ? thinkingRenderBound(record?.thinkingLevelMap) : 0
     return bound &&
       bound.imageCount === imageCount &&
       Number.isSafeInteger(bound.imageCount) &&
