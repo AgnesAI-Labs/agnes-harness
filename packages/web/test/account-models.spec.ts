@@ -23,7 +23,8 @@ test('edits account models inline and confirms discovery inside the settings dia
         renderSettingsMarkup(document.querySelector('#config'))
         const id = 'openai-compatible'
         const baseUrl = 'https://work.example/v1'
-        const models = ['alpha', 'beta'].map(id => ({id, name:id, contextWindow:32000, maxTokens:4096}))
+        const ids = ['alpha', ...Array.from({length:10}, (_, i) => 'demo-' + i), 'beta']
+        const models = ids.map(id => ({id, name:id, contextWindow:32000, maxTokens:4096}))
         const account = {
           accountId:'work', label:'work', providerId:id, route:'account-work', baseUrl,
           model:'alpha', models, enabled:true, credentialConfigured:true, authType:'api-key'
@@ -103,12 +104,91 @@ test('edits account models inline and confirms discovery inside the settings dia
   await modal.locator('input[value=new]').check()
   await modal.getByRole('button', { name: '更新列表' }).click()
   await expect(manager.locator('[data-model-id=new]')).toBeVisible()
-  for (const name of ['alpha', 'beta'])
-    await manager.locator('[data-model-id=' + name + '] .account-model-toggle').click()
+  const toggle = (id: string) => manager.locator(`[data-model-id="${id}"] .account-model-toggle`)
+  const area = page.locator('.config-detail-grid')
+  const scrollTop = () => area.evaluate((node) => node.scrollTop)
+  const settle = () =>
+    manager.evaluate(async (node) => {
+      const transitions = node
+        .getAnimations({ subtree: true })
+        .filter((a) => a instanceof CSSTransition && a.transitionProperty === 'grid-template-rows')
+      await Promise.all(transitions.map((a) => a.finished))
+    })
+  await toggle('alpha').evaluate((button) => button.scrollIntoView({ block: 'start' }))
+  await area.evaluate((node) => node.scrollBy(0, -40))
+  const start = await scrollTop()
+  await toggle('alpha').click()
+  await settle()
+  expect(await scrollTop()).toBe(start)
+
+  // Sample the real CSS transition at a fixed point, independent of frame rate on CI.
+  const motion = await toggle('beta').evaluate(async (button) => {
+    const row = button.closest<HTMLElement>('[data-model-id]')
+    const grid = row?.closest<HTMLElement>('.config-detail-grid')
+    if (!(button instanceof HTMLButtonElement) || !row || !grid) throw new Error('Missing model controls')
+    grid.scrollTop = grid.scrollHeight
+    const sample = () => ({ top: grid.scrollTop, height: row.getBoundingClientRect().height })
+    const before = sample()
+    button.click()
+    await Promise.resolve()
+    const transition = row
+      .getAnimations({ subtree: true })
+      .find((a) => a instanceof CSSTransition && a.transitionProperty === 'grid-template-rows')
+    if (!transition) throw new Error('Missing expansion transition')
+    transition.pause()
+    transition.currentTime = Number(transition.effect?.getTiming().duration) / 2
+    const frame = () => new Promise(requestAnimationFrame)
+    await frame()
+    await frame()
+    const during = sample()
+    transition.finish()
+    await frame()
+    await frame()
+    const end = sample()
+    return {
+      growth: (during.height - before.height) / (end.height - before.height),
+      scroll: (during.top - before.top) / (end.top - before.top),
+      gap: grid.getBoundingClientRect().bottom - row.getBoundingClientRect().bottom,
+    }
+  })
+  expect(motion.growth).toBeGreaterThan(0)
+  expect(motion.growth).toBeLessThan(1)
+  expect(motion.scroll).toBeCloseTo(motion.growth, 1)
+  expect(motion.gap).toBeGreaterThanOrEqual(0)
   await expect(manager.locator('[data-open=true]')).toHaveCount(2)
   await expect(manager.locator('input[aria-label="模型 ID"]').first()).toHaveAttribute('readonly', '')
+  // A later click owns the viewport, even if a lower row finishes its transition afterwards.
+  await toggle('beta').click()
+  await settle()
+  await area.evaluate((node) => {
+    node.scrollTop = node.scrollHeight
+  })
+  const bottom = await scrollTop()
+  await manager.evaluate(async (node) => {
+    const open = (id: string) =>
+      node.querySelector<HTMLButtonElement>(`[data-model-id="${id}"] .account-model-toggle`)?.click()
+    open('beta')
+    await Promise.resolve()
+    open('demo-3')
+  })
+  await settle()
+  await expect(manager.locator('[data-open=true]')).toHaveCount(3)
+  expect(await scrollTop()).toBe(bottom)
+  await toggle('demo-3').click()
+  await settle()
+  expect(await scrollTop()).toBe(bottom)
   await page.setViewportSize({ width: 390, height: 720 })
   await expect
     .poll(() => manager.evaluate((node) => node.scrollWidth - node.clientWidth))
     .toBeLessThanOrEqual(1)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.setViewportSize({ width: 390, height: 420 })
+  await area.evaluate((node) => {
+    node.scrollTop = node.scrollHeight
+  })
+  await toggle('new').click()
+  await expect(toggle('new')).toBeInViewport({ ratio: 1 })
+  await expect(manager.locator('[data-model-id=new] input[aria-label="模型 ID"]')).toBeInViewport({
+    ratio: 1,
+  })
 })

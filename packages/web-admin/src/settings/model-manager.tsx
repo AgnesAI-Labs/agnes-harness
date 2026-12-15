@@ -32,6 +32,51 @@ function addError(model: ConfigModel, models: readonly ConfigModel[]) {
   return modelEditorError(model)
 }
 
+function revealModelRow(row: HTMLElement) {
+  const grid = row.closest<HTMLElement>('.config-detail-grid')
+  const track = row.querySelector<HTMLElement>(':scope > .agh-expand-track')
+  const content = track?.firstElementChild
+  if (!grid || !track?.getAnimations || !content) {
+    row.scrollIntoView?.({ block: 'nearest' })
+    return
+  }
+
+  const transition = track
+    .getAnimations()
+    .find((a) => 'transitionProperty' in a && a.transitionProperty === 'grid-template-rows')
+  const start = grid.scrollTop
+  const bounds = row.getBoundingClientRect()
+  const remaining = transition ? content.scrollHeight - track.getBoundingClientRect().height : 0
+  const margin = Number.parseFloat(getComputedStyle(row).scrollMarginBlockEnd) || 0
+  const viewport = grid.getBoundingClientRect()
+  let last = start
+  let frame = 0
+  const follow = () => {
+    // Stop following as soon as the user takes over scrolling.
+    if (!row.isConnected || Math.abs(grid.scrollTop - last) > 1) return
+    const current = row.getBoundingClientRect()
+    // Another row above this one may still be expanding. Measure from the initial scroll position.
+    const top = current.top - viewport.top + grid.scrollTop - start
+    const overflow = top + bounds.height + remaining - grid.clientHeight
+    // Keep the summary visible when the entire editor cannot fit.
+    let distance = 0
+    if (top < 0) distance = top - margin
+    else if (overflow > 0) distance = Math.max(0, Math.min(top - margin, overflow + margin))
+    // The rendered height already includes the CSS easing and reduced-motion preference.
+    const moving =
+      remaining > 0 && (transition?.playState === 'running' || transition?.playState === 'paused')
+    const progress = moving ? Math.min(1, (current.height - bounds.height) / remaining) : 1
+    const next = start + distance * progress
+    if (next !== last) {
+      grid.scrollTop = next
+      last = grid.scrollTop
+    }
+    if (moving) frame = requestAnimationFrame(follow)
+  }
+  follow()
+  return () => cancelAnimationFrame(frame)
+}
+
 type RowProps = {
   model: ConfigModel
   initial: ConfigModel | undefined
@@ -49,20 +94,7 @@ function ModelRow({ model, initial, expanded, isDefault, disabled, onToggle, onR
   const error = modelEditorError(model)
   const edited = initial !== model && JSON.stringify(initial) !== JSON.stringify(model)
   return (
-    <div
-      className="account-model-row"
-      data-model-id={model.id}
-      data-open={!!expanded}
-      onTransitionEnd={(event) => {
-        if (
-          expanded &&
-          event.target instanceof HTMLElement &&
-          event.target.id === panel &&
-          event.propertyName === 'grid-template-rows'
-        )
-          event.currentTarget.scrollIntoView?.({ block: 'nearest' })
-      }}
-    >
+    <div className="account-model-row" data-model-id={model.id} data-open={!!expanded}>
       <div className="account-model-summary">
         <Button
           appearance="ghost"
@@ -152,7 +184,7 @@ export function AccountModelManager({
       row?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
       row?.querySelector<HTMLElement>('.account-model-toggle')
     field?.focus({ preventScroll: true })
-    row?.scrollIntoView?.({ block: 'nearest' })
+    if (row) return revealModelRow(row)
   }, [expanded])
 
   function changeSelection(next: ConfigModel[]) {
