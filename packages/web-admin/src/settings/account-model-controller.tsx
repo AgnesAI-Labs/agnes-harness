@@ -173,6 +173,19 @@ export function createAccountModels(ctx: {
     }
   }
 
+  function loadSelection(
+    account: ConfigAccount | undefined,
+    saved: ConfigModel[],
+    restored?: ModelDraftSnapshot,
+  ) {
+    selection = restored?.models ?? [...saved]
+    savedIds = restored ? restored.savedIds : account && new Set(saved.map((model) => model.id))
+    original = indexModels(restored?.original ?? saved)
+    retained = indexModels(restored?.retained ?? [])
+    removed = indexModels(restored?.removed ?? [])
+    missingDefault = restored?.missingDefault
+  }
+
   function reset(sameConnection = false, restored?: ModelDraftSnapshot) {
     const account = ctx.account()
     const sameAccount =
@@ -209,12 +222,7 @@ export function createAccountModels(ctx: {
     generation++
     adding = false
     focusError = undefined
-    selection = restored?.models ?? [...saved]
-    savedIds = restored ? restored.savedIds : account && new Set(saved.map((model) => model.id))
-    original = indexModels(restored?.original ?? saved)
-    retained = indexModels(restored?.retained ?? [])
-    removed = indexModels(restored?.removed ?? [])
-    missingDefault = restored?.missingDefault
+    loadSelection(account, saved, restored)
     // Preserve the saved default until the user switches. Host validates catalogue membership.
     if (
       !restored &&
@@ -296,6 +304,21 @@ export function createAccountModels(ctx: {
       if (!verified) return
       excluded = new Set(result.excludedModelIds)
       if (ctx.explicitRemovals() && savedIds && result.retainedModels) {
+        // Compatible previews include retainedModels only for a matching endpoint and key.
+        // Restore in place so the open discovery dialog keeps its pending request.
+        const account = ctx.account()
+        const draft = savedConnection?.draft
+        if (ctx.compatible() && account && draft && savedConnection?.target === key(account.accountId)) {
+          const pending = selection
+          const current = ui.models.value
+          loadSelection(account, account.models, draft.models)
+          if (pending.length) {
+            selection = [...indexModels([...selection, ...pending]).values()]
+            for (const model of pending) removed.delete(model.id)
+          }
+          delete savedConnection.draft
+          render(undefined, current || draft.defaultId)
+        }
         // A later catalogue can recover a retained ID without returning it again.
         retained = new Map(retained)
         for (const model of result.retainedModels) if (!savedIds.has(model.id)) retained.set(model.id, model)

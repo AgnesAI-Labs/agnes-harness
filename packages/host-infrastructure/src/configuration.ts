@@ -811,7 +811,14 @@ export function createConfigurationService(
       )
     if (compatible.isCompatibleEntry(parsed.entry))
       return chatModels.testCompatibleAccount(
-        { entry: parsed.entry, baseUrl, apiKey: parsed.apiKey, row, preview: mode === 'preview' },
+        {
+          entry: parsed.entry,
+          baseUrl,
+          apiKey: parsed.apiKey,
+          row,
+          preview: mode === 'preview',
+          includeRetainedModels: input.includeRetainedModels === true,
+        },
         { list, readCredential, catalogFacts },
       )
     const { storedCredential, sameConnection } = await catalogueConnection(

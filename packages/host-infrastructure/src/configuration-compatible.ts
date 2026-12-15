@@ -164,6 +164,7 @@ async function testCompatibleAccount(
   args: {
     entry: CompatibleEntry
     preview?: boolean
+    includeRetainedModels?: boolean
     baseUrl: string
     apiKey: string | undefined
     row: Readonly<{ models: ConfigModel[]; credentialRef: string; baseUrl: string }> | undefined
@@ -185,20 +186,25 @@ async function testCompatibleAccount(
       : undefined
   const listing = await deps.list(entry.api, args.baseUrl, args.apiKey ?? saved)
   if ('failure' in listing) return { models: [], verified: false, catalogueError: listing.failure }
+  const sameConnection = row?.baseUrl === args.baseUrl && (args.apiKey === undefined || args.apiKey === saved)
+  const savedModels = new Map(sameConnection ? row.models.map((model) => [model.id, model]) : [])
+  const ids = listing.ids.filter(deps.chatModelAllowed)
+  const offered = new Set(ids)
   const contexts = new Map(Object.entries(listing.contextWindows ?? {}))
   const outputs = new Map(Object.entries(listing.maxTokens ?? {}))
   const inputs = new Map(Object.entries(listing.inputs ?? {}))
   const catalog: ReadonlyMap<string, CatalogueFacts> =
     (await deps.catalogFacts?.(entry.api, args.baseUrl)) ?? new Map()
   return {
-    models: listing.ids.filter(deps.chatModelAllowed).map((id) => {
+    // Even an empty result confirms that the requested preview matched this saved connection.
+    ...(args.preview && args.includeRetainedModels && sameConnection
+      ? { retainedModels: row.models.filter((model) => !offered.has(model.id)) }
+      : {}),
+    models: ids.map((id) => {
       // What the endpoint reports wins, then what the catalogues know about the same id.
       const contextWindow = contexts.get(id) ?? catalog.get(id)?.contextWindow
       const maxTokens = outputs.get(id) ?? catalog.get(id)?.maxTokens
-      const savedModel =
-        row?.baseUrl === args.baseUrl && (args.apiKey === undefined || args.apiKey === saved)
-          ? row.models.find((m) => m.id === id)
-          : undefined
+      const savedModel = savedModels.get(id)
       const input = savedModel?.inputUserOverride
         ? savedModel.input
         : (inputs.get(id) ?? catalog.get(id)?.input ?? deps.knownModel(id)?.input)

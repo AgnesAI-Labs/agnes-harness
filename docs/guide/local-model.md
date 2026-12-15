@@ -20,6 +20,8 @@ These addresses are examples; use the address configured on your server. The ada
 
 For a local server that supports OpenAI `/chat/completions`, you can also use **Settings → Models & accounts → Add account → OpenAI-compatible endpoint** without installing the optional adapter above. Enter the server URL, list or type its model IDs, test and save, then choose the model in a new conversation. Leave the API key empty only when the server accepts keyless requests: inference sends the placeholder bearer `no-key`; model listing sends no credential. These account models keep native tool calls; their text/image input types can be configured per model. Set the context window and maximum output tokens for the loaded model. An ID alone does not establish capacity. Use the profile route below when you need explicit capability metadata or the local adapter’s discovery/recording controls.
 
+When you re-enter the same API key for a saved compatible account, fetch the model list to restore your selections. Manually added models stay selected even when the server omits them. To remove one, deselect it and confirm the removal.
+
 ## Profile route
 
 Add a route to the existing profile's provider configuration. Preserve its provider package and other routes as needed. The plugin package must also be present in the profile's package tree.

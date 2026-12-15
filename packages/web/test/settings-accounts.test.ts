@@ -911,14 +911,16 @@ it('restores a new compatible account draft and saves only its selected models',
 })
 
 it.each([
-  ['config-api-key', true, true],
-  ['config-api-key', true, false],
-  ['config-base-url', true, true],
-  ['config-api-key', false, true],
-  ['config-base-url', false, true],
+  ['config-api-key', 'same', true],
+  ['config-api-key', 'same-complete', true],
+  ['config-api-key', 'reverted', true],
+  ['config-api-key', 'reverted', false],
+  ['config-base-url', 'reverted', true],
+  ['config-api-key', 'changed', true],
+  ['config-base-url', 'changed', true],
 ] as const)(
-  'isolates the saved model draft on %s changes (reverted: %s, explicit removals: %s)',
-  async (field, revert, explicit) => {
+  'isolates the saved model draft on %s changes (%s, explicit removals: %s)',
+  async (field, connection, explicit) => {
     const id = 'openai-compatible'
     const normal = { id: 'normal', name: 'Saved normal', contextWindow: 32000 }
     const manual = { id: 'manual', name: 'Manual' }
@@ -937,13 +939,25 @@ it.each([
     }
     change(field === 'config-api-key' ? 'temporary' : 'https://temporary.example/v1')
     expect(h.input('config-model').value).toBe('')
-    if (revert) change(original)
+    if (connection === 'reverted') change(original)
     const listed = { id: 'normal', name: 'Listed normal' }
-    h.config.test.mockResolvedValue({ verified: true, models: [listed] })
+    const restored = connection !== 'changed'
+    const matched = connection === 'same' || connection === 'same-complete'
+    h.config.test.mockResolvedValue({
+      verified: true,
+      models: connection === 'same-complete' ? [listed, manual] : [listed],
+      ...(matched ? { retainedModels: connection === 'same' ? [manual] : [] } : {}),
+    })
     await h.click(discoverModels)
     const choice = () =>
       document.querySelector<HTMLInputElement>('.account-discovery-list input[value=normal]')
     await vi.waitFor(() => expect(choice()).toBeTruthy())
+    if (matched) {
+      expect(choice()?.checked).toBe(true)
+      expect(
+        document.querySelector<HTMLInputElement>('.account-discovery-list input[value=manual]')?.checked,
+      ).toBe(true)
+    }
     if (!choice()?.checked) choice()?.click()
     await clickDialogAction('Update list')
     await vi.waitFor(() => expect(document.querySelector('.account-discovery-list')).toBeNull())
@@ -951,9 +965,9 @@ it.each([
     await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
     const payload = h.config.save.mock.calls[0]?.[0]
     expect(payload?.removedModelIds).toEqual(explicit ? [] : undefined)
-    expect(payload?.models).toEqual(revert ? [normal, manual] : [listed])
-    expect(payload?.modelSelection).toEqual(revert ? ['normal', 'manual'] : ['normal'])
-    expect(payload?.preserveModelSelection).toBe(explicit && revert ? true : undefined)
+    expect(payload?.models).toEqual(restored ? [normal, manual] : [listed])
+    expect(payload?.modelSelection).toEqual(restored ? ['normal', 'manual'] : ['normal'])
+    expect(payload?.preserveModelSelection).toBe(explicit && restored ? true : undefined)
     h.controller.close()
   },
 )

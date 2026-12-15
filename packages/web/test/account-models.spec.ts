@@ -37,7 +37,10 @@ test('edits account models inline and confirms discovery inside the settings dia
           providers: async (options) => ({providers:[
             {id, label:'Example', api:'openai-completions', baseUrl, modelEditor:options.modelEditor, explicitModelRemovals:options.explicitModelRemovals}
           ]}),
-          test: async () => ({verified:true, models:[...models.slice(1,-1), {id:'new', name:'new'}]}),
+          test: async ({apiKey, includeRetainedModels}) => ({
+            verified:true, models:[...models.slice(1,-1), {id:'new', name:'new'}],
+            ...(includeRetainedModels && apiKey === 'fixture' ? {retainedModels:[models[0], models.at(-1)]} : {})
+          }),
           save: async ({modelSelection, removedModelIds, preserveModelSelection}) => {
             document.body.dataset.saved = JSON.stringify({modelSelection, removedModelIds, preserveModelSelection})
             return config.get()
@@ -130,6 +133,8 @@ test('edits account models inline and confirms discovery inside the settings dia
   })
   expect(clearance).toBeGreaterThanOrEqual(3)
   await advanced.click()
+  await key.fill('fixture')
+  await expect(manager.locator('[data-model-id=beta]')).toHaveCount(0)
   await manager.getByTestId('compatible-fetch-models').click()
   const modal = page.locator('.agnes-ui-dialog[role=dialog]')
   await expect(modal).toBeVisible()

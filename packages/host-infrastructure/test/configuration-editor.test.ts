@@ -497,6 +497,33 @@ it('honours an explicit removal after publication changes and rejects contradict
   expect((await open().get()).accounts?.[0]?.models[1]?.name).toBe('other')
 })
 
+it('recovers missing compatible selections only on a verified preview of the saved connection', async () => {
+  const { open, data } = await setup()
+  const manual = { id: 'manual', name: 'Local alias' }
+  const fields = { ...compat, apiKey: 'fixture', models: [chat, manual], modelSelection: ['chat', 'manual'] }
+  await open().save(fields)
+  const svc = open()
+  const request = { ...compat, apiKey: 'fixture', previewOnly: true, includeRetainedModels: true } as const
+  const { includeRetainedModels: _flag, ...plain } = request
+  for (const draft of [
+    { ...request, apiKey: 'changed' },
+    { ...request, baseUrl: 'http://localhost/other' },
+    plain,
+  ])
+    expect(await svc.test(draft)).not.toHaveProperty('retainedModels')
+  const result = await svc.test(request)
+  expect(result.models.map((m) => m.id)).toEqual(['chat', 'other'])
+  expect(result.retainedModels).toMatchObject([manual])
+  data.push({ id: 'manual' })
+  expect((await svc.test(request)).retainedModels).toEqual([])
+  const partial = { ...fields, models: [chat], modelSelection: ['chat'], removedModelIds: [] }
+  await expect(svc.save(partial)).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
+  await svc.save({ ...fields, ...unchanged })
+  expect((await open().get()).accounts?.[0]?.models[1]).toMatchObject(manual)
+  await svc.save({ ...partial, removedModelIds: ['manual'] })
+  expect((await open().get()).accounts?.[0]?.models).toHaveLength(1)
+})
+
 it('retains a hand-declared compatible model when the verified listing omits it', async () => {
   const { open } = await setup()
   const fields = {
