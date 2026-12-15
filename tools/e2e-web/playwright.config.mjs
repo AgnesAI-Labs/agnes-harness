@@ -37,6 +37,7 @@ export default defineConfig({
     'answer-tables.spec.ts',
     'session-create.spec.ts',
     'session-activity.spec.ts',
+    'session-navigation-cards.spec.ts',
     'mcp-management.spec.ts',
     'mcp-oauth.spec.ts',
     'candidate-review.spec.ts',
