@@ -47,9 +47,7 @@ import {
   isSessionDefaults,
   isSessionDefaultsSnapshot,
   type ModelRecord,
-  type ModelSettings,
   ModelSlotsSnapshot,
-  minimumContextBudget,
   PresentationRoleSelections,
   readChildEngineSettings,
   type SessionDefaults,
@@ -95,6 +93,7 @@ import { ConfigurationError, type ConfigurationErrorCode } from './configuration
 import {
   copyPreferences,
   prepareModels,
+  previewRetained,
   requireBoundModels,
   selectedModels,
 } from './configuration-model-preferences.js'
@@ -105,18 +104,17 @@ import {
 } from './configuration-model-storage.js'
 import {
   checkedConfigModel,
+  checkedDefaults,
   configModel,
   configModels,
   explicitModelInputs,
   factsInputs,
   filterRetiredMediaAccount,
   normalizeConfigModel,
-  normalizeModelSettings,
   projectConfigAccount,
   resetInputOverrides,
   retiredQwenPreview,
   staticAccountModels,
-  supportsModelSettings,
 } from './configuration-models.js'
 import {
   ACCOUNT_CREDENTIAL_REF,
@@ -132,7 +130,13 @@ import {
 } from './configuration-payload-only.js'
 import { presentationSnapshot, updatePresentation } from './configuration-presentation.js'
 import { configurationRegistry } from './configuration-providers.js'
-import { inputObject, parseModel, parseSaveInput, stringField } from './configuration-request.js'
+import { inputObject, parseModel, parseSaveInput, stringField, testRequest } from './configuration-request.js'
+import {
+  retainedConfiguration,
+  type StoredAccount,
+  type StoredConfiguration,
+  type StoredConfigurationV1,
+} from './configuration-state.js'
 import {
   CONFIGURATION_FILE,
   createSkinConfiguration,
@@ -164,6 +168,7 @@ export { ConfigurationError, type ConfigurationErrorCode }
 
 export interface ConfigurationService {
   readonly modelEditor?: true
+  readonly explicitModelRemovals?: true
   application?(): Promise<ApplicationConfigSnapshot>
   saveApplication?(input: ApplicationConfigSnapshot): Promise<ApplicationConfigSnapshot>
   skin?(): Promise<SkinStoredSnapshot>
@@ -223,44 +228,6 @@ export type ConfigurationServiceOptions = {
   request?: typeof globalThis.fetch
 }
 
-type StoredConfigurationV1 = {
-  version: 1
-  profile: string
-  revision: number
-  provider: {
-    id: string
-    baseUrl: string
-    model: string
-    credentialRef: string
-    models: ConfigModel[]
-  }
-}
-
-type StoredAccount = StoredConfigurationV1['provider'] & {
-  modelSelection?: string[]
-  modelOverrides?: ConfigModel[]
-  accountId: string
-  label: string
-  route: string
-  enabled: boolean
-  authType: 'api-key' | 'oauth'
-  networkTimeouts?: import('@agnes/protocol').ConfigSaveInput['networkTimeouts']
-}
-type StoredConfiguration = {
-  executionRevision?: number
-  application?: ApplicationSelection
-  roleSelections?: PresentationRoleSelections
-  modelSlots?: AuxiliaryModelSlots
-  version: 2
-  profile: string
-  revision: number
-  accounts: StoredAccount[]
-  defaultAccountId: string | null
-  sessionDefaults?: SessionDefaults
-  childEngines?: ChildEngineSettings
-  /** Defaults-only writes must preserve the existing YAML provider overlay. */
-  inheritProvider?: true
-}
 const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,47}$/
 function accountId(value: unknown): string {
   if (typeof value !== 'string' || !ACCOUNT.test(value)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -293,16 +260,6 @@ function acceptedChildEngines(value: unknown): ChildEngineSettings | undefined {
   return engines
 }
 
-function retainedConfiguration(current: StoredConfiguration | undefined) {
-  return {
-    ...(current?.roleSelections === undefined ? {} : { roleSelections: current.roleSelections }),
-    ...(current?.application === undefined ? {} : { application: current.application }),
-    ...(current?.modelSlots === undefined ? {} : { modelSlots: current.modelSlots }),
-    ...(current?.sessionDefaults === undefined ? {} : { sessionDefaults: current.sessionDefaults }),
-    ...(current?.childEngines === undefined ? {} : { childEngines: current.childEngines }),
-  }
-}
-
 function parseApiKey(value: unknown): string {
   const key = stringField(value, 65_536)
   if (!isUsableCredential(key)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -325,15 +282,7 @@ function parseTestInput(value: unknown): {
   credentialRef?: string
   model?: string
 } {
-  const input = inputObject(value)
-  if (
-    !Object.keys(input).every((key) =>
-      ['providerId', 'baseUrl', 'apiKey', 'credentialRef', 'accountId', 'model', 'previewOnly'].includes(key),
-    )
-  )
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  if (input.previewOnly !== undefined && input.previewOnly !== true)
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  const input = testRequest(value)
   const entry = providerFor(input.providerId)
   const baseUrl = providerEndpoint(entry, input.baseUrl)
   if (entry.id === CODEX_ID && input.apiKey !== undefined)
@@ -580,18 +529,6 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
     ...(value.application === undefined ? {} : { application: value.application as ApplicationSelection }),
     ...(value.modelSlots === undefined ? {} : { modelSlots: value.modelSlots as AuxiliaryModelSlots }),
   }
-}
-
-function checkedDefaults(model: ConfigModel, value: unknown): ModelSettings {
-  const settings = normalizeModelSettings(value)
-  if (
-    !settings ||
-    !supportsModelSettings(model, settings) ||
-    (settings.contextWindow !== undefined &&
-      settings.contextWindow < minimumContextBudget(model.contextWindow))
-  )
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  return settings
 }
 
 export function createConfigurationService(
@@ -884,15 +821,16 @@ export function createConfigurationService(
       return { models: dynamicChat(parsed.entry, 'api-key') ? [] : models, verified: false }
     const key = parsed.apiKey ?? (storedCredential?.kind === 'api-key' ? storedCredential.value : undefined)
     if (key === undefined) return { models, verified: false }
-    if (dynamicChat(parsed.entry, 'api-key'))
-      return testDynamicAccount(dynamic, {
-        scope: {
-          provider: parsed.entry.id,
-          account: row?.accountId ?? input.accountId ?? legacyAccount(parsed.entry.id),
-          endpoint: baseUrl,
-          key,
-          revision: state?.revision ?? 0,
-        },
+    if (dynamicChat(parsed.entry, 'api-key')) {
+      const scope = {
+        provider: parsed.entry.id,
+        account: row?.accountId ?? input.accountId ?? legacyAccount(parsed.entry.id),
+        endpoint: baseUrl,
+        key,
+        revision: state?.revision ?? 0,
+      }
+      const result = await testDynamicAccount(dynamic, {
+        scope,
         row,
         model: input.model,
         mode,
@@ -902,6 +840,10 @@ export function createConfigurationService(
         revision: async () => (await loadState())?.revision ?? 0,
         list: () => list(parsed.entry.api, baseUrl, key),
       })
+      return input.includeRetainedModels && sameConnection && accountRow
+        ? previewRetained(result, accountRow, dynamic.publishedIds(scope))
+        : result
+    }
     const probed = await list(parsed.entry.api, baseUrl, key)
     if (!('ids' in probed)) return { models, verified: false, catalogueError: probed.failure }
     return staticListing(probed, models, baseUrl === parsed.entry.baseUrl)
@@ -918,6 +860,15 @@ export function createConfigurationService(
     await ensureDirectory(join(home, 'profiles'))
     await ensureDirectory(profileDir)
     await writeModelConfiguration(configPath, state, modelRole)
+  }
+
+  // Use the same transport split as profileInput, including the default-dependent primary route.
+  const bindingRoutes = (row: StoredAccount) => {
+    if (row.authType !== 'oauth') return [row]
+    const provider = getSubscriptionProvider(row.id)
+    if (!provider) throw new ConfigurationError('CONFIG_UNKNOWN_PROVIDER')
+    const records = catalogueRecords(provider, row.authType, row.models, provider.models(), knownModel)
+    return configuredRoutes(row, provider.api, records)
   }
 
   const saveInternal = async (input: ConfigSaveInput): Promise<ConfigSnapshot> => {
@@ -961,7 +912,7 @@ export function createConfigurationService(
         label,
         baseUrl,
       })
-      requireBoundModels(existing?.route, row.models, current?.modelSlots)
+      if (existing) requireBoundModels([existing], [row], current?.modelSlots)
       if (!(await configuredCredential(row.credentialRef, entry, 'api-key')))
         throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
       const next: StoredConfiguration = {
@@ -999,7 +950,9 @@ export function createConfigurationService(
       readCredential,
     )
     const prior = sameConnection ? existing : undefined
+    const isDynamic = dynamicChat(entry, oauthEntry ? 'oauth' : 'api-key')
     const visibleIds =
+      input.removedModelIds === undefined &&
       input.modelSelection &&
       prior?.modelSelection &&
       storedCredential?.kind === 'api-key' &&
@@ -1032,7 +985,7 @@ export function createConfigurationService(
               verified: true,
             }
           : await test(
-              { ...probe, model: parsed.model },
+              isDynamic && prior?.model === parsed.model ? probe : { ...probe, model: parsed.model },
               undefined,
               reset,
               input.modelSelection ? 'editor' : 'save',
@@ -1041,10 +994,40 @@ export function createConfigurationService(
       result.models = await compatible.reconcileDeclaredInputs(result.models, reset, () =>
         test(probe, undefined, reset, 'save'),
       )
-    if (!result.verified) throw new ConfigurationError('CONFIG_TEST_FAILED')
-    const prepared = prepareModels(input, result.models, compatible.declaresModels(entry), prior, visibleIds)
+    // A transient listing failure must not block an account-only edit. A failed
+    // probe returns the last installed models, never an unverified new listing.
+    const metadataOnly =
+      isDynamic &&
+      prior?.model === parsed.model &&
+      input.preserveModelSelection &&
+      Array.isArray(input.models) &&
+      !input.models.length &&
+      !input.modelLimitResets &&
+      !parsed.apiKey &&
+      input.enabled === undefined &&
+      input.makeDefault === undefined
+    if (!result.verified && !metadataOnly) throw new ConfigurationError('CONFIG_TEST_FAILED')
+    const liveIds = new Set(result.models.map((m) => m.id))
+    const prepared = prepareModels(
+      input,
+      result.models,
+      compatible.declaresModels(entry),
+      prior,
+      visibleIds,
+      isDynamic,
+    )
     result.models = prepared.models
-    requireBoundModels(existing?.route, result.models, current?.modelSlots)
+    if (existing && current?.modelSlots)
+      requireBoundModels(
+        bindingRoutes(existing),
+        bindingRoutes({
+          ...existing,
+          model: parsed.model,
+          models: result.models,
+          authType: oauthEntry ? 'oauth' : 'api-key',
+        }),
+        current.modelSlots,
+      )
     if (!result.models.some((model) => model.id === parsed.model))
       throw new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
     if (oauthEntry && !labelOnlyUpdate) {
@@ -1134,7 +1117,7 @@ export function createConfigurationService(
       key && row.enabled && dynamicChat(entry, row.authType)
         ? dynamic.saved(
             { provider: entry.id, account: id, endpoint: baseUrl, key, revision: nextRevision },
-            row.models,
+            row.models.filter((m) => liveIds.has(m.id)),
           )
         : undefined
     const resultSnapshot = await snapshot(next)
@@ -1188,7 +1171,13 @@ export function createConfigurationService(
           : entry,
       )
     const modelSlots = structuredClone(state.modelSlots)
-    if (input.action === 'remove') pruneRemovedAccountSlots(modelSlots, id, row.route, accounts)
+    if (input.action === 'remove' && modelSlots)
+      pruneRemovedAccountSlots(
+        modelSlots,
+        id,
+        bindingRoutes(row).map((r) => r.route),
+        accounts,
+      )
     const next: StoredConfiguration = {
       ...state,
       revision: state.revision + 1,
@@ -1325,6 +1314,8 @@ export function createConfigurationService(
             defaultAccountId: current?.defaultAccountId ?? (row.enabled ? row.accountId : null),
             ...retainedConfiguration(current),
           }
+          if (existing && current?.modelSlots)
+            requireBoundModels(bindingRoutes(existing), bindingRoutes(row), current.modelSlots)
           await persistState(next)
           return snapshot(next)
         } catch (error) {
@@ -1338,6 +1329,7 @@ export function createConfigurationService(
   })
   return {
     modelEditor: true,
+    explicitModelRemovals: true,
     oauth,
     savedCatalogueApplied: (snapshot) => savedApplications.get(snapshot)?.(),
     get,

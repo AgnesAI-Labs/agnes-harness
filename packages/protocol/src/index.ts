@@ -87,6 +87,7 @@ export type {
   ConfigOAuthPrompt,
   ConfigOAuthResult,
   ConfigProvider,
+  ConfigProvidersParams,
   ConfigProvidersResult,
   ConfigSaveInput,
   ConfigSnapshot,

@@ -86,12 +86,12 @@ export function resolveLinkedCredentialRef(
 export function pruneRemovedAccountSlots(
   slots: AuxiliaryModelSlots | undefined,
   removedId: string,
-  removedRoute: string,
+  removedRoutes: readonly string[],
   accounts: readonly Readonly<{ route: string; credentialRef: string }>[],
 ): void {
   if (!slots) return
   const deadRoutes = new Set([
-    removedRoute,
+    ...removedRoutes,
     ...accounts.filter((a) => a.credentialRef === `account://${removedId}`).map((a) => a.route),
   ])
   if (slots.fast && deadRoutes.has(slots.fast.route)) delete slots.fast

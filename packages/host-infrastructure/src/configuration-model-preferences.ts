@@ -1,4 +1,4 @@
-import type { AuxiliaryModelSlots, ConfigModel, ConfigSaveInput } from '@agnes/protocol'
+import type { AuxiliaryModelSlots, ConfigModel, ConfigSaveInput, ConfigTestResult } from '@agnes/protocol'
 import { ConfigurationError } from './configuration-error.js'
 import {
   applyInputOverrides,
@@ -9,7 +9,7 @@ import {
 import { parseModel } from './configuration-request.js'
 
 type Preferences = { modelSelection?: string[]; modelOverrides?: ConfigModel[] }
-type Account = Preferences & { models: ConfigModel[] }
+type Account = Preferences & { model: string; models: ConfigModel[] }
 
 const invalid = () => new ConfigurationError('CONFIG_INVALID_INPUT')
 const unavailable = () => new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
@@ -66,11 +66,11 @@ function refreshed(model: ConfigModel, override: ConfigModel) {
 
 /** A refresh can remove candidates. A preference must never create a route for a missing id. */
 export function selectedModels(models: ConfigModel[], account: Preferences) {
-  if (!account.modelSelection) return models
-  const selected = new Set(account.modelSelection)
+  if (!account.modelSelection && !account.modelOverrides) return models
+  const selected = account.modelSelection && new Set(account.modelSelection)
   const overrides = new Map(account.modelOverrides?.map((m) => [m.id, m]))
   return models
-    .filter((m) => selected.has(m.id))
+    .filter((m) => !selected || selected.has(m.id))
     .map((model) => {
       const override = overrides.get(model.id)
       if (!override) return model
@@ -78,15 +78,18 @@ export function selectedModels(models: ConfigModel[], account: Preferences) {
     })
 }
 
-// Bindings belong to the account route, even when the connection or client changes.
+type BoundAccount = { route: string; models: readonly { id: string }[] }
+
+// A subscription can move a model to another route when its default transport changes.
 export function requireBoundModels(
-  route: string | undefined,
-  models: ConfigModel[],
+  previous: readonly BoundAccount[],
+  next: readonly BoundAccount[],
   slots?: AuxiliaryModelSlots,
 ) {
-  if (!route || !slots) return
-  for (const target of Object.values(slots)) {
-    if (target?.route === route && !models.some((model) => model.id === target.model)) throw unavailable()
+  for (const target of Object.values(slots ?? {})) {
+    if (!target || !previous.some((row) => row.route === target.route)) continue
+    if (!next.some((row) => row.route === target.route && row.models.some((m) => m.id === target.model)))
+      throw unavailable()
   }
 }
 
@@ -160,14 +163,37 @@ function legacyCatalogue(input: ConfigSaveInput, models: ConfigModel[], existing
   return { ...preferences, models: selectedModels(updated, preferences) }
 }
 
+// Only an existing selection on this connection can outlive a verified omission.
+// Older writers may have retained just the chosen ID and its sparse overrides.
+function retainedChoices(account: Account, offered: Set<string>) {
+  const saved = new Map(account.models.map((m) => [m.id, m]))
+  const ids = account.modelSelection ?? [...saved.keys()]
+  return ids.filter((id) => !offered.has(id)).map((id) => saved.get(id) ?? { id, name: id })
+}
+
+export function previewRetained(result: ConfigTestResult, account: Account, published?: Set<string>) {
+  if (!result.verified) return result
+  const visible = new Set(result.models.map((m) => m.id).filter((id) => !published || published.has(id)))
+  const retainedModels = selectedModels(retainedChoices(account, visible), account)
+  return retainedModels.length ? { ...result, retainedModels } : result
+}
+
 export function prepareModels(
   input: ConfigSaveInput,
   models: ConfigModel[],
   declared: boolean,
   existing: Account | undefined,
   publishedIds?: ReadonlySet<string>,
+  dynamic = false,
 ): Preferences & { models: ConfigModel[] } {
   const prior = new Map(existing?.models.map((m) => [m.id, m]))
+  const offered = new Set(models.map((m) => m.id))
+  if (dynamic && existing) {
+    // Store dormant preferences alongside live rows, but never publish them as available.
+    const dormant = retainedChoices(existing, offered)
+    if (input.model !== existing.model && !offered.has(input.model)) throw unavailable()
+    models = [...models, ...dormant]
+  }
   if (input.modelSelection === undefined) {
     if (declared) {
       return {
@@ -188,6 +214,10 @@ export function prepareModels(
   }
   const selected = checkSelection(input, models, declared)
   if (declared) {
+    if (input.removedModelIds && existing) {
+      const removed = new Set(input.removedModelIds)
+      if (existing.models.some((m) => !selected.has(m.id) && !removed.has(m.id))) throw invalid()
+    }
     return {
       models: models.map((model) => {
         defaults(model, prior.get(model.id), model)
@@ -213,14 +243,20 @@ export function prepareModels(
     delete remaining[reset.field]
     overrides.set(reset.id, remaining)
   }
-  // A save probe can differ from the published catalogue the editor used. Only
-  // omissions of visible choices express removal. Never route an absent model.
-  const visible = publishedIds ?? new Set(models.map((model) => model.id))
-  for (const id of existing?.modelSelection ?? []) {
-    if (!visible.has(id)) selected.add(id)
+  const followCatalogue = input.preserveModelSelection && existing && !existing.modelSelection
+  if (input.removedModelIds !== undefined) {
+    const removed = new Set(input.removedModelIds)
+    // An editor's snapshot can be older than either the save probe or the published catalogue.
+    for (const id of existing?.modelSelection ?? prior.keys()) if (!removed.has(id)) selected.add(id)
+    if (followCatalogue) for (const id of offered) selected.add(id)
+    for (const id of removed) overrides.delete(id)
+  } else {
+    // Pre-negotiation editors sent a replacement list, without explicit removals.
+    const visible = publishedIds ?? offered
+    for (const id of existing?.modelSelection ?? []) if (!visible.has(id)) selected.add(id)
+    for (const id of visible) if (!selected.has(id)) overrides.delete(id)
   }
   if (selected.size > 4096) throw invalid()
-  for (const id of visible) if (!selected.has(id)) overrides.delete(id)
   const updated = models
     .filter((m) => selected.has(m.id))
     .map((model) => {
@@ -237,7 +273,7 @@ export function prepareModels(
     })
   return {
     models: updated,
-    modelSelection: [...selected],
+    ...(followCatalogue ? {} : { modelSelection: [...selected] }),
     ...(overrides.size ? { modelOverrides: [...overrides.values()] } : {}),
   }
 }

@@ -120,6 +120,18 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
   return model
 }
 
+export function checkedDefaults(model: ConfigModel, value: unknown): ModelSettings {
+  const settings = normalizeModelSettings(value)
+  if (
+    !settings ||
+    !supportsModelSettings(model, settings) ||
+    (settings.contextWindow !== undefined &&
+      settings.contextWindow < minimumContextBudget(model.contextWindow))
+  )
+    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  return settings
+}
+
 export function checkedConfigModel(model: ConfigModel) {
   const checked = normalizeConfigModel(model)
   if (!checked) throw new ConfigurationError('CONFIG_INVALID_INPUT')

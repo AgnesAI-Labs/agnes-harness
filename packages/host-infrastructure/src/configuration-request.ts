@@ -26,6 +26,33 @@ export function parseModel(value: unknown): string {
   return value
 }
 
+export function testRequest(value: unknown) {
+  const input = inputObject(value)
+  if (
+    !Object.keys(input).every((key) =>
+      [
+        'providerId',
+        'baseUrl',
+        'apiKey',
+        'credentialRef',
+        'accountId',
+        'model',
+        'previewOnly',
+        'includeRetainedModels',
+      ].includes(key),
+    )
+  )
+    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  if (
+    input.includeRetainedModels !== undefined &&
+    (input.includeRetainedModels !== true || input.previewOnly !== true)
+  )
+    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  if (input.previewOnly !== undefined && input.previewOnly !== true)
+    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  return input
+}
+
 export function parseSaveInput(
   value: unknown,
   parseTestInput: (value: unknown) => { entry: ConfigurationProvider; baseUrl: string; apiKey?: string },
@@ -48,6 +75,8 @@ export function parseSaveInput(
         'model',
         'models',
         'modelSelection',
+        'removedModelIds',
+        'preserveModelSelection',
         'modelLimitResets',
         'credentialRef',
         'expectedRevision',
@@ -72,6 +101,25 @@ export function parseSaveInput(
   if (
     input.modelSelection !== undefined &&
     (isPayloadOnlyEntry(parsed.entry) || !Array.isArray(input.modelSelection))
+  )
+    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  if (input.removedModelIds !== undefined) {
+    const ids = input.removedModelIds
+    if (
+      !Array.isArray(input.modelSelection) ||
+      !Array.isArray(ids) ||
+      ids.length > 4096 ||
+      new Set(ids.map(parseModel)).size !== ids.length
+    )
+      throw new ConfigurationError('CONFIG_INVALID_INPUT')
+    const selected = new Set(input.modelSelection)
+    if (ids.some((id) => selected.has(id))) throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  }
+  if (
+    input.preserveModelSelection !== undefined &&
+    (input.preserveModelSelection !== true ||
+      !Array.isArray(input.removedModelIds) ||
+      input.removedModelIds.length)
   )
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
   if (

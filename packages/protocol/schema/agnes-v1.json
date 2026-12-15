@@ -7522,7 +7522,16 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "label", "api", "baseUrl"],
+      "not": {
+        "type": "object",
+        "required": ["explicitModelRemovals"],
+        "not": { "type": "object", "required": ["modelEditor"] }
+      },
       "properties": {
+        "explicitModelRemovals": {
+          "const": true,
+          "description": "Support for retained preview models and explicit removals. Returned only when requested alongside modelEditor."
+        },
         "modelEditor": {
           "const": true,
           "description": "Negotiated support for preview-only discovery and explicit account model selection."
@@ -7716,7 +7725,16 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["providerId"],
+      "not": {
+        "type": "object",
+        "required": ["includeRetainedModels"],
+        "not": { "type": "object", "required": ["previewOnly"] }
+      },
       "properties": {
+        "includeRetainedModels": {
+          "const": true,
+          "description": "Request retained selections in a preview after negotiating explicitModelRemovals."
+        },
         "previewOnly": {
           "const": true,
           "description": "List candidates without publishing a change to an installed catalogue."
@@ -7754,7 +7772,36 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["providerId", "model"],
+      "not": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["removedModelIds"],
+            "not": { "type": "object", "required": ["modelSelection"] }
+          },
+          {
+            "type": "object",
+            "required": ["preserveModelSelection"],
+            "not": {
+              "type": "object",
+              "required": ["removedModelIds"],
+              "properties": { "removedModelIds": { "type": "array", "maxItems": 0 } }
+            }
+          }
+        ]
+      },
       "properties": {
+        "removedModelIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "maxItems": 4096,
+          "uniqueItems": true,
+          "description": "IDs explicitly deselected by the user. Requires modelSelection and negotiated explicitModelRemovals. An empty list requests no removals."
+        },
+        "preserveModelSelection": {
+          "const": true,
+          "description": "Keep selection membership unchanged while editing settings. Requires an empty removedModelIds list."
+        },
         "modelLimitResets": {
           "type": "array",
           "items": {
@@ -7858,6 +7905,12 @@
       "additionalProperties": false,
       "required": ["models", "verified"],
       "properties": {
+        "retainedModels": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ConfigModel" },
+          "maxItems": 4096,
+          "description": "Only on requested previews. Previously selected models absent from the installed catalogue at preview time. Treat these as initially selected, even if they have already recovered and appear in models."
+        },
         "catalogueEffect": { "enum": ["new-sessions", "restart-required"] },
         "excludedModelIds": {
           "type": "array",
@@ -7890,7 +7943,16 @@
     "ConfigProvidersParams": {
       "type": "object",
       "additionalProperties": false,
+      "not": {
+        "type": "object",
+        "required": ["explicitModelRemovals"],
+        "not": { "type": "object", "required": ["modelEditor"] }
+      },
       "properties": {
+        "explicitModelRemovals": {
+          "const": true,
+          "description": "Request explicit removal support alongside modelEditor. Use only when advertised by the provider."
+        },
         "modelEditor": { "const": true }
       }
     },

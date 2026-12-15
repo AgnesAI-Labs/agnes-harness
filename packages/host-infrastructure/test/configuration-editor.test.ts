@@ -1,8 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { getApiKeyProvider } from '@agnes/ai'
-import { afterEach, expect, it } from 'vitest'
+import { getApiKeyProvider, getSubscriptionProvider } from '@agnes/ai'
+import { afterEach, expect, it, vi } from 'vitest'
 import { createConfigurationService } from '../src/configuration.js'
 
 const roots: string[] = []
@@ -301,4 +301,193 @@ it('retains static catalogue edits without admitting an unreviewed id', async ()
   await expect(open().save({ ...account, modelSelection: [model, 'chat'] })).rejects.toMatchObject({
     code: 'CONFIG_MODEL_UNAVAILABLE',
   })
+})
+
+const unchanged = { removedModelIds: [], preserveModelSelection: true as const }
+const preview = { ...dynamic, previewOnly: true, includeRetainedModels: true } as const
+
+it.each(['fast', 'verifier'] as const)(
+  'retains an absent %s model without serving it or allowing its removal',
+  async (slot) => {
+    const { open, data } = await setup()
+    const svc = open()
+    const both = { ...dynamic, modelSelection: ['chat', 'other'] }
+    const other = {
+      id: 'other',
+      name: 'Backup',
+      thinkingEfforts: mapping,
+      defaultSettings: { thinking: 'high' as const },
+    }
+    await svc.save({ ...both, apiKey: 'fixture', models: [other] })
+    const target = { route: 'account-dynamic', model: 'other' }
+    await svc.saveModelSlots({ revision: 1, slots: { [slot]: target } })
+    data.pop()
+    expect((await svc.test(preview)).retainedModels).toMatchObject([other])
+    await svc.save({ ...both, ...unchanged, models: [], label: 'Renamed' })
+    const cold = open()
+    expect((await cold.profileInput()).provider?.routes?.[0]?.models?.map((m) => m.id)).toEqual(['chat'])
+    await cold.save({ ...dynamic, label: 'Old client' })
+    const visible = { ...dynamic, modelSelection: ['chat'], models: [] }
+    await cold.save({ ...visible, ...unchanged, networkTimeouts: { requestMs: 90000 } })
+    await expect(cold.save({ ...visible, removedModelIds: ['other'] })).rejects.toMatchObject({
+      code: 'CONFIG_MODEL_UNAVAILABLE',
+    })
+    expect((await cold.modelSlots()).slots[slot]).toEqual(target)
+    expect(await cold.test({ ...dynamic, previewOnly: true })).not.toHaveProperty('retainedModels')
+    expect((await cold.test(preview)).retainedModels).toMatchObject([other])
+    data.push({ id: 'other' })
+    await cold.test(dynamic)
+    await cold.save({ ...visible, ...unchanged, label: 'Back' })
+    expect((await open().get()).accounts?.[0]?.models).toMatchObject([{ id: 'chat' }, other])
+  },
+)
+
+it('keeps legacy accounts following the catalogue until an explicit membership edit', async () => {
+  const { open, data } = await setup()
+  const svc = open()
+  await svc.save({ ...dynamic, apiKey: 'fixture' })
+  const fields = { ...dynamic, modelSelection: ['chat', 'other'], models: [] }
+  data.pop()
+  await svc.save({ ...fields, ...unchanged, label: 'Updated', networkTimeouts: { requestMs: 90000 } })
+  data.push({ id: 'third' })
+  const cold = open()
+  expect((await cold.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat', 'third'])
+  expect((await cold.test(preview)).retainedModels?.map((m) => m.id)).toEqual(['other'])
+  await cold.save({ ...dynamic, modelSelection: ['chat', 'third'], removedModelIds: ['other'] })
+  data.push({ id: 'other' }, { id: 'fourth' })
+  expect((await open().get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat', 'third'])
+})
+
+it('honours an explicit removal after publication changes and rejects contradictory or invented IDs', async () => {
+  const { open, data } = await setup()
+  const svc = open()
+  const both = { ...dynamic, modelSelection: ['chat', 'other'] }
+  await svc.save({ ...both, apiKey: 'fixture', models: [{ id: 'other', name: 'Backup' }] })
+  data.pop()
+  await svc.test(dynamic)
+  for (const removedModelIds of [['chat'], ['other', 'other']])
+    await expect(svc.save({ ...both, removedModelIds })).rejects.toMatchObject({
+      code: 'CONFIG_INVALID_INPUT',
+    })
+  await expect(
+    svc.save({ ...dynamic, modelSelection: ['chat', 'invented'], removedModelIds: [] }),
+  ).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
+  await svc.save({ ...dynamic, modelSelection: ['chat'], removedModelIds: ['other'] })
+  data.push({ id: 'other' })
+  expect((await open().get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat'])
+  await svc.save({ ...both, removedModelIds: [] })
+  expect((await open().get()).accounts?.[0]?.models[1]?.name).toBe('other')
+})
+
+it('retains a hand-declared compatible model when the verified listing omits it', async () => {
+  const { open } = await setup()
+  const fields = {
+    ...compat,
+    modelSelection: ['chat', 'custom-e'],
+    models: [chat, { id: 'custom-e', name: 'Local E' }],
+  }
+  await open().save(fields)
+  await open().save({ ...fields, ...unchanged, label: 'Updated' })
+  expect((await open().get()).accounts?.[0]?.models[1]).toMatchObject({ id: 'custom-e', name: 'Local E' })
+  await open().save({ ...compat, modelSelection: ['chat'], models: [chat], removedModelIds: ['custom-e'] })
+  expect((await open().get()).accounts?.[0]?.models).toHaveLength(1)
+})
+
+it('protects exact secondary route bindings when removing a model or changing the primary transport', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'account-routes-'))
+  roots.push(home)
+  const providerId = 'github-copilot',
+    accountId = 'multi'
+  const records = getSubscriptionProvider(providerId)?.models() ?? []
+  const model = records.find((m) => m.api === 'anthropic-messages')?.id
+  if (!model) throw new Error('Missing primary transport')
+  const svc = createConfigurationService({
+    home,
+    profile: 'test',
+    subscriptionTest: async () => true,
+    request: async () => {
+      throw new Error('unexpected network request')
+    },
+    subscriptionLogin: async (id, store) => {
+      await store.modify(id, async () => ({
+        type: 'oauth',
+        access: 'fixture-access',
+        refresh: 'fixture-refresh',
+        expires: Date.now() + 3600000,
+        availableModelIds: records.map((m) => m.id),
+      }))
+    },
+  })
+  const owner = {},
+    signal = new AbortController().signal
+  const oauth = svc.oauth
+  if (!oauth) throw new Error('Missing subscription service')
+  const { operationId } = await oauth(
+    {
+      action: 'start',
+      providerId,
+      accountId,
+      label: 'Multi',
+      expectedRevision: 0,
+      loginMethod: 'device_code',
+    },
+    owner,
+    signal,
+  )
+  await vi.waitFor(async () =>
+    expect((await oauth({ action: 'poll', operationId }, owner, signal)).state).toBe('ready'),
+  )
+  await oauth({ action: 'commit', operationId, model }, owner, signal)
+  const alt = (await svc.profileInput()).provider?.routes?.find((r) => r.api === 'openai-responses')
+  if (!alt?.models?.[0]) throw new Error('Missing secondary transport')
+  const target = { route: alt.route, model: alt.models[0].id }
+  const { revision } = await svc.saveModelSlots({ revision: 1, slots: { fast: target, verifier: target } })
+  const selection = (await svc.get()).accounts?.[0]?.models.map((m) => m.id) ?? []
+  const account = { providerId, accountId, model, expectedRevision: revision }
+  await expect(
+    svc.save({
+      ...account,
+      modelSelection: selection.filter((id) => id !== target.model),
+      removedModelIds: [target.model],
+    }),
+  ).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
+  await expect(
+    svc.save({ ...account, model: target.model, modelSelection: selection, ...unchanged }),
+  ).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
+  const saved = await svc.save({ ...account, modelSelection: selection, ...unchanged, label: 'Updated' })
+  await svc.account({ accountId, action: 'remove', expectedRevision: saved.revision })
+  expect((await svc.modelSlots()).slots).toEqual({ verifier: null })
+})
+
+it('can save metadata when a dynamic listing is offline without accepting new model IDs', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'account-offline-'))
+  roots.push(home)
+  let offline = false
+  const svc = createConfigurationService({
+    home,
+    profile: 'test',
+    request: async () => {
+      if (offline) throw new Error('offline')
+      return Response.json({ data: [{ id: 'chat' }, { id: 'other' }] })
+    },
+  })
+  await svc.save({ ...dynamic, apiKey: 'fixture' })
+  offline = true
+  const edit = {
+    ...dynamic,
+    models: [],
+    modelSelection: ['chat', 'other'],
+    label: 'Offline',
+    networkTimeouts: { connectMs: 4000 },
+    ...unchanged,
+  }
+  expect((await svc.save(edit)).accounts?.[0]).toMatchObject({
+    label: 'Offline',
+    networkTimeouts: { connectMs: 4000 },
+  })
+  await expect(svc.save({ ...edit, modelSelection: ['chat', 'invented'] })).rejects.toMatchObject({
+    code: 'CONFIG_MODEL_UNAVAILABLE',
+  })
+  offline = false
+  expect((await svc.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(['chat', 'other'])
 })
