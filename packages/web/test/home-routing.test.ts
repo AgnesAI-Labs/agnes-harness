@@ -495,7 +495,7 @@ it('preserves full plugin selection in history.state without leaking ?kind=, sup
           locale,
           source: source.source,
           data: {
-            call: async () => ({}),
+            call: async <T = unknown>() => ({}) as T,
             sessionId: () => 's1',
             openSettings: () => undefined,
             startDraft: () => undefined,

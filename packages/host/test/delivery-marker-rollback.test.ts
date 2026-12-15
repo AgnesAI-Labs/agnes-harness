@@ -252,10 +252,13 @@ it('handles 20+ navigation cards alongside ui_render without triggering open-sur
           isOpenWorld: false,
           replay: 'safe',
         },
-        execute: async (args) => ({
-          content: [{ type: 'text', text: `emitted ${args.id}` }],
-          details: { navigationCard: navigationCard(args.id) },
-        }),
+        execute: async (args) => {
+          const { id } = args as { id: string }
+          return {
+            content: [{ type: 'text', text: `emitted ${id}` }],
+            details: { navigationCard: navigationCard(id) },
+          }
+        },
       },
       { source: 'ext:acme/board', trust: 'trusted', packageIdentity: 'acme/board' },
     )
