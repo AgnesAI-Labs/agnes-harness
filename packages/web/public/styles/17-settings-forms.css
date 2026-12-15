@@ -1820,15 +1820,10 @@
   }
   .account-help {
     margin: 0;
-    padding: var(--s8) var(--s12);
-    border-radius: var(--radius-control);
-    color: var(--agnes-status-info-text);
-    background: var(--agnes-status-info-bg);
+    max-inline-size: min(18rem, 100vw - var(--s48));
+    overflow-wrap: anywhere;
     font-size: var(--font-size-sm);
     line-height: 1.6;
-  }
-  .account-help[hidden] {
-    display: none;
   }
   /* A unit or the show-key toggle sits inside the field's right edge. */
   .account-input {

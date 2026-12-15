@@ -110,22 +110,20 @@ it('keeps translated account fields and model controls mounted across dialog and
     // A new account asks for a key; the edit page's keep-current text is the controller's.
     expect(key.placeholder).toBe('粘贴 API Key · translated')
     expect(key.getAttribute('aria-describedby')).toBe('config-key-hint')
-    // 「在哪里获取？」 opens its note in place, between the label and the key.
+    // Key help opens outside the field and leaves the draft intact.
     const help = host.querySelector<HTMLButtonElement>('button[aria-controls="config-key-help"]')
     assert(help)
     expect(help.textContent).toBe('在哪里获取 · translated')
     expect(help.getAttribute('aria-expanded')).toBe('false')
-    expect(host.querySelector<HTMLElement>('#config-key-help')?.hidden).toBe(true)
+    expect(document.getElementById('config-key-help')).toBeNull()
+    key.value = 'typed draft'
     flushSync(() => help.click())
     expect(help.getAttribute('aria-expanded')).toBe('true')
-    expect(host.querySelector<HTMLElement>('#config-key-help')?.hidden).toBe(false)
-    expect(
-      [...host.querySelectorAll('label[for="config-api-key"], #config-key-help, #config-api-key')].map(
-        (element) => element.id || 'label',
-      ),
-    ).toEqual(['label', 'config-key-help', 'config-api-key'])
+    expect(document.getElementById('config-key-help')?.textContent).toBe('密钥说明 · translated')
+    expect(key.closest('.account-field')?.querySelector('#config-key-help')).toBeNull()
+    flushSync(() => help.click())
+    expect(help.getAttribute('aria-expanded')).toBe('false')
     // The key can be shown while it is typed.
-    key.value = 'typed draft'
     flushSync(() =>
       host.querySelector<HTMLButtonElement>('button[aria-label="显示密钥 · translated"]')?.click(),
     )
