@@ -17,6 +17,10 @@ import { createTraceState, hydrateTraceState, type TraceFoldState, traceFold } f
 
 type TurnEndReason = NonNullable<UITurn['reason']>
 
+// Every page containing a node also carries its whole turn. Reserve space for the nodes and trace.
+const RETRY_DETAIL_BYTES = 32 * 1024
+const encoder = new TextEncoder()
+
 const emptyTotals = (): UITurnUsage['totals'] => ({
   input: 0,
   output: 0,
@@ -139,6 +143,10 @@ export class TurnProjection {
   private readonly byId = new Map<string, UITurn>()
   private readonly physicalTurns = new Map<number, string>()
   private readonly effectTurns = new Map<string, string>()
+  private readonly retryDetails = new WeakMap<
+    UITurn,
+    { bytes: number; entries: { retry: ModelRetryAttempt; bytes: number }[] }
+  >()
   private readonly costTurns = new Map<number, string>()
   private readonly requestModels = new Map<number, string>()
   private readonly assistantRows = new Map<number, { id: string; model?: string }>()
@@ -260,7 +268,8 @@ export class TurnProjection {
           !validateAgainst(ModelRetryAttempt, data?.retry).ok
         )
           break
-        const retry = data?.retry as ModelRetryAttempt
+        const retry = { ...(data?.retry as ModelRetryAttempt) }
+        this.limitRetryDetails(turn, retry)
         const retryAt = Date.parse(event.ts) + retry.delayMs
         turn.modelRetries ??= []
         const last = turn.modelRetries.at(-1)
@@ -371,6 +380,26 @@ export class TurnProjection {
     }
     this.applyTrace(event, owner)
     return { changed, ...(owner ? { owner } : {}) }
+  }
+
+  private limitRetryDetails(turn: UITurn, retry: ModelRetryAttempt): void {
+    const { message, requestId } = retry
+    if (message === undefined && requestId === undefined) return
+    let details = this.retryDetails.get(turn)
+    if (!details) {
+      details = { bytes: 0, entries: [] }
+      this.retryDetails.set(turn, details)
+    }
+    const bytes = encoder.encode(JSON.stringify({ message, requestId })).byteLength
+    details.entries.push({ retry, bytes })
+    details.bytes += bytes
+    while (details.bytes > RETRY_DETAIL_BYTES) {
+      const oldest = details.entries.shift()
+      if (!oldest) break
+      details.bytes -= oldest.bytes
+      delete oldest.retry.message
+      delete oldest.retry.requestId
+    }
   }
 
   private usageOf(turn: UITurn): { sum: UsageSum; counted: Set<string> } {
