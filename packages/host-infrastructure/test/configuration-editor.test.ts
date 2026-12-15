@@ -177,6 +177,35 @@ it('keeps explicit dynamic selections and preferences through refresh, restart a
   })
 })
 
+it.each([
+  [['contextWindow'], 128000, 4096],
+  [['maxTokens'], 64000, 8192],
+  [['contextWindow', 'maxTokens'], 128000, 8192],
+] as const)(
+  'restores automatic %j even for a catalogue matching legacy fallback limits',
+  async (fields, contextWindow, maxTokens) => {
+    const { open, data } = await setup()
+    data[0] = { id: 'chat', context_window: 128000, max_output_tokens: 8192 }
+    const service = open()
+    const account = { ...dynamic, modelSelection: ['chat'] }
+    await service.save({ ...account, apiKey: 'fixture' })
+    await service.save({ ...account, models: [{ ...chat, contextWindow: 64000, maxTokens: 4096 }] })
+    const saved = await service.save({
+      ...account,
+      modelLimitResets: fields.map((field) => ({ id: 'chat', field })),
+    })
+    const expected = { contextWindow, maxTokens }
+    expect(saved.accounts?.[0]?.models[0]).toMatchObject(expected)
+    expect((await open().get()).accounts?.[0]?.models[0]).toMatchObject(expected)
+    expect((await open().profileInput()).provider?.routes?.[0]?.models?.[0]).toMatchObject(expected)
+    data[0] = { id: 'chat', context_window: 160000, max_output_tokens: 12000 }
+    expect((await open().get()).accounts?.[0]?.models[0]).toMatchObject({
+      contextWindow: contextWindow === 64000 ? 64000 : 160000,
+      maxTokens: maxTokens === 4096 ? 4096 : 12000,
+    })
+  },
+)
+
 it('previews explicit gateway mappings without changing existing choices or guessing capabilities', async () => {
   const { open, data } = await setup()
   data[0] = { id: 'chat', thinking_level_map: mapping }

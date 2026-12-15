@@ -797,7 +797,7 @@ export function createConfigurationService(
     input: ConfigTestInput,
     callerSignal?: AbortSignal,
     reset = new Set<string>(),
-    mode: 'read' | 'test' | 'save' | 'preview' = 'test',
+    mode: 'read' | 'test' | 'save' | 'editor' | 'preview' = 'test',
     changed?: () => Promise<void>,
   ): Promise<ConfigTestResult> => {
     callerSignal?.throwIfAborted()
@@ -1015,7 +1015,12 @@ export function createConfigurationService(
               models: configModels((await staticCatalogue(entry)).records, existing?.models),
               verified: true,
             }
-          : await test({ ...probe, model: parsed.model }, undefined, reset, 'save')
+          : await test(
+              { ...probe, model: parsed.model },
+              undefined,
+              reset,
+              input.modelSelection ? 'editor' : 'save',
+            )
     if (compatible.isCompatibleEntry(entry) && parsed.models !== undefined)
       result.models = await compatible.reconcileDeclaredInputs(result.models, reset, () =>
         test(probe, undefined, reset, 'save'),

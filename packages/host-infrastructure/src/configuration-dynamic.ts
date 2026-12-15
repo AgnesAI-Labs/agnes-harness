@@ -213,9 +213,11 @@ export async function testDynamicAccount(
   cache: ReturnType<typeof dynamicCatalogues>,
   input: {
     scope: Identity
-    row: { baseUrl: string; credentialRef: string; models: ConfigModel[] } | undefined
+    row:
+      | { baseUrl: string; credentialRef: string; models: ConfigModel[]; modelSelection?: string[] }
+      | undefined
     model: string | undefined
-    mode: 'read' | 'test' | 'save' | 'preview'
+    mode: 'read' | 'test' | 'save' | 'editor' | 'preview'
     changed: (() => Promise<void>) | undefined
     reviewed: ModelRecord[]
     readCredential: (ref: string) => Promise<{ kind: string; provider: string; value?: string } | null>
@@ -231,13 +233,17 @@ export async function testDynamicAccount(
       : undefined
   }
   const same = row?.baseUrl === scope.endpoint && (await installedKey().catch(() => undefined)) === scope.key
+  // Editor accounts store each explicit ceiling in modelOverrides. The materialized
+  // 128K/8192 marker guards legacy decoding, but must not cap the next discovery.
+  const saved = same ? row.models : []
+  const editor = input.mode === 'editor' || row?.modelSelection !== undefined
   const result = await cache.refresh(
     scope,
     input.list,
     async () =>
       (await input.revision()) === scope.revision && (!same || (await installedKey()) === scope.key),
     input.reviewed,
-    same ? row.models : [],
+    editor ? saved.map(({ limitsUserOverride: _legacy, ...model }) => model) : saved,
     same && (input.mode === 'test' || input.mode === 'read'),
     input.mode === 'test' ? input.changed : undefined,
   )
