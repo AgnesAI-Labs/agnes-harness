@@ -1,6 +1,7 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type CheckpointPhase, type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
+import type { ContentBlock } from '@agnes/protocol'
 import { checkpointPrimaryWire } from '../execution/turn/compaction-producer.js'
 import { prepareProjectionContext } from '../execution/turn/compaction-projection.js'
 import {
@@ -192,11 +193,33 @@ export async function thresholdCheckpoint(
       end()
     }
   }
-  if (!strict && (anchor || prepared) && pin && pin !== 'legacy') {
+  const structured = !!pin && pin !== 'legacy'
+  const explicitOutput =
+    structured && ph.continuation === 'need_assistant' && s.preset.model.maxTokens !== undefined
+      ? s.preset.model.maxTokens
+      : 0
+  if (!strict && explicitOutput > 0) pressure.reserve = Math.max(pressure.reserve, explicitOutput)
+  const newToolBytes =
+    structured && ph.continuation === 'need_assistant'
+      ? s.surface().reduce((sum, n) => {
+          if (
+            n.kind !== 'tool_result' ||
+            (n.seq <= (s.state.lastLedgerTokens?.seq ?? 0) &&
+              (op.latestAssistantSeq == null || n.seq <= op.latestAssistantSeq))
+          )
+            return sum
+          const content = (n.event.data as { content?: ContentBlock[] }).content ?? []
+          return sum + Buffer.byteLength(JSON.stringify(content))
+        }, 0)
+      : 0
+  const hasNewToolResults =
+    newToolBytes > 0 && pressure.input + newToolBytes >= contextWindow - pressure.reserve
+  if (!strict && (anchor || prepared || hasNewToolResults) && structured) {
     try {
       const projection = await checkpointPrimaryWire(s)
-      if (ph.continuation === 'need_assistant')
-        pressure.reserve = Math.max(reserveTokens, toolExchangeReserve(s, projection.wire, projection.output))
+      const exchange =
+        ph.continuation === 'need_assistant' ? toolExchangeReserve(s, projection.wire, projection.output) : 0
+      if (exchange > 0) pressure.reserve = Math.max(pressure.reserve, exchange)
       if (anchor && matchesCalibration(s, projection.wire, anchor)) {
         pressure.input = anchor.tokens
       } else {
@@ -211,7 +234,7 @@ export async function thresholdCheckpoint(
             count.count,
             contextWindow,
             projection.output,
-            pressure.reserve,
+            exchange,
             reserveTokens,
             projection.history,
           )
@@ -223,10 +246,11 @@ export async function thresholdCheckpoint(
     }
     if (stamp !== s.admittedInputStamp) return reclaimCheckpoint(s)
   }
+  const mustFitOutput = explicitOutput > 0 && pressure.input + explicitOutput > contextWindow
   const held =
     !strict &&
     s.compaction.suspended?.(op.meta.turn) === true &&
-    contextWindow - pressure.input >= reserveTokens / 2
+    contextWindow - pressure.input >= Math.max(reserveTokens / 2, explicitOutput)
   const threshold = strict
     ? undefined
     : !held &&
@@ -234,7 +258,7 @@ export async function thresholdCheckpoint(
         contextTokens: pressure.input,
         contextWindow,
         reserveTokens: pressure.reserve,
-        ...(cache ? { cache } : {}),
+        ...(cache && !mustFitOutput ? { cache } : {}),
       })
   const revision = s.contextAbortRevision
   const moved = new Error('compaction checkpoint changed')

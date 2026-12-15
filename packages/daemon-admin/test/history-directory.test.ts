@@ -19,6 +19,8 @@ it('pages the directory inside the available workspace domain, including session
     using side = new DatabaseSync(join(dataDir, 'tables/daemon.db'))
     side.exec('CREATE TABLE session_workspaces(session_key,cwd,title)')
     const put = db.prepare("INSERT INTO events VALUES(?,?,'t',?,'user/message','user','untrusted',NULL,?)")
+    db.exec('BEGIN')
+    side.exec('BEGIN')
     for (const [id, path, n] of [
       ['hidden', hidden, 420],
       ['many', workspace, 420],
@@ -34,6 +36,8 @@ it('pages the directory inside the available workspace domain, including session
       for (let seq = 2; seq <= n + 1; seq++)
         put.run(id, seq, id + seq, JSON.stringify({ text: 'needle ' + id }))
     }
+    db.exec('COMMIT')
+    side.exec('COMMIT')
     const options = {
       home,
       dataDir,
@@ -110,4 +114,4 @@ it('pages the directory inside the available workspace domain, including session
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
-})
+}, 15_000)

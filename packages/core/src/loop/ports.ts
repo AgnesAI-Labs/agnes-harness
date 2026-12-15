@@ -220,7 +220,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
   }
   async function closeParked(events: import('@agnes/core-common/types').EventInput[]) {
     const step = s.state.openStep.get(s.lane)
-    await s.endTurn(events.some((e) => e.type === 'x/core/tool-result-budget') ? 'budget' : 'parked', {
+    await s.endTurn('parked', {
       events: [
         ...unrecordedParkEvents(s, events),
         ...(step ? [s.ev('step/end', { turn: step.turn, step: step.step })] : []),
@@ -411,7 +411,8 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         const reason =
           s.ac.signal.aborted || op.phase.error.code === 'ABORTED'
             ? 'aborted'
-            : op.phase.error.code === 'TOOL_RESULT_BUDGET'
+            : // Legacy persisted-ledger replay compatibility for pre-upgrade failure_drain rows.
+              op.phase.error.code === 'TOOL_RESULT_BUDGET'
               ? 'budget'
               : 'error'
         await s.endTurn(reason, { error: op.phase.error })

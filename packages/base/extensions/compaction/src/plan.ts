@@ -1,5 +1,5 @@
 import type { CompactionInput, CompactionPlan, HookPayloadMap } from '@agnes/extension-api'
-import { activeOpening, chooseCut } from './cut.js'
+import { activeOpening, chooseCut, planningSurface } from './cut.js'
 import { fileDetails, type ToolCallView } from './details.js'
 import { buildPrompts, structuredPrompts } from './prompts.js'
 
@@ -17,8 +17,8 @@ export function buildCompactionPlan(
   const keepRecentTokens =
     payload.reason === 'overflow' ? Math.floor(config.keepRecentTokens / 2) : config.keepRecentTokens
   const conversation = payload.structuredConversation
-  const surface = payload.getSurface()
   const opening = conversation && activeOpening(conversation)
+  const surface = planningSurface(payload.getSurface(), conversation, opening)
   let cut = chooseCut(surface, keepRecentTokens, !!conversation, opening)
   // The tail target can land inside the first completed turn, leaving only a prior
   // summary or nothing to compact. Core checks the exact cost before any dispatch.
@@ -26,7 +26,14 @@ export function buildCompactionPlan(
     cut = chooseCut(surface, 0, true, opening)
   if (!cut) return null
 
-  const hasPrevious = typeof payload.previousSummarySeq === 'number' && payload.previousSummarySeq > 0
+  const prevSeq =
+    typeof payload.previousSummarySeq === 'number' && payload.previousSummarySeq > 0
+      ? payload.previousSummarySeq
+      : undefined
+  const startIdx = surface.findIndex((n) => n.seq === cut.summarizeRange[0])
+  const endIdx = surface.findIndex((n) => n.seq === cut.summarizeRange[1])
+  const prevIdx = prevSeq === undefined ? -1 : surface.findIndex((n) => n.seq === prevSeq)
+  const hasPrevious = prevSeq !== undefined && (startIdx === 0 || (prevIdx >= startIdx && prevIdx <= endIdx))
   const language = payload.summaryLanguageFor?.(cut.summarizeRange)
   const basePrompts = conversation
     ? language

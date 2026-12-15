@@ -240,17 +240,15 @@ it.each(scenarios)(
         await instance.dispose()
         expect(() => instance.adapter.localBounds!(route, probe)).toThrow(/disposed/)
       }
-      const success = ['unit', 'hundred', 'bounds', 'small prompt'].includes(mode)
+      const success = ['unit', 'hundred', 'bounds', 'small prompt', 'unpriced'].includes(mode)
       expect(sent).toBe(success ? 1 : 0)
       if (success) expect(result.reason).toBe('completed')
-      if (mode === 'unit' || mode === 'hundred' || mode.endsWith('reprice'))
+      if (mode === 'unit' || mode === 'hundred' || mode === 'unpriced' || mode.endsWith('reprice'))
         expect(debits[0]?.qMicro).toBe(1100n * BigInt(mode === 'hundred' ? 100 : 1))
-      if (mode.endsWith('reprice'))
+      if (mode.endsWith('reprice') || mode === 'invalid price')
         expect(await storage.peekReservation!(debits[0]!.permitId)).toMatchObject({ status: 'released' })
-      if (mode === 'unpriced' || mode === 'invalid price') {
+      if (mode === 'unpriced' || mode === 'invalid price')
         expect(runtime.provider.catalogPricing?.(route, 'm')).toBeUndefined()
-        expect(debits).toEqual([])
-      }
       if (mode === 'unproven route' || mode === 'missing output evidence') {
         expect(result.reason).toBe('budget')
         expect(debits).toEqual([])

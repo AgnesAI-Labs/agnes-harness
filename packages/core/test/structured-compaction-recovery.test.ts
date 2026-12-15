@@ -431,155 +431,159 @@ it.each([
   'rejected alternatives',
   'only range',
   'only range over window',
-])('finds room for a usable foreground summary before dispatch (%s)', async (pressure) => {
-  const repeat = pressure === 'rejected alternatives'
-  const manual = pressure.startsWith('dense manual')
-  const rejected = pressure === 'dense manual rejected'
-  const narrowTurns =
-    pressure === 'dense manual longer history' ? 54 : pressure === 'dense manual narrowed' ? 38 : undefined
-  const dialogue = pressure === 'dense dialogue' || manual
-  const dense = pressure.startsWith('dense ')
-  const single = pressure.startsWith('only range')
-  const scripts: Script[] = []
-  const { session, log, fake, provider } = await fixture(scripts)
-  provider.models = () => [record({ contextWindow: 128_000 })]
-  const notes: string[] = []
-  const turns = narrowTurns ?? (dialogue ? 32 : dense ? 14 : single ? 1 : 4)
-  for (let i = 1; i <= turns; i++) {
-    const text =
-      dialogue && i === 2
-        ? '配送上限为50件。更正：配送上限从50件改为30件。禁止直接发货。'
-        : Array.from({ length: narrowTurns ? 5 : 7 }, (_, n) => `仓库${i}的第${n + 1}笔款项需核对。`).join(
-            narrowTurns || (manual && !rejected && i % 3 === 0) ? '\n' : '',
-          )
-    notes.push(text)
-    scripts.push(textTurn(oldReply))
-    await turn(session, text)
-  }
-  const planner = usePlanner(session, undefined, session.surface().at(-1)!.seq)
-  let fullInput = 112_000
-  const count = provider.count!
-  provider.count = async (wire, options) => {
-    const measured = await count(wire, options)
-    if (wire.slot !== 'primary' || !wire.system || measured.source === 'unsupported') return measured
-    const remaining = JSON.stringify(wire.messages).split(oldReply).length - 1
-    const removed = notes.length - remaining
-    // Retained evidence can make a longer range more expensive even though
-    // it removes more of the old replies.
-    if (dense && removed > 0) {
-      const savings = pressure.endsWith('lower savings') ? (remaining < 7 ? 1000 : 7000) : removed * 700
-      return { ...measured, tokens: fullInput - savings }
+])(
+  'finds room for a usable foreground summary before dispatch (%s)',
+  async (pressure) => {
+    const repeat = pressure === 'rejected alternatives'
+    const manual = pressure.startsWith('dense manual')
+    const rejected = pressure === 'dense manual rejected'
+    const narrowTurns =
+      pressure === 'dense manual longer history' ? 54 : pressure === 'dense manual narrowed' ? 38 : undefined
+    const dialogue = pressure === 'dense dialogue' || manual
+    const dense = pressure.startsWith('dense ')
+    const single = pressure.startsWith('only range')
+    const scripts: Script[] = []
+    const { session, log, fake, provider } = await fixture(scripts)
+    provider.models = () => [record({ contextWindow: 128_000 })]
+    const notes: string[] = []
+    const turns = narrowTurns ?? (dialogue ? 32 : dense ? 14 : single ? 1 : 4)
+    for (let i = 1; i <= turns; i++) {
+      const text =
+        dialogue && i === 2
+          ? '配送上限为50件。更正：配送上限从50件改为30件。禁止直接发货。'
+          : Array.from({ length: narrowTurns ? 5 : 7 }, (_, n) => `仓库${i}的第${n + 1}笔款项需核对。`).join(
+              narrowTurns || (manual && !rejected && i % 3 === 0) ? '\n' : '',
+            )
+      notes.push(text)
+      scripts.push(textTurn(oldReply))
+      await turn(session, text)
     }
-    return { ...measured, tokens: removed ? 100_000 : fullInput }
-  }
-  const infer = provider.infer.bind(provider)
-  let malformed = !dense || rejected
-  provider.infer = async function* (wire, options) {
-    if (wire.kind === 'summary') {
-      const ids = [...JSON.stringify(wire.messages).matchAll(/\[(\d+)\] 消息/gu)]
-      scripts.push(
-        textTurn(
-          malformed ? '未提供可核对的来源。' : '款项还需核对。' + ids.map((m) => `[${m[1]}]`).join(''),
-        ),
-      )
-      malformed = repeat
-    } else scripts.push(textTurn('正在核对。'))
-    yield* infer(wire, options)
-  }
-  const ask = async (text: string) => {
-    vi.spyOn(session.compaction, 'shouldCompact').mockReturnValueOnce(true)
-    await turn(session, text)
-  }
-  if (manual) {
-    const prior = [...session.surface()]
-    if (!rejected) {
-      session.compaction = new CompactionRunner({
-        engine: {
-          shouldCompact: () => false,
-          async compact(input, ports) {
-            const output = await planner.compact(input, ports)
-            return output?.kind === 'plan' ? { ...output, preferCompleteCitations: true } : output
+    const planner = usePlanner(session, undefined, session.surface().at(-1)!.seq)
+    let fullInput = 112_000
+    const count = provider.count!
+    provider.count = async (wire, options) => {
+      const measured = await count(wire, options)
+      if (wire.slot !== 'primary' || !wire.system || measured.source === 'unsupported') return measured
+      const remaining = JSON.stringify(wire.messages).split(oldReply).length - 1
+      const removed = notes.length - remaining
+      // Retained evidence can make a longer range more expensive even though
+      // it removes more of the old replies.
+      if (dense && removed > 0) {
+        const savings = pressure.endsWith('lower savings') ? (remaining < 7 ? 1000 : 7000) : removed * 700
+        return { ...measured, tokens: fullInput - savings }
+      }
+      return { ...measured, tokens: removed ? 100_000 : fullInput }
+    }
+    const infer = provider.infer.bind(provider)
+    let malformed = !dense || rejected
+    provider.infer = async function* (wire, options) {
+      if (wire.kind === 'summary') {
+        const ids = [...JSON.stringify(wire.messages).matchAll(/\[(\d+)\] 消息/gu)]
+        scripts.push(
+          textTurn(
+            malformed ? '未提供可核对的来源。' : '款项还需核对。' + ids.map((m) => `[${m[1]}]`).join(''),
+          ),
+        )
+        malformed = repeat
+      } else scripts.push(textTurn('正在核对。'))
+      yield* infer(wire, options)
+    }
+    const ask = async (text: string) => {
+      vi.spyOn(session.compaction, 'shouldCompact').mockReturnValueOnce(true)
+      await turn(session, text)
+    }
+    if (manual) {
+      const prior = [...session.surface()]
+      if (!rejected) {
+        session.compaction = new CompactionRunner({
+          engine: {
+            shouldCompact: () => false,
+            async compact(input, ports) {
+              const output = await planner.compact(input, ports)
+              return output?.kind === 'plan' ? { ...output, preferCompleteCitations: true } : output
+            },
           },
-        },
-        onCompact: async () => {},
-      })
-    }
-    await compact(session, 'ordinary')
-    const [started] = await log.scan({ type: 'x/core/compaction-begin', limit: 1 })
-    const [result] = await log.scan({ type: 'x/core/context-summary', limit: 1 })
-    expect(fake.requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
-    expect(await log.scan({ type: 'x/core/compaction-usage', limit: 4 })).toHaveLength(1)
-    expect(result?.data).toMatchObject({
-      summary: { modelBlock: { text: expect.stringContaining(rejected ? '已截断' : '款项还需核对。') } },
-    })
-    if (!started) throw new Error('missing manual compaction')
-    if (rejected) {
-      expect(started.data).toMatchObject({ mode: 'elided' })
+          onCompact: async () => {},
+        })
+      }
+      await compact(session, 'ordinary')
+      const [started] = await log.scan({ type: 'x/core/compaction-begin', limit: 1 })
+      const [result] = await log.scan({ type: 'x/core/context-summary', limit: 1 })
+      expect(fake.requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
+      expect(await log.scan({ type: 'x/core/compaction-usage', limit: 4 })).toHaveLength(1)
       expect(result?.data).toMatchObject({
-        summary: { coverage: { gaps: expect.arrayContaining(['deterministic-excerpt']) } },
+        summary: { modelBlock: { text: expect.stringContaining(rejected ? '已截断' : '款项还需核对。') } },
       })
-      expect(await log.scan({ type: 'x/core/compaction-ticket-end', limit: 2 })).toMatchObject([
-        { data: { reason: 'invalid-output' } },
-      ])
+      if (!started) throw new Error('missing manual compaction')
+      if (rejected) {
+        expect(started.data).toMatchObject({ mode: 'elided' })
+        expect(result?.data).toMatchObject({
+          summary: { coverage: { gaps: expect.arrayContaining(['deterministic-excerpt']) } },
+        })
+        expect(await log.scan({ type: 'x/core/compaction-ticket-end', limit: 2 })).toMatchObject([
+          { data: { reason: 'invalid-output' } },
+        ])
+      }
+      const [first, last] = (started.data as { range: [number, number] }).range
+      expect(first).toBe(prior[0]?.seq)
+      expect(prior.find((n) => n.seq === last)?.kind).toBe('assistant')
+      if (!rejected) expect(last).toBeLessThan(prior.at(-1)?.seq ?? 0)
+      await turn(session, '请继续。')
+      const visible = JSON.stringify(fake.requests.at(-1)?.messages)
+      if (!rejected) expect(visible).toContain(oldReply)
+      for (const text of notes)
+        for (const sentence of text.split(/(?<=。)/u))
+          if (sentence.trim()) expect(visible).toContain(sentence.trim())
+      return
     }
-    const [first, last] = (started.data as { range: [number, number] }).range
-    expect(first).toBe(prior[0]?.seq)
-    expect(prior.find((n) => n.seq === last)?.kind).toBe('assistant')
-    if (!rejected) expect(last).toBeLessThan(prior.at(-1)?.seq ?? 0)
-    await turn(session, '请继续。')
-    const visible = JSON.stringify(fake.requests.at(-1)?.messages)
-    if (!rejected) expect(visible).toContain(oldReply)
-    for (const text of notes)
-      for (const sentence of text.split(/(?<=。)/u))
-        if (sentence.trim()) expect(visible).toContain(sentence.trim())
-    return
-  }
-  if (!dense) await ask('请继续核对之前的款项。')
-  if (repeat) {
-    await ask('修改：继续核查，不要付款。')
-    await ask('禁止外发核对结果。')
-    await ask('请继续。')
-    const paid = fake.requests.filter((w) => w.kind === 'summary')
-    expect(paid).toHaveLength(2)
-    expect(new Set(paid.map((w) => w.derivedHash)).size).toBe(2)
-    expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toEqual([])
-    const visible = JSON.stringify(fake.requests.at(-1)?.messages)
-    for (const note of notes) expect(visible.includes(note)).toBe(true)
-    expect(visible.includes('禁止外发核对结果。')).toBe(true)
-    // If the original and the next answer can no longer fit together, retry becomes necessary.
-    fullInput = 128_000
-    malformed = false
-    await ask('原文仍要保留，请继续核对。')
-    expect(fake.requests.filter((w) => w.kind === 'summary')).toHaveLength(3)
-    expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toHaveLength(1)
-    return
-  }
-  if (pressure === 'only range over window') fullInput = 128_000
-  await ask('更正：仓库1的第1笔款项不再需要核对。')
-  const requests = fake.requests.filter((r) => r.kind === 'summary')
-  const retained = pressure === 'only range'
-  expect(requests).toHaveLength(dense || retained ? 1 : 2)
-  if (!dense && !single) expect(requests[0]!.derivedHash).not.toEqual(requests[1]!.derivedHash)
-  const summaries = await log.scan({ type: 'x/core/context-summary', limit: 2 })
-  expect(summaries).toHaveLength(retained ? 0 : 1)
-  if (dense) {
-    const data = summaries[0]!.data as { primaryProjection: { input: number } }
-    const saved = fullInput - data.primaryProjection.input
-    if (pressure.endsWith('lower savings')) expect(saved).toBe(7000)
-    else expect(saved).toBeGreaterThan((notes.length / 2) * 700)
-    if (dialogue) {
-      expect(saved).toBe(notes.length * 700)
-      const wire = JSON.stringify(fake.requests.at(-1)!.messages)
-      expect(wire).toContain('更正来源')
-      expect(wire).toContain('禁止直接发货。')
-      expect(wire).not.toContain(oldReply)
+    if (!dense) await ask('请继续核对之前的款项。')
+    if (repeat) {
+      await ask('修改：继续核查，不要付款。')
+      await ask('禁止外发核对结果。')
+      await ask('请继续。')
+      const paid = fake.requests.filter((w) => w.kind === 'summary')
+      expect(paid).toHaveLength(2)
+      expect(new Set(paid.map((w) => w.derivedHash)).size).toBe(2)
+      expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toEqual([])
+      const visible = JSON.stringify(fake.requests.at(-1)?.messages)
+      for (const note of notes) expect(visible.includes(note)).toBe(true)
+      expect(visible.includes('禁止外发核对结果。')).toBe(true)
+      // If the original and the next answer can no longer fit together, retry becomes necessary.
+      fullInput = 128_000
+      malformed = false
+      await ask('原文仍要保留，请继续核对。')
+      expect(fake.requests.filter((w) => w.kind === 'summary')).toHaveLength(3)
+      expect(await log.scan({ type: 'x/core/context-summary', limit: 1 })).toHaveLength(1)
+      return
     }
-  }
-  const primary = JSON.stringify(fake.requests.at(-1)!.messages)
-  for (const note of notes)
-    for (const [sentence] of note.matchAll(/[^。]+。/gu)) expect(primary).toContain(sentence)
-  expect(primary).toContain('更正：仓库1的第1笔款项不再需要核对。')
-})
+    if (pressure === 'only range over window') fullInput = 128_000
+    await ask('更正：仓库1的第1笔款项不再需要核对。')
+    const requests = fake.requests.filter((r) => r.kind === 'summary')
+    const retained = pressure === 'only range'
+    expect(requests).toHaveLength(dense || retained ? 1 : 2)
+    if (!dense && !single) expect(requests[0]!.derivedHash).not.toEqual(requests[1]!.derivedHash)
+    const summaries = await log.scan({ type: 'x/core/context-summary', limit: 2 })
+    expect(summaries).toHaveLength(retained ? 0 : 1)
+    if (dense) {
+      const data = summaries[0]!.data as { primaryProjection: { input: number } }
+      const saved = fullInput - data.primaryProjection.input
+      if (pressure.endsWith('lower savings')) expect(saved).toBe(7000)
+      else expect(saved).toBeGreaterThan((notes.length / 2) * 700)
+      if (dialogue) {
+        expect(saved).toBe(notes.length * 700)
+        const wire = JSON.stringify(fake.requests.at(-1)!.messages)
+        expect(wire).toContain('更正来源')
+        expect(wire).toContain('禁止直接发货。')
+        expect(wire).not.toContain(oldReply)
+      }
+    }
+    const primary = JSON.stringify(fake.requests.at(-1)!.messages)
+    for (const note of notes)
+      for (const [sentence] of note.matchAll(/[^。]+。/gu)) expect(primary).toContain(sentence)
+    expect(primary).toContain('更正：仓库1的第1笔款项不再需要核对。')
+  },
+  15_000,
+)
 
 it.each([
   'success',

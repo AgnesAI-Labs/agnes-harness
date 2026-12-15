@@ -4,31 +4,21 @@ import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { toolArgumentFeedback } from '../../step/tool-args.js'
 import { toolCallPayload } from '../../step/tool-call.js'
 import { checkModelToolCall } from './tool-call-check.js'
-import {
-  admitToolFrames,
-  boundedDiagnostic,
-  type ReceiptWindow,
-  resultBudgetEvent,
-} from './tool-result-records.js'
+import { boundedDiagnostic } from './tool-result-records.js'
 
 /** Fold completed model tool calls into their audit and admitted batch, preserving call order. */
-export async function planModelToolCalls(
+export function planModelToolCalls(
   s: SessionImpl,
   t: TurnMemory,
   calls: Array<{ name: string; args: unknown }>,
   offered: ReadonlySet<string>,
   truncated: boolean,
   events: EventInput[],
-  measured?: ReceiptWindow,
 ) {
   const batch = (truncated ? [] : calls).map((c) => {
     const ordinal = t.ordinal++
     return { ...c, ordinal, toolUseId: s.d.ids.toolUseId(ordinal) }
   })
-  if (!(await admitToolFrames(s, batch, measured))) {
-    events.push(resultBudgetEvent(s, batch))
-    return undefined
-  }
   const planned: ToolCallState[] = []
   const refusedCalls: EventInput[] = []
   // A truncated answer's tool calls are dropped rather than run: the arguments were cut off
@@ -60,7 +50,7 @@ export async function planModelToolCalls(
         ],
         ...(feedback ? { structured: feedback } : {}),
       }
-      const cost = boundedDiagnostic(s, toolUseId, result)
+      const cost = boundedDiagnostic(s, toolUseId, result, false, c.name)
       refusedCalls.push(
         s.ev('tool/result', {
           toolUseId,

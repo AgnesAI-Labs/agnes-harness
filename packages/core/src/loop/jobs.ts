@@ -143,7 +143,6 @@ export function loopJobs(
             numberReceiptRefs(s, final.rows)
             signal.throwIfAborted()
             await s.d.log.append(final.rows, { ...final.options, reminderSignal: signal })
-            final.committed()
             return final.result
           })
           await settle(signal)

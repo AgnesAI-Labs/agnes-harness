@@ -90,4 +90,36 @@ describe('buildCompactionPlan', () => {
     expect(plan).not.toHaveProperty('previousSummarySeq')
     expect(plan?.prompts.history).not.toContain('{{PREVIOUS_SUMMARY}}')
   })
+
+  it('builds an intra-turn plan after a prior summary without pulling previousSummarySeq across the opening prompt', () => {
+    const r = (seq: number) => ({ seq, type: 'tool/result' as const, tokensEstimate: 3000 })
+    const surface = [
+      { seq: 10, type: 'summary' as const, tokensEstimate: 200 },
+      { ...u(11), pinned: true },
+      { ...a(12), pinned: true },
+      { ...r(13), pinned: true },
+      { ...a(14), pinned: true },
+      { ...r(15), pinned: true },
+    ]
+    const conversation = [
+      { seq: 10, kind: 'summary' as const, turn: 0, pinned: false, tokensEstimate: 200, data: {} },
+      { seq: 11, kind: 'user' as const, turn: 2, pinned: false, tokensEstimate: 100, data: {} },
+      { seq: 12, kind: 'assistant' as const, turn: 2, pinned: false, tokensEstimate: 100, data: {} },
+      { seq: 13, kind: 'tool_result' as const, turn: 2, pinned: false, tokensEstimate: 3000, data: {} },
+      { seq: 14, kind: 'assistant' as const, turn: 2, pinned: false, tokensEstimate: 100, data: {} },
+      { seq: 15, kind: 'tool_result' as const, turn: 2, pinned: false, tokensEstimate: 3000, data: {} },
+    ]
+    const plan = buildCompactionPlan(
+      {
+        ...base,
+        previousSummarySeq: 10,
+        getSurface: () => surface,
+        structuredConversation: conversation,
+        summaryLanguageFor: () => 'en',
+      },
+      { keepRecentTokens: 4000 },
+    )
+    expect(plan).toMatchObject({ keepFromSeq: 14, summarizeRange: [12, 13] })
+    expect(plan).not.toHaveProperty('previousSummarySeq')
+  })
 })

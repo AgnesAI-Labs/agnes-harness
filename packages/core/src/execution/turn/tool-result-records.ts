@@ -5,7 +5,7 @@ import {
   type ResultStamp,
 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
-import type { Event, EventInput } from '@agnes/core-common/types'
+import type { EventInput } from '@agnes/core-common/types'
 import { processReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import {
   declaredEvidence,
@@ -16,26 +16,17 @@ import {
   toLedgerContent,
   unknownResultPolicy,
 } from '@agnes/core-effects/effects/tool-result'
-import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolResult } from '@agnes/extension-api'
 import type { ContentBlock, DispatchPhase, RequestBody } from '@agnes/protocol'
 import { bundledHistoryTool, historyToolKind } from '@agnes/protocol/bundled-history-tool'
 import { requestMediaRoute } from '../../orchestrator/request-media.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { sanitize, wrapNoteData } from '../../request/envelope.js'
-import { primaryOutputLimit } from '../../request/model-limits.js'
 import { textOf } from '../../request/render-history.js'
-import { historyEvidence } from '../../request/structured-history.js'
-import { resolvedModelInput, resolvedModelRecord } from '../../step/model-tools.js'
+import { resolvedModelInput } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
-import {
-  compactionSettingsFor,
-  contextTokenAnchor,
-  contextTokens,
-  contextWindowFor,
-  tokensSince,
-} from './gate.js'
-import { estimateTokens, resolveModel } from './inference.js'
+import { contextTokens, contextWindowFor } from './gate.js'
+import { resolveModel } from './inference.js'
 import { denseToolInput } from './tool-planning.js'
 import type { PlannedCall } from './tools.js'
 
@@ -77,219 +68,18 @@ type CallRetention = RetentionAttempt & {
   sourceKey: string
   archiveDigest?: string
   archiveFailed: boolean
-  committed?: boolean
   live?: ToolResult
-  retainedBytes?: number
-  retainedViewComplete?: boolean
-  projectedTokens?: number
-  window(): { remaining: number; measured: boolean }
 }
-export type ReceiptWindow = { header: number; intent: number; limit: number; total: number }
-type TurnCosts = {
-  calls: Map<string, CallRetention>
-  delivered: Map<number, { bytes: number; retained: number; id: string }>
-  through: number
-  frames: Map<string, number>
-  sent?: {
-    header: number
-    route: string
-    model: string
-    outputLimit: number | undefined
-    measured?: ReceiptWindow
-  }
-}
-type DeliveredResult = Parameters<typeof historicalCost>[3] & { deliveredBytes?: number }
-const turnResults = new WeakMap<object, TurnCosts>()
+const turnResults = new WeakMap<object, Map<string, CallRetention>>()
 
-function deliveredCost(s: SessionImpl, event: Event) {
-  const data = event.data as DeliveredResult
-  const record = s.d.log.contextToolRetention(s.lane, event.id, event.seq) as
-    | { deliveredBytes?: number; retainedBytes?: number }
-    | undefined
-  const stored = data.deliveredBytes ?? record?.deliveredBytes
-  const hit = historyEvidence(event)
-  const wrapped = event.trust === 'untrusted' || hit
-  const bytes =
-    typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0
-      ? hit || data.content.some((b) => b.type === 'resource_link' && isImageResource(b))
-        ? Math.max(stored, historicalCost(s, event.origin, wrapped, data))
-        : stored
-      : historicalCost(s, event.origin, wrapped, data)
-  const retained = record?.retainedBytes
-  return {
-    bytes,
-    retained:
-      typeof retained === 'number' && Number.isSafeInteger(retained) ? Math.max(bytes, retained) : bytes,
-  }
-}
-
-async function collectTurnCosts(s: SessionImpl, state: TurnCosts) {
-  const start = s.state.openTurn.get(s.lane)?.startSeq
-  const through = s.lastSeq
-  if (!start || state.through >= through) return
-  for await (const page of scanPages((q) => s.d.log.scan(q), {
-    type: 'tool/result',
-    lane: s.lane,
-    fromSeq: Math.max(start, state.through + 1),
-    toSeq: through,
-  })) {
-    for (const event of page)
-      state.delivered.set(event.seq, {
-        id: (event.data as DeliveredResult).toolUseId,
-        ...deliveredCost(s, event),
-      })
-  }
-  state.through = Math.max(state.through, through)
-}
-
-// The primary count covers the last rendered request. Estimate only the added text in
-// tokens. Keep framing, escaping and physical media at their conservative byte bound.
-function windowCost(blocks: readonly ContentBlock[], bytes: number) {
-  let cost = bytes
-  for (const b of blocks) if (b.type === 'text') cost += estimateTokens(b.text) - Buffer.byteLength(b.text)
-  return cost
-}
-
-/** Read the balance once at selection, then reserve the final view synchronously.
- * Pending siblings hold their frames until they choose their own projections. */
-export function receiptProjection(a: CallRetention) {
-  const { remaining, measured } = a.window()
-  const cost = (content: ToolResult['content']) => {
-    const bytes = retentionCost(content, a)
-    return measured ? windowCost(toLedgerContent(content), bytes) : bytes
-  }
-  return {
-    remaining,
-    fits: (content: ToolResult['content']) => cost(content) <= remaining,
-    reserve(content: ToolResult['content']) {
-      a.projectedTokens = cost(content)
-    },
-  }
-}
-
-function retentionBudget(s: SessionImpl, toolUseId: string, measured?: ReceiptWindow) {
+function turnCalls(s: SessionImpl) {
   const owner = s.turn ?? s
-  const state: TurnCosts = turnResults.get(owner) ?? {
-    calls: new Map(),
-    delivered: new Map(),
-    through: 0,
-    frames: new Map(),
+  let calls = turnResults.get(owner)
+  if (!calls) {
+    calls = new Map()
+    turnResults.set(owner, calls)
   }
-  turnResults.set(owner, state)
-  const limit = s.preset.tools.outputMaxBytes
-  const fallback = s.turn?.lastPrefix?.model ?? resolveModel(s, 'primary')
-  const output = s.turn?.lastPrefix?.samplingParams?.maxTokens
-  const configured = typeof output === 'number' ? output : s.preset.model.maxTokens
-  let prepared: Promise<void> | undefined
-  const header = s.turn?.lastHeaderSeq
-  // Synchronous refusal receipts use the same window proof as their batch admission.
-  let request = !measured && state.sent?.header === header ? state.sent : undefined
-  const readRequest = async () => {
-    // After reopen only the ledger knows which route actually handled the request.
-    if (!header || request) return
-    const [sent] = await s.d.log.scan({
-      type: 'request/sent',
-      lane: s.lane,
-      fromSeq: header,
-      toSeq: s.lastSeq,
-      order: 'desc',
-      limit: 1,
-    })
-    const model = (sent?.data as { model?: { route?: unknown; id?: unknown } } | undefined)?.model
-    if (
-      sent?.sourceEventSeqs?.[0] !== header ||
-      typeof model?.route !== 'string' ||
-      typeof model.id !== 'string'
-    )
-      return
-    const target = { route: model.route, model: model.id }
-    const summary = s.d.log.contextIdentity?.metadata.contextPipeline.summary
-    const record =
-      (summary === 'structured-sync' || summary === 'structured-async') &&
-      resolvedModelRecord(s.d.provider, target)
-    request = { header, ...target, outputLimit: record ? primaryOutputLimit(configured, record) : undefined }
-    if (record && measured?.header === header && measured.intent === sent.sourceEventSeqs[1])
-      request.measured = measured
-    state.sent = request
-  }
-  const prepareBudget = async () => {
-    prepared ??= readRequest()
-    await Promise.all([prepared, collectTurnCosts(s, state)])
-  }
-  const room = (purpose: 'admission' | 'retention' | 'projection' = 'admission') => {
-    const target = request ?? fallback
-    const window = contextWindowFor(s, target.route, target.model)
-    // A verified primary can cross the compaction threshold after a failed summary.
-    // Keep room for its next output even when history already uses the compaction reserve.
-    const reserve =
-      request?.outputLimit ?? Math.max(configured ?? 0, compactionSettingsFor(s, window).reserveTokens)
-    const start = s.state.openTurn.get(s.lane)?.startSeq ?? Infinity
-    const previous = contextTokenAnchor(s)
-    const current = request?.measured
-    // The header covers the sent notes. Once settled, the cost row also covers the assistant
-    // response. Keep the verified input bound if the reported token count was lower.
-    const anchor = Math.max(current?.header ?? 0, previous?.seq ?? 0)
-    const total = Math.max(current?.total ?? 0, previous?.seq === anchor ? previous.total : 0)
-    const used = tokensSince(s, { seq: anchor, total })
-    const available = Math.min(window - reserve, current?.limit ?? Infinity) - used
-    let spent = 0,
-      extra = 0,
-      pending = 0
-    const delivered = new Set<string>()
-    // The turn cap includes delivered nested or compacted receipts. The route window
-    // includes only the visible surface and already counts its text at the gate's estimate.
-    for (const receipt of state.delivered.values()) {
-      spent += receipt.retained
-      delivered.add(receipt.id)
-    }
-    for (const node of s.surface()) {
-      if (node.kind !== 'tool_result' || (node.seq < start && node.seq <= anchor)) continue
-      const data = node.event.data as DeliveredResult
-      const stored = state.delivered.get(node.seq)
-      const { bytes, retained } = stored ?? deliveredCost(s, node.event)
-      if (!stored && node.seq >= start) {
-        spent += retained
-        delivered.add(data.toolUseId)
-      }
-      if (node.seq > anchor) {
-        const counted = data.content.reduce((n, b) => n + (b.type === 'text' ? estimateTokens(b.text) : 0), 0)
-        extra += Math.max(0, (current ? windowCost(data.content, bytes) : bytes) - counted)
-      }
-    }
-    // A queued child already owns a future result, even if the writer reopened at the marker.
-    for (const effect of s.state.pendingEffects.values()) {
-      const child = effect.tool?.toolUseId
-      if (effect.kind === 'job' && child && child !== toolUseId && !delivered.has(child))
-        pending += receiptWireCost(s, child, 'job', true)([])
-    }
-    const phase = s.op()?.phase
-    if (phase?.kind === 'tools')
-      for (const c of phase.batch.calls)
-        if (
-          c.status !== 'completed' &&
-          !state.frames.has(c.toolUseId) &&
-          !state.calls.has(c.toolUseId) &&
-          !delivered.has(c.toolUseId)
-        )
-          pending += receiptWireCost(s, c.toolUseId, c.name, true)([])
-    for (const [id, bytes] of state.frames) if (!delivered.has(id) && !state.calls.has(id)) pending += bytes
-    let retained = pending
-    for (const [id, c] of state.calls) {
-      if (c.committed || delivered.has(id)) continue
-      const bytes = (c.allocated ?? 0) + (c.reserved ?? 0)
-      retained += Math.max(bytes, c.retainedBytes ?? 0)
-      if (purpose === 'projection') {
-        if (id !== toolUseId) pending += c.projectedTokens ?? c.minimumFrame ?? bytes
-      } else pending += bytes
-    }
-    const capacity = 4 * limit - spent - retained
-    const tokens = available - extra - pending
-    if (purpose === 'retention') return capacity
-    if (purpose === 'projection') return tokens
-    return Math.min(capacity, tokens)
-  }
-  const window = () => ({ remaining: room('projection'), measured: !!request?.measured })
-  return { limit, room, state, prepareBudget, window }
+  return calls
 }
 
 // Physical sequence numbers are assigned at the drain head. The content-addressed region id
@@ -349,6 +139,22 @@ export function receiptWireCost(s: SessionImpl, toolUseId: string, name: string,
   }
 }
 
+/**
+ * Fixed per-result byte cap for one call in the current step.
+ * Never depends on current context fullness or prior compactions; only bounds
+ * a single step's parallel batch or an oversized `outputMaxBytes` against the
+ * static primary context window so the retained final step still fits after compaction.
+ */
+function stepResultCap(s: SessionImpl): number {
+  const configured = s.preset.tools.outputMaxBytes
+  const target = s.turn?.lastPrefix?.model ?? resolveModel(s, 'primary')
+  const window = contextWindowFor(s, target.route, target.model)
+  const phase = s.op()?.phase
+  const batchSize = phase?.kind === 'tools' ? Math.max(1, phase.batch.calls.length) : 1
+  const ceiling = batchSize > 1 ? Math.floor((window * 2) / batchSize) : Math.floor(window * 2.5)
+  return Math.min(configured, ceiling)
+}
+
 export function jobRetention(
   s: SessionImpl,
   toolUseId: string,
@@ -356,9 +162,9 @@ export function jobRetention(
   sourceKey: string,
   untrusted: boolean,
 ) {
-  const { limit, room, state, prepareBudget, window } = retentionBudget(s, toolUseId)
   const attempt: CallRetention = {
     policy,
+    maxBytes: stepResultCap(s),
     sourceKey,
     wireCost: receiptWireCost(s, toolUseId, 'job', untrusted),
     refresh: null,
@@ -367,14 +173,9 @@ export function jobRetention(
     ambiguous: false,
     incompleteEvidence: false,
     archiveFailed: false,
-    singleLimit: limit,
     now: () => new Date(s.d.clock()).toISOString(),
-    prepareBudget,
-    limit: room,
-    window,
-    charge() {},
   }
-  state.calls.set(toolUseId, attempt)
+  turnCalls(s).set(toolUseId, attempt)
   return attempt
 }
 
@@ -453,7 +254,6 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
       ? data.resultPolicy
       : undefined
   const policy = structuredClone(snapshot ?? unknownResultPolicy)
-  const { limit, room, state, prepareBudget, window } = retentionBudget(s, call.toolUseId)
   const trustedSource =
     def?.source.trust === 'builtin' &&
     (def.packageIdentity === '@agnes/tools-core' ||
@@ -484,6 +284,7 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
       : null
   const attempt: CallRetention = {
     policy,
+    maxBytes: stepResultCap(s),
     trustedSource,
     lookup:
       def?.source.trust === 'builtin' &&
@@ -505,25 +306,11 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
     incompleteEvidence: false,
     ambiguous: false,
     archiveFailed: false,
-    singleLimit: limit,
     now: () => new Date(s.d.clock()).toISOString(),
-    prepareBudget,
-    window: () => {
-      const { remaining, measured } = window()
-      return { remaining: Math.max(remaining, attempt.minimumFrame ?? 0), measured }
-    },
-    limit: () =>
-      Math.max(
-        room('retention'),
-        -(attempt.allocated ?? 0) - (attempt.reserved ?? 0) + (attempt.minimumFrame ?? 0),
-      ),
-    charge() {},
   }
-  state.calls.set(call.toolUseId, attempt)
+  turnCalls(s).set(call.toolUseId, attempt)
   return attempt
 }
-
-type FrameCall = { toolUseId: string; name: string }
 
 /** A tool-capable request needs space for the call and its paired reply before the
  * next primary output. This is a planning target only. Actual batches pay their full cost. */
@@ -562,35 +349,18 @@ export function toolPlanningInput(
   return Math.max(count.tokens, contextTokens(s), denseToolInput(s, wire, window - exchange, history))
 }
 
-export function resultBudgetEvent(s: SessionImpl, calls: readonly FrameCall[]) {
-  return s.ev('x/core/tool-result-budget', { toolUseIds: calls.map((c) => c.toolUseId) }, { ignorable: true })
-}
-
-/** Reserve the entire batch before its first call row. No sibling can consume another's reply. */
-export async function admitToolFrames(s: SessionImpl, calls: readonly FrameCall[], measured?: ReceiptWindow) {
-  if (!calls.length || s.d.log.contextIdentity?.metadata.contextPipeline.results !== 'typed') return true
-  const { room, prepareBudget, limit, state } = retentionBudget(s, '', measured)
-  await prepareBudget()
-  const frames = calls.map((c) => [c.toolUseId, receiptWireCost(s, c.toolUseId, c.name, true)([])] as const)
-  if (frames.some(([, bytes]) => bytes > limit) || frames.reduce((n, [, bytes]) => n + bytes, 0) > room())
-    return false
-  for (const [id, bytes] of frames) state.frames.set(id, bytes)
-  return true
-}
-
-export function discardUncommittedFrames(s: SessionImpl, ids: readonly string[]) {
-  const state = turnResults.get(s.turn ?? s)
-  for (const id of ids) if (!s.state.toolCalls.has(id)) state?.frames.delete(id)
-}
-
-/** Diagnostics share the reservation and are measured after choosing their final presentation. */
-export function boundedDiagnostic(s: SessionImpl, id: string, result: ToolResult, untrusted = false) {
+/** Diagnostics use the same fixed per-result byte limit as ordinary tool results. */
+export function boundedDiagnostic(
+  s: SessionImpl,
+  id: string,
+  result: ToolResult,
+  untrusted = false,
+  name?: string,
+) {
   if (s.d.log.contextIdentity?.metadata.contextPipeline.results !== 'typed') return {}
-  const { room, limit, state } = retentionBudget(s, id)
-  const attempt = state.calls.get(id)
-  const held = attempt ? (attempt.reserved ?? 0) + (attempt.allocated ?? 0) : (state.frames.get(id) ?? 0)
-  const measure = receiptWireCost(s, id, s.state.toolCalls.get(id)?.name ?? 'tool', untrusted)
-  const cap = Math.min(limit, room() + held)
+  const attempt = receiptAttempt(s, id)
+  const measure = receiptWireCost(s, id, name ?? s.state.toolCalls.get(id)?.name ?? 'tool', untrusted)
+  const cap = stepResultCap(s)
   let deliveredBytes = Math.max(
     measure(result.content),
     Buffer.byteLength(JSON.stringify(toLedgerContent(result.content))),
@@ -601,25 +371,13 @@ export function boundedDiagnostic(s: SessionImpl, id: string, result: ToolResult
     delete result.details
     deliveredBytes = measure([])
   }
-  if (attempt) {
-    attempt.reserved = 0
-    attempt.allocated = deliveredBytes
-    attempt.projectedTokens = deliveredBytes
-  } else state.frames.set(id, deliveredBytes)
+  if (attempt) attempt.allocated = deliveredBytes
   return { deliveredBytes }
 }
 
-// Transfer the batch reservation to the execution attempt.
+/** Bind per-call retention metadata before tool dispatch. */
 export async function reserveToolFrame(s: SessionImpl, call: PlannedCall) {
-  const a = await retentionForCall(s, call)
-  if (!a) return
-  await a.prepareBudget?.()
-  const bytes = receiptWireCost(s, call.toolUseId, call.name, true)([])
-  // A low balance on reopen cannot abandon a call already promised to the model.
-  // The frame belongs to this call even when a newer usage anchor reduced optional output.
-  const { state } = retentionBudget(s, call.toolUseId)
-  state.frames.delete(call.toolUseId)
-  a.minimumFrame = a.reserved = bytes
+  await retentionForCall(s, call)
 }
 
 export function historicalCost(
@@ -659,14 +417,12 @@ export function historicalCost(
 }
 
 export function receiptAttempt(s: SessionImpl, toolUseId: string) {
-  return turnResults.get(s.turn ?? s)?.calls.get(toolUseId)
+  return turnResults.get(s.turn ?? s)?.get(toolUseId)
 }
 
 type RetentionRecord = {
   sourceEventId: string
   deliveredBytes: number
-  retainedBytes?: number
-  retainedViewComplete?: boolean
   decision: ReturnType<typeof retentionDecision>
   stamp: ResultStamp
   archiveState: 'verified' | 'failed' | 'absent'
@@ -720,8 +476,6 @@ export function retentionRecord(
   const record: RetentionRecord = {
     sourceEventId: row.id,
     deliveredBytes: attempt.allocated ?? Buffer.byteLength(JSON.stringify(data.content)),
-    ...(attempt.retainedBytes ? { retainedBytes: attempt.retainedBytes } : {}),
-    ...(verified && attempt.retainedViewComplete ? { retainedViewComplete: true } : {}),
     stamp,
     decision: retentionDecision(
       policy,
@@ -759,23 +513,13 @@ export function bindRetentionArchive(events: EventInput[], batch: number) {
   const row = events.find((e) => e.id === record.sourceEventId)
   const live = attempt.live
   if (!row || !live || !attempt.cut || live.content.length >= 256 || record.decision === 'unavailable') return
-  const label = record.retainedViewComplete ? 'Approved historical text' : 'Approved historical excerpt'
-  const content = [...live.content, { type: 'text' as const, text: '[' + label + ' ' + archive + '.]' }]
+  const content = [
+    ...live.content,
+    { type: 'text' as const, text: '[Approved historical excerpt ' + archive + '.]' },
+  ]
   const bytes = retentionCost(content, attempt)
-  const prior = attempt.allocated ?? 0
-  const projection = receiptProjection(attempt)
-  if (
-    bytes >
-      Math.min(
-        attempt.singleLimit ?? Infinity,
-        Math.max(prior, attempt.retainedBytes ?? 0) + attempt.limit(),
-      ) ||
-    !projection.fits(content)
-  )
-    return
-  attempt.charge(bytes - prior)
+  if (bytes > Math.max(attempt.maxBytes, retentionCost([], attempt))) return
   attempt.allocated = record.deliveredBytes = bytes
-  projection.reserve(content)
   live.content = content
   row.data = { ...(row.data as object), deliveredBytes: bytes, content: toLedgerContent(content) }
   const response = events.find((e) => e.type === 'x/core/tool-response')

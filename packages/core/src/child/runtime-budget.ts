@@ -32,6 +32,7 @@ export type TreePermit = {
   effectId?: string
   requestHash: string
   quote?: { pricing: CatalogPricing; microCredits: string; inputTokens: number }
+  unpricedQuote?: { microCredits: string; inputTokens: number }
   maxTokens?: number
   rootTaskId?: string
   writerGeneration?: number
@@ -284,7 +285,7 @@ async function reserveTreeBudgetPermit(
     if (endTurnOnBlocked) await s.endTurn('budget')
     return { reason: 'budget' }
   }
-  const { upper, pricing, maxTokens } = quote
+  const { upper, pricing, unpriced, maxTokens } = quote
   const hold = Math.max(projectedCredits, upper)
   const requestHash =
     hardCap !== undefined && recModel
@@ -319,6 +320,7 @@ async function reserveTreeBudgetPermit(
     writerGeneration,
   }
   const frozenQuote = pricing && { pricing, microCredits: request.qMicro.toString(), inputTokens }
+  const unpricedQuote = unpriced ? { microCredits: request.qMicro.toString(), inputTokens } : undefined
   if (!opts.takeover && hasDurableReservations(storage))
     await s.d.log.append([
       s.ev(
@@ -370,6 +372,7 @@ async function reserveTreeBudgetPermit(
       rootTaskId,
       writerGeneration,
       ...(frozenQuote ? { quote: frozenQuote } : {}),
+      ...(unpricedQuote ? { unpricedQuote } : {}),
       ...(maxTokens === undefined ? {} : { maxTokens }),
     },
   }

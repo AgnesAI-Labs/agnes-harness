@@ -10,10 +10,8 @@ type Located = ReturnType<typeof locateEvidence>[number]
 type Proof = Located & { original: { block: number; bytes: readonly [number, number]; sha: string } }
 export type RetentionAttempt = {
   policy: ResultPolicy
-  limit(): number
-  charge(bytes: number): void
+  maxBytes: number
   wireCost?(content: Content): number
-  prepareBudget?(): Promise<void>
   cut: boolean
   incompleteEvidence: boolean
   ambiguous: boolean
@@ -25,9 +23,6 @@ export type RetentionAttempt = {
   originalIsError?: boolean
   currentRead?: string
   dispatchedView?: string
-  minimumFrame?: number
-  singleLimit?: number
-  reserved?: number
   allocated?: number
   maintenance?: Set<string>
   businessRanges?: Map<string, readonly (readonly [number, number])[]>
@@ -232,6 +227,18 @@ function businessSlice(
   })
 }
 
+function endsWithNewlineOrEmpty(blocks: Content): boolean {
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i]!
+    if (b.type === 'text') {
+      if (!b.text) continue
+      return b.text.endsWith('\n')
+    }
+    return false
+  }
+  return true
+}
+
 function select(
   input: Content,
   a: RetentionAttempt,
@@ -241,18 +248,23 @@ function select(
   notices: Content = [],
   replacement = false,
 ) {
-  if (retentionCost([], a) > limit) throw new Error('tool result frame exceeds remaining budget')
+  limit = Math.max(limit, retentionCost([], a))
   rememberSourceRefs(a, input)
   const proof = candidates(input, a, prior, replacement)
   const content = input.map((b) => (b.type === 'text' ? textBlock(clean(b.text)) : b))
   if (a.ambiguous) notices.push(textBlock('[Declared evidence is ambiguous. Do not act on it.]'))
+  const uncutNotices =
+    notices[0]?.type === 'text' && notices[0].text.startsWith('\n') && endsWithNewlineOrEmpty(content)
+      ? [textBlock(notices[0].text.slice(1)), ...notices.slice(1)]
+      : notices
   a.maintenance = new Set([
     ...(a.maintenance ?? []),
     '[Partial tool output.]',
     '[Evidence unavailable. Do not act on this observation.]',
     ...notices.flatMap((b) => (b.type === 'text' ? [b.text] : [])),
+    ...uncutNotices.flatMap((b) => (b.type === 'text' ? [b.text] : [])),
   ])
-  const full = [...content, ...notices]
+  const full = [...content, ...uncutNotices]
   if (!force && full.length <= 256 && retentionCost(full, a) <= limit) {
     // Changing a block invalidates its offsets. Rebuild an explicit field block below if necessary.
     if (
@@ -293,7 +305,7 @@ function select(
     mandatory.splice(
       0,
       mandatory.length,
-      textBlock(mandatory.map((b) => (b as { text: string }).text).join('\n')),
+      textBlock(mandatory.map((b) => (b as { text: string }).text.replace(/^\n/, '')).join('\n')),
     )
   }
   if (!fits(mandatory)) {
@@ -412,15 +424,6 @@ function remember(a: RetentionAttempt, body: Content) {
 export function bindResultRetention<T extends { signal: AbortSignal }>(context: T, a?: RetentionAttempt): T {
   if (!a) return context
   attempts.set(context, a)
-  context.signal.addEventListener(
-    'abort',
-    () => {
-      const keep = a.allocated ? 0 : (a.minimumFrame ?? 0)
-      a.charge(keep - (a.reserved ?? 0))
-      a.reserved = keep
-    },
-    { once: true },
-  )
   const guard = async (
     content: Content,
     force = false,
@@ -434,7 +437,6 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
       notice?: string
     },
   ) => {
-    if (a.prepareBudget) await a.prepareBudget()
     context.signal.throwIfAborted()
     if (transport?.original) rememberSourceRefs(a, transport.original)
     if (transport?.captureOnly && transport.original) {
@@ -461,7 +463,7 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
       )
     }
     if (transport?.notice) notices.push(textBlock(transport.notice))
-    const limit = Math.min(a.singleLimit ?? Infinity, a.limit() + (a.reserved ?? 0))
+    const limit = Math.max(a.maxBytes, retentionCost([], a))
     const captured = (blocks: Content) => {
       if (transport?.captureLimitBytes === undefined && !transport?.captureOpen) return blocks
       return blocks.map((b) => {
@@ -493,9 +495,6 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
     const { body, cut, omitted } = select(capturedContent, a, limit, force, prior, notices)
     a.guardedView = digest(body)
     if (transport?.original) a.cut = true
-    const charge = retentionCost(body, a)
-    a.charge(charge - (a.reserved ?? 0))
-    a.reserved = charge
     a.guarded = remember(a, body)
     context.signal.throwIfAborted()
     return { content: body, cut, omitted }
@@ -513,14 +512,12 @@ export function retentionOf(context: object) {
 function freshnessNote(a: RetentionAttempt) {
   if (a.policy.volatility !== 'volatile' && a.policy.maxAgeMs === undefined) return []
   const age = a.policy.maxAgeMs === undefined ? '' : ', maximum age ' + a.policy.maxAgeMs + ' ms'
-  return [textBlock('[Observed ' + a.observedAt + age + '.]')]
+  return [textBlock('\n[Observed ' + a.observedAt + age + '.]')]
 }
 
 export async function boundTyped(content: Content, a: RetentionAttempt) {
-  if (a.prepareBudget) await a.prepareBudget()
   a.observedAt ??= a.now()
-  const before = a.reserved ?? 0
-  const limit = Math.min(a.singleLimit ?? Infinity, a.limit() + before)
+  const limit = Math.max(a.maxBytes, retentionCost([], a))
   const body =
     a.guardedView === digest(content) && retentionCost(content, a) <= limit
       ? content
@@ -540,34 +537,15 @@ export async function boundTyped(content: Content, a: RetentionAttempt) {
   a.dispatchedView = digest(body)
   a.guarded = remember(a, body)
   a.allocated = retentionCost(body, a)
-  a.charge(a.allocated - before)
-  a.reserved = 0
-  return body
-}
-
-/** Project the reviewed bytes only. Newly exposed substrings must never mint a
- * field proof, even if the approved range now starts on a field-like fragment. */
-export function projectRetention(content: Content, a: RetentionAttempt, limit: number) {
-  const prior = remember(a, content)
-  let end = content.length
-  while (end) {
-    const last = content[end - 1]!
-    if (last.type !== 'text' || !a.maintenance?.has(last.text)) break
-    end--
-  }
-  const { body } = select(content.slice(0, end), a, limit, false, prior, content.slice(end))
-  a.sourceViewComplete = false
   return body
 }
 
 export function finalRetention(content: Content, a: RetentionAttempt): Content {
-  const before = a.allocated ?? 0
-  const limit = Math.min(a.singleLimit ?? Infinity, before + a.limit())
+  const limit = Math.max(a.maxBytes, retentionCost([], a))
   const replacement = a.dispatchedView !== digest(content)
   if (!replacement) {
     const delivered = retentionCost(content, a)
     if (delivered <= limit) {
-      a.charge(delivered - before)
       a.allocated = delivered
       return content
     }
@@ -582,7 +560,6 @@ export function finalRetention(content: Content, a: RetentionAttempt): Content {
   }
   const { body } = select(content, a, limit, false, a.guarded, freshnessNote(a), replacement)
   a.allocated = retentionCost(body, a)
-  a.charge(a.allocated - before)
   a.dispatchedView = digest(body)
   a.guarded = remember(a, body)
   return body

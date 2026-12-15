@@ -339,7 +339,6 @@ export async function commitToolSettlement(
         approval,
         check,
       )
-      if (state) state.committed = true
       if (images) await recoverResultImages(s, images)
       return committed
     } catch (error) {
@@ -381,7 +380,6 @@ export async function commitToolSettlement(
       undefined,
       false,
     )
-    if (state) state.committed = true
     settlement.cancelled = true
     settlement.deferred = undefined
     return committed

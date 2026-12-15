@@ -194,7 +194,7 @@ it('allows synchronous takeover in the reserved worker slot while a cancelled su
     stdio: ['ignore', 'ignore', 'pipe'],
   })
   let error = ''
-  child.stderr.on('data', (chunk) => {
+  child.stderr?.on('data', (chunk) => {
     error += chunk
   })
   try {
@@ -202,6 +202,64 @@ it('allows synchronous takeover in the reserved worker slot while a cancelled su
     expect(code, error).toBe(0)
   } finally {
     child.kill()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('queues unreserved foreground inference across processes until a busy slot drains', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agh-cross-proc-queue-'))
+  configureContextQuota(dir, 2)
+  const module = new URL('../../host/src/runtime/sessions/context-quota.ts', import.meta.url).href
+  const code = `import { contextTransportQuota } from ${JSON.stringify(module)}
+    const quota = contextTransportQuota(process.argv[1])
+    const provider = quota.provider({
+      physicalSendGate: true,
+      async *infer(wire, options) {
+        let onDrain
+        const drained = new Promise((resolve) => { onDrain = resolve })
+        try {
+          const check = await options.beforePhysicalSend({ attemptId: 'cross-fg' }, { drained })
+          check()
+          process.send('sent')
+        } finally {
+          onDrain()
+        }
+      },
+    })
+    process.send('waiting')
+    for await (const _ of provider.infer({}, { signal: new AbortController().signal, beforePhysicalSend: async () => {} })) {}
+    setImmediate(() => process.send('done'))`
+  const fg = acquireContextTransport(dir, 'foreground')
+  let bg: (() => void) | undefined = acquireContextTransport(dir, 'background')
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code, dir], {
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+  })
+  let error = ''
+  child.stderr?.on('data', (chunk) => {
+    error += chunk
+  })
+  const exited = once(child, 'exit')
+  try {
+    expect(await once(child, 'message')).toEqual(['waiting', undefined])
+    const sent = once(child, 'message')
+    let sentEarly = false
+    void sent.then(() => {
+      sentEarly = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 75))
+    expect(sentEarly).toBe(false)
+    bg()
+    bg = undefined
+    expect(await sent).toEqual(['sent', undefined])
+    expect(await once(child, 'message')).toEqual(['done', undefined])
+    const [code] = await exited
+    expect(code, error).toBe(0)
+    acquireContextTransport(dir, 'background')()
+  } finally {
+    bg?.()
+    fg()
+    child.kill()
+    await exited
     rmSync(dir, { recursive: true, force: true })
   }
 })

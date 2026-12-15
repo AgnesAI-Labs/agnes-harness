@@ -279,7 +279,7 @@ export function boundHookToolResult<T>(value: T, outputMaxBytes: number, owner?:
     const content = header.content.length ? [...value.content, ...header.content] : value.content
     const attempt = scope.attempt
     if (!preview) return { ...header, content: finalRetention(content, attempt) } as T
-    const candidate = { ...header, content: finalRetention(content, { ...attempt, charge() {} }) }
+    const candidate = { ...header, content: finalRetention(content, { ...attempt }) }
     hookCandidates.set(candidate, () => {
       if (scope.active) candidate.content = finalRetention(content, attempt)
     })

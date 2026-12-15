@@ -614,3 +614,72 @@ it.each([
     }
   },
 )
+
+describe('unpriced deployment fallback when catalogPricing returns undefined', () => {
+  it('admits ordinary tree reservations at USD rate 1 while failing closed on hard caps and unlisted models', async () => {
+    const { kernel, storage } = setup(new MemoryStorage(), 0.01)
+    try {
+      const session = await kernel.session('unpriced-ordinary', sessionOpts)
+      session.d.provider.models = () => [
+        { ...model(), maxTokens: 1000, cost: { input: 2, output: 4, cacheRead: 1, cacheWrite: 2 } },
+      ]
+      session.d.provider.catalogPricing = () => undefined
+
+      // Listed model under ordinary tree budget: (1000*2 + 1000*4)/1e6 = 0.006 USD <= 0.01 cap.
+      expect(await reserveTreeBudget(session, 0, target, 1000)).toBe('ok')
+      const permit = treePermitOf(session)
+      expect(permit?.quote).toBeUndefined()
+      expect(permit?.unpricedQuote).toEqual({ microCredits: '6000', inputTokens: 1000 })
+      expect(await storage.peekReservation?.(permit!.permitId)).toMatchObject({
+        status: 'held',
+        qMicro: 6000n,
+      })
+      await releaseTreeReservation(session)
+
+      // Over-cap ordinary reservation still fails closed.
+      expect(await reserveTreeBudget(session, 0, target, 5000)).toEqual({ reason: 'budget' })
+
+      // Unlisted model with catalogPricing hook still fails closed.
+      expect(await reserveTreeBudget(session, 0, { route: 'aux', model: 'unlisted' }, 10)).toEqual({
+        reason: 'budget',
+      })
+
+      // Non-positive or non-finite creditsPerUsd override fails closed instead of collapsing hold to 0.
+      for (const badRate of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect(
+          await reserveTreeBudgetHandle(
+            session,
+            0,
+            target,
+            { effectId: `bad-rate:${badRate}`, requestHash: 'e'.repeat(64) },
+            100,
+            { creditsPerUsd: badRate },
+          ),
+        ).toEqual({ status: 'blocked', reason: 'budget' })
+      }
+
+      // Hard budget cap without an authoritative catalog price still fails closed.
+      const hard = await kernel.session('unpriced-hard', sessionOpts)
+      hard.preset.treeBudgetCredits = null
+      await hard.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'strict' }],
+        budget: 1,
+        hardBudget: true,
+      })
+      await hard.acceptInput()
+      expect(
+        await reserveTreeBudgetHandle(
+          hard,
+          0,
+          target,
+          { effectId: 'hard:unpriced', requestHash: 'f'.repeat(64) },
+          100,
+          { creditsPerUsd: 1 },
+        ),
+      ).toEqual({ status: 'blocked', reason: 'budget' })
+    } finally {
+      await kernel.close()
+    }
+  })
+})

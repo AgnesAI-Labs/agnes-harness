@@ -40,7 +40,7 @@ import {
 import { historyEvidence } from './structured-history.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from './system-prompt.js'
 import { modelToolSchema, toolSchemaHash } from './tool-schema.js'
-import { toolSelectionNote } from './tool-selection.js'
+import { staticToolSelectionGuidance, toolSelectionNote } from './tool-selection.js'
 
 export { HOOK_DATA_PREFIX, NESTED_RESULT_PREFIX, toMessage } from './render-history.js'
 
@@ -64,7 +64,11 @@ function toolGuidance(input: DeriveInput) {
   const action = input.disclosed.every((t) => t.meta.isReadOnly && !t.meta.isDestructive)
     ? 'For a matching requested lookup, use the supplied identifiers through normal approval. Check receipts before a paid or one-time read and never repeat it for confirmation.'
     : 'Draft or rewrite in chat. Deliver only on explicit request. Keep targets and verbatim text exact. Check outcomes in receipts. Never repeat completed or uncertain writes.'
-  return { ...TOOL_RECOVERY_SECTION, text: match + ' ' + action + '\n\n' + TOOL_RECOVERY_SECTION.text }
+  const selection = staticToolSelectionGuidance(input.disclosed)
+  return {
+    ...TOOL_RECOVERY_SECTION,
+    text: match + ' ' + action + ' ' + selection + '\n\n' + TOOL_RECOVERY_SECTION.text,
+  }
 }
 
 export {

@@ -14,12 +14,11 @@ import {
 const text = (s: string): ToolResult['content'] => [{ type: 'text', text: s }]
 const once = { volatility: 'transient', rereadCost: 'unavailable', evidenceFields: ['ticket'] } as const
 const time = '2026-01-01T00:00:00.000Z'
-function attempt(policy: ResultPolicy, limit = 32768): RetentionAttempt {
+function attempt(policy: ResultPolicy, maxBytes = 32768): RetentionAttempt {
   return {
     policy,
-    limit: () => limit,
+    maxBytes,
     now: () => time,
-    charge() {},
     cut: false,
     ambiguous: false,
     incompleteEvidence: false,
@@ -52,7 +51,7 @@ it('uses both registered axes, TTL and archive availability', () => {
   expect(retentionDecision(once, true, false, true)).toBe('unavailable')
 })
 
-it('keeps affordable serialized receipts at the single-item boundary and charges sibling receipts', async () => {
+it('keeps affordable serialized receipts at the fixed single-item boundary independently across siblings', async () => {
   const overhead = Buffer.byteLength(JSON.stringify(text('')))
   for (const delta of [-1, 0, 1]) {
     const content = text('x'.repeat(32768 + delta - overhead))
@@ -62,19 +61,14 @@ it('keeps affordable serialized receipts at the single-item boundary and charges
     expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThanOrEqual(32768)
     if (delta <= 0) expect(view).toEqual(content)
   }
-  let remaining = 20000
   const medium = text('z'.repeat(11000))
-  const a = {
-    ...attempt(once),
-    limit: () => remaining,
-    charge: (n: number) => {
-      remaining -= n
-    },
-  }
-  const [first, second] = await Promise.all([boundTyped(medium, a), boundTyped(medium, { ...a })])
+  const a = attempt(once, 12000)
+  const b = attempt(once, 12000)
+  const [first, second] = await Promise.all([boundTyped(medium, a), boundTyped(medium, b)])
   expect(first).toEqual(medium)
-  expect(second).not.toEqual(medium)
-  expect(remaining).toBeGreaterThanOrEqual(0)
+  expect(second).toEqual(medium)
+  expect(a.allocated).toBe(retentionCost(medium, a))
+  expect(b.allocated).toBe(retentionCost(medium, b))
 })
 
 it('retains the declared UTF-8 selection without staging the raw result, with an independent undeclared arm', async () => {
@@ -182,17 +176,8 @@ it('allocates actual space to mandatory lines before reserving an archive or app
   }
 })
 
-it('holds physical media and ledger costs across guarded delivery, hook replacement and cancellation', async () => {
-  let remaining = 1400
-  const make = () => ({
-    ...attempt(once, 1200),
-    limit: () => remaining,
-    charge: (n: number) => {
-      remaining -= n
-    },
-  })
-  const a: RetentionAttempt = make(),
-    b: RetentionAttempt = make()
+it('bounds physical media and ledger costs across guarded delivery and hook replacement', async () => {
+  const a: RetentionAttempt = attempt(once, 1200)
   const ac = new AbortController()
   const ctx = bindResultRetention({ signal: ac.signal }, a)
   const guard = Reflect.get(ctx, Symbol.for('agnes.context.resultGuard.v1'))
@@ -202,21 +187,29 @@ it('holds physical media and ledger costs across guarded delivery, hook replacem
     ref: { sha256: 'f'.repeat(64), size: 600, mime: 'image/png' },
   }
   const guarded = await guard([media, ...text('x'.repeat(1400) + '\nticket=ABC')])
-  const second = await boundTyped(text('y'.repeat(900)), b)
   const delivered = await boundTyped(guarded.content, a)
   expect(delivered).toContainEqual(media)
-  expect(remaining).toBe(1400 - retentionCost(second, b) - retentionCost(delivered, a))
+  expect(a.allocated).toBe(retentionCost(delivered, a))
+  expect(a.allocated).toBeLessThanOrEqual(1200)
   const final = finalRetention(text('small'), a)
-  expect(remaining).toBe(1400 - retentionCost(second, b) - retentionCost(final, a))
-  const c = make(),
-    controller = new AbortController(),
-    prior = remaining
-  const third = Reflect.get(
-    bindResultRetention({ signal: controller.signal }, c),
-    Symbol.for('agnes.context.resultGuard.v1'),
-  )
-  await third(text('reserved'))
-  expect(remaining).toBeLessThan(prior)
-  controller.abort()
-  expect(remaining).toBe(prior)
+  expect(a.allocated).toBe(retentionCost(final, a))
+  expect(a.cut).toBe(false)
+})
+
+it('starts the [Observed ...] freshness note on a new line when tool output lacks a trailing newline', async () => {
+  const volatile: ResultPolicy = { volatility: 'volatile', rereadCost: 'cheap' }
+  const join = (blocks: ToolResult['content']) =>
+    blocks.map((b) => (b.type === 'text' ? b.text : '')).join('')
+
+  const noTrailing = await boundTyped(text('const answer = 42'), attempt(volatile))
+  expect(join(noTrailing)).toBe(`const answer = 42\n[Observed ${time}.]`)
+
+  const withTrailing = await boundTyped(text('const answer = 42\n'), attempt(volatile))
+  expect(join(withTrailing)).toBe(`const answer = 42\n[Observed ${time}.]`)
+
+  const empty = await boundTyped(text(''), attempt(volatile))
+  expect(join(empty)).toBe(`[Observed ${time}.]`)
+
+  const cut = await boundTyped(text('head\n' + 'x'.repeat(2000) + '\nlastLine'), attempt(volatile, 256))
+  expect(join(cut)).toMatch(/\n\[Observed 2026-01-01T00:00:00\.000Z\.\]$/)
 })

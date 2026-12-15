@@ -8,11 +8,6 @@ import type { ToolResult } from '@agnes/extension-api'
 import { type JsonValue, minimumContextBudget, type ThinkingLevel } from '@agnes/protocol'
 import { invocationHeader } from '../execution/turn/request-offer.js'
 import { modelCapabilityUnavailable } from '../execution/turn/tool-availability.js'
-import {
-  admitToolFrames,
-  discardUncommittedFrames,
-  resultBudgetEvent,
-} from '../execution/turn/tool-result-records.js'
 import { checkDelivery } from '../loop/delivery.js'
 import { type ResolvedToolPolicyEnvelope, resolveValidatedToolCallPolicy } from '../registry/tool-policy.js'
 import { usesLayeredAssembly } from '../request/context-layers.js'
@@ -69,32 +64,23 @@ export async function invokeTool(
   const toolUseId = s.d.ids.toolUseId(ordinal)
   const policy = await validatedCallPolicy(s, def, args)
   const call = { toolUseId, name, args, ordinal, policy }
-  if (!(await admitToolFrames(s, [call]))) {
-    o.onPark?.(resultBudgetEvent(s, [call]), toolUseId)
-    throw new CoreError('E_BUDGET', 'Tool result frame exceeds remaining budget', { reason: 'budget' })
-  }
   const rows = toolCallRows(s, call, o)
   if (o.claim) rows.push(o.claim.event)
-  const seqs = await s
-    .transition(
-      rows,
-      (cur, argsSeq) => {
-        if (cur?.phase.kind !== 'tools')
-          throw new CoreError('E_RELATION', 'nested tool call lost its tools phase')
-        return withPhase(cur, {
-          ...cur.phase,
-          batch: {
-            ...cur.phase.batch,
-            calls: [...cur.phase.batch.calls, plannedCallState(call, argsSeq, o)],
-          },
-        })
-      },
-      o.claim ? { beforeCommit: o.claim.beforeCommit } : {},
-    )
-    .catch((error) => {
-      discardUncommittedFrames(s, [toolUseId])
-      throw error
-    })
+  const seqs = await s.transition(
+    rows,
+    (cur, argsSeq) => {
+      if (cur?.phase.kind !== 'tools')
+        throw new CoreError('E_RELATION', 'nested tool call lost its tools phase')
+      return withPhase(cur, {
+        ...cur.phase,
+        batch: {
+          ...cur.phase.batch,
+          calls: [...cur.phase.batch.calls, plannedCallState(call, argsSeq, o)],
+        },
+      })
+    },
+    o.claim ? { beforeCommit: o.claim.beforeCommit } : {},
+  )
   o.admitted?.()
   const argsSeq = seqs[0]
   if (argsSeq === undefined) throw new CoreError('E_RELATION', 'nested tool call commit returned no sequence')
@@ -265,10 +251,6 @@ export async function runPlannedTool(
     )
   }
   if (park) {
-    if (park.type === 'x/core/tool-result-budget') {
-      o.onPark?.(park, parked)
-      throw new CoreError('E_BUDGET', 'Tool result budget exhausted', { reason: 'budget' })
-    }
     await s.transition([], (cur) => {
       // An uncertain call is already completed; reconciliation must never make it dispatchable. A
       // call whose nested call parked has its own result, and the nested call is the one awaiting.
