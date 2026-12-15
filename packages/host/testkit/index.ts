@@ -370,6 +370,9 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
       lock: o.lock ?? { packages },
       user: {
         name: template,
+        // Without this the profile's data directory is `data` under the real home directory, and
+        // whatever a case stores per profile lands there and is read by every later case.
+        dataDir: o.dataDir,
         // This synthetic package provides only standard; product templates list more recipes.
         presets: { default: 'standard', allowed: o.allowed ?? ['standard'] },
         provider: { package: '@agnes/ai', routes: [ROUTE] },
