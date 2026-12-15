@@ -76,6 +76,26 @@ test('edits account models inline and confirms discovery inside the settings dia
   await expect(page.locator('#config-base-url')).toBeVisible()
   await expect(page.locator('#config-account-advanced')).not.toHaveAttribute('data-open', 'true')
   await expect(page.locator('#config-compatible-models')).toBeHidden()
+  const advanced = page.locator('#config-account-advanced > .agh-disclosure-summary')
+  await advanced.click()
+  const name = page.locator('#config-account-name')
+  await name.click()
+  await expect(name).toBeFocused()
+  // The shared focus ring extends 3px beyond both edges, even when the input fills the disclosure.
+  const clearance = await name.evaluate((input) => {
+    const field = input.getBoundingClientRect()
+    let room = Infinity
+    for (let parent = input.parentElement; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent)
+      if (style.overflowX === 'visible') continue
+      const bounds = parent.getBoundingClientRect()
+      const extra = style.overflowX === 'clip' ? parseFloat(style.overflowClipMargin) : 0
+      room = Math.min(room, field.left - bounds.left + extra, bounds.right - field.right + extra)
+    }
+    return room
+  })
+  expect(clearance).toBeGreaterThanOrEqual(3)
+  await advanced.click()
   await manager.getByTestId('compatible-fetch-models').click()
   const modal = page.locator('.agnes-ui-dialog[role=dialog]')
   await expect(modal).toBeVisible()

@@ -155,6 +155,10 @@
   #config-account-advanced[data-open="true"] .agh-disclosure-meta {
     visibility: hidden;
   }
+  /* Let the focus ring paint past full-width fields without moving the form or disabling clipping. */
+  #config-account-advanced > .agh-expand-track > .agh-expand-clip {
+    overflow-clip-margin: 4px;
+  }
   #config-account-advanced .account-advanced {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s12);
