@@ -1095,6 +1095,32 @@ describe('PiAdapter', () => {
     },
   )
 
+  it('reports stream failures without using the successful handshake as the error status', async () => {
+    const sse = (data: string) =>
+      new Response(`data: ${data}\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        sse('{"error":{"message":"429 Too Many Requests","type":"rate_limit_exceeded"}}'),
+      )
+      .mockResolvedValueOnce(sse('[DONE]'))
+      .mockImplementation(async () => new Response('Bad request', { status: 400 }))
+    try {
+      const adapter = bound({ manualRoutes: [route], sleep: async () => {} })
+      const retries: unknown[] = []
+      await collect(
+        adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), {
+          ...opts(),
+          reportRetry: (retry) => retries.push(retry),
+        }),
+      )
+      expect(retries).toMatchObject([{ code: 'RATE_LIMIT', status: 429 }, { code: 'TRANSPORT' }])
+      expect(retries[1]).not.toHaveProperty('status')
+    } finally {
+      send.mockRestore()
+    }
+  })
+
   it('preserves the gateway JSON for retries and omits sensitive response data', async () => {
     const localized =
       '您已达到免费用户的 API 速率限制。升级 Agent Plan 即可解锁更高限额，继续不间断使用 API。'

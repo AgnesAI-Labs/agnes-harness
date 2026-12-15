@@ -27,7 +27,7 @@ export function observeRetry(
       delayMs,
       code: error.code,
       ...retryErrorDetails(diagnostic, error.code),
-      ...(status === undefined ? {} : { status }),
+      ...(status !== undefined && status >= 400 && status < 600 ? { status } : {}),
       ...(requestId && /^(?!(?:sk|pk|rk)-)[A-Za-z0-9_-]{1,128}$/iu.test(requestId) ? { requestId } : {}),
     })
   } catch {

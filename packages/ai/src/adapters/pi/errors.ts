@@ -572,7 +572,7 @@ export function retryErrorDetails(
   const body = text.slice(prefix?.[0].length).trim()
   const message = safeErrorJson(body) ? body : code === 'RATE_LIMIT' ? rateLimitNote(text) : undefined
   return {
-    ...(prefix ? { status: Number(prefix[1]) } : {}),
+    ...(prefix && Number(prefix[1]) >= 400 ? { status: Number(prefix[1]) } : {}),
     ...(message ? { message } : {}),
   }
 }
