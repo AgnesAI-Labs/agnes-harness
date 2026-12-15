@@ -8,6 +8,7 @@ import {
   setSettingsAccountPage,
 } from '@agnes/web-ui'
 import { buildDraftSignature } from './account-controller-helpers.js'
+import type { ModelDraftSnapshot } from './account-model-controller.js'
 import type { WelcomeProviderChoice } from './account-selection.js'
 import {
   capturePreservedDraft,
@@ -162,6 +163,7 @@ export type PreservedConnectionSnapshot = Readonly<{
   accountName: string
   customLabel: boolean
   networkTimeouts: Readonly<Record<string, number>>
+  managedModels?: ModelDraftSnapshot | undefined
   compatibleManualModels: readonly string[]
   selectedModel: string
   selectedModelExplicit: boolean
@@ -255,6 +257,7 @@ export function createAccountDraftGuard(ctx: {
     providers: readonly ConfigProvider[]
     presetKey: string
     suggestedAccountLabel: string | undefined
+    managedModels?: ModelDraftSnapshot | undefined
     modelInputsSignature: string
     isCompatible: boolean
     isOAuth: boolean
@@ -275,7 +278,8 @@ export function createAccountDraftGuard(ctx: {
     return `${buildDraftSignature({
       ui: ctx.ui,
       accountName: ctx.accountName?.value,
-      compatibleModelIds: s.isCompatible ? ctx.compatible.models().map((model) => model.id) : [],
+      compatibleModelIds:
+        s.isCompatible && !s.managedModels ? ctx.compatible.models().map((model) => model.id) : [],
       modelInputsSignature: s.modelInputsSignature,
     })}|${JSON.stringify(ctx.networkFields.values())}`
   }
@@ -476,7 +480,9 @@ export function createAccountDraftGuard(ctx: {
           accountName: ctx.accountName?.value ?? '',
           customLabel: Boolean(ctx.accountName && ctx.accountName.value !== s.suggestedAccountLabel),
           networkTimeouts: { ...ctx.networkFields.values() },
-          compatibleManualModels: s.isCompatible ? [...ctx.compatible.manualModels()] : [],
+          managedModels: s.managedModels,
+          compatibleManualModels:
+            s.isCompatible && !s.managedModels ? [...ctx.compatible.manualModels()] : [],
           selectedModel: activeSelected,
           selectedModelExplicit,
           advancedOpen: isDisclosureOpen(ctx.advanced),

@@ -26,6 +26,7 @@ import {
   waitForSettingsFrame,
 } from './account-controller-helpers.js'
 import { type accountForm, endpointHost, fieldError } from './account-form.js'
+import { type AccountModelPayload, switchModelPayload } from './account-model-payload.js'
 import { providerValue } from './account-provider-options.js'
 import type { accountRelayGuide } from './account-relay-guide.js'
 import {
@@ -38,7 +39,7 @@ import {
   type SavedProviderSummary,
   unverifiedAccountIds,
 } from './account-smart-defaults.js'
-import { accountWelcome, COMPATIBLE_PROVIDER, type RelayPreset } from './account-tiles.js'
+import { accountWelcome, type RelayPreset } from './account-tiles.js'
 import { configurationReason, errorText, renderAccountKeyHint, type SettingsElements } from './dialog.js'
 import { reportAccountSaved } from './feedback.js'
 import { installedKeyRejected } from './model-input-changes.js'
@@ -47,6 +48,7 @@ type Translator = (key: string, vars?: Record<string, string | number>) => strin
 
 export async function runAccountConnectionTest(params: {
   automatic: boolean
+  preview?: ((result: ConfigTestResult) => void) | undefined
   client: Client['config']
   isOAuth: boolean
   isCompatible: boolean
@@ -58,7 +60,7 @@ export async function runAccountConnectionTest(params: {
   readRequest(): AccountRequestInput
   installed: boolean
   refreshCatalogue(): Promise<void>
-  ownsTest(): boolean
+  ownsTest(checkDraft?: boolean): boolean
   getTested(): ConfigTestResult | undefined
   setTested(next: ConfigTestResult | undefined): void
   setTestPending(value: boolean): void
@@ -120,15 +122,17 @@ export async function runAccountConnectionTest(params: {
         : request
     const result = await params.client.test({
       ...testRequest,
+      ...(params.preview ? { previewOnly: true } : {}),
       ...(params.isOAuth && params.selectedModel ? { model: params.selectedModel } : {}),
     })
     if (!params.ownsTest()) return
-    if (result.catalogueEffect) {
+    params.preview?.(result)
+    if (!params.preview && result.catalogueEffect) {
       await params.refreshCatalogue()
       if (!params.ownsTest()) return
     }
-    if (params.isOAuth) params.setTested(result)
-    if (params.isCompatible) {
+    if (!params.preview && params.isOAuth) params.setTested(result)
+    if (!params.preview && params.isCompatible) {
       params.setTested(params.onCompatibleListed(result))
       if (result.verified) params.say(params.tr('settings.step.third', { count: result.models.length }), 'ok')
       else params.say('')
@@ -142,19 +146,23 @@ export async function runAccountConnectionTest(params: {
       catalogueErrorText,
       tr: params.tr,
     })
-    if (verdict.authFailed) params.setLastAuthFailed(true)
+    params.setLastAuthFailed(verdict.authFailed)
     if (verdict.notConfigured) {
       params.say(params.tr('settings.state.notConfigured'))
       return
     }
     if (verdict.error) throw verdict.error
-    params.setLastAuthFailed(false)
-    params.setTested(result)
+    if (!params.preview) params.setTested(result)
     params.say(params.tr('settings.step.third', { count: result.models.length }), 'ok')
     params.clearErrors()
-    params.renderModels(result.models)
+    if (!params.preview) params.renderModels(result.models)
   } catch (error) {
     if (!params.ownsTest()) return
+    if (params.preview) {
+      if (isAuthFailureError(error)) params.setLastAuthFailed(true)
+      params.setError(error, !params.automatic)
+      return
+    }
     if (installedKeyRejected(error, request.apiKey, params.installed)) {
       await params.refreshCatalogue()
       if (!params.ownsTest()) return
@@ -171,7 +179,8 @@ export async function runAccountConnectionTest(params: {
     params.renderModels()
     params.setError(error, !params.automatic)
   } finally {
-    if (params.ownsTest()) {
+    // A draft edit can retire the result while this request still owns the busy state.
+    if (params.ownsTest(false)) {
       params.setTestPending(false)
       params.updateButtons()
     }
@@ -182,6 +191,7 @@ export async function runAccountSaveFlow(params: {
   client: Client['config']
   oauthOperationId: string | undefined
   modelId: string
+  editor: AccountModelPayload | undefined
   verifiedByProbe: boolean
   isCompatible: boolean
   editingId: string | undefined
@@ -237,17 +247,20 @@ export async function runAccountSaveFlow(params: {
       modelId: params.modelId,
       networkTimeouts,
       defaultSettings,
-      savePayload: buildSavePayload({
-        request,
-        label: params.accountName && params.editingId ? params.accountName.value.trim() : undefined,
-        modelId: params.modelId,
-        networkTimeouts,
-        isCompatible: params.isCompatible,
-        compatibleModels: params.isCompatible ? params.readCompatibleModels() : [],
-        declaredModels: params.isCompatible ? [] : params.readDeclaredModels(),
-        defaultSettings,
-        expectedRevision: params.expectedRevision,
-      }),
+      savePayload: {
+        ...buildSavePayload({
+          request,
+          label: params.accountName && params.editingId ? params.accountName.value.trim() : undefined,
+          modelId: params.modelId,
+          networkTimeouts,
+          isCompatible: params.isCompatible,
+          compatibleModels: !params.editor && params.isCompatible ? params.readCompatibleModels() : [],
+          declaredModels: params.editor || params.isCompatible ? [] : params.readDeclaredModels(),
+          defaultSettings,
+          expectedRevision: params.expectedRevision,
+        }),
+        ...params.editor,
+      },
       tr: params.tr,
     })
     recordAccountVerification({
@@ -328,6 +341,7 @@ export async function runAccountRowAction(params: {
 export async function runAccountModelSwitch(params: {
   client: Client['config']
   account: ConfigAccount
+  editor: boolean
   model: string
   expectedRevision: number
   isCurrent(): boolean
@@ -342,21 +356,9 @@ export async function runAccountModelSwitch(params: {
   params.setSavePending(true)
   params.updateButtons()
   try {
-    const { account } = params
-    const targetModel = account.models.find((entry) => entry.id === params.model)
-    const saved = await params.client.save({
-      providerId: account.providerId,
-      accountId: account.accountId,
-      label: account.label,
-      ...(account.baseUrl ? { baseUrl: account.baseUrl } : {}),
-      model: params.model,
-      ...(account.providerId === COMPATIBLE_PROVIDER && account.models.length
-        ? { models: [...account.models] }
-        : {}),
-      ...(account.networkTimeouts ? { networkTimeouts: account.networkTimeouts } : {}),
-      ...(targetModel?.defaultSettings ? { defaultSettings: targetModel.defaultSettings } : {}),
-      expectedRevision: params.expectedRevision,
-    })
+    const saved = await params.client.save(
+      switchModelPayload(params.account, params.model, params.expectedRevision, params.editor),
+    )
     reportAccountSaved(saved.effect)
     try {
       await params.onSaved(saved)
@@ -551,6 +553,8 @@ export function syncSettingsControlsAndEditor(params: {
   hasSelectedAccount: boolean
   inline: boolean
   modelReady: boolean
+  manager: boolean
+  adding: boolean
   tested: ConfigTestResult | undefined
   chosenModel: ConfigModel | undefined
   lastTestAuthFailed: boolean
@@ -567,7 +571,7 @@ export function syncSettingsControlsAndEditor(params: {
 }): boolean {
   if (params.syncEditor)
     params.compatibleShow(
-      params.isCompatible && !params.oauthSelected && params.accountStep === 'connection',
+      !params.manager && params.isCompatible && !params.oauthSelected && params.accountStep === 'connection',
       !params.connected || params.busy,
       params.endpointValid,
     )
@@ -585,11 +589,14 @@ export function syncSettingsControlsAndEditor(params: {
     accountStep: params.accountStep,
     hasSelectedAccount: params.hasSelectedAccount,
     modelReady: params.modelReady,
+    manager: params.manager,
+    adding: params.adding,
     tested: params.tested,
     tr: params.tr,
   })
   if (!params.syncEditor) return false
-  params.renderModelInputs(params.chosenModel, !params.connected || params.busy || params.oauthActive)
+  if (!params.manager)
+    params.renderModelInputs(params.chosenModel, !params.connected || params.busy || params.oauthActive)
   const currentProvider = params.providers.find((row) => row.id === params.providerId)
   const relayGuideActive = Boolean(
     params.relayGuide.sync({
@@ -619,6 +626,7 @@ export function syncSettingsControlsAndEditor(params: {
     oauth: params.oauthSelected,
     tested: params.tested,
     catalogue: params.catalogueKnown,
+    manager: params.manager,
     endpointValid: params.endpointValid,
     relayGuideActive,
     timeouts: params.timeouts,
@@ -743,6 +751,7 @@ export function oauthReadyNotice(
 export function createAccountRowMutations(ctx: {
   client: Client['config']
   canMutate(): boolean
+  supportsEditor(provider: string): boolean
   getConfiguration(): ConfigSnapshot | undefined
   getLifecycle(): number
   isCurrent(token: number): boolean
@@ -789,7 +798,12 @@ export function createAccountRowMutations(ctx: {
     async selectPrimaryModel(row: ConfigAccount, model: string): Promise<void> {
       const config = ctx.getConfiguration()
       if (!ctx.canMutate() || !config) return
-      await runAccountModelSwitch({ ...shared(ctx.getLifecycle(), config.revision), account: row, model })
+      await runAccountModelSwitch({
+        ...shared(ctx.getLifecycle(), config.revision),
+        account: row,
+        model,
+        editor: ctx.supportsEditor(row.providerId),
+      })
     },
   }
 }

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import type { ConfigAccount, ConfigSnapshot } from '@agnes/protocol'
+import type { ConfigAccount, ConfigModel, ConfigProvider, ConfigSnapshot } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk/browser'
 import { createSettingsController } from '@agnes/web-admin/settings'
 import { setLocaleTranslator } from '@agnes/web-foundation/locale-bridge'
@@ -17,7 +17,7 @@ let window: Window | undefined
 let disposeMarkup: (() => void) | undefined
 afterEach(() => {
   for (const host of (window?.document.querySelectorAll(
-    '#config-accounts, #config-relay-guide, .agnes-ui-button-host, .agnes-ui-field-host',
+    '#config-accounts, #config-relay-guide, #config-account-model-manager, .agnes-ui-button-host, .agnes-ui-field-host',
   ) ?? []) as unknown as HTMLElement[])
     unmountRegion(host)
   disposeMarkup?.()
@@ -56,7 +56,7 @@ const OPENAI = {
 }
 async function setup(
   accounts: ConfigAccount[] = [account('work'), account('personal')],
-  providers = [OPENAI],
+  providers: ConfigProvider[] = [OPENAI],
 ) {
   window = new Window()
   window.document.write('<!doctype html><html><head></head><body><dialog id="config"></dialog></body></html>')
@@ -85,9 +85,11 @@ async function setup(
   }
   const config = {
     get: vi.fn(async () => snapshot),
-    providers: vi.fn(async () => ({ providers })),
+    providers: vi.fn<Client['config']['providers']>(async (options) => ({
+      providers: options?.modelEditor ? providers : providers.map(({ modelEditor, ...provider }) => provider),
+    })),
     test: vi.fn(async () => ({ verified: true, models: account('work').models })),
-    save: vi.fn(async () => snapshot),
+    save: vi.fn<Client['config']['save']>(async () => snapshot),
     account: vi.fn(
       async (): Promise<ConfigSnapshot> => ({ ...snapshot, revision: 5, defaultAccountId: 'personal' }),
     ),
@@ -711,6 +713,7 @@ it('edits a saved OpenAI-compatible account: its models are part of the draft, a
   )
   const saved = h.config.save.mock.calls.at(-1) as unknown as [Record<string, unknown>]
   expect(saved[0]).toMatchObject({ models: [{ ...model('a'), contextWindow: 1048576 }] })
+  expect(saved[0]).not.toHaveProperty('modelSelection')
   // A new address saves without a key; the backend decides whether a stored key may follow.
   await h.click('button[aria-label="编辑 relay"]')
   await vi.waitFor(() =>
@@ -729,6 +732,144 @@ it('edits a saved OpenAI-compatible account: its models are part of the draft, a
   expect(moved[0]).not.toHaveProperty('apiKey')
   h.controller.close()
 })
+
+it.each(['openai-compatible', 'deepseek'])(
+  'previews and saves only confirmed model selections for a modelEditor %s account',
+  async (providerId) => {
+    const compatible = providerId === 'openai-compatible'
+    const declaration: ConfigModel = {
+      id: 'chat',
+      name: 'Work chat',
+      contextWindow: 128000,
+      maxTokens: 8192,
+      thinkingEfforts: { high: 'intensive' },
+      defaultSettings: { thinking: 'high' },
+      input: ['text', 'image'],
+      inputUserOverride: true,
+      mediaCapabilities: ['image'],
+      mediaWire: 'chat-modalities',
+    }
+    // The snapshot includes projected capabilities and a historical budget that cannot be written back.
+    const configured: ConfigModel = {
+      ...declaration,
+      name: 'Saved chat',
+      reasoning: true,
+      thinkingLevelMap: { high: 'intensive' },
+      defaultSettings: { thinking: 'high', contextWindow: 64000 },
+    }
+    const row = { ...account('work'), providerId, model: configured.id, models: [configured] }
+    const h = await setup([row], [{ ...OPENAI, id: providerId, label: providerId, modelEditor: true }])
+    expect(h.config.providers).toHaveBeenCalledWith({ modelEditor: true })
+    h.doc.documentElement.lang = 'zh-CN'
+    await h.click('button[aria-label="编辑 work"]')
+    const manager = '#config-account-model-manager'
+    const rows = () =>
+      [...document.querySelectorAll<HTMLElement>(`${manager} [data-model-id]`)]
+        .map((el) => el.dataset.modelId)
+        .sort()
+    const options = () =>
+      [...document.querySelectorAll<HTMLOptionElement>('#config-model option')]
+        .map((el) => el.value)
+        .filter(Boolean)
+        .sort()
+    const clickAction = async (scope: string, label: string) => {
+      const button = await vi.waitFor(() => {
+        const action = [...document.querySelectorAll<HTMLButtonElement>(`${scope} button`)].find(
+          (el) => el.textContent?.trim() === label,
+        )
+        if (!action || action.disabled) throw new Error(`Missing enabled action ${label} in ${scope}`)
+        return action
+      })
+      button.click()
+    }
+    const edit = async (selector: string, value: string) => {
+      const field = await vi.waitFor(() => {
+        const el = document.querySelector<HTMLInputElement>(`${manager} ${selector}`)
+        if (!el || el.disabled || el.readOnly) throw new Error(`Missing editable field ${selector}`)
+        return el
+      })
+      // Dispatch a user edit through React's controlled input.
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set?.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await vi.waitFor(() => expect(rows()).toEqual(['chat']))
+    const add = `${manager} [data-testid="account-add-model"]`
+    if (compatible) {
+      await h.click(`${manager} [data-model-id="chat"] .account-model-toggle`)
+      await edit('[data-model-id="chat"] input[aria-label="显示名称"]', declaration.name)
+      await h.click(add)
+      await edit('input[aria-label="模型 ID"]:not([readonly])', 'Org/Manual')
+      expect(h.input('config-save').disabled).toBe(true)
+      await clickAction('.account-model-create', '添加到列表')
+    } else {
+      expect(h.doc.querySelector(add)).toBeNull()
+    }
+    const original = compatible ? ['Org/Manual', 'chat'] : ['chat']
+    await vi.waitFor(() => expect(options()).toEqual(original))
+    const extra = { id: 'extra', name: 'Extra', contextWindow: 32000, maxTokens: 4096 }
+    h.config.test.mockResolvedValue({
+      verified: true,
+      models: [{ id: 'chat', name: 'Upstream chat' }, extra, { id: 'unused', name: 'Unused' }],
+    })
+    const candidate = (id: string) => `.account-discovery-list input[value="${id}"]`
+    const preview = async () => {
+      await h.click(`${manager} [data-testid="compatible-fetch-models"]`)
+      await vi.waitFor(() => expect(document.querySelector(candidate('extra'))).not.toBeNull())
+      expect(h.config.test).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          providerId,
+          accountId: row.accountId,
+          baseUrl: row.baseUrl,
+          previewOnly: true,
+        }),
+      )
+      expect(document.querySelector<HTMLInputElement>(candidate('chat'))?.checked).toBe(true)
+      expect(document.querySelector<HTMLInputElement>(candidate('extra'))?.checked).toBe(false)
+      await h.click(candidate('extra'))
+      await vi.waitFor(() =>
+        expect(document.querySelector<HTMLInputElement>(candidate('extra'))?.checked).toBe(true),
+      )
+      expect(rows()).toEqual(original)
+      expect(options()).toEqual(original)
+    }
+    await preview()
+    await clickAction('[role="dialog"]', zhT('accounts.cancel'))
+    await vi.waitFor(() => expect(h.doc.querySelector('.account-discovery-list')).toBeNull())
+    expect(rows()).toEqual(original)
+    expect(options()).toEqual(original)
+    await preview()
+    await clickAction('[role="dialog"]', '更新列表')
+    const selected = [...original, extra.id].sort()
+    await vi.waitFor(() => expect(options()).toEqual(selected))
+    expect(rows()).toEqual(selected)
+    expect(h.input('config-model').value).toBe('chat')
+    expect(h.config.save).not.toHaveBeenCalled()
+    expect(h.onSaved).not.toHaveBeenCalled()
+    h.input('config-model').value = extra.id
+    h.input('config-model').dispatchEvent(new Event('change', { bubbles: true }))
+    await h.click('#config-save')
+    await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+    const saved = h.config.save.mock.calls.at(-1)?.[0]
+    expect(saved).toMatchObject({
+      providerId,
+      accountId: row.accountId,
+      expectedRevision: 4,
+      model: extra.id,
+    })
+    expect(saved?.modelSelection?.slice().sort()).toEqual(selected)
+    expect(saved?.defaultSettings).toBeUndefined()
+    if (compatible) {
+      expect(saved?.models).toHaveLength(selected.length)
+      expect(saved?.models).toEqual(
+        expect.arrayContaining([declaration, { id: 'Org/Manual', name: 'Org/Manual' }, extra]),
+      )
+    } else {
+      // Changing the catalogue selection alone must not turn inherited facts into explicit overrides.
+      expect(saved?.models ?? []).toEqual([])
+    }
+    h.controller.close()
+  },
+)
 
 it('saves explicit budget corrections for every selected relay model after shrinking', async () => {
   const models = ['a', 'b'].map((id) => ({

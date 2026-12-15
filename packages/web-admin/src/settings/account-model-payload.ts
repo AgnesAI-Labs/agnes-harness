@@ -1,0 +1,110 @@
+import type { ConfigAccount, ConfigModel, ConfigSaveInput } from '@agnes/protocol'
+import { COMPATIBLE_PROVIDER } from './account-tiles.js'
+
+export type AccountModelPayload = { modelSelection: string[]; models: ConfigModel[] }
+
+function identity(model: ConfigModel): ConfigModel {
+  return { id: model.id, name: model.name.trim() ? model.name : model.id }
+}
+
+/** Compatible accounts declare the whole selection. Never echo host-only catalogue facts or budgets. */
+function declaration(model: ConfigModel): ConfigModel {
+  const next = identity(model)
+  for (const key of ['contextWindow', 'maxTokens'] as const) {
+    if (model[key] !== undefined) next[key] = model[key]
+  }
+  if (model.limitsUserOverride) next.limitsUserOverride = true
+  if (model.input) next.input = model.input
+  if (model.inputUserOverride !== undefined) next.inputUserOverride = model.inputUserOverride
+  if (model.mediaCapabilities) next.mediaCapabilities = model.mediaCapabilities
+  if (model.mediaWire) next.mediaWire = model.mediaWire
+  const efforts = model.thinkingEfforts ?? model.thinkingLevelMap
+  if (efforts !== undefined) next.thinkingEfforts = efforts
+  if (model.defaultSettings?.thinking) next.defaultSettings = { thinking: model.defaultSettings.thinking }
+  return next
+}
+
+function differs(left: unknown, right: unknown) {
+  return JSON.stringify(left) !== JSON.stringify(right)
+}
+
+/** A catalogue selection is independent of preferences. An untouched projection must not pin a capability. */
+function override(model: ConfigModel, base: ConfigModel): ConfigModel | undefined {
+  const patch = identity(model)
+  let changed = patch.name !== base.name
+  for (const key of ['contextWindow', 'maxTokens'] as const) {
+    if (model[key] === base[key]) continue
+    // The wire format cannot clear an individual limit with null.
+    const value = model[key] ?? base[key]
+    if (value !== undefined) patch[key] = value
+    changed = true
+  }
+  if (model.thinkingEfforts !== undefined && differs(model.thinkingEfforts, base.thinkingEfforts)) {
+    patch.thinkingEfforts = model.thinkingEfforts
+    changed = true
+  }
+  const thinking = model.defaultSettings?.thinking
+  if (thinking !== base.defaultSettings?.thinking) {
+    patch.defaultSettings = thinking ? { thinking } : {}
+    changed = true
+  }
+  if (differs(model.input, base.input) || model.inputUserOverride !== base.inputUserOverride) {
+    patch.input = model.input ?? ['text']
+    patch.inputUserOverride = model.inputUserOverride ?? true
+    changed = true
+  }
+  if (differs(model.mediaCapabilities, base.mediaCapabilities) || model.mediaWire !== base.mediaWire) {
+    patch.mediaCapabilities = model.mediaCapabilities ?? []
+    if (model.mediaWire) patch.mediaWire = model.mediaWire
+    changed = true
+  }
+  return changed ? patch : undefined
+}
+
+export function accountModelPayload(
+  selected: readonly ConfigModel[],
+  compatible: boolean,
+  original: ReadonlyMap<string, ConfigModel> = new Map(),
+): AccountModelPayload {
+  const models: ConfigModel[] = []
+  for (const model of selected) {
+    const patch = compatible ? declaration(model) : override(model, original.get(model.id) ?? model)
+    if (patch) models.push(patch)
+  }
+  return { modelSelection: selected.map((model) => model.id), models }
+}
+
+// An older save path rejects reasoning declarations. Omit the entire preference so Host can
+// retain the existing map and its default, including the historical budget.
+export function legacyDeclaration(model: ConfigModel): ConfigModel {
+  if (model.thinkingEfforts === undefined) return model
+  const { thinkingEfforts, thinkingLevelMap, reasoning, defaultSettings, ...rest } = model
+  return rest
+}
+
+export function switchModelPayload(
+  account: ConfigAccount,
+  model: string,
+  expectedRevision: number,
+  editor: boolean,
+): ConfigSaveInput {
+  const compatible = account.providerId === COMPATIBLE_PROVIDER
+  const target = account.models.find((entry) => entry.id === model)
+  const defaultSettings =
+    compatible && target?.thinkingEfforts !== undefined ? undefined : target?.defaultSettings
+  return {
+    providerId: account.providerId,
+    accountId: account.accountId,
+    label: account.label,
+    ...(account.baseUrl ? { baseUrl: account.baseUrl } : {}),
+    model,
+    ...(account.networkTimeouts ? { networkTimeouts: account.networkTimeouts } : {}),
+    expectedRevision,
+    ...(editor
+      ? accountModelPayload(account.models, compatible)
+      : {
+          ...(compatible && account.models.length ? { models: account.models.map(legacyDeclaration) } : {}),
+          ...(defaultSettings ? { defaultSettings } : {}),
+        }),
+  }
+}

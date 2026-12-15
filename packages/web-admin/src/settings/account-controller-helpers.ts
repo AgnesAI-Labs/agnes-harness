@@ -291,6 +291,8 @@ export function syncAccountControlState(params: {
   accountStep: 'provider' | 'connection'
   hasSelectedAccount: boolean
   modelReady: boolean
+  manager?: boolean
+  adding?: boolean
   tested: ConfigTestResult | undefined
   tr: Translator
 }): void {
@@ -312,11 +314,11 @@ export function syncAccountControlState(params: {
     busy ||
     !endpointValid ||
     !params.tested?.models.length ||
-    (!oauthSelected && !params.tested.verified)
+    (!params.manager && !oauthSelected && !params.tested.verified)
   if (ui.thinking) ui.thinking.disabled = ui.models.disabled
   if (ui.contextWindow) ui.contextWindow.disabled = ui.models.disabled
   applySaveState(ui.save, {
-    unavailable: !connected || busy || !params.providerId || params.loadPhase === 'error',
+    unavailable: !connected || busy || !!params.adding || !params.providerId || params.loadPhase === 'error',
     step: params.accountStep,
     oauth: oauthSelected,
     oauthReady: params.modelReady,
@@ -546,7 +548,7 @@ export async function loadConfigurationBundle(
   client: Client['config'],
   tr: Translator,
 ): Promise<{ snapshot: ConfigSnapshot; providers: ConfigProvider[] }> {
-  const [snapshot, result] = await Promise.all([client.get(), client.providers()])
+  const [snapshot, result] = await Promise.all([client.get(), client.providers({ modelEditor: true })])
   return { snapshot, providers: normalizeProviders(result.providers, tr) }
 }
 
@@ -606,7 +608,7 @@ export function buildConfigSnapshotSignature(
     snapshot.revision,
     snapshot.defaultAccountId ?? '',
     snapshot.configured ? 1 : 0,
-    providers.map((p) => `${p.id}:${p.baseUrl}`).join(','),
+    providers.map((p) => `${p.id}:${p.baseUrl}:${!!p.modelEditor}`).join(','),
     (snapshot.accounts ?? [])
       .map((a) => `${a.accountId}:${a.enabled}:${a.model}:${a.label}:${a.baseUrl}:${a.credentialConfigured}`)
       .join(','),
