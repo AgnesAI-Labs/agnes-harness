@@ -100,9 +100,18 @@ export function ModelSelect<T extends ModelOption>({
       const path = event.composedPath()
       if (!busy && !path.includes(anchor) && menu.current && !path.includes(menu.current)) close(false)
     }
+    function onScroll(event: Event) {
+      // Only scrolling the field's ancestors dismisses it. List navigation and sibling panes are local.
+      const target = event.target
+      if (!busy && (target === doc || (target instanceof Element && target.contains(anchor)))) close(false)
+    }
     doc.addEventListener('pointerdown', outside, true)
-    return () => doc.removeEventListener('pointerdown', outside, true)
-  }, [anchor, busy, close])
+    if (!composer) doc.addEventListener('scroll', onScroll, true)
+    return () => {
+      doc.removeEventListener('pointerdown', outside, true)
+      doc.removeEventListener('scroll', onScroll, true)
+    }
+  }, [anchor, busy, close, composer])
   useLayoutEffect(() => {
     const list = listbox.current
     if (!list || !activeId) return
@@ -157,6 +166,7 @@ export function ModelSelect<T extends ModelOption>({
       aria-label={label}
       id={session ? 'model-picker-popover' : `${anchor.id}-popup`}
       className="model-picker model-picker-surface agh-popover"
+      data-field={!composer || undefined}
       data-detail={session?.detail}
       onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing) return

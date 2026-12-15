@@ -34,13 +34,17 @@ test('keeps model search and the selected row reachable below desktop chrome and
       root.flush()
 
       const form = createRegionRenderer(document.querySelector('dialog form'))
-      form.render(<ModelFieldSelect id="field" label="Model" defaultValue="first"
+      form.render(<>
+        <ModelFieldSelect id="short" label="Default model" defaultValue="a"
+          options={[{value: 'a', label: 'Example Flash'}, {value: 'b', label: 'Example Pro'}]}/>
+        <ModelFieldSelect id="field" label="Model" defaultValue="first"
         options={[
           {value: 'first', label: 'Alpha', modelId: 'shared'},
           {value: 'missing', label: 'Unavailable', modelId: 'shared', disabled: true},
           {value: 'second', label: 'Beta', modelId: 'shared'},
           ...options.map(({id}) => ({value: id, label: id}))
-        ]}/>)
+        ]}/>
+      </>)
       form.flush()
         `,
     },
@@ -167,12 +171,49 @@ test('keeps model search and the selected row reachable below desktop chrome and
   await expect(page.locator('#model')).toBeFocused()
 
   const dialog = page.locator('dialog')
+  await page.setViewportSize({ width: 1074, height: 746 })
+  await page.addStyleTag({
+    content: `
+      dialog { width: min(560px, 95vw); height: 380px; padding: 20px; }
+      form { width: 180px; margin-left: auto; height: 300px; overflow: auto; }
+      form::after { content: ''; display: block; height: 600px; }
+    `,
+  })
   await dialog.evaluate((el) => {
     if (el instanceof HTMLDialogElement) el.showModal()
   })
+  const short = dialog.locator('#short-trigger')
+  await short.click()
+  const scroller = dialog.locator('form')
+  await scroller.evaluate((el) => {
+    el.scrollTop = 20
+  })
+  await expect(menu).toBeHidden({ timeout: 1500 })
+  await expect(scroller).toHaveJSProperty('scrollTop', 20)
+  await scroller.evaluate((el) => {
+    el.scrollTop = 0
+  })
+  await short.click()
+  await expect(menu).toHaveCSS('width', '180px')
+  await expect(menu.getByRole('option').first()).toHaveCSS('height', '34px')
+  await page.keyboard.press('Escape')
   const fieldTrigger = dialog.locator('#field-trigger')
   await fieldTrigger.click()
+  await expect(menu).toHaveCSS('width', '360px')
+  const bounds = await dialog.boundingBox()
+  const popup = await menu.boundingBox()
+  const trigger = await fieldTrigger.boundingBox()
+  if (!bounds || !popup || !trigger) throw new Error('Missing settings menu')
+  expect(popup.x + popup.width).toBeCloseTo(trigger.x + trigger.width)
+  expect(popup.y + popup.height).toBeLessThanOrEqual(bounds.y + bounds.height)
+  await list.hover()
+  await page.mouse.wheel(0, 3000)
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  await page.mouse.wheel(0, 400)
+  await expect(menu).toBeVisible()
+  await expect(scroller).toHaveJSProperty('scrollTop', 0)
   await search.fill('shared')
+  await expect(menu).toHaveCSS('width', '360px')
   await expect(menu.getByRole('option')).toHaveCount(3)
   await expect(menu.getByRole('option').first()).toHaveAttribute('title', 'Alpha\nshared')
   await search.press('ArrowDown')
@@ -190,5 +231,15 @@ test('keeps model search and the selected row reachable below desktop chrome and
   await expect(fieldTrigger).toHaveText('Alpha')
   await fieldTrigger.press('b')
   await expect(search).toHaveValue('b')
+  await page.setViewportSize({ width: 320, height: 480 })
+  await expect
+    .poll(() =>
+      menu.evaluate((el) => {
+        const box = el.getBoundingClientRect()
+        const parent = el.closest('dialog')?.getBoundingClientRect()
+        return !!parent && box.left >= parent.left && box.right <= parent.right
+      }),
+    )
+    .toBe(true)
   await search.press('Escape')
 })

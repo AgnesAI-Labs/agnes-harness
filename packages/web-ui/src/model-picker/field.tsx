@@ -100,7 +100,7 @@ export function ModelTrigger({ field, label }: { field: HTMLSelectElement; label
       <Button
         ref={ref}
         id={id}
-        className="select-picker-trigger"
+        className="select-picker-trigger model-field-trigger"
         appearance="ghost"
         htmlType="button"
         role="combobox"
