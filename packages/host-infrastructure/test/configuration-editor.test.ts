@@ -359,6 +359,57 @@ it('retains static catalogue edits without admitting an unreviewed id', async ()
 const unchanged = { removedModelIds: [], preserveModelSelection: true as const }
 const preview = { ...dynamic, previewOnly: true, includeRetainedModels: true } as const
 
+it.each(['offline', 'partial'])('keeps static account edits local when the catalogue is %s', async (mode) => {
+  const home = await mkdtemp(join(tmpdir(), 'account-static-'))
+  roots.push(home)
+  const entry = getApiKeyProvider('openai')
+  if (!entry) throw new Error('Missing provider')
+  const [first, second] = (await entry.createAdapter()).models(entry.route)
+  if (!first || !second) throw new Error('Missing catalogue')
+  const ids = [first.id, second.id]
+  const request = vi.fn(async () => Response.json({ data: ids.map((id) => ({ id })) }))
+  const open = () => createConfigurationService({ home, profile: 'test', request })
+  const svc = open()
+  const account = { providerId: entry.id, accountId: 'work', model: first.id }
+  const patch = { ...custom, id: second.id }
+  const before = await svc.save({ ...account, apiKey: 'fixture', modelSelection: ids, models: [patch] })
+  request.mockClear()
+  if (mode === 'offline') request.mockRejectedValue(new Error('offline'))
+  else request.mockImplementation(async () => Response.json({ data: [{ id: first.id }] }))
+  const edit = { ...account, ...unchanged, modelSelection: ids, models: [], label: 'Edited' }
+  const renamed = await svc.save({ ...edit, expectedRevision: before.revision })
+  expect(renamed.accounts?.[0]).toMatchObject({ label: 'Edited', models: before.accounts?.[0]?.models })
+  const networkTimeouts = { requestMs: 90000 }
+  const saved = await open().save({ ...edit, networkTimeouts, expectedRevision: renamed.revision })
+  const cold = open()
+  expect(await cold.get()).toEqual(saved)
+  expect(saved.accounts?.[0]).toMatchObject({ networkTimeouts, models: before.accounts?.[0]?.models })
+  expect(
+    (await cold.profileInput()).provider?.routes?.[0]?.models?.find((m) => m.id === second.id),
+  ).toMatchObject({
+    name: patch.name,
+    thinkingLevelMap: mapping,
+  })
+  expect(request).not.toHaveBeenCalled()
+  await expect(cold.save({ ...edit, expectedRevision: before.revision })).rejects.toMatchObject({
+    code: 'CONFIG_REVISION_CONFLICT',
+  })
+  for (const change of [
+    { modelSelection: [first.id, 'invented'] },
+    { modelSelection: [first.id, first.id] },
+    { model: second.id },
+    { modelSelection: [first.id], removedModelIds: [second.id] },
+    { apiKey: 'changed' },
+    { models: [{ id: second.id, name: 'Updated' }] },
+    { modelLimitResets: [{ id: second.id, field: 'maxTokens' as const }] },
+  ]) {
+    await expect(cold.save({ ...edit, label: 'Another', ...change })).rejects.toMatchObject({
+      code: expect.stringMatching(/^CONFIG_(INVALID_INPUT|MODEL_UNAVAILABLE|TEST_FAILED)$/),
+    })
+  }
+  expect(await cold.get()).toEqual(saved)
+})
+
 it.each(['openai', 'anthropic'])(
   'restores the saved %s selection only on a matching preview',
   async (providerId) => {

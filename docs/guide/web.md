@@ -193,7 +193,16 @@ Edit an account in **Settings → Models & accounts**. The connection section sh
 
 After a successful fetch, **Not in the latest list** shows selected models missing from the results. They stay checked. Select all and Deselect all apply only to the matching models above that group. To remove a missing model, uncheck it individually, choose **Update list**, confirm the removal and save the account. OpenAI-compatible accounts can keep using manually added IDs if the provider accepts them.
 
-Built-in DeepSeek and Agnes AI accounts retain missing choices and settings. Once the service confirms a model is missing, new requests cannot use it. Fetch and save on the same connection when the model returns. Explicitly removed models stay unselected. Accounts that follow the provider's list continue to do so after edits to the account name, timeouts or model preferences. Adding or removing a model switches to a fixed selection.
+If you re-enter the saved API key, use **Fetch models**. After the service verifies the same account, address and key, the editor restores the draft and checks your previous choices. Changing the address or key starts a separate draft.
+
+| Account | Model source | Editing the account name or timeouts |
+| --- | --- | --- |
+| Built-in catalogue, such as OpenAI or Anthropic | Models supported by the app and listed by the provider | With the connection, default model, selection and preferences unchanged, the editor reuses the saved models even if the listing is offline. |
+| DeepSeek or Agnes AI | Live provider catalogue | The service checks current availability. A temporary listing failure can use the last installed catalogue. An account that follows the provider continues to do so. |
+| OpenAI-compatible endpoint | Selected and manually entered IDs | The account keeps its declared models, including manual IDs absent from the listing. |
+| Subscription, such as Copilot | Models included in the subscription | The subscription limits which models the account can use. |
+
+DeepSeek and Agnes AI keep missing choices and preferences. Once the service confirms a model is missing, new requests cannot use it. Fetch and save on the same connection when the model returns. Editing model preferences preserves automatic discovery. Adding or removing a model fixes the selection, and explicitly removed models stay unselected.
 
 Older servers use the previous editor. Back up the complete configuration and credentials before downgrading. An older program may show the entire catalogue. Saving again in that version can discard newer model selections and reasoning mappings.
 

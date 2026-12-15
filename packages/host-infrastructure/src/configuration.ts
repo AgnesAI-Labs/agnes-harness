@@ -91,6 +91,7 @@ import {
 } from './configuration-endpoint.js'
 import { ConfigurationError, type ConfigurationErrorCode } from './configuration-error.js'
 import {
+  catalogueEditPolicy,
   copyPreferences,
   prepareModels,
   previewRetained,
@@ -962,17 +963,6 @@ export function createConfigurationService(
       await persistState(next)
       return snapshot(next)
     }
-    const labelOnlyUpdate =
-      !!existing &&
-      parsed.apiKey === undefined &&
-      input.enabled === undefined &&
-      input.makeDefault === undefined &&
-      existing.id === parsed.entry.id &&
-      existing.baseUrl === baseUrl &&
-      existing.model === parsed.model &&
-      existing.label !== label &&
-      input.modelSelection === undefined &&
-      parsed.models === undefined
     const probe = {
       providerId: entry.id,
       accountId: id,
@@ -987,6 +977,14 @@ export function createConfigurationService(
     )
     const prior = sameConnection ? existing : undefined
     const isDynamic = dynamicChat(entry, oauthEntry ? 'oauth' : 'api-key')
+    const source = oauthEntry
+      ? 'subscription'
+      : compatible.isCompatibleEntry(entry)
+        ? 'declared'
+        : isDynamic
+          ? 'dynamic'
+          : 'static'
+    const policy = catalogueEditPolicy(input, prior, source)
     const visibleIds =
       input.modelSelection &&
       prior &&
@@ -999,54 +997,44 @@ export function createConfigurationService(
           )
         : undefined
     const reset = resetInputOverrides(parsed.models)
-    const subscription = oauthEntry && !labelOnlyUpdate ? await subscriptionProbe(existing, reset) : undefined
-    const result = labelOnlyUpdate
-      ? {
-          models:
-            existing.enabled && dynamicChat(entry, existing.authType)
-              ? await installedModels(existing, revision)
-              : structuredClone(existing.models),
-          verified: true,
-        }
-      : compatible.isCompatibleEntry(entry) && parsed.models !== undefined
+    const subscription =
+      oauthEntry && policy !== 'legacy-rename' ? await subscriptionProbe(existing, reset) : undefined
+    const result =
+      prior && (policy === 'legacy-rename' || policy === 'reuse-saved')
         ? {
-            models: chatModels.compatibleModels(entry, baseUrl, parsed.models, input, prior?.models),
+            models: prior.enabled && isDynamic ? await installedModels(prior, revision) : prior.models,
             verified: true,
           }
-        : subscription
-          ? { models: subscription.models, verified: true }
-          : await test(
-              isDynamic && prior?.model === parsed.model ? probe : { ...probe, model: parsed.model },
-              undefined,
-              reset,
-              input.modelSelection ? 'editor' : 'save',
-            )
-    if (compatible.isCompatibleEntry(entry) && parsed.models !== undefined)
+        : source === 'declared' && parsed.models !== undefined
+          ? {
+              models: chatModels.compatibleModels(entry, baseUrl, parsed.models, input, prior?.models),
+              verified: true,
+            }
+          : subscription
+            ? { models: subscription.models, verified: true }
+            : await test(
+                isDynamic && prior?.model === parsed.model ? probe : { ...probe, model: parsed.model },
+                undefined,
+                reset,
+                input.modelSelection ? 'editor' : 'save',
+              )
+    if (source === 'declared' && parsed.models !== undefined)
       result.models = await compatible.reconcileDeclaredInputs(result.models, reset, () =>
         test(probe, undefined, reset, 'save'),
       )
-    // A transient listing failure must not block an account-only edit. A failed
-    // probe returns the last installed models, never an unverified new listing.
-    const metadataOnly =
-      isDynamic &&
-      prior?.model === parsed.model &&
-      input.preserveModelSelection &&
-      Array.isArray(input.models) &&
-      !input.models.length &&
-      !input.modelLimitResets &&
-      !parsed.apiKey &&
-      input.enabled === undefined &&
-      input.makeDefault === undefined
-    if (!result.verified && !metadataOnly) throw new ConfigurationError('CONFIG_TEST_FAILED')
+    if (!result.verified && policy !== 'allow-installed') throw new ConfigurationError('CONFIG_TEST_FAILED')
     const liveIds = new Set(result.models.map((m) => m.id))
-    const prepared = prepareModels(
-      input,
-      result.models,
-      compatible.declaresModels(entry),
-      isDynamic && prior ? withBoundChoices(prior, current?.modelSlots) : prior,
-      visibleIds,
-      isDynamic,
-    )
+    const prepared =
+      policy === 'reuse-saved' && prior
+        ? prior
+        : prepareModels(
+            input,
+            result.models,
+            source === 'declared',
+            isDynamic && prior ? withBoundChoices(prior, current?.modelSlots) : prior,
+            visibleIds,
+            isDynamic,
+          )
     result.models = prepared.models
     if (existing && current?.modelSlots)
       requireBoundModels(

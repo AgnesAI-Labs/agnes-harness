@@ -7,6 +7,7 @@ import {
   supportsModelSettings,
 } from './configuration-models.js'
 import { parseModel } from './configuration-request.js'
+import type { StoredAccount } from './configuration-state.js'
 
 type Preferences = { modelSelection?: string[]; modelOverrides?: ConfigModel[] }
 type Account = Preferences & { model: string; models: ConfigModel[] }
@@ -94,6 +95,45 @@ export function requireBoundModels(
     if (!next.some((row) => row.route === target.route && row.models.some((m) => m.id === target.model)))
       throw unavailable()
   }
+}
+
+// Decide how to obtain model facts before probing. Only a matched connection
+// can supply prior state. An unchanged-membership flag alone is not proof.
+export function catalogueEditPolicy(
+  input: ConfigSaveInput,
+  prior: StoredAccount | undefined,
+  source: 'static' | 'dynamic' | 'declared' | 'subscription',
+) {
+  if (
+    !prior ||
+    input.apiKey !== undefined ||
+    input.enabled !== undefined ||
+    input.makeDefault !== undefined ||
+    input.model !== prior.model
+  )
+    return 'probe'
+  const renamed = input.label !== undefined && input.label !== prior.label
+  if (input.modelSelection === undefined && input.models === undefined && renamed) return 'legacy-rename'
+  if (
+    !input.preserveModelSelection ||
+    !input.modelSelection ||
+    !Array.isArray(input.models) ||
+    input.models.length ||
+    input.modelLimitResets ||
+    input.defaultSettings !== undefined
+  )
+    return 'probe'
+
+  // Live membership may change independently of the draft. Validate it against
+  // the installed catalogue and its snapshots even during an account edit.
+  if (source === 'dynamic') return 'allow-installed'
+  if (source !== 'static' || (!renamed && input.networkTimeouts === undefined)) return 'probe'
+  const ids = new Set(input.modelSelection)
+  return ids.size === input.modelSelection.length &&
+    ids.size === prior.models.length &&
+    prior.models.every((model) => ids.has(model.id))
+    ? 'reuse-saved'
+    : 'probe'
 }
 
 function checkSelection(
