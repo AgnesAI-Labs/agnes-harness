@@ -1,5 +1,13 @@
 import type { ConfigModel, ConfigTestResult } from '@agnes/protocol'
-import { Button, ExpandTrack, Icon, IconButton, SearchBar, SettingsTag } from '@agnes/web-ui'
+import {
+  Button,
+  contextBudgetLabel,
+  ExpandTrack,
+  Icon,
+  IconButton,
+  SearchBar,
+  SettingsTag,
+} from '@agnes/web-ui'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ModelEditor, modelEditorError } from './model-editor.js'
 import {
@@ -19,12 +27,6 @@ type ManagerProps = {
   discover: () => Promise<ConfigTestResult>
   onAddingChange: (adding: boolean) => void
   focusError?: { id: string }
-}
-
-function capacity(value: number | undefined) {
-  if (!value) return '—'
-  if (value % 1_000_000 === 0) return `${value / 1_000_000}M`
-  return value % 1000 === 0 ? `${value / 1000}K` : String(value)
 }
 
 function addError(model: ConfigModel, models: readonly ConfigModel[]) {
@@ -91,6 +93,7 @@ type RowProps = {
 function ModelRow({ model, initial, expanded, isDefault, disabled, onToggle, onRemove, onEdit }: RowProps) {
   const panel = useId()
   const title = modelTitle(model)
+  const { contextWindow } = model
   const error = modelEditorError(model)
   const edited = initial !== model && JSON.stringify(initial) !== JSON.stringify(model)
   return (
@@ -114,7 +117,16 @@ function ModelRow({ model, initial, expanded, isDefault, disabled, onToggle, onR
               !
             </span>
           )}
-          <small className="account-model-capacity">{capacity(model.contextWindow)}</small>
+          <small
+            className="account-model-capacity"
+            title={
+              contextWindow
+                ? `${contextWindow.toLocaleString('en-US')} ${modelText('Token', 'tokens')}`
+                : undefined
+            }
+          >
+            {contextWindow ? contextBudgetLabel(contextWindow) : '—'}
+          </small>
         </Button>
         <IconButton
           name="trash-2"

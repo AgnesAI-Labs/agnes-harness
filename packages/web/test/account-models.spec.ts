@@ -24,7 +24,7 @@ test('edits account models inline and confirms discovery inside the settings dia
         const id = 'openai-compatible'
         const baseUrl = 'https://work.example/v1'
         const ids = ['alpha', ...Array.from({length:10}, (_, i) => 'demo-' + i), 'beta']
-        const models = ids.map(id => ({id, name:id, contextWindow:32000, maxTokens:4096}))
+        const models = ids.map(id => ({id, name:id, contextWindow:1048576, maxTokens:393216}))
         const account = {
           accountId:'work', label:'work', providerId:id, route:'account-work', baseUrl,
           model:'alpha', models, enabled:true, credentialConfigured:true, authType:'api-key'
@@ -105,6 +105,10 @@ test('edits account models inline and confirms discovery inside the settings dia
   await modal.getByRole('button', { name: '更新列表' }).click()
   await expect(manager.locator('[data-model-id=new]')).toBeVisible()
   const toggle = (id: string) => manager.locator(`[data-model-id="${id}"] .account-model-toggle`)
+  const capacity = toggle('alpha').locator('.account-model-capacity')
+  await expect(capacity).toHaveText('1M')
+  await capacity.hover()
+  await expect(capacity).toHaveAttribute('title', '1,048,576 Token')
   const area = page.locator('.config-detail-grid')
   const scrollTop = () => area.evaluate((node) => node.scrollTop)
   const settle = () =>
@@ -120,6 +124,9 @@ test('edits account models inline and confirms discovery inside the settings dia
   await toggle('alpha').click()
   await settle()
   expect(await scrollTop()).toBe(start)
+  const editor = manager.locator('[data-model-id="alpha"]')
+  await expect(editor.getByLabel('上下文窗口')).toHaveValue('1048576')
+  await expect(editor.getByLabel('最大输出 Token')).toHaveValue('393216')
 
   // Sample the real CSS transition at a fixed point, independent of frame rate on CI.
   const motion = await toggle('beta').evaluate(async (button) => {
