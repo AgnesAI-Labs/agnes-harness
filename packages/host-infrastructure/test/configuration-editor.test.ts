@@ -114,6 +114,16 @@ it('keeps explicit dynamic selections and preferences through refresh, restart a
   expect((await open().profileInput()).provider?.routes?.[0]?.models).toMatchObject([
     { ...chat, reasoning: true, thinkingLevelMap: mapping },
   ])
+  const reset = { id: 'chat', field: 'maxTokens' as const }
+  await expect(
+    cold.save({ ...account, modelSelection: ['chat'], modelLimitResets: [reset], models: [custom] }),
+  ).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
+  data[0] = { id: 'chat', context_window: 64000, max_output_tokens: 7200 }
+  await cold.save({ ...account, modelSelection: ['chat'], modelLimitResets: [reset] })
+  expect((await open().get()).accounts?.[0]?.models[0]).toMatchObject({
+    contextWindow: 32000,
+    maxTokens: 7200,
+  })
   await expect(cold.save({ ...account, modelSelection: ['chat', 'invented'] })).rejects.toMatchObject({
     code: 'CONFIG_MODEL_UNAVAILABLE',
   })

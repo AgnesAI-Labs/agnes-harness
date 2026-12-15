@@ -48,6 +48,7 @@ export function parseSaveInput(
         'model',
         'models',
         'modelSelection',
+        'modelLimitResets',
         'credentialRef',
         'expectedRevision',
         'accountId',
@@ -65,13 +66,20 @@ export function parseSaveInput(
     ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
     ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
   })
-  // Compatible accounts declare models; catalogue accounts may only override known models
-  // through input-only rows. Credential references remain exclusive to payload accounts.
+  // Only payload accounts accept credential references.
   if (!isPayloadOnlyEntry(parsed.entry) && input.credentialRef)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
   if (
     input.modelSelection !== undefined &&
     (isPayloadOnlyEntry(parsed.entry) || !Array.isArray(input.modelSelection))
+  )
+    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  if (
+    input.modelLimitResets !== undefined &&
+    (!input.modelSelection ||
+      !Array.isArray(input.modelLimitResets) ||
+      !input.modelLimitResets.length ||
+      input.modelLimitResets.length > 8192)
   )
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
   if (input.networkTimeouts !== undefined) checkedNetworkTimeouts(input.networkTimeouts)

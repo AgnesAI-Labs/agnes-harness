@@ -3026,6 +3026,7 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       { providerId: 'openai', model: 'm', expectedRevision: -1 },
       { providerId: 'openai', model: 'm', expectedRevision: 1.1 },
       { providerId: 'openai', model: 'm', modelSelection: [] },
+      { providerId: 'openai', model: 'm', modelLimitResets: [{ id: 'm', field: 'name' }] },
       { providerId: 'openai', model: 'm', modelSelection: ['m', 'm'] },
       { providerId: 'openai' },
       { providerId: 'openai', model: 'm', credentialRef: 'not-a-secret-ref' },

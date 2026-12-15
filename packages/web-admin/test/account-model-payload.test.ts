@@ -38,9 +38,11 @@ it('sends only edited catalogue fields and explicit clears, leaving inherited va
   const automatic = { ...original }
   delete automatic.mediaWire
   delete automatic.maxTokens
-  expect(payload(automatic).models).toEqual([
-    { id: original.id, name: original.name, mediaCapabilities: ['image'], maxTokens: original.maxTokens },
-  ])
+  expect(payload(automatic)).toEqual({
+    modelSelection: [other.id, original.id],
+    models: [{ id: original.id, name: original.name, mediaCapabilities: ['image'] }],
+    modelLimitResets: [{ id: original.id, field: 'maxTokens' }],
+  })
 })
 
 it('projects compatible discovery maps and preserves explicit overrides when switching the default', () => {

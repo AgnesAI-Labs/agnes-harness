@@ -97,7 +97,8 @@ function checkSelection(
   if (selected.size !== selection.length || !selected.has(input.model)) throw invalid()
   const offered = new Set(models.map((m) => m.id))
   if (selection.some((id) => !offered.has(id))) throw unavailable()
-  if (declared && (!input.models || models.length !== selection.length)) throw invalid()
+  if (declared && (input.modelLimitResets || !input.models || models.length !== selection.length))
+    throw invalid()
   for (const target of Object.values(slots ?? {})) {
     if (existing && target && target.route === existing.route && !selected.has(target.model))
       throw unavailable()
@@ -160,6 +161,22 @@ export function prepareModels(
   }
   const overrides = new Map(existing?.modelOverrides?.map((m) => [m.id, m]))
   const patches = new Map(input.models?.map((m) => [m.id, m]))
+  // Apply clears to sparse overrides before projecting the freshly probed limits.
+  for (const reset of input.modelLimitResets ?? []) {
+    if (
+      !reset ||
+      Object.keys(reset).length !== 2 ||
+      !selected.has(reset.id) ||
+      (reset.field !== 'contextWindow' && reset.field !== 'maxTokens') ||
+      patches.get(reset.id)?.[reset.field] !== undefined
+    )
+      throw invalid()
+    const previous = overrides.get(reset.id)
+    if (!previous) continue
+    const remaining = { ...previous }
+    delete remaining[reset.field]
+    overrides.set(reset.id, remaining)
+  }
   const updated = models
     .filter((m) => selected.has(m.id))
     .map((model) => {

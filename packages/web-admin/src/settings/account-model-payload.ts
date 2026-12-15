@@ -1,7 +1,10 @@
 import type { ConfigAccount, ConfigModel, ConfigSaveInput } from '@agnes/protocol'
 import { COMPATIBLE_PROVIDER } from './account-tiles.js'
 
-export type AccountModelPayload = { modelSelection: string[]; models: ConfigModel[] }
+export type AccountModelPayload = Pick<ConfigSaveInput, 'modelLimitResets'> & {
+  modelSelection: string[]
+  models: ConfigModel[]
+}
 
 function identity(model: ConfigModel): ConfigModel {
   return { id: model.id, name: model.name.trim() ? model.name : model.id }
@@ -14,6 +17,7 @@ function declaration(model: ConfigModel): ConfigModel {
     if (model[key] !== undefined) next[key] = model[key]
   }
   if (model.limitsUserOverride) next.limitsUserOverride = true
+  if (model.cost) next.cost = model.cost
   if (model.input) next.input = model.input
   if (model.inputUserOverride !== undefined) next.inputUserOverride = model.inputUserOverride
   if (model.mediaCapabilities) next.mediaCapabilities = model.mediaCapabilities
@@ -33,10 +37,8 @@ function override(model: ConfigModel, base: ConfigModel): ConfigModel | undefine
   const patch = identity(model)
   let changed = patch.name !== base.name
   for (const key of ['contextWindow', 'maxTokens'] as const) {
-    if (model[key] === base[key]) continue
-    // The wire format cannot clear an individual limit with null.
-    const value = model[key] ?? base[key]
-    if (value !== undefined) patch[key] = value
+    if (model[key] === undefined || model[key] === base[key]) continue
+    patch[key] = model[key]
     changed = true
   }
   if (model.thinkingEfforts !== undefined && differs(model.thinkingEfforts, base.thinkingEfforts)) {
@@ -67,11 +69,22 @@ export function accountModelPayload(
   original: ReadonlyMap<string, ConfigModel> = new Map(),
 ): AccountModelPayload {
   const models: ConfigModel[] = []
+  const modelLimitResets: NonNullable<ConfigSaveInput['modelLimitResets']> = []
   for (const model of selected) {
-    const patch = compatible ? declaration(model) : override(model, original.get(model.id) ?? model)
+    const base = original.get(model.id) ?? model
+    if (!compatible) {
+      for (const field of ['contextWindow', 'maxTokens'] as const)
+        if (base[field] !== undefined && model[field] === undefined)
+          modelLimitResets.push({ id: model.id, field })
+    }
+    const patch = compatible ? declaration(model) : override(model, base)
     if (patch) models.push(patch)
   }
-  return { modelSelection: selected.map((model) => model.id), models }
+  return {
+    modelSelection: selected.map((model) => model.id),
+    models,
+    ...(modelLimitResets.length ? { modelLimitResets } : {}),
+  }
 }
 
 // An older save path rejects reasoning declarations. Omit the entire preference so Host can

@@ -7755,6 +7755,21 @@
       "additionalProperties": false,
       "required": ["providerId", "model"],
       "properties": {
+        "modelLimitResets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "field"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "field": { "enum": ["contextWindow", "maxTokens"] }
+            }
+          },
+          "minItems": 1,
+          "maxItems": 8192,
+          "description": "Clear individual catalogue limits for selected models so the current provider value applies. Requires modelSelection."
+        },
         "modelSelection": {
           "type": "array",
           "items": { "type": "string", "minLength": 1, "maxLength": 256 },
