@@ -80,6 +80,11 @@ it('persists multiple accounts through the real SDK, config RPC and Host with a 
     const preview = await client.config.test({ ...probe, previewOnly: true })
     expect(preview.models.map((m) => m.id)).toEqual([model])
     expect(preview).not.toHaveProperty('retainedModels')
+    const discover = { ...probe, previewOnly: true, includeRetainedModels: true } as const
+    expect((await client.config.test({ ...discover, apiKey: 'work-key' })).retainedModels).toEqual([])
+    expect(await client.config.test({ ...discover, apiKey: 'other-key' })).not.toHaveProperty(
+      'retainedModels',
+    )
     expect(applied).toEqual([1, 2, 3])
     const patch = {
       id: model,

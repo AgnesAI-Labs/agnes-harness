@@ -359,6 +359,35 @@ it('retains static catalogue edits without admitting an unreviewed id', async ()
 const unchanged = { removedModelIds: [], preserveModelSelection: true as const }
 const preview = { ...dynamic, previewOnly: true, includeRetainedModels: true } as const
 
+it.each(['openai', 'anthropic'])(
+  'restores the saved %s selection only on a matching preview',
+  async (providerId) => {
+    const { open, data } = await setup()
+    const entry = getApiKeyProvider(providerId)
+    if (!entry) throw new Error('Missing provider')
+    const [first, second] = (await entry.createAdapter()).models(entry.route)
+    if (!first || !second) throw new Error('Missing catalogue')
+    const ids = [first.id, second.id]
+    data.splice(0, data.length, ...ids.map((id) => ({ id })))
+    const svc = open()
+    const account = { providerId, accountId: 'work', model: first.id, apiKey: 'fixture' }
+    await svc.save({ ...account, modelSelection: ids, models: [] })
+    const request = { ...preview, ...account }
+    expect((await svc.test(request)).retainedModels).toEqual([])
+    expect(await svc.test({ ...account, previewOnly: true })).not.toHaveProperty('retainedModels')
+    expect(await svc.test({ ...request, apiKey: 'changed' })).not.toHaveProperty('retainedModels')
+    data.pop()
+    expect((await svc.test(request)).retainedModels?.map((m) => m.id)).toEqual([second.id])
+    data.pop()
+    expect(await svc.test(request)).not.toHaveProperty('retainedModels')
+    data.push(...ids.map((id) => ({ id })))
+    await svc.save({ ...account, modelSelection: [first.id], removedModelIds: [second.id], models: [] })
+    const cold = open()
+    expect((await cold.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual([first.id])
+    expect((await cold.profileInput()).provider?.routes?.[0]?.models?.map((m) => m.id)).toEqual([first.id])
+  },
+)
+
 it.each(['fast', 'verifier'] as const)(
   'retains an absent %s model without serving it or allowing its removal',
   async (slot) => {

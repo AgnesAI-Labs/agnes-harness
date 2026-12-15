@@ -810,24 +810,39 @@ export function createConfigurationService(
         },
         { request, signal: callerSignal ?? new AbortController().signal, readCredential, list },
       )
-    if (compatible.isCompatibleEntry(parsed.entry))
-      return chatModels.testCompatibleAccount(
-        {
-          entry: parsed.entry,
-          baseUrl,
-          apiKey: parsed.apiKey,
-          row,
-          preview: mode === 'preview',
-          includeRetainedModels: input.includeRetainedModels === true,
-        },
-        { list, readCredential, catalogFacts },
-      )
     const { storedCredential, sameConnection } = await catalogueConnection(
       row,
       baseUrl,
       parsed.apiKey,
       readCredential,
     )
+    const savedKey =
+      storedCredential?.kind === 'api-key' && storedCredential.provider === parsed.entry.id
+        ? storedCredential.value
+        : undefined
+    // All API-key listings confirm the same saved connection in the same way.
+    const matched = sameConnection && savedKey !== undefined ? accountRow : undefined
+    const preview = (result: ConfigTestResult, published?: () => Set<string> | undefined) =>
+      input.includeRetainedModels && matched
+        ? previewRetained(
+            result,
+            published ? withBoundChoices(matched, state?.modelSlots) : matched,
+            published?.(),
+          )
+        : result
+    if (compatible.isCompatibleEntry(parsed.entry))
+      return preview(
+        await chatModels.testCompatibleAccount(
+          {
+            entry: parsed.entry,
+            baseUrl,
+            apiKey: parsed.apiKey ?? (savedKey === compatible.KEYLESS_CREDENTIAL ? undefined : savedKey),
+            saved: matched ? row?.models : undefined,
+            preview: mode === 'preview',
+          },
+          { list, catalogFacts },
+        ),
+      )
     if (row?.authType === 'oauth' && parsed.apiKey === undefined) {
       if (!isSubscriptionCredential(storedCredential, row.id)) return { models: [], verified: false }
       const probe = await subscriptionProbe(row, reset, callerSignal)
@@ -841,16 +856,9 @@ export function createConfigurationService(
       (await staticCatalogue(parsed.entry)).records,
       sameConnection ? row?.models : undefined,
     )
-    if (
-      parsed.apiKey === undefined &&
-      (storedCredential === null ||
-        storedCredential.kind !== 'api-key' ||
-        storedCredential.provider !== parsed.entry.id ||
-        !isUsableCredential(storedCredential.value))
-    )
+    const key = parsed.apiKey ?? savedKey
+    if (key === undefined || (parsed.apiKey === undefined && !isUsableCredential(key)))
       return { models: dynamicChat(parsed.entry, 'api-key') ? [] : models, verified: false }
-    const key = parsed.apiKey ?? (storedCredential?.kind === 'api-key' ? storedCredential.value : undefined)
-    if (key === undefined) return { models, verified: false }
     if (dynamicChat(parsed.entry, 'api-key')) {
       const scope = {
         provider: parsed.entry.id,
@@ -870,17 +878,11 @@ export function createConfigurationService(
         revision: async () => (await loadState())?.revision ?? 0,
         list: () => list(parsed.entry.api, baseUrl, key),
       })
-      return input.includeRetainedModels && sameConnection && accountRow
-        ? previewRetained(
-            result,
-            withBoundChoices(accountRow, state?.modelSlots),
-            dynamic.publishedIds(scope),
-          )
-        : result
+      return preview(result, () => dynamic.publishedIds(scope))
     }
     const probed = await list(parsed.entry.api, baseUrl, key)
     if (!('ids' in probed)) return { models, verified: false, catalogueError: probed.failure }
-    return staticListing(probed, models, baseUrl === parsed.entry.baseUrl)
+    return preview(staticListing(probed, models, baseUrl === parsed.entry.baseUrl))
   }
 
   const installedModels = (row: StoredAccount, revision: number) =>

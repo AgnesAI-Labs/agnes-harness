@@ -972,12 +972,15 @@ it.each([
   },
 )
 
-it.each(['keep', 'remove', 'rotate'])(
-  'reconciles a DeepSeek key preview before saving (%s)',
-  async (action) => {
+const keyPreviews = ['deepseek', 'agnes-ai', 'openai', 'anthropic'].flatMap((providerId) =>
+  ['keep', 'remove', 'rotate'].map((action) => ({ providerId, action })),
+)
+it.each(keyPreviews)(
+  'reconciles a $providerId key preview before saving ($action)',
+  async ({ providerId, action }) => {
     const row = {
       ...account('work'),
-      providerId: 'deepseek',
+      providerId,
       models: [
         { id: 'm', name: 'Primary' },
         { id: 'other', name: 'Secondary' },
