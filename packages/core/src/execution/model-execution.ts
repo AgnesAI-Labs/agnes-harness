@@ -540,25 +540,17 @@ export class ModelExecution {
     ]
   }
 
-  /** Tool calls and their spend commit together. The preceding ledger row still describes
-   * the previous inference when Core reserves the replies for this completed request. */
-  receiptWindow(window?: { input: number; limit: number }) {
-    const { headerSeq, intentSeq } = this.input
+  withinWindow(window?: { input: number; limit: number }): boolean {
     const tokens = this.usage?.tokens
-    if (!window || !headerSeq || !tokens || this.outcome !== 'ok') return
+    if (!window || !tokens || this.outcome !== 'ok') return false
     const input = tokens.input + tokens.cacheRead + tokens.cacheWrite
-    if (input <= 0) return
-    return {
-      header: headerSeq,
-      intent: intentSeq,
-      limit: window.limit,
-      total: Math.max(window.input, input) + tokens.output,
-      withinLimits:
-        this.dispatched &&
-        input <= window.limit &&
-        tokens.output > 0 &&
-        tokens.output <= (this.input.wire.sampling?.maxTokens ?? 0),
-    }
+    return (
+      this.dispatched &&
+      input > 0 &&
+      input <= window.limit &&
+      tokens.output > 0 &&
+      tokens.output <= (this.input.wire.sampling?.maxTokens ?? 0)
+    )
   }
 
   rows(outcome: EffectOutcome, interrupted: boolean): EventInput[] {

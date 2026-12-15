@@ -74,10 +74,14 @@ export async function checkThreshold(
       !pendingReplacement(planning.history)
     )
       return retainOriginal(s, op, phase, planning, true)
-    if (reading.tokens > reading.room) return
+    const window = planning.room + planning.budget!.reserve
+    if (
+      reading.tokens > reading.room ||
+      (s.preset.model.maxTokens !== undefined && reading.tokens + s.preset.model.maxTokens > window)
+    )
+      return
     // A future tool exchange is only a planning hint. An affordable original
     // can still answer without tools if no closed history is available.
-    const window = planning.room + planning.budget!.reserve
     const next = phase.resumeAfter as OpStatePhase
     const reserve =
       next.kind === 'checkpoint' && next.continuation === 'need_assistant'

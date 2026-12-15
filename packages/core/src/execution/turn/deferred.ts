@@ -110,7 +110,6 @@ export async function runDeferred(s: SessionImpl): Promise<StepOutcome> {
           },
         },
       )
-      finished.committed()
     } else events.push(...finished.rows)
   }
   s.ac.signal.throwIfAborted()
@@ -244,9 +243,6 @@ export async function deferredReceipt(
         history?.check()
         check?.()
       },
-    },
-    committed: () => {
-      if (a) a.committed = true
     },
   }
 }

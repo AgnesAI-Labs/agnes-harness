@@ -689,8 +689,7 @@ describe('SessionHookPort.toolResult', () => {
       )
       const a: RetentionAttempt = {
         now: () => new Date(0).toISOString(),
-        limit: () => 4096,
-        charge() {},
+        maxBytes: 4096,
         policy: { volatility: 'immutable', rereadCost: 'cheap', evidenceFields: ['ticket'] },
         cut: false,
         ambiguous: false,

@@ -95,8 +95,7 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
   if (retention) {
     if (
       retention.dispatchedView !== sha256Hex(JSON.stringify(result.content)) ||
-      retentionCost(content, retention) >
-        Math.min(retention.singleLimit ?? Infinity, (retention.allocated ?? 0) + retention.limit())
+      retentionCost(content, retention) > Math.max(retention.maxBytes, retentionCost([], retention))
     )
       return result
     retention.maintenance = new Set(retention.maintenance).add(note)

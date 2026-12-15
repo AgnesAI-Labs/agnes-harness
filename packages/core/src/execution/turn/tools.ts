@@ -339,8 +339,7 @@ export async function approveAndExecute(
   // biome-ignore format: one declaration keeps this function inside its existing line budget
   const op = s.op() as OpStateObj, t = s.turn
   if (!t) return { result: errorResult('no open turn') }
-  // A recovered attempt may already have reached the OS and must finish its exactly-once
-  // settlement. New/planned calls are still refused before hooks, approval, or effect intent.
+  // Bind per-call retention metadata before hooks, approval, or effect intent.
   await reserveToolFrame(s, call)
   const history = await freezeContextHistory(s)
   const def = t.snapshot.byName.get(call.name)
@@ -1806,13 +1805,8 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
       if (deferredClosers.length) await s.append(deferredClosers)
       return finishAborted(s)
     }
-    const reason = parks.some((e) => e.type === 'x/core/tool-result-budget') ? 'budget' : 'parked'
-    const notStarted = notStartedResults(
-      s,
-      skipped,
-      reason === 'budget' ? () => 'Tool result budget exhausted' : undefined,
-    )
-    await s.endTurn(reason, {
+    const notStarted = notStartedResults(s, skipped)
+    await s.endTurn('parked', {
       events: [
         ...unrecordedParkEvents(s, parks),
         ...deferredClosers,
@@ -1820,7 +1814,7 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
         s.ev('step/end', { turn: cur.meta.turn, step: cur.step }),
       ],
     })
-    return { phase: 'terminal', reason }
+    return { phase: 'terminal', reason: 'parked' }
   }
   // The batch was cut short. Handing the phase back to `step()` would only work when the cancel
   // reached the ledger, and the signal can be pulled without it — so the close is taken here,

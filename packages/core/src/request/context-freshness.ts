@@ -100,8 +100,9 @@ export function receiptFreshness(s: SessionImpl, rows: ReadonlyMap<number, Physi
     if (!record || canonicalJson(origin) !== canonicalJson(record.origin)) continue
     const { policy, observedAt, refresh, sourceVersion, sourceKey } = record.stamp
     const body = data.content[0]
-    // A projection may hide bytes of a complete approved read. Never infer this
-    // from a legacy archive, a partial selection or a matching version alone.
+    // Legacy persisted-ledger replay compatibility: earlier records could clip a complete
+    // approved read for window room and mark it with `retainedViewComplete`. Never infer
+    // completeness from an ordinary archive, partial selection or matching version alone.
     const ref =
       'retainedViewComplete' in record &&
       record.retainedViewComplete === true &&
