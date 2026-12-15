@@ -3,7 +3,7 @@ import { looksLikeSecret, redactText } from '@agnes/error-sanitization'
 import type { ToolContext, ToolDef, ToolResult } from '@agnes/extension-api'
 import { normalizeWorkspacePath } from '../paths.js'
 import { hasRecentShell } from './observed.js'
-import { guardedResult } from './output.js'
+import { guardedResult, toolReach } from './output.js'
 
 /** Never reflect backend exception messages: they can contain secrets and resolved private paths. */
 export function failureCode(error: unknown, fallback: string): string {
@@ -51,10 +51,16 @@ export async function fsFailure(
   error: unknown,
 ): Promise<ToolResult> {
   const code = failureCode(error, 'FS_OPERATION_FAILED')
+  const list = toolReach(ctx, 'ls') === 'callable'
   const reasons: Record<string, string> = {
-    ENOENT: 'path does not exist; use ls/find to locate it or create a new file with write',
-    ENOTDIR: 'a path component is not a directory; use ls on its parent and correct the path',
-    EISDIR: 'path is a directory; use ls, then choose a file',
+    ENOENT:
+      list && toolReach(ctx, 'find') === 'callable'
+        ? 'path does not exist; use ls/find to locate it or create a new file with write'
+        : 'path does not exist; check the working directory and correct the path',
+    ENOTDIR: list
+      ? 'a path component is not a directory; use ls on its parent and correct the path'
+      : 'a path component is not a directory; check its parent and correct the path',
+    EISDIR: list ? 'path is a directory; use ls, then choose a file' : 'path is a directory; choose a file',
     EACCES: 'permission denied; choose an accessible path or ask the user to adjust access',
     EPERM: 'permission denied; choose an accessible path or ask the user to adjust access',
     E_FS_DENIED:

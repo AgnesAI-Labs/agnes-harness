@@ -1,5 +1,6 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { failureCode, toolFailure } from './guards/feedback.js'
+import { toolReach } from './guards/output.js'
 
 const timeouts = new Map<string, number>()
 
@@ -35,7 +36,10 @@ export async function shellSetupFailure(ctx: ToolContext, error: unknown): Promi
   const label = win32Code === undefined ? code : `${code}, Win32 ${win32Code}`
   const message =
     code === 'E_ACL_ACCESS_DENIED'
-      ? `Windows denied setting up the write restriction for ${aclTarget} (${label}). The command did not start. This account needs WRITE_DAC and WRITE_OWNER. ${review} For read-only work, use file tools such as ls, find or read when available.`
+      ? `Windows denied setting up the write restriction for ${aclTarget} (${label}). The command did not start. This account needs WRITE_DAC and WRITE_OWNER. ${review}` +
+        (['ls', 'find', 'read'].every((name) => toolReach(ctx, name) === 'callable')
+          ? ' For read-only work, use file tools such as ls, find or read when available.'
+          : '')
       : code === 'E_ACL_STALE_INHERITANCE'
         ? `Windows found that the inherited permissions for ${aclTarget} do not match its parent (${label}). The command did not start. ${review} Ask the user to review the parent and inherited permissions before retrying.`
         : acl
@@ -116,7 +120,10 @@ export function shellGuidance(ctx: ToolContext, command: string, stopped = 0): s
     notes.push('[the session already runs PowerShell; omit the extra powershell/pwsh -Command wrapper]')
   if (stopped > 0)
     notes.push(
-      `[stopped ${stopped} descendant process(es) still running when the command ended; processes the command did not start itself with & or nohup (for example from a subshell, or a program that forked into the background) do not outlive it. Start long-running work such as a server with background: true]`,
+      `[stopped ${stopped} descendant process(es) still running when the command ended; processes the command did not start itself with & or nohup (for example from a subshell, or a program that forked into the background) do not outlive it. ` +
+        (toolReach(ctx, 'job_kill') === 'callable'
+          ? 'Start long-running work such as a server with background: true]'
+          : 'Keep commands in the foreground unless you can monitor and stop them safely.]'),
     )
   return notes
 }
@@ -217,11 +224,19 @@ export function jobToolsHint(ctx: Pick<ToolContext, 'tools'>, jobId: string): st
   const availability = ctx.tools?.availability
   if (!availability) return 'use job_output, job_list or job_kill'
   const offered = JOB_TOOLS.filter((name) => availability(name).status === 'offered')
+  if (offered.length === JOB_TOOLS.length) return `use job_output, job_list or job_kill with jobId ${jobId}`
   if (offered.length)
-    return `use ${offered.length > 1 ? `${offered.slice(0, -1).join(', ')} or ${offered.at(-1)}` : offered[0]} with jobId ${jobId}`
-  return availability('tool_describe').status === 'offered'
+    return offered
+      .map((name) => {
+        if (name === 'job_list') return 'use job_list without arguments to check status'
+        if (name === 'job_kill') return `use job_kill with jobId ${jobId} only if this job should stop`
+        return `use job_output with jobId ${jobId}`
+      })
+      .join('. ')
+  return availability('job_output').status === 'deferred' &&
+    availability('tool_describe').status === 'offered'
     ? 'to check on it, load job_output with tool_describe'
-    : 'the job tools are not offered in this request'
+    : 'job controls are not offered. Check for completion with available tools before retrying to avoid duplicate starts'
 }
 
 /**

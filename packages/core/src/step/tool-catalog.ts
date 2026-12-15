@@ -1,14 +1,16 @@
+import { directShellView } from './model-tools.js'
 import type { SessionImpl } from './session.js'
 
 export function sessionToolCatalog(session: SessionImpl): import('@agnes/protocol').SessionToolsResult {
   const context = session.operationContext()
+  const snapshot = directShellView(context.snapshot, context.preset.model.promptSections)
   return {
     sessionId: session.key,
-    tools: context.snapshot.defs.map((tool) => ({
+    tools: snapshot.defs.map((tool) => ({
       name: tool.name,
       description: tool.description,
       parameters: structuredClone(tool.parameters),
-      source: context.snapshot.byName.get(tool.name)?.source.source ?? '',
+      source: snapshot.byName.get(tool.name)?.source.source ?? '',
       deferred: tool.meta.deferLoading === true,
       readOnly: tool.meta.isReadOnly,
     })),

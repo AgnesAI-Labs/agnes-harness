@@ -11,6 +11,13 @@ import { createShellTool, SHELL_SENTINEL } from '../src/tools/shell.js'
 // Compatibility foreground executor for hosts without a session job registry.
 const shellTool = createShellTool()
 
+function shellOnly(ctx: ReturnType<typeof fakeToolContext>) {
+  Object.assign(ctx.tools, {
+    availability: (name: string) =>
+      name === 'shell' ? { status: 'offered' } : { status: 'unavailable', reason: 'not_selected' },
+  })
+}
+
 const textOf = (r: { content: { type: string }[] }): string =>
   (r.content[0] as { type: 'text'; text: string }).text
 
@@ -306,6 +313,10 @@ describe('shell', () => {
     expect(textOf(result)).toContain(next)
     expect(JSON.stringify(result)).not.toContain('/private/secret-root')
     expect(JSON.stringify(result)).not.toContain('sk-private')
+    shellOnly(ctx)
+    const narrowed = await createShellTool(jobs).execute({ command: 'echo ready' }, ctx)
+    expect(narrowed.details).toMatchObject({ code })
+    expect(textOf(narrowed)).not.toMatch(/job_list|job_output|job_kill|use ls/)
     expect(ctx.calls.exec).toEqual([])
   })
 
@@ -319,6 +330,11 @@ describe('shell', () => {
     expect(result.details).toMatchObject({ code: 'SHELL_JOB_UNREAD' })
     expect(textOf(result)).toContain('command started as job job-7')
     expect(textOf(result)).not.toContain('could not be started')
+    const ctx = fakeToolContext()
+    shellOnly(ctx)
+    const narrowed = await createShellTool(jobs).execute({ command: 'echo ready' }, ctx)
+    expect(textOf(narrowed)).toContain('command started as job job-7')
+    expect(textOf(narrowed)).not.toMatch(/job_list|job_output|job_kill/)
   })
 
   it.each([
@@ -364,6 +380,14 @@ describe('shell', () => {
       if (code === 'EIO') expect(textOf(result)).not.toContain('command did not start')
       else expect(textOf(result)).toContain('command did not start')
       expect(textOf(result)).toContain(`(${diagnostic})`)
+      if (code === 'E_ACL_ACCESS_DENIED') {
+        shellOnly(ctx)
+        const hidden = await createShellTool(useJobs ? jobs : undefined).execute(
+          { command: 'echo ready' },
+          ctx,
+        )
+        expect(textOf(hidden)).not.toMatch(/\bls\b|\bfind\b|use read/)
+      }
       expect(textOf(result)).toContain(advice)
       expect(textOf(result)).not.toContain('/private/native-detail')
       expect(textOf(result)).not.toContain('/private/setup-detail')
@@ -939,12 +963,35 @@ describe('shell near the turn deadline', () => {
     )
     expect(one).toMatch(/; use job_output with jobId job-1$/)
     expect(one).not.toMatch(/job_list|job_kill/)
+    offer(['job_list'])
+    const list = textOf(await tool.execute({ command: 'make', background: true }, ctx))
+    expect(list).toContain('job_list')
+    expect(list).not.toMatch(/job_list with jobId|job_output|job_kill/)
+    offer(['job_kill'])
+    const kill = textOf(await tool.execute({ command: 'make', background: true }, ctx))
+    expect(kill).toContain('job_kill')
+    expect(kill).not.toMatch(/job_list|job_output/)
+    expect(kill).toContain('only')
     offer(['tool_describe'])
     const none = textOf(
       await tool.execute({ command: 'make', timeoutMs: 600_000, timeoutToBackground: true }, ctx),
     )
     expect(none).toMatch(/; to check on it, load job_output with tool_describe$/)
     expect(none).not.toMatch(/job_list|job_kill/)
+    shellOnly(ctx)
+    const hidden = textOf(
+      await tool.execute({ command: 'make', timeoutMs: 1, timeoutToBackground: true }, ctx),
+    )
+    expect(hidden).toContain('same process continues')
+    expect(hidden).toContain('not offered')
+    expect(hidden).not.toMatch(/job_list|job_output|job_kill|tool_describe/)
+    expect(hidden).toContain('completion')
+    Object.assign(ctx.tools, {
+      availability: (name: string) =>
+        name === 'tool_describe' ? { status: 'offered' } : { status: 'unavailable', reason: 'not_selected' },
+    })
+    const absent = textOf(await tool.execute({ command: 'make', background: true }, ctx))
+    expect(absent).not.toMatch(/job_list|job_output|job_kill|tool_describe/)
   })
 
   it('kills a session job at the cap when it may not continue in the background', async () => {
@@ -1120,6 +1167,10 @@ it.each([
   expect(result.isError).toBe(true)
   expect(textOf(result)).toContain('Use read with path "session-file://3/1"')
   expect(textOf(result)).toContain('save_to')
+  shellOnly(base)
+  const unavailable = await shellTool.execute({ command }, ctx)
+  expect(unavailable.isError).toBe(true)
+  expect(textOf(unavailable)).not.toMatch(/use read|save_to/i)
   expect(base.calls.exec).toEqual([])
 })
 
@@ -1140,6 +1191,8 @@ it('reports measured descendant cleanup and PowerShell wrapper guidance, without
   ctx.exec = async () => ({ code: 0, stdout: 'ready', stderr: '', truncated: false, stoppedProcesses: 2 })
   const result = textOf(await shellTool.execute({ command: 'pwsh -Command echo ready' }, ctx))
   expect(result).toContain('stopped 2 descendant')
+  shellOnly(original)
+  expect(textOf(await shellTool.execute({ command: 'echo ready' }, ctx))).not.toContain('background: true')
   expect(result).toContain('omit the extra')
   expect(result).toMatch(/\[exit 0\]$/)
   ctx.exec = async () => ({ code: -1, stdout: '', stderr: '', truncated: false, timedOut: true })

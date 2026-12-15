@@ -1,7 +1,12 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { failureCode, shellFailure } from '../../tools-core/src/guards/feedback.js'
 import { noteShellActivity } from '../../tools-core/src/guards/observed.js'
-import { type CaptureBounds, guardedCommandResult, shellFields } from '../../tools-core/src/guards/output.js'
+import {
+  type CaptureBounds,
+  guardedCommandResult,
+  shellFields,
+  toolReach,
+} from '../../tools-core/src/guards/output.js'
 import {
   commandNotes,
   DEADLINE_ADVICE,
@@ -220,7 +225,10 @@ export async function runShellJob(
       return shellFailure(
         ctx,
         'SHELL_JOB_UNREAD',
-        `command started as job ${id}, but its result could not be read; it may still be running or may have finished. Check job_output for ${id} or job_list before running it again.`,
+        `command started as job ${id}, but its result could not be read; it may still be running or may have finished. ` +
+          (toolReach(ctx, 'job_output') === 'callable' && toolReach(ctx, 'job_list') === 'callable'
+            ? `Check job_output for ${id} or job_list before running it again.`
+            : 'Check the current state before retrying. Do not start a duplicate.'),
       )
     if (!id && (e as { code?: string }).code === 'SANDBOX_UNAVAILABLE')
       return shellFailure(
@@ -235,7 +243,9 @@ export async function runShellJob(
       message.startsWith('SHELL_BUSY:') || message === 'shell is busy'
         ? [
             'SHELL_BUSY',
-            'persistent shell is busy; wait for its running job with job_output before submitting another command',
+            toolReach(ctx, 'job_output') === 'callable'
+              ? 'persistent shell is busy; wait for its running job with job_output before submitting another command'
+              : 'persistent shell is busy; wait for completion or use persistent:false for independent work',
           ]
         : message === 'unsupported shell; choose bash, zsh or pwsh'
           ? ['SHELL_INVALID_INTERPRETER', 'unsupported interpreter; choose bash, zsh or pwsh']
@@ -248,13 +258,22 @@ export async function runShellJob(
             : message.startsWith('session job limit reached')
               ? [
                   'SHELL_JOB_LIMIT',
-                  'session job limit reached; use job_list and stop an unneeded running job with job_kill',
+                  toolReach(ctx, 'job_list') === 'callable' && toolReach(ctx, 'job_kill') === 'callable'
+                    ? 'session job limit reached; use job_list and stop an unneeded running job with job_kill'
+                    : 'session job limit reached; wait for an existing job to finish before retrying',
                 ]
               : message === 'job cwd must be readable'
-                ? ['SHELL_CWD_UNREADABLE', 'cwd must be readable; use ls to choose an accessible directory']
+                ? [
+                    'SHELL_CWD_UNREADABLE',
+                    toolReach(ctx, 'ls') === 'callable'
+                      ? 'cwd must be readable; use ls to choose an accessible directory'
+                      : 'cwd must be readable; choose an accessible directory',
+                  ]
                 : [
                     'SHELL_JOB_FAILED',
-                    'command could not be started or continued; inspect job_list/job_output and current state, then choose an accessible cwd and supported interpreter',
+                    toolReach(ctx, 'job_list') === 'callable' && toolReach(ctx, 'job_output') === 'callable'
+                      ? 'command could not be started or continued; inspect job_list/job_output and current state, then choose an accessible cwd and supported interpreter'
+                      : 'command could not be started or continued; check current state, cwd and interpreter before retrying',
                   ]
     return shellFailure(ctx, failureCode(e, reason[0]), reason[1])
   }

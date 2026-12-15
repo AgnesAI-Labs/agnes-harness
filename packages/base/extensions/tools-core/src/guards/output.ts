@@ -291,7 +291,7 @@ export function shellFields(
  * reports read and grep as `mode`-unavailable to the model though run_code calls them, and a
  * runtime with no request snapshot (`unknown`), or none at all, cannot say.
  */
-function reach(ctx: Pick<ToolContext, 'tools'>, name: string): 'callable' | 'deferred' | 'absent' {
+export function toolReach(ctx: Pick<ToolContext, 'tools'>, name: string): 'callable' | 'deferred' | 'absent' {
   const state = ctx.tools?.availability?.(name)
   if (!state || state.status === 'offered') return 'callable'
   if (state.status === 'deferred') return 'deferred'
@@ -304,8 +304,8 @@ function reach(ctx: Pick<ToolContext, 'tools'>, name: string): 'callable' | 'def
  * tool is loaded with tool_describe first. A shell cannot open an artifact:// path.
  */
 function storedOutputHint(ctx: Pick<ToolContext, 'tools'>, what: 'it' | 'the rest', paged: boolean): string {
-  const read = reach(ctx, 'read'),
-    grep = reach(ctx, 'grep')
+  const read = toolReach(ctx, 'read'),
+    grep = toolReach(ctx, 'grep')
   const readWith = `with that full path, ?size= included${paged ? ', and an offset/limit' : ''}`
   if (read === 'callable')
     return `To read ${what}, call read ${readWith}${paged && grep === 'callable' ? ', or grep that full path to search it' : ''}`

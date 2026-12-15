@@ -115,14 +115,18 @@ describe('shell approvals through the real stack', () => {
     }
   }, 30_000)
 
-  it.each(['print', 'SDK'] as const)(
-    'records an unattended refusal through the %s entry',
-    async (entry) => {
+  it.each([
+    ['print', undefined],
+    ['print', 'minimal-code'],
+    ['SDK', undefined],
+  ] as const)(
+    'records an unattended refusal through the %s entry with preset %s',
+    async (entry, preset) => {
       const home = mkdtempSync(join(tmpdir(), 'agnes-unattended-'))
       const host = await stack(home, () => [shellCall('git status'), done('approval unavailable')])()
       let booted: Awaited<ReturnType<typeof bootLocal>> | undefined
       try {
-        const args = parseArgs(['-p', 'status', '--mode', 'json'])
+        const args = parseArgs(['-p', 'status', '--mode', 'json', ...(preset ? ['--preset', preset] : [])])
         booted = await bootLocal(args, testDeps(home, { createHostImpl: async () => host }))
         let sessionId: string
         if (entry === 'print') {
@@ -142,6 +146,8 @@ describe('shell approvals through the real stack', () => {
           sessionId = result.sessionId
         }
         const backend = host.kernel.get(sessionId)!
+        expect(backend.preset.name).toBe(preset ?? 'standard')
+        expect(backend.preset.permission).toBe('workspace-write')
         expect(await backend.scan({ type: 'x/core/unattended-refused', limit: 2 })).toHaveLength(1)
         const [tool] = await backend.scan({ type: 'tool/result', limit: 1 })
         expect(tool?.data).toMatchObject({ code: 'UNATTENDED_APPROVAL_REFUSED', isError: true })

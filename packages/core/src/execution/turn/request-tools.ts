@@ -1,7 +1,12 @@
 import { CoreError } from '@agnes/core-common/types'
 import { resolveAutoDeferral } from '../../registry/tools.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
-import { modelVisibleTool, toolNamesForModel, toolsForModel } from '../../step/model-tools.js'
+import {
+  directShellView,
+  modelVisibleTool,
+  toolNamesForModel,
+  toolsForModel,
+} from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
@@ -53,5 +58,8 @@ export function selectRequestTools(s: SessionImpl, computerUseAllowed: boolean, 
   )
   if (coreTools.some((name) => !active.byName.has(name)))
     throw new CoreError('E_ENVELOPE', 'Request names a tool outside the frozen turn catalog')
-  return { snapshot, disclosed: coreTools }
+  return {
+    snapshot: directShellView(snapshot, s.preset.model.promptSections, coreTools),
+    disclosed: coreTools,
+  }
 }

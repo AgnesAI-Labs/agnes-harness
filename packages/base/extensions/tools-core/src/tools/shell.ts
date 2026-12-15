@@ -4,7 +4,7 @@ import { type ShellJobs, standaloneShellJobs } from '../../../jobs/src/registry.
 import { runShellJob } from '../../../jobs/src/shell.js'
 import { failureCode, shellFailure } from '../guards/feedback.js'
 import { noteShellActivity } from '../guards/observed.js'
-import { guardedCommandResult, shellFields } from '../guards/output.js'
+import { guardedCommandResult, shellFields, toolReach } from '../guards/output.js'
 import {
   commandNotes,
   DEADLINE_ADVICE,
@@ -63,7 +63,9 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
           return shellFailure(
             ctx,
             'SHELL_ATTACHMENT_REFERENCE',
-            `Use read with path ${JSON.stringify(path)} and page with offset and limit. For PowerShell processing, use read with the same path and save_to set to a new workspace file, then pass the saved path to Get-Content.`,
+            toolReach(ctx, 'read') === 'callable'
+              ? `Use read with path ${JSON.stringify(path)} and page with offset and limit. For PowerShell processing, use read with the same path and save_to set to a new workspace file, then pass the saved path to Get-Content.`
+              : 'PowerShell cannot open a session attachment directly. Request an accessible workspace file.',
           )
       }
       const reviewedCwd = args.cwd === undefined ? undefined : await ctx.fs.resolveResource?.(args.cwd)

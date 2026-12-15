@@ -39,6 +39,7 @@ import {
 } from './render-history.js'
 import { historyEvidence } from './structured-history.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from './system-prompt.js'
+import { projectToolOutputs, type ToolOutputView } from './tool-output-view.js'
 import { modelToolSchema, toolSchemaHash } from './tool-schema.js'
 import { staticToolSelectionGuidance, toolSelectionNote } from './tool-selection.js'
 
@@ -500,6 +501,11 @@ function noteEvent(text: string, data?: string): EventInput {
  * from the body that was actually minted, so the stamp cannot describe a request that was not sent.
  */
 export function deriveRequest(input: DeriveInput): DeriveOutput {
+  return deriveModelRequest(input)
+}
+
+/** Only the primary inference path supplies the session's selected tool output views. */
+export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): DeriveOutput {
   // Checked even where no node is wrapped: the nonce is stamped on the header either way, and a
   // turn with no untrusted node yet can grow one before the next derivation.
   assertNonce(input.nonce)
@@ -567,6 +573,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
       ),
     input.toolCalls,
   )
+  if (view) projectToolOutputs(view, input, messages)
   // Layered turns append a freshness note. Keep previously sent receipts byte-identical.
   if (input.kind === 'summary' || input.history?.assembly !== 'layered')
     for (const message of messages) {

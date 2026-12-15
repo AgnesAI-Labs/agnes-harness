@@ -71,7 +71,7 @@ import { deferredToolsSection, layeredDeferredTools } from '../../request/deferr
 import {
   type DeriveInput,
   type DeriveOutput,
-  deriveRequest,
+  deriveModelRequest,
   HOOK_CONTEXT_PREFIX,
   remintRequestWithMaxTokens,
   requestMemoryRevision,
@@ -370,8 +370,10 @@ export async function assembleRequestPrefix(
       source: 'core',
       text: 'Computer Use is configured but is not offered to this model: its capability record does not include image input. For desktop-control requests, explain that the user needs to select a model that supports images. This model restriction does not mean that the desktop driver is missing or broken.',
     })
+  // Direct tools can have narrower usage guidance than the shared turn registry.
+  const definitions = ctx.preset.model.promptSections?.includes('tools-direct') ? ctx.snapshot : t.snapshot
   const disclosed = merged.tools.flatMap((name) => {
-    const def = t.snapshot.byName.get(name)
+    const def = definitions.byName.get(name)
     return def ? [def] : []
   })
   return {
@@ -602,7 +604,7 @@ export async function prepareInferenceRequest(
           inlineImageModel,
         )
       : undefined
-  let out = deriveRequest({
+  const input: DeriveInput = {
     history,
     ...(history && !options.messages ? { hookData: untrustedContext } : {}),
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
@@ -648,7 +650,8 @@ export async function prepareInferenceRequest(
       ...(location ? [location] : []),
     ],
     ...(tailNote ? { tailNote } : {}),
-  })
+  }
+  let out = deriveModelRequest(input, options.messages ? undefined : ctx)
   out = withExperienceRows(s, out)
   if (omittedThrough)
     out.header.attachmentImagesOmittedThrough = Math.max(

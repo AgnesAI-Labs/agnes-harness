@@ -1,6 +1,6 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { scrubFeedback, toolFailure } from '../guards/feedback.js'
-import { cutHead } from '../guards/output.js'
+import { cutHead, toolReach } from '../guards/output.js'
 
 const RECOVERY_HINT = {
   not_read: 'Use read on this file in this session before editing.',
@@ -76,13 +76,14 @@ function grams(s: string): Set<string> {
   return out
 }
 
-export function mismatchFeedback(text: string, oldText: string): string {
+export function mismatchFeedback(ctx: ToolContext, text: string, oldText: string): string {
+  const search = toolReach(ctx, 'grep') === 'callable' ? 'use grep' : 'search the file'
   if (text.length > MAX_FILE || oldText.length > MAX_NEEDLE)
-    return 'Candidate scan skipped (limit: 256 Ki characters per file, 8192 per oldText); use grep to locate the block, then read a small range.'
+    return `Candidate scan skipped (limit: 256 Ki characters per file, 8192 per oldText); ${search} to locate the block, then read a small range.`
   const lines = text.split('\n')
   const wanted = oldText.split('\n')
   if (lines.length > MAX_LINES || wanted.length > 80)
-    return 'Candidate scan skipped (limit: 20000 file lines, 80 oldText lines); use grep, then read a small range.'
+    return `Candidate scan skipped (limit: 20000 file lines, 80 oldText lines); ${search}, then read a small range.`
   // Prefer an informative line over a common opener such as `if (` or `{`.
   const anchors = wanted.map(grams)
   const anchor = anchors.reduce((best, value, i) => (value.size > (anchors[best]?.size ?? 0) ? i : best), 0)
@@ -101,7 +102,7 @@ export function mismatchFeedback(text: string, oldText: string): string {
     if (candidates.length > MAX_CANDIDATES) candidates.pop()
   }
   if (!candidates.length)
-    return 'No close candidate found; use grep for a distinctive fragment, then read its surrounding lines.'
+    return `No close candidate found; ${search} for a distinctive fragment, then read its surrounding lines.`
   // Rank retained regions by the whole block too, so equal anchors with different surroundings
   // do not put unrelated blocks ahead of a close candidate. Only 12 bounded windows reach here.
   const blockTokens = grams(oldText)

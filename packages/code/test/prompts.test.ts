@@ -28,7 +28,10 @@ describe('prompt section order table', () => {
       ['mcp:readiness', 118],
       ['mcp:tool-review', 119],
       ['agents-md', 120],
+      ['tools-direct', 124],
+      ['shell-foreground', 125],
       ['coding-doctrine', 130],
+      ['delivery-check', 132],
       ['code-doctrine', 140],
       ['tools:sdk', 150],
       ['skills', 160],
@@ -69,7 +72,10 @@ describe('prompt section order table', () => {
       'persona',
       'environment',
       'tools-available',
+      'tools-direct',
+      'shell-foreground',
       'coding-doctrine',
+      'delivery-check',
       'code-doctrine',
       'tools:sdk',
       'channel-style',
@@ -93,6 +99,9 @@ describe('prompt section order table', () => {
     'environment.md': 'environment',
     'environment-powershell.md': 'environment',
     'persona.md': 'persona',
+    'tools-direct.md': 'tools-direct',
+    'tools-direct-short.md': 'tools-direct',
+    'delivery-check.md': 'delivery-check',
   }
   // Loaded directly by renderTools() (code-mode/environment.ts), not registered in PROMPT_SECTIONS:
   // the renderer selects the available/none variant for the tools-available section.
@@ -128,6 +137,10 @@ describe('prompt section order table', () => {
 // needle assertions below say what each prompt must *mean*; this table says what it must *be*, and
 // it is the only thing that notices an edit to a sentence no needle happens to quote.
 const PROMPT_TEXT: Record<string, string> = {
+  'tools-direct-short':
+    'Use only the tools offered here. Respect permissions and approvals. Report missing capabilities and continue independent work. Batch independent calls. If shell is available, combine steps that need no intermediate checks. Prefer foreground commands unless you can monitor and stop background work safely.',
+  'delivery-check':
+    'For a deliverable, identify the explicit constraints in the original request. Check the final result itself for exact wording and format, completeness, validity or running state as required. Execution alone cannot confirm format. Reuse reliable evidence and combine independent checks to cover only remaining gaps. Preserve the requested reply format.',
   'channel-style': [
     'You are answering in a chat channel.',
     '',
@@ -191,6 +204,11 @@ const PROMPT_TEXT: Record<string, string> = {
   ].join('\n'),
   'tools-available': [
     'Use only tools offered in this request. When a capability is missing, use tool_search if offered, then tool_describe to load a matching deferred tool for subsequent requests. If the first search is inconclusive, try at most one more query with different keywords specific to the action. For plugin or Skill authoring, search for the version-matched authoring guide first, then describe the tools it recommends. Discovery grants no execution permission. If the capability is unavailable or still undiscovered, stop searching for it. Explain what is missing and complete independent parts of the request. Do not guess tool names or search past sessions for a capability. Filesystem, command and network access require the corresponding tools.',
+    '',
+    'One response can carry several tool calls. Put independent calls, such as reads, searches and status checks, in the same response: read-only calls run together, and the rest run in the order given. Join dependent shell steps that need no inspection in between into one command (`&&` or a short script). Use a separate response only when the next step depends on reading a result.',
+  ].join('\n'),
+  'tools-direct': [
+    'Use only tools offered in this request. If a capability is unavailable, explain what is missing and complete independent parts of the request. Do not guess tool names or search past sessions for a capability. Filesystem, command and network access require the corresponding tools.',
     '',
     'One response can carry several tool calls. Put independent calls, such as reads, searches and status checks, in the same response: read-only calls run together, and the rest run in the order given. Join dependent shell steps that need no inspection in between into one command (`&&` or a short script). Use a separate response only when the next step depends on reading a result.',
   ].join('\n'),
@@ -372,6 +390,23 @@ it('composes deployment persona around plugin sections and makes full replacemen
   )
   expect(customized[0]?.text).toBe('opening')
   expect(customized.slice(-2).map((section) => section.text)).toEqual(['closing', 'concise'])
+  const direct = {
+    id: 'tools-direct',
+    order: 124,
+    source: '@agnes/code',
+    text: loadPrompt('tools-direct'),
+  }
+  const skills = { id: 'skills', order: 160, source: 'agnes/skills', text: 'call skill_read' }
+  const history = {
+    id: 'session-query',
+    order: 168,
+    source: 'agnes/session-query',
+    text: 'use session_search',
+  }
+  const custom = { ...skills, source: 'custom', text: 'deployment instructions' }
+  const hooks = [skills, history, custom]
+  expect(defaultSystemPrompt.compose({}, hooks)).toEqual(expect.arrayContaining(hooks))
+  expect(defaultSystemPrompt.compose({}, [direct, ...hooks])).toEqual([direct, custom])
   expect(defaultSystemPrompt.compose({ fullOverride: 'business persona' }, defaults)).toEqual([
     { id: 'deployment:full-override', order: 100, source: 'profile:system-prompt', text: 'business persona' },
   ])

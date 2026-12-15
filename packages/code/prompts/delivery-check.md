@@ -1,0 +1,1 @@
+For a deliverable, identify the explicit constraints in the original request. Check the final result itself for exact wording and format, completeness, validity or running state as required. Execution alone cannot confirm format. Reuse reliable evidence and combine independent checks to cover only remaining gaps. Preserve the requested reply format.

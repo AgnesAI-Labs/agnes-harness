@@ -70,6 +70,39 @@ export function toolsForModel(snapshot: RegistrySnapshot, computerUseAllowed: bo
   return narrowSnapshot(snapshot, (definition) => modelVisibleTool(definition, computerUseAllowed))
 }
 
+/** Project only the built-in shell's usage text. The shared registry, execution schema,
+ * policy fingerprint and dispatcher stay untouched. Apply before the provider schema is hashed. */
+export function directShellView(
+  snapshot: RegistrySnapshot,
+  sections: readonly string[] | undefined,
+  names?: readonly string[],
+): RegistrySnapshot {
+  if (!sections?.includes('tools-direct') || (names && !names.includes('shell'))) return snapshot
+  const shell = snapshot.byName.get('shell')
+  if (
+    shell?.source.trust !== 'builtin' ||
+    shell.source.source !== 'agnes/tools-core' ||
+    shell.packageIdentity !== '@agnes/base'
+  )
+    return snapshot
+  const controls = ['job_output', 'job_list', 'job_kill'].filter((name) =>
+    names ? names.includes(name) : snapshot.byName.has(name),
+  )
+  if (controls.length === 3) return snapshot
+  const description = [
+    'Run a command in the session shell. Long output may be truncated. Prefer foreground commands with timeoutToBackground:false. Set timeoutMs within the deployment limit. A foreground timeout stops the process group and returns exit code 124.',
+    'Background commands and commands set to continue after a timeout may keep running. Foreground calls can reuse interpreter state. Use persistent:false for a fresh command.',
+    controls.length ? `Available job controls: ${controls.join(', ')}.` : 'No job controls are offered.',
+  ].join(' ')
+  const projected = Object.freeze({ ...shell, description })
+  const defs = Object.freeze(snapshot.defs.map((def) => (def.name === shell.name ? projected : def)))
+  const byName = new Map(snapshot.byName).set(shell.name, projected)
+  const hash = sha256Hex(
+    canonicalJson(defs.map(({ name, description, parameters }) => ({ name, description, parameters }))),
+  )
+  return Object.freeze({ ...snapshot, defs, byName, hash })
+}
+
 /**
  * The turn catalog for a turn nobody attends: tools that need a person present are left out
  * entirely, so the model is neither offered them nor able to call them, and discovery cannot find

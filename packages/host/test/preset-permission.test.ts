@@ -119,6 +119,19 @@ describe('resolving a recipe under a chosen permission', () => {
 
   it('gives the same permission fields to every recipe, whatever it extends', () => {
     for (const permission of ['read-only', 'workspace-write', 'full-access'] as const) {
+      const standard = resolvePreset('standard', docs, { permission }).doc
+      const coding = resolvePreset('minimal-code', docs, { permission })
+      const tools = ['read', 'write', 'edit', 'shell', 'job_output', 'job_list', 'job_kill']
+      expect(coding.chain).toEqual(['base', 'standard', 'minimal-code'])
+      expect(coding.doc).toEqual({
+        ...standard,
+        name: 'minimal-code',
+        model: {
+          ...(standard.model as object),
+          prompt_sections: ['persona', 'environment', 'tools-direct', 'shell-foreground', 'coding-doctrine'],
+        },
+        tools: { ...(standard.tools as object), core: tools, allow: tools },
+      })
       const fields = ['standard', 'ptc', 'channel', 'minimal'].map((name) => {
         const doc = resolvePreset(name, docs, { permission }).doc as Record<string, Record<string, unknown>>
         return {

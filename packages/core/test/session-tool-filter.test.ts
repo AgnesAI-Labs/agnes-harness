@@ -189,6 +189,27 @@ describe('session tool filter: a live session', () => {
     await wide.close()
   })
 
+  it('keeps the original shell instructions outside the direct view and for other tool owners', async () => {
+    for (const direct of [false, true]) {
+      const preset = presetDefaults()
+      if (direct) preset.model.promptSections = ['tools-direct']
+      const provider = fakeProvider([textTurn('ok')])
+      const k = base({ preset, provider })
+      try {
+        const original = { ...tool('shell'), description: 'Use the original interpreter.' }
+        k.tools.add(original, { ...own, packageIdentity: direct ? 'other-package' : '@agnes/base' })
+        const session = await k.session('unchanged-shell', sessionOpts)
+        await session.setToolFilter({ allow: ['shell'] })
+        await prompt(session)
+        expect((await run(session)).reason).toBe('completed')
+        expect(session.toolCatalog().tools[0]?.description).toBe(original.description)
+        expect(provider.requests[0]?.tools[0]?.description).toBe(original.description)
+      } finally {
+        await k.close()
+      }
+    }
+  })
+
   it('refuses a direct call to a tool filtered while the turn was running, from the next call on', async () => {
     const k = base({ provider: fakeProvider([batch('first', 'second'), textTurn('done')]) })
     const holder: { setFilter?: () => Promise<unknown> } = {}

@@ -17,6 +17,16 @@ export const defaultSystemPrompt: SystemPromptProvider = {
         },
       ]
     }
+    // These two built-in hooks teach calls outside the direct-only catalog. They run after
+    // the prompt operation, so omit their guides here without touching other contributors.
+    const direct = sections.some((s) => s.id === 'tools-direct' && s.source === '@agnes/code')
+    const visible = direct
+      ? sections.filter(({ id, source }) => {
+          if (source === 'agnes/session-query' && id === 'session-query') return false
+          if (source === 'agnes/skills' && id === 'skills') return false
+          return true
+        })
+      : sections
     return [
       ...(config.personaPrefix
         ? [
@@ -28,7 +38,7 @@ export const defaultSystemPrompt: SystemPromptProvider = {
             },
           ]
         : []),
-      ...sections,
+      ...visible,
       ...(config.personaSuffix
         ? [
             {

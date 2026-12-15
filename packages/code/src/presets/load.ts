@@ -23,6 +23,7 @@ export const PRESET_NAMES = [
   'standard-windows',
   'minimal',
   'ptc',
+  'minimal-code',
   'permission-read-only',
   'permission-workspace-write',
   'permission-full-access',

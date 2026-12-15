@@ -123,10 +123,23 @@ export function createPromptOperation(deps: PromptDeps): Operation {
               : ''),
         ),
       ]
-      sections.push(section('tools-available', renderTools(ctx.disclosed)))
+      // Keep the standard working rules, but do not teach discovery on the closed tool set.
+      const direct = declared?.includes('tools-direct')
+      if (direct) {
+        const guide = declared?.includes('tools-direct-short') ? 'tools-direct-short' : 'tools-direct'
+        const text = ctx.disclosed.length ? loadPrompt(guide) : renderTools([])
+        sections.push(section('tools-direct', text))
+        if (ctx.disclosed.includes('shell') && !ctx.disclosed.includes('job_kill'))
+          sections.push(
+            section(
+              'shell-foreground',
+              'Prefer foreground commands. Before starting work that must continue in the background, ensure you can check its state and stop it safely with the tools available.',
+            ),
+          )
+      } else sections.push(section('tools-available', renderTools(ctx.disclosed)))
       // The code preset offers run_code alone, and the general working rules are written for an
       // agent that edits and runs things directly.
-      if (ctx.preset.disclosure !== 'code')
+      if (ctx.preset.disclosure !== 'code' && (!direct || ctx.disclosed.length))
         sections.push(
           section(
             'coding-doctrine',
@@ -138,6 +151,10 @@ export function createPromptOperation(deps: PromptDeps): Operation {
               : loadPrompt('coding-doctrine'),
           ),
         )
+      if (declared?.includes('delivery-check') && ctx.disclosed.length) {
+        const text = loadPrompt('delivery-check')
+        if (text) sections.push(section('delivery-check', text))
+      }
       // Keyed on the tool actually being offered rather than on the preset asking for it: the whole
       // section is instructions for calling run_code, and a session assembled without that tool
       // would be told how to use something it does not have.

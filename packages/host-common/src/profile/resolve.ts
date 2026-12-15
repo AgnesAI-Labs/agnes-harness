@@ -337,7 +337,7 @@ export async function resolveProfile(inputs: ProfileInputs, env: ResolveEnv): Pr
         ...local.manifest,
         presets: {
           default: 'standard',
-          allowed: ['standard', 'standard-windows', 'minimal'],
+          allowed: ['standard', 'standard-windows', 'minimal', 'minimal-code'],
         },
       }
   }
