@@ -76,7 +76,7 @@ const searchProvider: SearchProvider = {
 
 PTY 工具：`pty_open/read/send/signal/resize/list/close` 分别负责打开、读取、发送原始文本、发信号、调整尺寸、列出和关闭。所有操作按返回的 `jobId` 定位。统一 `job_list/output/kill` 也支持 PTY、持久解释器和子代理（`child:<id>`），任务结束后，模型的下一次请求会带一条 `Jobs completed: ID: STATUS (exit CODE)` 实时上下文提示，每个任务只提示一次；工具结果已显示结束的任务（前台命令、对已结束任务的 `job_output` 读取、`job_kill`）不再提示。Web 作业面板列出全部完成记录。任务跨轮次保留，Host 重启不恢复。
 
-本地 PTY 支持构建原生助手后的 macOS/Linux；Windows 支持管道执行，PTY 需提供方实现。Shell 必须已安装。远端和其他沙箱提供方必须实现公共 process 入口，缺失时明确拒绝，不回退本地执行。捕获上限 4 MiB，每会话/分支最多保留 128 个作业。
+macOS 和 Linux 构建原生助手后支持本地 PTY。Windows 本地后端通过 ConPTY 运行已授权的 PTY，`pwsh` 使用 Host 选定的 PowerShell。内置只读预设拒绝 `pty_open`。Shell 必须已安装。远端和其他沙箱提供方必须实现公共 process 入口，缺失时明确拒绝，不回退本地执行。捕获上限 4 MiB，每会话/分支最多保留 128 个作业。
 
 ## 持久目标工具
 
