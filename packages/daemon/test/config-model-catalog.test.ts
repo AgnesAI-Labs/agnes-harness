@@ -339,7 +339,10 @@ it.each([false, true])('publishes media only on activation (composition=%s)', as
 it.each([false, true])(
   'refreshes sessions on credential deletion without activating pending slots (composition=%s)',
   async (composition) => {
-    const home = await mkdtemp(join(tmpdir(), 'agnes-media-revoked-'))
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'agnes-media-revoked-'))
+    // The credential store checks the home's DACL before listing existing credentials.
+    const home = join(fixtureRoot, 'home')
+    createPrivateDirectorySync(home)
     const { host } = await createTestHost({
       dataDir: home,
       ...(composition ? { profileInputs: { user: { name: 'local-dev', composition: {} } } } : {}),
@@ -414,7 +417,7 @@ it.each([false, true])(
       expect(visible(fresh)).toBe(false)
     } finally {
       await host.close()
-      await rm(home, { recursive: true, force: true })
+      await rm(fixtureRoot, { recursive: true, force: true })
     }
   },
 )
