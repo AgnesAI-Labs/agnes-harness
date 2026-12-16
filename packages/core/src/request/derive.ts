@@ -28,13 +28,14 @@ import {
 } from './envelope.js'
 import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
-import { type InlineImagePolicy, selectRequestImages } from './inline-images.js'
+import { type InlineImagePolicy, selectRequestImages, type ToolImageTexts } from './inline-images.js'
 import { inlineToolImageSnapshot } from './inline-tool-image-snapshot.js'
 import {
   hasLegacyToolImages,
   inheritRenderedImage,
   inheritRenderedMessages,
   originalToolNode,
+  projectToolImageOmissions,
 } from './legacy-image-surface.js'
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
@@ -409,6 +410,7 @@ export function toMessage(
   envelopeCache: EnvelopeCache,
   ownSignature = false,
   media?: LedgerPreparedRequestMedia,
+  toolTexts?: ToolImageTexts,
 ): RequestMessage {
   const d = node.event.data as Record<string, unknown>
   const untrusted = node.event.trust === 'untrusted'
@@ -448,13 +450,12 @@ export function toMessage(
   let msg: RequestMessage
   if (node.kind === 'tool_result') {
     const blocks = blocksOf(d.content)
-    // Wire fitting may drop a candidate after this text has been budgeted. A retry starts
-    // with that smaller manifest, so the text must depend only on the immutable links.
-    const text =
-      textOf(blocks) +
-      (media && blocks.some(isToolImageLink)
+    // A retry starts with a smaller manifest. The file notice depends only on immutable links.
+    const notice =
+      media && blocks.some(isToolImageLink)
         ? '\n[File references may omit pixels. Do not infer unseen image details.]'
-        : '')
+        : ''
+    const text = wrap(textOf(blocks) + notice)
     const content: RequestMessage['content'] = [
       {
         type: 'tool_result',
@@ -463,7 +464,7 @@ export function toMessage(
         // text is scrubbed for. It sits in the same block as the envelope but outside it, where a
         // forged closer carrying the real id would be a delimiter in the trusted frame.
         toolUseId: sanitize(String(d.toolUseId)),
-        text: wrap(text),
+        text,
         isError: d.isError === true,
         ...processReceipt(d),
       },
@@ -476,6 +477,19 @@ export function toMessage(
     // interpolate somewhere.
     for (const b of blocks) if (b.type === 'image') content.push(inheritRenderedImage(b, imageBlock(b)))
     msg = { role: 'tool', seq: node.seq, content }
+    const result = content[0]
+    if (toolTexts && result?.type === 'tool_result' && content.length > 1) {
+      // Keep omissions at their source positions and recompute the untrusted envelope's byte count.
+      const images = content.slice(1)
+      toolTexts.set(msg, {
+        result,
+        render(selected) {
+          if (images.every((image) => selected.has(image))) return text
+          const source = textOf(projectToolImageOmissions(blocks, images, selected)) + notice
+          return untrusted ? wrapUntrusted(node, nonce, source, 0) : sanitize(source)
+        },
+      })
+    }
   } else if (node.kind === 'user') {
     const content: RequestMessage['content'] = []
     let fileIndex = 0
@@ -743,6 +757,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   }
   // A summary renders as an assistant message, and a replace may now end just before an assistant, so
   // a fixed user line keeps two assistant messages from meeting. Written by core, never from input.
+  const toolTexts: ToolImageTexts = new Map()
   const messages = closeToolResultMessages(
     input.surface,
     (node) =>
@@ -752,6 +767,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
         input.envelopeCache,
         own(node.seq),
         input.media,
+        toolTexts,
       ),
     input.toolCalls,
   )
@@ -780,7 +796,13 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
       throw new CoreError('E_ENVELOPE', 'auxiliary vision text has no matching tool-result message')
     const id = `${input.nonce}-aux-${projection.bindingHash.slice(0, 16)}`
     const body = sanitize(projection.text)
-    block.text += `\n<untrusted id="${id}" bytes="${utf8(body).length}">${body}</untrusted id="${id}">`
+    const suffix = `\n<untrusted id="${id}" bytes="${utf8(body).length}">${body}</untrusted id="${id}">`
+    block.text += suffix
+    const caption = toolTexts.get(message)
+    if (caption) {
+      const render = caption.render
+      caption.render = (selected) => render(selected) + suffix
+    }
     auxiliaryVisionBindingHash = projection.bindingHash
   }
   // Attached after the messages are built, so a call whose assistant message is masked by a
@@ -1052,7 +1074,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     ...(requestOnly.length ? { requestOnlyMessages: requestOnly.length } : {}),
     ...(input.model.thinking === undefined ? {} : { samplingParams: { thinking: input.model.thinking } }),
   }
-  const { media, omittedThrough } = selectRequestImages(body, input.inlineImages, input.media)
+  const { media, omittedThrough } = selectRequestImages(body, input.inlineImages, input.media, toolTexts)
   const request = mintFrom(body)
   inheritDelegatedModelMessages(body.messages, request.messages)
   inheritRenderedMessages(body.messages, request.messages)

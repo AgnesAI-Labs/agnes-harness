@@ -336,6 +336,7 @@ describe('tool image history through Core and the production image counter', () 
       partial = false,
       restart = false,
       inspections = 8,
+      maxRequestBytes,
     }: {
       tool?: string
       highResolution?: boolean
@@ -349,6 +350,7 @@ describe('tool image history through Core and the production image counter', () 
       partial?: boolean
       restart?: boolean | 'legacy'
       inspections?: number
+      maxRequestBytes?: number
     } = {},
   ) {
     const provider = fakeProvider(
@@ -380,6 +382,7 @@ describe('tool image history through Core and the production image counter', () 
         contract_id: null,
         slot: 'primary',
         inputLimits: {
+          ...(maxRequestBytes === undefined ? {} : { maxRequestBytes }),
           images: {
             maxPerRequest: cap,
             ...(highResolution ? { resize: { maxWidth: 2048, maxHeight: 2048 } } : {}),
@@ -487,7 +490,8 @@ describe('tool image history through Core and the production image counter', () 
         ),
       )
       const headers = await log.scan({ type: 'request/header', limit: 4 })
-      return { widths, input: counter.mock.calls[0]?.[0], headers: headers.map((h) => h.data) }
+      const toolResult = provider.requests[0]?.messages.find((m) => m.role === 'tool_result')
+      return { widths, toolResult, input: counter.mock.calls[0]?.[0], headers: headers.map((h) => h.data) }
     } finally {
       await log.close()
     }
@@ -528,6 +532,33 @@ describe('tool image history through Core and the production image counter', () 
       for (const retry of [1, 2])
         expect((await run([[first, inline(big)]], { screenshots: 2, retry })).widths).toEqual([16, 32])
     }
+  })
+  it('keeps the same tool text and pixels when only part of a result fits the request', async () => {
+    const maxRequestBytes = 65_536
+    const text = (n: number) => ({ type: 'text', text: 'x'.repeat(n) })
+    // Measure the boundary so changes to the system prompt do not move the fixture off it.
+    let low = 0
+    let high = maxRequestBytes
+    while (low + 1 < high) {
+      const mid = Math.floor((low + high) / 2)
+      const { widths } = await run([[text(mid), image]], { maxRequestBytes })
+      if (widths?.length) low = mid
+      else high = mid
+    }
+    const options = { retry: 4, maxRequestBytes }
+    expect((await run([[text(low), image]], options)).widths).toEqual([16])
+    // At the single-image boundary even the second image's omission notice needs more room.
+    expect((await run([[text(low), image, inline(big)]], options)).widths).toEqual([])
+    const row = [text(low - 48), image, { type: 'text', text: '图二' }, inline(big), text(2)]
+    for (const restart of [false, true]) {
+      const { widths, headers, toolResult } = await run([row], { ...options, restart })
+      expect(widths).toEqual([16])
+      expect(toolResult?.content[0]).toMatchObject({
+        text: expect.stringContaining('图二[tool image omitted]xx'),
+      })
+      for (const header of headers) expect(header).toMatchObject({ inlineToolImages: [{ blockIndex: 1 }] })
+    }
+    expect((await run([row], { ...options, maxRequestBytes: 2 * maxRequestBytes })).widths).toEqual([16, 32])
   })
   it('preserves only the delivered tool images across partial output and session reopen', async () => {
     const ignored = { ...image, mimeType: 'image/webp', data: 'ignored' }

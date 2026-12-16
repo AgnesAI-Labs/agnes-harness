@@ -96,10 +96,16 @@ const toolBytes = (image: ToolImage) =>
     { type: 'image', data: image.data, mimeType: image.mimeType },
   ])
 
+export type ToolImageTexts = Map<
+  RequestMessage,
+  { result: { text: string }; render: (selected: ReadonlySet<object>) => string }
+>
+
 export function selectRequestImages(
   body: RequestBody,
   policy: InlineImagePolicy | undefined,
   media: LedgerPreparedRequestMedia | undefined,
+  toolTexts: ToolImageTexts,
 ) {
   if (!policy) return { media }
   const model = policy.model
@@ -125,8 +131,12 @@ export function selectRequestImages(
       included,
       policy.canRead,
     )
+  const selected = new Set<object>()
   let bytes = limits?.maxRequestBytes ?? Infinity
-  if (Number.isFinite(bytes))
+  const bounded = Number.isFinite(bytes)
+  if (bounded) {
+    // Budget the same omitted positions a retry sees before restoring its frozen pixels.
+    for (const { result, render } of toolTexts.values()) result.text = render(selected)
     bytes -= jsonBytes({
       ...body,
       messages: body.messages.map((m) => {
@@ -139,7 +149,7 @@ export function selectRequestImages(
         }
       }),
     })
-  const selected = new Set<object>()
+  }
   let slots = cap
   function selectUser(m: RequestMessage): boolean {
     const images = m.content.filter((b) => b.type === 'image')
@@ -169,6 +179,7 @@ export function selectRequestImages(
   const references = media?.header.route === 'native-image' ? media.selected : []
   const tools = [
     ...references.map((image) => ({
+      caption: undefined,
       seq: image.nodeSeq,
       index: image.blockIndex,
       block: image,
@@ -182,6 +193,7 @@ export function selectRequestImages(
           b.type === 'image'
             ? [
                 {
+                  caption: toolTexts.get(m),
                   seq: m.seq,
                   index: legacyImageIndex(b) ?? i,
                   block: b,
@@ -196,15 +208,27 @@ export function selectRequestImages(
   const toolCounts = new Map<number, number>()
   for (const item of tools) {
     const count = toolCounts.get(item.seq) ?? 0
-    if (!supportsImages || slots <= 0 || count >= perMessage || item.cost > bytes) {
+    // Charge the change in the actual wrapped text, including escaping and the envelope length.
+    const caption = bounded && item.caption
+    let cost = item.cost
+    let text: string | undefined
+    if (caption) {
+      text = caption.render(new Set(selected).add(item.block))
+      cost += jsonBytes(text) - jsonBytes(caption.result.text)
+    }
+    if (!supportsImages || slots <= 0 || count >= perMessage || cost > bytes) {
       if (item.fixed)
         throw new CoreError('E_ENVELOPE', 'The restored images exceed the selected model request limit.')
       continue
     }
+    if (caption && text !== undefined) caption.result.text = text
     selected.add(item.block)
     slots--
-    bytes -= item.cost
+    bytes -= cost
     toolCounts.set(item.seq, count + 1)
+  }
+  if (!bounded) {
+    for (const { result, render } of toolTexts.values()) result.text = render(selected)
   }
   let cut = 0
   for (const m of [...users].reverse()) {
