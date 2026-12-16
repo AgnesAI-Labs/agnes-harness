@@ -3,11 +3,14 @@
 # `tools.variant` makes tools-core, jobs and subagent register their lean tools; `tools.allow` keeps
 # every other registered tool (discovery, extension and MCP tools) out of the session.
 # `model.context: reminder` shows harness notes as system reminders and sends no per-request clock.
+# `model.untrusted_envelope: false` sends tool output as it is, under a short rule; the ledger
+# still marks it untrusted and the tool policy still acts on that.
 name: lean
 extends: standard
 model:
   prompt_sections: [persona, environment, tools-direct, coding-doctrine]
   context: reminder
+  untrusted_envelope: false
 tools:
   variant: lean
   allow: [read, write, edit, shell, agent, stop]

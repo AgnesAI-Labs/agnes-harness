@@ -10,7 +10,7 @@ import {
 } from '../orchestrator/request-media-surface.js'
 import { markDelegatedTaskMessage } from '../step/delegated-task.js'
 import { type ContextHistory, denied } from './context-history.js'
-import { sanitize, wrapNoteData, wrapUntrusted } from './envelope.js'
+import { plainUntrusted, sanitize, wrapNoteData, wrapUntrusted } from './envelope.js'
 import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
 import { inheritRenderedImage } from './legacy-image-surface.js'
@@ -85,6 +85,7 @@ export function validatePreparedMedia(
 
 /**
  * `ownSignature`: the node's reasoning signature was minted by the model this request goes to.
+ * `plain`: untrusted text is sent without the envelope (`model.untrusted_envelope: false`).
  * `writtenInputs`: a system input (a child's notice) is shown by its content, the text written for
  * the model, instead of its summary followed by the input's data, which repeats the same result.
  */
@@ -95,6 +96,7 @@ export function toMessage(
   ownSignature = false,
   history?: ContextHistory,
   writtenInputs = false,
+  plain = false,
 ): RequestMessage {
   const d = node.event.data as Record<string, unknown>
   const untrusted = node.event.trust === 'untrusted' || historyEvidence(node.event)
@@ -160,9 +162,11 @@ export function toMessage(
     const text =
       hit?.source === t && hit.dataNote === dataNote
         ? hit.text
-        : dataNote
-          ? wrapNoteData(nonce, t, idx)
-          : wrapUntrusted(node, nonce, t, idx)
+        : plain
+          ? plainUntrusted(t)
+          : dataNote
+            ? wrapNoteData(nonce, t, idx)
+            : wrapUntrusted(node, nonce, t, idx)
     produced.push({ source: t, dataNote, text })
     return text
   }

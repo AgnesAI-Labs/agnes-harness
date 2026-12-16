@@ -19,6 +19,8 @@ export type PresetView = {
     systemPrompt?: import('@agnes/protocol').SystemPromptConfig
     /** `reminder` shows harness notes as system reminders and drops the notes that restate the clock. */
     context?: 'reminder'
+    /** `false` sends outside text without the untrusted envelope; which rows are untrusted is unchanged. */
+    untrustedEnvelope?: false
     route: Record<string, string>
     thinking: Partial<Record<string, ThinkingLevel>>
     /** Durable per-session windows, keyed by model slot. */
@@ -203,6 +205,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
         ? {}
         : { promptSections: [...pick<string[]>(raw, 'model.prompt_sections', [])] }),
       ...(get(raw, 'model.context') === 'reminder' ? { context: 'reminder' as const } : {}),
+      ...(get(raw, 'model.untrusted_envelope') === false ? { untrustedEnvelope: false as const } : {}),
       route: pick(raw, 'model.route', d.model.route),
       thinking: pick(raw, 'model.thinking', d.model.thinking),
       id: pick(raw, 'model.id', d.model.id),

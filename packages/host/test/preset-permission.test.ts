@@ -143,6 +143,7 @@ describe('resolving a recipe under a chosen permission', () => {
           ...(standard.model as object),
           prompt_sections: ['persona', 'environment', 'tools-direct', 'coding-doctrine'],
           context: 'reminder',
+          untrusted_envelope: false,
         },
         tools: {
           ...(standard.tools as object),

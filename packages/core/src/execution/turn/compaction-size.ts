@@ -55,6 +55,7 @@ export async function replacementSavings(
     const derived = deriveRequest({
       kind: 'turn',
       ...(usesReminders(s.preset) ? { reminders: true } : {}),
+      ...(s.preset.model.untrustedEnvelope === false ? { plainUntrusted: true } : {}),
       merged: { ...merged, sections },
       notes: [
         { prefix: HOOK_CONTEXT_PREFIX, text: additionalContext, dedup: { kind: 'latest' } },

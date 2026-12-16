@@ -154,7 +154,7 @@ import type { ContextPorts } from '../request/context-history.js'
 import { contextProvider, invalidateContext } from '../request/context-send.js'
 import { mergeContributions, type PromptSection } from '../request/contribute.js'
 import type { ContractRef, DeriveOutput, RequestHeaderData } from '../request/derive.js'
-import { sanitize, UNTRUSTED_RULE_SECTION } from '../request/derive.js'
+import { sanitize, untrustedRule } from '../request/derive.js'
 import { createEnvelopeCache, type EnvelopeCache } from '../request/envelope-cache.js'
 import { type EnvelopeEpochs, nonceFor, recordHeader } from '../request/envelope-epochs.js'
 import type { RequestBody as MintedRequestBody } from '../request/mint.js'
@@ -1145,7 +1145,7 @@ export class SessionImpl {
       ctx.snapshot,
     )
     const sections = [
-      UNTRUSTED_RULE_SECTION,
+      untrustedRule(this.preset.model.untrustedEnvelope === false),
       ...composeSystemPrompt(this.d.systemPrompt, merged.sections).map((section) => ({
         ...section,
         text: sanitize(section.text),

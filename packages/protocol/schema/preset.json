@@ -123,6 +123,10 @@
             "context": {
               "enum": ["reminder"],
               "description": "Opt in to showing harness notes as system reminders, without per-request clock or turn-time notes. Omission keeps the bracketed notes."
+            },
+            "untrusted_envelope": {
+              "const": false,
+              "description": "Send tool output and other outside text without the untrusted envelope, under a short rule in its place. Which results are untrusted, and what that does to later tool calls, is unchanged. Omission keeps the envelope."
             }
           }
         },

@@ -264,6 +264,7 @@ export async function summaryRequest(
       history,
       kind: 'summary',
       ...(usesReminders(s.preset) ? { reminders: true } : {}),
+      ...(s.preset.model.untrustedEnvelope === false ? { plainUntrusted: true } : {}),
       inlineImages: {
         model,
         canRead: false,

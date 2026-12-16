@@ -2,7 +2,7 @@ import { utf8 } from '@agnes/core-common/request/hash'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { OpContext } from '../step/session.js'
 import type { DeriveInput } from './derive.js'
-import { sanitize, wrapUntrusted } from './envelope.js'
+import { plainUntrusted, sanitize, wrapUntrusted } from './envelope.js'
 import { groupedGrep } from './grouped-grep.js'
 import type { RequestMessage } from './mint.js'
 import { blocksOf, textOf } from './render-history.js'
@@ -126,7 +126,9 @@ function project(
   }
   const render = (text: string) =>
     node.event.trust === 'untrusted'
-      ? wrapUntrusted(node, input.envelopeNonceFor(node.seq) ?? input.nonce, text, 0)
+      ? input.plainUntrusted
+        ? plainUntrusted(text)
+        : wrapUntrusted(node, input.envelopeNonceFor(node.seq) ?? input.nonce, text, 0)
       : sanitize(text)
   if (block.text !== render(textOf(blocks))) return original
   return { ...original, content: [{ ...block, text: render(replacement) }] }

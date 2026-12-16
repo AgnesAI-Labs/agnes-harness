@@ -612,6 +612,7 @@ export async function prepareInferenceRequest(
   const input: DeriveInput = {
     history,
     ...(reminders ? { reminders } : {}),
+    ...(s.preset.model.untrustedEnvelope === false ? { plainUntrusted: true } : {}),
     ...(history && !options.messages ? { hookData: untrustedContext } : {}),
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
