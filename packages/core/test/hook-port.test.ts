@@ -983,3 +983,32 @@ it('cancels a paid tool-result hook with its call while the host session remains
   expect(observed?.aborted).toBe(true)
   expect(host.signal.aborted).toBe(false)
 })
+
+it('lets a context handler ask whether the session hides a tool, and no other event', async () => {
+  const engine = new HookEngine({
+    diag: () => undefined,
+    onFailure: () => undefined,
+    platform,
+    toolHidden: (name) => name === 'browser',
+  })
+  const seen: unknown[] = []
+  engine.on(
+    'context',
+    async (_payload, context) => {
+      seen.push(context.toolHidden?.('browser'), context.toolHidden?.('read'))
+      return {}
+    },
+    meta,
+  )
+  engine.on(
+    'turn_end',
+    async (_payload, context) => {
+      seen.push(context.toolHidden)
+    },
+    meta,
+  )
+  const payload = { sections: [], surfaceDigest: { nodes: 0, tokensEstimate: 0 }, getSurface: () => [] }
+  await engine.dispatch('context', () => payload, ctx(), { accept: () => undefined })
+  await engine.dispatch('turn_end', () => ({ turn: 1, reason: 'completed', endSeq: 1 }), ctx())
+  expect(seen).toEqual([true, false, undefined])
+})

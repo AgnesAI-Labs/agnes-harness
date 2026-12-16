@@ -136,6 +136,8 @@ export const main = {
       interact(await resource.get(), input, context),
     )
     ctx.hooks.register('context', async (_payload, context) => {
+      // A session whose preset keeps the browser tool from the model is told nothing about it.
+      if (context.toolHidden?.(browserTool.name)) return { refreshOnRequest: true }
       let state = { enabled: false }
       try {
         state = (await resource.get()).status()

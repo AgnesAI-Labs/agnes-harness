@@ -43,6 +43,7 @@ type EngineOptions = ConstructorParameters<typeof HookDispatch>[0] & {
   platform: PlatformFacts
   sideCallFor?: (caller: string) => import('../loop/scoped-side-call.js').ScopedSideCallPort
   canDescribeMcp?: HookContext['canDescribeMcp']
+  toolHidden?: HookContext['toolHidden']
   /** Text budget a `tool_result` return is cut to before it is validated or cloned. */
   toolResultMaxBytes?: number
 }
@@ -52,6 +53,11 @@ export function sessionHookPorts(session?: SessionImpl) {
     ? {
         sideCallFor: hookSideCallFactory(session),
         canDescribeMcp: (serverId: string, name?: string) => canDescribeMcp(session, serverId, name),
+        // The same list `currentTools` narrows the registry by.
+        toolHidden: (name: string) => {
+          const allow = session.roleAuthority?.tools.ids ?? session.preset.tools.allow
+          return allow !== undefined && !allow.includes(name)
+        },
       }
     : {}
 }
@@ -182,6 +188,9 @@ export class HookEngine {
               registration.meta.source === 'agnes/mcp-search' &&
               this.options.canDescribeMcp
                 ? { canDescribeMcp: this.options.canDescribeMcp }
+                : {}),
+              ...(event === 'context' && this.options.toolHidden
+                ? { toolHidden: this.options.toolHidden }
                 : {}),
               ...(sideCall ? { sideCall } : {}),
               projections: unavailableProjections,

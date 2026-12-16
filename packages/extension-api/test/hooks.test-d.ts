@@ -22,6 +22,7 @@ describe('author hook contracts', () => {
     >()
     expectTypeOf<keyof HookContext>().toEqualTypeOf<
       | 'canDescribeMcp'
+      | 'toolHidden'
       | 'sideCall'
       | 'session'
       | 'replayed'
