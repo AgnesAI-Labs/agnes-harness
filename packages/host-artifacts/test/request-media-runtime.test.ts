@@ -172,6 +172,38 @@ describe('production image token fallback', () => {
     ).resolves.toBeNull()
   })
 
+  it('matches an image re-encoded for delivery by its delivery digest, not the stored artifact digest', async () => {
+    const fallback = createProductionImageInputTokenFallback()
+    const stored = createHash('sha256').update('stored jpeg bytes').digest('hex')
+    const entry = media.manifest[0] as (typeof media.manifest)[number]
+    const reencoded: typeof media = {
+      ...media,
+      manifest: [{ ...entry, sha256: stored, artifactUri: `artifact://${stored}`, deliverySha256: sha256 }],
+    }
+
+    await expect(
+      fallback({
+        wire: wire as never,
+        media: reencoded,
+        imageCount: 1,
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toEqual({ tokens: JSON.stringify(wire).length, imageCount: 1 })
+
+    const otherDelivery: typeof media = {
+      ...reencoded,
+      manifest: reencoded.manifest.map((e) => ({ ...e, deliverySha256: '2'.repeat(64) })),
+    }
+    await expect(
+      fallback({
+        wire: wire as never,
+        media: otherDelivery,
+        imageCount: 1,
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toBeNull()
+  })
+
   it('includes user-inline images without requiring a persisted media manifest', async () => {
     const fallback = createProductionImageInputTokenFallback()
     const userWire = {

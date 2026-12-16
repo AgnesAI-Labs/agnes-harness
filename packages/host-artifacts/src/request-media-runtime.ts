@@ -117,7 +117,10 @@ function decodedImage(data: string): Buffer | undefined {
  * Supplies Core's fail-closed image-budget fallback from the trusted Host boundary. The complete
  * serialized wire is used as a deliberately coarse upper bound (one token per JSON code unit), so
  * text, tools and user-inline images are all included. Persisted tool images are accepted only
- * when their actual bytes and MIME types match the selected media manifest exactly.
+ * when their actual bytes and MIME types match the selected media manifest exactly. When delivery
+ * re-encodes an image (a JPEG rendition, or one shrunk to the delivery limits), the manifest keeps
+ * the stored artifact's digest in `sha256` and the digest of the bytes actually sent in
+ * `deliverySha256`; the wire carries the sent bytes, so that is the digest to match.
  */
 export function createProductionImageInputTokenFallback(): ImageInputTokenFallback {
   return async ({ wire, media, imageCount, signal }) => {
@@ -149,7 +152,7 @@ export function createProductionImageInputTokenFallback(): ImageInputTokenFallba
         if (persisted.size > 0) return null
       } else {
         for (const entry of checked.value.selected) {
-          const key = `${entry.sha256}\0${entry.mime}`
+          const key = `${entry.deliverySha256 ?? entry.sha256}\0${entry.mime}`
           const remaining = persisted.get(key) ?? 0
           if (remaining < 1) return null
           if (remaining === 1) persisted.delete(key)
