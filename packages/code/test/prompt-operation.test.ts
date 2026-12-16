@@ -236,6 +236,19 @@ describe('the prompt operation', () => {
       },
     }
     const shorter = loadPrompt('tools-direct-short')
+    const minimal = readPreset(loadPreset('minimal-code'), 'minimal-code')
+    const exact = loadPrompt('minimal-guidance')
+    const early = loadPrompt('minimal-check')
+    const [availability, batching] = loadPrompt('tools-direct').split('\n\n')
+    const guided = [availability, early, batching, exact].join('\n\n')
+    expect(direct(['shell'], minimal)).toEqual(
+      defaults.map((s) => (s.id === 'tools-direct' ? { ...s, text: guided } : s)),
+    )
+    expect(shell).not.toContain(exact)
+    expect(shell).not.toContain(early)
+    expect(direct([], minimal)).toEqual(empty)
+    for (const custom of [short, withCheck])
+      expect(direct(['shell'], { ...custom, name: minimal.name })).toEqual(direct(['shell'], custom))
     expect(shorter.length).toBeLessThan(loadPrompt('tools-direct').length)
     expect(shorter).toContain('permissions and approvals')
     for (const offered of [[], ['shell'], ['read', 'write', 'edit', 'shell'], ['shell', 'job_kill']]) {

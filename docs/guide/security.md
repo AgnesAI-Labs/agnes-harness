@@ -110,7 +110,7 @@ node agnes.mjs --new --preset minimal-code --tools shell
 
 Use the job controls offered in that session. Call `job_list` without arguments to check status. Pass a job ID to `job_output` to read output or to `job_kill` to stop an unneeded job. Without job controls, prefer foreground commands with `timeoutToBackground: false`. A command allowed to continue after a timeout can still be running. Check its state before retrying.
 
-`minimal-code` keeps the standard coding rules. The extra `delivery-check` prompt is off by default. To ask the model to compare the final result with explicit requirements, append `delivery-check` to the existing `model.prompt_sections` list in a custom preset. This adds guidance only when tools are available and grants no permissions.
+`minimal-code` keeps the standard coding rules. With tools available, its default guidance asks the model to test a small, complete solution first, preserve required names and syntax in both implementation and checks, and stop once all explicit requirements are met. The extra `delivery-check` prompt is off by default. To ask the model to compare the final result with explicit requirements, append `delivery-check` to the existing `model.prompt_sections` list in a custom preset. This adds guidance only when tools are available and grants no permissions.
 
 Recipe and permission grants are independent: narrowing `presets` does not change `permissions`. Without a configured permissions block the built-in default is `workspace-write`. An omitted permission, `--permission default` and `permission: 'default'` all follow the deployment default, including requests that name a recipe.
 

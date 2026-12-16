@@ -156,6 +156,8 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       const shell = request.tools.find((tool) => tool.name === 'shell')
       for (const name of ['job_list', 'job_output', 'job_kill']) expect(shell?.description).toContain(name)
       expect(request.system).toContain('Read the file before editing it.')
+      expect(request.system).toContain('Copy required names and syntax verbatim')
+      expect(request.system).toContain('Test the smallest complete solution first')
       expect(request.system).not.toContain('For a deliverable, identify the explicit constraints')
       expect(
         request.system.match(/tool_search|tool_describe|session_search|skill_read|available_deferred_tools/g),

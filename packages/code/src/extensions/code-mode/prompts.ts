@@ -127,7 +127,18 @@ export function createPromptOperation(deps: PromptDeps): Operation {
       const direct = declared?.includes('tools-direct')
       if (direct) {
         const guide = declared?.includes('tools-direct-short') ? 'tools-direct-short' : 'tools-direct'
-        const text = ctx.disclosed.length ? loadPrompt(guide) : renderTools([])
+        let text = ctx.disclosed.length ? loadPrompt(guide) : renderTools([])
+        if (
+          ctx.preset.name === 'minimal-code' &&
+          ctx.disclosed.length &&
+          guide === 'tools-direct' &&
+          !declared?.includes('delivery-check')
+        ) {
+          const [availability, ...usage] = text.split('\n\n')
+          text = [availability, loadPrompt('minimal-check'), ...usage, loadPrompt('minimal-guidance')].join(
+            '\n\n',
+          )
+        }
         sections.push(section('tools-direct', text))
         if (ctx.disclosed.includes('shell') && !ctx.disclosed.includes('job_kill'))
           sections.push(

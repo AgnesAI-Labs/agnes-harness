@@ -100,6 +100,8 @@ describe('prompt section order table', () => {
     'environment-powershell.md': 'environment',
     'persona.md': 'persona',
     'tools-direct.md': 'tools-direct',
+    'minimal-guidance.md': 'tools-direct',
+    'minimal-check.md': 'tools-direct',
     'tools-direct-short.md': 'tools-direct',
     'delivery-check.md': 'delivery-check',
   }
@@ -137,6 +139,10 @@ describe('prompt section order table', () => {
 // needle assertions below say what each prompt must *mean*; this table says what it must *be*, and
 // it is the only thing that notices an edit to a sentence no needle happens to quote.
 const PROMPT_TEXT: Record<string, string> = {
+  'minimal-check':
+    'Test the smallest complete solution first. Inspect only the output needed to decide. Stop once the current result satisfies all explicit requirements.',
+  'minimal-guidance':
+    'Copy required names and syntax verbatim, including punctuation, into both the implementation and its checks.',
   'tools-direct-short':
     'Use only the tools offered here. Respect permissions and approvals. Report missing capabilities and continue independent work. Batch independent calls. If shell is available, combine steps that need no intermediate checks. Prefer foreground commands unless you can monitor and stop background work safely.',
   'delivery-check':
