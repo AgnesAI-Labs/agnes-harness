@@ -59,6 +59,11 @@ File search limits process capture and accumulated match text to 4 MiB. A captur
 
 Local artifact stores accept a configured read limit from zero through a 100 MiB hard cap. The daemon authorizes original downloads up to 100 MiB; the existing deliverable and tool-output read limits remain 32 MiB. Verified range reads hash the whole object in 64 KiB windows before releasing one bounded response. Ripgrep retains its independent captured-output ceiling. Computer Use images retain their separate 4 MiB cap, and RPC response chunks retain their own bounds.
 
+Automatic tool image feedback has a separate inspection budget of eight candidates, 40 MiB
+and 64 million pixels per request. Each original is limited to 20 MiB. The default delivery
+budget is four images, 16 MiB and 8,479,744 pixels in total. Model and screenshot limits
+can reduce these allowances. See [tool images in sessions](../guide/sessions.md).
+
 Questions, reminder/workflow tables and deliverable lists use the same Intelligent UI surface projection, rendered inline and in the workbench. They no longer fill dedicated `tool.card.inline` payload formats. Deliverables use the existing text preset; no special download control or component is added.
 
 Artifact consumers use the existing session/lane-authorized artifact RPC in bounded chunks. The client verifies size and SHA-256 before creating a temporary URL. HTML and other active formats are downloaded as bytes. Presenting a path does not grant access to arbitrary host paths or URLs.

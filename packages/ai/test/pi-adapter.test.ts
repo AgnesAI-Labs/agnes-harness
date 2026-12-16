@@ -1483,6 +1483,42 @@ describe('toPiModel', () => {
   })
 })
 
+it('admits larger tool pixels only for the exact Core-approved block and declared model size', async () => {
+  const { markHighResolutionToolImage } = await import('@agnes/protocol/input-author')
+  const record = fakeModel({
+    id: 'flash',
+    route: 'gw',
+    input: ['image'],
+    inputLimits: {
+      images: { resize: { maxWidth: 1600, maxHeight: 128 } },
+    },
+  })
+  const wire = fakeStream([[{ type: 'done', reason: 'stop', message: assistant() }]])
+  const adapter = bound({ manualRoutes: [{ ...route, models: [record] }], streamImpl: wire.impl })
+  // Solid 1600 x 16 grayscale PNG
+  const image = {
+    type: 'image' as const,
+    mimeType: 'image/png',
+    data: 'iVBORw0KGgoAAAANSUhEUgAABkAAAAAQCAAAAABrOey2AAAAMElEQVR4nO3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAICXAWQQAAF+ODumAAAAAElFTkSuQmCC',
+  }
+  const send = (block: typeof image) =>
+    collect(
+      adapter.stream(
+        'gw',
+        fakeRequest({
+          route: 'gw',
+          model: 'flash',
+          messages: [{ role: 'tool_result', toolUseId: 't', isError: false, content: [block] }],
+        }),
+        opts(),
+      ),
+    )
+  markHighResolutionToolImage(image)
+  expect(await send({ ...image })).toMatchObject([{ type: 'error', code: 'FORMAT' }])
+  await send(image)
+  expect(wire.seen).toHaveLength(1)
+})
+
 const tinyPng =
   'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
 const pngBlock = { type: 'image' as const, data: tinyPng, mimeType: 'image/png' }

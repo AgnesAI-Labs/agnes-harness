@@ -136,6 +136,7 @@ export type WorkerMethod =
 
 export type WorkerHello = {
   kind: 'hello'
+  artifactMedia?: 1
   token: string
   workerKey: string
   workerGeneration: WorkerGeneration
