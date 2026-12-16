@@ -379,7 +379,8 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
           } catch (cause) {
             const rpc = (cause as { rpc?: RpcError })?.rpc
             const reason = record(rpc?.data) ? rpc.data.reason : undefined
-            const code = (record(cause) ? cause.code : undefined) ?? reason
+            // JsonRpcError.code is numeric. Only direct configuration errors carry a string code.
+            const code = record(cause) && typeof cause.code === 'string' ? cause.code : reason
             if (code === 'CONFIG_APPLY_PENDING') {
               error(response, 503, code, '')
               return true
