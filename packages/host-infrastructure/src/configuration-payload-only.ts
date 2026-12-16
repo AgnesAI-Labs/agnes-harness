@@ -82,6 +82,16 @@ export function resolveLinkedCredentialRef(
   return source && !source.credentialRef.startsWith('account://') ? source.credentialRef : undefined
 }
 
+export function mediaSlotsChanged(before: AuxiliaryModelSlots | undefined, after: AuxiliaryModelSlots) {
+  return (['image', 'video'] as const).some((kind) => {
+    const previous = before?.[kind]
+    const next = after[kind]
+    // Removing a slot restores automatic selection. An explicit null disables that default.
+    if (!previous || !next) return previous !== next
+    return previous.route !== next.route || previous.model !== next.model
+  })
+}
+
 /** Clears fast/verifier/image/video slots bound to a removed account (or to a media account sharing its credential). */
 export function pruneRemovedAccountSlots(
   slots: AuxiliaryModelSlots | undefined,

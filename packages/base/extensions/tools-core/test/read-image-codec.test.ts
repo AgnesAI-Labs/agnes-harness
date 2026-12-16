@@ -55,4 +55,40 @@ describe('lazy image codec', () => {
     expect(JSON.stringify(malformed)).not.toContain('codec is unavailable')
     expect(JSON.stringify(malformed)).not.toContain('synthetic unsupported')
   })
+
+  it('fits a rotated original to the authorized model axes and an explicit smaller edge', async () => {
+    unavailable.fail = false
+    const { default: sharp } = await import('sharp')
+    const bytes = await sharp({ create: { width: 2400, height: 1200, channels: 3, background: 'red' } })
+      .withMetadata({ orientation: 6 })
+      .jpeg()
+      .toBuffer()
+    const base = fakeToolContext()
+    const dimensions: number[][] = []
+    const ctx = {
+      ...base,
+      fs: { ...base.fs, read: async () => bytes },
+      session: {
+        ...base.session,
+        imageInputPolicy: async () => ({
+          supported: true,
+          maxWidth: 1024,
+          maxHeight: 2048,
+          maxBytes: 1048576,
+          maxPixels: 2048 ** 2,
+        }),
+        imageInput: async (input: { bytes: Uint8Array }) => {
+          const meta = await sharp(input.bytes).metadata()
+          dimensions.push([meta.width, meta.height])
+          return { content: [{ type: 'text' as const, text: 'prepared' }] }
+        },
+      },
+    }
+    await readTool.execute({ path: 'image.jpg' }, ctx)
+    await readTool.execute({ path: 'image.jpg', max_edge: 512 }, ctx)
+    expect(dimensions).toEqual([
+      [1024, 2048],
+      [256, 512],
+    ])
+  })
 })

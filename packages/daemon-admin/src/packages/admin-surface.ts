@@ -378,9 +378,13 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
             })
           } catch (cause) {
             const rpc = (cause as { rpc?: RpcError })?.rpc
-            const data = rpc?.data
-            const reason = record(data) ? data.reason : undefined
-            const code = (record(cause) ? cause.code : undefined) ?? reason
+            const reason = record(rpc?.data) ? rpc.data.reason : undefined
+            // JsonRpcError.code is numeric. Only direct configuration errors carry a string code.
+            const code = record(cause) && typeof cause.code === 'string' ? cause.code : reason
+            if (code === 'CONFIG_APPLY_PENDING') {
+              error(response, 503, code, '')
+              return true
+            }
             const conflict = code === 'CONFIG_REVISION_CONFLICT'
             const invalid = code === 'CONFIG_MODEL_UNAVAILABLE' || code === 'CONFIG_INVALID_INPUT'
             error(

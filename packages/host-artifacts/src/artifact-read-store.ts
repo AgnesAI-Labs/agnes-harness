@@ -23,6 +23,8 @@ export type LocalArtifactReadStore = Readonly<{
     range: { start: number; endExclusive: number },
     signal: AbortSignal,
   ): Promise<Uint8Array>
+  /** Size preflight for already-authorized readers. Only get/inspect verify object bytes. */
+  stat(identity: Readonly<{ sha256: string; mime: string }>, signal: AbortSignal): Promise<ArtifactRef>
   inspect(identity: Readonly<{ sha256: string; mime: string }>, signal: AbortSignal): Promise<ArtifactRef>
 }>
 
@@ -143,7 +145,7 @@ export function createLocalArtifactReadStore(
         return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'not_found' : 'unavailable'
       }
     },
-    async inspect(value: Readonly<{ sha256: string; mime: string }>, signal: AbortSignal) {
+    async stat(value: Readonly<{ sha256: string; mime: string }>, signal: AbortSignal) {
       try {
         if (
           !value ||
@@ -176,19 +178,22 @@ export function createLocalArtifactReadStore(
         const found = await missingOrReclaimed(path, rawDataDir, sha256)
         if (found.kind === 'reclaimed') return await reclaimed(found.size)
         const before = found.stat
-        if (!before.isFile() || before.size > maxArtifactBytes) throw fixedFailure()
-        const ref = Object.freeze({ sha256, size: before.size, mime })
-        try {
-          await this.get(ref, signal)
-        } catch (error) {
-          // A collector may reclaim the bytes after they were seen above.
-          if (error === ARTIFACT_RECLAIMED_FAILURE) return await reclaimed()
-          throw error
-        }
-        return ref
+        if (!before.isFile() || before.nlink !== 1 || before.size > maxArtifactBytes) throw fixedFailure()
+        if (signal.aborted) throw fixedFailure()
+        return Object.freeze({ sha256, size: before.size, mime })
       } catch {
         throw fixedFailure()
       }
+    },
+    async inspect(value, signal) {
+      const ref = await this.stat(value, signal)
+      try {
+        await this.get(ref, signal)
+      } catch (error) {
+        if (error !== ARTIFACT_RECLAIMED_FAILURE || signal.aborted) throw fixedFailure()
+        return this.stat({ sha256: ref.sha256, mime: ref.mime }, signal)
+      }
+      return ref
     },
     async readRange(value, range, signal) {
       const ref = snapshotRef(value, maxArtifactBytes)

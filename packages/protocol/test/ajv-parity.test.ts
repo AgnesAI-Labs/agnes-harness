@@ -445,6 +445,7 @@ const SESSION_DEFS: Record<string, TSchema> = {
   RequestMediaManifestEntry: SessionGen.RequestMediaManifestEntry,
   RequestMediaManifest: SessionGen.RequestMediaManifest,
   RequestMediaHeader: SessionGen.RequestMediaHeader,
+  InlineToolImageSnapshot: SessionGen.InlineToolImageSnapshot,
   RequestHeader: SessionGen.RequestHeader,
   RequestSent: SessionGen.RequestSent,
   OpState: SessionGen.OpState,
@@ -1192,6 +1193,14 @@ const requestMediaHeaderOk = requestMediaDataOf('request-media-header-ok') as Js
 const requestMediaOk = requestMediaHeaderOk.media as Json
 const requestMediaManifestOk = requestMediaOk.manifest as unknown[]
 const requestMediaManifestEntryOk = requestMediaManifestOk[1] as Json
+const inlineToolImageOk = {
+  nodeSeq: 9,
+  blockIndex: 1,
+  deliverySha256: 'a'.repeat(64),
+  mime: 'image/png',
+  width: 16,
+  height: 16,
+}
 const requestSentOk = requestMediaDataOf('request-sent-ok') as Json
 const opStateOk = dataOf('i1-op-state-ok') as Json
 const opStateOkBatch = (opStateOk.phase as Json).batch as Json
@@ -1703,8 +1712,22 @@ const SESSION_SAMPLES: Record<string, Sample> = {
     ],
     note: 'one optional closed header makes version, order, pre-routed capability path and manifest all-or-none',
   },
+  InlineToolImageSnapshot: {
+    valid: inlineToolImageOk,
+    invalid: [
+      { ...inlineToolImageOk, nodeSeq: 0 },
+      { ...inlineToolImageOk, blockIndex: -1 },
+      { ...inlineToolImageOk, blockIndex: Number.MAX_SAFE_INTEGER + 1 },
+      { ...inlineToolImageOk, deliverySha256: 'short' },
+      { ...inlineToolImageOk, mime: 'image/svg+xml' },
+      { ...inlineToolImageOk, width: 0 },
+      { ...inlineToolImageOk, height: 0 },
+      { ...inlineToolImageOk, data: 'forbidden' },
+    ],
+    note: 'a frozen inline position carries verified delivery metadata only',
+  },
   RequestHeader: {
-    valid: requestMediaHeaderOk,
+    valid: { ...requestMediaHeaderOk, inlineToolImages: [inlineToolImageOk] },
     invalid: [
       dataOf('i1-request-header-missing-envelopenonce'),
       { ...requestHeaderOk, envelopeNonce: rep(65) }, // boundary: maxLength:64

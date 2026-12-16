@@ -3,21 +3,25 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ScriptedProvider } from '@agnes/ai/testkit'
+import { createConfigurationService } from '@agnes/host-infrastructure'
 import { buildRuntimeTarget } from '@agnes/plugin-runtime/host'
 import { expect, it } from 'vitest'
 import { createTestHost } from '../testkit/index.js'
 
 it('publishes a new catalogue to existing sessions and keeps the old runtime after candidate failure', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agnes-model-update-'))
+  let failOnBuild = 0
   const { host } = await createTestHost({
     dataDir: root,
     packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
     disableSessionTitle: true,
-    provider: (profile) =>
-      new ScriptedProvider({
+    provider: (profile) => {
+      if (failOnBuild && --failOnBuild === 0) throw new Error('second generation rejected provider')
+      return new ScriptedProvider({
         models: profile.provider.routes?.flatMap((r) => r.models ?? []) ?? [],
         scripts: [],
-      }),
+      })
+    },
   })
   try {
     const session = await host.createSession({ cwd: root })
@@ -30,6 +34,15 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
     host.validateModelSwitch({ slot: 'primary', route: route.route, model: 'hot-model' })
     await session.setModel({ slot: 'primary', route: route.route, model: 'hot-model' })
     expect(session.preset.model.id.primary).toBe('hot-model')
+    const configuration = createConfigurationService({ home: root, profile: host.profile.name })
+    await configuration.save({
+      providerId: 'openai-compatible',
+      accountId: 'media',
+      apiKey: 'synthetic-key',
+      baseUrl: 'https://media.example/v1',
+      model: 'relay',
+      models: [{ id: 'relay', name: 'Relay', mediaCapabilities: ['image'] }],
+    })
     const before = host.provider
     const invalid = structuredClone(next)
     const invalidModels = invalid.provider.routes?.[0]?.models
@@ -41,6 +54,7 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
     })
     await expect(host.applyModelProfile(invalid)).rejects.toThrow()
     expect(host.provider).toBe(before)
+    expect(session.currentTools().resolve('generate_image')).toBeUndefined()
     expect(host.provider.models().some((model) => model.id === 'broken')).toBe(false)
     await expect(host.applyModelProfile({ ...next, dataDir: join(root, 'other') })).rejects.toThrow(
       'non-model configuration',
@@ -48,6 +62,7 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
     expect(host.provider).toBe(before)
     await host.applyModelProfile(next)
     expect(host.provider.models().some((model) => model.id === 'hot-model')).toBe(true)
+    expect(session.currentTools().resolve('generate_image')).toBeDefined()
     const target = host.runtimeTargetSnapshot?.()
     if (!target) throw new Error('fixture runtime target missing')
     await host.applyRuntimeTarget(
@@ -69,7 +84,22 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
       ...(liveRoute.models ?? []),
       { ...first, id: 'after-fork', name: 'after-fork', baseUrl: liveRoute.baseUrl },
     ]
+    expect(fresh.currentTools().resolve('generate_image')).toBeDefined()
+    await configuration.saveModelSlots({ revision: 1, slots: { image: null } })
+    expect(session.pluginGenerationId).not.toBe(generationId)
+    const images = () => [session, fresh].map((s) => s.freshTurn().snapshot.byName.has('generate_image'))
+    failOnBuild = 2
+    await expect(host.applyModelProfile(broadcast)).rejects.toThrow('second generation rejected provider')
+    expect(images()).toEqual([true, true])
     await host.applyModelProfile(broadcast)
+    expect(images()).toEqual([false, false])
+    await configuration.saveModelSlots({ revision: 2, slots: {} })
+    failOnBuild = 2
+    await expect(host.applyModelProfile(broadcast)).rejects.toThrow('second generation rejected provider')
+    expect(images()).toEqual([false, false])
+    for (const current of [fresh, session]) {
+      expect(current.currentTools().resolve('generate_image')).toBeUndefined()
+    }
     await session.setModel({ slot: 'primary', route: route.route, model: 'after-fork' })
     await fresh.setModel({ slot: 'primary', route: route.route, model: 'after-fork' })
     expect(session.preset.model.id.primary).toBe('after-fork')
@@ -77,8 +107,6 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
       'https://live.example/v1',
     )
     expect(fresh.pluginGenerationId).toBe(generationId)
-    expect(session.pluginGenerationId).not.toBe(generationId)
-    expect(generationId).not.toBe(session.pluginGenerationId)
     await fresh.close()
     await host.close()
     const { adapters: _selectedAdapters, ...providerInput } = broadcast.provider
@@ -116,6 +144,48 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
     } finally {
       await cold.host.close()
     }
+  } finally {
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('isolates custom media capability failures at startup and during refresh', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agnes-media-probes-'))
+  const failing = new Set(['image'])
+  const { host } = await createTestHost({
+    dataDir: root,
+    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+    disableSessionTitle: true,
+    mediaProvider: {
+      hasCapability(kind) {
+        if (!failing.has(kind)) return Promise.resolve(true)
+        if (kind === 'image') throw new Error('image probe failed')
+        return Promise.reject(new Error('video probe failed'))
+      },
+      generateImage: async () => [],
+      generateVideo: async () => {
+        throw new Error('unexpected video generation')
+      },
+    },
+  })
+  try {
+    const session = await host.createSession({ cwd: root })
+    const offered = () => {
+      const { byName } = session.freshTurn().snapshot
+      return ['generate_image', 'generate_video'].filter((name) => byName.has(name))
+    }
+    expect.soft(offered()).toEqual(['generate_video'])
+    failing.delete('image')
+    failing.add('video')
+    await host.applyModelProfile(host.profile)
+    expect(offered()).toEqual(['generate_image'])
+    failing.add('image')
+    await host.refreshMediaCredentials?.()
+    expect(offered()).toEqual([])
+    failing.clear()
+    await host.applyModelProfile(host.profile)
+    expect(offered()).toEqual(['generate_image', 'generate_video'])
   } finally {
     await host.close()
     await rm(root, { recursive: true, force: true })

@@ -467,7 +467,10 @@ it.each(['full-access', 'workspace-write'])(
     const home = join(scratch, 'home')
     const actor = { id: 'owner', org: 'local', role: 'owner', deptPath: [], attrs: {} }
     try {
-      const onDeleted = vi.fn()
+      // A rejected asynchronous refresh cannot roll back a durable deletion.
+      const onDeleted = vi.fn(async () => {
+        throw new Error('worker unavailable')
+      })
       const admin = createCredentialAdmin({
         home,
         dataDir: join(home, 'data'),

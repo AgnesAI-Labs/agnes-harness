@@ -27,6 +27,7 @@ import { attachmentOperation } from './attachment-operation.js'
 import { pixelOnlyPng, renderImage } from './image-rendition.js'
 import { inlineImageMediaSurface } from './inline-images.js'
 import { sanitizeToolRows } from './legacy-image-surface.js'
+import { restrictedToolImages } from './tool-image-policy.js'
 
 const isUserImage = (block: ContentBlock) =>
   block.type === 'image' || (storedAttachment(block) && !!block.attachment.image)
@@ -170,7 +171,12 @@ export async function attachmentSurface(
     model,
     cap - freshCount,
     session.d.requestMedia && cap && choice?.history !== 'summary'
-      ? () => inlineImageMediaSurface(anchored.surface, required)
+      ? () =>
+          inlineImageMediaSurface(
+            anchored.surface,
+            required,
+            restrictedToolImages(session.d.requestMedia?.toolImages, session.key),
+          )
       : undefined,
   )
   if (!nodes.length) return { surface: [...surface], imageIndices, requiredImageSeqs: required }

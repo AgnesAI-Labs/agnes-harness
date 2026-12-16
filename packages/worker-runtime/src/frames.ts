@@ -91,6 +91,7 @@ export type WorkerMethod =
   | 'pluginGenerations.publicationStatus'
   | 'pluginGenerations.migrate'
   | 'pluginGenerations.collect'
+  | 'configuration.refreshMedia'
   | 'configuration.apply'
   | 'session.catalog'
   | 'agents.resolve'
@@ -136,6 +137,7 @@ export type WorkerMethod =
 
 export type WorkerHello = {
   kind: 'hello'
+  artifactMedia?: 1
   token: string
   workerKey: string
   workerGeneration: WorkerGeneration

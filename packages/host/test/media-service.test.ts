@@ -73,7 +73,7 @@ describe('MediaCapabilityResolver & MediaService', () => {
     ])
   })
 
-  it('auto-selects by priority dedicated > existing-auto > existing-manual and respects explicit slot', () => {
+  it('auto-selects by priority dedicated > existing-auto > existing-manual and respects explicit slot', async () => {
     // Dedicated beats existing-auto and existing-manual when no explicit slot is set
     const withDedicated = buildMediaCatalog([customAccount, openRouterAccount, dedicatedAccount], {})
     expect(withDedicated.image).toEqual({
@@ -113,6 +113,20 @@ describe('MediaCapabilityResolver & MediaService', () => {
       image: { route: 'account-removed', model: 'dead-image-model' },
     })
     expect(noneLeft.imageReason).toBe('credential-missing')
+
+    const slots: ModelSlotsSnapshot = { revision: 1, slots: {} }
+    const port = new MediaService({
+      configuration: {
+        mediaAccounts: async () => [dedicatedAccount],
+        modelSlots: async () => slots,
+      },
+    }).asPort()
+    expect(await port.hasCapability('image')).toBe(true)
+    slots.slots.image = null
+    expect(await port.hasCapability('image')).toBe(false)
+    await expect(port.generateImage({ prompt: 'test' }, new AbortController().signal)).rejects.toMatchObject({
+      code: 'unavailable',
+    })
   })
 
   it('generates images through MediaGenerationPort using resolved route credentials', async () => {
@@ -123,12 +137,15 @@ describe('MediaCapabilityResolver & MediaService', () => {
       revision: 1,
       slots: { image: { route: 'account-acct-or', model: 'google/gemini-2.5-flash-image' } },
     }
+    let published = buildMediaCatalog([openRouterAccount], slots.slots)
+    let revoked = false
     const service = new MediaService({
+      publishedDefaults: () => published,
       configuration: {
         mediaAccounts: async () => [openRouterAccount],
         modelSlots: async () => slots,
         resolveRouteCredential: async (route: string) =>
-          route === 'account-acct-or'
+          !revoked && route === 'account-acct-or'
             ? { baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'sk-test', providerId: 'openrouter' }
             : undefined,
       },
@@ -152,6 +169,9 @@ describe('MediaCapabilityResolver & MediaService', () => {
 
     const port = service.asPort()
     expect(await port.hasCapability('image')).toBe(true)
+    // A slot write is not a publication. Failed updates keep the previously selected route.
+    slots.slots.image = null
+    expect(await port.hasCapability('image')).toBe(true)
     const outputs = await port.generateImage(
       { prompt: 'draw a neon cat', aspectRatio: '16:9' },
       new AbortController().signal,
@@ -161,6 +181,19 @@ describe('MediaCapabilityResolver & MediaService', () => {
     expect(outputs[0]?.model).toBe('google/gemini-2.5-flash-image')
     expect(outputs[0]?.mimeType).toBe('image/png')
     expect(Buffer.from(outputs[0]!.bytes)).toEqual(pngBytes)
+
+    revoked = true
+    await expect(port.generateImage({ prompt: 'test' }, new AbortController().signal)).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    revoked = false
+    published = buildMediaCatalog([openRouterAccount], slots.slots)
+    expect(await port.hasCapability('image')).toBe(false)
+    await expect(port.generateImage({ prompt: 'test' }, new AbortController().signal)).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    expect(urls).toHaveLength(1)
+    delete slots.slots.image
 
     // Upstream image errors must preserve the model tag and real upstream error body.
     const failingService = new MediaService({
