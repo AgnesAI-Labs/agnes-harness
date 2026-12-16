@@ -1030,6 +1030,30 @@ describe('timeouts and cancellation', () => {
     expect(attempts).toBe(2)
   })
 
+  it('asks four times when the connection keeps dropping under held-back reasoning', async () => {
+    let attempts = 0
+    const a = adapter({
+      maxRetries: 5,
+      sleep: async () => {},
+      streamImpl: () =>
+        (async function* () {
+          attempts++
+          yield { type: 'thinking_delta', delta: 'unfinished', contentIndex: 0, partial: msg('') } as const
+          throw Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' })
+        })(),
+    })
+    a.bindCredential('gw', 'k')
+    expect(await drain(a, { timeoutMs: slow })).toMatchObject([
+      {
+        type: 'error',
+        code: 'TRANSPORT',
+        message: 'network phase=stream code=UND_ERR_SOCKET',
+        retryable: false,
+      },
+    ])
+    expect(attempts).toBe(4)
+  })
+
   // The default nobody walks. maxRetries defaults to 5 extra attempts, so one retryable failure
   // becomes six requests for anyone who does not pass the option. Every other case in this
   // package passes it explicitly, so the number a real assembly gets was proved by nothing.

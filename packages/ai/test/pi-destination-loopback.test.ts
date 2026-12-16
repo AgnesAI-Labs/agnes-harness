@@ -287,6 +287,53 @@ describe('the request goes to the endpoint the route declared', () => {
     }
   })
 
+  // A gateway restart cuts every open response at once. Reasoning is still held back at that point,
+  // so nothing was forwarded and the same request can be sent again.
+  it.each([
+    [1, 2],
+    [3, 4],
+    [Number.POSITIVE_INFINITY, 4],
+  ])('resends a response whose connection dropped during reasoning (%d drops)', async (drops, sent) => {
+    const frame = (delta: object, rest = '') =>
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta, ...(rest ? { finish_reason: rest } : {}) }] })}\n\n`
+    let requests = 0
+    stall = (response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      if (++requests <= drops)
+        response.write(frame({ reasoning_content: 'dropped ' }), () =>
+          setTimeout(() => response.destroy(), 50),
+        )
+      else
+        response.end(
+          frame({ reasoning_content: 'kept' }) + frame({ content: 'recovered' }, 'stop') + 'data: [DONE]\n\n',
+        )
+    }
+    try {
+      const events = await run('openai-completions', 'BOUND-KEY', declaredUrl(), { maxRetries: 5 })
+      expect(requests).toBe(sent)
+      expect(new Set(hits.map((hit) => hit.body)).size).toBe(1)
+      if (drops < sent) {
+        expect(
+          events.filter((event) => event.type === 'thinking_delta' || event.type === 'text_delta'),
+        ).toEqual([
+          { type: 'thinking_delta', delta: 'kept' },
+          { type: 'text_delta', delta: 'recovered' },
+        ])
+        expect(events.at(-1)).toMatchObject({ type: 'done' })
+      } else
+        expect(events).toMatchObject([
+          {
+            type: 'error',
+            code: 'TRANSPORT',
+            message: 'network phase=body code=UND_ERR_SOCKET',
+            retryable: false,
+          },
+        ])
+    } finally {
+      stall = undefined
+    }
+  })
+
   it('ignores ambient long cache retention for Anthropic requests', async () => {
     const previous = process.env.PI_CACHE_RETENTION
     setEnv('PI_CACHE_RETENTION', 'long')

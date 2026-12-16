@@ -129,6 +129,13 @@ export type PiStream = (
 export { toPiModel } from './request-output.js'
 
 const DEFAULT_MAX_RETRIES = 5
+/**
+ * Requests one call may spend on a response that was cut off after unforwarded output, such as
+ * reasoning still being held back. That output is discarded and may be billed each time, so the
+ * bound is tighter than the transport budget. A dropped connection is a moment of the network and
+ * gets more requests than a response the far end itself ended early.
+ */
+const DISCARDED_ATTEMPTS = { dropped: 4, ended: 2 }
 
 /**
  * Speaks to anything the wire library speaks to, over routes this package was told about rather
@@ -761,7 +768,7 @@ export class PiAdapter extends WireAdapter {
                 const billedIncomplete =
                   event.type === 'error' && event.error.usage?.output > 0 && w.code === 'TRANSPORT'
                 if (billedIncomplete || provisional.length) emptyFailures++
-                if (emptyFailures >= 2) {
+                if (emptyFailures >= DISCARDED_ATTEMPTS[failure ? 'dropped' : 'ended']) {
                   yield { ...w, retryable: false }
                   return
                 }
@@ -821,7 +828,8 @@ export class PiAdapter extends WireAdapter {
             !inner.signal.aborted
           ) {
             if (attemptWatch.idleExpired || provisional.length) emptyFailures++
-            if (emptyFailures >= 2) {
+            const dropped = failure && !attemptWatch.signal.aborted
+            if (emptyFailures >= DISCARDED_ATTEMPTS[dropped ? 'dropped' : 'ended']) {
               yield { ...event, retryable: false, ...withResponse(wire) }
               return
             }
@@ -883,7 +891,7 @@ export class PiAdapter extends WireAdapter {
             return
           }
           if (provisional.length) emptyFailures++
-          if (emitted || !mayRetry || emptyFailures >= 2) {
+          if (emitted || !mayRetry || emptyFailures >= DISCARDED_ATTEMPTS.ended) {
             yield { ...event, retryable: emitted || (attempt === 0 && this.maxRetries === 0 && !mayRetry) }
             return
           }
