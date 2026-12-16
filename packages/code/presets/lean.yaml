@@ -1,0 +1,10 @@
+# The lean tool set as an experiment next to standard: six tools, the same policies.
+# `tools.variant` makes tools-core, jobs and subagent register their lean tools; `tools.allow` keeps
+# every other registered tool (discovery, extension and MCP tools) out of the session.
+name: lean
+extends: standard
+model:
+  prompt_sections: [persona, environment, tools-direct, coding-doctrine]
+tools:
+  variant: lean
+  allow: [read, write, edit, shell, agent, stop]

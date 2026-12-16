@@ -132,6 +132,23 @@ describe('resolving a recipe under a chosen permission', () => {
         },
         tools: { ...(standard.tools as object), core: tools, allow: tools },
       })
+      // The lean recipe differs from standard by its variant key, allowlist and sections only.
+      const lean = resolvePreset('lean', docs, { permission })
+      expect(standard.tools).not.toHaveProperty('variant')
+      expect(lean.chain).toEqual(['base', 'standard', 'lean'])
+      expect(lean.doc).toEqual({
+        ...standard,
+        name: 'lean',
+        model: {
+          ...(standard.model as object),
+          prompt_sections: ['persona', 'environment', 'tools-direct', 'coding-doctrine'],
+        },
+        tools: {
+          ...(standard.tools as object),
+          variant: 'lean',
+          allow: ['read', 'write', 'edit', 'shell', 'agent', 'stop'],
+        },
+      })
       const fields = ['standard', 'ptc', 'channel', 'minimal'].map((name) => {
         const doc = resolvePreset(name, docs, { permission }).doc as Record<string, Record<string, unknown>>
         return {

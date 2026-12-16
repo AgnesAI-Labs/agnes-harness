@@ -140,6 +140,11 @@
               "maximum": 30000,
               "description": "Opt-in observation window for continuing foreground shell jobs. Recommended 10000; omission preserves the 300000 ms cap. Does not change timeoutToBackground=false or job lifetime."
             },
+            "variant": {
+              "type": "string",
+              "enum": ["lean"],
+              "description": "Opt in to the lean tool set (read, write, edit, shell, agent, stop). Omission keeps the standard tools."
+            },
             "max_parallel": {
               "type": "integer",
               "minimum": 1,

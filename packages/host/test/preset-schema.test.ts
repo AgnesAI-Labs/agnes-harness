@@ -45,6 +45,7 @@ describe('delivered preset schema conformance', () => {
       'base',
       'channel',
       'claw',
+      'lean',
       'minimal',
       'minimal-code',
       'minimal-rl',
