@@ -346,8 +346,6 @@
         "id": "main-3",
         "args": [
           "fact-chain.spec.ts",
-          "feedback.spec.ts",
-          "human-controls.spec.ts",
           "intelligent-ui.spec.ts",
           "large-upload.spec.ts",
           "question-surfaces.spec.ts",
@@ -373,7 +371,6 @@
         "id": "main-5",
         "args": [
           "community-market-metadata.spec.ts",
-          "memory.spec.ts",
           "plugin-config.spec.ts",
           "account-relay-guide.spec.ts",
           "plugin-tab-state.spec.ts",
@@ -385,12 +382,7 @@
       },
       {
         "id": "main-6",
-        "args": [
-          "business-agents.spec.ts",
-          "plugin-purpose.spec.ts",
-          "prompt-trace.spec.ts",
-          "session-activity.spec.ts"
-        ],
+        "args": ["business-agents.spec.ts", "plugin-purpose.spec.ts", "session-activity.spec.ts"],
         "widths": "",
         "timeoutMinutes": 10
       },
@@ -398,7 +390,7 @@
         "id": "main-7",
         "args": ["runtime.spec.ts"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-8",
@@ -424,15 +416,15 @@
       },
       {
         "id": "main-11",
-        "args": ["ui-gate.spec.ts", "--grep", "zh-CN/light$|live language switching"],
+        "args": ["ui-gate.spec.ts", "--grep", "zh-CN/(light|dark)$|live language switching"],
         "widths": "",
         "timeoutMinutes": 10
       },
       {
         "id": "main-16",
-        "args": ["ui-gate.spec.ts", "--grep", "zh-CN/dark$"],
+        "args": ["feedback.spec.ts", "human-controls.spec.ts", "memory.spec.ts", "prompt-trace.spec.ts"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-12",
@@ -478,7 +470,7 @@
       },
       {
         "id": "batch-2",
-        "batches": ["main-13", "main-10", "main-16"]
+        "batches": ["main-13", "main-10", "main-12"]
       },
       {
         "id": "batch-3",
@@ -486,7 +478,7 @@
       },
       {
         "id": "batch-4",
-        "batches": ["main-2", "main-12", "narrow-phone"]
+        "batches": ["main-2", "main-16", "narrow-phone"]
       },
       {
         "id": "batch-5",
