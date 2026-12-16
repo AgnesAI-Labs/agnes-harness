@@ -88,13 +88,13 @@ it('keeps MCP creation available while a package change re-syncs a list it has a
   const actionsHost = document.body.appendChild(document.createElement('div'))
   const host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
-  const render = (packageRevision: unknown) =>
+  const render = (packageRevision: unknown, canSave = true) =>
     act(async () =>
       root?.render(
         createElement(ResourcesTab, {
           tab: 'mcp',
           workspaceId: undefined,
-          canSave: true,
+          canSave,
           actionsHost,
           packageRevision,
           packageName: () => undefined,
@@ -125,4 +125,15 @@ it('keeps MCP creation available while a package change re-syncs a list it has a
   expect(disabled()).toEqual([false, false])
   await act(async () => finish())
   expect(disabled()).toEqual([false, false])
+
+  // A package inventory refresh can withdraw write access while the menu is already open.
+  await act(async () => actionsHost.querySelector<HTMLButtonElement>('[data-testid="mcp-actions"]')?.click())
+  const actions = () =>
+    ['mcp-add-service-action', 'mcp-add-preset-action'].map((id) =>
+      document.querySelector(`[data-testid="${id}"]`)?.getAttribute('aria-disabled'),
+    )
+  await render([], false)
+  expect(actions()).toEqual(['true', 'true'])
+  await render([])
+  expect(actions()).toEqual(['false', 'false'])
 })

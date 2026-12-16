@@ -279,10 +279,24 @@ it('keeps the duplicate MCP environment-variable validation message in Chinese',
   expect(byId<HTMLDialogElement>('admin-confirm').open).toBe(false)
 })
 
-it('refreshes Resource Admin when reopened with the same workspace and tab', async () => {
+it('keeps MCP creation available while refreshing the same workspace and tab', async () => {
   expect(submitted('mcp/list')).toHaveLength(1)
 
-  await resourceMount.sync({ tab: 'mcp' }, { refresh: true })
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const originalFetch = fetch
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    await pending
+    return originalFetch(input, init)
+  })
+  const refreshing = resourceMount.sync({ tab: 'mcp' }, { refresh: true })
+  await vi.waitFor(() => expect(byId('resource-list').getAttribute('aria-busy')).toBe('true'))
+  byId('mcp-create').click()
+  expect(byId<HTMLDialogElement>('mcp-dialog').open).toBe(true)
+  release()
+  await refreshing
 
   expect(submitted('mcp/list')).toHaveLength(2)
 })
