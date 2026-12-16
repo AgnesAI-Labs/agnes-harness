@@ -85,8 +85,8 @@ export function validatePreparedMedia(
 
 /**
  * `ownSignature`: the node's reasoning signature was minted by the model this request goes to.
- * `writtenInputs`: a system input whose content is not a copy of its summary was written for the
- * model, and is shown by that content instead of the summary followed by the input's data.
+ * `writtenInputs`: a system input (a child's notice) is shown by its content, the text written for
+ * the model, instead of its summary followed by the input's data, which repeats the same result.
  */
 export function toMessage(
   node: SurfaceNode,
@@ -194,7 +194,7 @@ export function toMessage(
     const content: RequestMessage['content'] = []
     let fileIndex = 0
     const input = node.event.origin === 'system' ? (d.system as SystemInput | undefined) : undefined
-    const system = input && writtenInputs && textOf(blocksOf(d.content)) !== input.summary ? undefined : input
+    const system = writtenInputs ? undefined : input
     const blocks = system
       ? [
           {

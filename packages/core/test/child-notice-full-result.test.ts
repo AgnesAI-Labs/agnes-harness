@@ -123,9 +123,12 @@ describe('a child notice for a parent on the lean tool set', () => {
     }
   })
 
-  it.each(['while the parent works', 'as the parent ends its message'])(
-    'delivers the whole result inside the unattended turn (%s)',
-    async (when) => {
+  it.each([
+    ['while the parent works', result],
+    ['as the parent ends its message', result],
+    ['as the parent ends its message', 'short\nend of findings'],
+  ])('delivers the whole result once inside the unattended turn (%s)', async (when, result) => {
+    {
       const early = when === 'while the parent works'
       const steps = early ? [result, 'waiting', 'final answer'] : ['waiting', result, 'final answer']
       const model = provider(steps)
@@ -169,8 +172,8 @@ describe('a child notice for a parent on the lean tool set', () => {
       } finally {
         await k.close()
       }
-    },
-  )
+    }
+  })
 })
 
 it('does not report a child whose tool call was approved at once as waiting for approval', async () => {
