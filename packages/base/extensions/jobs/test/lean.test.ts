@@ -157,3 +157,26 @@ it('reports the end of a long output whole lines at a time, and a short output u
   expect(tail.startsWith(`[last ${kept} of 1000 lines]\n${line}\n`)).toBe(true)
   expect(tail.split('\n')).toHaveLength(kept + 1)
 })
+
+it('holds the turn open for a task that ended while the model was writing, attended or not', async () => {
+  const jobs = new ShellJobs()
+  const { tool, processes } = leanSession('lean-late')
+  const shell = createLeanShellTool(jobs)
+  const hooks = jobHooks(jobs, true)
+  const hookContext = { session: tool.session, signal: tool.signal } as unknown as HookContext
+  try {
+    const started = await shell.execute({ command: 'make', background: true }, tool)
+    const id = String((started.details as { jobId: string }).jobId)
+    processes[0]!.emit('built\n')
+    await processes[0]!.exit(0)
+    const held = await hooks.turn_stopping({} as never, hookContext)
+    expect(held).toMatchObject({ action: 'continue' })
+    expect(JSON.stringify(held)).toContain(id)
+    // The report itself goes out as the live note of the request that follows.
+    const next = await hooks.context({ sections: [] } as never, hookContext)
+    expect(next?.sections?.[0]?.content).toContain(`Background task ${id} ended (completed, exit 0).\nbuilt`)
+    expect(await hooks.turn_stopping({} as never, hookContext)).toEqual({ action: 'stop' })
+  } finally {
+    await jobs.dispose()
+  }
+})

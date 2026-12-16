@@ -217,8 +217,20 @@ export function jobHooks(jobs: ShellJobs, lean = false) {
       _payload: HookPayloadMap['turn_stopping'],
       ctx: HookContext,
     ): Promise<HookReturnMap['turn_stopping']> {
-      if (ctx.unattended !== true) return { action: 'stop' }
       const key = keyOf(ctx)
+      if (lean) {
+        // A task that ended while the model was writing its message would otherwise be reported
+        // only in a later turn, or never: the report goes out with the request this note causes.
+        const ended = jobs.announceCompletions(ownerOf(ctx))
+        if (ended.length) {
+          notices.set(key, ended.map((job) => taskReport(jobs, ownerOf(ctx), job)).join('\n\n'))
+          return {
+            action: 'continue',
+            note: `${ended.length === 1 ? 'A background task' : 'Background tasks'} ended while you were writing: ${ended.map((job) => job.id).join(', ')}. The result follows; take it into account before you end your message.`,
+          }
+        }
+      }
+      if (ctx.unattended !== true) return { action: 'stop' }
       const seen = listed.get(key) ?? new Set<string>()
       const running = jobs
         .list(ownerOf(ctx))
