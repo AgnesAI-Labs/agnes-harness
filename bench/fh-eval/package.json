@@ -169,6 +169,46 @@
             "subagent": {
               "max_depth": 0
             }
+          },
+          "fh-std-dc": {
+            "name": "fh-std-dc",
+            "extends": "fh-std",
+            "model": {
+              "prompt_sections": [
+                "persona",
+                "environment",
+                "tools-available",
+                "coding-doctrine",
+                "delivery-check"
+              ]
+            }
+          },
+          "fh-std-w": {
+            "name": "fh-std-w",
+            "extends": "fh-std",
+            "tools": {
+              "eval_tweaks": [
+                "no-write-chunk-advice"
+              ]
+            }
+          },
+          "fh-std-m": {
+            "name": "fh-std-m",
+            "extends": "fh-std",
+            "model": {
+              "prompt_sections": [
+                "persona",
+                "environment",
+                "tools-available",
+                "coding-doctrine",
+                "delivery-check"
+              ]
+            },
+            "tools": {
+              "eval_tweaks": [
+                "no-write-chunk-advice"
+              ]
+            }
           }
         }
       }

@@ -15,6 +15,9 @@ the bench branch only and is not part of a release.
   switches.
 - `fh-lean-ap`: `fh-lean` without its system prompt and without `plain-turn-limits`, which is
   `fh-std` with the ten task tools, no subagents, repeated-output collapsing and six switches.
+- `fh-std-dc`, `fh-std-w`, `fh-std-m`: Group A ablation arms on `fh-std`. `dc` adds the existing
+  `delivery-check` prompt section, `w` drops the 8 KiB chunking advice from the write and edit
+  descriptions (`no-write-chunk-advice`), and `m` does both.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default
