@@ -5,6 +5,8 @@
 # `model.context: reminder` shows harness notes as system reminders and sends no per-request clock.
 # `model.untrusted_envelope: false` sends tool output as it is, under a short rule; the ledger
 # still marks it untrusted and the tool policy still acts on that.
+# `model.unattended_reply: outcome` asks an unattended run for a final reply of the outcome and its
+# gaps, without recounting the steps taken or the checks that passed.
 name: lean
 extends: standard
 model:
@@ -12,6 +14,7 @@ model:
   context: reminder
   untrusted_envelope: false
   image_history: keep
+  unattended_reply: outcome
 tools:
   variant: lean
   allow: [read, write, edit, shell, agent, stop]

@@ -23,6 +23,8 @@ export type PresetView = {
     untrustedEnvelope?: false
     /** `keep` leaves every tool image attached where it was read; omission sends only the newest. */
     imageHistory?: 'keep'
+    /** `outcome` asks an unattended run for a final reply of the outcome and its gaps; omission keeps the summary of verified actions. */
+    unattendedReply?: 'outcome'
     route: Record<string, string>
     thinking: Partial<Record<string, ThinkingLevel>>
     /** Durable per-session windows, keyed by model slot. */
@@ -209,6 +211,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
       ...(get(raw, 'model.context') === 'reminder' ? { context: 'reminder' as const } : {}),
       ...(get(raw, 'model.untrusted_envelope') === false ? { untrustedEnvelope: false as const } : {}),
       ...(get(raw, 'model.image_history') === 'keep' ? { imageHistory: 'keep' as const } : {}),
+      ...(get(raw, 'model.unattended_reply') === 'outcome' ? { unattendedReply: 'outcome' as const } : {}),
       route: pick(raw, 'model.route', d.model.route),
       thinking: pick(raw, 'model.thinking', d.model.thinking),
       id: pick(raw, 'model.id', d.model.id),

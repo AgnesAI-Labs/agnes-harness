@@ -145,6 +145,7 @@ describe('resolving a recipe under a chosen permission', () => {
           context: 'reminder',
           untrusted_envelope: false,
           image_history: 'keep',
+          unattended_reply: 'outcome',
         },
         tools: {
           ...(standard.tools as object),
@@ -156,6 +157,8 @@ describe('resolving a recipe under a chosen permission', () => {
       expect(lean.view.model.context).toBe('reminder')
       expect(lean.view.model.imageHistory).toBe('keep')
       expect(resolvePreset('standard', docs, { permission }).view.model.imageHistory).toBeUndefined()
+      expect(lean.view.model.unattendedReply).toBe('outcome')
+      expect(resolvePreset('standard', docs, { permission }).view.model.unattendedReply).toBeUndefined()
       expect(resolvePreset('standard', docs, { permission }).view.model.context).toBeUndefined()
       const fields = ['standard', 'ptc', 'channel', 'minimal'].map((name) => {
         const doc = resolvePreset(name, docs, { permission }).doc as Record<string, Record<string, unknown>>

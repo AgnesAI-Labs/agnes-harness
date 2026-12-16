@@ -128,6 +128,10 @@
               "enum": ["keep"],
               "description": "Keep the images tools returned attached where they were read, in every later request, so the conversation only grows. They are sent compactly (a large one as JPEG) and within a budget of count and bytes; past it the oldest are left out in one cut. Omission sends the newest images only and leaves older ones out."
             },
+            "unattended_reply": {
+              "enum": ["outcome"],
+              "description": "Ask an unattended run for a final reply that states the outcome, what could not be completed or verified, and the assumptions that affect the result, without recounting steps or passed checks. Omission keeps the sentence that asks for a summary of the verified actions and assumptions."
+            },
             "untrusted_envelope": {
               "const": false,
               "description": "Send tool output and other outside text without the untrusted envelope, under a short rule in its place. Which results are untrusted, and what that does to later tool calls, is unchanged. Omission keeps the envelope."

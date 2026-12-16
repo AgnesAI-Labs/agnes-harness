@@ -1,7 +1,11 @@
+import { presetDefaults } from '@agnes/core-common/step/preset'
+import type { RequestBody } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import { unattendedNote as inferenceUnattendedNote } from '../src/execution/turn/inference.js'
 import { unattendedNote } from '../src/execution/turn/unattended-policy.js'
 import { withNoteLanguage } from '../src/request/note-language.js'
+import { fakeProvider, textTurn } from './helpers/fake-provider.js'
+import { actor, openSession } from './helpers/open-session.js'
 
 describe('unattended run policy', () => {
   const note = unattendedNote()
@@ -89,5 +93,44 @@ describe('unattended run policy', () => {
     ])
       expect(policy).toContain(action)
     expect(policy).toContain('Do not cause unrequested external side effects')
+  })
+
+  it('asks for an outcome reply only when the preset opts in, changing the last sentence alone', () => {
+    const body = (text: string) => text.slice(0, text.lastIndexOf('\n')).split('\n')
+    const [standard, outcome] = [body(note), body(unattendedNote(undefined, false, true, true))]
+    expect(outcome.slice(0, -1)).toEqual(standard.slice(0, -1))
+    expect(standard.at(-1)).toBe(
+      'When the request is unambiguous, the target is clear and the changes are safe and reversible, finish the task end to end. Verify the result and summarize the actions you verified and any assumptions in your final reply.',
+    )
+    expect(outcome.at(-1)).toBe(
+      'When the request is unambiguous, the target is clear and the changes are safe and reversible, finish the task end to end. Verify the result. When the result is in files or system state, the final reply is a few sentences: the outcome, anything you could not complete or verify, and any assumption that affects the result. Do not recount the steps you took or the checks that passed.',
+    )
+  })
+
+  it('sends the same request without the preset key, and with it differs in that sentence only', async () => {
+    const request = async (outcomeReply: boolean) => {
+      const provider = fakeProvider([textTurn('done')])
+      const preset = presetDefaults()
+      if (outcomeReply) preset.model.unattendedReply = 'outcome'
+      const { session } = await openSession({ provider, preset })
+      await session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'recover the file' }],
+        actor: { ...actor, attrs: { interaction: 'unattended' } },
+      })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      return provider.requests[0] as RequestBody
+    }
+    const [off, on] = [await request(false), await request(true)]
+    const escaped = (text: string) => JSON.stringify(text).slice(1, -1)
+    expect(JSON.stringify(off.messages)).toContain(escaped(unattendedNote('English', false, false)))
+    expect(on.system).toEqual(off.system)
+    expect(on.tools).toEqual(off.tools)
+    expect(JSON.stringify(on.messages)).toBe(
+      JSON.stringify(off.messages).replace(
+        escaped(unattendedNote('English', false, false)),
+        escaped(unattendedNote('English', false, false, true)),
+      ),
+    )
+    expect(JSON.stringify(on.messages)).not.toBe(JSON.stringify(off.messages))
   })
 })
