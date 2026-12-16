@@ -49,6 +49,67 @@ it('reads max_input_tokens and max_output_tokens', async () => {
   })
 })
 
+it('publishes only explicit, unambiguous thinking maps for chat models', async () => {
+  const levels = {
+    off: 'none',
+    minimal: 'tiny',
+    low: 'low',
+    medium: 'normal',
+    high: 'deep',
+    xhigh: 'deeper',
+    max: 'x'.repeat(128),
+  }
+  const result = await fetchProviderModels({
+    api: 'openai-completions',
+    baseUrl: 'https://relay.invalid/v1',
+    credential: 'fixture-secret',
+    request: async () =>
+      Response.json({
+        data: [
+          { id: 'camel', thinkingLevelMap: levels },
+          { id: 'snake', reasoning: true, thinking_level_map: { high: 'max' } },
+          { id: 'flag', reasoning: true, supported_parameters: ['reasoning_effort'] },
+          { id: 'constructor', reasoning: true },
+          { id: 'conflict', thinkingLevelMap: levels, thinking_level_map: { high: 'other' } },
+          { id: 'disabled', reasoning: false, thinkingLevelMap: levels },
+          { id: 'draw', output_modalities: ['image'], thinkingLevelMap: levels },
+          { id: 'echo', thinkingLevelMap: { high: 'echo-fixture-secret' } },
+        ],
+      }),
+  })
+  expect(result).toEqual({
+    ids: ['camel', 'snake', 'flag', 'constructor', 'conflict', 'disabled', 'echo'],
+    excludedModelIds: ['draw'],
+    thinkingLevelMaps: { camel: levels, snake: { high: 'max' } },
+  })
+  if ('ids' in result) expect(result.thinkingLevelMaps?.constructor).toBeUndefined()
+})
+
+it('ignores malformed maps as a whole without discarding usable detail metadata', async () => {
+  const invalid = [
+    null,
+    [],
+    {},
+    'high',
+    { high: 'deep', extra: 'other' },
+    { high: 'deep', low: false },
+    { low: '' },
+    { medium: '   ' },
+    { high: 'a\nb' },
+    { max: 'x'.repeat(129) },
+  ]
+  const data = invalid.map((thinkingLevelMap, i) => ({ id: `m${i}`, thinkingLevelMap }))
+  const result = await fetchProviderModels({
+    api: 'openai-completions',
+    baseUrl: 'https://relay.invalid/v1',
+    request: async (url) =>
+      Response.json({
+        data: String(url).includes('detail=true') ? data : [{ id: 'plain' }],
+      }),
+  })
+  expect(result).toEqual({ ids: data.map(({ id }) => id) })
+})
+
 it('asks for detail=true first and falls back to /models on 404', async () => {
   const urls: string[] = []
   const request: typeof fetch = async (url) => {
@@ -98,6 +159,18 @@ it('falls back to /models whenever the detail listing cannot be used', async () 
     new Response('x'.repeat(1024 * 1024 + 1), { headers: { 'content-type': 'application/json' } })
   for (const detail of [html, huge, () => Response.json({ data: [] }), () => Response.json({ data: 'x' })])
     expect(await fetchProviderModels({ ...options, request: via(detail) })).toEqual({ ids: ['plain-model'] })
+  const duplicate = () =>
+    Response.json({
+      data: [{ id: 'same', thinkingLevelMap: { high: 'stale' } }, { id: 'same' }],
+    })
+  const mapped = () => Response.json({ data: [{ id: 'same', thinking_level_map: { low: 'light' } }] })
+  expect(await fetchProviderModels({ ...options, request: via(duplicate, mapped) })).toEqual({
+    ids: ['same'],
+    thinkingLevelMaps: { same: { low: 'light' } },
+  })
+  expect(await fetchProviderModels({ ...options, request: via(duplicate, duplicate) })).toEqual({
+    failure: { reason: 'invalid' },
+  })
   // A refusal of the detail listing is not final; the plain listing's answer is.
   const refused = () => Response.json({ error: 'no' }, { status: 401 })
   expect(await fetchProviderModels({ ...options, credential: 'sk-relay', request: via(refused) })).toEqual({

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { getApiKeyProvider } from '@agnes/ai'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { createConfigurationService } from '@agnes/host'
+import { rpcError } from '@agnes/protocol'
 import { createClient } from '@agnes/sdk'
 import { createPrivateDirectorySync } from '@agnes/system-node'
 import { expect, it } from 'vitest'
@@ -43,6 +44,12 @@ it('persists multiple accounts through the real SDK, config RPC and Host with a 
   })
   const client = createClient({ transport: { kind: 'inproc', endpoint: ep } })
   try {
+    expect((await client.config.providers()).providers[0]).not.toHaveProperty('modelEditor')
+    const editor = (await client.config.providers({ modelEditor: true })).providers[0]
+    expect(editor?.modelEditor).toBe(true)
+    expect(editor).not.toHaveProperty('explicitModelRemovals')
+    const options = { modelEditor: true, explicitModelRemovals: true } as const
+    expect((await client.config.providers(options)).providers[0]).toMatchObject(options)
     const baseUrl = `http://127.0.0.1:${address.port}/v1`
     await client.config.save({
       accountId: 'work',
@@ -69,9 +76,33 @@ it('persists multiple accounts through the real SDK, config RPC and Host with a 
       expectedRevision: 2,
     })
     expect(result.provider?.route).toBe('account-personal')
+    const probe = { accountId: 'work', providerId: 'openai' }
+    const preview = await client.config.test({ ...probe, previewOnly: true })
+    expect(preview.models.map((m) => m.id)).toEqual([model])
+    expect(preview).not.toHaveProperty('retainedModels')
+    const discover = { ...probe, previewOnly: true, includeRetainedModels: true } as const
+    expect((await client.config.test({ ...discover, apiKey: 'work-key' })).retainedModels).toEqual([])
+    expect(await client.config.test({ ...discover, apiKey: 'other-key' })).not.toHaveProperty(
+      'retainedModels',
+    )
     expect(applied).toEqual([1, 2, 3])
+    const patch = {
+      id: model,
+      name: 'Work chat',
+      thinkingEfforts: { high: 'deep' },
+      defaultSettings: { thinking: 'high' as const },
+    }
+    const edited = await client.config.save({
+      ...probe,
+      expectedRevision: 3,
+      model,
+      modelSelection: [model],
+      models: [patch],
+    })
+    expect(edited.accounts?.find((row) => row.accountId === 'work')?.models).toMatchObject([patch])
+    expect(applied).toEqual([1, 2, 3, 4])
     const reload = createConfigurationService({ home, profile: 'local-dev' })
-    expect(await reload.get()).toEqual(result)
+    expect(await reload.get()).toEqual(edited)
     expect((await reload.profileInput()).provider?.routes?.map((route) => route.route)).toEqual([
       'account-personal',
       'account-work',
@@ -80,5 +111,43 @@ it('persists multiple accounts through the real SDK, config RPC and Host with a 
     await client.close()
     await new Promise<void>((resolve) => server.close(() => resolve()))
     await rm(fixtureRoot, { recursive: true, force: true })
+  }
+})
+
+it.each(['editor', 'legacy', 'denied'])('negotiates provider discovery (%s)', async (mode) => {
+  const ep = new LocalEndpoint({ clock: Date.now, principalId: 'previous' })
+  ep.register('initialize', async () => {
+    ep.conn.initialized = true
+    return { protocolVersion: 1, agentCapabilities: {}, _meta: { agnes: { agnesVersion: '0.0.0' } } }
+  })
+  const requests: unknown[] = []
+  const editor = { modelEditor: true } as const
+  const options = { ...editor, explicitModelRemovals: true } as const
+  const provider = { id: 'p', label: 'Provider', api: 'a', baseUrl: 'http://localhost', ...editor }
+  ep.register('_agnes/v1/config.providers', async (params) => {
+    requests.push(params)
+    if (mode === 'denied') throw rpcError('CAPABILITY_DENIED')
+    if ('explicitModelRemovals' in (params as object)) throw rpcError('INVALID_PARAMS')
+    if ('modelEditor' in (params as object)) {
+      if (mode === 'legacy') throw rpcError('INVALID_PARAMS')
+      return { providers: [provider] }
+    }
+    return { providers: [] }
+  })
+  const client = createClient({ transport: { kind: 'inproc', endpoint: ep } })
+  try {
+    if (mode === 'denied') {
+      await expect(client.config.providers(options)).rejects.toThrow('CAPABILITY_DENIED')
+      expect(requests).toEqual([options])
+    } else if (mode === 'editor') {
+      expect(await client.config.providers(options)).toEqual({ providers: [provider] })
+      expect(requests).toEqual([options, editor])
+    } else {
+      expect(await client.config.providers(options)).toEqual({ providers: [] })
+      expect(requests).toEqual([options, editor, {}])
+      expect(await client.config.providers(editor)).toEqual({ providers: [] })
+    }
+  } finally {
+    await client.close()
   }
 })

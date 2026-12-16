@@ -96,7 +96,7 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.preset.aihubmix': 'AiHubMix',
     'accounts.preset.volcengine-ark': 'Volcengine Ark',
     'accounts.preset.dashscope': 'Alibaba Cloud Model Studio',
-    'accounts.keyOptional': 'Optional: leave empty if the endpoint needs no key',
+    'accounts.keyOptional': 'Leave blank if no key is needed',
     'accounts.compatible.urlHint':
       'Required. Endpoint URL starting with http:// or https://, usually ending in /v1.',
     'accounts.input.types': 'Input types',
@@ -390,7 +390,7 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.preset.aihubmix': 'AiHubMix',
     'accounts.preset.volcengine-ark': '火山方舟',
     'accounts.preset.dashscope': '阿里百炼',
-    'accounts.keyOptional': '可留空：接口不需要 Key 时不填',
+    'accounts.keyOptional': '无需密钥时留空',
     'accounts.compatible.urlHint': '必填。以 http:// 或 https:// 开头的接口地址，通常以 /v1 结尾。',
     'accounts.input.types': '输入类型',
     'accounts.input.pending': '保存后将使用目录中的输入类型。',

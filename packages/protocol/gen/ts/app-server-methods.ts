@@ -150,7 +150,7 @@ export interface AppServerMethods {
   "_agnes/v1/trace.request": { params: Static<typeof import("./agnes-v1.js").ModelRequestParams>; result: Static<typeof import("./agnes-v1.js").ModelRequestResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/config.get": { params: Static<typeof import("./agnes-v1.js").ConfigEmptyParams>; result: Static<typeof import("./agnes-v1.js").ConfigSnapshot>; direction: "c2s"; kind: "request" }
   "_agnes/v1/config.oauth": { params: Static<typeof import("./agnes-v1.js").ConfigOAuthInput>; result: Static<typeof import("./agnes-v1.js").ConfigOAuthResult>; direction: "c2s"; kind: "request" }
-  "_agnes/v1/config.providers": { params: Static<typeof import("./agnes-v1.js").ConfigEmptyParams>; result: Static<typeof import("./agnes-v1.js").ConfigProvidersResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/config.providers": { params: Static<typeof import("./agnes-v1.js").ConfigProvidersParams>; result: Static<typeof import("./agnes-v1.js").ConfigProvidersResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/config.test": { params: Static<typeof import("./agnes-v1.js").ConfigTestInput>; result: Static<typeof import("./agnes-v1.js").ConfigTestResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/config.save": { params: Static<typeof import("./agnes-v1.js").ConfigSaveInput>; result: Static<typeof import("./agnes-v1.js").ConfigSnapshot>; direction: "c2s"; kind: "request" }
   "_agnes/v1/config.account": { params: Static<typeof import("./agnes-v1.js").ConfigAccountInput>; result: Static<typeof import("./agnes-v1.js").ConfigSnapshot>; direction: "c2s"; kind: "request" }

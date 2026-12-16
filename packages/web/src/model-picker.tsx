@@ -3,26 +3,15 @@ import {
   Button,
   contextBudgetLabel,
   Icon,
-  Popover,
+  ModelSelect,
   SessionAuxiliaryModels,
   type SessionAuxiliarySnapshot,
-  SettingsInput,
   type Translate,
 } from '@agnes/web-ui'
-import {
-  type KeyboardEvent,
-  type ReactElement,
-  type RefObject,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react'
+import { type ReactElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { SessionModelSettings } from './model-picker/session-settings.js'
 import {
   changedSlots,
-  flatModels,
-  groupModels,
   sameOption,
   thinkingBadge,
   thinkingChoices,
@@ -36,16 +25,6 @@ export type {
   ModelPickerSettings,
   ModelPickerState,
 } from './model-picker/types.js'
-
-/** With few models the whole list is visible, so a search field only adds an extra row. */
-const searchThreshold = 7
-const NO_MOTION = { motionName: '' }
-// Keep right-aligned panels inside narrow viewports.
-const PANEL_ALIGN = { overflow: { shiftX: true, adjustX: true, adjustY: true } }
-/** Gap kept between the panel and its trigger, and from the viewport edges. */
-const PANEL_GAP = 12
-/** Below this much room above the trigger, the panel opens downward when that side is roomier. */
-const PANEL_FLIP_BELOW = 320
 
 /**
  * Session model selector. The app keeps the confirmed model; this component owns only the
@@ -63,42 +42,6 @@ export function ModelPickerControl(props: ModelPickerProps): ReactElement {
   const disabled = state.disabled || state.pending || state.options.length === 0
   const badge = thinkingBadge(state.settings, t)
 
-  // The panel hangs off a composer that sits mid-page on the new-session screen. Its height has to come
-  // from the room above the trigger rather than a viewport-wide budget, or a short window pushes the top
-  // of the panel (the search row) off-screen. The cap is measured on open and again on resize or scroll.
-  // It travels to the panel as a CSS custom property, so the layout itself stays in the stylesheet.
-  const [placement, setPlacement] = useState<'topRight' | 'bottomRight'>('topRight')
-  const [panelMaxHeight, setPanelMaxHeight] = useState<number>()
-  const panel = useRef<HTMLElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const measure = (): void => {
-      const rect = trigger.current?.getBoundingClientRect()
-      if (!rect) return
-      const above = rect.top - PANEL_GAP
-      const below = window.innerHeight - rect.bottom - PANEL_GAP
-      const next = above < PANEL_FLIP_BELOW && below > above ? 'bottomRight' : 'topRight'
-      const room = next === 'topRight' ? above : below
-      setPlacement(next)
-      setPanelMaxHeight(Math.max(0, Math.min(room, window.innerHeight - PANEL_GAP * 2)))
-    }
-    measure()
-    window.addEventListener('resize', measure)
-    document.addEventListener('scroll', measure, true)
-    return () => {
-      window.removeEventListener('resize', measure)
-      document.removeEventListener('scroll', measure, true)
-    }
-  }, [open])
-  // The panel is destroyed on close, so re-apply the measured room whenever it is mounted again.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: opening mounts a new panel element to style.
-  useLayoutEffect(() => {
-    const element = panel.current
-    if (!element) return
-    if (panelMaxHeight === undefined) element.style.removeProperty('--model-picker-room')
-    else element.style.setProperty('--model-picker-room', `${panelMaxHeight}px`)
-  }, [open, panelMaxHeight])
-
   // The host disables the button during requests; wait until it is enabled before restoring focus or focus falls to body.
   useEffect(() => {
     if (open || disabled || !refocus.current) return
@@ -114,27 +57,13 @@ export function ModelPickerControl(props: ModelPickerProps): ReactElement {
     setOpen(false)
   }
   return (
-    <Popover
-      open={open}
-      trigger="click"
-      placement={placement}
-      align={PANEL_ALIGN}
-      arrow={false}
-      destroyOnHidden={true}
-      // Opened many times a day, often from the keyboard: no entrance or exit motion.
-      motion={NO_MOTION}
-      rootClassName="model-picker-surface"
-      onOpenChange={(next) => {
-        if (next && disabled) return
-        if (next) setOpen(true)
-        // Outside clicks leave focus where the pointer went; Escape restores it in the shared popover.
-        else if (!busy) close(false)
-      }}
-      content={<ModelPanel {...props} t={t} close={close} onBusy={setBusy} panelRef={panel} />}
-    >
+    <>
       <Button
         ref={trigger}
         id="model"
+        onClick={() => {
+          if (!busy) setOpen(!open)
+        }}
         appearance="ghost"
         htmlType="button"
         aria-haspopup="dialog"
@@ -156,7 +85,10 @@ export function ModelPickerControl(props: ModelPickerProps): ReactElement {
         {badge ? <span data-model-level={true}>{badge}</span> : null}
         <Icon name="chevron-down" className="model-chevron" />
       </Button>
-    </Popover>
+      {open && trigger.current && (
+        <ModelPanel {...props} t={t} close={close} onBusy={setBusy} anchor={trigger.current} />
+      )}
+    </>
   )
 }
 
@@ -164,8 +96,7 @@ type PanelProps = ModelPickerProps & {
   t: Translate
   close(returnFocus: boolean): void
   onBusy(busy: boolean): void
-  /** The panel writes its measured cap onto this element; CSS keeps the layout. */
-  panelRef: RefObject<HTMLElement>
+  anchor: HTMLElement
 }
 
 function ModelPanel({
@@ -178,33 +109,18 @@ function ModelPanel({
   onError,
   close,
   onBusy,
-  panelRef,
+  anchor,
 }: PanelProps): ReactElement {
   const [panel, setPanel] = useState<'thinking' | 'context' | 'auxiliary'>()
+  const [expanded, setExpanded] = useState(false)
   const [auxiliary, setAuxiliary] = useState<SessionAuxiliarySnapshot>()
   const [auxiliaryFailed, setAuxiliaryFailed] = useState(false)
   const back = useRef<HTMLButtonElement>(null)
   const returning = useRef<string>()
-  const [query, setQuery] = useState('')
   const [selecting, setSelecting] = useState(false)
   const [failure, setFailure] = useState<'select' | 'settings'>()
-  const groups = groupModels(state.options, query, t('settings.modelPicker.configuredAccount'))
-  const visible = flatModels(groups)
-  // Decided on the whole catalog so typing a search never toggles the headings.
-  const oneAccount = new Set(state.options.map((option) => `${option.route}\u0000${option.label}`)).size < 2
-  const [active, setActive] = useState(() =>
-    Math.max(
-      0,
-      visible.findIndex((option) => sameOption(option, state.selected)),
-    ),
-  )
   const request = useRef(0)
-  const search = useRef<HTMLInputElement>(null)
-  const listbox = useRef<HTMLDivElement>(null)
-  const searchable = state.options.length > searchThreshold
   const busy = state.pending || selecting
-  const activeIndex = Math.min(active, Math.max(visible.length - 1, 0))
-
   const auxiliaryAvailable = state.auxiliaryAvailable && onAuxiliaryRead && onAuxiliarySelect
   useEffect(() => {
     if (!state.auxiliaryAvailable || !onAuxiliaryRead || !onAuxiliarySelect) return
@@ -272,20 +188,13 @@ function ModelPanel({
             : t('modelSettings.slots.follow'),
   }
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: focus moves once, when the panel mounts.
-  useLayoutEffect(() => {
-    ;(searchable ? search.current : listbox.current)?.focus({ preventScroll: true })
-    return () => {
-      // A reply that lands after the panel closed must not touch it.
+  useLayoutEffect(
+    () => () => {
       request.current += 1
       onBusy(false)
-    }
-  }, [])
-  useLayoutEffect(() => {
-    listbox.current
-      ?.querySelector(`#model-picker-option-${activeIndex}`)
-      ?.scrollIntoView?.({ block: 'nearest' })
-  }, [activeIndex])
+    },
+    [onBusy],
+  )
 
   /** Run one request at a time; keep the panel open during requests and explain failures inline. */
   async function run(kind: 'select' | 'settings', action: () => Promise<boolean>): Promise<void> {
@@ -321,168 +230,68 @@ function ModelPanel({
     void run('select', () => onSelect(option))
   }
 
-  function listKeys(event: KeyboardEvent<HTMLElement>, fromSearch: boolean): void {
-    if (event.nativeEvent.isComposing) return
-    const move = (index: number) => {
-      event.preventDefault()
-      if (visible.length) setActive((index + visible.length) % visible.length)
-    }
-    if (event.key === 'ArrowDown') move(activeIndex + 1)
-    else if (event.key === 'ArrowUp') move(activeIndex - 1)
-    // Inside the search field, Home/End move the cursor and Space remains text input.
-    else if (event.key === 'Home' && !fromSearch) move(0)
-    else if (event.key === 'End' && !fromSearch) move(visible.length - 1)
-    else if (event.key === 'Enter' || (event.key === ' ' && !fromSearch)) {
-      event.preventDefault()
-      select(visible[activeIndex])
-    }
-  }
-
-  const activeId = visible.length ? `model-picker-option-${activeIndex}` : undefined
   return (
-    <section
-      id="model-picker-popover"
-      className="model-picker"
-      role="dialog"
-      ref={panelRef}
-      aria-label={panel ? titles[panel] : t('settings.modelPicker.aria')}
-      onKeyDown={(event) => {
-        if (event.defaultPrevented || event.nativeEvent.isComposing || !panel) return
-        if (
-          event.key === 'Escape' ||
-          (event.key === 'ArrowLeft' && !(event.target instanceof HTMLInputElement))
-        ) {
-          event.preventDefault()
-          event.stopPropagation()
-          setPanel(undefined)
-        }
-      }}
-    >
-      {/*
-        One shrinkable column: the search row and the help line keep their height, so a long catalog
-        takes the remaining space and scrolls inside the list instead of pushing them out of the panel.
-      */}
-      <div className="model-picker-body" hidden={!!panel}>
-        {searchable ? (
-          <div className="model-picker-search">
-            <Icon name="search" />
-            <SettingsInput
-              ref={search}
-              type="search"
-              role="combobox"
-              autoComplete="off"
-              spellCheck={false}
-              value={query}
-              placeholder={t('settings.modelPicker.search')}
-              aria-label={t('settings.modelPicker.searchAria')}
-              aria-expanded={true}
-              aria-controls="model-listbox"
-              aria-autocomplete="list"
-              aria-activedescendant={activeId}
-              onChange={(event) => {
-                setQuery(event.currentTarget.value)
-                setActive(0)
-              }}
-              onKeyDown={(event) => listKeys(event, true)}
-            />
-          </div>
-        ) : null}
-        {state.selected ? null : (
-          <p className="model-picker-help" data-model-picker-help="">
-            {t('settings.modelPicker.help')}
-          </p>
-        )}
-        <div
-          ref={listbox}
-          id="model-listbox"
-          className="model-picker-list"
-          role="listbox"
-          tabIndex={-1}
-          aria-label={t('settings.modelPicker.listAria')}
-          aria-busy={busy}
-          aria-activedescendant={activeId}
-          onKeyDown={(event) => listKeys(event, false)}
-        >
-          {groups.map((group) => (
-            // biome-ignore lint/a11y/useSemanticElements: a listbox group is not a form fieldset.
-            <div key={group.key} role="group" aria-label={group.label} className="model-picker-group">
-              {oneAccount ? null : (
-                <p className="model-picker-group-title" aria-hidden="true">
-                  {group.label}
-                </p>
-              )}
-              {group.entries.map(({ option, index }) => {
-                const selected = sameOption(option, state.selected)
+    <ModelSelect
+      anchor={anchor}
+      label={panel ? titles[panel] : t('settings.modelPicker.aria')}
+      options={state.options}
+      isSelected={(option) => sameOption(option, state.selected)}
+      onSelect={select}
+      close={close}
+      busy={busy}
+      t={t}
+      session={{
+        help: !state.selected,
+        detail: !!panel,
+        back: () => setPanel(undefined),
+        footer:
+          (state.settings && onSettingsChange) || auxiliaryAvailable ? (
+            <div className="model-picker-session">
+              <Button
+                className="model-picker-toggle"
+                appearance="ghost"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+              >
+                {t('modelSettings.session')}
+                <Icon name={expanded ? 'chevron-up' : 'chevron-down'} />
+              </Button>
+              <div className="model-picker-section-head">
+                <p className="model-picker-group-title">{t('modelSettings.session')}</p>
+                <span>{t('modelSettings.slots.sessionHelp')}</span>
+              </div>
+              {(['thinking', 'context', 'auxiliary'] as const).map((kind) => {
+                const unsupported = kind === 'thinking' && noLevels
                 return (
-                  // biome-ignore lint/a11y/useKeyWithClickEvents: the listbox owns the keyboard through aria-activedescendant.
-                  <div
-                    id={`model-picker-option-${index}`}
-                    key={option.id}
-                    className="model-picker-option"
-                    role="option"
-                    tabIndex={-1}
-                    aria-selected={selected}
-                    aria-disabled={busy}
-                    title={option.id}
-                    data-active={index === activeIndex}
-                    onMouseMove={() => setActive(index)}
-                    onClick={() => select(option)}
+                  <Button
+                    key={kind}
+                    id={`model-picker-${kind}`}
+                    appearance="ghost"
+                    className="model-picker-nav"
+                    disabled={
+                      state.disabled ||
+                      busy ||
+                      unsupported ||
+                      (kind === 'auxiliary' ? !auxiliaryAvailable : !state.settings || !onSettingsChange)
+                    }
+                    onClick={() => enter(kind)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowRight' || event.key === 'Enter') {
+                        event.preventDefault()
+                        enter(kind)
+                      }
+                    }}
                   >
-                    <span className="model-picker-model" translate="no">
-                      {option.name?.trim() || option.id}
-                    </span>
-                    <span className="model-picker-capacity">
-                      {option.contextWindow ? contextBudgetLabel(option.contextWindow) : ''}
-                    </span>
-                    <span className="model-picker-check">{selected ? <Icon name="check" /> : null}</span>
-                  </div>
+                    <span>{titles[kind]}</span>
+                    <span className="model-picker-value">{values[kind]}</span>
+                    {unsupported ? null : <Icon name="chevron-right" />}
+                  </Button>
                 )
               })}
             </div>
-          ))}
-        </div>
-        {visible.length ? null : (
-          <p className="model-picker-empty" role="status">
-            {t('settings.modelPicker.noMatch', { query: query.trim() })}
-          </p>
-        )}
-        {(state.settings && onSettingsChange) || auxiliaryAvailable ? (
-          <div className="model-picker-session">
-            <div className="model-picker-section-head">
-              <p className="model-picker-group-title">{t('modelSettings.session')}</p>
-              <span>{t('modelSettings.slots.sessionHelp')}</span>
-            </div>
-            {(['thinking', 'context', 'auxiliary'] as const).map((kind) => {
-              const unsupported = kind === 'thinking' && noLevels
-              return (
-                <Button
-                  key={kind}
-                  id={`model-picker-${kind}`}
-                  appearance="ghost"
-                  className="model-picker-nav"
-                  disabled={
-                    state.disabled ||
-                    busy ||
-                    unsupported ||
-                    (kind === 'auxiliary' ? !auxiliaryAvailable : !state.settings || !onSettingsChange)
-                  }
-                  onClick={() => enter(kind)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'ArrowRight' || event.key === 'Enter') {
-                      event.preventDefault()
-                      enter(kind)
-                    }
-                  }}
-                >
-                  <span>{titles[kind]}</span>
-                  <span className="model-picker-value">{values[kind]}</span>
-                  {unsupported ? null : <Icon name="chevron-right" />}
-                </Button>
-              )
-            })}
-          </div>
-        ) : null}
-      </div>
+          ) : null,
+      }}
+    >
       {panel ? (
         <div className="model-picker-head">
           <Button
@@ -542,6 +351,6 @@ function ModelPanel({
           </div>
         </div>
       ) : null}
-    </section>
+    </ModelSelect>
   )
 }

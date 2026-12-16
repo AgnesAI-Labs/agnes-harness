@@ -54,8 +54,13 @@ function discoveredModels(
       record?.maxTokens ?? Infinity,
       own(listing.maxTokens, id) ?? record?.maxTokens ?? defaults?.maxTokens ?? 8192,
     )
+    const mapping = own(listing.thinkingLevelMaps, id)
     const model: ConfigModel = {
       ...(record ? configModel(record, pref) : { id, name: id, reasoning: false }),
+      ...(mapping && pref?.thinkingEfforts === undefined
+        ? { reasoning: true, thinkingLevelMap: mapping }
+        : {}),
+      ...(pref?.thinkingEfforts !== undefined ? { thinkingEfforts: pref.thinkingEfforts } : {}),
       ...(pref?.mediaCapabilities ? { mediaCapabilities: [...pref.mediaCapabilities] } : {}),
       ...(pref?.mediaWire ? { mediaWire: pref.mediaWire } : {}),
       ...(override ? { inputUserOverride: true } : {}),
@@ -79,11 +84,19 @@ const identity = (scope: Identity) =>
     .update(JSON.stringify([scope.provider, scope.account, scope.endpoint, scope.key]))
     .digest('hex')
 
+// Check the complete membership for one configuration revision. Combining IDs
+// from unrelated refreshes would accept drafts that were never displayed.
+const selectionDigest = (revision: number, ids: readonly string[]) =>
+  createHash('sha256')
+    .update(JSON.stringify([revision, [...ids].sort()]))
+    .digest('hex')
+
 /** Only the digest of the credential is retained. Draft probes and installed accounts use
  * separate bindings; an earlier response cannot replace a newer probe of the same account.
  */
 export function dynamicCatalogues(isChatModelId: (id: string) => boolean, knownModel: KnownModels) {
   const published = new Map<string, ConfigModel[]>()
+  const snapshots = new Map<string, string[]>()
   const latest = new Map<string, symbol>()
   const loading = new Map<string, Promise<unknown>>()
   const dirty = new Map<string, symbol>()
@@ -94,22 +107,36 @@ export function dynamicCatalogues(isChatModelId: (id: string) => boolean, knownM
     if (!published.has(id) && published.size >= 128) {
       const evicted = published.keys().next().value!
       published.delete(evicted)
+      snapshots.delete(evicted)
       dirty.delete(evicted)
     }
     published.set(id, structuredClone(models))
   }
   return {
+    publishedIds(scope: Identity, unchanged?: readonly string[]) {
+      const id = identity(scope)
+      if (
+        unchanged &&
+        unchanged.length <= 4096 &&
+        unchanged.every((value) => typeof value === 'string') &&
+        snapshots.get(id)?.includes(selectionDigest(scope.revision, unchanged))
+      )
+        return new Set(unchanged)
+      const rows = published.get(id)
+      return rows && new Set(rows.map((row) => row.id))
+    },
     saved(scope: Identity, models: ConfigModel[]) {
       publish(scope, models)
       const id = identity(scope),
         marker = Symbol()
+      snapshots.delete(id)
       dirty.set(id, marker)
       return () => {
         if (dirty.get(id) === marker) dirty.delete(id)
       }
     },
     executionRevision: (revision: number) => revision + changes,
-    async installed(scope: Identity, load: () => Promise<unknown>) {
+    async installed(scope: Identity, load: () => Promise<unknown>, automaticDefault?: string) {
       const id = identity(scope)
       if (!published.has(id)) {
         let pending = loading.get(id)
@@ -125,7 +152,18 @@ export function dynamicCatalogues(isChatModelId: (id: string) => boolean, knownM
         }
       }
       // A concurrent reconfiguration may have refreshed another identity or revision.
-      return structuredClone(published.get(id) ?? [])
+      const rows = published.get(id)
+      if (!rows) return []
+      if (automaticDefault) {
+        // Editors include the saved default even when the live catalogue omits it.
+        const ids = rows.map((m) => m.id)
+        if (!ids.includes(automaticDefault)) ids.push(automaticDefault)
+        const digest = selectionDigest(scope.revision, ids)
+        const recent = snapshots.get(id) ?? []
+        if (recent[0] !== digest)
+          snapshots.set(id, [digest, ...recent.filter((v) => v !== digest)].slice(0, 32))
+      }
+      return structuredClone(rows)
     },
     async refresh(
       scope: Identity,
@@ -173,8 +211,10 @@ export function dynamicCatalogues(isChatModelId: (id: string) => boolean, knownM
             error.code === 'CONFIG_CREDENTIAL_REJECTED' &&
             (await current()) &&
             latest.get(stream) === token
-          )
+          ) {
+            snapshots.delete(id)
             await commit([])
+          }
           throw error
         })
         if (!(await current()) || latest.get(stream) !== token)
@@ -208,9 +248,17 @@ export async function testDynamicAccount(
   cache: ReturnType<typeof dynamicCatalogues>,
   input: {
     scope: Identity
-    row: { baseUrl: string; credentialRef: string; models: ConfigModel[] } | undefined
+    row:
+      | {
+          baseUrl: string
+          credentialRef: string
+          models: ConfigModel[]
+          modelSelection?: string[]
+          modelOverrides?: ConfigModel[]
+        }
+      | undefined
     model: string | undefined
-    mode: 'read' | 'test' | 'save'
+    mode: 'read' | 'test' | 'save' | 'editor' | 'preview'
     changed: (() => Promise<void>) | undefined
     reviewed: ModelRecord[]
     readCredential: (ref: string) => Promise<{ kind: string; provider: string; value?: string } | null>
@@ -226,14 +274,19 @@ export async function testDynamicAccount(
       : undefined
   }
   const same = row?.baseUrl === scope.endpoint && (await installedKey().catch(() => undefined)) === scope.key
+  // Editor accounts store each explicit ceiling in modelOverrides. The materialized
+  // 128K/8192 marker guards legacy decoding, but must not cap the next discovery.
+  const saved = same ? row.models : []
+  const editor =
+    input.mode === 'editor' || row?.modelSelection !== undefined || row?.modelOverrides !== undefined
   const result = await cache.refresh(
     scope,
     input.list,
     async () =>
       (await input.revision()) === scope.revision && (!same || (await installedKey()) === scope.key),
     input.reviewed,
-    same ? row.models : [],
-    same && input.mode !== 'save',
+    editor ? saved.map(({ limitsUserOverride: _legacy, ...model }) => model) : saved,
+    same && (input.mode === 'test' || input.mode === 'read'),
     input.mode === 'test' ? input.changed : undefined,
   )
   if (input.model && result.verified && !result.models.some((m) => m.id === input.model))
@@ -276,6 +329,10 @@ export function catalogueRecords(
           ...(record.api !== entry.api ||
           record.baseUrl.replace(/\/$/, '') !== entry.baseUrl.replace(/\/$/, '')
             ? { pricingUnknown: true as const, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+            : {}),
+          name: model.name,
+          ...(model.reasoning && model.thinkingLevelMap
+            ? { reasoning: true, thinkingLevelMap: model.thinkingLevelMap }
             : {}),
           input: model.input ?? record.input,
           contextWindow: model.contextWindow ?? record.contextWindow,
@@ -365,7 +422,14 @@ export function staticListing(
 
 export async function installedDynamicModels(
   cache: ReturnType<typeof dynamicCatalogues>,
-  row: { id: string; accountId: string; baseUrl: string; credentialRef: string },
+  row: {
+    id: string
+    accountId: string
+    baseUrl: string
+    credentialRef: string
+    model: string
+    modelSelection?: string[]
+  },
   revision: number,
   read: (ref: string) => Promise<{ kind: string; provider: string; value?: string } | null>,
   refresh: () => Promise<unknown>,
@@ -378,5 +442,6 @@ export async function installedDynamicModels(
       refresh().catch((error: unknown) => {
         if (!(error instanceof ConfigurationError) || error.code !== 'CONFIG_CREDENTIAL_REJECTED') throw error
       }),
+    row.modelSelection ? undefined : row.model,
   )
 }

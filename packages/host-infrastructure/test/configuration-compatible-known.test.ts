@@ -66,10 +66,9 @@ describe('compatible account known models', () => {
 
   it('listing offers table values for known models', async () => {
     const result = await policy.testCompatibleAccount(
-      { entry, baseUrl: 'https://example.test/v1', apiKey: 'k', row: undefined },
+      { entry, baseUrl: 'https://example.test/v1', apiKey: 'k' },
       {
         list: async () => ({ ids: ['deepseek-v4-flash', 'foo-1'] }),
-        readCredential: async () => null,
       },
     )
     expect(result.models.map((m) => [m.id, m.contextWindow, m.maxTokens])).toEqual([

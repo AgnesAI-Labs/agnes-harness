@@ -369,6 +369,17 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
     expect(baseUrlInput.value).toBe('https://b.example/v1')
     expect(window.location.search).toContain('settings=media/video-models/video-account')
     expect(window.location.search).toContain('account=video-b')
+    const chip = () => host.querySelector<HTMLButtonElement>('.agnes-settings-chip button')
+    await act(async () => chip()?.click())
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('agnes-video-2.5-flash')
+    expect(chip()).not.toBeNull()
+    const confirm = [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      (button) => button.textContent === '确认移除',
+    )
+    expect(confirm).toBeDefined()
+    await act(async () => confirm?.click())
+    expect(chip()).toBeNull()
+    expect(client.save).not.toHaveBeenCalled()
 
     // Missing account ID shows the empty fallback rather than silently loading another account.
     await act(async () => {

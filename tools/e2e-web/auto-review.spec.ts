@@ -131,14 +131,14 @@ test('reviewer defaults and session overrides are configurable from Web in both 
   await page.locator('#model-picker-auxiliary').click()
   const auxiliary = page.getByTestId('session-auxiliary-models')
   await expect(auxiliary).toContainText(reviewedModel)
-  const verifier = auxiliary.getByTestId('session-model-slot-verifier')
-  await verifier.getByRole('combobox').click()
+  const verifier = auxiliary.locator('#session-model-slot-verifier-trigger')
+  await verifier.click()
   await page
-    .locator('.ant-select-dropdown:visible .ant-select-item-option-content')
+    .locator('#session-model-slot-verifier-listbox [role=option]')
     .filter({ hasText: /^demo-model · demo$/ })
     .click()
   // Check the persistent selection and the server snapshot below, even after the success toast expires.
-  await expect(verifier.getByRole('combobox')).toBeEnabled()
+  await expect(verifier).toBeEnabled()
   await expect(verifier).toContainText('demo-model · demo')
   const sessionId = new URL(page.url()).searchParams.get('session')!
   const client = await runtime.connect()

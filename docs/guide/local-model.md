@@ -18,7 +18,9 @@ These addresses are examples; use the address configured on your server. The ada
 
 ## Configure through Web
 
-For a local server that supports OpenAI `/chat/completions`, you can also use **Settings → Models → Add account → OpenAI-compatible endpoint** without installing the optional adapter above. Enter the server URL, list or type its model IDs, test and save, then choose the model in a new conversation. Leave the API key empty only when the server accepts keyless requests: inference sends the placeholder bearer `no-key`; model listing sends no credential. These account models keep native tool calls; their text/image input types can be configured per model. Set a context budget appropriate for your loaded model; a discovered ID alone does not prove its capacity. Use the profile route below when you need explicit capability metadata or the local adapter’s discovery/recording controls.
+For a local server that supports OpenAI `/chat/completions`, you can also use **Settings → Models & accounts → Add account → OpenAI-compatible endpoint** without installing the optional adapter above. Enter the server URL, list or type its model IDs, test and save, then choose the model in a new conversation. Leave the API key empty only when the server accepts keyless requests: inference sends the placeholder bearer `no-key`; model listing sends no credential. These account models keep native tool calls; their text/image input types can be configured per model. Set the context window and maximum output tokens for the loaded model. An ID alone does not establish capacity. Use the profile route below when you need explicit capability metadata or the local adapter’s discovery/recording controls.
+
+When you re-enter the same API key for a saved compatible account, fetch the model list to restore your selections. Manually added models stay selected even when the server omits them. To remove one, deselect it and confirm the removal.
 
 ## Profile route
 
@@ -81,6 +83,6 @@ Known Agnes image/video generation, agnes-sys1 and jev side-model IDs are exclud
 
 ### Image-capable models
 
-In the model account, select a model and check **Input types → Image** if the endpoint supports images. The endpoint supplies input types and capacity. Built-in input declarations apply only to a matching protocol and endpoint; other endpoints default to text. When the endpoint omits capacity, a familiar model ID inherits its catalogue capacity. An unknown ID defaults to a 128K window. Each model keeps its own selection, including after fetching the model list again. Keep at least one input type selected. Saving follows the existing new-session configuration behavior.
+In the model account, select a model and check **Input types → Image** if the endpoint supports images. The endpoint supplies input types and capacity. Built-in input declarations apply only to a matching protocol and endpoint; other endpoints default to text. When the endpoint omits capacity, a familiar model ID inherits its catalogue capacity. An unknown ID defaults to a 128K window. After changing the input types manually, choose **Use catalogue input types** and save to follow the catalogue again. Each model keeps its own selection, including after fetching the model list again. Keep at least one input type selected. Saving follows the existing new-session configuration behavior.
 
 Agnes AI and DeepSeek API-key accounts can discover additional chat models from their own endpoint. An unpriced discovered model requires a turn without a hard budget cap. A verified refresh can remove a model or its image capability. Explicit input overrides survive refreshes. A removed selection requires choosing an available model.

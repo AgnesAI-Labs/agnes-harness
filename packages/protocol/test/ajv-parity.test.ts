@@ -593,6 +593,7 @@ const AGNES_DEFS: Record<string, TSchema> = {
   ConfigTestInput: AgnesGen.ConfigTestInput,
   ConfigTestResult: AgnesGen.ConfigTestResult,
   ConfigSaveInput: AgnesGen.ConfigSaveInput,
+  ConfigProvidersParams: AgnesGen.ConfigProvidersParams,
   ConfigProvidersResult: AgnesGen.ConfigProvidersResult,
   ConfigEmptyParams: AgnesGen.ConfigEmptyParams,
 
@@ -2254,6 +2255,13 @@ const REVIEW_RESULT = {
   selected: REVIEW_SELECTED,
 }
 
+const providerRow = {
+  id: 'openai',
+  label: 'OpenAI',
+  api: 'openai-completions',
+  baseUrl: 'https://api.example/v1',
+}
+const selection = { providerId: 'openai', model: 'm', modelSelection: ['m'] }
 const AGNES_SAMPLES: Record<string, Sample> = {
   SessionOpenParams: {
     valid: { sessionId: 's', cwd: '/synthetic', requestId: 'open-1' },
@@ -2972,8 +2980,13 @@ const AGNES_SAMPLES: Record<string, Sample> = {
 
   ConfigProvider: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { id: 'openai', label: 'OpenAI', api: 'openai-completions', baseUrl: 'https://api.example/v1' },
-    invalid: [{ id: '' }, { id: 'a', label: 'A', api: 'a', baseUrl: 'x', apiKey: 'secret' }],
+    valid: { ...providerRow, modelEditor: true, explicitModelRemovals: true },
+    invalid: [
+      { id: '' },
+      { ...providerRow, apiKey: 'secret' },
+      { ...providerRow, explicitModelRemovals: true },
+      { ...providerRow, modelEditor: true, explicitModelRemovals: false },
+    ],
   },
   ConfigModel: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
@@ -3002,31 +3015,64 @@ const AGNES_SAMPLES: Record<string, Sample> = {
   },
   ConfigTestInput: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { providerId: 'openai', baseUrl: 'http://localhost:1234/v1', apiKey: 'test' },
+    valid: { providerId: 'openai', apiKey: 'test', previewOnly: true, includeRetainedModels: true },
     invalid: [
       { providerId: '' },
       { providerId: 'p', apiKey: rep(65537) },
+      { providerId: 'p', previewOnly: false },
+      { providerId: 'p', includeRetainedModels: true },
+      { providerId: 'p', previewOnly: true, includeRetainedModels: false },
       { providerId: 'p', baseUrl: rep(2049) },
       { providerId: 'p', credentialRef: 'not-a-secret-ref' },
     ],
   },
   ConfigTestResult: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { models: [{ id: 'm', name: 'Model' }], verified: true },
+    valid: {
+      models: [{ id: 'm', name: 'Model' }],
+      retainedModels: [
+        { id: 'm', name: 'Recovered' },
+        { id: 'n', name: 'Unavailable' },
+      ],
+      verified: true,
+    },
     invalid: [
       { models: [], verified: 'yes' },
       { models: [], verified: true, apiKey: 'secret' },
+      { models: [], verified: true, retainedModels: [{ id: 'm', name: 'M', secret: true }] },
+      { models: [], verified: true, retainedModels: Array(4097).fill({ id: 'm', name: 'M' }) },
     ],
   },
   ConfigSaveInput: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { providerId: 'openai', model: 'm', expectedRevision: 0 },
+    valid: { ...selection, expectedRevision: 0, removedModelIds: [], preserveModelSelection: true },
     invalid: [
       { providerId: 'openai', model: 'm', expectedRevision: -1 },
       { providerId: 'openai', model: 'm', expectedRevision: 1.1 },
+      { providerId: 'openai', model: 'm', modelSelection: [] },
+      { providerId: 'openai', model: 'm', modelLimitResets: [{ id: 'm', field: 'name' }] },
+      { providerId: 'openai', model: 'm', modelSelection: ['m', 'm'] },
+      { providerId: 'openai', model: 'm', removedModelIds: [] },
+      { ...selection, removedModelIds: ['', 'n'] },
+      { ...selection, removedModelIds: [rep(257)] },
+      { ...selection, removedModelIds: ['n', 'n'] },
+      { ...selection, removedModelIds: Array.from({ length: 4097 }, (_, i) => String(i)) },
+      { ...selection, preserveModelSelection: true },
+      { ...selection, removedModelIds: ['n'], preserveModelSelection: true },
+      { ...selection, removedModelIds: [], preserveModelSelection: false },
       { providerId: 'openai' },
       { providerId: 'openai', model: 'm', credentialRef: 'not-a-secret-ref' },
       { providerId: 'openai', model: 'm', models: [{ id: 'm', name: 'M', maxTokens: 0 }] },
+    ],
+  },
+  ConfigProvidersParams: {
+    note: 'Model editing is advertised only on explicit opt-in.',
+    valid: { modelEditor: true, explicitModelRemovals: true },
+    invalid: [
+      { modelEditor: false },
+      { explicitModelRemovals: true },
+      { modelEditor: true, explicitModelRemovals: false },
+      { apiKey: 'secret' },
     ],
   },
   ConfigProvidersResult: {
@@ -10793,7 +10839,7 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
   '_agnes/v1/config.oauth': { fileId: AGNES_ID, params: 'ConfigOAuthInput', result: 'ConfigOAuthResult' },
   '_agnes/v1/config.providers': {
     fileId: AGNES_ID,
-    params: 'ConfigEmptyParams',
+    params: 'ConfigProvidersParams',
     result: 'ConfigProvidersResult',
   },
   '_agnes/v1/config.test': { fileId: AGNES_ID, params: 'ConfigTestInput', result: 'ConfigTestResult' },
@@ -12016,7 +12062,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
     valid: { action: 'poll', operationId: 'op' },
     invalid: [{ action: 'unknown' }],
   },
-  '_agnes/v1/config.providers': AGNES_SAMPLES.ConfigEmptyParams as Sample,
+  '_agnes/v1/config.providers': AGNES_SAMPLES.ConfigProvidersParams as Sample,
   '_agnes/v1/config.test': AGNES_SAMPLES.ConfigTestInput as Sample,
   '_agnes/v1/config.account': {
     note: 'account management validates identity and revision',

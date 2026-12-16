@@ -60,14 +60,32 @@
   .model-picker {
     display: flex;
     flex-direction: column;
-    width: min(23.25rem, calc(100vw - 48px));
-    /* The component writes the room above the trigger to --model-picker-room; the viewport cap only
+    position: fixed;
+    inset: auto;
+    box-sizing: border-box;
+    z-index: var(--agh-z-dropdown);
+    width: min(27.5rem, calc(100vw - 24px));
+    margin: 0;
+    padding: 0.375rem;
+    border: 0;
+    border-radius: var(--radius-popover);
+    background: var(--agnes-bg-popover);
+    box-shadow: var(--shadow-elevation);
+    line-height: 1.6;
+    /* The component writes the available room to --model-picker-room; the viewport cap only
        guards the first paint and a no-script document. A viewport-wide budget alone left the top off-screen. */
     max-height: min(calc(100dvh - 24px), var(--model-picker-room, 100dvh));
     /* Clip, not hidden: `hidden` makes this a scroll container, and focusing an option then scrolls
        the panel itself, moving the search row back out of view. */
     overflow: clip;
     color: var(--agnes-text-primary);
+  }
+  .model-picker[data-detail="true"] {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .model-picker[data-detail="true"] > :not([hidden]) {
+    flex: none;
   }
   .model-picker [hidden] {
     display: none;
@@ -85,19 +103,17 @@
     flex: none;
   }
   .model-picker-search {
-    display: flex;
-    align-items: center;
-    gap: var(--s8);
-    padding: var(--s4) var(--s8);
+    padding-block: var(--s4);
   }
-  .model-picker-search input {
-    min-width: 0;
-    width: 100%;
+  .model-picker-search > input:focus-visible {
+    border-color: var(--agnes-action-indicator);
+    box-shadow: none;
   }
   .model-picker-list {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
     outline: 0;
   }
   .model-picker-list:focus-visible {
@@ -106,10 +122,48 @@
   }
   .model-picker-group-title {
     margin: 0;
-    padding: var(--s8) var(--s12) var(--s4);
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
     font-weight: 600;
+  }
+  .model-picker-group + .model-picker-group::before {
+    content: "";
+    display: block;
+    margin: var(--s8) var(--s12) var(--s4);
+    border-top: 1px solid var(--agnes-line-primary);
+  }
+  .model-picker-group-header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    box-sizing: border-box;
+    height: var(--s32);
+    padding-inline: var(--s12);
+    background: var(--agnes-bg-popover);
+  }
+  .model-picker-group-header .model-picker-group-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .model-picker-group-count {
+    flex: none;
+    min-width: var(--s16);
+    padding-inline: var(--s4);
+    border-radius: var(--radius-pill);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--line-xs);
+    text-align: center;
+  }
+  .model-picker-section-head .model-picker-group-title {
+    padding: var(--s8) var(--s12) var(--s2);
   }
   .model-picker-section-head {
     display: flex;
@@ -132,6 +186,9 @@
     cursor: pointer;
     font-size: var(--font-size-sm);
   }
+  .model-picker-group-header ~ .model-picker-option {
+    padding-inline-start: var(--s20);
+  }
   .model-picker-option[data-active="true"] {
     color: var(--agnes-menu-active-text);
     background: var(--agnes-menu-active-bg);
@@ -144,15 +201,16 @@
   .model-picker-option[data-active="true"] :is(.model-picker-capacity, .model-picker-check) {
     color: inherit;
   }
-  .model-picker-option[aria-disabled="true"] {
-    cursor: progress;
-    opacity: 0.6;
-  }
+
   .model-picker-model {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .model-picker-option[aria-disabled="true"] {
+    color: var(--agnes-text-tertiary);
+    cursor: not-allowed;
   }
   .model-picker-capacity,
   .model-picker-amount {
@@ -166,6 +224,36 @@
     display: inline-flex;
     justify-content: center;
     color: var(--agnes-text-emphasis);
+  }
+  .model-field-trigger[aria-expanded="true"] {
+    outline: 1px solid var(--agnes-action-indicator);
+    outline-offset: -1px;
+    box-shadow: none;
+  }
+  .model-picker[data-field] {
+    width: max-content;
+    padding: var(--s4);
+    border-radius: var(--radius-md);
+  }
+  .model-picker[data-field] .model-picker-option {
+    min-height: 2.125rem;
+    padding-inline: var(--s8);
+    gap: var(--s4);
+    border-radius: 0.375rem;
+  }
+  .model-picker[data-field] .model-picker-option + .model-picker-option {
+    margin-block-start: var(--s2);
+  }
+  .model-picker[data-field] .model-picker-option[data-active="true"][aria-selected="false"] {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
+  }
+  .model-picker[data-field] .model-picker-option[aria-selected="true"] .model-picker-check {
+    color: inherit;
+  }
+  .model-picker[data-field] .model-picker-option[data-active="true"]:not(:hover, [aria-selected="true"]) {
+    outline: 1px solid var(--agnes-action-indicator);
+    outline-offset: -1px;
   }
   .model-picker-separator {
     height: 1px;
@@ -196,6 +284,8 @@
   .model-picker-nav {
     display: grid;
     grid-template-columns: 5.25rem minmax(0, 1fr) 1rem;
+    min-height: 2.25rem;
+    font-weight: var(--font-weight-regular);
   }
   :lang(en) .model-picker-nav {
     grid-template-columns: 8.5rem minmax(0, 1fr) 1rem;
@@ -330,7 +420,7 @@
   .model-picker-aux-head label {
     font-weight: 600;
   }
-  .model-picker-aux-row .agnes-ui-select {
+  .model-picker-aux-row .select-picker-trigger {
     min-width: 0;
     width: 100%;
   }
@@ -346,5 +436,32 @@
   }
   .model-picker-defaults-link {
     color: var(--agnes-text-emphasis);
+  }
+
+  .model-picker-list:not(:has(.model-picker-capacity:not(:empty))) .model-picker-option {
+    grid-template-columns: minmax(0, 1fr) 1.25rem;
+  }
+  .model-picker-list:not(:has(.model-picker-capacity:not(:empty))) .model-picker-capacity {
+    display: none;
+  }
+
+  /* In a short window the session controls share the list's space on demand. */
+  .model-picker .model-picker-toggle,
+  .model-picker[data-compact="true"] .model-picker-section-head,
+  .model-picker[data-compact="true"] .model-picker-toggle[aria-expanded="false"] ~ .model-picker-nav,
+  .model-picker[data-compact="true"]
+    .model-picker-body:has(.model-picker-toggle[aria-expanded="true"])
+    > :not(.model-picker-session) {
+    display: none;
+  }
+  .model-picker[data-compact="true"] .model-picker-toggle {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+  }
+  .model-picker[data-compact="true"] .model-picker-session:has(.model-picker-toggle[aria-expanded="true"]) {
+    flex: 0 1 auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 }

@@ -33,9 +33,6 @@ import {
   type MethodSpec,
   type PageSessionMeta,
   parseAgentRef,
-  parseLoopSelection,
-  parseSessionBundles,
-  parseSystemPromptAppend,
   projectClientModuleRows,
   rpcError,
   type SessionApprovalGrant,
@@ -93,6 +90,8 @@ export type {
   SessionLoadOptions,
   TransportOption,
 } from './client-types.js'
+
+type ProviderOptions = AppServerParams<'_agnes/v1/config.providers'> & { modelEditor: true }
 
 type InitializeResponseBody = {
   protocolVersion: number
@@ -365,7 +364,14 @@ export class Client {
     account: (input: ConfigAccountInput): Promise<ConfigSnapshot> =>
       this.call('_agnes/v1/config.account', input),
     get: (): Promise<ConfigSnapshot> => this.call('_agnes/v1/config.get', {}),
-    providers: (): Promise<ConfigProvidersResult> => this.call('_agnes/v1/config.providers', {}),
+    providers: async (options?: ProviderOptions): Promise<ConfigProvidersResult> => {
+      try {
+        return await this.call('_agnes/v1/config.providers', options ?? {})
+      } catch (error) {
+        if (!options?.modelEditor || !(error instanceof JsonRpcError) || error.code !== -32602) throw error
+        return this.config.providers(options.explicitModelRemovals ? { modelEditor: true } : undefined)
+      }
+    },
     test: (input: ConfigTestInput): Promise<ConfigTestResult> =>
       this.call(
         '_agnes/v1/config.test',

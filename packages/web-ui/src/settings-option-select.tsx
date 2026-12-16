@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRegionRenderer } from './antd-root.js'
+import { ModelTrigger } from './model-picker/field.js'
 import { SettingsSelect } from './settings-layout.js'
 
 export type SettingsSelectOption = { label: string; value: string }
@@ -63,25 +64,34 @@ export function setSettingsSelectOptions(
 
 export function SettingsOptionSelect({
   id,
+  modelLabel,
   'aria-labelledby': labelledBy,
 }: {
   id: string
+  modelLabel?: string
   /** The setting row's label, so the picker is named by what the row shows. */
   'aria-labelledby'?: string
 }) {
-  const ref = useRef<HTMLSelectElement>(null)
+  const [select, setSelect] = useState<HTMLSelectElement | null>(null)
   const [content, setContent] = useState<SelectContent>({ options: [], groups: [] })
 
   useLayoutEffect(() => {
-    const select = ref.current
     if (!select) return
     return subscribe(select, setContent)
-  }, [])
+  }, [select])
 
   return (
-    <SettingsSelect id={id} ref={ref} {...(labelledBy ? { 'aria-labelledby': labelledBy } : {})}>
-      {optionNodes(content)}
-    </SettingsSelect>
+    <>
+      <SettingsSelect
+        id={id}
+        ref={setSelect}
+        hidden={!!modelLabel}
+        {...(labelledBy ? { 'aria-labelledby': labelledBy } : {})}
+      >
+        {optionNodes(content)}
+      </SettingsSelect>
+      {modelLabel && select && <ModelTrigger field={select} label={modelLabel} />}
+    </>
   )
 }
 
