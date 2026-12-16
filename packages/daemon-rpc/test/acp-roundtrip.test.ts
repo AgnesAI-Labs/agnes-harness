@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
-import { ScriptedProvider } from '@agnes/ai/testkit'
+import { fakeModel, ScriptedProvider } from '@agnes/ai/testkit'
 import { noticeParams } from '@agnes/daemon-foundation/local/attached'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { JsonRpcMessage } from '@agnes/daemon-foundation/rpc'
@@ -294,6 +294,39 @@ describe('local endpoint: ACP round trip', () => {
     ).resolves.toMatchObject({ result: { workspace: { revision: 1 } } })
     await ep.close()
     await h.close()
+  })
+
+  it('advertises and answers a validated ACP side question without starting a turn', async () => {
+    const provider = new ScriptedProvider({
+      models: [fakeModel({ id: 'm1', route: 'gw' })],
+      scripts: [say('Short reply')],
+    })
+    const h = await openTestHost({ provider })
+    const ep = h.endpoint()
+    try {
+      const hello = await ep.handle(init)
+      expect(hello).toMatchObject({
+        result: { agentCapabilities: { _meta: { 'ai.agnes.harness': { sessionBtw: true } } } },
+      })
+      await addWorkspace(ep, h.dataDir)
+      const created = (await ep.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/new',
+        params: { cwd: h.dataDir, mcpServers: [] },
+      })) as { result: { sessionId: string } }
+      const { sessionId } = created.result
+      const ask = (id: number, question: string) =>
+        ep.handle({ jsonrpc: '2.0', id, method: '_agnes/session/btw', params: { sessionId, question } })
+      for (const question of ['', '  ', 'a'.repeat(4001)]) {
+        const code = question.length === 2 ? 'INVALID_PARAMS' : 'RANGE'
+        await expect(ask(3, question)).resolves.toMatchObject({ error: { data: { code } } })
+      }
+      await expect(ask(4, 'What is this?')).resolves.toMatchObject({ result: { text: 'Short reply' } })
+    } finally {
+      await ep.close()
+      await h.close()
+    }
   })
 
   it('initialize → session/new → session/prompt yields updates, quiescence, then the response', async () => {

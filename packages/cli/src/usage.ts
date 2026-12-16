@@ -56,6 +56,7 @@ export function usage(locale = 'en'): string {
     'agh mcp list|get|add|update|remove|test|enable|disable|status|reconnect|tools|login|logout ...',
     'agh completion bash|zsh|fish        Print a shell completion script',
     'agh consent DISABLED|LOCAL|ANON|FULL',
+    'agh stats cache [--session <key>] [--since <iso>] [--json]',
     'agh stats deviation [--json]        agh config [--connect <t>]        agh conformance gateway [--json]',
     'agh web [--port <n>] [--home <dir>] [--profile <p>] [--cwd <dir>]   agh start (same stack)',
     'agh daemon start|stop|status [...]',

@@ -22,7 +22,7 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type Event, type EventInput, type Seq } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
-import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
+import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
 import type { InferenceEvent, ModelRecord, RequestBody as WireBody } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
@@ -106,7 +106,11 @@ import { appendHookData } from './hook-data-note.js'
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
 import { currentCatalogSnapshot, turnMcpBaselineEvent } from './mcp-catalog.js'
-import { surfaceProducers } from './message-producers.js'
+import { historyFacts } from './message-producers.js'
+
+export { surfaceToolCalls } from './message-producers.js'
+
+import { preparePrefix } from '../../request/prefix-window.js'
 import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
@@ -424,78 +428,13 @@ export function discloseTools(s: SessionImpl): string[] {
   return eager().filter((name) => !toolArgumentsDisabled(s, name) && !disclosureRestriction(s, { name }))
 }
 
-/**
- * The tool uses the conversation already contains, each attributed to the assistant message that
- * asked for it. Read from the ledger rather than from folded state, because the fold keeps a call's
- * name but not its arguments, and it is the arguments the model has to see beside its own request.
- */
-export async function surfaceToolCalls(s: SessionImpl): Promise<NonNullable<DeriveInput['toolCalls']>> {
-  const onSurface = s
-    .surface()
-    .filter((n) => n.kind === 'assistant')
-    .map((n) => n.seq)
-  const first = onSurface[0]
-  if (first === undefined) return []
-  const visible = new Set(onSurface)
-  // Ownership is read off the ledger, not off the surface. A call belongs to the assistant message
-  // written in the same settlement transaction, and that is a fact about the rows; inferring it as
-  // "the newest *surviving* assistant before this row" re-attributes a call to the previous
-  // survivor the moment a summary masks a message in the middle. That is exactly the mis-attachment
-  // the derive side drops calls to avoid, so it is settled here rather than left to hold by luck.
-  const rows = await scanAll((q) => s.d.log.scan(q), {
-    fromSeq: first,
-    toSeq: s.lastSeq,
-    type: ['assistant/message', 'tool/call'],
-    lane: s.lane,
-  })
-  const out: Array<{
-    assistantSeq: Seq
-    toolUseId: string
-    name: string
-    args: unknown
-    ordinal: number
-  }> = []
-  // One ascending pass: the owner of a call is the newest assistant message before it.
-  let owner: Seq | undefined
-  for (const row of rows) {
-    if (row.type === 'assistant/message') {
-      owner = row.seq
-      continue
-    }
-    // A call whose own assistant message is no longer on the surface has no landing site: it is
-    // dropped with the message rather than moved onto one that did not ask for it.
-    if (owner === undefined || !visible.has(owner)) continue
-    // A nested call (a tool's own `ctx.tools.invoke`) was never asked for by the model.
-    if (isNestedCall(row.data)) continue
-    const d = row.data as { toolUseId?: unknown; name?: unknown; args?: unknown; ordinal?: unknown }
-    out.push({
-      assistantSeq: owner,
-      toolUseId: String(d.toolUseId),
-      name: String(d.name),
-      args: d.args,
-      // The turn-wide ordinal the id was minted from, carried rather than recomputed downstream:
-      // an array index disagrees with it the moment one turn has two assistant messages with calls.
-      ordinal: Number(d.ordinal ?? 0),
-    })
-  }
-  return out
-}
-
-/**
- * What the ledger says about the history a request renders, beyond the rows themselves: which
- * assistant message asked for each tool use, and which model produced each signed message.
- */
-async function historyFacts(
-  s: SessionImpl,
-  surface: readonly SurfaceNode[],
-): Promise<Pick<DeriveInput, 'toolCalls' | 'producers'>> {
-  return { toolCalls: await surfaceToolCalls(s), producers: await surfaceProducers(s, surface) }
-}
-
 /** The options of the primary turn's own request, told apart from a loop's by identity. */
 const PRIMARY: import('@agnes/extension-api').LoopRequestOptions = Object.freeze({})
 
-export type PreparedInferenceRequest = DeriveOutput & { stamp: ExperienceStamp | undefined }
+export type PreparedInferenceRequest = DeriveOutput & {
+  stamp: ExperienceStamp | undefined
+  sentPrefix: ReturnType<typeof preparePrefix>
+}
 
 function inferenceContext(
   s: SessionImpl,
@@ -562,6 +501,7 @@ export async function prepareInferenceRequest(
   await runSlot(s, 'before-inference', ctx)
   const { merged, disclosed, additionalContext, untrustedContext, preloaded, memoryRevision } =
     await assembleRequestPrefix(s, ctx, op.meta.triggerSeq)
+  const sentPrefix = preparePrefix(s, model, merged, options)
   // A loop's own message list is not the ledger surface, so a row written for it would never be read.
   if (!options.messages) await appendHookData(s, untrustedContext)
   const { surface, imageIndices, requiredImageSeqs, omittedThrough } = await attachmentSurface(
@@ -744,7 +684,7 @@ export async function prepareInferenceRequest(
   }
   out = await beforeLoopModelRequest(s, withLoopSampling(out, options), slot, attempt)
   return prepareToolAvailability(
-    { ...out, stamp },
+    { ...out, stamp, sentPrefix },
     { imageInput: computerUseAllowed, defaultSelection: options.tools === undefined },
   )
 }
@@ -1276,6 +1216,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   try {
     for await (const ev of execution.stream()) {
       if (ev.type === 'sent') {
+        preparedOutput.sentPrefix?.(out.request)
         t.lastPrefix = mintedPrefix
         sentWritten = true
       } else if (ev.type === 'text_delta') {

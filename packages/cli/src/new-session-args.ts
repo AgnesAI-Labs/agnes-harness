@@ -43,6 +43,7 @@ export function takeNewSessionFlags(p: ParsedArgs, argv: string[]): string[] {
 
 export function resolveSessionSelector(p: ParsedArgs, session: string): void {
   p.key = session
+  if (p.command === 'stats' && p.positional[0] === 'cache' && session.length > 0) return
   if (p.command === 'tools' || p.command === 'diagnostics' || p.command === 'schedules') return
   if (!p.print || p.command)
     throw new UsageError('--session requires print mode, tools, diagnostics or schedules')

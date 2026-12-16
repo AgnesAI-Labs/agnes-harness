@@ -292,6 +292,7 @@ export {
   computeRemainingTreeCredits,
   formatSpawnBudgetRefusal,
 } from './child/tree-admission.js'
+export { surfaceProducers, surfaceToolCalls } from './execution/turn/message-producers.js'
 export {
   checkUncertainRetryFence,
   listUncertainEffects,
@@ -419,6 +420,7 @@ export { createEnvelopeCache } from './request/envelope-cache.js'
 // brand exists to withhold, which is the ability to present a request that was never derived.
 export type { LedgerRequest } from './request/mint.js'
 export { isLedgerRequest } from './request/mint.js'
+export { sentPrefixOf } from './request/prefix-window.js'
 export { toProviderRequest } from './request/to-provider.js'
 export type { BeforeRequestPatch, ContextResult } from './request/transforms.js'
 export {
@@ -443,7 +445,14 @@ export {
   DecisionCommands,
   type DecisionSource,
 } from './step/decisions.js'
-export { budgetPreflight, checkpointRoutine, contextTokens, contextWindowFor, stopGate } from './step/gate.js'
+export {
+  budgetPreflight,
+  checkpointRoutine,
+  contextTokens,
+  contextWindowFor,
+  skillCatalogWindow,
+  stopGate,
+} from './step/gate.js'
 export type { EnqueueMsg } from './step/inbox.js'
 export { claimFrom, inboxEvent, isUnattendedRefuse } from './step/inbox.js'
 export { estimateTokens } from './step/inference.js'

@@ -7,7 +7,7 @@ vi.mock('@agnes/host', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@agnes/host')>()),
   askSideQuestion: ask,
 }))
-const { registerSessionBtw } = await import('../src/local/methods/session-btw.js')
+const { createSessionBtw, registerSessionBtw } = await import('../src/local/methods/session-btw.js')
 
 function setup(sessions: string[]) {
   let handler!: (params: unknown, c: CallContext) => Promise<unknown>
@@ -43,5 +43,49 @@ describe('_agnes/v1/session.btw', () => {
     await expect(first).resolves.toMatchObject({ text: 'a' })
     ask.mockResolvedValueOnce({ text: 'b', model: 'm' })
     await expect(call('mine')).resolves.toMatchObject({ text: 'b' })
+  })
+
+  // ACP's `_agnes/session/btw` and the local method share one slot, so a client cannot run two
+  // side questions against the same conversation by alternating wires.
+  it('shares the in-flight slot between the local method and the ACP entry point', async () => {
+    const owner = vi.fn()
+    const registry = { get: () => ({ session: {} }) as never }
+    const btw = createSessionBtw({ registry }, owner)
+    const local = createSessionBtw({ registry }, owner)
+    let release!: () => void
+    ask.mockImplementationOnce(() => new Promise((r) => (release = () => r({ text: 'a', model: 'm' }))))
+    const signal = new AbortController().signal
+    const first = btw({ sessionId: 'mine', question: 'q' }, { signal } as CallContext, 'session/btw')
+    await expect(
+      local({ sessionId: 'mine', question: 'q' }, { signal } as CallContext),
+    ).rejects.toMatchObject({ data: { code: 'SESSION_BUSY' } })
+    release()
+    await expect(first).resolves.toMatchObject({ text: 'a' })
+    expect(owner).toHaveBeenNthCalledWith(1, 'session/btw', 'mine', expect.anything())
+  })
+  it('forwards cancellation to the worker, frees the slot and rechecks ownership before responding', async () => {
+    const sideQuestion = vi
+      .fn()
+      .mockRejectedValueOnce(rpcError('REQUEST_TIMEOUT'))
+      .mockResolvedValueOnce({ text: 'ok', model: 'm' })
+    const entry = { session: { sideQuestion } }
+    const owner = vi.fn()
+    const btw = createSessionBtw({ registry: { get: () => entry as never } }, owner)
+    const signal = new AbortController().signal
+    let verify: undefined | (() => void)
+    const ctx = {
+      signal,
+      beforeRespond: (check: () => void) => {
+        verify = check
+      },
+    } as CallContext
+    const call = () => btw({ sessionId: 'mine', question: 'q' }, ctx, 'session/btw')
+    await expect(call()).rejects.toMatchObject({ data: { code: 'REQUEST_TIMEOUT' } })
+    await expect(call()).resolves.toEqual({ text: 'ok', model: 'm' })
+    expect(sideQuestion).toHaveBeenCalledWith('q', signal)
+    owner.mockImplementation(() => {
+      throw rpcError('CAPABILITY_DENIED', {})
+    })
+    expect(verify).toThrow()
   })
 })

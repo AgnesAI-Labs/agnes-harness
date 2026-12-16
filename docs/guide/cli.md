@@ -224,6 +224,12 @@ These commands mirror the Web admin pages and need an admin connection. `agh plu
 
 <a id="shell-completion"></a>
 
+## Inspect cache usage
+
+`agh stats cache` reads the existing session ledger for the active profile. It groups requests and input, cache read, cache write and output tokens by purpose. Use `--session <key>` to see the request header sequence numbers where the prompt or tool definitions changed. Add `--since 2026-01-01T00:00:00Z` for a lower time bound or `--json` for structured output.
+
+Hit rate divides total cache reads by the sum of cache reads and uncached input, with zero for an empty denominator. Check missing usage and estimates alongside the rate. Prefix changes compare consecutive sent primary requests on the same model and route, starting fresh after compaction. Missing header or intent links count separately. With no data, the command prints `0 rows` or `{}` without creating a database.
+
 ## Shell completion
 
 `agh completion bash|zsh|fish` prints a completion script to stdout and changes nothing else; you load it yourself. Commands, subcommand verbs, global flags and the values of enumerated flags (`--mode`, `--permission`, ...) are completed from a fixed table. Session keys (after `--resume`, `agh resume`, and `agh sessions show|pin|archive|...`) are completed from the running local daemon through a hidden helper, `agh __complete sessions [PREFIX]`, which prints `KEY<TAB>TITLE` lines. The helper never starts a daemon, gives up after 300 ms, prints nothing when no daemon is running or anything fails, and strips control characters from titles. PowerShell is not supported yet.

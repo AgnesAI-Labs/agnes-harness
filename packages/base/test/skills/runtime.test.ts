@@ -1,5 +1,6 @@
 import { applyContextResults } from '@agnes/core'
 import type { HookContext, ResourceEntry, ToolDef } from '@agnes/extension-api'
+import { estimateTokens } from '@agnes/extension-api'
 import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import { validateAgainst } from '@agnes/protocol'
@@ -67,6 +68,7 @@ function install(runtime: Parameters<typeof skillsExtension>[0]) {
 
 describe('skill runtime extension', () => {
   it('holds the Host workspace invocation around context and body reads', async () => {
+    const used = vi.fn(async (_id: string) => {})
     const events: string[] = []
     const resourceId = `skill/workspace/workspace-agnes/${'a'.repeat(64)}`
     const { tools, hooks } = install({
@@ -91,6 +93,7 @@ describe('skill runtime extension', () => {
           events.push('read')
           return { ok: true as const, content: 'body' }
         },
+        used,
         runInWorkspace: async <T>(sessionKey: string, invoke: () => Promise<T>): Promise<T> => {
           events.push(`acquire:${sessionKey}`)
           try {
@@ -122,6 +125,11 @@ describe('skill runtime extension', () => {
       content: [{ type: 'text', text: expect.stringContaining('body') }],
     })
     expect(events).toEqual(['acquire:session-1', 'list', 'read', 'release:session-1'])
+    expect(used).toHaveBeenCalledExactlyOnceWith(resourceId)
+    await tools
+      .find((t) => t.name === 'skill_read')
+      ?.execute({ name: 'absent' } as never, { session: { key: 'session-1' } } as never)
+    expect(used).toHaveBeenCalledTimes(1)
   })
 
   it('fails closed before discovery or reads when the workspace invocation or session is missing', async () => {
@@ -490,6 +498,61 @@ describe('skill runtime extension', () => {
     expect(put).toHaveBeenCalledTimes(1)
   })
 
+  it('accounts for the hint, protects hot and new descriptions, and refreshes allocations at the same byte size', async () => {
+    const day = 86400000,
+      now = 100 * day
+    const skills = Array.from({ length: 80 }, (_, i) => ({
+      resourceId: 'id-' + i,
+      name: 'skill-' + String(i).padStart(2, '0'),
+      description: '界'.repeat(250),
+      revision: 'a'.repeat(64),
+      sourceIdentity: { scope: 'user', rootKey: 'user-agnes', sourceId: String(i) },
+      actual: 'ready' as const,
+    }))
+    const usage = new Map([
+      ['id-79', { useCount: 100, lastUsedAtMs: now - day }],
+      ['id-78', { useCount: 0, firstSeenAtMs: now - 7 * day }],
+      ['id-77', { useCount: 0, firstSeenAtMs: now - 7 * day - 1 }],
+    ])
+    let window = 128000
+    const { hooks } = install({
+      skillResources: {
+        list: () => skills,
+        catalog: async () => ({ contextWindow: window, now, usage: (id: string) => usage.get(id) }),
+        read: () => ({ ok: false, code: 'NOT_FOUND' }),
+        runInWorkspace,
+      },
+    } as unknown as Parameters<typeof skillsExtension>[0])
+    const render = async () =>
+      authorCatalog(await hooks.get('context')?.({}, { session: { key: 's' } } as HookContext))
+    const first = await render()
+    expect(first).toContain('call skill_read or tool_search')
+    expect(first).toContain('skill-79\t' + '界'.repeat(250))
+    expect(first).toContain('skill-78\t' + '界'.repeat(250))
+    expect(first).toContain('skill-77\t-')
+    expect(first.match(/^skill-\d+\t/gmu)).toHaveLength(80)
+    const baseline = first.replace(/^Some skills .*\n/mu, '').replace(/\t[^\n]*/gu, '\t-')
+    expect(estimateTokens(first) - estimateTokens(baseline)).toBeLessThanOrEqual(2560)
+    skills.reverse()
+    expect(await render()).toBe(first)
+    window = 1000000
+    const larger = await render()
+    expect(estimateTokens(larger) - estimateTokens(baseline)).toBeLessThanOrEqual(5000)
+    expect(larger.length).toBeGreaterThan(first.length)
+    window = 9000
+    usage.clear()
+    usage.set('id-0', { useCount: 2, lastUsedAtMs: now - 30 * day })
+    usage.set('id-79', { useCount: 1, lastUsedAtMs: now })
+    const tie = await render()
+    expect(tie).toContain('skill-79\t界')
+    expect(tie).toContain('skill-00\t-')
+    usage.set('id-0', { useCount: 2, lastUsedAtMs: now - 31 * day })
+    expect(await render()).toBe(tie)
+    usage.set('id-0', { useCount: 2, lastUsedAtMs: now - 29 * day })
+    expect(await render()).toContain('skill-00\t界')
+    expect(await render()).toContain('skill-79\t-')
+  })
+
   it('keeps every ready skill in the catalog and stays within the protocol section limit', async () => {
     const { hooks } = install({
       skillResources: {
@@ -523,10 +586,9 @@ describe('skill runtime extension', () => {
     expect(text).not.toMatch(/^catalog\t/mu)
     const descriptions = [...text.matchAll(/^skill-\d+\t(.*)$/gmu)].map((match) => match[1] ?? '')
     expect(descriptions).toHaveLength(100)
-    expect(new Set(descriptions.map((item) => new TextEncoder().encode(item).byteLength)).size).toBe(1)
-    expect(new TextEncoder().encode(descriptions[0] ?? '').byteLength).toBeLessThan(
-      new TextEncoder().encode(`${'界'.repeat(249)}…`).byteLength,
-    )
+    expect(new Set(descriptions)).toEqual(new Set(['-', `${'界'.repeat(249)}…`]))
+    const baseline = text.replace(/^Some skills .*\n/mu, '').replace(/\t[^\n]*/gu, '\t-')
+    expect(estimateTokens(text) - estimateTokens(baseline)).toBeLessThanOrEqual(2560)
   })
 
   it.each([
@@ -694,7 +756,7 @@ describe('skill runtime extension', () => {
     expect(await read()).not.toBe(first)
   })
 
-  it('clips descriptions on a UTF-8 boundary', async () => {
+  it('keeps each description intact up to its UTF-8 safe cap, or lists its name only', async () => {
     const { hooks } = install({
       skillResources: {
         list: () =>
@@ -721,8 +783,8 @@ describe('skill runtime extension', () => {
     const descriptions = [...text.matchAll(/^wide-\d+\t(.*)$/gmu)].map((match) => match[1] ?? '')
     expect(descriptions.length).toBe(100)
     for (const description of descriptions) {
-      expect(description.endsWith('…')).toBe(true)
-      expect(description.length).toBeLessThan(250)
+      expect(description === '-' || description === `${'界'.repeat(249)}…`).toBe(true)
+      expect(description.length).toBeLessThanOrEqual(250)
       expect(() =>
         new TextDecoder('utf-8', { fatal: true }).decode(new TextEncoder().encode(description)),
       ).not.toThrow()

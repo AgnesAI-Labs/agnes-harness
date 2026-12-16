@@ -68,6 +68,26 @@ describe('rendered composer region', () => {
     else Reflect.deleteProperty(URL, 'revokeObjectURL')
   })
 
+  it('renders temporary side answers as text and dismisses them without submitting a turn', async () => {
+    const close = vi.fn(),
+      submit = vi.fn()
+    runtime = await mountRenderedIndex({ composer: { onSideQuestionClose: close, onSubmit: submit } })
+    const side = { busy: false, question: 'Aside only', answer: { text: '<img src=x> private', model: 'm' } }
+    runtime.composer?.render({ ...readyView, side })
+    await vi.waitFor(
+      () =>
+        expect(document.querySelector('[data-agnes-side-question]')?.textContent).toContain(side.answer.text),
+      slotRender,
+    )
+    const card = required(document.querySelector<HTMLElement>('[data-agnes-side-question]'))
+    expect(card.querySelector('img')).toBeNull()
+    required(card.querySelector<HTMLButtonElement>('button')).click()
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(submit).not.toHaveBeenCalled()
+    runtime.composer?.render(readyView)
+    await vi.waitFor(() => expect(card.isConnected).toBe(false))
+  })
+
   it('renders the complete composer through its public handle and keeps native keyboard submit', async () => {
     const submitted: string[] = []
     const drafts: string[] = []

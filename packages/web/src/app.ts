@@ -856,10 +856,11 @@ const clientModules = await startClientModules({
     onModelSettingsChange: selectModelSettings,
     onPermissionSelect: selectPermission,
     onSubmit: submitComposer,
+    onSideQuestionClose: composerController.closeSideQuestion,
     onSendNow: (itemId) => handleQueuedAction(itemId, 'sendNow'),
     onPromoteQueued: (itemId) => handleQueuedAction(itemId, 'promote'),
     onRemoveQueued: (itemId) => handleQueuedAction(itemId, 'removeQueued'),
-    onWorkspace: handleComposerWorkspace,
+    onWorkspace: composerController.handleComposerWorkspace,
     onWorkspaceSelect: (workspace) => workspaceController.select(workspace),
     onWorkspaceRemove: (workspace) => run(() => workspaceController.remove(workspace)),
   },
@@ -2106,9 +2107,6 @@ onPageHide(
 )
 onPageHide(composerCommands.subscribe(() => queueMicrotask(renderControls)))
 
-function handleComposerWorkspace(): void {
-  composerController.handleComposerWorkspace()
-}
 function handleComposerCancel(): void {
   commandController.handleComposerCancel()
 }
@@ -2131,7 +2129,7 @@ function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Ses
 }
 
 function submitComposer(options?: { steer?: boolean }): void {
-  submissionController.submitComposer(options)
+  if (!composerController.submitSideQuestion()) submissionController.submitComposer(options)
 }
 const diagnostics = createDiagnosticsDialog({
   call: (method, params) => client.call(method, params),
