@@ -132,6 +132,10 @@
               "enum": ["outcome"],
               "description": "Ask an unattended run for a final reply that states the outcome, what could not be completed or verified, and the assumptions that affect the result, without recounting steps or passed checks. Omission keeps the sentence that asks for a summary of the verified actions and assumptions."
             },
+            "unattended_sources": {
+              "enum": ["own"],
+              "description": "Add a closing paragraph to the unattended note: reach the result through the run's own analysis and implementation, from the request and the given materials, and do not obtain the answer itself from outside unless the request says otherwise. Installing the runtimes, libraries and build tools the work runs on, and reading their documentation, stays normal. Omission leaves the note as it is."
+            },
             "untrusted_envelope": {
               "const": false,
               "description": "Send tool output and other outside text without the untrusted envelope, under a short rule in its place. Which results are untrusted, and what that does to later tool calls, is unchanged. Omission keeps the envelope."

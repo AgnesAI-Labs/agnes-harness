@@ -325,6 +325,7 @@ export async function assembleRequestPrefix(
             hasClarificationCallback(t),
             ctx.disclosed.some((name) => name === 'tool_search' || name === 'tool_describe'),
             s.preset.model.unattendedReply === 'outcome',
+            s.preset.model.unattendedSources === 'own',
           ),
           delivery: 'live-note',
         },

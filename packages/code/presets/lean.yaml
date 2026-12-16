@@ -7,6 +7,9 @@
 # still marks it untrusted and the tool policy still acts on that.
 # `model.unattended_reply: outcome` asks an unattended run for a final reply of the outcome and its
 # gaps, without recounting the steps taken or the checks that passed.
+# `model.unattended_sources: own` tells an unattended run to reach the result from the request and
+# the given materials, not to obtain the answer itself from outside; installing what the work runs
+# on stays normal.
 name: lean
 extends: standard
 model:
@@ -15,6 +18,7 @@ model:
   untrusted_envelope: false
   image_history: keep
   unattended_reply: outcome
+  unattended_sources: own
 tools:
   variant: lean
   allow: [read, write, edit, shell, agent, stop]

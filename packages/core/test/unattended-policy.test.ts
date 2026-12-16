@@ -107,21 +107,22 @@ describe('unattended run policy', () => {
     )
   })
 
+  const request = async (model: Partial<ReturnType<typeof presetDefaults>['model']> = {}) => {
+    const provider = fakeProvider([textTurn('done')])
+    const preset = presetDefaults()
+    Object.assign(preset.model, model)
+    const { session } = await openSession({ provider, preset })
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'recover the file' }],
+      actor: { ...actor, attrs: { interaction: 'unattended' } },
+    })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    return provider.requests[0] as RequestBody
+  }
+  const escaped = (text: string) => JSON.stringify(text).slice(1, -1)
+
   it('sends the same request without the preset key, and with it differs in that sentence only', async () => {
-    const request = async (outcomeReply: boolean) => {
-      const provider = fakeProvider([textTurn('done')])
-      const preset = presetDefaults()
-      if (outcomeReply) preset.model.unattendedReply = 'outcome'
-      const { session } = await openSession({ provider, preset })
-      await session.enqueue('next-turn', {
-        content: [{ type: 'text', text: 'recover the file' }],
-        actor: { ...actor, attrs: { interaction: 'unattended' } },
-      })
-      await session.run({ until: 'turn-end', signal: new AbortController().signal })
-      return provider.requests[0] as RequestBody
-    }
-    const [off, on] = [await request(false), await request(true)]
-    const escaped = (text: string) => JSON.stringify(text).slice(1, -1)
+    const [off, on] = [await request(), await request({ unattendedReply: 'outcome' })]
     expect(JSON.stringify(off.messages)).toContain(escaped(unattendedNote('English', false, false)))
     expect(on.system).toEqual(off.system)
     expect(on.tools).toEqual(off.tools)
@@ -132,5 +133,49 @@ describe('unattended run policy', () => {
       ),
     )
     expect(JSON.stringify(on.messages)).not.toBe(JSON.stringify(off.messages))
+  })
+
+  const ownSources =
+    'Reach the result through your own analysis and implementation, from the request and the materials you were given. Unless the request says otherwise, do not obtain the answer itself from outside: do not look up an existing solution, fix or expected output for this task, and do not install or call a tool whose job is to answer the question for you. Installing the runtimes, libraries and build tools your work runs on, and reading their documentation, stays normal.'
+
+  it('keeps the note as it was without the sources key', () => {
+    expect(unattendedNote(undefined, false, true, false, false)).toBe(note)
+    expect(unattendedNote(undefined, false, true, true, false)).toBe(
+      unattendedNote(undefined, false, true, true),
+    )
+    expect(note).not.toContain('own analysis')
+  })
+
+  it.each([false, true])(
+    'ends the note with the sources paragraph when the preset opts in (outcome reply %s)',
+    (outcomeReply) => {
+      const body = (text: string) => text.slice(0, text.lastIndexOf('\n'))
+      const without = unattendedNote(undefined, false, true, outcomeReply)
+      const withKey = unattendedNote(undefined, false, true, outcomeReply, true)
+      expect(body(withKey)).toBe(`${body(without)}\n${ownSources}`)
+      expect(withKey.slice(withKey.lastIndexOf('\n'))).toBe(without.slice(without.lastIndexOf('\n')))
+    },
+  )
+
+  it('sends the same request without the sources key, and with it differs in the note only', async () => {
+    const [off, again, on, both] = [
+      await request(),
+      await request(),
+      await request({ unattendedSources: 'own' }),
+      await request({ unattendedReply: 'outcome', unattendedSources: 'own' }),
+    ]
+    expect(JSON.stringify(again)).toBe(JSON.stringify(off))
+    const plain = escaped(unattendedNote('English', false, false))
+    expect(JSON.stringify(off.messages)).toContain(plain)
+    expect(JSON.stringify(off)).not.toContain('own analysis')
+    for (const [sent, note] of [
+      [on, unattendedNote('English', false, false, false, true)],
+      [both, unattendedNote('English', false, false, true, true)],
+    ] as const) {
+      expect(sent.system).toEqual(off.system)
+      expect(sent.tools).toEqual(off.tools)
+      expect(JSON.stringify(sent.messages)).toBe(JSON.stringify(off.messages).replace(plain, escaped(note)))
+      expect(JSON.stringify(sent.messages)).toContain(escaped(ownSources))
+    }
   })
 })

@@ -5,18 +5,26 @@ import { withNoteLanguage } from '../../request/note-language.js'
 // the model was never given sends it looking for them.
 // `outcomeReply` (preset `model.unattended_reply: outcome`) asks for a final reply that states the
 // outcome and its gaps; the steps and passed checks are already in the session's record.
-const policy = (clarification: boolean, discovery: boolean, outcomeReply: boolean) => `Unattended run
+// `ownSources` (preset `model.unattended_sources: own`) adds a closing paragraph: reach the result
+// from the request and the given materials, not by fetching the answer itself from outside.
+const policy = (
+  clarification: boolean,
+  discovery: boolean,
+  outcomeReply: boolean,
+  ownSources: boolean,
+) => `Unattended run
 ${clarification ? 'Use ask_user_question for material ambiguity. A clarification callback can supply answers.' : 'Do not ask the user or wait for input.'} For a clear requested action, submit the tool call to the configured permission policy. Only proceed with the permissions it grants. ${clarification ? 'The callback cannot authorize actions.' : 'Only your final reply is returned.'}
 If the scope is unclear, existing target files or resources are unspecified, candidates conflict (v1 or v2, staging or canary), required recipients, credentials or approvals are missing, or an external or irreversible action lacks explicit authorization, never guess. While any of these remain unresolved, perform only safe read-only inspection. Do not delete, overwrite, move, archive or rename anything, send outbound messages or emails, execute database or HTTP writes, or probe external or production hosts.
 If a required tool or capability is unavailable, stop and report the missing capability.${discovery ? ' Do not repeatedly call tool_search or tool_describe or search session history for a workaround.' : ''}
 For each item pending confirmation, list the exact conflicting entities or options, the assumed scope and the missing prerequisites in your final reply.
 Do not take irreversible actions the user did not explicitly request, including rewriting or pruning version-control history, gc or reflog expiry, force-pushing or deleting unnamed data. Do not cause unrequested external side effects.
 A target is clear when it is explicit or a unique source of truth identifies it. For a new artifact, the target is also clear if the user explicitly delegates the filename and you can choose an unused name in the authorized directory without overwriting an existing file or causing external side effects.
-When the request is unambiguous, the target is clear and the changes are safe and reversible, finish the task end to end. ${outcomeReply ? 'Verify the result. When the result is in files or system state, the final reply is a few sentences: the outcome, anything you could not complete or verify, and any assumption that affects the result. Do not recount the steps you took or the checks that passed.' : 'Verify the result and summarize the actions you verified and any assumptions in your final reply.'}`
+When the request is unambiguous, the target is clear and the changes are safe and reversible, finish the task end to end. ${outcomeReply ? 'Verify the result. When the result is in files or system state, the final reply is a few sentences: the outcome, anything you could not complete or verify, and any assumption that affects the result. Do not recount the steps you took or the checks that passed.' : 'Verify the result and summarize the actions you verified and any assumptions in your final reply.'}${ownSources ? '\nReach the result through your own analysis and implementation, from the request and the materials you were given. Unless the request says otherwise, do not obtain the answer itself from outside: do not look up an existing solution, fix or expected output for this task, and do not install or call a tool whose job is to answer the question for you. Installing the runtimes, libraries and build tools your work runs on, and reading their documentation, stays normal.' : ''}`
 
 export const unattendedNote = (
   language?: string,
   clarification = false,
   discovery = true,
   outcomeReply = false,
-): string => withNoteLanguage(policy(clarification, discovery, outcomeReply), language)
+  ownSources = false,
+): string => withNoteLanguage(policy(clarification, discovery, outcomeReply, ownSources), language)
