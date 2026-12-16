@@ -124,7 +124,7 @@ describe('production image token fallback', () => {
     ],
     tools: [],
   } as const
-  const media: NonNullable<FallbackInput['media']> = {
+  const mediaFor = (sha256: string, deliverySha256?: string): NonNullable<FallbackInput['media']> => ({
     version: 1,
     route: 'native-image',
     selectionOrder: [0],
@@ -133,13 +133,15 @@ describe('production image token fallback', () => {
         nodeSeq: 7,
         artifactUri: `artifact://${sha256}`,
         sha256,
+        ...(deliverySha256 ? { deliverySha256 } : {}),
         mime: 'image/png',
         width: 32,
         height: 24,
         selected: true,
       },
     ],
-  }
+  })
+  const media = mediaFor(sha256)
 
   it('bounds the complete wire after matching persisted image bytes to the manifest', async () => {
     const fallback = createProductionImageInputTokenFallback()
@@ -151,17 +153,24 @@ describe('production image token fallback', () => {
     })
 
     expect(result).toEqual({ tokens: JSON.stringify(wire).length, imageCount: 1 })
+
+    const rendered = mediaFor('1'.repeat(64), sha256)
+    await expect(
+      fallback({ wire: wire as never, media: rendered, imageCount: 1, signal: new AbortController().signal }),
+    ).resolves.toEqual(result)
   })
 
   it('fails closed when persisted bytes, image count, or cancellation do not match', async () => {
     const fallback = createProductionImageInputTokenFallback()
     const signal = new AbortController()
-    const mismatched = structuredClone(media)
-    mismatched.manifest[0]!.sha256 = '1'.repeat(64)
-    mismatched.manifest[0]!.artifactUri = `artifact://${'1'.repeat(64)}`
+    const mismatched = mediaFor('1'.repeat(64))
+    const wrongDelivery = mediaFor(sha256, '1'.repeat(64))
 
     await expect(
-      fallback({ wire: wire as never, media: mismatched as never, imageCount: 1, signal: signal.signal }),
+      fallback({ wire: wire as never, media: mismatched, imageCount: 1, signal: signal.signal }),
+    ).resolves.toBeNull()
+    await expect(
+      fallback({ wire: wire as never, media: wrongDelivery, imageCount: 1, signal: signal.signal }),
     ).resolves.toBeNull()
     await expect(
       fallback({ wire: wire as never, media, imageCount: 2, signal: signal.signal }),
