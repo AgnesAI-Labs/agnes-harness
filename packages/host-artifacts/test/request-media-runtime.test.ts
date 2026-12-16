@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   composeProductionRequestMedia,
   createProductionImageInputTokenFallback,
+  createToolMediaRuntime,
   type ProductionRequestMediaConfiguration,
 } from '../src/request-media-runtime.js'
 
@@ -29,6 +30,55 @@ const configuration = (): ProductionRequestMediaConfiguration => ({
 })
 
 describe('production request-media composition', () => {
+  it('isolates screenshot limits and retention from ordinary tool images on both hosts', () => {
+    const capture = { maxImageDimension: 512, maxBytesPerImage: 1024, maxImagesPerModelRequest: 1 }
+    const config = { capture, retention: { maxRecentPerSession: 2 } }
+    const reader = configuration().readArtifact
+    const local = createToolMediaRuntime(config, reader, 'cli')
+    const worker = createToolMediaRuntime(config, reader, 'worker')
+    expect(local.mediaLimits).toEqual(worker.mediaLimits)
+    expect(worker.mediaLimits).toMatchObject({
+      maxSelectedImages: 4,
+      maxDimensionPerImage: 1456,
+      maxManifestEntries: 100,
+      maxSelectedBytes: 16 * 1024 ** 2,
+    })
+    expect(worker.surfaceLimits.maxCandidateBytes).toBe(40 * 1024 ** 2)
+    capture.maxImageDimension = 0
+    expect(worker.toolImages?.capture.maxImageDimension).toBe(512)
+    expect(() => createToolMediaRuntime(config, reader, 'cli')).toThrow()
+  })
+
+  it('holds the local read permit until rendering finishes and removes cancelled waiters', async () => {
+    const capture = { maxImageDimension: 512, maxBytesPerImage: 1024, maxImagesPerModelRequest: 1 }
+    const releases: Array<() => void | Promise<void>> = []
+    const local = createToolMediaRuntime(
+      { capture, retention: { maxRecentPerSession: 2 } },
+      () => new Uint8Array([1]),
+      'cli',
+    )
+    const read = (signal: AbortSignal) =>
+      local.readArtifact({
+        signal,
+        sessionKey: 'a',
+        lane: 'main',
+        nodeSeq: 1,
+        sha256: '1'.repeat(64),
+        onRelease: (done) => releases.push(done),
+      })
+    const controller = new AbortController()
+    const active = new AbortController().signal
+    expect(await read(active)).toEqual(new Uint8Array([1]))
+    const pending = read(controller.signal)
+    controller.abort()
+    await expect(pending).resolves.toBeUndefined()
+    const next = read(active)
+    expect(releases).toHaveLength(1)
+    await releases.shift()?.()
+    await expect(next).resolves.toEqual(new Uint8Array([1]))
+    await releases.shift()?.()
+  })
+
   it('snapshots explicit reviewed limits without minting auxiliary admission', () => {
     const input = configuration()
     const runtime = composeProductionRequestMedia(input)

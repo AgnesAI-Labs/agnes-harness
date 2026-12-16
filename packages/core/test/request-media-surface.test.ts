@@ -2,11 +2,14 @@ import { deflateSync } from 'node:zlib'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import { decodeSafeImageBytes } from '@agnes/protocol-validation'
 import { describe, expect, it } from 'vitest'
 import { prepareRequestMedia } from '../src/orchestrator/request-media.js'
 import {
   prepareRequestMediaFromSurface,
   REQUEST_MEDIA_ARTIFACT_RECLAIMED,
+  REQUEST_MEDIA_ARTIFACT_TOO_LARGE,
+  type RequestMediaArtifactRead,
   type RequestMediaScanTruncation,
   type RequestMediaToolCallLookup,
   requestMediaCandidatesFromSurface,
@@ -169,6 +172,93 @@ describe('request media surface adapter', () => {
     expect(await collect([node(5, [legacy, { ...legacy, name: 'image' }])], () => bytes)).toMatchObject([
       { blockIndex: 1 },
     ])
+  })
+
+  it('fits originals before applying delivery limits and restores only the frozen pixels', async () => {
+    const original = png(128, 128)
+    const small = png(32, 32)
+    const skipped = png(4, 4)
+    const link = (bytes: Uint8Array) => ref(bytes, { mimeType: 'image/png' })
+    const surface = [node(1, [link(skipped), link(original)], 'tool:present')]
+    const events = ledgerEvents(surface, 'present')
+    const toolImages = {
+      host: 'worker' as const,
+      highResolution: false,
+      maxInspections: 8,
+      capture: { maxImageDimension: 16, maxBytesPerImage: 64, maxImagesPerModelRequest: 1 },
+    }
+    let held = false
+    const input = {
+      toolImages,
+      surface,
+      lookupToolCalls: toolCallLookup(events),
+      sessionKey: 'main',
+      lane: 'main',
+      signal: new AbortController().signal,
+      mediaLimits,
+      surfaceLimits: { ...surfaceLimits, maxCandidatePixels: 20_000 },
+      ...routeInput('native-image'),
+      userImageBudget: { remaining: 1, perMessage: 1 },
+      readArtifact: ({ sha256, maxBytes, onRelease }: RequestMediaArtifactRead) => {
+        if (held || !maxBytes || !onRelease) throw Error('unbounded read')
+        held = true
+        onRelease(() => {
+          held = false
+        })
+        return sha256 === sha256Hex(original) ? original : skipped
+      },
+      render: async () => {
+        expect(held).toBe(true)
+        return decodeSafeImageBytes(
+          { bytes: small, mimeType: 'image/png' },
+          {
+            maxBytesPerImage: 4096,
+            maxPixelsPerImage: 4096,
+            maxAggregateBytes: 8192,
+            maxAggregatePixels: 8192,
+          },
+        )
+      },
+    }
+    const first = await prepareRequestMediaFromSurface(input)
+    expect(first.header.manifest).toMatchObject([
+      { sha256: sha256Hex(original), deliverySha256: sha256Hex(small) },
+    ])
+    expect(held).toBe(false)
+    const replay = { ...input, header: first.header, ledgerEvents: events }
+    expect((await restoreRequestMediaFromLedger(replay)).header).toEqual(first.header)
+    expect(held).toBe(false)
+    const tooLarge = (): typeof REQUEST_MEDIA_ARTIFACT_TOO_LARGE => REQUEST_MEDIA_ARTIFACT_TOO_LARGE
+    await expect(restoreRequestMediaFromLedger({ ...replay, readArtifact: tooLarge })).rejects.toMatchObject({
+      code: 'CANDIDATE_BUDGET',
+    })
+    const backfilled = await prepareRequestMediaFromSurface({
+      ...input,
+      readArtifact: (r) =>
+        r.sha256 === sha256Hex(skipped) ? REQUEST_MEDIA_ARTIFACT_TOO_LARGE : input.readArtifact(r),
+    })
+    expect(backfilled.header).toEqual(first.header)
+    for (const restricted of [
+      { ...input, sessionKey: 'main/child' },
+      { ...input, toolImages: { ...toolImages, host: 'cli' as const } },
+    ])
+      expect((await prepareRequestMediaFromSurface(restricted)).selected).toEqual([])
+    expect(
+      (await prepareRequestMediaFromSurface({ ...input, toolImages: { ...toolImages, maxInspections: 1 } }))
+        .selected,
+    ).toEqual([])
+    await expect(
+      prepareRequestMediaFromSurface({ ...input, readArtifact: () => original }),
+    ).rejects.toMatchObject({ code: 'ARTIFACT_DIGEST_MISMATCH' })
+    await expect(
+      prepareRequestMediaFromSurface({
+        ...input,
+        render: async () => {
+          throw Error('codec unavailable')
+        },
+      }),
+    ).rejects.toThrow('codec unavailable')
+    expect(held).toBe(false)
   })
 
   it('accepts 100, 101 and 150 historical screenshots and lists only the node window', async () => {

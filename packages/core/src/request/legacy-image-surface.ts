@@ -10,7 +10,7 @@ import type { SessionImpl } from '../step/session.js'
 import { renderImage } from './image-rendition.js'
 import type { RequestMessage } from './mint.js'
 
-import { classifyToolImageRef, toolRasterMime } from './tool-image-policy.js'
+import { eligibleToolImage, restrictedToolImages, toolRasterMime } from './tool-image-policy.js'
 
 type Pixel = { type: 'image'; data: string; mimeType: string }
 const rendered = new WeakMap<object, { session: string; seq: number }>()
@@ -71,6 +71,7 @@ export async function sanitizeToolRows(
     )
   )
     return [...surface]
+  const restricted = restrictedToolImages(session.d.requestMedia?.toolImages, session.key)
   const eligible = eligibleToolNodes && new Set(eligibleToolNodes())
   const result: SurfaceNode[] = []
   const policy = resolveImageDeliveryLimits(model, 'tool')
@@ -93,7 +94,7 @@ export async function sanitizeToolRows(
         inMessage < perMessage &&
         block.type === 'resource_link' &&
         block.uri.startsWith('artifact://') &&
-        classifyToolImageRef(block)
+        eligibleToolImage(block, node.event, restricted)
       ) {
         references.add(index)
         slots--

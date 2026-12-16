@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
-import type { KernelOptions } from '@agnes/core'
+import { type KernelOptions, TOOL_IMAGE_ORIGINAL_LIMITS } from '@agnes/core'
 import { deliveryDigest, validateRequestMedia } from '@agnes/protocol'
 
 type RequestMediaRuntime = NonNullable<KernelOptions['requestMedia']>
@@ -100,6 +100,116 @@ export function composeProductionRequestMedia(
   } catch {
     throw invalid()
   }
+}
+
+// A CLI process may host several sessions. Serialize original reads through the end of rendering.
+let localReading = false
+const waiting = new Set<() => void>()
+async function acquireLocalRead(signal: AbortSignal) {
+  if (signal.aborted) return false
+  if (!localReading) {
+    localReading = true
+    return true
+  }
+  if (waiting.size >= 4) return false
+  return new Promise<boolean>((resolve) => {
+    const cancel = () => {
+      waiting.delete(start)
+      resolve(false)
+    }
+    const start = () => {
+      signal.removeEventListener('abort', cancel)
+      waiting.delete(start)
+      resolve(true)
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    waiting.add(start)
+  })
+}
+
+function serialLocalReader(reader: RequestMediaRuntime['readArtifact']): RequestMediaRuntime['readArtifact'] {
+  return async (request) => {
+    if (!(await acquireLocalRead(request.signal))) return undefined
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      const next = waiting.values().next().value
+      if (next) next()
+      else localReading = false
+    }
+    let handedOff = false
+    try {
+      if (request.signal.aborted) return undefined
+      const result = await reader(request)
+      if (result instanceof Uint8Array && request.onRelease) {
+        request.onRelease(release)
+        handedOff = true
+      }
+      return result
+    } finally {
+      if (!handedOff) release()
+    }
+  }
+}
+
+type Capture = NonNullable<RequestMediaRuntime['toolImages']>['capture']
+
+/** One product budget for all optional tool pixels, with a narrower screenshot subquota. */
+export function createToolMediaRuntime(
+  computerUse: { capture: Capture; retention: { maxRecentPerSession: number } },
+  readArtifact: RequestMediaRuntime['readArtifact'],
+  host: 'worker' | 'cli',
+  highResolution = false,
+): RequestMediaRuntime {
+  if ((host !== 'worker' && host !== 'cli') || typeof highResolution !== 'boolean') throw invalid()
+  const capture = computerUse.capture
+  const screenshot = limits(
+    {
+      maxImageDimension: capture.maxImageDimension,
+      maxBytesPerImage: capture.maxBytesPerImage,
+      maxImagesPerModelRequest: Math.min(
+        capture.maxImagesPerModelRequest,
+        computerUse.retention.maxRecentPerSession,
+      ),
+    },
+    ['maxImageDimension', 'maxBytesPerImage', 'maxImagesPerModelRequest'] as const,
+  )
+  const maxDimensionPerImage = highResolution ? 2048 : 1456
+  const maxSelectedImages = 4
+  const maxBytesPerImage = 4 * 1024 ** 2
+  const maxManifestEntries = 100
+  const runtime = composeProductionRequestMedia({
+    readArtifact,
+    surfaceLimits: {
+      maxLedgerEvents: 10_000,
+      maxSurfaceNodes: 2_048,
+      maxContentBlocks: 4_096,
+      maxManifestEntries,
+      maxCandidateBytes: TOOL_IMAGE_ORIGINAL_LIMITS.maxAggregateBytes,
+      maxCandidatePixels: TOOL_IMAGE_ORIGINAL_LIMITS.maxAggregatePixels,
+    },
+    mediaLimits: {
+      maxManifestEntries,
+      maxSelectedImages,
+      maxSelectedBlocks: maxSelectedImages * 2,
+      maxBytesPerImage,
+      maxDimensionPerImage,
+      maxPixelsPerImage: maxDimensionPerImage ** 2,
+      maxSelectedBytes: maxSelectedImages * maxBytesPerImage,
+      maxSelectedPixels: maxSelectedImages * 1456 ** 2,
+    },
+  })
+  return Object.freeze({
+    ...runtime,
+    ...(host === 'cli' ? { readArtifact: serialLocalReader(runtime.readArtifact) } : {}),
+    toolImages: Object.freeze({
+      host,
+      highResolution,
+      capture: screenshot,
+      maxInspections: 8,
+    }),
+  })
 }
 
 function decodedImage(data: string): Buffer | undefined {

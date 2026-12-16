@@ -5,7 +5,7 @@ import { filterLedgerMedia, type LedgerPreparedRequestMedia } from '../orchestra
 import { legacyImageLabel, legacyReferenceSlots, originalToolNode } from './legacy-image-surface.js'
 import type { RequestBody, RequestMessage } from './mint.js'
 
-import { classifyToolImageRef, toolRasterMime } from './tool-image-policy.js'
+import { eligibleToolImage, toolRasterMime } from './tool-image-policy.js'
 
 export type InlineImagePolicy = {
   model: ModelRecord | undefined
@@ -33,6 +33,7 @@ const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stri
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
   requiredImageSeqs?: ReadonlySet<number>,
+  restricted = false,
 ): readonly SurfaceNode[] {
   const lastAssistant = surface.findLastIndex((n) => n.kind === 'assistant' || n.kind === 'summary')
   const fresh = surface.filter(
@@ -48,7 +49,8 @@ export function inlineImageMediaSurface(
     (n) =>
       n.kind === 'tool_result' &&
       (n.event.data as { content?: { type: string; name?: string; mimeType?: string }[] }).content?.some(
-        (b) => (b.type === 'image' && toolRasterMime(b.mimeType)) || classifyToolImageRef(b),
+        (b) =>
+          (b.type === 'image' && toolRasterMime(b.mimeType)) || eligibleToolImage(b, n.event, restricted),
       ),
   )
   const imageSet = new Set(imageNodes)

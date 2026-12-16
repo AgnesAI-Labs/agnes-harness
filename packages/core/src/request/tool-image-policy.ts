@@ -1,3 +1,36 @@
+import type { EventEnvelope } from '@agnes/protocol'
+
+export type ToolImagePolicy = Readonly<{
+  host: 'worker' | 'cli'
+  highResolution: boolean
+  capture: Readonly<{ maxImageDimension: number; maxBytesPerImage: number; maxImagesPerModelRequest: number }>
+  maxInspections: number
+}>
+
+/** CLI and child sessions have a narrower reader than projected root sessions. */
+export function requestMediaOriginIsValid(event: Pick<EventEnvelope, 'origin' | 'trust'>): boolean {
+  return (
+    (['tool:computer_use', 'tool:document_read'].includes(event.origin) && event.trust === 'untrusted') ||
+    (event.origin === 'tool:read' && event.trust === 'trusted')
+  )
+}
+
+export function restrictedToolImages(policy: ToolImagePolicy | undefined, key: string) {
+  return !!policy && (policy.host === 'cli' || key.includes('/'))
+}
+
+export function eligibleToolImage(
+  block: { type?: unknown; name?: unknown; mimeType?: unknown },
+  event: Pick<EventEnvelope, 'origin' | 'trust'>,
+  restricted: boolean,
+) {
+  const kind = classifyToolImageRef(block)
+  return (
+    !!kind &&
+    (!restricted || (kind === block.mimeType && kind !== 'legacy' && requestMediaOriginIsValid(event)))
+  )
+}
+
 /** Only the two still-image formats accepted by the request decoder can consume pixel slots. */
 export function toolRasterMime(value: unknown) {
   if (typeof value !== 'string') return undefined

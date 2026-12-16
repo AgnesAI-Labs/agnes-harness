@@ -7,7 +7,7 @@ import {
   type RequestMessage as WireMessage,
 } from '@agnes/protocol'
 import { RequestBody as WireSchema } from '@agnes/protocol/gen/model'
-import { inheritDelegatedModelMessages } from '@agnes/protocol/input-author'
+import { inheritDelegatedModelMessages, markHighResolutionToolImage } from '@agnes/protocol/input-author'
 import {
   auxiliaryVisionSettledForProvider,
   requestMediaForProvider,
@@ -52,10 +52,10 @@ export function toProviderRequest(
   const mediaBySeq = new Map<number, ProviderMediaBlock[]>()
   for (const image of requestMedia?.header.route === 'native-image' ? requestMedia.selected : []) {
     const blocks = mediaBySeq.get(image.nodeSeq) ?? []
-    blocks.push(
-      { type: 'text', text: image.untrustedLabel },
-      { type: 'image', data: image.data, mimeType: image.mimeType },
-    )
+    const pixels = { type: 'image' as const, data: image.data, mimeType: image.mimeType }
+    if (image.sourceTool !== 'computer_use' && Math.max(image.width, image.height) > 1456)
+      markHighResolutionToolImage(pixels)
+    blocks.push({ type: 'text', text: image.untrustedLabel }, pixels)
     mediaBySeq.set(image.nodeSeq, blocks)
   }
   // Not silently rewritten to 'primary': the slot decides which model answers and which budget the

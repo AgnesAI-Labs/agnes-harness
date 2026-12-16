@@ -234,6 +234,7 @@ export {
 export { DEFAULT_LOOP } from '@agnes/extension-api'
 export type { Provider } from '@agnes/protocol'
 export { WORKSPACE_SECRET_DIRS } from '@agnes/protocol'
+export { TOOL_IMAGE_ORIGINAL_LIMITS } from '@agnes/protocol-validation'
 export {
   bindChildPrompt,
   childPromptSections,
@@ -336,7 +337,10 @@ export {
   authorizeAuxiliaryVisionExecution,
   executeAuxiliaryVision,
 } from './orchestrator/auxiliary-vision-executor.js'
-export { REQUEST_MEDIA_ARTIFACT_RECLAIMED } from './orchestrator/request-media-surface.js'
+export {
+  REQUEST_MEDIA_ARTIFACT_RECLAIMED,
+  REQUEST_MEDIA_ARTIFACT_TOO_LARGE,
+} from './orchestrator/request-media-surface.js'
 export type { SideCallExecutionSource } from './orchestrator/side-call-executor.js'
 export type { ApplyLimits } from './refine/apply.js'
 // Applying a refinement is the facade's job alone, between turns under the session lock.
@@ -420,6 +424,7 @@ export { createEnvelopeCache } from './request/envelope-cache.js'
 export type { LedgerRequest } from './request/mint.js'
 export { isLedgerRequest } from './request/mint.js'
 export { toProviderRequest } from './request/to-provider.js'
+export { requestMediaOriginIsValid } from './request/tool-image-policy.js'
 export type { BeforeRequestPatch, ContextResult } from './request/transforms.js'
 export {
   ADDITIONAL_CONTEXT_MAX_BYTES,

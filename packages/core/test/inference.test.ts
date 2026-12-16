@@ -644,7 +644,10 @@ describe('Inference segment', () => {
       textTurn('done'),
     ])
     Object.assign(provider, {
-      models: () => [primaryModel(['text']), imageModel],
+      models: () => [
+        { ...primaryModel(['text']), inputLimits: { images: { resize: { maxBytes: 1 } } } },
+        imageModel,
+      ],
       count: async (request: RequestBody) => ({
         tokens: 64,
         source: 'provider' as const,

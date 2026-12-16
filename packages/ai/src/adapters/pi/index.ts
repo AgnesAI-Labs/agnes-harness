@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ModelAdapterAttemptObservation } from '@agnes/extension-api'
 import type { InferenceEvent, ModelRecord, RequestBody, ResponseMeta, RouteDecl } from '@agnes/protocol'
 import { modelImageInputError } from '@agnes/protocol'
+import { isHighResolutionToolImage } from '@agnes/protocol/input-author'
 import { createDeploymentFetch, ensureDeploymentProxy } from '@agnes/system-node/deployment-network'
 import type {
   Api,
@@ -346,7 +347,9 @@ export class PiAdapter extends WireAdapter {
       }
       return
     }
-    const imageError = modelImageInputError(record, req.messages)
+    const imageError = modelImageInputError(record, req.messages, 'delivery', (message, block) =>
+      isHighResolutionToolImage(req.messages[message]?.content[block]),
+    )
     if (imageError) {
       yield { type: 'error', reason: 'error', code: 'FORMAT', message: imageError, retryable: false }
       return
