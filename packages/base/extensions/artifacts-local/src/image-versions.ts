@@ -11,8 +11,11 @@ import { type ArtifactRef, AttachmentError, IncrementalSha256 } from '@agnes/pro
 import {
   decodeOriginalImage,
   decodeSafeImageBytes,
+  imagePixelEdge,
+  imageRenditionLimits,
+  NativeRenditionRequired,
+  SafeImageError,
   USER_IMAGE_ORIGINAL_LIMITS,
-  USER_MESSAGE_IMAGE_LIMITS,
 } from '@agnes/protocol-validation'
 
 function cancellable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -84,30 +87,34 @@ export function imageVersions(
     }
   }
   return async (
-    scope: AttachmentScope,
-    original: ArtifactRef,
-    policy: AttachmentImagePolicy,
+    requestedScope: AttachmentScope,
+    ref: ArtifactRef,
+    requested: AttachmentImagePolicy & { maxPixels?: number },
     caller: AbortSignal,
   ) => {
     caller.throwIfAborted()
-    const minimum = policy.minDimension ?? 1
-    codec ??= createRequire(import.meta.url)('sharp') as typeof import('sharp')
-    const sharp = codec
+    // Bind the queued read and receipt to the identity used for the cache key.
+    const scope = { sessionKey: requestedScope.sessionKey, lane: requestedScope.lane }
+    const { sha256, size, mime } = Object.getOwnPropertyDescriptors(ref)
     if (
-      ![policy.maxWidth, policy.maxHeight, policy.maxBytes, policy.jpegQuality, minimum].every(
-        Number.isSafeInteger,
-      ) ||
-      minimum < 1 ||
-      policy.maxWidth < minimum ||
-      policy.maxHeight < minimum ||
-      policy.maxWidth > 1456 ||
-      policy.maxHeight > 1456 ||
-      policy.maxBytes < 1 ||
-      policy.maxBytes > USER_MESSAGE_IMAGE_LIMITS.maxBytesPerImage ||
-      policy.jpegQuality < 1 ||
-      policy.jpegQuality > 100
+      typeof sha256?.value !== 'string' ||
+      typeof size?.value !== 'number' ||
+      (mime?.value !== 'image/png' && mime?.value !== 'image/jpeg')
     )
       throw new AttachmentError('ATTACHMENT_DATA')
+    const original = { sha256: sha256.value, size: size.value, mime: mime.value }
+    const policy = { ...requested }
+    const limits = imageRenditionLimits(policy)
+    const minimum = limits.minDimensionPerImage
+    const areaLimited = limits.maxPixelsPerImage < policy.maxWidth * policy.maxHeight
+    if (original.size > USER_IMAGE_ORIGINAL_LIMITS.maxBytesPerImage)
+      throw new AttachmentError('ATTACHMENT_BYTES')
+    try {
+      codec ??= createRequire(import.meta.url)('sharp') as typeof import('sharp')
+    } catch {
+      throw new NativeRenditionRequired()
+    }
+    const sharp = codec
     const key = new IncrementalSha256()
       .update(
         new TextEncoder().encode(
@@ -124,6 +131,8 @@ export function imageVersions(
             policy.maxHeight,
             policy.maxBytes,
             policy.jpegQuality,
+            // Keep existing keys for dimension-only policies.
+            ...(areaLimited ? [limits.maxPixelsPerImage] : []),
           ]),
         ),
       )
@@ -135,29 +144,36 @@ export function imageVersions(
     const produce = async () => {
       const cached = cache.get(key) as AttachmentImageVersion | undefined
       if (cached) {
-        try {
-          if (await cancellable(store.authorize(scope, cached, signal), signal)) {
+        if (
+          cached.artifact?.size <= policy.maxBytes &&
+          cached.artifact.mime === original.mime &&
+          (await cancellable(store.authorize(scope, cached, signal), signal))
+        ) {
+          try {
             const data = await cancellable(bytes.get(cached.artifact), signal)
             signal.throwIfAborted()
-            const image = decodeSafeImageBytes(
-              { bytes: data, mimeType: cached.artifact.mime },
-              USER_MESSAGE_IMAGE_LIMITS,
-            )
+            const image = decodeSafeImageBytes({ bytes: data, mimeType: cached.artifact.mime }, limits)
             if (
               data.length === cached.artifact.size &&
-              cached.artifact.mime === original.mime &&
               new IncrementalSha256().update(data).digest() === cached.artifact.sha256 &&
-              Math.min(image.width, image.height) >= minimum &&
-              data.length <= policy.maxBytes &&
               image.width === cached.width &&
               image.height === cached.height &&
               image.width <= policy.maxWidth &&
               image.height <= policy.maxHeight
             )
               return { id: cached.id, artifact: cached.artifact, width: cached.width, height: cached.height }
+          } catch (error) {
+            signal.throwIfAborted()
+            // Only damaged or expired derived content is replaceable. Authority and I/O errors propagate.
+            if (
+              !(error instanceof SafeImageError) &&
+              !(
+                error instanceof AttachmentError &&
+                (error.code === 'ATTACHMENT_MISSING' || error.code === 'ATTACHMENT_HASH_MISMATCH')
+              )
+            )
+              throw error
           }
-        } catch {
-          signal.throwIfAborted()
         }
         cache.delete(key)
         await cancellable(store.discard(scope, cached.id), signal)
@@ -173,20 +189,31 @@ export function imageVersions(
             signal,
           )
           sharp.cache(false)
-          const decoder = sharp(input, {
-            limitInputPixels: 64_000_000,
+          const decoder = sharp(image.bytes, {
+            limitInputPixels: USER_IMAGE_ORIGINAL_LIMITS.maxPixelsPerImage,
             failOn: 'warning',
             sequentialRead: true,
           })
           const meta = await decoder.metadata()
+          signal.throwIfAborted()
+          if (
+            meta.format !== (image.mime === 'image/png' ? 'png' : 'jpeg') ||
+            meta.width !== image.width ||
+            meta.height !== image.height
+          )
+            throw new AttachmentError('ATTACHMENT_DATA')
+          const sampleBytes =
+            meta.depth === 'uchar' || meta.depth === 'char'
+              ? 1
+              : meta.depth === 'ushort' || meta.depth === 'short'
+                ? 2
+                : 0
+          const decodedBytes = image.pixels * Math.max(4, meta.channels ?? 4) * sampleBytes
           if (
             (meta.pages ?? 1) !== 1 ||
-            (meta.isProgressive &&
-              (image.pixels > 16_000_000 ||
-                image.pixels * Math.max(4, meta.channels ?? 4) > 64 * 1024 * 1024)) ||
-            !['uchar', 'char', 'ushort', 'short'].includes(meta.depth ?? '') ||
-            image.pixels * Math.max(4, meta.channels ?? 4) * (meta.depth?.includes('short') ? 2 : 1) >
-              256 * 1024 * 1024
+            !sampleBytes ||
+            decodedBytes > 256 * 1024 * 1024 ||
+            (meta.isProgressive && (image.pixels > 16_000_000 || decodedBytes > 64 * 1024 * 1024))
           )
             throw new AttachmentError('ATTACHMENT_PIXELS')
           const rotated = (meta.orientation ?? 1) >= 5 && (meta.orientation ?? 1) <= 8
@@ -194,6 +221,8 @@ export function imageVersions(
           const visualHeight = rotated ? image.width : image.height
           const scale = Math.min(1, policy.maxWidth / visualWidth, policy.maxHeight / visualHeight)
           let edge = Math.round(Math.max(visualWidth, visualHeight) * scale)
+          if (areaLimited)
+            edge = Math.min(edge, imagePixelEdge(visualWidth, visualHeight, limits.maxPixelsPerImage))
           const minEdge =
             minimum === 1
               ? 1
@@ -218,6 +247,7 @@ export function imageVersions(
                 .ensureAlpha()
                 .raw({ depth: 'uchar' })
                 .toBuffer({ resolveWithObject: true })
+              signal.throwIfAborted()
               for (let i = 0; i < data.length; i += 4) {
                 if (data[i + 3] === 0) data.fill(0, i, i + 3)
               }
@@ -232,15 +262,8 @@ export function imageVersions(
             }
             signal.throwIfAborted()
             if (output.length <= policy.maxBytes) {
-              const checked = decodeSafeImageBytes(
-                { bytes: output, mimeType: original.mime },
-                USER_IMAGE_ORIGINAL_LIMITS,
-              )
-              if (
-                Math.min(checked.width, checked.height) < minimum ||
-                checked.width > policy.maxWidth ||
-                checked.height > policy.maxHeight
-              )
+              const checked = decodeSafeImageBytes({ bytes: output, mimeType: original.mime }, limits)
+              if (checked.width > policy.maxWidth || checked.height > policy.maxHeight)
                 throw new AttachmentError('ATTACHMENT_PIXELS')
               const receipt = await store.store(scope, output, original.mime, signal)
               return { ...receipt, width: checked.width, height: checked.height }
@@ -261,14 +284,20 @@ export function imageVersions(
         if (signal.aborted) void work.then((v) => store.discard(scope, v.id)).catch(() => {})
         throw error
       })
-      if (signal.aborted) {
-        await store.discard(scope, version.id)
+      let evicted: { key: string; value: unknown } | undefined
+      try {
         signal.throwIfAborted()
+        evicted = cache.transaction(() => {
+          const entries = cache.entries()
+          const old = entries.length >= capacity ? entries[0] : undefined
+          if (old) cache.delete(old.key)
+          cache.set(key, { ...version, scope })
+          return old
+        })
+      } catch (error) {
+        await store.discard(scope, version.id)
+        throw error
       }
-      const entries = cache.entries()
-      const evicted = entries.length >= capacity ? entries[0] : undefined
-      if (evicted) cache.delete(evicted.key)
-      cache.set(key, { ...version, scope })
       if (evicted) {
         const old = evicted.value as AttachmentImageVersion & { scope?: AttachmentScope }
         if (old.scope) await store.discard(old.scope, old.id)

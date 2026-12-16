@@ -361,7 +361,9 @@ it('discards cancelled publication without consuming another receipt or retainin
 
 it('caches model-specific renditions and thumbnails under independent receipt roots without modifying originals', async () => {
   const { createRequire } = await import('node:module')
-  const { decodeSafeImageBytes, USER_MESSAGE_IMAGE_LIMITS } = await import('@agnes/protocol-validation')
+  const { decodeSafeImageBytes, resolveToolImageDeliveryLimits, USER_MESSAGE_IMAGE_LIMITS } = await import(
+    '@agnes/protocol-validation'
+  )
   const sharp = createRequire(import.meta.url)('sharp') as typeof import('sharp')
   const namespaces = new Map<string, Map<string, unknown>>()
   const init = fakeSeamInit()
@@ -415,8 +417,20 @@ it('caches model-specific renditions and thumbnails under independent receipt ro
   await expect(cancelled).rejects.toMatchObject({ code: 'ATTACHMENT_CANCELLED' })
   release()
   expect(await retained).toEqual(old)
+  const unavailable = new Error('receipt authority unavailable')
+  vi.spyOn(derived, 'authorize').mockRejectedValueOnce(unavailable)
+  await expect(cache(scope, original, policy, signal)).rejects.toBe(unavailable)
+  expect(await cache(scope, original, policy, signal)).toEqual(old)
   const replacement = await cache(scope, original, { ...policy, maxWidth: 16 }, signal)
   expect(await derived.authorize(scope, old, signal)).toBe(false)
+  expect(await derived.pendingRoots()).toEqual({ complete: true, roots: [replacement.artifact] })
+  const failedCache = imageVersions(derived, delayed, {
+    ...init.adapters.storage.namespace('unwritable'),
+    set: () => {
+      throw Error('metadata unavailable')
+    },
+  })
+  await expect(failedCache(scope, original, policy, signal)).rejects.toThrow('metadata unavailable')
   expect(await derived.pendingRoots()).toEqual({ complete: true, roots: [replacement.artifact] })
   const uploaded = await store.store({ ...scope, sessionKey: 'other' }, source, 'image/png', signal)
   expect(uploaded.artifact).toEqual(original)
@@ -549,6 +563,56 @@ it('caches model-specific renditions and thumbnails under independent receipt ro
   )
   expect(small).toMatchObject({ width: 90, height: 60 })
   expect((await sharp(await seam.get(small.artifact)).metadata()).width).toBe(90)
+  const large = { ...policy, maxWidth: 2048, maxHeight: 2048, maxBytes: 4 * 1024 * 1024, minDimension: 8 }
+  const render = store.imageVersion
+  if (!render) throw Error('Missing image version service')
+  const mutable = { ...landscapeRef }
+  const pending = render(scope, mutable, large, signal)
+  Object.assign(mutable, original)
+  const pilot = await pending
+  expect(pilot).toMatchObject({ width: 2048, height: 1365 })
+  expect(await sharp(await seam.get(pilot.artifact)).metadata()).toMatchObject({
+    width: 2048,
+    height: 1365,
+    format: 'png',
+  })
+  expect(await render(scope, landscapeRef, large, signal)).toEqual(pilot)
+  const tight = { ...large, maxPixels: 600 * 400 }
+  await expect(render(scope, landscapeRef, tight, signal)).resolves.toMatchObject({
+    width: 600,
+    height: 400,
+  })
+  await expect(render(scope, landscapeRef, { ...large, maxWidth: 2049 }, signal)).rejects.toMatchObject({
+    code: 'ATTACHMENT_DATA',
+  })
+  await expect(
+    render(scope, { ...landscapeRef, size: 20 * 1024 * 1024 + 1 }, large, signal),
+  ).rejects.toMatchObject({ code: 'ATTACHMENT_BYTES' })
+  await expect(render(scope, original, { ...large, maxBytes: 1 }, signal)).rejects.toMatchObject({
+    code: 'ATTACHMENT_BYTES',
+  })
+  await expect(render(scope, original, { ...large, maxHeight: 7 }, signal)).rejects.toMatchObject({
+    code: 'ATTACHMENT_PIXELS',
+  })
+  await expect(render(scope, { ...original, mime: 'image/jpeg' }, large, signal)).rejects.toMatchObject({
+    code: 'MIME_MISMATCH',
+  })
+  expect(Buffer.from(await seam.get(landscapeRef))).toEqual(landscape)
+  const portrait = await sharp({ create: { width: 3840, height: 2160, channels: 3, background: 'white' } })
+    .withMetadata({ orientation: 6 })
+    .jpeg()
+    .toBuffer()
+  const portraitRef = await seam.put(portrait, { mime: 'image/jpeg' })
+  const model = { input: ['image'], inputLimits: { images: { resize: { maxWidth: 1200, maxHeight: 4096 } } } }
+  for (const [optIn, width, height] of [
+    [false, 819, 1456],
+    [true, 1152, 2048],
+  ] as const) {
+    const version = await render(scope, portraitRef, resolveToolImageDeliveryLimits(model, optIn), signal)
+    const metadata = await sharp(await seam.get(version.artifact)).metadata()
+    expect(metadata).toMatchObject({ width, height, format: 'jpeg' })
+    expect(metadata.exif).toBeUndefined()
+  }
   const noisy = await sharp(randomBytes(1400 * 1400 * 3), { raw: { width: 1400, height: 1400, channels: 3 } })
     .png()
     .toBuffer()
