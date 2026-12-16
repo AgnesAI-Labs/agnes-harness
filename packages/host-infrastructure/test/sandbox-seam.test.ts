@@ -262,10 +262,8 @@ describe('Host-started Windows write restriction', () => {
     const ws = windows()
     const seam = await createSandboxSeam().forWorkspace(ws.value)
     await seam.exec(['node', '-v'], { cwd: '/work/proj' })
-    await expect(
-      seam.openProcess!({ argv: ['pwsh'], pty: { columns: 100, rows: 30 } }),
-    ).rejects.toMatchObject({ code: 'SANDBOX_UNAVAILABLE', reason: 'windows-conpty-unavailable' })
-    expect(ws.value.openProcess).not.toHaveBeenCalled()
+    const pty = { columns: 100, rows: 30 }
+    await seam.openProcess!({ argv: ['pwsh'], pty })
     await seam.openProcess!({ argv: [SHELL_STDIN_SENTINEL] })
     expect(ws.confine).not.toHaveBeenCalled()
     const sandbox = {
@@ -276,6 +274,11 @@ describe('Host-started Windows write restriction', () => {
     }
     expect(ws.exec).toHaveBeenCalledWith(['node', '-v'], {
       cwd: '/work/proj',
+      sandbox: expect.objectContaining(sandbox),
+    })
+    expect(ws.value.openProcess).toHaveBeenCalledWith(['pwsh'], {
+      cwd: '/work/proj',
+      pty,
       sandbox: expect.objectContaining(sandbox),
     })
     expect(ws.value.openProcess).toHaveBeenCalledWith([SHELL_STDIN_SENTINEL], {

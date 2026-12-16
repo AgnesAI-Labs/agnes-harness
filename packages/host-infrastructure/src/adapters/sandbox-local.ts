@@ -163,8 +163,6 @@ export function createLocalSandboxProvider(
             !honoursWindowsBoundary(required, actual)
           )
             throw sandboxUnavailable('interactive execution cannot enforce this policy')
-          if (request.pty && actual.boundary)
-            throw sandboxUnavailable('a Windows write-restricted process cannot open a PTY')
           if (!windowsLease) assertUnleased(request)
           const launch = windowsLease ? await permit(windowsLease, request) : undefined
           const activation = activate(request.policy, actual, request.signal)

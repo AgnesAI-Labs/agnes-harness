@@ -236,9 +236,11 @@ HTML 同目录资源只使用同一次 `present` 已登记的不可变快照，�
 
 ## 终端与后台任务
 
-内置 Windows 后端通过管道执行 shell 命令。在 Windows 打开交互式终端需要支持 ConPTY 的沙箱提供方。终端启动失败时，工作台在刷新任务列表期间保留错误和诊断 ID。 遇到 Windows 写限制失败时，可运行 `agh doctor windows-acl --cwd "<工作区>"` 检查授权状态。使用[桌面包内的 CLI](install.zh-CN.md#windowsmacos-和-linux-桌面端)时，将 `AGH_HOME` 指向桌面应用数据中的 `harness` 目录，并加上 `--profile local-dev`。
+Windows 本地交互式终端使用系统的 ConPTY。默认选择 **PowerShell**，沿用 Host 根据 `AGNES_POWERSHELL` 选定的 PowerShell 7 或 Windows PowerShell 5.1。普通 shell 命令继续使用管道。需要 Windows 支持 ConPTY，并使用配套的 AGH 原生模块和进程代理。内置只读预设禁止打开交互式终端。
 
-打开会话，在工作台选择**终端**。引导卡使用上次选择的 Shell 新建终端（macOS 默认 zsh，Windows 默认 pwsh，其他平台默认 bash），旁边的箭头可选择其他 Shell。有页签时，点击 **+** 使用记住的 Shell；右键、长按或聚焦 **+** 后按 Shift+F10，可选择 Shell 或连接 Agent 的任务。
+终端启动失败时，工作台在刷新任务列表期间保留错误和诊断 ID。遇到 Windows 写限制失败时，可运行 `agh doctor windows-acl --cwd "<工作区>"` 检查授权状态。使用[桌面包内的 CLI](install.zh-CN.md#windowsmacos-和-linux-桌面端)时，将 `AGH_HOME` 指向桌面应用数据中的 `harness` 目录，并加上 `--profile local-dev`。
+
+打开会话，在工作台选择**终端**。引导卡使用上次选择的 Shell 新建终端（macOS 默认 zsh，Windows 默认 PowerShell，其他平台默认 bash），旁边的箭头可选择其他 Shell。有页签时，点击 **+** 使用记住的 Shell。右键、长按或聚焦 **+** 后按 Shift+F10，可选择 Shell 或连接 Agent 的任务。
 
 xterm.js 画面跟随应用主题，保留 ANSI/OSC 颜色，并随面板大小调整 PTY。聚焦画面后可以输入、粘贴（每次最多 64 KiB UTF-8）、使用方向键或 Ctrl+C。刷新会重新连接同一 PTY。双击用户终端的页签名称，或在菜单中选择**重命名**，可就地改名；Enter 或失焦保存，Escape 取消。名称按会话保存在当前浏览器。
 
@@ -252,7 +254,7 @@ xterm.js 画面跟随应用主题，保留 ANSI/OSC 颜色，并随面板大小�
 
 共享终端与后台任务界面通过会话锁定的服务绑定调用 `jobs.read` 和 `jobs.control`。在会话组合中禁用官方提供方后，替代插件可以实现同一合同，或提供自己的客户端界面。同一合同存在多个提供方时会拒绝调用。进程策略、会话归属、服务授权和持久控制回执仍由平台执行。后台任务管理也可从**设置 → 高级与诊断 → 作业**进入。
 
-`agnes/jobs-web` 扩展需要 capability ceiling 的 `services`。新模板已包含；旧配置可显式添加。未添加时 shell/作业工具继续可用，Web 控制不可用。任务可跨页面刷新和轮次保留，Host 重启后不会恢复。本地 PTY 支持 macOS/Linux；缺少 shell 或不支持交互执行的提供方会明确报错。
+`agnes/jobs-web` 扩展需要 capability ceiling 的 `services`。新模板已包含该权限。旧配置可显式添加。未添加时 shell/作业工具继续可用，Web 控制不可用。任务可跨页面刷新和轮次保留，Host 重启后不会恢复。本地 PTY 在 macOS、Linux 和具备 ConPTY 的 Windows 上可用。缺少 shell 或提供方不支持交互执行时会明确报错。
 
 已保存的网页搜索服务可以处于就绪状态而尚未设为默认。搜索设置在就绪服务旁显示「用作默认服务」，并说明选定默认服务后才能测试。配置抽屉同时提供启用和默认控件；保存失败时保留原有搜索状态。
 
