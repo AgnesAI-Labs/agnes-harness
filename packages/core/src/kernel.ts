@@ -264,12 +264,7 @@ export type SessionOptions = {
   skipSessionStartHooks?: boolean
   /** Written into a new session's session/start; an importer's record of where the ledger came from. */
   imported?: SessionStart['imported']
-  delegation?: {
-    kind: 'fork' | 'spawn'
-    creationId: string
-    rootTaskId: string
-    generationDepth: number
-  }
+  delegation?: NonNullable<SessionStart['delegation']>
 }
 
 const NO_LOG: Logger = {

@@ -340,8 +340,8 @@ function openSqliteStorage(
   const clock = opts.clock ?? (() => Date.now())
   // Another process (the artifact GC, a second daemon) may hold the write lock briefly: wait for it
   // instead of failing the commit. The wait is synchronous and blocks this thread for up to 5 s.
-  const checkSessionKey = preserveLedgerText(db)
   db.exec('PRAGMA busy_timeout = 5000')
+  const checkSessionKey = preserveLedgerText(db)
   // Recheck after opening and again under the initialization lock before creating tables.
   assertDataDirVersion(db, { file: opts.file, tablesDir })
   enableWal(db)

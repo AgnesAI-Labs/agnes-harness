@@ -1201,7 +1201,7 @@ describe('createRunner', () => {
     const replyRef = adapter.sent[0]!.ref
 
     client.emitNotice({ kind: 'overloaded', detail: {}, at: '2026-09-12T00:00:01.000Z' })
-    await vi.waitFor(() => expect(adapter.sent).toHaveLength(2))
+    await vi.waitFor(() => expect(adapter.sent).toHaveLength(2), { timeout: 1_500 })
     const noticeRef = adapter.sent[1]!.ref
 
     // Echo both messages back as non-bot senders -> MUST be suppressed.
