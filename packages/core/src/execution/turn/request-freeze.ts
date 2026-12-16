@@ -20,7 +20,7 @@ import {
   type RequestMediaScanTruncation,
   restoreRequestMediaFromLedger,
 } from '../../orchestrator/request-media-surface.js'
-import { toolMediaLimits } from '../../request/attachment-image-policy.js'
+import { keptImageLimits, toolMediaLimits } from '../../request/attachment-image-policy.js'
 import {
   type AuxiliaryVisionDerivedText,
   prepareAuxiliaryVisionDerivedText,
@@ -127,7 +127,11 @@ export async function freezeRequestMedia(
 > {
   let requestMedia: LedgerPreparedRequestMedia
   let auxiliaryVision: AuxiliaryVisionDerivedText | undefined
-  const mediaLimits = toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits)
+  const keep = s.preset.model.imageHistory === 'keep'
+  const base = toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits)
+  const { media: mediaLimits, surface: surfaceLimits } = keep
+    ? keptImageLimits(base, mediaRuntime.surfaceLimits)
+    : { media: base, surface: mediaRuntime.surfaceLimits }
   const render = (bytes: Uint8Array, mimeType: string, signal: AbortSignal) =>
     renderImage(s, { bytes, mimeType }, resolveImageDeliveryLimits(inlineImageModel, 'tool'), signal)
   const preflightBinding = {
@@ -153,7 +157,7 @@ export async function freezeRequestMedia(
         ledgerEvents: mediaLedger,
         readArtifact: mediaRuntime.readArtifact,
         render,
-        surfaceLimits: mediaRuntime.surfaceLimits,
+        surfaceLimits,
         mediaLimits,
         sessionKey: s.key,
         lane: s.lane,
@@ -169,8 +173,8 @@ export async function freezeRequestMedia(
       try {
         requestMedia = await prepareRequestMediaFromSurface({
           sessionKey: s.key,
-          surface: inlineImageMediaSurface(surface, requiredImageSeqs),
-          ...toolImageBudget(surface, requiredImageSeqs, inlineImageModel),
+          surface: inlineImageMediaSurface(surface, requiredImageSeqs, keep),
+          ...toolImageBudget(surface, requiredImageSeqs, inlineImageModel, keep),
           lookupToolCalls: async (seqs) => {
             const rows = await Promise.all(
               seqs.map((seq) =>
@@ -184,7 +188,7 @@ export async function freezeRequestMedia(
           },
           readArtifact: mediaRuntime.readArtifact,
           render,
-          surfaceLimits: mediaRuntime.surfaceLimits,
+          surfaceLimits,
           mediaLimits,
           lane: s.lane,
           signal: s.ac.signal,

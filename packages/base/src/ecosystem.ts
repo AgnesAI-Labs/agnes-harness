@@ -19,7 +19,6 @@ import {
 import intelligentUiExtension from '../extensions/intelligent-ui/src/index.js'
 import interactionExtension from '../extensions/interaction/src/index.js'
 import { createJobsExtension } from '../extensions/jobs/src/index.js'
-import { createStopTool } from '../extensions/jobs/src/lean.js'
 import { shellJobsFor } from '../extensions/jobs/src/registry.js'
 import { createJobsWebExtension } from '../extensions/jobs-web/src/index.js'
 import { createLspExtension, lspFor } from '../extensions/lsp/src/index.js'
@@ -47,6 +46,7 @@ import { createToolsWebExtension } from '../extensions/tools-web/src/index.js'
 import { createOfficialSearchProvider } from '../extensions/tools-web/src/search/index.js'
 import { createWorkflowExtension } from '../extensions/workflow/src/index.js'
 import type { ChildWorktreePort, SeamInitContext } from './seam-init.js'
+import { createStopTool } from './stop-tool.js'
 
 /** Replaced with the reviewed generated asset by the CLI SEA build. */
 declare const AGNES_CC_HOOK_MAP_TEXT: string | undefined

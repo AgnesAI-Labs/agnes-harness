@@ -1,6 +1,7 @@
 import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { type ModelRecord, modelImageInputError, storedAttachment } from '@agnes/protocol'
+import { KEPT_TOOL_IMAGES } from '../orchestrator/request-media.js'
 import { filterLedgerMedia, type LedgerPreparedRequestMedia } from '../orchestrator/request-media-surface.js'
 import { legacyImageLabel, legacyReferenceSlots, originalToolNode } from './legacy-image-surface.js'
 import type { RequestBody, RequestMessage } from './mint.js'
@@ -8,6 +9,8 @@ import type { RequestBody, RequestMessage } from './mint.js'
 export type InlineImagePolicy = {
   model: ModelRecord | undefined
   fitOptionalToolImages?: boolean
+  /** The session keeps every tool image attached, so the default count of images is the kept one. */
+  keepToolImages?: boolean
   persistOmissions?: boolean
   canRead: boolean
   requiredImageSeqs?: ReadonlySet<number>
@@ -31,7 +34,10 @@ const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stri
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
   requiredImageSeqs?: ReadonlySet<number>,
+  keep = false,
 ): readonly SurfaceNode[] {
+  // A session that keeps its image history sends every tool image where it was read, each time.
+  if (keep) return surface.map(originalToolNode)
   const lastAssistant = surface.findLastIndex((n) => n.kind === 'assistant' || n.kind === 'summary')
   const fresh = surface.filter(
     (node, index) => node.kind === 'user' && (requiredImageSeqs?.has(node.seq) || index > lastAssistant),
@@ -53,11 +59,14 @@ export function inlineImageMediaSurface(
   )
   const imageSet = new Set(imageNodes)
   const latest = imageNodes.at(-1)
+  // Images read in one step are looked at together: every read of the newest step stays, not only
+  // the last of them. Reads of earlier steps have been seen and are not sent again.
   return surface
-    .filter((n) => {
+    .filter((n, index) => {
       if (!imageSet.has(n)) return true
       if (n.seq < newestUpload) return false
-      if (latest?.event.origin === 'tool:read') return n === latest
+      if (latest?.event.origin === 'tool:read')
+        return n === latest || (n.event.origin === 'tool:read' && index > lastAssistant)
       return n.event.origin !== 'tool:read'
     })
     .map(originalToolNode)
@@ -67,6 +76,7 @@ export function toolImageBudget(
   surface: readonly SurfaceNode[],
   required: ReadonlySet<number> | undefined,
   model: ModelRecord | undefined,
+  keep = false,
 ) {
   const count = surface.reduce(
     (n, node) =>
@@ -81,7 +91,10 @@ export function toolImageBudget(
   return {
     userImageBudget: {
       ...legacyReferenceSlots(surface),
-      remaining: Math.max(0, (model?.inputLimits?.images?.maxPerRequest ?? 8) - count),
+      remaining: Math.max(
+        0,
+        (model?.inputLimits?.images?.maxPerRequest ?? (keep ? KEPT_TOOL_IMAGES : 8)) - count,
+      ),
       perMessage: model?.inputLimits?.images?.maxPerMessage ?? Infinity,
     },
   }
@@ -103,7 +116,7 @@ export function selectRequestImages(
   const model = policy.model
   const supportsImages = model?.input.includes('image') === true
   const limits = model?.inputLimits
-  const cap = limits?.images?.maxPerRequest ?? 8
+  const cap = limits?.images?.maxPerRequest ?? (policy.keepToolImages ? KEPT_TOOL_IMAGES : 8)
   const perMessage = limits?.images?.maxPerMessage ?? Infinity
   const hasImage = (m: RequestMessage) => m.content.some((b) => b.type === 'image')
   const users = body.messages.filter((m) => m.role === 'user' && hasImage(m))

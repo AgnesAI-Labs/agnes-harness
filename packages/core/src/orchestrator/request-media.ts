@@ -8,6 +8,8 @@ import { decodeSafeImageBytes, resolveImageDeliveryLimits, SafeImageError } from
 
 /** Hermes keeps the newest operation-before/during/after image-bearing tool result nodes. */
 export const REQUEST_MEDIA_NODE_WINDOW = 3
+/** How many tool images a session that keeps its image history holds attached at once. */
+export const KEPT_TOOL_IMAGES = 64
 /** The provider compatibility floor frozen by the reference design. */
 const toolDelivery = resolveImageDeliveryLimits(undefined, 'tool')
 export const REQUEST_MEDIA_MIN_DIMENSION = toolDelivery.minDimension
@@ -18,6 +20,8 @@ type MediaRoute = RequestMediaHeader['route']
 
 export type RequestMediaLimits = Readonly<{
   minDimensionPerImage?: number
+  /** How many of the newest image-bearing tool results are sent; REQUEST_MEDIA_NODE_WINDOW if unset. */
+  nodeWindow?: number
   maxManifestEntries: number
   maxSelectedImages: number
   maxSelectedBlocks: number
@@ -151,6 +155,7 @@ export function requestMediaLimits(input: RequestMediaLimits) {
       REQUEST_MEDIA_MIN_DIMENSION,
       positiveLimit(input.minDimensionPerImage ?? REQUEST_MEDIA_MIN_DIMENSION, 'minDimensionPerImage'),
     ),
+    nodeWindow: positiveLimit(input.nodeWindow ?? REQUEST_MEDIA_NODE_WINDOW, 'nodeWindow'),
     maxManifestEntries: positiveLimit(input.maxManifestEntries, 'maxManifestEntries'),
     maxSelectedImages: positiveLimit(input.maxSelectedImages, 'maxSelectedImages'),
     maxSelectedBlocks: positiveLimit(input.maxSelectedBlocks, 'maxSelectedBlocks'),
@@ -215,10 +220,10 @@ function sortedCandidates(input: readonly RequestMediaCandidate[]): readonly Req
   return sorted
 }
 
-function latestNodeSet(candidates: readonly RequestMediaCandidate[]): ReadonlySet<number> {
+function latestNodeSet(candidates: readonly RequestMediaCandidate[], window: number): ReadonlySet<number> {
   const nodes: number[] = []
   for (const candidate of candidates) if (nodes.at(-1) !== candidate.nodeSeq) nodes.push(candidate.nodeSeq)
-  return new Set(nodes.slice(-REQUEST_MEDIA_NODE_WINDOW))
+  return new Set(nodes.slice(-window))
 }
 
 export function requestMediaRoute(
@@ -478,7 +483,7 @@ export function prepareRequestMedia(
   if (input.candidates.length > limits.maxManifestEntries)
     fail('MANIFEST_LIMIT', 'request media candidates exceed manifest entry limit')
   const candidates = sortedCandidates(input.candidates)
-  const latest = latestNodeSet(candidates)
+  const latest = latestNodeSet(candidates, limits.nodeWindow)
   const minimum = limits.minDimensionPerImage ?? REQUEST_MEDIA_MIN_DIMENSION
   const hasEligibleImage = candidates.some(
     (candidate) =>

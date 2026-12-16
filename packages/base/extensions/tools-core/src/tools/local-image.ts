@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
+import { CODEC_FORMAT, convertibleImage, decodeRawImage } from './image-convert.js'
 
 type Codec = typeof import('sharp')
 let loaded: Codec | undefined
@@ -126,9 +127,12 @@ export async function readLocalImage(
       'FS_IMAGE_SIZE_LIMIT',
     )
   const mimeType = localImageMime(bytes)
-  if (!mimeType)
+  // Another image format is shown as a PNG made from it here, so the model does not spend a step
+  // converting the file itself.
+  const converted = mimeType ? undefined : convertibleImage(bytes)
+  if (!mimeType && !converted)
     return fail(
-      'Only PNG and JPEG images are supported; convert a copy to single-frame PNG/JPEG.',
+      'Only PNG, JPEG, GIF, WebP, TIFF, AVIF, BMP and PPM/PGM images are supported; convert a copy to PNG.',
       'FS_IMAGE_FORMAT',
     )
   if (mimeType === 'image/png' && animatedPng(bytes))
@@ -144,22 +148,36 @@ export async function readLocalImage(
     await slot(ctx.signal, deadline)
     const prepare = async (): Promise<ToolResult> => {
       check(ctx.signal, deadline)
-      const decoder = sharp(bytes, {
+      const raw = converted && CODEC_FORMAT[converted] === 'raw'
+      const pixelsIn = raw ? decodeRawImage(converted, bytes, MAX_IMAGE_INPUT_PIXELS) : undefined
+      if (raw && !pixelsIn)
+        return fail(
+          `This ${converted} file uses a layout read does not decode, or is too large; convert a copy to PNG in the shell, then read that.`,
+          'FS_IMAGE_FORMAT',
+        )
+      const decoder = sharp(pixelsIn ? pixelsIn.data : bytes, {
         limitInputPixels: MAX_IMAGE_INPUT_PIXELS,
         failOn: 'warning',
         sequentialRead: true,
+        ...(pixelsIn
+          ? { raw: { width: pixelsIn.width, height: pixelsIn.height, channels: pixelsIn.channels } }
+          : {}),
       })
       const metadata = await decoder.metadata()
       check(ctx.signal, deadline)
       const width = metadata.width ?? 0,
         height = metadata.height ?? 0
       if (
-        metadata.format !== (mimeType === 'image/png' ? 'png' : 'jpeg') ||
+        metadata.format !==
+          (converted ? CODEC_FORMAT[converted] : mimeType === 'image/png' ? 'png' : 'jpeg') ||
         width < 1 ||
         height < 1 ||
-        (metadata.pages ?? 1) !== 1
+        // An animation in a converted format is shown by its first frame, and the result says so.
+        (!converted && (metadata.pages ?? 1) !== 1)
       )
         return fail('The image is invalid or animated; export a valid single-frame PNG/JPEG and retry.')
+      const frames = metadata.pages ?? 1
+      const outMime = mimeType ?? 'image/png'
       const sample = { uchar: 1, char: 1, ushort: 2, short: 2 }[
         metadata.depth as 'uchar' | 'char' | 'ushort' | 'short'
       ]
@@ -195,13 +213,25 @@ export async function readLocalImage(
           .rotate()
           .resize({ width: targetWidth, height: targetHeight, fit: 'inside', withoutEnlargement: true })
           .timeout({ seconds: Math.max(1, Math.ceil((deadline - performance.now()) / 1000)) })
-        const output = await (mimeType === 'image/png'
+        const output = await (outMime === 'image/png'
           ? resized.png()
           : resized.jpeg({ quality: 85 })
         ).toBuffer()
         check(ctx.signal, deadline)
-        if (output.length <= policy.maxBytes)
-          return ctx.session.imageInput!({ bytes: output, mimeType, name })
+        if (output.length <= policy.maxBytes) {
+          const result = await ctx.session.imageInput!({ bytes: output, mimeType: outMime, name })
+          if (!converted || result.isError) return result
+          return {
+            ...result,
+            content: [
+              ...result.content,
+              {
+                type: 'text',
+                text: `[shown as a PNG converted from ${converted}${frames > 1 ? `; first of ${frames} frames` : ''}; the file is unchanged]`,
+              },
+            ],
+          }
+        }
         targetWidth = Math.floor(targetWidth * 0.7)
         targetHeight = Math.floor(targetHeight * 0.7)
       }

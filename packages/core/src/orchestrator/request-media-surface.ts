@@ -513,7 +513,7 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
   const out: RequestMediaCandidate[] = []
   const imagesIn = (nodes: typeof newestFirst) =>
     nodes.reduce((total, { images }) => total + images.length, 0)
-  let batch = newestFirst.slice(0, REQUEST_MEDIA_NODE_WINDOW)
+  let batch = newestFirst.slice(0, media.nodeWindow)
   // A manifest limit below the window's image count keeps the newest whole nodes that fit.
   while (batch.length > 1 && imagesIn(batch) > maxEntries) batch = batch.slice(0, -1)
   let next = batch.length

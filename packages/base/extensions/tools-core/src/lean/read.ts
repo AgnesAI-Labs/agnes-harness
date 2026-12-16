@@ -7,6 +7,7 @@ import { byteLength, describeFailure, parseSpillLocator, splitByBytes } from '..
 import { declaredReference, normalizeWorkspacePath } from '../paths.js'
 import { artifactCursorPage } from '../tools/artifact-cursor-page.js'
 import { utf8Boundary } from '../tools/artifact-utf8.js'
+import { convertibleImage } from '../tools/image-convert.js'
 import { localImageMime, readLocalImage } from '../tools/local-image.js'
 import { type PageEvidence, pageRows, sourcePageEvidence } from '../tools/read-page-evidence.js'
 import { saveAttachment } from '../tools/save-attachment.js'
@@ -51,6 +52,7 @@ const MAGIC: readonly [string, string][] = [
   ['\x1f\x8b', 'gzip archive'],
   ['\x7fELF', 'ELF executable'],
   ['GIF8', 'GIF image'],
+  ['BM', 'BMP image'],
   ['RIFF', 'RIFF container'],
   ['SQLite format 3', 'SQLite database'],
   ['\xcf\xfa\xed\xfe', 'Mach-O executable'],
@@ -60,6 +62,14 @@ const MAGIC: readonly [string, string][] = [
 function binaryKind(bytes: Uint8Array): string {
   const head = String.fromCharCode(...bytes.subarray(0, 16))
   return MAGIC.find(([magic]) => head.startsWith(magic))?.[1] ?? 'unrecognized format'
+}
+
+// An image that reaches here is one read could not show (a BMP layout it does not decode, say).
+// It is one shell command away from a PNG, and saying so saves a round of file and xxd.
+function binaryAdvice(kind: string): string {
+  return kind.endsWith(' image')
+    ? 'read could not show this one; convert a copy to PNG in the shell, then read that.'
+    : 'read shows text only. Inspect it in the shell with file or xxd.'
 }
 
 // Shared with every other tool that decodes a file, so they all draw the line in the same place. A
@@ -259,7 +269,7 @@ const READ_SCHEMES = ['artifact', 'session-file', 'session-image'] as const
 export const readTool = defineTool({
   name: 'read',
   description:
-    'Read a file or list a directory. File output is paged; each line starts with its line number and a tab, which are not part of the file. Use offset and limit to page, and prefer one larger read to several small ones. A directory returns its entries one per line, with a trailing / on subdirectories. PNG and JPEG files are returned as images.',
+    'Read a file or list a directory. File output is paged; each line starts with its line number and a tab, which are not part of the file. Use offset and limit to page, and prefer one larger read to several small ones. A directory returns its entries one per line, with a trailing / on subdirectories. Image files are returned as images: PNG and JPEG as they are, GIF, WebP, TIFF, AVIF, BMP and PPM/PGM converted to PNG.',
   parameters: ReadParams,
   // The model is shown path, offset and limit. The wider execution schema also takes a number
   // written as a string, and the two fields session callers still pass for saved originals.
@@ -465,7 +475,7 @@ export const readTool = defineTool({
         return readDirectory(ctx, args.path, target, abs, offset, limit)
       return fsFailure(ctx, 'read', args.path, e)
     }
-    if (localImageMime(bytes)) {
+    if (localImageMime(bytes) || convertibleImage(bytes)) {
       if (bytes.length > MAX_READ_BYTES) {
         try {
           bytes = await ctx.fs.read(target, { offset: 0, limit: 20 * 1024 * 1024 + 1 })
@@ -475,12 +485,14 @@ export const readTool = defineTool({
       }
       return readLocalImage(bytes, args.path, ctx, args.max_edge)
     }
-    if (isBinary(bytes))
+    if (isBinary(bytes)) {
+      const kind = binaryKind(bytes)
       return toolFailure(
         ctx,
         'FS_BINARY',
-        `binary file (${bytes.byteLength} bytes, ${binaryKind(bytes)}); read shows text only. Inspect it in the shell with file or xxd.`,
+        `binary file (${bytes.byteLength} bytes, ${kind}); ${binaryAdvice(kind)}`,
       )
+    }
     // What this session has now seen of the file, taken from the whole of what came back and before
     // the cut below, so that `write` can refuse to replace it once it has changed. A page of a file
     // counts as having read the file.

@@ -11,6 +11,7 @@ model:
   prompt_sections: [persona, environment, tools-direct, coding-doctrine]
   context: reminder
   untrusted_envelope: false
+  image_history: keep
 tools:
   variant: lean
   allow: [read, write, edit, shell, agent, stop]

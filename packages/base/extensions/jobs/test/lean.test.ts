@@ -1,10 +1,11 @@
 import { resolve } from 'node:path'
 import type { HookContext, ProcessExit } from '@agnes/extension-api'
 import { expect, it } from 'vitest'
+import { createStopTool } from '../../../src/stop-tool.js'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createLeanShellTool } from '../../tools-core/src/lean/shell.js'
 import { jobHooks } from '../src/index.js'
-import { createStopTool, TASK_TAIL_BYTES, taskTail } from '../src/lean.js'
+import { TASK_TAIL_BYTES, taskTail } from '../src/lean.js'
 import { ShellJobs } from '../src/registry.js'
 
 /** A session whose processes are driven by the test: each one emits and exits on request. */

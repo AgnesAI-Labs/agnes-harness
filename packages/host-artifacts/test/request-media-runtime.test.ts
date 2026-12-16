@@ -153,6 +153,18 @@ describe('production image token fallback', () => {
     expect(result).toEqual({ tokens: JSON.stringify(wire).length, imageCount: 1 })
   })
 
+  it('matches a re-encoded image by the hash of the bytes delivered', async () => {
+    const fallback = createProductionImageInputTokenFallback()
+    const stored = structuredClone(media)
+    stored.manifest[0]!.sha256 = '2'.repeat(64)
+    stored.manifest[0]!.artifactUri = `artifact://${'2'.repeat(64)}`
+    stored.manifest[0]!.deliverySha256 = sha256
+
+    await expect(
+      fallback({ wire: wire as never, media: stored, imageCount: 1, signal: new AbortController().signal }),
+    ).resolves.toEqual({ tokens: JSON.stringify(wire).length, imageCount: 1 })
+  })
+
   it('fails closed when persisted bytes, image count, or cancellation do not match', async () => {
     const fallback = createProductionImageInputTokenFallback()
     const signal = new AbortController()

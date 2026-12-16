@@ -621,6 +621,7 @@ export async function prepareInferenceRequest(
       model: inlineImageModel,
       persistOmissions: options.messages === undefined,
       fitOptionalToolImages: attempt === 0,
+      ...(s.preset.model.imageHistory === 'keep' ? { keepToolImages: true } : {}),
       selectedImageIndices: imageIndices,
       ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
       canRead: Boolean(s.d.requestMedia && offeredDefs.some((tool) => tool.name === 'read')),
