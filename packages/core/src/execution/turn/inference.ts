@@ -1,8 +1,11 @@
+import { prepareTurnMedia } from './request-media.js'
+
+export { mediaLedgerForHeader } from './request-media.js'
+
 import { estimateRequestTokens } from '@agnes/extension-api/host'
-import { resolveImageDeliveryLimits } from '@agnes/protocol-validation'
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
 import { attachmentSurface } from '../../request/attachment-surface.js'
-import { renderImage } from '../../request/image-rendition.js'
+import { verifyInlineRetry } from '../../request/inline-tool-image-snapshot.js'
 import { finishAborted } from '../../step/control.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import { checkTurnAdmission, closeStoppedAdmission, TurnAdmissionStopped } from '../../step/time-limit.js'
@@ -20,7 +23,7 @@ export { estimateTokens, wireInputUpperBound } from '../model-tokens.js'
 
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
-import { CoreError, type Event, type EventInput, type Seq } from '@agnes/core-common/types'
+import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
@@ -35,24 +38,6 @@ import {
 import type { RuntimePromptPreload } from '../../kernel.js'
 import { beforeLoopModelRequest, loopEventContext } from '../../loop/events.js'
 import { loopRequestHistory, loopTailNote, withLoopSampling } from '../../loop/request-options.js'
-import { sessionIdentity } from '../../loop/scope.js'
-import {
-  auxiliaryVisionAvailableForSession,
-  runAuxiliaryVisionAssembly,
-} from '../../orchestrator/auxiliary-vision-assembly.js'
-import {
-  loadAuxiliaryVisionPreflight,
-  persistAuxiliaryVisionPreflight,
-  verifyAuxiliaryVisionPreflightMedia,
-} from '../../orchestrator/request-media-preflight.js'
-import {
-  type LedgerPreparedRequestMedia,
-  prepareRequestMediaFromSurface,
-  type RequestMediaScanTruncation,
-  restoreRequestMediaFromLedger,
-} from '../../orchestrator/request-media-surface.js'
-import { toolMediaLimits } from '../../request/attachment-image-policy.js'
-import { prepareAuxiliaryVisionDerivedText } from '../../request/auxiliary-vision-derived-text.js'
 import type { Contribution, Merged } from '../../request/contribute.js'
 import { mergeContributions } from '../../request/contribute.js'
 import { deferredToolsSection } from '../../request/deferred-tools.js'
@@ -79,8 +64,6 @@ import {
 } from '../../request/experience.js'
 import { experienceCommitCheck } from '../../request/experience-dispatch.js'
 import { experienceForRequest } from '../../request/experience-room.js'
-import { inlineImageMediaSurface, toolImageBudget } from '../../request/inline-images.js'
-import { originalToolNode } from '../../request/legacy-image-surface.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import {
@@ -120,72 +103,6 @@ import { unattendedNote } from './unattended-policy.js'
 import { closingRequest, prepareClosingRequest, settleClosing } from './wrap-up.js'
 
 export { unattendedNote } from './unattended-policy.js'
-
-/** Truncation reasons already reported per session in this process: one diagnostic row each. */
-const reportedMediaWindows = new WeakMap<object, Set<RequestMediaScanTruncation['reason']>>()
-
-async function reportMediaWindow(
-  s: SessionImpl,
-  info: RequestMediaScanTruncation | undefined,
-): Promise<void> {
-  if (!info) return
-  const reported = reportedMediaWindows.get(sessionIdentity(s)) ?? new Set()
-  reportedMediaWindows.set(sessionIdentity(s), reported)
-  if (reported.has(info.reason)) return
-  reported.add(info.reason)
-  await s.diag('request-media-window', { ...info })
-}
-
-export async function mediaLedgerForHeader(s: SessionImpl, header: NonNullable<RequestHeaderData['media']>) {
-  const resultSeqs = new Set(
-    header.selectionOrder.flatMap((index) => {
-      const entry = header.manifest[index]
-      return entry ? [entry.nodeSeq] : []
-    }),
-  )
-  if (resultSeqs.size === 0) return []
-  const results = (
-    await scanAll((q) => s.d.log.scan(q), {
-      fromSeq: Math.min(...resultSeqs),
-      toSeq: Math.max(...resultSeqs),
-      type: 'tool/result',
-      lane: s.lane,
-    })
-  ).filter((event) => resultSeqs.has(event.seq))
-  const sources = new Set(results.flatMap((event) => event.sourceEventSeqs ?? []))
-  const calls =
-    sources.size === 0
-      ? []
-      : (
-          await scanAll((q) => s.d.log.scan(q), {
-            fromSeq: Math.min(...sources),
-            toSeq: Math.max(...sources),
-            type: 'tool/call',
-            lane: s.lane,
-          })
-        ).filter((event) => sources.has(event.seq))
-  return [...calls, ...results].sort((a, b) => a.seq - b.seq)
-}
-
-function auxiliaryAxSomText(events: readonly Event[], media: LedgerPreparedRequestMedia): string {
-  const selected = new Set(media.selected.map((image) => image.nodeSeq))
-  let text = ''
-  for (const event of events) {
-    if (!selected.has(event.seq) || event.type !== 'tool/result') continue
-    const data = event.data as { content?: unknown }
-    if (!Array.isArray(data.content)) continue
-    for (const block of data.content) {
-      if (!block || typeof block !== 'object' || Array.isArray(block)) continue
-      const descriptor = Object.getOwnPropertyDescriptor(block, 'text')
-      const type = Object.getOwnPropertyDescriptor(block, 'type')
-      if (type?.value !== 'text' || typeof descriptor?.value !== 'string') continue
-      const remaining = 262_144 - text.length
-      if (remaining <= 0) return text
-      text += `${text ? '\n' : ''}${descriptor.value.slice(0, remaining)}`
-    }
-  }
-  return text
-}
 
 async function releaseTreeReservationOnError<T>(s: SessionImpl, operation: () => T | Promise<T>): Promise<T> {
   try {
@@ -509,111 +426,19 @@ export async function prepareInferenceRequest(
     loopRequestHistory(s, merged, options),
     { model: inlineImageModel, history: options.messages === undefined ? 'ledger' : 'explicit' },
   )
-  let requestMedia: LedgerPreparedRequestMedia | undefined
-  let auxiliaryVision: ReturnType<typeof prepareAuxiliaryVisionDerivedText> | undefined
-  const mediaRuntime = s.d.requestMedia
-  if (mediaRuntime) {
-    const mediaLimits = toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits)
-    const render = (bytes: Uint8Array, mimeType: string, signal: AbortSignal) =>
-      renderImage(s, { bytes, mimeType }, resolveImageDeliveryLimits(inlineImageModel, 'tool'), signal)
-    const preflightBinding = {
-      sessionKey: s.key,
-      lane: s.lane,
-      turn: op.meta.turn,
-      // A primary retry advances the program-counter step, but it belongs to the same durable
-      // media preflight. Subtracting its attempt recovers the first-send logical step; a later
-      // tool round starts at attempt zero and therefore cannot collide with this authority.
-      step: step - attempt,
-      attempt: 0,
-      triggerSeq: op.meta.triggerSeq,
-    }
-    let durablePreflight: Awaited<ReturnType<typeof loadAuxiliaryVisionPreflight>>
-    let mediaLedger: Event[]
-    try {
-      durablePreflight = await loadAuxiliaryVisionPreflight(s, preflightBinding)
-      const persistedMedia = durablePreflight?.header ?? (attempt > 0 ? t.lastHeader?.media : undefined)
-      if (persistedMedia) {
-        mediaLedger = await mediaLedgerForHeader(s, persistedMedia)
-        requestMedia = await restoreRequestMediaFromLedger({
-          header: persistedMedia,
-          ledgerEvents: mediaLedger,
-          readArtifact: mediaRuntime.readArtifact,
-          render,
-          surfaceLimits: mediaRuntime.surfaceLimits,
-          mediaLimits,
-          sessionKey: s.key,
-          lane: s.lane,
-          signal: s.ac.signal,
-        })
-        if (durablePreflight)
-          verifyAuxiliaryVisionPreflightMedia(durablePreflight, requestMedia, preflightBinding)
-      } else {
-        mediaLedger = surface
-          .filter((node) => node.kind === 'tool_result')
-          .map((node) => originalToolNode(node).event)
-        let truncation: RequestMediaScanTruncation | undefined
-        try {
-          requestMedia = await prepareRequestMediaFromSurface({
-            sessionKey: s.key,
-            surface: inlineImageMediaSurface(surface, requiredImageSeqs),
-            ...toolImageBudget(surface, requiredImageSeqs, inlineImageModel),
-            lookupToolCalls: async (seqs) => {
-              const rows = await Promise.all(
-                seqs.map((seq) =>
-                  s.d.log.scan({ fromSeq: seq, toSeq: seq, type: 'tool/call', lane: s.lane, limit: 1 }),
-                ),
-              )
-              return rows.flat()
-            },
-            onScanTruncated: (info) => {
-              truncation = info
-            },
-            readArtifact: mediaRuntime.readArtifact,
-            render,
-            surfaceLimits: mediaRuntime.surfaceLimits,
-            mediaLimits,
-            lane: s.lane,
-            signal: s.ac.signal,
-            mainModelInput: modelInput,
-            auxiliaryVisionAvailable: auxiliaryVisionAvailableForSession(
-              s,
-              mediaRuntime.auxiliaryVision?.productionAdmission,
-            ),
-          })
-        } finally {
-          // Advisory only: it must never replace the preflight's own outcome or error.
-          await reportMediaWindow(s, truncation).catch(() => undefined)
-        }
-      }
-    } catch (error) {
-      if (!s.ac.signal.aborted) throw error
-      return finishAborted(s)
-    }
-    if (requestMedia.header.route === 'auxiliary-vision') {
-      const auxiliary = mediaRuntime.auxiliaryVision
-      if (!auxiliary) throw new CoreError('E_ENVELOPE', 'auxiliary request media lacks a fitted Core caller')
-      const preflight =
-        durablePreflight ?? (await persistAuxiliaryVisionPreflight(s, preflightBinding, requestMedia))
-      const outcome = await runAuxiliaryVisionAssembly({
-        session: s,
-        media: requestMedia,
-        ...(auxiliary.productionAdmission ? { productionAdmission: auxiliary.productionAdmission } : {}),
-        effectId: preflight.effectId,
-        axSomText: auxiliaryAxSomText(mediaLedger, requestMedia),
-        timeoutMs: auxiliary.timeoutMs,
-        imageLimits: auxiliary.imageLimits,
-        maxOutputTokens: auxiliary.maxOutputTokens,
-        signal: s.ac.signal,
-        ...(auxiliary.transformImage ? { transformImage: auxiliary.transformImage } : {}),
-      })
-      auxiliaryVision = prepareAuxiliaryVisionDerivedText({
-        sessionKey: s.key,
-        lane: s.lane,
-        media: requestMedia,
-        terminalOutcome: outcome,
-      })
-    }
-  }
+  const preparedMedia = await prepareTurnMedia(s, op, t, {
+    step,
+    attempt,
+    surface,
+    requiredImageSeqs,
+    inlineImageModel,
+    modelInput,
+  }).catch((error: unknown) => {
+    if (!s.ac.signal.aborted) throw error
+    return undefined
+  })
+  if (!preparedMedia) return finishAborted(s)
+  const { requestMedia, auxiliaryVision } = preparedMedia
   await s.ensureEnvelopeEpochs()
   // Measured now, as late as assembly allows, so the figure is as fresh as the request.
   const language = await turnLanguage(s, t, op.meta.triggerSeq)
@@ -633,6 +458,7 @@ export async function prepareInferenceRequest(
       model: inlineImageModel,
       persistOmissions: options.messages === undefined,
       fitOptionalToolImages: attempt === 0,
+      frozenInline: attempt > 0 && t.lastHeader?.inlineToolImages !== undefined,
       selectedImageIndices: imageIndices,
       ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
       canRead: Boolean(s.d.requestMedia && disclosed.some((tool) => tool.name === 'read')),
@@ -683,6 +509,7 @@ export async function prepareInferenceRequest(
     out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
   }
   out = await beforeLoopModelRequest(s, withLoopSampling(out, options), slot, attempt)
+  if (attempt > 0 && s.d.requestMedia && t.lastHeader) verifyInlineRetry(t.lastHeader, out.header)
   return prepareToolAvailability(
     { ...out, stamp, sentPrefix },
     { imageInput: computerUseAllowed, defaultSelection: options.tools === undefined },

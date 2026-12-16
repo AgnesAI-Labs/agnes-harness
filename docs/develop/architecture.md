@@ -37,6 +37,16 @@ flowchart LR
   H --> R[Plugin and resource snapshots]
 ```
 
+For tool images, Host supplies the reader and limits. Core selects eligible references for
+the active model and records the original digest separately from the digest of any derived
+image. Token counting uses the bytes delivered to the model. A retry follows the recorded
+selection, even when empty, and verifies the original again before sending any selected image.
+
+The daemon authorizes reads against the session and lane. It limits concurrent original
+image reads across workers and reclaims permits when a worker exits. During cancellation,
+an active worker holds its permit until native image processing finishes. The CLI serializes
+these reads locally.
+
 <a id="web-的两条通信路径"></a>
 
 ## The two Web communication paths

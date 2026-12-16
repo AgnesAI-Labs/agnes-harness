@@ -1,13 +1,12 @@
 import { createRequire } from 'node:module'
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 
+import { rasterDecodePlan, TOOL_IMAGE_ORIGINAL_LIMITS } from '@agnes/protocol-validation'
+
 type Codec = typeof import('sharp')
 let loaded: Codec | undefined
-export const MAX_IMAGE_FILE_BYTES = 20 * 1024 * 1024
-export const MAX_IMAGE_INPUT_PIXELS = 64_000_000
-export const MAX_IMAGE_DECODED_BYTES = 256 * 1024 * 1024
-export const MAX_PROGRESSIVE_PIXELS = 16_000_000
-export const MAX_PROGRESSIVE_DECODED_BYTES = 64 * 1024 * 1024
+export const MAX_IMAGE_FILE_BYTES = TOOL_IMAGE_ORIGINAL_LIMITS.maxBytesPerImage
+export const MAX_IMAGE_INPUT_PIXELS = TOOL_IMAGE_ORIGINAL_LIMITS.maxPixelsPerImage
 export const MAX_CONCURRENT_DECODES = 2
 export const IMAGE_PREPARE_TIMEOUT_MS = 30_000
 const fail = (text: string, code = 'FS_IMAGE_INVALID'): ToolResult => ({
@@ -160,34 +159,26 @@ export async function readLocalImage(
         (metadata.pages ?? 1) !== 1
       )
         return fail('The image is invalid or animated; export a valid single-frame PNG/JPEG and retry.')
-      const sample = { uchar: 1, char: 1, ushort: 2, short: 2 }[
-        metadata.depth as 'uchar' | 'char' | 'ushort' | 'short'
-      ]
-      if (!sample)
+      const plan = rasterDecodePlan(width, height, metadata)
+      if (!plan)
         return fail('The image sample depth is unsupported; export an 8-bit PNG/JPEG.', 'FS_IMAGE_FORMAT')
-      const pixels = width * height
-      const decodedBytes = pixels * Math.max(4, metadata.channels ?? 4) * sample
-      if (
-        pixels > MAX_IMAGE_INPUT_PIXELS ||
-        decodedBytes > MAX_IMAGE_DECODED_BYTES ||
-        (metadata.isProgressive &&
-          (pixels > MAX_PROGRESSIVE_PIXELS || decodedBytes > MAX_PROGRESSIVE_DECODED_BYTES))
-      )
+      const { pixels, decodedBytes, visualWidth, visualHeight } = plan
+      if (!plan.fits)
         return fail(
           `The image is ${width}x${height} (${pixels} pixels, estimated ${decodedBytes} decoded bytes); exceeds safe decoder limits. Resize/export a smaller non-progressive PNG/JPEG.`,
           'FS_IMAGE_DECODE_LIMIT',
         )
-      const edge = maxEdge ?? 1456
-      if (!Number.isSafeInteger(edge) || edge < 8 || edge > 1456)
+      const edge = maxEdge ?? Math.min(2048, Math.max(policy.maxWidth, policy.maxHeight))
+      if (maxEdge !== undefined && (!Number.isSafeInteger(edge) || edge < 8 || edge > 1456))
         return fail(`max_edge=${edge} is invalid; use an integer between 8 and 1456.`, 'FS_IMAGE_EDGE')
       const scale = Math.min(
         1,
-        Math.min(edge, policy.maxWidth) / width,
-        Math.min(edge, policy.maxHeight) / height,
+        Math.min(edge, policy.maxWidth) / visualWidth,
+        Math.min(edge, policy.maxHeight) / visualHeight,
         Math.sqrt(policy.maxPixels / pixels),
       )
-      let targetWidth = Math.floor(width * scale),
-        targetHeight = Math.floor(height * scale)
+      let targetWidth = Math.floor(visualWidth * scale),
+        targetHeight = Math.floor(visualHeight * scale)
       for (let attempt = 0; attempt < 8 && targetWidth >= 8 && targetHeight >= 8; attempt++) {
         check(ctx.signal, deadline)
         const resized = decoder

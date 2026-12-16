@@ -4,9 +4,14 @@ import { AttachmentError } from '@agnes/protocol'
 import {
   decodeOriginalImage,
   decodeSafeImageBytes,
+  imagePixelEdge,
+  imageRenditionLimits,
+  NativeRenditionRequired,
   pixelOnlyPng,
+  type RenditionOptions,
+  type SafeImage,
+  SafeImageError,
   USER_IMAGE_ORIGINAL_LIMITS,
-  USER_MESSAGE_IMAGE_LIMITS,
 } from '@agnes/protocol-validation'
 import type { SessionImpl } from '../step/session.js'
 import { attachmentOperation } from './attachment-operation.js'
@@ -25,35 +30,28 @@ export function verifyImageReceipt(
 export async function renderImage(
   session: SessionImpl,
   input: { bytes: Uint8Array; mimeType: string },
-  policy: AttachmentImagePolicy & { maxPixels?: number },
+  requested: AttachmentImagePolicy & RenditionOptions,
   signal: AbortSignal,
 ) {
   signal.throwIfAborted()
   if (input.bytes.length > USER_IMAGE_ORIGINAL_LIMITS.maxBytesPerImage)
     throw new AttachmentError('ATTACHMENT_BYTES')
+  let policy = Object.freeze({ ...requested })
   if (policy.maxBytes < 1) throw new AttachmentError('ATTACHMENT_BYTES')
   const store = session.d.runtime.attachmentStore()
-  const limits = {
-    ...USER_MESSAGE_IMAGE_LIMITS,
-    minDimensionPerImage: policy.minDimension ?? 1,
-    maxBytesPerImage: policy.maxBytes,
-  }
-  if ('maxPixels' in policy && typeof policy.maxPixels === 'number') {
+  const limits = imageRenditionLimits(policy)
+  // Only a tighter area budget needs an additional pass to constrain dimension-only stores.
+  if (store?.imageVersion && limits.maxPixelsPerImage < policy.maxWidth * policy.maxHeight) {
     const source = await decodeOriginalImage(input, USER_IMAGE_ORIGINAL_LIMITS, signal)
-    const scale = Math.min(1, Math.sqrt(policy.maxPixels / source.pixels))
-    if (scale < 1) {
-      const long = Math.max(source.width, source.height),
-        short = Math.min(source.width, source.height)
-      let edge = Math.max(1, Math.floor(long * scale))
-      while (edge > 1 && edge * Math.max(1, Math.round((edge * short) / long)) > policy.maxPixels) edge--
-      policy = {
-        ...policy,
-        maxWidth: Math.min(policy.maxWidth, edge),
-        maxHeight: Math.min(policy.maxHeight, edge),
-      }
-    }
+    const edge = imagePixelEdge(source.width, source.height, limits.maxPixelsPerImage)
+    if (edge < limits.minDimensionPerImage) throw new AttachmentError('ATTACHMENT_PIXELS')
+    policy = Object.freeze({
+      ...policy,
+      maxWidth: Math.min(policy.maxWidth, edge),
+      maxHeight: Math.min(policy.maxHeight, edge),
+    })
   }
-  let bytes: Uint8Array
+  let image: SafeImage
   if (store?.imageVersion) {
     const scope = { sessionKey: session.key, lane: session.lane }
     const pending = store.store(scope, input.bytes, input.mimeType, signal)
@@ -62,34 +60,58 @@ export async function renderImage(
       throw error
     })
     try {
-      if (
-        original.artifact.mime !== input.mimeType ||
-        original.artifact.size !== input.bytes.length ||
-        original.artifact.sha256 !== sha256Hex(input.bytes)
-      )
-        throw new AttachmentError('ATTACHMENT_HASH_MISMATCH')
+      verifyImageReceipt(original.artifact, input.bytes, input.mimeType)
       const version = await attachmentOperation(
         store.imageVersion(scope, original.artifact, policy, signal),
         signal,
       )
-      if (version.artifact.mime !== input.mimeType || version.artifact.size > policy.maxBytes)
+      const artifact = Object.freeze({ ...version.artifact })
+      const { width, height } = version
+      if (
+        artifact.mime !== input.mimeType ||
+        !Number.isSafeInteger(artifact.size) ||
+        artifact.size < 1 ||
+        artifact.size > policy.maxBytes ||
+        !Number.isSafeInteger(width) ||
+        !Number.isSafeInteger(height) ||
+        width < limits.minDimensionPerImage ||
+        height < limits.minDimensionPerImage ||
+        width > policy.maxWidth ||
+        height > policy.maxHeight ||
+        width * height > limits.maxPixelsPerImage
+      )
         throw new AttachmentError('ATTACHMENT_DATA')
-      bytes = await attachmentOperation(session.d.runtime.artifactGet(version.artifact), signal)
-      if (bytes.length !== version.artifact.size || sha256Hex(bytes) !== version.artifact.sha256)
-        throw new AttachmentError('ATTACHMENT_HASH_MISMATCH')
+      const bytes = await attachmentOperation(session.d.runtime.artifactGet(artifact), signal)
+      verifyImageReceipt(artifact, bytes, input.mimeType)
+      // A store claiming success must return a valid rendition. Never classify forged output
+      // as an optional source that merely failed to fit.
+      try {
+        image = decodeSafeImageBytes({ bytes, mimeType: input.mimeType }, limits)
+      } catch (error) {
+        if (error instanceof SafeImageError) throw new AttachmentError('ATTACHMENT_DATA')
+        throw error
+      }
+      if (image.width !== width || image.height !== height) throw new AttachmentError('ATTACHMENT_DATA')
     } finally {
       await attachmentOperation(store.discard(scope, original.id), signal)
     }
   } else {
-    bytes = await pixelOnlyPng(decodeSafeImageBytes(input, limits), signal)
+    const source = await decodeOriginalImage(input, USER_IMAGE_ORIGINAL_LIMITS, signal)
+    if (
+      source.width > policy.maxWidth ||
+      source.height > policy.maxHeight ||
+      source.pixels > limits.maxPixelsPerImage ||
+      source.bytes.length > policy.maxBytes
+    )
+      throw new NativeRenditionRequired()
+    if (Math.min(source.width, source.height) < limits.minDimensionPerImage)
+      throw new AttachmentError('ATTACHMENT_PIXELS')
+    const bytes = await pixelOnlyPng(source, signal)
+    if (bytes.length > policy.maxBytes) throw new AttachmentError('ATTACHMENT_BYTES')
+    image = decodeSafeImageBytes({ bytes, mimeType: input.mimeType }, limits)
+    if (image.width !== source.width || image.height !== source.height)
+      throw new AttachmentError('ATTACHMENT_DATA')
   }
   signal.throwIfAborted()
-  const image = decodeSafeImageBytes({ bytes, mimeType: input.mimeType }, limits)
-  if (
-    image.width > policy.maxWidth ||
-    image.height > policy.maxHeight ||
-    image.pixels > (policy.maxPixels ?? Infinity)
-  )
-    throw new AttachmentError('ATTACHMENT_PIXELS')
   return image
 }
