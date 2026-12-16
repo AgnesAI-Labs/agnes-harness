@@ -1,5 +1,6 @@
 import type { PackageCatalogPage, PackageCommunityVersionV3, PackageSource } from '@agnes/protocol'
 import {
+  Badge,
   Button,
   Drawer,
   FactList,
@@ -15,18 +16,97 @@ import {
 } from '@agnes/web-ui'
 import { memo, useEffect, useState } from 'react'
 import type { PluginView } from './admin-view.js'
+import {
+  type CommunityInstallState,
+  communityRepositoryUrl,
+  compareSemver,
+  pinnedCommit,
+} from './community-install-state.js'
 
 type Snapshot = NonNullable<PackageCatalogPage['communityIndex']>
 export type CommunityRepository = Snapshot['items'][number]
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
-const repositoryUrl = (row: CommunityRepository) =>
-  `https://github.com/${row.fullName.split('/').map(encodeURIComponent).join('/')}`
 
-function pinnedCommit(source: PackageSource, repository: string): string | undefined {
-  const prefix = `git:${repository}.git#`
-  if (source.type !== 'git' || !source.ref.startsWith(prefix)) return undefined
-  const commit = source.ref.slice(prefix.length)
-  return /^[a-f0-9]{40}$/.test(commit) ? commit : undefined
+const DEFAULT_INSTALL_STATE: CommunityInstallState = { kind: 'not-installed' }
+
+function communityCardFooter(installState: CommunityInstallState, row: CommunityRepository, t: Text) {
+  const versionText = row.versions?.[0]?.version || '—'
+  switch (installState.kind) {
+    case 'not-installed':
+      return {
+        meta: <MetaText>{versionText}</MetaText>,
+        actionLabel: t('community.view'),
+      }
+    case 'update-available':
+      return installState.incompatible
+        ? {
+            meta: <Tag tone="warn">{t('community.updateIncompatible')}</Tag>,
+            actionLabel: t('community.view'),
+          }
+        : {
+            meta: (
+              <Tag tone="info">{t('community.updateAvailable', { version: installState.latestVersion })}</Tag>
+            ),
+            actionLabel: t('community.update'),
+          }
+    case 'up-to-date':
+    case 'installed-newer':
+    case 'managed-elsewhere':
+      return {
+        meta: (
+          <>
+            <Badge tone="ok">{t('community.installed')}</Badge>
+            <MetaText>{versionText}</MetaText>
+          </>
+        ),
+        actionLabel: t('community.view'),
+      }
+    default: {
+      const _exhaustive: never = installState
+      return _exhaustive
+    }
+  }
+}
+
+function communityDetailsAction(
+  installState: CommunityInstallState,
+  selectedVersion: string | undefined,
+  canInstall: boolean,
+  t: Text,
+): { label: string; disabled: boolean } & ({ mode: 'install' } | { mode: 'update'; installedId: string }) {
+  switch (installState.kind) {
+    case 'up-to-date':
+    case 'update-available':
+    case 'installed-newer': {
+      const selectedCmp =
+        selectedVersion !== undefined ? compareSemver(selectedVersion, installState.installed.version) : null
+      const isCurrentVersion =
+        selectedVersion !== undefined &&
+        (selectedVersion === installState.installed.version || selectedCmp === 0)
+      const isUpgradeVersion = selectedCmp === 1
+      return {
+        label: isCurrentVersion
+          ? t('community.installedCurrent')
+          : isUpgradeVersion
+            ? t('community.checkUpdate')
+            : t('community.check'),
+        disabled: !canInstall || isCurrentVersion,
+        mode: 'update',
+        installedId: installState.installed.id,
+      }
+    }
+    case 'not-installed':
+    case 'managed-elsewhere':
+      return {
+        label: t('community.check'),
+        disabled: !canInstall,
+        mode: 'install',
+      }
+    default: {
+      const _exhaustive: never = installState
+      return _exhaustive
+    }
+  }
 }
 
 export function communityText(value: CommunityRepository['summary'], locale: string): string {
@@ -62,16 +142,19 @@ export const CommunityCard = memo(function CommunityCard({
   row,
   t,
   onView,
+  installState = DEFAULT_INSTALL_STATE,
 }: {
   row: CommunityRepository
   t: Text
   onView(row: CommunityRepository, trigger: HTMLElement): void
+  installState?: CommunityInstallState | undefined
 }) {
   const { locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const name = communityText(row.title, locale) || row.name || row.fullName
   const firstVersion = row.versions?.[0]
   const provides = firstVersion && 'compatibility' in firstVersion ? firstVersion.provides : undefined
   const seedId = row.name || row.fullName
+  const footer = communityCardFooter(installState, row, t)
   return (
     <article className="plugins-page-card community-market-card" data-testid="community-card">
       <header>
@@ -94,14 +177,14 @@ export const CommunityCard = memo(function CommunityCard({
         {communityText(row.summary, locale) || row.description || t('community.noDescription')}
       </p>
       <footer>
-        <MetaText>{row.versions?.[0]?.version || '—'}</MetaText>
+        <div className="plugins-page-card-footer-meta">{footer.meta}</div>
         <Button
           size="small"
           className="plugins-page-install-pill"
           data-testid="community-view"
           onClick={(event) => onView(row, event.currentTarget)}
         >
-          {t('community.view')}
+          {footer.actionLabel}
         </Button>
       </footer>
     </article>
@@ -115,12 +198,14 @@ export function CommunityDetails({
   t,
   onClose,
   onSkillImport,
+  installState = DEFAULT_INSTALL_STATE,
 }: {
   row: CommunityRepository | null
   view: PluginView
   t: Text
   onClose(): void
   onSkillImport?(url: string): void
+  installState?: CommunityInstallState | undefined
 }) {
   const { locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const [choice, setChoice] = useState<{ id: CommunityRepository['id']; version: string }>()
@@ -128,7 +213,7 @@ export function CommunityDetails({
     (row && choice && row.id === choice.id
       ? row.versions?.find((entry) => entry.version === choice.version)
       : undefined) ?? row?.versions?.[0]
-  const url = row ? repositoryUrl(row) : ''
+  const url = row ? communityRepositoryUrl(row) : ''
   const commit = selected && pinnedCommit(selected.source, url)
   const inspection: PackageSource | undefined =
     selected && commit
@@ -146,6 +231,8 @@ export function CommunityDetails({
   const range = compatibility && 'range' in compatibility ? compatibility.range : undefined
   const committedAt =
     metadata?.publishTimestamp === undefined ? null : new Date(metadata.publishTimestamp * 1000)
+  const canInstall = view.canEffect('packages.install')
+  const inspectAction = communityDetailsAction(installState, selected?.version, canInstall, t)
   return (
     <Drawer
       open={!!row}
@@ -164,14 +251,18 @@ export function CommunityDetails({
             </a>
             {inspection && (
               <Button
-                disabled={!view.canEffect('packages.install')}
-                disabledReason={t('add.forbidden')}
+                disabled={inspectAction.disabled}
+                {...(canInstall ? {} : { disabledReason: t('add.forbidden') })}
                 onClick={(event) => {
                   onClose()
-                  void view.inspect(inspection, 'install', event.currentTarget)
+                  if (inspectAction.mode === 'update') {
+                    void view.inspect(inspection, 'update', event.currentTarget, inspectAction.installedId)
+                  } else {
+                    void view.inspect(inspection, 'install', event.currentTarget)
+                  }
                 }}
               >
-                {t('community.check')}
+                {inspectAction.label}
               </Button>
             )}
             {!row.versions &&
@@ -202,6 +293,15 @@ export function CommunityDetails({
                 label: t('community.author'),
                 value: row.author || row.fullName.split('/')[0],
               },
+              ...(installState.kind !== 'not-installed'
+                ? [
+                    {
+                      key: 'installedVersion',
+                      label: t('community.installedVersion'),
+                      value: installState.installed.version,
+                    },
+                  ]
+                : []),
               ...(selected && metadata
                 ? [
                     {
