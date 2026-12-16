@@ -62,7 +62,25 @@ export function validateEvent(x: unknown): ValidationResult<S.EventEnvelope> {
   const data = validateAgainst<unknown>(def, env.value.data, '/data')
   if (!data.ok) return { ok: false, errors: data.errors }
   if (env.value.type === 'request/header') {
-    const media = (data.value as S.RequestHeader).media
+    const { media, inlineToolImages } = data.value as S.RequestHeader
+    if (inlineToolImages) {
+      const positions = new Set<string>()
+      for (const [index, image] of inlineToolImages.entries()) {
+        const key = `${image.nodeSeq}:${image.blockIndex}`
+        if (positions.has(key))
+          return {
+            ok: false,
+            errors: [
+              {
+                path: `/data/inlineToolImages/${index}`,
+                code: 'OTHER',
+                message: 'Duplicate tool image position',
+              },
+            ],
+          }
+        positions.add(key)
+      }
+    }
     if (media !== undefined) {
       const checked = validateRequestMedia(media)
       if (!checked.ok)

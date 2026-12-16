@@ -591,6 +591,7 @@ export type {
   HarnessRefine,
   Inbox,
   InboxItem,
+  InlineToolImageSnapshot,
   JsonValue,
   OpState,
   Participant,

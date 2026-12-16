@@ -167,7 +167,16 @@ text and references and skips reading optional pixels.
 Where access permits, Agnes selects up to four tool images per request from the three most
 recent tool results with eligible images. Inline images from older sessions and images
 linked to artifacts share these limits and retain their order within each result.
-If a new screenshot limit excludes a previously selected image, Agnes stops the retry.
+After a stream interruption, Agnes can add a recovery note and retry with the same
+tool images, even after reopening the session. If no inline images were sent, the retry
+keeps that selection empty. If the original images cannot be verified or no longer fit
+the current limits, Agnes stops the retry.
+
+When upgrading, keep a backup before opening sessions containing inline tool images.
+The new runtime reads older headers. Older runtimes may reject headers that contain
+the new `inlineToolImages` field. An interrupted request saved without this field can
+still fail to resume if its full request hash changes.
+
 Ordinary tool originals are limited to 20 MiB
 and 64 million pixels each, with separate memory and aggregate inspection limits.
 Agnes scales images for delivery as needed. The default limits are 1456 pixels per side

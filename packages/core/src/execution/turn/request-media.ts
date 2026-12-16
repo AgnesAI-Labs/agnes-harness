@@ -223,7 +223,10 @@ export async function prepareTurnMedia(
       throw new CoreError('E_ENVELOPE', 'Auxiliary preflight conflicts with the retry header')
     if (attempt > 0 && t.lastHeader && !persistedMedia) return { requestMedia, auxiliaryVision }
     // The artifact header may be text-only when the primary request carries inline pixels.
-    const replayInline = persistedMedia && surface.some((n) => pendingLegacyImages(n).length)
+    const frozen = attempt > 0 ? t.lastHeader?.inlineToolImages : undefined
+    const replayInline =
+      persistedMedia &&
+      (frozen !== undefined ? frozen.length > 0 : surface.some((n) => pendingLegacyImages(n).length))
     const { common, model, useNative, auxiliaryVisionAvailable } = mediaRoute(
       s,
       mediaRuntime,
@@ -243,7 +246,7 @@ export async function prepareTurnMedia(
       requestMedia = await restoreRequestMediaFromLedger({
         header: persistedMedia,
         ledgerEvents: mediaLedger,
-        ...(replayInline ? { inlineHistory: history() } : {}),
+        ...(replayInline ? { inlineHistory: { ...history(), ...(frozen ? { frozen } : {}) } } : {}),
         ...common,
       })
       if (durablePreflight)

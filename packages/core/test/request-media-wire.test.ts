@@ -372,6 +372,80 @@ describe('request media derive and provider wire', () => {
     expect(await run([...source.ledger, legacy(3), legacy(4), user])).toEqual(['user'])
     expect(await run([...source.ledger, legacy(3), legacy(4)], 2, 1)).toEqual([])
   })
+  it('restores only the frozen inline position and rejects drift or a tighter combined budget', async () => {
+    const { ledger } = fixture()
+    const row = ledger[1]
+    if (!row) throw Error('Missing fixture')
+    const data = row.data as { content: unknown[] }
+    const inline = { type: 'image', mimeType: 'image/png', data: Buffer.from(png).toString('base64') }
+    data.content.push(inline)
+    const { session, log } = await openSession({ key: 'session-a', provider: fakeProvider([]) })
+    try {
+      const nodes = computeSurface([row], {})
+      const project = () => sanitizeToolRows(session, nodes, imageModel, 2, () => nodes)
+      const surface = await project()
+      const input = {
+        sessionKey: session.key,
+        lane: 'main',
+        signal: session.ac.signal,
+        surfaceLimits,
+        mediaLimits: limits,
+        readArtifact: () => png,
+        ...toolImageBudget(surface, undefined, imageModel),
+      }
+      const first = await prepareRequestMediaFromSurface({
+        ...input,
+        surface,
+        lookupToolCalls: toolCallLookup(ledger),
+        mainModelInput: imageModel.input,
+        auxiliaryVisionAvailable: false,
+      })
+      const original = derive(first, surface, session.key, undefined, imageModel)
+      const frozen = original.header.inlineToolImages
+      const entry = frozen?.[0]
+      if (!entry || !frozen) throw Error('Missing frozen selection')
+      expect(entry).toMatchObject({ nodeSeq: row.seq, blockIndex: 2, width: 16, height: 16 })
+      expect(
+        derive(first, surface, session.key, undefined, { ...imageModel, inputLimits: { maxRequestBytes: 1 } })
+          .header.inlineToolImages,
+      ).toEqual([])
+      const restore = async (snapshot: typeof frozen, mediaLimits = limits) => {
+        const next = await project()
+        const restored = await restoreRequestMediaFromLedger({
+          ...input,
+          mediaLimits,
+          header: first.header,
+          ledgerEvents: ledger,
+          inlineHistory: { surface: next, userImageBudget: input.userImageBudget, frozen: snapshot },
+        })
+        return derive(restored, next, session.key, undefined, imageModel)
+      }
+      expect((await restore(frozen)).header).toEqual(original.header)
+      for (const patch of [
+        { width: 17 },
+        { deliverySha256: '0'.repeat(64) },
+        { blockIndex: 0 },
+        { nodeSeq: 99 },
+        { mime: 'image/jpeg' as const },
+      ])
+        await expect(restore([{ ...entry, ...patch }])).rejects.toMatchObject({
+          code: expect.stringMatching(/^(RESTORE_SOURCE_DRIFT|E_ENVELOPE)$/),
+        })
+      await expect(restore([entry, entry])).rejects.toMatchObject({ code: 'E_ENVELOPE' })
+      for (const narrowed of [
+        { maxSelectedPixels: 400 },
+        { maxSelectedBytes: 120 },
+        { maxSelectedImages: 1 },
+        { maxSelectedBlocks: 2 },
+      ])
+        await expect(restore(frozen, { ...limits, ...narrowed })).rejects.toMatchObject({
+          code: 'CANDIDATE_BUDGET',
+        })
+    } finally {
+      await log.close()
+    }
+  })
+
   it.each(['computer_use', 'document_read'])(
     'persists authenticated %s media and emits adjacent label/image blocks',
     async (sourceTool) => {

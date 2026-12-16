@@ -229,7 +229,7 @@ export async function readDecoded(
         )
     authority.signal.throwIfAborted()
     if (policy && delivered.mime !== image.mime) fail('IMAGE_INVALID', 'Rendition changed image format')
-    recordVerifiedRequestMediaImage(delivered, sha256Hex(delivered.bytes))
+    if ('sha256' in ref) recordVerifiedRequestMediaImage(delivered, sha256Hex(delivered.bytes))
     return delivered
   } catch (error) {
     if (

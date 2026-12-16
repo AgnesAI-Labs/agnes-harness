@@ -5,7 +5,7 @@ export { mediaLedgerForHeader } from './request-media.js'
 import { estimateRequestTokens } from '@agnes/extension-api/host'
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
 import { attachmentSurface } from '../../request/attachment-surface.js'
-import { hasLegacyToolImages } from '../../request/legacy-image-surface.js'
+import { verifyInlineRetry } from '../../request/inline-tool-image-snapshot.js'
 import { finishAborted } from '../../step/control.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import { checkTurnAdmission, closeStoppedAdmission, TurnAdmissionStopped } from '../../step/time-limit.js'
@@ -518,6 +518,7 @@ export async function prepareInferenceRequest(
       model: inlineImageModel,
       persistOmissions: options.messages === undefined,
       fitOptionalToolImages: attempt === 0,
+      frozenInline: attempt > 0 && t.lastHeader?.inlineToolImages !== undefined,
       selectedImageIndices: imageIndices,
       ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
       canRead: Boolean(s.d.requestMedia && disclosed.some((tool) => tool.name === 'read')),
@@ -568,14 +569,7 @@ export async function prepareInferenceRequest(
     out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
   }
   out = await beforeLoopModelRequest(s, withLoopSampling(out, options), slot, attempt)
-  if (
-    attempt > 0 &&
-    s.d.requestMedia &&
-    t.lastHeader &&
-    (!t.lastHeader.media || hasLegacyToolImages(surface)) &&
-    out.header.derived_hash !== t.lastHeader.derived_hash
-  )
-    throw new CoreError('E_ENVELOPE', 'The original retry request could not be reconstructed')
+  if (attempt > 0 && s.d.requestMedia && t.lastHeader) verifyInlineRetry(t.lastHeader, out.header)
   return prepareToolAvailability(
     { ...out, stamp },
     { imageInput: computerUseAllowed, defaultSelection: options.tools === undefined },

@@ -3,6 +3,7 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { deliveryDigest, type RequestMediaHeader, validateRequestMedia } from '@agnes/protocol'
+import { frozenInlineImages, type InlineSelection } from '../request/inline-tool-image-snapshot.js'
 import {
   type LegacyCandidate,
   originalToolNode,
@@ -413,7 +414,7 @@ function newestImageFirst(
 
 /**
  * Both encodings compete for the same bounded window. Only references have manifest entries.
- * On retry, charge the frozen artifacts first and reconstruct only the inline portion.
+ * Only pre-snapshot headers need to reconstruct inline choices using the old window.
  */
 async function windowCandidates(
   input: Omit<WindowCandidateInput, 'lookupToolCalls'> & { lookupToolCalls?: RequestMediaToolCallLookup },
@@ -628,12 +629,41 @@ function snapshotHeader(header: RequestMediaHeader, maxEntries: number): Request
   return Object.freeze(snapshot)
 }
 
-// Artifacts are restored exclusively from immutable ledger rows. Inline history has no manifest
-// entries and can only fill the remaining budget, subject to the original derived request hash.
+function checkFrozenCounts(
+  items: readonly { ref: ImageReference | LegacyCandidate }[],
+  limits: RequestMediaLimits,
+  policy: ToolImagePolicy | undefined,
+  allowed: WindowCandidateInput['userImageBudget'],
+) {
+  if (policy && items.length > policy.maxInspections)
+    fail('CANDIDATE_BUDGET', 'Frozen images exceed the inspection limit')
+  if (
+    items.length >
+    Math.min(
+      limits.maxSelectedImages,
+      Math.floor(limits.maxSelectedBlocks / 2),
+      allowed?.remaining ?? Infinity,
+    )
+  )
+    fail('CANDIDATE_BUDGET', 'Frozen images exceed the current request limit')
+  let screenshots = 0
+  const counts = new Map<number, number>()
+  for (const { ref } of items) {
+    if (ref.sourceTool === 'computer_use') screenshots++
+    if (policy && screenshots > policy.capture.maxImagesPerModelRequest)
+      fail('CANDIDATE_BUDGET', 'Frozen screenshots exceed the current request limit')
+    const count = (counts.get(ref.nodeSeq) ?? 0) + 1
+    if (allowed && count > allowed.perMessage)
+      fail('CANDIDATE_BUDGET', 'Frozen images exceed the per-message limit')
+    counts.set(ref.nodeSeq, count)
+  }
+}
+
+// Restore artifact identities from the ledger and inline pixels from their exact projected positions.
 export async function restoreRequestMediaFromLedger(
   input: Readonly<{
     toolImages?: ToolImagePolicy
-    inlineHistory?: Pick<WindowCandidateInput, 'surface' | 'userImageBudget'>
+    inlineHistory?: Pick<WindowCandidateInput, 'surface' | 'userImageBudget'> & { frozen?: InlineSelection }
     header: RequestMediaHeader
     ledgerEvents: readonly Event[]
     render?: Rendition
@@ -675,6 +705,7 @@ export async function restoreRequestMediaFromLedger(
   })
   const references = snapshotReferences(ledgerNodes, { ...scan, maxManifestEntries }, ledger)
   const used: CandidateBudget = { bytes: 0, pixels: 0, inspected: 0 }
+  const history = input.inlineHistory
   const selected = header.selectionOrder.map((manifestIndex) => {
     const entry = header.manifest[manifestIndex]
     if (!entry) fail('RESTORE_SOURCE_DRIFT', `persisted selection ${manifestIndex} is missing`)
@@ -685,16 +716,18 @@ export async function restoreRequestMediaFromLedger(
     )
     if (matches.length !== 1)
       fail('RESTORE_SOURCE_DRIFT', `persisted selection ${manifestIndex} has no unique ledger image`)
-    return { ref: matches[0] as ImageReference, manifestIndex, entry }
+    return { ref: matches[0] as ImageReference, manifestIndex, entry, digest: deliveryDigest(entry) }
   })
-  if (
-    input.toolImages &&
-    selected.filter(({ ref }) => ref.sourceTool === 'computer_use').length >
-      input.toolImages.capture.maxImagesPerModelRequest
-  )
-    fail('CANDIDATE_BUDGET', 'Frozen screenshots exceed the current request limit')
+  if (history?.frozen?.length && (!input.mediaLimits.maxBytesPerImage || header.route === 'auxiliary-vision'))
+    fail('RESTORE_SOURCE_DRIFT', 'Frozen inline images require native image delivery')
+  const inline = history?.frozen ? frozenInlineImages(history.surface, history.frozen) : []
+  const items = [...selected, ...inline]
+  checkFrozenCounts(items, media, input.toolImages, history?.userImageBudget)
   const sources = []
-  for (const { ref, manifestIndex, entry } of selected) {
+  let bytesLeft = media.maxSelectedBytes
+  let pixelsLeft = media.maxSelectedPixels
+  for (const item of items) {
+    const { ref, entry } = item
     const image = await readDecoded(
       ref,
       readArtifact,
@@ -708,21 +741,29 @@ export async function restoreRequestMediaFromLedger(
     if (image === REQUEST_MEDIA_ARTIFACT_TOO_LARGE)
       fail('CANDIDATE_BUDGET', 'Frozen image exceeds the original budget')
     if (image === REQUEST_MEDIA_ARTIFACT_RECLAIMED)
-      fail('ARTIFACT_RECLAIMED', `persisted selection ${manifestIndex} was reclaimed by retention`)
-    if (sha256Hex(image.bytes) !== deliveryDigest(entry))
-      fail('RESTORE_SOURCE_DRIFT', 'Rendition digest changed')
+      fail('ARTIFACT_RECLAIMED', 'Frozen image was reclaimed by retention')
+    if (sha256Hex(image.bytes) !== item.digest) fail('RESTORE_SOURCE_DRIFT', 'Rendition digest changed')
     if (image.mime !== entry.mime || image.width !== entry.width || image.height !== entry.height)
-      fail('RESTORE_SOURCE_DRIFT', `artifact ${manifestIndex} metadata differs from manifest`)
+      fail('RESTORE_SOURCE_DRIFT', 'Frozen image metadata changed')
+    bytesLeft -= image.bytes.length
+    pixelsLeft -= image.pixels
+    if (inline.length && (bytesLeft < 0 || pixelsLeft < 0))
+      fail('CANDIDATE_BUDGET', 'Frozen tool images exceed the aggregate delivery limit')
+    if (!('manifestIndex' in item)) {
+      item.ref.deliver(image)
+      continue
+    }
     sources.push({
-      manifestIndex,
+      manifestIndex: item.manifestIndex,
       blockIndex: ref.blockIndex,
       bytes: image.bytes,
       sourceTool: ref.sourceTool,
-      sourceEventDigest: ref.sourceEventDigest,
+      sourceEventDigest: item.ref.sourceEventDigest,
     })
   }
   const restored = restoreRequestMedia({ header, sources, limits: media })
-  if (input.inlineHistory && input.mediaLimits.maxBytesPerImage > 0)
-    await windowCandidates({ ...input, ...input.inlineHistory }, { media: restored, used })
+  // Only old ledgers lack a frozen inline selection. The caller also checks their full hash.
+  if (history && history.frozen === undefined && input.mediaLimits.maxBytesPerImage > 0)
+    await windowCandidates({ ...input, ...history }, { media: restored, used })
   return attestLedgerPreparedRequestMedia(restored, sessionKey)
 }

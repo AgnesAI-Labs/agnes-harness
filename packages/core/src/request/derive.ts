@@ -29,7 +29,13 @@ import {
 import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
 import { type InlineImagePolicy, selectRequestImages } from './inline-images.js'
-import { inheritRenderedImage, inheritRenderedMessages, originalToolNode } from './legacy-image-surface.js'
+import { inlineToolImageSnapshot } from './inline-tool-image-snapshot.js'
+import {
+  hasLegacyToolImages,
+  inheritRenderedImage,
+  inheritRenderedMessages,
+  originalToolNode,
+} from './legacy-image-surface.js'
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from './system-prompt.js'
@@ -1074,6 +1080,9 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     model: model.model,
     envelopeNonce: input.nonce,
     ...(media === undefined ? {} : { media: media.header }),
+    ...(media && hasLegacyToolImages(input.surface)
+      ? { inlineToolImages: inlineToolImageSnapshot(request.messages, media.sessionKey) }
+      : {}),
     ...(omittedThrough === undefined ? {} : { attachmentImagesOmittedThrough: omittedThrough }),
   }
   if (
@@ -1128,6 +1137,7 @@ export function headerEquals(a: RequestHeaderData, b: RequestHeaderData): boolea
     a.model === b.model &&
     a.contract_id === b.contract_id &&
     a.parser_version === b.parser_version &&
+    canonicalJson(a.inlineToolImages ?? null) === canonicalJson(b.inlineToolImages ?? null) &&
     canonicalJson(a.media ?? null) === canonicalJson(b.media ?? null)
   )
 }

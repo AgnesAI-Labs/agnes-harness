@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { crc32, deflateSync } from 'node:zlib'
-import { actor, fakeProvider, openSession, sent, textTurn } from '@agnes/core/testkit'
+import { actor, fakeProvider, MemoryStorage, openSession, sent, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it, vi } from 'vitest'
 import {
   composeProductionRequestMedia,
@@ -333,6 +333,9 @@ describe('tool image history through Core and the production image counter', () 
       pixels,
       bytes,
       retry,
+      partial = false,
+      restart = false,
+      inspections = 8,
     }: {
       tool?: string
       highResolution?: boolean
@@ -343,6 +346,9 @@ describe('tool image history through Core and the production image counter', () 
       pixels?: number
       bytes?: number
       retry?: number
+      partial?: boolean
+      restart?: boolean | 'legacy'
+      inspections?: number
     } = {},
   ) {
     const provider = fakeProvider(
@@ -350,6 +356,7 @@ describe('tool image history through Core and the production image counter', () 
         ? [
             [
               sent('primary'),
+              ...(partial ? [{ type: 'text_delta' as const, delta: 'unfinished text' }] : []),
               { type: 'error', reason: 'error', code: 'TRANSPORT', message: 'retry', retryable: true },
             ],
             textTurn('done'),
@@ -395,12 +402,13 @@ describe('tool image history through Core and the production image counter', () 
       )
     const media = runtime(screenshots)
     let now = 1757203200000
-    const { session, log } = await openSession({
+    let { session, log, storage } = await openSession({
       clock: () => now,
       provider,
       imageInputTokenFallback: counter,
       requestMedia: {
         ...media,
+        ...(media.toolImages ? { toolImages: { ...media.toolImages, maxInspections: inspections } } : {}),
         mediaLimits: {
           ...media.mediaLimits,
           ...(pixels ? { maxSelectedPixels: pixels } : {}),
@@ -437,19 +445,49 @@ describe('tool image history through Core and the production image counter', () 
       if (retry) {
         expect(await session.runInference()).toEqual({ phase: 'inference' })
         now += 60000
-        session.d.requestMedia = runtime(retry)
+        if (restart) {
+          if (restart === 'legacy') {
+            const events = structuredClone(await log.scan({ fromSeq: 1, limit: 100 }))
+            const header = events.find((event) => event.type === 'request/header')
+            if (!header) throw Error('Missing header')
+            delete (header.data as { inlineToolImages?: unknown }).inlineToolImages
+            const opCells = structuredClone(log.allRegisters().filter((r) => r.register === 'op.state'))
+            storage = MemoryStorage.fromEvents('k', events, { opCells })
+          }
+          await log.close()
+          const next = await openSession({
+            provider,
+            storage,
+            clock: () => now,
+            writerRunId: 'r2',
+            requestMedia: runtime(retry),
+            imageInputTokenFallback: counter,
+          })
+          session = next.session
+          log = next.log
+          await session.resume()
+        } else session.d.requestMedia = runtime(retry)
       }
       const outcome = await session.run({ until: 'turn-end', signal: new AbortController().signal })
-      const refused = retry !== undefined && retry < screenshots
+      const refused = retry !== undefined && (retry < screenshots || (restart === 'legacy' && partial))
       expect(outcome.reason, outcome.error?.message).toBe(refused ? 'error' : 'completed')
       expect(provider.requests).toHaveLength(retry && !refused ? 2 : 1)
-      if (retry && !refused) expect(provider.requests[1]?.messages).toEqual(provider.requests[0]?.messages)
+      if (retry && !refused) {
+        const second = provider.requests[1]?.messages
+        if (partial) {
+          expect(JSON.stringify(second)).toContain('interrupted')
+          expect(JSON.stringify(second)).not.toContain('unfinished text')
+        }
+        const tools = (i: number) => provider.requests[i]?.messages.filter((m) => m.role === 'tool_result')
+        expect(tools(1)).toEqual(tools(0))
+      }
       const widths = provider.requests[0]?.messages.flatMap((m) =>
         m.content.flatMap((b) =>
           b.type === 'image' ? [Buffer.from(b.data, 'base64').readUInt32BE(16)] : [],
         ),
       )
-      return { widths, input: counter.mock.calls[0]?.[0] }
+      const headers = await log.scan({ type: 'request/header', limit: 4 })
+      return { widths, input: counter.mock.calls[0]?.[0], headers: headers.map((h) => h.data) }
     } finally {
       await log.close()
     }
@@ -489,6 +527,37 @@ describe('tool image history through Core and the production image counter', () 
     for (const first of [link, image]) {
       for (const retry of [1, 2])
         expect((await run([[first, inline(big)]], { screenshots: 2, retry })).widths).toEqual([16, 32])
+    }
+  })
+  it('preserves only the delivered tool images across partial output and session reopen', async () => {
+    const ignored = { ...image, mimeType: 'image/webp', data: 'ignored' }
+    for (const row of [[ignored], [image], [link, inline(big)]]) {
+      const { headers } = await run([row], { retry: 4, partial: true, restart: row.length === 2 })
+      expect(headers).toHaveLength(2)
+      const expected =
+        row[0] === ignored
+          ? []
+          : [
+              {
+                blockIndex: row.length - 1,
+                mime: 'image/png',
+                deliverySha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+              },
+            ]
+      for (const header of headers) expect(header).toMatchObject({ inlineToolImages: expected })
+    }
+  })
+  it('retains the full request check for reopened pre-snapshot retries', async () => {
+    for (const partial of [false, true]) {
+      const { widths } = await run([[link, inline(big)]], { retry: 4, restart: 'legacy', partial })
+      expect(widths).toEqual([16, 32])
+    }
+  })
+  it('freezes empty inline selections even if a retry has more inspection capacity', async () => {
+    for (const restart of [false, true]) {
+      const { widths, headers } = await run([[ref(small), image]], { inspections: 1, retry: 4, restart })
+      expect(widths).toEqual([])
+      expect(headers[0]).toMatchObject({ inlineToolImages: [] })
     }
   })
   it('backfills the only slot after a too-small image even with an ignored inline format', async () => {

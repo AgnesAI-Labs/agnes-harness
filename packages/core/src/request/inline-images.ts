@@ -10,6 +10,7 @@ import { eligibleToolImage, toolRasterMime } from './tool-image-policy.js'
 export type InlineImagePolicy = {
   model: ModelRecord | undefined
   fitOptionalToolImages?: boolean
+  frozenInline?: boolean
   persistOmissions?: boolean
   canRead: boolean
   requiredImageSeqs?: ReadonlySet<number>
@@ -185,7 +186,7 @@ export function selectRequestImages(
                   index: legacyImageIndex(b) ?? i,
                   block: b,
                   cost: toolBytes({ ...b, untrustedLabel: legacyImageLabel }),
-                  fixed: false,
+                  fixed: policy.frozenInline === true,
                 },
               ]
             : [],
