@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fakeModel, ScriptedProvider } from '@agnes/ai/testkit'
+import { createAppServerAdmin } from '@agnes/daemon-admin/app-server'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { registerConfiguration } from '@agnes/daemon-rpc/local/methods/config'
 import { createConfigurationService, readConfigurationProfileInputs } from '@agnes/host'
@@ -12,6 +13,7 @@ import type { ConfigSnapshot } from '@agnes/protocol'
 import { createClient } from '@agnes/sdk'
 import { accountDefaultModel, resolveNewSessionSelection } from '@agnes/sdk/composer-selection'
 import { createPrivateDirectorySync } from '@agnes/system-node'
+import { handleServiceCommand } from '@agnes/worker-runtime'
 import { expect, it } from 'vitest'
 import { createLocalEndpoint } from '../src/local/index.js'
 import { configurationApplication } from '../src/supervisor/configuration.js'
@@ -316,3 +318,86 @@ it('publishes media availability to new and open sessions after account and slot
     await rm(home, { recursive: true, force: true })
   }
 })
+
+it.each([false, true])(
+  'refreshes sessions on credential deletion without activating pending slots (composition=%s)',
+  async (composition) => {
+    const home = await mkdtemp(join(tmpdir(), 'agnes-media-revoked-'))
+    const { host } = await createTestHost({
+      dataDir: home,
+      ...(composition ? { profileInputs: { user: { name: 'local-dev', composition: {} } } } : {}),
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+      disableSessionTitle: true,
+    })
+    try {
+      const service = createConfigurationService({ home, profile: host.profile.name })
+      const admin = createAppServerAdmin({
+        home,
+        dataDir: join(home, 'data'),
+        profileDir: join(home, 'profiles', host.profile.name),
+        resolveProfile: async () => ({
+          ...host.profile,
+          adapters: { ...host.profile.adapters, secrets: { kind: 'file' } },
+        }),
+        credentialConfigurations: async () => [],
+        workspaces: async () => ({ items: [] }),
+        onCredentialDeleted: async () => {
+          await handleServiceCommand(
+            host,
+            {
+              kind: 'command',
+              requestId: 'refresh',
+              method: 'configuration.refreshMedia',
+              params: {},
+            },
+            new Map(),
+          )
+        },
+      })
+      const add = async (accountId: string) => {
+        const { id } = (await admin.credentials(
+          'create',
+          { label: accountId, value: 'synthetic-test-value' },
+          'test',
+        )) as { id: string }
+        await service.save({
+          providerId: 'agnes-media-image',
+          accountId,
+          credentialRef: id,
+          baseUrl: 'https://media.example/v1',
+          model: 'gpt-image-2',
+          models: [
+            {
+              id: 'gpt-image-2',
+              name: 'Image',
+              contextWindow: 128000,
+              maxTokens: 8192,
+              mediaCapabilities: ['image'],
+            },
+          ],
+        })
+        return id
+      }
+      const first = await add('first')
+      const second = await add('second')
+      await host.applyModelProfile(host.profile)
+      const existing = await host.createSession({ cwd: home })
+      const visible = (s: typeof existing) => s.freshTurn().snapshot.byName.has('generate_image')
+      expect(visible(existing)).toBe(true)
+      const frozen = existing.freshTurn().snapshot
+      // The unpublished write must not disable the remaining candidate.
+      await service.saveModelSlots({ revision: 2, slots: { image: null } })
+      const remove = (id: string) => admin.credentials('delete', { id, force: true, confirm: true }, 'test')
+      await remove(first)
+      expect(visible(existing)).toBe(true)
+      await remove(second)
+      expect(visible(existing)).toBe(false)
+      expect(frozen.byName.has('generate_image')).toBe(true)
+      const fresh = await host.createSession({ cwd: home, key: 'after-credential-deletion' })
+      expect(visible(fresh)).toBe(false)
+    } finally {
+      await host.close()
+      await rm(home, { recursive: true, force: true })
+    }
+  },
+)

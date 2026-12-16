@@ -63,6 +63,7 @@ export async function trackHostComposition(
     }
   }
   let closing: Promise<void> | undefined
+  const refreshMedia = host.refreshMediaCredentials?.bind(host)
   const overrides: HostFacadeOverrides = {
     ...sessionHostRoutes(
       () => host,
@@ -99,6 +100,7 @@ export async function trackHostComposition(
     reloadEcosystemExtension: (id, freshInit) =>
       afterPublication(() => host.reloadEcosystemExtension(id, freshInit)),
     applyRuntimeTarget: (target) => afterPublication(() => host.applyRuntimeTarget(target)),
+    ...(refreshMedia ? { refreshMediaCredentials: () => afterPublication(refreshMedia) } : {}),
     applyModelProfile: (next) => afterPublication(() => host.applyModelProfile(next)),
     extensionRows: {
       ...host.extensionRows,

@@ -1072,6 +1072,7 @@ export async function createRuntimeGenerationHost(
           throw translateSessionFailure(error, key)
         }
       }),
+    ...(media ? { refreshMediaCredentials: () => enqueue(media.refreshCredentials) } : {}),
     applyModelProfile: (next) =>
       enqueue(async () => {
         const head = await ensureCurrent()

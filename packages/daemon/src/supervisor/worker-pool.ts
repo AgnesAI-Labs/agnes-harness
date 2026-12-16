@@ -735,13 +735,13 @@ export class WorkerPool {
     this.activationOperation = undefined
   }
 
-  /** After beginActivation prevents new starts, wait for already-admitted handshakes to either
-   * become live or fail so the publisher can enumerate a closed worker set. */
-  async waitForStarting(): Promise<void> {
-    const starting = [...this.slots.values()].flatMap((slot) => (slot.starting ? [slot.starting] : []))
-    const settled = await Promise.allSettled(starting)
-    const failed = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-    if (failed) throw failed.reason
+  /** Wait for admitted handshakes. A deployment activation waits for all workers after
+   * beginActivation, while a credential refresh needs only the shared Host. */
+  async waitForStarting(workerKey?: string): Promise<void> {
+    const slots = workerKey === undefined ? [...this.slots.values()] : [this.slots.get(workerKey)]
+    const starting = slots.flatMap((slot) => (slot?.starting ? [slot.starting] : []))
+    for (const result of await Promise.allSettled(starting))
+      if (result.status === 'rejected') throw result.reason
   }
 
   /** Used by configuration activation to reject a default change while a worker is still live. */

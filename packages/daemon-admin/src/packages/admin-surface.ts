@@ -378,8 +378,7 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
             })
           } catch (cause) {
             const rpc = (cause as { rpc?: RpcError })?.rpc
-            const data = rpc?.data
-            const reason = record(data) ? data.reason : undefined
+            const reason = record(rpc?.data) ? rpc.data.reason : undefined
             const code = (record(cause) ? cause.code : undefined) ?? reason
             if (code === 'CONFIG_APPLY_PENDING') {
               error(response, 503, code, '')

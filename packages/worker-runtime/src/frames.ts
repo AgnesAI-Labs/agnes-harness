@@ -91,6 +91,7 @@ export type WorkerMethod =
   | 'pluginGenerations.publicationStatus'
   | 'pluginGenerations.migrate'
   | 'pluginGenerations.collect'
+  | 'configuration.refreshMedia'
   | 'configuration.apply'
   | 'session.catalog'
   | 'agents.resolve'

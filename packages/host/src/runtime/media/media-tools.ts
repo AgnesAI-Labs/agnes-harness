@@ -9,11 +9,12 @@ import { MediaService } from './media-service.js'
 type Availability = Readonly<{ image: boolean; video: boolean; catalog?: MediaCatalogResult }>
 const unavailable: Availability = { image: false, video: false }
 
+function fromCatalog(catalog: MediaCatalogResult): Availability {
+  return { image: !!catalog.image, video: !!catalog.video, catalog }
+}
+
 async function availability(source: MediaGenerationPort | MediaService): Promise<Availability> {
-  if (source instanceof MediaService) {
-    const catalog = await source.catalog()
-    return { image: !!catalog.image, video: !!catalog.video, catalog }
-  }
+  if (source instanceof MediaService) return fromCatalog(await source.catalog())
   const [image, video] = await Promise.all([
     source.hasCapability('image'),
     source.generateVideo ? source.hasCapability('video') : false,
@@ -48,10 +49,12 @@ export function createMediaPublication(
   profile: string,
 ) {
   let current: Availability | undefined
+  let invalidated = false
+  const available = () => (invalidated ? unavailable : (current ?? unavailable))
   const source =
     deps.mediaProvider ??
     new MediaService({
-      publishedDefaults: () => current?.catalog ?? {},
+      publishedDefaults: () => available().catalog ?? {},
       configuration: createConfigurationService({
         home: deps.homeDir ?? dirname(dirname(deps.profileDir)),
         profileDir: deps.profileDir,
@@ -67,9 +70,20 @@ export function createMediaPublication(
       const next = await availability(source)
       return () => {
         current = next
+        invalidated = false
       }
     },
-    available: () => current ?? unavailable,
+    async refreshCredentials() {
+      // Fail closed until a retry or a successful model publication, keeping the last candidate set.
+      invalidated = true
+      if (source instanceof MediaService) {
+        if (current?.catalog) current = fromCatalog(await source.revalidateCredentials(current.catalog))
+      } else {
+        current = await availability(source)
+      }
+      invalidated = false
+    },
+    available,
   }
 }
 

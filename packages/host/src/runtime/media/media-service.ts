@@ -24,7 +24,12 @@ import type {
   MediaKind,
   ModelSlotsSnapshot,
 } from '@agnes/protocol'
-import { buildMediaCatalog, resolveMediaCandidates, selectMediaCandidate } from './media-resolver.js'
+import {
+  buildMediaCatalog,
+  resolveMediaCandidates,
+  selectMediaCandidate,
+  selectMediaDefaults,
+} from './media-resolver.js'
 
 export type MediaServiceFailure = 'unavailable' | 'ambiguous' | 'unsupported' | 'timeout' | 'provider'
 
@@ -120,6 +125,23 @@ export class MediaService {
       this.deps.configuration.modelSlots?.() ?? Promise.resolve(undefined),
     ])
     return buildMediaCatalog(accounts, slotsSnap?.slots, this.knownImageModels, this.knownVideoModels)
+  }
+
+  /** A deletion may narrow the published catalog, never activate uncommitted slot or model edits. */
+  async revalidateCredentials(previous: MediaCatalogResult): Promise<MediaCatalogResult> {
+    const accounts = await this.deps.configuration?.mediaAccounts()
+    const usable = new Set(
+      accounts
+        ?.filter((account) => account.enabled && account.credentialConfigured)
+        .map((account) => account.route),
+    )
+    return selectMediaDefaults(
+      previous.candidates.filter((candidate) => usable.has(candidate.route)),
+      {
+        image: previous.image ?? null,
+        video: previous.video ?? null,
+      },
+    )
   }
 
   async hasCapability(kind: MediaKind): Promise<boolean> {

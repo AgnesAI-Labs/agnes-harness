@@ -733,6 +733,14 @@ export async function createCompositionHost(
       if (!result) throw new Error('E_COMPOSITION_RESOURCE: Live resource consumer has no status')
       return result
     },
+    refreshMediaCredentials: () =>
+      calls.enqueue(async () => {
+        try {
+          await media.refreshCredentials()
+        } finally {
+          liveStatus.markAll()
+        }
+      }),
     applyModelProfile: (next) =>
       calls.enqueue(async () => {
         const deployment = modelProfileDeployment(next)
