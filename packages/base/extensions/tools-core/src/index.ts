@@ -5,6 +5,11 @@ import { type LspSessions, standaloneLsp } from '../../lsp/src/registry.js'
 import { type FileChangeRecorder, fileChangeReceipt } from './file-change.js'
 import { withStaleWriteHint } from './guards/feedback.js'
 import { forgetShellActivity } from './guards/observed.js'
+import { createEditTool as createLeanEditTool } from './lean/edit.js'
+import { readTool as leanReadTool } from './lean/read.js'
+import { createLeanShellTool } from './lean/shell.js'
+import { isLeanVariant } from './lean/variant.js'
+import { createWriteTool as createLeanWriteTool } from './lean/write.js'
 import { createEditTool, editTool } from './tools/edit.js'
 import { memoryDeleteTool } from './tools/memory-delete.js'
 import { memoryRecallTool } from './tools/memory-recall.js'
@@ -36,6 +41,9 @@ export function createToolsCoreExtension(
 ) {
   const logicalChanges = (preset.tools as { logical_changes?: boolean } | undefined)?.logical_changes ?? false
   const observationMs = (preset.tools as { shell_observation_ms?: number } | undefined)?.shell_observation_ms
+  // `tools.variant: lean` registers the lean read, write and edit under the same names. A preset has
+  // its own Host container, so the two sets never share a registry.
+  const lean = isLeanVariant(preset)
   return defineAgnesPlugin({
     inject: ['tools', 'hooks', 'eventLog'],
     apply(plugin: Context) {
@@ -44,10 +52,14 @@ export function createToolsCoreExtension(
         if (receipt) await plugin.eventLog.append('file-change', receipt)
       }
       const tools = [
-        readTool,
-        withStaleWriteHint(createWriteTool(record, lsp)),
-        createEditTool(record, lsp, logicalChanges),
-        createShellTool(jobs, observationMs),
+        ...(lean
+          ? [leanReadTool, withStaleWriteHint(createLeanWriteTool(record)), createLeanEditTool(record)]
+          : [
+              readTool,
+              withStaleWriteHint(createWriteTool(record, lsp)),
+              createEditTool(record, lsp, logicalChanges),
+            ]),
+        lean ? createLeanShellTool(jobs) : createShellTool(jobs, observationMs),
         todoTool,
         updatePlanTool,
         memoryRecallTool,

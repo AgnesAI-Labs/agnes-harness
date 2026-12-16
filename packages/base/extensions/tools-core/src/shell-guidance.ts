@@ -223,6 +223,9 @@ const JOB_TOOLS = ['job_output', 'job_list', 'job_kill'] as const
 export function jobToolsHint(ctx: Pick<ToolContext, 'tools'>, jobId: string): string {
   const availability = ctx.tools?.availability
   if (!availability) return 'use job_output, job_list or job_kill'
+  // The lean tool set: the result is delivered when the task ends, and stop is its only control.
+  if (availability('stop').status === 'offered')
+    return `its result is delivered to you when it ends, so do not wait or poll for it; to end it early use stop with id ${jobId}`
   const offered = JOB_TOOLS.filter((name) => availability(name).status === 'offered')
   if (offered.length === JOB_TOOLS.length) return `use job_output, job_list or job_kill with jobId ${jobId}`
   if (offered.length)

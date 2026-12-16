@@ -1,0 +1,145 @@
+import { resolve } from 'node:path'
+import type { HookContext, ProcessExit } from '@agnes/extension-api'
+import { expect, it } from 'vitest'
+import { fakeToolContext } from '../../../testkit/tool-context.js'
+import { createLeanShellTool } from '../../tools-core/src/lean/shell.js'
+import { jobHooks } from '../src/index.js'
+import { createStopTool } from '../src/lean.js'
+import { ShellJobs } from '../src/registry.js'
+
+/** A session whose processes are driven by the test: each one emits and exits on request. */
+function leanSession(sessionKey: string) {
+  const tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey })
+  // The lean preset offers stop and no job_* tool; the hints read that from the request.
+  tool.tools.availability = (name: string) => ({ status: name === 'stop' ? 'offered' : 'absent' }) as never
+  const processes: { emit(text: string): void; exit(code: number): Promise<void> }[] = []
+  tool.sandbox.openProcess = async () => {
+    let listener: (chunk: { stream: 'stdout' | 'stderr'; text: string }) => void = () => {}
+    let exit!: (value: ProcessExit) => void
+    const exited = new Promise<ProcessExit>((done) => {
+      exit = done
+    })
+    processes.push({
+      emit: (text) => listener({ stream: 'stdout', text }),
+      async exit(code) {
+        exit({ code })
+        await new Promise((settled) => setTimeout(settled, 0))
+      },
+    })
+    return {
+      enforcement: { level: 'none', scope: [] },
+      exited,
+      onOutput(fn) {
+        listener = fn as typeof listener
+        return () => {
+          listener = () => {}
+        }
+      },
+      write: async () => {},
+      resize: async () => {},
+      signal: async () => {},
+      close: async () => exit({ code: -1 }),
+    }
+  }
+  return { tool, processes }
+}
+
+const text = (result: { content: readonly { type: string; text?: string }[] }) =>
+  result.content.map((block) => block.text ?? '').join('\n')
+
+it('shows the model three parameters and starts every command as a fresh process', async () => {
+  const jobs = new ShellJobs()
+  const { tool, processes } = leanSession('lean-shape')
+  const shell = createLeanShellTool(jobs)
+  try {
+    expect(Object.keys((shell.modelParameters as unknown as { properties: object }).properties)).toEqual([
+      'command',
+      'timeout',
+      'background',
+    ])
+    // One tool call is one job, so each call carries its own id as a real request does.
+    const call = (toolUseId: string) => ({ ...tool, session: { ...tool.session, toolUseId } })
+    const first = shell.execute({ command: 'echo one' }, call('one'))
+    await new Promise((settled) => setTimeout(settled, 0))
+    processes[0]!.emit('one\n')
+    await processes[0]!.exit(0)
+    expect(text(await first)).toContain('one')
+    expect((await first).details).toMatchObject({ status: 'completed', code: 0 })
+    const second = shell.execute({ command: 'echo two' }, call('two'))
+    await new Promise((settled) => setTimeout(settled, 0))
+    // A second process, not a second line into a persistent interpreter.
+    expect(processes).toHaveLength(2)
+    await processes[1]!.exit(0)
+    await second
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it('reports an ended background task with the end of its output, once, and lets stop end one', async () => {
+  const jobs = new ShellJobs()
+  const { tool, processes } = leanSession('lean-background')
+  const shell = createLeanShellTool(jobs)
+  const stop = createStopTool(jobs)
+  const hooks = jobHooks(jobs, true)
+  const context = () =>
+    hooks.context({} as never, { session: tool.session, signal: tool.signal } as unknown as HookContext)
+  const call = (toolUseId: string) => ({ ...tool, session: { ...tool.session, toolUseId } })
+  try {
+    const started = await shell.execute({ command: 'make world', background: true }, call('build'))
+    const build = String((started.details as { jobId: string }).jobId)
+    // The start result names the one control the lean set has, and no job_* tool.
+    expect(text(started)).toContain(`stop with id ${build}`)
+    expect(text(started)).not.toMatch(/job_(output|list|kill)/)
+    expect(await context()).toEqual({ refreshOnRequest: true })
+
+    processes[0]!.emit('compiling\nlinked ok\n')
+    await processes[0]!.exit(0)
+    const report = await context()
+    const content = (report as { sections: { content: string }[] }).sections[0]!.content
+    expect(content).toContain(`Background task ${build} ended (completed, exit 0).`)
+    expect(content).toContain('linked ok')
+    // Unchanged until another task ends, so the live note is not sent again.
+    expect(await context()).toEqual(report)
+
+    const server = await shell.execute({ command: 'serve', background: 'true' }, call('server'))
+    const id = String((server.details as { jobId: string }).jobId)
+    processes[1]!.emit('listening on 8080\n')
+    await new Promise((settled) => setTimeout(settled, 0))
+    const stopped = await stop.execute({ id }, tool)
+    expect(text(stopped)).toContain(`stopped ${id}`)
+    expect(text(stopped)).toContain('listening on 8080')
+    // Stop showed how it ended, so no report follows; a second stop is not an error.
+    expect(await context()).toEqual(report)
+    const again = await stop.execute({ id }, tool)
+    expect(again.isError).toBeUndefined()
+    expect(text(again)).toContain('had already ended')
+
+    const missing = await stop.execute({ id: 'job-404' }, tool)
+    expect(missing).toMatchObject({ isError: true, details: { code: 'TASK_NOT_FOUND' } })
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it('lists a running background task once before an unattended run ends, naming stop', async () => {
+  const jobs = new ShellJobs()
+  const { tool } = leanSession('lean-ending')
+  const shell = createLeanShellTool(jobs)
+  const hooks = jobHooks(jobs, true)
+  const stopping = () =>
+    hooks.turn_stopping(
+      {} as never,
+      { session: tool.session, signal: tool.signal, unattended: true } as unknown as HookContext,
+    )
+  try {
+    await shell.execute({ command: 'serve', background: true }, tool)
+    const first = await stopping()
+    expect(first).toMatchObject({ action: 'continue' })
+    expect(JSON.stringify(first)).toContain('Use stop')
+    expect(JSON.stringify(first)).not.toContain('job_kill')
+    expect(await stopping()).toEqual({ action: 'stop' })
+  } finally {
+    await jobs.dispose()
+  }
+})

@@ -7,7 +7,9 @@ import {
   processStatus,
   typedGuard,
 } from '../../tools-core/src/guards/output.js'
+import { isLeanVariant } from '../../tools-core/src/lean/variant.js'
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
+import { taskReport } from './lean.js'
 import { createPtyTools } from './pty-tools.js'
 import { type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
 import { captured, capturedStream, commandOutput } from './shell.js'
@@ -177,7 +179,7 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
  * server the task asked to keep up cannot be told from the job, so the model is shown each
  * still-running job once and decides; nothing is stopped behind its back.
  */
-export function jobHooks(jobs: ShellJobs) {
+export function jobHooks(jobs: ShellJobs, lean = false) {
   const notices = new Map<string, string>()
   const listed = new Map<string, Set<string>>()
   const foreground = new Set<string>()
@@ -194,7 +196,10 @@ export function jobHooks(jobs: ShellJobs) {
       if (ended.length)
         notices.set(
           key,
-          `Jobs completed: ${ended.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')}`,
+          lean
+            ? // The lean tool set has no job_output, so the report carries the end of the output.
+              ended.map((job) => taskReport(jobs, ownerOf(ctx), job)).join('\n\n')
+            : `Jobs completed: ${ended.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')}`,
         )
       const notice = notices.get(key)
       return {
@@ -228,6 +233,11 @@ export function jobHooks(jobs: ShellJobs) {
       for (const job of running) seen.add(job.id)
       listed.set(key, seen)
       const items = running.map((job) => `${job.id} (${job.command.slice(0, 120)})`).join(', ')
+      if (lean)
+        return {
+          action: 'continue',
+          note: `Still running in the background: ${items}. This run ends with your final message and nobody will stop them afterwards. Use stop on each task that should not outlive it; leave running only what the task asks to stay up, such as a server it serves from. The result of a task you still need is delivered on your next step after it ends. Then give your final message.`,
+        }
       if (foreground.has(key))
         return {
           action: 'continue',
@@ -247,14 +257,17 @@ export function jobHooks(jobs: ShellJobs) {
   }
 }
 
-export function createJobsExtension(jobs: ShellJobs) {
+export function createJobsExtension(jobs: ShellJobs, preset: Record<string, unknown> = {}) {
+  const lean = isLeanVariant(preset)
   return defineAgnesPlugin({
     inject: ['tools', 'hooks'],
     apply(plugin: Context) {
-      const disposers = [...createJobTools(jobs), ...createPtyTools(jobs)].map((tool) =>
+      // The lean tool set has no job_* and no pty_* tools. Its stop tool is registered by the subagent
+      // extension, whose grant lets it reach child agents as well as commands.
+      const disposers = (lean ? [] : [...createJobTools(jobs), ...createPtyTools(jobs)]).map((tool) =>
         plugin.tools.register(tool),
       )
-      const hooks = jobHooks(jobs)
+      const hooks = jobHooks(jobs, lean)
       disposers.push(plugin.hooks.register('context', hooks.context))
       disposers.push(plugin.hooks.register('turn_stopping', hooks.turn_stopping))
       disposers.push(plugin.hooks.register('shutdown', hooks.shutdown))
