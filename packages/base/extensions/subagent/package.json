@@ -28,7 +28,9 @@
               "subagent_resume",
               "subagent_close",
               "subagent_recap",
-              "list_subagent_models"
+              "list_subagent_models",
+              "agent",
+              "stop"
             ]
           },
           "hooks": [],

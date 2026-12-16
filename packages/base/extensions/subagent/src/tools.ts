@@ -67,9 +67,12 @@ export type SubagentDeps = {
    */
   allowlist?: ChildAgentAllowlistConfig
   toolFilter?: ChildAgentToolFilter
+  /** `tools.variant: lean`: register `agent` (and `stopTool`, which needs this extension's grant) alone. */
+  lean?: boolean
+  stopTool?: ToolDef
 }
 
-const DEFAULT_CHILD_TOOL_FILTER: ChildAgentToolFilter = {
+export const DEFAULT_CHILD_TOOL_FILTER: ChildAgentToolFilter = {
   deny: [
     'schedule_create',
     'schedule_delete',

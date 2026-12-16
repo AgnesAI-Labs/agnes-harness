@@ -164,6 +164,9 @@ export async function childCompletionInput(
   )
   const batch = await batchFacts(parent)
   const summaryLimit = MAX_SUMMARY_CHARS - batch.suffix.length
+  // A parent on the lean tool set has `agent` and no collect tool; every other parent keeps the
+  // wording it always had.
+  const collect = parent.currentTools().resolve('agent') === undefined
   const shortfall =
     !result || outcome !== 'completed'
       ? {
@@ -172,7 +175,9 @@ export async function childCompletionInput(
             outcome === 'completed' ? 'empty_output' : (options.end?.stopReason ?? endReason ?? outcome),
           stepsUsed: stepsUsed ?? null,
           lastError: error ?? null,
-          recoveryHint: 'Call subagent_collect for the child session details or report the missing evidence.',
+          recoveryHint: collect
+            ? 'Call subagent_collect for the child session details or report the missing evidence.'
+            : 'Send the child a follow-up for the details or report the missing evidence.',
         }
       : undefined
   const truncated = result.length > MAX_RESULT_CHARS
@@ -181,7 +186,9 @@ export async function childCompletionInput(
     ? `Background child ${record.childKey} (${label}) finished its turn and is idle; it still accepts messages.`
     : `Background child ${record.childKey} (${label}) ${status.replace('_', ' ')}${childFailureSuffix(error ? { error } : {})}.`
   // The result gives way first: who ended and why must fit the summary limit whole.
-  const more = ' Call subagent_collect with its childKey for the full output.'
+  const more = collect
+    ? ' Call subagent_collect with its childKey for the full output.'
+    : ' The result was shortened; send the child a follow-up for the rest.'
   const head = `${handled}${lead} Result:\n`
   const room = Math.min(MAX_SUMMARY_RESULT_CHARS, summaryLimit - head.length - more.length)
   const summary =

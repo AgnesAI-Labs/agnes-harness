@@ -132,6 +132,9 @@ export const defaultToolPolicy: ToolPolicy = {
       'subagent_resume',
       'subagent_close',
       'subagent_recap',
+      // The lean tool set's two names for the same management.
+      'agent',
+      'stop',
     ].includes(input.call.name)
     // A presentational tool only publishes display state. Tainted input does not escalate it.
     // requiresApproval "always" and a destructive declaration still ask.

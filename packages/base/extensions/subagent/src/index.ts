@@ -1,6 +1,7 @@
 import { applyChildAgentConfig } from '@agnes/core'
 import type { Disposer } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
+import { agentTool } from './agent-tool.js'
 import { subagentCloseTool, subagentPauseTool, subagentResumeTool } from './lifecycle-tools.js'
 import { subagentRecapTool } from './recap-tool.js'
 import {
@@ -16,6 +17,7 @@ import {
   subagentSpawnTool,
 } from './tools.js'
 
+export * from './agent-tool.js'
 export * from './lifecycle-tools.js'
 export * from './recap-tool.js'
 export * from './tools.js'
@@ -30,6 +32,13 @@ export function createSubagentExtension(deps: SubagentDeps) {
     inject: ['tools'],
     apply(ctx: Context) {
       if (deps.allowlist) applyChildAgentConfig(deps.allowlist)
+      if (deps.lean) {
+        const lean = [ctx.tools.register(agentTool(deps))]
+        if (deps.stopTool) lean.push(ctx.tools.register(deps.stopTool))
+        return () => {
+          for (const dispose of lean) dispose()
+        }
+      }
       const disposers: Disposer[] = [
         ctx.tools.register(subagentForkToolWithDeps(deps)),
         ctx.tools.register(subagentSpawnTool(deps)),

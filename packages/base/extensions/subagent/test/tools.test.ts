@@ -212,7 +212,8 @@ describe('subagent tool definitions', () => {
     const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
       agnes: { plugins: Array<{ capabilities: { tools: { names: string[] } } }> }
     }
-    expect(names).toEqual(manifest.agnes.plugins[0]?.capabilities.tools.names)
+    // The manifest also allows `agent`, which only the lean variant registers.
+    expect([...names, 'agent', 'stop']).toEqual(manifest.agnes.plugins[0]?.capabilities.tools.names)
     expect(dispose).toBeTypeOf('function')
     ;(dispose as () => void)()
     expect(disposed).toEqual([

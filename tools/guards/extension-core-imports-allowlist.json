@@ -17,6 +17,7 @@
   "packages/base/extensions/subagent-codex/src/provider.ts",
   "packages/base/extensions/subagent-sdk/src/oneshot.ts",
   "packages/base/extensions/subagent-sdk/src/provider.ts",
+  "packages/base/extensions/subagent/src/agent-tool.ts",
   "packages/base/extensions/subagent/src/index.ts",
   "packages/base/extensions/subagent/src/tools.ts"
 ]

@@ -19,6 +19,7 @@ import {
 import intelligentUiExtension from '../extensions/intelligent-ui/src/index.js'
 import interactionExtension from '../extensions/interaction/src/index.js'
 import { createJobsExtension } from '../extensions/jobs/src/index.js'
+import { createStopTool } from '../extensions/jobs/src/lean.js'
 import { shellJobsFor } from '../extensions/jobs/src/registry.js'
 import { createJobsWebExtension } from '../extensions/jobs-web/src/index.js'
 import { createLspExtension, lspFor } from '../extensions/lsp/src/index.js'
@@ -40,6 +41,7 @@ import { createSubagentExtension, type SubagentLimits } from '../extensions/suba
 import { gitWorktrees, type WorktreeEntry } from '../extensions/subagent/src/worktree.js'
 import timeContextExtension from '../extensions/time-context/src/index.js'
 import { createToolsCoreExtension } from '../extensions/tools-core/src/index.js'
+import { isLeanVariant } from '../extensions/tools-core/src/lean/variant.js'
 import toolsSearchExtension from '../extensions/tools-search/src/index.js'
 import { createToolsWebExtension } from '../extensions/tools-web/src/index.js'
 import { createOfficialSearchProvider } from '../extensions/tools-web/src/search/index.js'
@@ -166,6 +168,10 @@ function defineSubagentExtension(init: SeamInitContext): BundledPlugin {
     apply(ctx: Context) {
       return createSubagentExtension({
         limits,
+        lean: isLeanVariant(init.profile.preset),
+        ...(isLeanVariant(init.profile.preset)
+          ? { stopTool: createStopTool(shellJobsFor(init.signal)) }
+          : {}),
         worktrees: gitWorktrees({
           events: ctx.eventLog,
           persist: childControlWorktreePersist(init.childControl),
@@ -203,7 +209,8 @@ const bundled = {
   'agnes/lsp': (init: SeamInitContext): BundledPlugin => createLspExtension(lspFor(init.signal)),
   'agnes/jobs-web': (init: SeamInitContext): BundledPlugin =>
     createJobsWebExtension(shellJobsFor(init.signal)),
-  'agnes/jobs': (init: SeamInitContext): BundledPlugin => createJobsExtension(shellJobsFor(init.signal)),
+  'agnes/jobs': (init: SeamInitContext): BundledPlugin =>
+    createJobsExtension(shellJobsFor(init.signal), init.profile.preset),
   'agnes/tools-search': (): BundledPlugin => toolsSearchExtension,
   'agnes/tools-web': (init: SeamInitContext): BundledPlugin =>
     createToolsWebExtension(init.searchProvider ?? officialSearchProvider(init)),

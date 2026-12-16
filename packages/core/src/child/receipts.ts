@@ -170,7 +170,10 @@ export async function childReceiptNarrative(
     }.`,
     ...(ready.length
       ? [
-          'Uncollected ready children (call subagent_collect with childKey to read findings immediately without waiting for turn end):',
+          // A session on the lean tool set has `agent` and no collect tool.
+          typeof session.currentTools !== 'function' || !session.currentTools().resolve('agent')
+            ? 'Uncollected ready children (call subagent_collect with childKey to read findings immediately without waiting for turn end):'
+            : 'Ready children whose result reaches you once you end your message:',
           ...ready,
         ]
       : []),
