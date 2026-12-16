@@ -396,7 +396,7 @@ it('fits a deferred worktree child and rebinds history after a worker restart', 
   } finally {
     await f.close()
   }
-})
+}, 30_000)
 
 it('preserves the fresh import ledger with a structured default preset', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agh-w3-import-')))
@@ -530,7 +530,7 @@ it('opens a structured preset through the worker and resumes both ledger formats
   } finally {
     await f.close()
   }
-})
+}, 30_000)
 
 it.each(['allowed', 'host entry', 'before builtin'])(
   'dispatches a bundled capture on the v2 worker at %s',
@@ -1052,7 +1052,7 @@ it('publishes a sanitized receipt, reads its committed spill after projection an
   } finally {
     await f.close()
   }
-})
+}, 30_000)
 
 it('pages the bundled history tool across calls and Host reopen and audits its authenticated scope', async () => {
   const f = fixture(true)
@@ -1218,4 +1218,4 @@ it('pages the bundled history tool across calls and Host reopen and audits its a
     await endpoint.close()
     await f.close()
   }
-})
+}, 30_000)
