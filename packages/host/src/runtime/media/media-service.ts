@@ -122,7 +122,7 @@ export class MediaService {
 
   async hasCapability(kind: MediaKind): Promise<boolean> {
     const cat = await this.catalog()
-    return cat.candidates.some((c) => c.mediaKind === kind)
+    return cat[kind] !== undefined
   }
 
   private async resolveCandidateAndAccess(

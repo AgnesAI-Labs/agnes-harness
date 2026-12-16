@@ -8,19 +8,9 @@ const SHA_1 = 'a'.repeat(64)
 const SHA_2 = 'b'.repeat(64)
 
 describe('agnes/media-gen extension', () => {
-  it.each([
-    { image: false, video: false, expected: [] },
-    { image: true, video: false, expected: ['generate_image'] },
-    { image: false, video: true, expected: ['generate_video'] },
-    { image: true, video: true, expected: ['generate_image', 'generate_video'] },
-    { image: 'error', video: true, expected: ['generate_video'] },
-  ])('registers available tools for image=$image and video=$video', async ({ image, video, expected }) => {
+  it('registers generate_image and generate_video synchronously in apply() with requiresApproval=never', () => {
     const port: MediaGenerationPort = {
-      hasCapability: async (kind) => {
-        if (kind === 'video') return video
-        if (image === 'error') throw new Error('configuration unavailable')
-        return image === true
-      },
+      hasCapability: async () => true,
       generateImage: async () => [],
       generateVideo: async () => ({
         bytes: new Uint8Array([1]),
@@ -32,7 +22,7 @@ describe('agnes/media-gen extension', () => {
 
     const registered = new Map<string, { meta: { requiresApproval: string } }>()
     const plugin = createMediaGenExtension(port)
-    const dispose = await plugin.apply({
+    const dispose = plugin.apply({
       tools: {
         register: (tool: { name: string; meta: { requiresApproval: string } }) => {
           registered.set(tool.name, tool)
@@ -41,8 +31,9 @@ describe('agnes/media-gen extension', () => {
       },
     } as never)
 
-    expect(Array.from(registered.keys()).sort()).toEqual(expected)
-    for (const tool of registered.values()) expect(tool.meta.requiresApproval).toBe('never')
+    expect(Array.from(registered.keys()).sort()).toEqual(['generate_image', 'generate_video'])
+    expect(registered.get('generate_image')?.meta.requiresApproval).toBe('never')
+    expect(registered.get('generate_video')?.meta.requiresApproval).toBe('never')
 
     if (typeof dispose === 'function') dispose()
     expect(Array.from(registered.keys())).toEqual([])

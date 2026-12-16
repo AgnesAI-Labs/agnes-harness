@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ScriptedProvider } from '@agnes/ai/testkit'
+import { createConfigurationService } from '@agnes/host-infrastructure'
 import { buildRuntimeTarget } from '@agnes/plugin-runtime/host'
 import { expect, it } from 'vitest'
 import { createTestHost } from '../testkit/index.js'
@@ -30,6 +31,15 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
     host.validateModelSwitch({ slot: 'primary', route: route.route, model: 'hot-model' })
     await session.setModel({ slot: 'primary', route: route.route, model: 'hot-model' })
     expect(session.preset.model.id.primary).toBe('hot-model')
+    const configuration = createConfigurationService({ home: root, profile: host.profile.name })
+    await configuration.save({
+      providerId: 'openai-compatible',
+      accountId: 'media',
+      apiKey: 'synthetic-key',
+      baseUrl: 'https://media.example/v1',
+      model: 'relay',
+      models: [{ id: 'relay', name: 'Relay', mediaCapabilities: ['image'] }],
+    })
     const before = host.provider
     const invalid = structuredClone(next)
     const invalidModels = invalid.provider.routes?.[0]?.models
@@ -41,6 +51,7 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
     })
     await expect(host.applyModelProfile(invalid)).rejects.toThrow()
     expect(host.provider).toBe(before)
+    expect(session.currentTools().resolve('generate_image')).toBeUndefined()
     expect(host.provider.models().some((model) => model.id === 'broken')).toBe(false)
     await expect(host.applyModelProfile({ ...next, dataDir: join(root, 'other') })).rejects.toThrow(
       'non-model configuration',
@@ -48,6 +59,7 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
     expect(host.provider).toBe(before)
     await host.applyModelProfile(next)
     expect(host.provider.models().some((model) => model.id === 'hot-model')).toBe(true)
+    expect(session.currentTools().resolve('generate_image')).toBeDefined()
     const target = host.runtimeTargetSnapshot?.()
     if (!target) throw new Error('fixture runtime target missing')
     await host.applyRuntimeTarget(
@@ -69,7 +81,12 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
       ...(liveRoute.models ?? []),
       { ...first, id: 'after-fork', name: 'after-fork', baseUrl: liveRoute.baseUrl },
     ]
+    expect(fresh.currentTools().resolve('generate_image')).toBeDefined()
+    await configuration.saveModelSlots({ revision: 1, slots: { image: null } })
     await host.applyModelProfile(broadcast)
+    for (const current of [fresh, session]) {
+      expect(current.currentTools().resolve('generate_image')).toBeUndefined()
+    }
     await session.setModel({ slot: 'primary', route: route.route, model: 'after-fork' })
     await fresh.setModel({ slot: 'primary', route: route.route, model: 'after-fork' })
     expect(session.preset.model.id.primary).toBe('after-fork')

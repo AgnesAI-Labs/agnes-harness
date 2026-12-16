@@ -574,7 +574,7 @@ export function createGenerateVideoTool(
 export function createMediaGenExtension(mediaProvider?: MediaGenerationPort) {
   return defineAgnesPlugin({
     inject: ['tools', 'projections', 'eventLog'],
-    async apply(ctx: Context) {
+    apply(ctx: Context) {
       const refCache = new Map<string, ArtifactRef>()
       const disposers: Array<() => void> = []
       if (ctx.projections) {
@@ -591,14 +591,9 @@ export function createMediaGenExtension(mediaProvider?: MediaGenerationPort) {
         await ctx.eventLog.append('generated', { refs })
       }
 
-      const [hasImage, hasVideo] = await Promise.all([
-        mediaProvider.hasCapability('image').catch(() => false),
-        mediaProvider.hasCapability('video').catch(() => false),
-      ])
-      if (hasImage) {
-        disposers.push(ctx.tools.register(createGenerateImageTool(mediaProvider, refCache, recordRefs)))
-      }
-      if (hasVideo && mediaProvider.generateVideo) {
+      // Host filters these stable definitions against current media availability for each turn.
+      disposers.push(ctx.tools.register(createGenerateImageTool(mediaProvider, refCache, recordRefs)))
+      if (mediaProvider.generateVideo) {
         disposers.push(ctx.tools.register(createGenerateVideoTool(mediaProvider, refCache)))
       }
 

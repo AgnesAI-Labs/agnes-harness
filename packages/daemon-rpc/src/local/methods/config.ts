@@ -17,6 +17,19 @@ import {
   validateAgainst,
 } from '@agnes/protocol'
 
+function mediaSlotsChanged(
+  before: ModelSlotsSnapshot['slots'] | undefined,
+  after: ModelSlotsSnapshot['slots'],
+) {
+  return (['image', 'video'] as const).some((kind) => {
+    const previous = before?.[kind]
+    const next = after[kind]
+    // Removing a slot restores automatic selection. An explicit null disables that default.
+    if (!previous || !next) return previous !== next
+    return previous.route !== next.route || previous.model !== next.model
+  })
+}
+
 function supportsModelRemovals(service: ConfigurationService): boolean {
   return service.modelEditor === true && service.explicitModelRemovals === true
 }
@@ -157,7 +170,8 @@ export function registerConfiguration(
             )
             .flatMap((account) => account.models.map((model) => ({ route: account.route, id: model.id })))
         : []
-      const currentSlots = hasMediaTarget && s.modelSlots ? (await s.modelSlots()).slots : undefined
+      const currentSlots =
+        (hasMediaTarget || applied) && s.modelSlots ? (await s.modelSlots()).slots : undefined
       const sanitizedSlots = { ...input.slots }
       for (const [slot, target] of entries) {
         if (catalog?.some((model) => model.route === target.route && model.id === target.model)) continue
@@ -173,7 +187,9 @@ export function registerConfiguration(
         }
         throw Object.assign(new Error('model unavailable'), { code: 'CONFIG_MODEL_UNAVAILABLE' })
       }
-      return s.saveModelSlots({ ...input, slots: sanitizedSlots })
+      const saved = await s.saveModelSlots({ ...input, slots: sanitizedSlots })
+      if (applied && mediaSlotsChanged(currentSlots, saved.slots)) await apply(await s.get())
+      return saved
     }),
   )
   endpoint.register('_agnes/v1/config.providers', (params, context) =>

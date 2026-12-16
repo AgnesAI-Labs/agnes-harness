@@ -73,7 +73,7 @@ describe('MediaCapabilityResolver & MediaService', () => {
     ])
   })
 
-  it('auto-selects by priority dedicated > existing-auto > existing-manual and respects explicit slot', () => {
+  it('auto-selects by priority dedicated > existing-auto > existing-manual and respects explicit slot', async () => {
     // Dedicated beats existing-auto and existing-manual when no explicit slot is set
     const withDedicated = buildMediaCatalog([customAccount, openRouterAccount, dedicatedAccount], {})
     expect(withDedicated.image).toEqual({
@@ -113,6 +113,20 @@ describe('MediaCapabilityResolver & MediaService', () => {
       image: { route: 'account-removed', model: 'dead-image-model' },
     })
     expect(noneLeft.imageReason).toBe('credential-missing')
+
+    const slots: ModelSlotsSnapshot = { revision: 1, slots: {} }
+    const port = new MediaService({
+      configuration: {
+        mediaAccounts: async () => [dedicatedAccount],
+        modelSlots: async () => slots,
+      },
+    }).asPort()
+    expect(await port.hasCapability('image')).toBe(true)
+    slots.slots.image = null
+    expect(await port.hasCapability('image')).toBe(false)
+    await expect(port.generateImage({ prompt: 'test' }, new AbortController().signal)).rejects.toMatchObject({
+      code: 'unavailable',
+    })
   })
 
   it('generates images through MediaGenerationPort using resolved route credentials', async () => {
