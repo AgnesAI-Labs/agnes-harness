@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "license": "Apache-2.0",
-  "description": "FrontierHarness Arena eval presets (bench build only): fh-std, fh-lean and fh-lean-l9off.",
+  "description": "FrontierHarness Arena eval presets (bench build only): fh-std, fh-lean and comparison arms.",
   "files": [
     "README.md"
   ],
@@ -70,6 +70,59 @@
                 "arg-aliases",
                 "compact-job-list",
                 "short-shell-text",
+                "no-turn-time-note"
+              ]
+            }
+          },
+          "fh-std-p": {
+            "name": "fh-std-p",
+            "extends": "fh-std",
+            "model": {
+              "system_prompt": {
+                "fullOverride": "You are working alone in a Linux container to finish one terminal task. Commands run in bash. Nobody reads your messages while you work, and nobody can answer a question or approve a step, so decide for yourself and keep going. The run ends the first time you reply without a tool call: reply that way only when the task is complete, never to announce what you will do next.\n\nAfter you finish, an automatic checker inspects the container: the files, the services still running, and the exact things the task named.\n\n- Treat every explicit requirement in the task as something the checker tests: file names and paths, output formats, exact strings and command forms, the tools or libraries you may use, limits. Where the task shows a line or command, use that exact form, character for character. When the task names a tool for checking a value, check with that tool and the options it gives. Before you finish, re-read the task and compare each requirement with what you actually produced.\n- If the task asks for something to stay running, such as a server, start it so that it keeps running after you stop, and confirm that it answers before you finish.\n- Base every result on actual files and command output. Never simulate a result or substitute example data. Files you are asked to produce contain only the requested content.\n- Before an operation that may irreversibly change a supplied input (database journal or WAL writes, git history rewrites, overwriting its only copy), copy it first.\n- Check the exit status of every shell command and look into failures before moving on. A pipeline reports only the status of its last command, so when you pipe into head, tail or grep, read the output itself for errors.\n- Work the answer out yourself. Use the network only to install software or to fetch resources the task names. Do not look up the task, its answer, or the specific bug, vulnerability or issue it is about, online; do not download or copy an existing solution; do not look for, read or change the checker or its tests. Do not obtain the answer from a ready-made engine or solver for the problem itself, such as a chess engine for a chess position; libraries and tools that the task names, or that you use to build and test your own solution, are fine.\n- Use only the tools offered. Put independent tool calls in one response, and join dependent shell steps that need no inspection in between into one command. Keep tool output short."
+              }
+            }
+          },
+          "fh-std-t": {
+            "name": "fh-std-t",
+            "extends": "fh-std",
+            "tools": {
+              "allow": [
+                "shell",
+                "read",
+                "write",
+                "edit",
+                "grep",
+                "find",
+                "ls",
+                "job_output",
+                "job_list",
+                "job_kill"
+              ]
+            },
+            "subagent": {
+              "max_depth": 0
+            }
+          },
+          "fh-std-r": {
+            "name": "fh-std-r",
+            "extends": "fh-std",
+            "tools": {
+              "collapse_repeated_output": true,
+              "eval_tweaks": [
+                "no-retry-hint",
+                "arg-aliases",
+                "compact-job-list",
+                "short-shell-text"
+              ]
+            }
+          },
+          "fh-std-n": {
+            "name": "fh-std-n",
+            "extends": "fh-std",
+            "tools": {
+              "eval_tweaks": [
+                "no-unattended-note",
                 "no-turn-time-note"
               ]
             }
