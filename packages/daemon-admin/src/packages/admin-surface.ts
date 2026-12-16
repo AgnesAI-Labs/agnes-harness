@@ -381,6 +381,10 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
             const data = rpc?.data
             const reason = record(data) ? data.reason : undefined
             const code = (record(cause) ? cause.code : undefined) ?? reason
+            if (code === 'CONFIG_APPLY_PENDING') {
+              error(response, 503, code, '')
+              return true
+            }
             const conflict = code === 'CONFIG_REVISION_CONFLICT'
             const invalid = code === 'CONFIG_MODEL_UNAVAILABLE' || code === 'CONFIG_INVALID_INPUT'
             error(

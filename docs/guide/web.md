@@ -191,7 +191,7 @@ Edit an account in **Settings → Models & accounts**. The connection section sh
 3. For reasoning models, choose the default effort and expand **Reasoning levels** to review the API values. For manual models, turn on **Supports reasoning** before entering the values documented by your provider. Only declare image or video generation if the service supports it.
 4. Choose the account's default model separately and save the account. Reassign a default or auxiliary model before removing it, even when changing the API key. Confirm removals before saving.
 
-Image and video generation tools appear independently when a matching model is selected, including automatic selection. After a configuration change takes effect, open conversations use the updated tool list on their next turn. Image input alone does not enable image generation.
+Image and video generation tools appear independently when a matching model is selected, including automatic selection. After a configuration change takes effect, open conversations use the updated tool list on their next turn. Image input alone does not enable image generation. If Settings shows “Saved but not active”, choose **Retry activation** without switching models. Restart the service if the change still does not take effect.
 
 After a successful fetch, **Not in the latest list** shows selected models missing from the results. They stay checked. Select all and Deselect all apply only to the matching models above that group. To remove a missing model, uncheck it individually, choose **Update list**, confirm the removal and save the account. OpenAI-compatible accounts can keep using manually added IDs if the provider accepts them.
 

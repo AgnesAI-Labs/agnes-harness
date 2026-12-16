@@ -205,23 +205,27 @@ it('publishes media availability to new and open sessions after account and slot
   endpoint.conn.initialized = true
   endpoint.conn.authKind = 'local'
   endpoint.conn.credentialKind = 'local'
+  let failActivation = false
   const application = await configurationApplication({
     service,
     profile: host.profile,
     // The chat route stays unchanged while the independent media configuration changes.
     reloadProfile: async () => host.profile,
     activate: async (profile) => {
+      if (failActivation) throw new Error('activation unavailable')
       await host.applyModelProfile(profile)
     },
   })
   registerConfiguration(endpoint, service, application.apply, application.present)
-  const save = async (method: string, params: unknown) => {
-    const response = await endpoint.handle({
+  const request = (method: string, params: unknown) =>
+    endpoint.handle({
       jsonrpc: '2.0',
       id: 1,
       method: `_agnes/v1/config.${method}`,
       params,
     })
+  const save = async (method: string, params: unknown) => {
+    const response = await request(method, params)
     expect(response).not.toHaveProperty('error')
     expect(response).toHaveProperty('result')
     expect(application.present(await service.get()).effect).toBe('new-sessions')
@@ -287,9 +291,23 @@ it('publishes media availability to new and open sessions after account and slot
     ).toBe(false)
     await save('modelSlots.save', { revision: 2, slots: { video: null } })
     expect(await offered(fresh)).toEqual(['generate_image'])
-    await save('modelSlots.save', { revision: 3, slots: {} })
+    failActivation = true
+    const pending = await request('modelSlots.save', { revision: 3, slots: {} })
+    expect(pending).toMatchObject({ error: { data: { reason: 'CONFIG_APPLY_PENDING' } } })
+    expect(await request('get', {})).toMatchObject({ result: { effect: 'restart-required' } })
+    expect(await offered(fresh)).toEqual(['generate_image'])
+    const retry = await service.modelSlots()
+    expect(retry).toMatchObject({ revision: 4, slots: {} })
+    failActivation = false
+    await save('modelSlots.save', retry)
+    expect(await offered(fresh)).toEqual(['generate_image', 'generate_video'])
+    // A no-op or a verifier-only write should not put healthy media settings into restart-required.
+    failActivation = true
+    await save('modelSlots.save', { revision: 5, slots: {} })
+    await save('modelSlots.save', { revision: 6, slots: { verifier: null } })
+    failActivation = false
     expect(await offered(existing)).toEqual(['generate_image', 'generate_video'])
-    await save('account', { accountId: 'media', action: 'remove', expectedRevision: 4 })
+    await save('account', { accountId: 'media', action: 'remove', expectedRevision: 7 })
     expect(await offered(fresh)).toEqual([])
     expect(await offered(existing)).toEqual([])
   } finally {
