@@ -798,8 +798,7 @@ export class Kernel {
         ...(this.o.compaction ? { compaction: this.o.compaction } : {}),
         ...(this.o.runtimePromptPreloader ? { runtimePromptPreloader: this.o.runtimePromptPreloader } : {}),
         ...refinement.deps,
-        ...(this.o.quiet ? { quiet: this.o.quiet } : {}),
-        ...(this.o.quiet ? { quietGroup } : {}),
+        ...(this.o.quiet ? { quiet: this.o.quiet, quietGroup } : {}),
         agnesVersion: this.o.agnesVersion ?? '0.0.0',
       })
       bindRefinement(session, refinement)
