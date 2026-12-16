@@ -807,6 +807,43 @@ export async function createRuntimeGenerationHost(
       throw error
     }
   }
+  const updateModels = (requested?: ResolvedProfile) =>
+    enqueue(async () => {
+      const head = await ensureCurrent()
+      // Resolve the active profile inside the queue so discovery cannot replay an older deployment.
+      const next = requested ?? profile
+      if (modelProfileDeployment(next) !== modelProfileDeployment(profile))
+        throw new HostError('E_SEAM_IMMUTABLE', 'non-model configuration requires restart')
+      const publishMedia = requested ? await media?.prepare() : undefined
+      const previous = profile
+      const applied: { host: Host; profile: ResolvedProfile }[] = []
+      try {
+        for (const host of new Set([...live.values()].map((generation) => generation.host))) {
+          const saved = host.profile
+          await host.applyModelProfile({
+            ...saved,
+            provider: next.provider,
+            adapters: { ...saved.adapters, secrets: next.adapters.secrets },
+            hash: next.hash,
+          })
+          applied.push({ host, profile: saved })
+        }
+        profile = { ...profile, provider: next.provider, adapters: next.adapters, hash: next.hash }
+        await publishTarget(
+          head.host.runtimeTargetSnapshot?.() ?? decodeRuntimeTargetArtifact(head.snapshot.artifact),
+        )
+        publishMedia?.()
+      } catch (error) {
+        const rollback = await Promise.allSettled(
+          applied.reverse().map(({ host, profile }) => host.applyModelProfile(profile)),
+        )
+        profile = previous
+        const failures = rollback.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
+        if (failures.length)
+          throw new AggregateError([error, ...failures], 'Model configuration rollback was incomplete')
+        throw error
+      }
+    })
   const overrides: HostFacadeOverrides = {
     ...sessionHostRoutes(
       owner,
@@ -1073,41 +1110,8 @@ export async function createRuntimeGenerationHost(
         }
       }),
     ...(media ? { refreshMediaCredentials: () => enqueue(media.refreshCredentials) } : {}),
-    applyModelProfile: (next) =>
-      enqueue(async () => {
-        const head = await ensureCurrent()
-        if (modelProfileDeployment(next) !== modelProfileDeployment(profile))
-          throw new HostError('E_SEAM_IMMUTABLE', 'non-model configuration requires restart')
-        const publishMedia = await media?.prepare()
-        const previous = profile
-        const applied: { host: Host; profile: ResolvedProfile }[] = []
-        try {
-          for (const host of new Set([...live.values()].map((generation) => generation.host))) {
-            const saved = host.profile
-            await host.applyModelProfile({
-              ...saved,
-              provider: next.provider,
-              adapters: { ...saved.adapters, secrets: next.adapters.secrets },
-              hash: next.hash,
-            })
-            applied.push({ host, profile: saved })
-          }
-          profile = { ...profile, provider: next.provider, adapters: next.adapters, hash: next.hash }
-          await publishTarget(
-            head.host.runtimeTargetSnapshot?.() ?? decodeRuntimeTargetArtifact(head.snapshot.artifact),
-          )
-          publishMedia?.()
-        } catch (error) {
-          const rollback = await Promise.allSettled(
-            applied.reverse().map(({ host, profile }) => host.applyModelProfile(profile)),
-          )
-          profile = previous
-          const failures = rollback.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
-          if (failures.length)
-            throw new AggregateError([error, ...failures], 'Model configuration rollback was incomplete')
-          throw error
-        }
-      }),
+    refreshModelCatalog: () => updateModels(),
+    applyModelProfile: updateModels,
     applyRuntimeTarget: (target) => enqueue(() => publishTarget(target)),
     refreshSkillRow: (fresh) =>
       enqueue(async () => {

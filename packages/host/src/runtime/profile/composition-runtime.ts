@@ -741,6 +741,12 @@ export async function createCompositionHost(
           liveStatus.markAll()
         }
       }),
+    refreshModelCatalog: () =>
+      calls.enqueue(async () => {
+        const report = await broadcast('models', async ({ host }) => host.refreshModelCatalog?.())
+        if (report.ok) await publishAdapters()
+        return report
+      }),
     applyModelProfile: (next) =>
       calls.enqueue(async () => {
         const deployment = modelProfileDeployment(next)

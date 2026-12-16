@@ -43,6 +43,7 @@ export const HOST_MEMBER_SCOPES = {
   inspectService: 'session',
   authorizeServiceControl: 'session',
   refreshMediaCredentials: 'deployment',
+  refreshModelCatalog: 'deployment',
   applyModelProfile: 'deployment',
   profile: 'deployment',
   kernel: 'session',

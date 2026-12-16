@@ -13,7 +13,7 @@ import type { ConfigSnapshot } from '@agnes/protocol'
 import { createClient } from '@agnes/sdk'
 import { accountDefaultModel, resolveNewSessionSelection } from '@agnes/sdk/composer-selection'
 import { createPrivateDirectorySync } from '@agnes/system-node'
-import { handleServiceCommand } from '@agnes/worker-runtime'
+import { handleCommand, handleServiceCommand } from '@agnes/worker-runtime'
 import { expect, it } from 'vitest'
 import { createLocalEndpoint } from '../src/local/index.js'
 import { configurationApplication } from '../src/supervisor/configuration.js'
@@ -181,7 +181,7 @@ it('refreshes the composer RPC catalog after account changes following a bundle 
   }
 })
 
-it('publishes media availability to new and open sessions after account and slot saves', async () => {
+it.each([false, true])('publishes media only on activation (composition=%s)', async (composition) => {
   const home = await mkdtemp(join(tmpdir(), 'agnes-media-availability-'))
   const provider = new ScriptedProvider({
     models: [fakeModel({ route: 'gw', id: 'm1' })],
@@ -194,6 +194,7 @@ it('publishes media availability to new and open sessions after account and slot
   })
   const { host } = await createTestHost({
     dataDir: home,
+    ...(composition ? { profileInputs: { user: { name: 'local-dev', composition: {} } } } : {}),
     packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
     provider,
     disableSessionTitle: true,
@@ -293,23 +294,39 @@ it('publishes media availability to new and open sessions after account and slot
     ).toBe(false)
     await save('modelSlots.save', { revision: 2, slots: { video: null } })
     expect(await offered(fresh)).toEqual(['generate_image'])
+    await save('modelSlots.save', { revision: 3, slots: { image: null, video: null } })
+    expect(await offered(fresh)).toEqual([])
     failActivation = true
-    const pending = await request('modelSlots.save', { revision: 3, slots: {} })
+    const pending = await request('modelSlots.save', { revision: 4, slots: {} })
     expect(pending).toMatchObject({ error: { data: { reason: 'CONFIG_APPLY_PENDING' } } })
     expect(await request('get', {})).toMatchObject({ result: { effect: 'restart-required' } })
-    expect(await offered(fresh)).toEqual(['generate_image'])
+    expect(await offered(fresh)).toEqual([])
+    await expect(
+      handleCommand(
+        existing,
+        {
+          kind: 'command',
+          requestId: 'missing-chat-model',
+          method: 'setModel',
+          params: { sel: { slot: 'primary', route: 'gw', model: 'unknown' } },
+        },
+        { host, aborts: new Map() },
+      ),
+    ).rejects.toMatchObject({ code: 'E_MODEL_UNSUPPORTED' })
+    expect(await request('get', {})).toMatchObject({ result: { effect: 'restart-required' } })
+    expect([await offered(existing), await offered(fresh)]).toEqual([[], []])
     const retry = await service.modelSlots()
-    expect(retry).toMatchObject({ revision: 4, slots: {} })
+    expect(retry).toMatchObject({ revision: 5, slots: {} })
     failActivation = false
     await save('modelSlots.save', retry)
     expect(await offered(fresh)).toEqual(['generate_image', 'generate_video'])
     // A no-op or a verifier-only write should not put healthy media settings into restart-required.
     failActivation = true
-    await save('modelSlots.save', { revision: 5, slots: {} })
-    await save('modelSlots.save', { revision: 6, slots: { verifier: null } })
+    await save('modelSlots.save', { revision: 6, slots: {} })
+    await save('modelSlots.save', { revision: 7, slots: { verifier: null } })
     failActivation = false
     expect(await offered(existing)).toEqual(['generate_image', 'generate_video'])
-    await save('account', { accountId: 'media', action: 'remove', expectedRevision: 7 })
+    await save('account', { accountId: 'media', action: 'remove', expectedRevision: 8 })
     expect(await offered(fresh)).toEqual([])
     expect(await offered(existing)).toEqual([])
   } finally {
