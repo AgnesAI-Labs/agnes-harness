@@ -391,10 +391,12 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
 
   // A child agent's `command` is its provider id. Prefer the explicit task label when present; the
   // built-in provider otherwise names the subagent and keeps two children apart with its job id.
+  const shellLabel = (value: string) =>
+    terminalBackend?.platform === 'win32' && value === 'pwsh' ? 'PowerShell' : value
   const name = (row: SessionJob) =>
     names[row.id] ??
     (row.owner === 'human'
-      ? (row.shell ?? row.command)
+      ? shellLabel(row.shell ?? row.command)
       : row.kind === 'child'
         ? row.childLabel ||
           (row.command === 'in-process'
@@ -413,7 +415,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
   const menuItems = [
     ...terminalShells.map((choice) => ({
       id: choice,
-      label: `${t('workbench.terminal.new')} · ${choice}${choice === shell ? ` · ${t('workbench.terminal.lastUsed')}` : ''}`,
+      label: `${t('workbench.terminal.new')} · ${shellLabel(choice)}${choice === shell ? ` · ${t('workbench.terminal.lastUsed')}` : ''}`,
       disabled: busy,
       onSelect: () => create(choice),
     })),
@@ -439,7 +441,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
                 <IconButton
                   name="plus"
                   data-testid="terminal-new"
-                  label={`${t('workbench.terminal.new')} (${shell ?? t('workbench.terminal.defaultShell')})`}
+                  label={`${t('workbench.terminal.new')} (${shell ? shellLabel(shell) : t('workbench.terminal.defaultShell')})`}
                   disabled={busy}
                   onClick={() => create(shell)}
                 />

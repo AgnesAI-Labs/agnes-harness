@@ -108,7 +108,7 @@ it.each([
     })
     await vi.waitFor(() =>
       expect(host.querySelector('[data-testid=terminal-new]')?.getAttribute('aria-label')).toContain(
-        `(${shell})`,
+        `(${platform === 'win32' ? 'PowerShell' : shell})`,
       ),
     )
     click(host.querySelector('[data-testid=terminal-new]'))

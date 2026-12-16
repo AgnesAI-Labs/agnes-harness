@@ -96,10 +96,76 @@ it('still stops ordinary commands when an interactive process reports cleanup fa
 it.each([
   { argv: [SHELL_STDIN_SENTINEL], cwd: 'C:\\work' },
   { argv: [SHELL_STDIN_SENTINEL, 'ignored'], cwd: 'C:\\work' },
-  { argv: ['node'], cwd: 'C:\\work', pty: { columns: 80, rows: 24 } },
+  { argv: [SHELL_STDIN_SENTINEL], cwd: 'C:\\work', pty: { columns: 80, rows: 24 } },
+  { argv: ['pwsh', '-NoLogo', '-NoProfile'], cwd: 'C:\\work', pty: { columns: 80, rows: 24 } },
 ])('refuses unsupported intent before starting a process', async (request) => {
   await expect(openWindowsProcess(request, options)).rejects.toThrow(/unavailable|PTY/)
   expect(mocks.start).not.toHaveBeenCalled()
+})
+
+it('uses the selected PowerShell, preserves UTF-8 and interrupts without terminating the terminal', async () => {
+  const powerShell = {
+    path: 'C:\\Windows\\powershell.exe',
+    edition: 'Desktop',
+    version: '5.1.0',
+    nativeArguments: 'Legacy',
+    codePage: 936,
+  } as const
+  const pty = { columns: 100, rows: 30 }
+  const stdin = new PassThrough(),
+    stdout = new PassThrough(),
+    stderr = new PassThrough()
+  let finish!: () => void
+  const completion = new Promise((resolve) => {
+    finish = () => resolve({ code: 7, signal: null, cancelled: false })
+  })
+  const resize = vi.fn(async () => {})
+  const terminate = vi.fn(finish)
+  mocks.start.mockResolvedValue({ pid: 42, stdin, stdout, stderr, completion, resize, terminate })
+  const call = new AbortController()
+  const handle = await openWindowsProcess(
+    { argv: ['pwsh', '-NoLogo', '-NoProfile'], cwd: 'C:\\work', pty, signal: call.signal },
+    { ...options, powerShell },
+  )
+  call.abort()
+  expect(mocks.start).toHaveBeenCalledWith(
+    [powerShell.path, '-NoLogo', '-NoProfile'],
+    expect.objectContaining({ pty }),
+  )
+  expect(handle.pid).toBe(42)
+  const received: string[] = []
+  const bytes = Buffer.from('中文😀')
+  stdout.write(bytes.subarray(0, 4))
+  handle.onOutput((chunk) => received.push(chunk.text))
+  stderr.write('private broker error')
+  await handle.resize(110, 42)
+  expect(resize).toHaveBeenCalledWith(110, 42)
+  await handle.signal('SIGINT')
+  await handle.write('next\r')
+  expect(stdin.read().toString()).toBe('\x03next\r')
+  expect(terminate).not.toHaveBeenCalled()
+  stdout.end(bytes.subarray(4))
+  expect(handle.ptyOutputEnded).toBeDefined()
+  await handle.ptyOutputEnded
+  expect(received.join('')).toBe('中文😀')
+  await handle.signal('SIGTERM')
+  expect(terminate).toHaveBeenCalled()
+  expect(await handle.exited).toMatchObject({ code: 7 })
+})
+
+it('keeps an explicit shell and reports an unavailable broker without a pipe retry', async () => {
+  const argv = ['bash', '--noprofile', '--norc', '-i']
+  mocks.start.mockRejectedValue(
+    Object.assign(new Error('missing binding'), { code: 'E_SYSTEM_NATIVE_UNAVAILABLE' }),
+  )
+  await expect(
+    openWindowsProcess({ argv, cwd: 'C:\\work', pty: { columns: 100, rows: 30 } }, options),
+  ).rejects.toMatchObject({
+    code: 'SANDBOX_UNAVAILABLE',
+    reason: 'windows-conpty-unavailable',
+  })
+  expect(mocks.start).toHaveBeenCalledWith(argv, expect.objectContaining({ pty: { columns: 100, rows: 30 } }))
+  expect(mocks.start).toHaveBeenCalledTimes(1)
 })
 
 it('delivers actual stdin EOF for finite commands and keeps interactive input open', async () => {
