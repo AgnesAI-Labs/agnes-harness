@@ -103,12 +103,8 @@ export function composeProductionRequestMedia(
 }
 
 function decodedImage(data: string): Buffer | undefined {
-  if (
-    data.length === 0 ||
-    data.length % 4 !== 0 ||
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data)
-  )
-    return undefined
+  if (data.length === 0 || data.length % 4 !== 0) return undefined
+  // The round trip checks alphabet, padding and pad bits without regex recursion on large images.
   const bytes = Buffer.from(data, 'base64')
   return bytes.toString('base64') === data ? bytes : undefined
 }

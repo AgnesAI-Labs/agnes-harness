@@ -143,6 +143,10 @@ describe('production image token fallback', () => {
   })
   const media = manifest(sha256)
   const other = createHash('sha256').update('different screenshot bytes').digest('hex')
+  const withData = (data: string) => {
+    const msg = wire.messages[0]
+    return { ...wire, messages: [{ ...msg, content: [{ ...msg.content[1], data }] }] }
+  }
 
   it('bounds the complete wire after matching persisted image bytes to the manifest', async () => {
     const fallback = createProductionImageInputTokenFallback()
@@ -155,20 +159,34 @@ describe('production image token fallback', () => {
 
     expect(result).toEqual({ tokens: JSON.stringify(wire).length, imageCount: 1 })
 
-    // Rendering a JPEG again can change its bytes even at the same dimensions.
+    // A rendered image can have a different digest and a multi-megabyte payload.
+    const rendered = Buffer.alloc(4 * 1024 * 1024, 0xfe)
+    const large = withData(rendered.toString('base64'))
     await expect(
       fallback({
-        wire: wire as never,
-        media: manifest(other, sha256),
+        wire: large as never,
+        media: manifest(other, createHash('sha256').update(rendered).digest('hex')),
         imageCount: 1,
         signal: new AbortController().signal,
       }),
-    ).resolves.toEqual(result)
+    ).resolves.toEqual({ tokens: JSON.stringify(large).length, imageCount: 1 })
   })
 
   it('fails closed when persisted bytes, image count, or cancellation do not match', async () => {
     const fallback = createProductionImageInputTokenFallback()
     const signal = new AbortController()
+    // Even a matching digest cannot make a noncanonical base64 payload valid.
+    for (const bad of ['', 'AA', 'AB==', '_w==', 'AA==AAAA', 'AA==    ']) {
+      const digest = createHash('sha256').update(Buffer.from(bad, 'base64')).digest('hex')
+      await expect(
+        fallback({
+          wire: withData(bad) as never,
+          media: manifest(digest),
+          imageCount: 1,
+          signal: signal.signal,
+        }),
+      ).resolves.toBeNull()
+    }
     // Once a delivery digest is declared, matching the source alone is insufficient.
     for (const mismatch of [manifest(other), manifest(sha256, other)]) {
       await expect(
