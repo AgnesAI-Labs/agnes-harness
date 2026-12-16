@@ -41,6 +41,12 @@ function textOf(r: ToolResult): string {
   return first?.type === 'text' ? first.text : JSON.stringify(first)
 }
 
+/** The headline of a successful write or edit, without the note or the changed lines after it. */
+const headOf = (r: ToolResult): string =>
+  textOf(r)
+    .split('\n')[0]!
+    .replace(/\. The file holds exactly the content you sent; there is no need to read it again\.$/, '')
+
 describe('edit feedback', () => {
   it('shows the model one static description and the documented parameters', () => {
     expect(createEditTool().description).toBe(editTool.description)
@@ -161,7 +167,7 @@ describe('write', () => {
     const ctx = await observedCtxOf()
     const r = await writeTool.execute({ path: 'n.txt', content: 'héllo' }, ctx)
     expect(dec.decode(ctx.mem.files.get('/work/proj/n.txt'))).toBe('héllo')
-    expect(textOf(r)).toBe('created n.txt (5 chars)')
+    expect(headOf(r)).toBe('created n.txt (5 chars)')
     // Bytes, not characters: the UI and the slots read `details`, and a two-byte character makes
     // the two numbers differ, which is the only way to tell which one was recorded.
     expect(r.details).toEqual({ path: 'n.txt', bytes: 6 })
@@ -170,7 +176,7 @@ describe('write', () => {
   it.each(['', 'x'.repeat(10)])('overwrites existing content %j and says overwrote', async (old) => {
     const ctx = await observedCtxOf({ files: { 'a.txt': old } })
     const r = await writeTool.execute({ path: 'a.txt', content: 'y'.repeat(10) }, ctx)
-    expect(textOf(r)).toBe(`overwrote a.txt (10 chars, was ${old.length})`)
+    expect(headOf(r)).toBe(`overwrote a.txt (10 chars, was ${old.length})`)
     expect(dec.decode(ctx.mem.files.get('/work/proj/a.txt'))).toBe('y'.repeat(10))
   })
 
@@ -194,8 +200,8 @@ describe('write', () => {
     const original = `function a() {\n${'  keep()\n'.repeat(200)}}\n`
     const ctx = await observedCtxOf({ files: { 'a.js': original } })
     const r = await writeTool.execute({ path: 'a.js', content: 'function a() {\n' }, ctx)
-    expect(textOf(r)).toBe('overwrote a.js (15 chars, was 1,817)')
-    expect(textOf(await writeTool.execute({ path: 'a.js', content: '' }, ctx))).toBe(
+    expect(headOf(r)).toBe('overwrote a.js (15 chars, was 1,817)')
+    expect(headOf(await writeTool.execute({ path: 'a.js', content: '' }, ctx))).toBe(
       'overwrote a.js (0 chars, was 15)',
     )
   })
@@ -209,7 +215,7 @@ describe('write', () => {
     const ctx = await observedCtxOf({ files: { 'about.md': conflicted } })
     const r = await writeTool.execute({ path: 'about.md', content: resolved }, ctx)
     expect(r.isError).toBeUndefined()
-    expect(textOf(r)).toBe(`overwrote about.md (${resolved.length} chars, was ${conflicted.length})`)
+    expect(headOf(r)).toBe(`overwrote about.md (${resolved.length} chars, was ${conflicted.length})`)
     expect(dec.decode(ctx.mem.files.get('/work/proj/about.md'))).toBe(resolved)
   })
 
@@ -432,7 +438,7 @@ describe('edit', () => {
     expect(dec.decode(ctx.mem.files.get('/work/proj/a.ts'))).toBe(
       'const a = 10\nconst b = 20\nconst c = 30\n',
     )
-    expect(textOf(r)).toBe('applied 2 edits to a.ts (+1 lines)')
+    expect(headOf(r)).toBe('applied 2 edits to a.ts (+1 lines)')
     expect(r.details).toEqual({ path: 'a.ts', bytes: 39 })
   })
 
@@ -555,7 +561,7 @@ describe('edit', () => {
       },
       ctx,
     )
-    expect(textOf(numbered)).toBe(
+    expect(headOf(numbered)).toBe(
       'applied 1 edit to a.ts (+1 lines; matched after removing line-number prefixes)',
     )
     expect(dec.decode(ctx.mem.files.get('/work/proj/a.ts'))).toBe('alpha\nBETA\ngamma\ndelta\n')
@@ -570,7 +576,7 @@ describe('edit', () => {
       { path: 'tsv.txt', edits: [{ old_text: '2\ttwo', new_text: '2\tTWO' }] },
       ctx,
     )
-    expect(textOf(literal)).toBe('applied 1 edit to tsv.txt (+0 lines)')
+    expect(headOf(literal)).toBe('applied 1 edit to tsv.txt (+0 lines)')
     expect(dec.decode(ctx.mem.files.get('/work/proj/tsv.txt'))).toBe('1\tone\n2\tTWO\n')
   })
 
@@ -581,7 +587,7 @@ describe('edit', () => {
       { path: 'a.md', edits: [{ old_text: 'label = "a b" - c', new_text: 'label = "z"' }] },
       ctx,
     )
-    expect(textOf(r)).toBe('applied 1 edit to a.md (+0 lines; matched after normalizing quotes)')
+    expect(headOf(r)).toBe('applied 1 edit to a.md (+0 lines; matched after normalizing quotes)')
     expect(dec.decode(ctx.mem.files.get('/work/proj/a.md'))).toBe(
       'say(“hi”) – ‘bye’\nlabel = "z"\nsay(“hi”) – end\n',
     )
@@ -649,7 +655,7 @@ describe('edit', () => {
       { path: 'a.txt', edits: [{ old_text: copied, new_text: 'TWO\n2.5\nthree' }] },
       ctx,
     )
-    expect(textOf(r)).toBe('applied 1 edit to a.txt (+1 lines)')
+    expect(headOf(r)).toBe('applied 1 edit to a.txt (+1 lines)')
     expect(dec.decode(ctx.mem.files.get('/work/proj/a.txt'))).toBe('one\r\nTWO\r\n2.5\r\nthree\r\n')
   })
 
@@ -755,8 +761,8 @@ describe('the mutation queue keys on the file, not on the spelling', () => {
     ])
     // Serialized, the second writer replaces what the first wrote and says so. On two chains both
     // writers read the original hundred characters and whichever finishes last silently wins.
-    expect(textOf(first)).toBe('overwrote race.txt (1,000 chars, was 100)')
-    expect(textOf(second)).toBe('overwrote /work/proj/race.txt (100 chars, was 1,000)')
+    expect(headOf(first)).toBe('overwrote race.txt (1,000 chars, was 100)')
+    expect(headOf(second)).toBe('overwrote /work/proj/race.txt (100 chars, was 1,000)')
     expect(dec.decode(ctx.mem.files.get('/work/proj/race.txt'))).toBe('A'.repeat(100))
   })
 })

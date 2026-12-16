@@ -207,8 +207,8 @@ export function createWriteTool(record?: FileChangeRecorder) {
             {
               type: 'text',
               text: existed
-                ? `overwrote ${args.path} (${count(content.length)} chars, was ${count(old.length)})`
-                : `created ${args.path} (${count(content.length)} chars)`,
+                ? `overwrote ${args.path} (${count(content.length)} chars, was ${count(old.length)}). The file holds exactly the content you sent; there is no need to read it again.`
+                : `created ${args.path} (${count(content.length)} chars). The file holds exactly the content you sent; there is no need to read it again.`,
             },
           ],
           details: { path: args.path, bytes: after.byteLength },

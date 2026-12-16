@@ -17,6 +17,7 @@ import {
   refusalCode,
   replaceOneByOne,
 } from '../tools/hidden-paragraphs.js'
+import { editEcho } from './edit-echo.js'
 import { editFailure, mismatchFeedback } from './edit-feedback.js'
 import { matchEdit } from './edit-match.js'
 import { isBinary, MAX_READ_BYTES } from './read.js'
@@ -32,7 +33,7 @@ export function createEditTool(record?: FileChangeRecorder) {
   return defineTool({
     name: 'edit',
     description:
-      'Replace text in a file. Each old_text must match exactly one location in the current file; include surrounding lines to make it unique. Copy text from read output without the line-number prefix. Put all edits to one file in one call; they apply in order and later edits see the result of earlier ones. Nothing is written unless every edit applies.',
+      'Replace text in a file. Each old_text must match exactly one location in the current file; include surrounding lines to make it unique. Copy text from read output without the line-number prefix. Put all edits to one file in one call; they apply in order and later edits see the result of earlier ones. Nothing is written unless every edit applies. The result shows the changed lines as the file now holds them, so there is no need to read the file again to check an edit or to make the next one.',
     parameters: EditParams,
     meta: {
       paths: [{ arg: 'path', access: 'write' }],
@@ -245,7 +246,7 @@ export function createEditTool(record?: FileChangeRecorder) {
           content: [
             {
               type: 'text',
-              text: `applied ${plural(edits.length, 'edit')} to ${args.path} (${delta >= 0 ? '+' : ''}${delta} lines${notes.size ? `; matched after ${[...notes].join(' and ')}` : ''})`,
+              text: `applied ${plural(edits.length, 'edit')} to ${args.path} (${delta >= 0 ? '+' : ''}${delta} lines${notes.size ? `; matched after ${[...notes].join(' and ')}` : ''})${editEcho(text, planned)}`,
             },
           ],
           details: { path: args.path, bytes: enc.encode(text).byteLength },
