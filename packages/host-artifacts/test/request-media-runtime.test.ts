@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { crc32, deflateSync } from 'node:zlib'
 import { actor, fakeProvider, openSession, sent, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -202,6 +203,45 @@ describe('production image token fallback', () => {
     })
 
     expect(result).toEqual({ tokens: JSON.stringify(wire).length, imageCount: 1 })
+  })
+
+  it('counts a near-limit PNG without recursive matching and rejects noncanonical or oversized data', async () => {
+    const fallback = createProductionImageInputTokenFallback()
+    const signal = new AbortController().signal
+    const check = (bytes: Buffer, encoded = bytes.toString('base64')) => {
+      const body = structuredClone(wire) as unknown as FallbackInput['wire']
+      const block = body.messages[0]?.content[1]
+      if (block?.type !== 'image') throw Error('Missing image')
+      block.data = encoded
+      const header = structuredClone(media)
+      const entry = header.manifest[0]
+      if (!entry) throw Error('Missing entry')
+      Object.assign(entry, {
+        width: 1160,
+        height: 1160,
+        deliverySha256: createHash('sha256').update(bytes).digest('hex'),
+      })
+      return fallback({ wire: body, media: header, imageCount: 1, signal })
+    }
+    const u32 = (n: number) => {
+      const buf = Buffer.alloc(4)
+      buf.writeUInt32BE(n)
+      return buf
+    }
+    const chunk = (name: string, bytes: Buffer) => {
+      const content = Buffer.concat([Buffer.from(name), bytes])
+      return Buffer.concat([u32(bytes.length), content, u32(crc32(content))])
+    }
+    const png = Buffer.concat([
+      Buffer.from('89504e470d0a1a0a', 'hex'),
+      chunk('IHDR', Buffer.concat([u32(1160), u32(1160), Buffer.from([8, 2, 0, 0, 0])])),
+      chunk('IDAT', deflateSync(Buffer.alloc(1160 * (1160 * 3 + 1)), { level: 0 })),
+      chunk('IEND', Buffer.alloc(0)),
+    ])
+    await expect(check(png)).resolves.toMatchObject({ imageCount: 1 })
+    await expect(check(Buffer.alloc(4 * 1024 ** 2 + 1))).resolves.toBeNull()
+    await expect(check(Buffer.alloc(0))).resolves.toBeNull()
+    await expect(check(Buffer.of(0), 'AB==')).resolves.toBeNull()
   })
 
   it('matches only delivered pixels and consumes each matching image exactly once', async () => {

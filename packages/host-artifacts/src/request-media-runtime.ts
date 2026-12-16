@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
 import { isVerifiedInlineToolImage, type KernelOptions } from '@agnes/core'
-import { deliveryDigest, TOOL_IMAGE_ORIGINAL_LIMITS, validateRequestMedia } from '@agnes/protocol'
+import {
+  decodeAttachmentData,
+  deliveryDigest,
+  TOOL_IMAGE_ORIGINAL_LIMITS,
+  validateRequestMedia,
+} from '@agnes/protocol'
 
 type RequestMediaRuntime = NonNullable<KernelOptions['requestMedia']>
 type ImageInputTokenFallback = NonNullable<KernelOptions['imageInputTokenFallback']>
@@ -153,6 +158,8 @@ function serialLocalReader(reader: RequestMediaRuntime['readArtifact']): Request
   }
 }
 
+const MAX_TOOL_IMAGE_BYTES = 4 * 1024 ** 2
+
 type Capture = NonNullable<RequestMediaRuntime['toolImages']>['capture']
 
 /** One product budget for all optional tool pixels, with a narrower screenshot subquota. */
@@ -177,7 +184,6 @@ export function createToolMediaRuntime(
   )
   const maxDimensionPerImage = highResolution ? 2048 : 1456
   const maxSelectedImages = 4
-  const maxBytesPerImage = 4 * 1024 ** 2
   const maxManifestEntries = 100
   const runtime = composeProductionRequestMedia({
     readArtifact,
@@ -193,10 +199,10 @@ export function createToolMediaRuntime(
       maxManifestEntries,
       maxSelectedImages,
       maxSelectedBlocks: maxSelectedImages * 2,
-      maxBytesPerImage,
+      maxBytesPerImage: MAX_TOOL_IMAGE_BYTES,
       maxDimensionPerImage,
       maxPixelsPerImage: maxDimensionPerImage ** 2,
-      maxSelectedBytes: maxSelectedImages * maxBytesPerImage,
+      maxSelectedBytes: maxSelectedImages * MAX_TOOL_IMAGE_BYTES,
       maxSelectedPixels: maxSelectedImages * 1456 ** 2,
     },
   })
@@ -212,15 +218,13 @@ export function createToolMediaRuntime(
   })
 }
 
-function decodedImage(data: string): Buffer | undefined {
-  if (
-    data.length === 0 ||
-    data.length % 4 !== 0 ||
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data)
-  )
+function decodedImage(data: string): Uint8Array | undefined {
+  if (!data) return undefined
+  try {
+    return decodeAttachmentData(data, MAX_TOOL_IMAGE_BYTES)
+  } catch {
     return undefined
-  const bytes = Buffer.from(data, 'base64')
-  return bytes.toString('base64') === data ? bytes : undefined
+  }
 }
 
 /**
