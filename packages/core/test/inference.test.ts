@@ -509,7 +509,7 @@ describe('Inference segment', () => {
     expect(names(0)).toContain('read')
     expect(names(0)).not.toContain('ask_user')
     expect(JSON.stringify(provider.requests[0]?.messages)).toContain(
-      JSON.stringify(unattendedNote('English')).slice(1, -1),
+      JSON.stringify(unattendedNote('English', false, false)).slice(1, -1),
     )
     // The system prompt stays the attended one: the note travels as a live tail note.
     expect(provider.requests[0]?.system).not.toContain('unattended')

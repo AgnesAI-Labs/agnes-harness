@@ -320,7 +320,11 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language, hasClarificationCallback(t)),
+          text: unattendedNote(
+            language,
+            hasClarificationCallback(t),
+            ctx.disclosed.some((name) => name === 'tool_search' || name === 'tool_describe'),
+          ),
           delivery: 'live-note',
         },
       ],

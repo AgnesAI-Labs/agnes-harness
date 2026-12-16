@@ -170,7 +170,7 @@ describe('Core notes keep the model in the language of the task', () => {
       )
       for (const text of notes.keys()) expect(text.endsWith(ending), text).toBe(true)
       const unattended = [...notes].find(([, kind]) => kind === 'core:unattended-run')?.[0]
-      expect(unattended?.endsWith(`\n${unattendedNote(language)}`)).toBe(true)
+      expect(unattended?.endsWith(`\n${unattendedNote(language, false, false)}`)).toBe(true)
       // Every request that carries a request-only note frames it as harness context, never bare.
       const framed = provider.requests.filter((request) => (request.requestOnlyMessages ?? 0) > 0)
       expect(framed.length).toBeGreaterThan(0)
