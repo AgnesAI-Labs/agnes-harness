@@ -85,6 +85,11 @@ export function directShellView(
     shell.packageIdentity !== '@agnes/base'
   )
     return snapshot
+  // The text below names parameters of the standard shell. A shell registered with other parameters
+  // (the lean one) describes itself, and this text would contradict its schema.
+  const parameters = (shell.parameters as { properties?: Record<string, unknown> }).properties ?? {}
+  if (!('timeoutToBackground' in parameters && 'timeoutMs' in parameters && 'persistent' in parameters))
+    return snapshot
   const controls = ['job_output', 'job_list', 'job_kill'].filter((name) =>
     names ? names.includes(name) : snapshot.byName.has(name),
   )
