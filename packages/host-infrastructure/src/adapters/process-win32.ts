@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder'
 import {
   type ProcessOutput,
   type SandboxProcess,
@@ -14,12 +15,12 @@ import { powerShellEncoding } from './powershell-command.js'
 import { preparePowerShellFile } from './powershell-file.js'
 
 export function windowsPtyUnavailable() {
-  return Object.assign(sandboxUnavailable('local Windows PTY needs a ConPTY provider'), {
+  return Object.assign(sandboxUnavailable('Windows pseudoconsole support is unavailable'), {
     reason: 'windows-conpty-unavailable',
   })
 }
 
-/** Policy-authorized pipes. The invocation owns startup; the returned handle owns the Job. */
+/** Policy-authorized pipes or ConPTY. The invocation owns startup; the returned handle owns the Job. */
 export async function openWindowsProcess(
   request: SandboxProcessRequest,
   options: {
@@ -33,8 +34,12 @@ export async function openWindowsProcess(
   const launch = options.windowsAcl ? windowsLaunch(options.windowsAcl) : undefined
   try {
     request.signal?.throwIfAborted()
-    if (request.pty) throw windowsPtyUnavailable()
-    if (request.argv[0] === SHELL_STDIN_SENTINEL && (request.argv.length !== 1 || !options.powerShell))
+    if (request.pty && request.enforcement?.boundary && !launch)
+      throw sandboxUnavailable('Windows terminal requires its write-restricted launch permit')
+    if (
+      request.argv[0] === SHELL_STDIN_SENTINEL &&
+      (request.pty || request.argv.length !== 1 || !options.powerShell)
+    )
       throw sandboxUnavailable('configured PowerShell stdin shell is unavailable')
   } catch (error) {
     launch?.abandoned()
@@ -63,6 +68,17 @@ async function openStarted(
     : [...request.argv]
   let prepared: ReturnType<typeof preparePowerShellFile>
   try {
+    // Only the standard interactive PowerShell request represents the Host's configured shell.
+    if (
+      request.pty &&
+      argv.length === 3 &&
+      argv[0] === 'pwsh' &&
+      argv[1] === '-NoLogo' &&
+      argv[2] === '-NoProfile'
+    ) {
+      if (!options.powerShell) throw sandboxUnavailable('configured PowerShell is unavailable')
+      argv[0] = options.powerShell.path
+    }
     prepared = preparePowerShellFile(options.powerShell, argv)
   } catch (error) {
     launch?.abandoned()
@@ -79,6 +95,7 @@ async function openStarted(
       env: mergeWindowsEnvironment(options.baseEnv, request.env, launch?.env),
       nodeExecutable: options.nodeExecutable,
       signal: startup.signal,
+      ...(request.pty ? { pty: request.pty } : {}),
       ...(launch ? { confinement: launch.confinement } : {}),
     })
   } catch (cause) {
@@ -89,6 +106,9 @@ async function openStarted(
     } catch (cleanup) {
       throw new AggregateError([cause, cleanup], 'Windows process startup and cleanup failed')
     }
+    const code = (cause as { code?: unknown })?.code
+    if (request.pty && (code === 'E_CONPTY_UNAVAILABLE' || code === 'E_SYSTEM_NATIVE_UNAVAILABLE'))
+      throw windowsPtyUnavailable()
     throw powerShellStartError(cause, options.powerShell, argv, launch !== undefined)
   }
   launch?.started(child.completion)
@@ -106,14 +126,27 @@ async function openStarted(
     bytes += Buffer.byteLength(chunk.text)
     while (bytes > 65536 && pending.length > 1) bytes -= Buffer.byteLength(pending.shift()!.text)
   }
-  const out = commandOutputDecoder(options.powerShell?.codePage),
-    err = commandOutputDecoder(options.powerShell?.codePage)
+  const out = request.pty ? new StringDecoder('utf8') : commandOutputDecoder(options.powerShell?.codePage)
+  const err = request.pty ? undefined : commandOutputDecoder(options.powerShell?.codePage)
   child.stdout.on('data', (data: Buffer) => emit({ stream: 'stdout', text: out.write(data) }))
-  child.stderr.on('data', (data: Buffer) => emit({ stream: 'stderr', text: err.write(data) }))
+  // ConPTY combines the program's output. The broker's own stderr is not terminal text.
+  if (err) child.stderr.on('data', (data: Buffer) => emit({ stream: 'stderr', text: err.write(data) }))
+  else child.stderr.resume()
+  const ptyOutputEnded = request.pty
+    ? new Promise<void>((resolve) => {
+        child.stdout.once('end', () => {
+          emit({ stream: 'stdout', text: out.end() })
+          resolve()
+        })
+        child.stdout.once('close', resolve)
+      })
+    : undefined
   const exited = child.completion.then((result) => {
     ended = true
-    emit({ stream: 'stdout', text: out.end() })
-    emit({ stream: 'stderr', text: err.end() })
+    if (err) {
+      emit({ stream: 'stdout', text: out.end() })
+      emit({ stream: 'stderr', text: err.end() })
+    }
     let error = result.error
     try {
       prepared.dispose()
@@ -139,6 +172,7 @@ async function openStarted(
   const handle: SandboxProcess = {
     enforcement: request.enforcement ?? { level: 'none', scope: [] },
     exited,
+    ...(ptyOutputEnded ? { pid: child.pid, ptyOutputEnded } : {}),
     onOutput(listener) {
       listeners.add(listener)
       for (const chunk of pending.splice(0)) listener(chunk)
@@ -151,10 +185,11 @@ async function openStarted(
         child.stdin.write(text, (error) => (error ? reject(error) : resolve())),
       )
     },
-    resize: async () => {
-      throw new Error('process is not a PTY')
+    async resize(columns, rows) {
+      if (!child.resize) throw new Error('process is not a PTY')
+      await child.resize(columns, rows)
     },
-    signal: close,
+    signal: (signal) => (request.pty && signal === 'SIGINT' ? handle.write('\x03') : close()),
     close,
   }
   try {

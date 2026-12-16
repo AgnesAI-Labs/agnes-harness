@@ -4500,6 +4500,42 @@ describe('incremental opening', () => {
     pending: [],
   })
 
+  it('keeps a direct prompt out of the queue when continuing an idle session', async () => {
+    const timeline: UITimeline = { ...idleTimeline('old'), upto: 4, turns: [finishedTurn] }
+    const inbox = deferred<void>()
+    const result = deferred<void>()
+    const { old } = await bootWith(
+      async () => ({ ...timeline }),
+      true,
+      (old) => {
+        old.controls.mockResolvedValue(controlState())
+        old.events.mockReturnValue({
+          async *[Symbol.asyncIterator]() {
+            await inbox.promise
+            yield { type: 'inbox', seq: timeline.upto, data: {} }
+          },
+        })
+        old.prompt.mockImplementation(async () => {
+          timeline.upto++
+          timeline.pendingInputs = [
+            { itemId: 'direct', preview: 'continue' },
+            { itemId: 'follow', preview: 'later message' },
+          ]
+          inbox.resolve()
+          return result.promise
+        })
+      },
+    )
+    try {
+      await vi.waitFor(() => expect(old.events).toHaveBeenCalled())
+      submit('continue')
+      await vi.waitFor(() => expect(document.querySelector('[data-queue-item="follow"]')).toBeTruthy())
+      expect(document.querySelector('[data-queue-item="direct"]')).toBeNull()
+    } finally {
+      result.resolve()
+    }
+  })
+
   it('reads session controls while the opening is out and applies them only after it', async () => {
     const opening = deferred<UITimeline>()
     const returned = {

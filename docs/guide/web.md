@@ -247,9 +247,11 @@ Implementation: [Web entry](../../packages/web/src/serve-entry.ts), [application
 
 ## Terminal and background jobs
 
-The built-in Windows backend runs shell commands through pipes. To open an interactive terminal on Windows, use a sandbox provider that supports ConPTY. The Workbench keeps a terminal startup error and its diagnostic ID visible across job refreshes. For Windows write-restriction failures, run `agh doctor windows-acl --cwd "<workspace>"` to inspect the grant. With the [bundled desktop CLI](install.md#desktop-app-on-windows-macos-and-linux), set `AGH_HOME` to its `harness` data directory and use `--profile local-dev`.
+The local Windows terminal uses ConPTY and defaults to **PowerShell**. It uses the Host's selection of PowerShell 7 or Windows PowerShell 5.1 according to `AGNES_POWERSHELL`. Ordinary shell commands still use pipes. Interactive terminals require Windows with ConPTY and matching AGH native and broker components. The built-in read-only preset denies interactive terminals.
 
-Open a session and select **Terminal** in the workbench. The guide card starts a terminal with your last-used shell (zsh on macOS, pwsh on Windows, bash otherwise). Its chevron lets you choose another shell. With tabs open, **+** starts the remembered shell; right-click, long-press, or press Shift+F10 on **+** to choose a shell or attach an Agent job.
+The Workbench keeps a terminal startup error and its diagnostic ID visible across job refreshes. For Windows write-restriction failures, run `agh doctor windows-acl --cwd "<workspace>"` to inspect the grant. With the [bundled desktop CLI](install.md#desktop-app-on-windows-macos-and-linux), set `AGH_HOME` to its `harness` data directory and use `--profile local-dev`.
+
+Open a session and select **Terminal** in the workbench. The guide card starts a terminal with your last-used shell (zsh on macOS, PowerShell on Windows, bash otherwise). Its chevron lets you choose another shell. With tabs open, **+** starts the remembered shell. Right-click, long-press, or press Shift+F10 on **+** to choose a shell or attach an Agent job.
 
 The xterm.js screen follows the app theme, preserves ANSI/OSC colors and fits the PTY when the panel resizes. Focus it to type, paste (up to 64 KiB of UTF-8 per paste), use arrow keys or Ctrl+C. Refresh reconnects to the same PTY. Double-click a human terminal's tab name, or choose **Rename** from its menu, to rename it; Enter or blur saves and Escape cancels. Names are stored in this browser per session.
 
@@ -263,7 +265,7 @@ The background jobs settings page selects sessions by title, workspace and relat
 
 The shared terminal and background-job views use the session's pinned service binding for `jobs.read` and `jobs.control`. A replacement provider can serve that contract after the official provider is disabled in the session composition, or contribute its own client UI. Multiple providers for the same contract are refused. The platform still enforces process policy, session ownership, service grants and durable control receipts. Background-job management is also available under **Settings → Advanced & diagnostics → Jobs**.
 
-The `agnes/jobs-web` extension needs `services` in its capability ceiling. New templates include it; older configurations can add it explicitly. Without that grant, shell/job tools still work but Web control is unavailable. Jobs survive page refreshes and turns, but are not recovered after a Host restart. Local PTYs support macOS/Linux; missing shells or providers without interactive execution report an error.
+The `agnes/jobs-web` extension needs `services` in its capability ceiling. New templates include it. Older configurations can add it explicitly. Without that grant, shell/job tools still work but Web control is unavailable. Jobs survive page refreshes and turns, but are not recovered after a Host restart. Local PTYs support macOS, Linux and Windows with ConPTY. A missing shell or provider without interactive execution reports an error.
 
 A saved web-search service can be ready without being the default. The search settings page offers **Use as the default provider** on ready services and explains why testing is unavailable until a default is selected. The configuration drawer exposes both the enabled and default controls; failed saves leave the previous search state in place.
 

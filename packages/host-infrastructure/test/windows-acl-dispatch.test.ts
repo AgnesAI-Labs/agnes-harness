@@ -156,6 +156,29 @@ describe('one restricted entry for every ordinary execution', () => {
     await shell.close()
   })
 
+  it.each(['workspace-write', 'read-only'] as const)(
+    'binds a PTY to its %s permit, including after a refused launch',
+    async (mode) => {
+      const { instance, policy, lease } = await leased(mode)
+      const pty = { columns: 100, rows: 30 }
+      const request = call(policy, { argv: ['pwsh', '-NoLogo', '-NoProfile'], pty })
+      mocks.start.mockRejectedValueOnce(
+        Object.assign(new Error('no console'), { code: 'E_CONPTY_UNAVAILABLE' }),
+      )
+      await expect(instance.openProcess!(request)).rejects.toMatchObject({
+        code: 'SANDBOX_UNAVAILABLE',
+        reason: 'windows-conpty-unavailable',
+      })
+      const handle = await instance.openProcess!(request)
+      expect(handle.enforcement).toEqual(WINDOWS_ACL_ENFORCEMENT)
+      expect(launched(1)).toMatchObject({ pty, confinement: { mode, root: world.workspace } })
+      expect(launched(1).confinement.writeSids).toHaveLength(mode === 'workspace-write' ? 2 : 0)
+      if (lease.tempRoot) expect(launched(1).env).toMatchObject({ TEMP: lease.tempRoot, TMP: lease.tempRoot })
+      for (const [, options] of mocks.start.mock.calls) expect(options.confinement.mode).toBe(mode)
+      await handle.close()
+    },
+  )
+
   it('keeps a handed-over background Job running after the call signal ends', async () => {
     const { instance, policy } = await leased('workspace-write')
     const running = job()
@@ -266,9 +289,10 @@ describe('refusals start nothing', () => {
     expect(mocks.start).not.toHaveBeenCalled()
   })
 
-  it('refuses a PTY and the programmatic bridge', async () => {
+  it('refuses an unleased PTY and the programmatic bridge', async () => {
     const { instance, policy } = await leased('workspace-write')
-    await expect(instance.openProcess!(call(policy, { pty: { columns: 80, rows: 24 } }))).rejects.toThrow()
+    const unleased = await open(provider(), { workspaceRoot: world.workspace })
+    await expect(unleased.openProcess!(call(policy, { pty: { columns: 80, rows: 24 } }))).rejects.toThrow()
     await expect(instance.exec(call(policy, { bridge: async () => null }))).rejects.toThrow()
     expect(mocks.start).not.toHaveBeenCalled()
   })

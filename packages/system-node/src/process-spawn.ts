@@ -26,6 +26,7 @@ export type WindowsJobProcess = {
   stdout: Readable
   stderr: Readable
   completion: Promise<ExitStatus & { cancelled: boolean; error?: Error; stoppedProcesses?: number }>
+  resize?(columns: number, rows: number): Promise<void>
   terminate(): void
 }
 type Options = {
@@ -35,6 +36,7 @@ type Options = {
   nodeExecutable: string
   signal?: AbortSignal
   startupTimeoutMs?: number
+  pty?: { columns: number; rows: number }
   /** Extra parsing only for a known batch wrapper forwarding %* to a native program. */
   windowsBatch?: 'script' | 'argv-proxy'
   /** Run the target with a write-restricted Low integrity token; see sealWindowsConfinement. */
@@ -68,11 +70,47 @@ export function mergeEnvironmentLayers(
   return Object.fromEntries(entries.filter((entry): entry is [string, string] => entry[1] !== undefined))
 }
 
+const dimension = (value: number) => Number.isInteger(value) && value >= 1 && value <= 1000
+
+function ptyControl(broker: ChildProcessWithoutNullStreams) {
+  let sequence = 0
+  let closed = false
+  const pending = new Map<number, { resolve(): void; reject(cause: Error): void }>()
+  const ended = error('E_PROCESS_CLOSED', 'Terminal is closed')
+  return {
+    resize(columns: number, rows: number) {
+      if (closed) return Promise.reject(ended)
+      if (!dimension(columns) || !dimension(rows))
+        return Promise.reject(error('EINVAL', 'Invalid terminal dimensions'))
+      const id = ++sequence
+      return new Promise<void>((resolve, reject) => {
+        pending.set(id, { resolve, reject })
+        broker.send({ type: 'resize', id, columns, rows }, (cause) => {
+          if (cause && pending.delete(id)) reject(cause)
+        })
+      })
+    },
+    acknowledge(id: number, success: boolean) {
+      const operation = pending.get(id)
+      if (!operation) return
+      pending.delete(id)
+      if (success) operation.resolve()
+      else operation.reject(error('EIO', 'Could not resize terminal'))
+    },
+    close() {
+      closed = true
+      for (const operation of pending.values()) operation.reject(ended)
+      pending.clear()
+    },
+  }
+}
+
 /** Owned finite command only. Shared daemons require a separate lifetime and must not use this gate. */
 export function startWindowsJobProcess(argv: string[], options: Options): Promise<WindowsJobProcess> {
   if (!windows) return Promise.reject(error('ENOSYS', 'Windows process gate unavailable'))
   const timeout = options.startupTimeoutMs ?? 10_000
   if (
+    (options.pty !== undefined && (!dimension(options.pty.columns) || !dimension(options.pty.rows))) ||
     !argv.length ||
     !argv[0] ||
     argv.some((arg) => typeof arg !== 'string' || arg.includes('\0')) ||
@@ -91,6 +129,7 @@ export function startWindowsJobProcess(argv: string[], options: Options): Promis
     )
   )
     return Promise.reject(error('EINVAL', 'Invalid Windows process gate options'))
+  const pty = options.pty && { columns: options.pty.columns, rows: options.pty.rows }
   const confinement =
     options.confinement === undefined ? undefined : claimWindowsConfinement(options.confinement)
   if (options.confinement !== undefined && !confinement)
@@ -165,6 +204,8 @@ export function startWindowsJobProcess(argv: string[], options: Options): Promis
       reject(cause)
       return
     }
+    const terminal = pty && ptyControl(broker)
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
     let started = false
     let released = false
     // Every target stays suspended until the Host has proven it is inside this Job.
@@ -191,6 +232,8 @@ export function startWindowsJobProcess(argv: string[], options: Options): Promis
     const stop = () => {
       if (stopped) return
       stopped = true
+      clearTimeout(drainTimer)
+      terminal?.close()
       if (released && !started && broker.connected) {
         // The suspended target may not have inherited this Job. Let its owning broker discard it
         // before terminating the broker; killing only the Job can otherwise leave its pipes open.
@@ -242,6 +285,8 @@ export function startWindowsJobProcess(argv: string[], options: Options): Promis
       }
       if (message.type === 'ready' && message.version === 1 && !released) {
         try {
+          if (pty && message.ptyVersion !== 1)
+            throw error('E_CONPTY_UNAVAILABLE', 'Windows broker does not support terminals')
           const pid = broker.pid
           const identity = pid === undefined ? null : windowsProcessStartTimeSync(pid)
           if (pid === undefined || identity === null)
@@ -249,13 +294,12 @@ export function startWindowsJobProcess(argv: string[], options: Options): Promis
           job.assign(pid, identity)
           released = true
           broker.send(
-            restricted
-              ? { type: 'run-restricted', cwd: options.cwd, ...restricted }
-              : {
-                  type: 'run',
-                  cwd: options.cwd,
-                  ...ordinary,
-                },
+            {
+              type: restricted ? (pty ? 'run-restricted-pty' : 'run-restricted') : pty ? 'run-pty' : 'run',
+              cwd: options.cwd,
+              ...(restricted ?? ordinary),
+              ...pty,
+            },
             (cause) => {
               if (cause) fail(cause)
             },
@@ -300,7 +344,19 @@ export function startWindowsJobProcess(argv: string[], options: Options): Promis
           stderr: broker.stderr,
           completion,
           terminate: abort,
+          ...(terminal ? { resize: terminal.resize } : {}),
         })
+      } else if (terminal && started && message.type === 'target-exited' && !drainTimer) {
+        terminal.close()
+        // The broker is in the Job too. Keep it alive until the final terminal bytes have drained.
+        drainTimer = setTimeout(() => fail(error('ETIMEDOUT', 'Terminal output did not drain')), 5000)
+      } else if (
+        terminal &&
+        started &&
+        (message.type === 'resized' || message.type === 'resize-error') &&
+        typeof message.id === 'number'
+      ) {
+        terminal.acknowledge(message.id, message.type === 'resized')
       } else if (
         message.type === 'exit' &&
         started &&

@@ -504,7 +504,9 @@ class ResourceAdminPage {
     const busy = this.#reloadPromise !== undefined || this.#loadMorePromise !== undefined
     refresh.disabled = !this.writable() || busy
     create.hidden = this.#tab !== 'mcp'
-    create.disabled = !this.writable() || busy || this.#activeOperation !== undefined
+    // The Plugins menu forwards its click here even while an already loaded MCP list refreshes.
+    create.disabled =
+      !this.writable() || (busy && this.#loadedTab !== 'mcp') || this.#activeOperation !== undefined
     if (activePage === this) mcpPresets?.setAvailability({ hidden: create.hidden, disabled: create.disabled })
     list.dataset.state = this.#loadState
     list.setAttribute('aria-busy', String(this.#loadState === 'loading'))

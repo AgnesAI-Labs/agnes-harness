@@ -842,7 +842,8 @@ const clientModules = await startClientModules({
     initialDraft: savedComposerDraft.text,
     initialDraftReferences: savedComposerDraft.references,
     onAttachmentsChange: renderControls,
-    prepareUploadSession: prepareAttachmentSession,
+    prepareUploadSession: submissionController.prepareAttachmentSession,
+    draftUploads: { current: null },
     onCancel: handleComposerCancel,
     onChildControl: commandController.handleChildControl,
     onPauseResume: commandController.handlePauseResume,
@@ -1704,9 +1705,6 @@ function forkSidebar(id: string, title: string): Promise<void> {
   pluginUiEntries.close('sidebar')
   homeNavigation.close()
   return sessionController.forkSidebar(id, title)
-}
-function prepareAttachmentSession(): Promise<string> {
-  return submissionController.prepareAttachmentSession()
 }
 
 function forkTurn(turn: UITurn): Promise<void> {

@@ -462,10 +462,10 @@ export function createComposerController(
                 const pending = context.sessionControls?.value.pending.find(
                   (candidate) => candidate.itemId === item.itemId,
                 )
-                // The first prompt reaches the inbox before turn/start and may precede its controls.
+                // An idle session's prompt reaches the inbox before turn/start and may precede its controls.
                 if (
-                  initialSubmissionPending &&
-                  !lastTurn &&
+                  context.submissions.sending &&
+                  !busy &&
                   index === 0 &&
                   (!pending || pending.kind === 'prompt')
                 )

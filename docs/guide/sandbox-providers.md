@@ -114,7 +114,9 @@ Setting up a write grant requires the AGH account to have `WRITE_DAC` and `WRITE
 
 Automatic Windows PowerShell selection probes a finite command through the Job gate, using a restricted token when the deployment offers restricted permissions and the ordinary token for a full-access-only deployment. An incompatible installation is skipped. Explicit version/path selection does not fall back; incompatible managed startup returns `E_POWERSHELL_UNAVAILABLE`, with attempt reason `restricted-execution-failed` or `execution-failed` respectively. The Store 7.7 installation tested here cannot join the Job, even with full access; `auto` selects a verified 5.1 installation. Restart after changing selection or installation.
 
-Every finite Windows command must join its owned Job before being resumed. Full access disables file isolation, not lifetime management. Rebuild and ship the Windows native artifact and broker together; replacing only the frontend or JavaScript is insufficient.
+Interactive terminals follow the session's tool policy. The built-in read-only preset denies opening a terminal. Authorized `workspace-write` terminals use the same restricted token, workspace grants and private temporary directory as ordinary commands. If ConPTY or the required write restriction is unavailable, startup fails with the session permissions unchanged. Ctrl+C sends interrupt input to the terminal. Terminating a terminal stops its process tree.
+
+Windows commands and terminals must join their owned Job before being resumed. Full access retains process lifetime management while disabling file isolation. Rebuild and ship the Windows native artifact and broker together.
 
 Side effects on the workspace:
 

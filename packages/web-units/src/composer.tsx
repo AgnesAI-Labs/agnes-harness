@@ -76,6 +76,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onCancel,
     onAttachmentsChange,
     prepareUploadSession,
+    draftUploads,
     onDraftChange,
     onError,
     onModelSelect,
@@ -129,7 +130,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     removeImage,
     handlePaste,
     handleDrop,
-  } = useComposerAttachments({ view, dependencies, prepareUploadSession, onAttachmentsChange, onError })
+  } = useComposerAttachments({
+    view,
+    dependencies,
+    prepareUploadSession,
+    draftUploads,
+    onAttachmentsChange,
+    onError,
+  })
 
   const hasAttachments = attachments.length + pendingCount + uploads.chips.length > 0
   const slashCommands = !view.readOnly && !view.input.disabled && !view.loading && view.input.commands
