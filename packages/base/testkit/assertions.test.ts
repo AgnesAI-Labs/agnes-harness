@@ -56,7 +56,7 @@ describe('expectToolMetaComplete', () => {
 })
 
 describe('usedCapabilities reads call sites, not every word in the file', () => {
-  it('finds the seven tools and shutdown hook tools-core defines, and no slots', () => {
+  it('finds the eight tools and shutdown hook tools-core defines, and no slots', () => {
     const used = usedCapabilities(fileURLToPath(new URL('../extensions/tools-core/src', import.meta.url)))
     expect([...used.tools].sort()).toEqual([
       'edit',
@@ -65,6 +65,7 @@ describe('usedCapabilities reads call sites, not every word in the file', () => 
       'read',
       'shell',
       'todo',
+      'update_plan',
       'write',
     ])
     expect([...used.hooks]).toEqual(['shutdown'])

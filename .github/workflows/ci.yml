@@ -345,7 +345,7 @@ jobs:
       - name: Linux sandbox
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y bubblewrap
+          bash tools/ci/apt-install.sh bubblewrap
           bash tools/e2e-web/provision-linux-sandbox.sh
       - name: prepare Windows native headers
         if: runner.os == 'Windows'

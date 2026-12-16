@@ -87,7 +87,7 @@ const TARGETS: Array<{
     out: 'gen/ts/session-v1.ts',
     module: 'SessionV1',
     imports: [
-      { from: 'schema/model.json', defs: ['ModelSettings', 'ThinkingLevel'] },
+      { from: 'schema/model.json', defs: ['ModelSettings', 'ThinkingLevel', 'ToolSchema'] },
       { from: 'schema/agnes-v1.json', defs: ['SystemPromptConfig'] },
       { from: 'schema/context-pipeline.json', defs: ['ResultPolicy', 'ContextPipelinePins'] },
     ],
@@ -275,7 +275,15 @@ const TARGETS: Array<{
       // retyping the seven-value set a second time.
       {
         from: 'schema/model.json',
-        defs: ['SlotName', 'ThinkingLevel', 'ModelSettings', 'ModelInputLimits', 'ModelCost', 'TokenCounts'],
+        defs: [
+          'SlotName',
+          'ThinkingLevel',
+          'ModelSettings',
+          'ModelInputLimits',
+          'ModelCost',
+          'TokenCounts',
+          'AiErrorCode',
+        ],
       },
     ],
   },

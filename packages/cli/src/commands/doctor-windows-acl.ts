@@ -86,10 +86,10 @@ export async function doctorWindowsAcl(
     const replaced = await maintenance.replacedWorkspaces(root)
     if (!opts.repair && !opts.confirmReplaced) {
       detail.push(...reportLines(inspected))
-      if (inspected.state !== 'unavailable') detail.push(SIDE_EFFECTS)
+      if (inspected.state === 'active' || inspected.state === 'needs-attention') detail.push(SIDE_EFFECTS)
       if (replaced.length > 0)
         detail.push(`sessions whose workspace directory was replaced: ${replaced.join(', ')}`)
-      if (inspected.state !== 'unavailable')
+      if (inspected.repairable)
         detail.push(
           `run agh doctor windows-acl --cwd ${root} --repair to remove AGH's own permission changes here when no session uses them (a session's next command grants them again); it does not elevate`,
         )
@@ -97,7 +97,12 @@ export async function doctorWindowsAcl(
         detail.push(
           `check the directory now at ${root}, then run agh doctor windows-acl confirm-replaced --cwd ${root} to trust it for the sessions listed above`,
         )
-      const status = inspected.state === 'needs-attention' ? 'fail' : replaced.length > 0 ? 'warn' : 'ok'
+      const status =
+        inspected.state === 'needs-attention'
+          ? 'fail'
+          : (inspected.state === 'revoked' && inspected.issues.length > 0) || replaced.length > 0
+            ? 'warn'
+            : 'ok'
       return done(
         { name: 'windows-acl', status, detail },
         { root, inspected, needsAttention: attention(inspected), replacedSessions: replaced },

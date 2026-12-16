@@ -36,10 +36,10 @@ function turnStart(nodes: readonly SurfaceNode[], from: number): number {
   return -1
 }
 
-function onlyPriorSummary(nodes: readonly SurfaceNode[], end: number, keepActiveTurn: boolean): boolean {
+function onlyPriorSummary(nodes: readonly SurfaceNode[], end: number): boolean {
   if (nodes[0]?.type !== 'summary') return false
   if (end === 0) return true
-  return keepActiveTurn && nodes.slice(1, end + 1).every(isRuntimeNote)
+  return nodes.slice(1, end + 1).every(isRuntimeNote)
 }
 
 function hasClosedTurnCut(nodes: readonly SurfaceNode[], active: number): boolean {
@@ -47,7 +47,7 @@ function hasClosedTurnCut(nodes: readonly SurfaceNode[], active: number): boolea
   for (let i = 0; i < active; i++) {
     const node = nodes[i] as SurfaceNode
     if (node.pinned === true) break
-    if (onlyPriorSummary(nodes, i, true)) continue
+    if (onlyPriorSummary(nodes, i)) continue
     const next = nodes[i + 1]
     if (next && isCutPoint(next) && pairClosed(nodes, 0, i)) return true
   }
@@ -174,7 +174,7 @@ export function chooseCut(
     cut <= 0 ||
     nodes[0]?.type === 'tool/result' ||
     nodes.slice(0, cut).some((node) => node.pinned) ||
-    onlyPriorSummary(nodes, cut - 1, keepActiveTurn)
+    onlyPriorSummary(nodes, cut - 1)
   ) {
     if (keepActiveTurn && !hasClosedTurnCut(nodes, active)) return chooseIntraTurnCut(nodes, active, rawCut)
     return null
@@ -186,7 +186,7 @@ export function chooseCut(
   const start = turnStart(nodes, cut)
   if (
     start > 0 &&
-    !onlyPriorSummary(nodes, start - 1, false) &&
+    !onlyPriorSummary(nodes, start - 1) &&
     pairClosed(nodes, 0, start - 1) &&
     pairClosed(nodes, start, cut - 1)
   )

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { AGH_DIR, SESSION_VERSION_CODES } from '@agnes/protocol'
-import { startProviderFixture } from '../acceptance/provider-fixture.js'
+import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { expect, test } from './fixtures.js'
 import { preparePresentationRecovery } from './presentation-recovery.js'
 import { accessible, translated } from './quality.js'
@@ -391,8 +391,7 @@ test('streaming follows the bottom, preserves a reading position and resumes fro
     following = gate(),
     finished = gate()
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]?.id
-  if (!model) throw new Error('The installed provider must declare a fixture model')
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture(
     'Synthetic auxiliary reply',
     undefined,
@@ -517,9 +516,7 @@ test('fresh first run, keyless demo, SDK account save and credential persistence
   expect(JSON.stringify(await session.projectUI())).toContain('This teaching model performs no reasoning.')
   await prompt(session, 'call read {"path":"report.md"}')
   expect(JSON.stringify((await toolResult(session, 'read'))?.content)).toContain('Synthetic delivery')
-  const catalog = await client.config.test({ providerId: 'deepseek' })
-  const model = catalog.models[0]?.id
-  if (!model) throw new Error('DeepSeek must have a model in the installed catalog')
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture('E2E_SAVED_CREDENTIAL_OK', undefined, model)
   try {
     const initial = await client.config.get()
@@ -596,7 +593,7 @@ test('stored credential rejection offers account repair and recovers without res
 }, info) => {
   await preferences(page, 'en', 'light')
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]!.id
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture('CREDENTIAL_RECOVERED', undefined, model)
   try {
     const accountId = 'revoked-account'

@@ -3,6 +3,7 @@ import type { EffectHandle, EffectOutcome } from '@agnes/core-effects/effects/ef
 import { estimateRequestTokens } from '@agnes/extension-api/host'
 import type { CostLedger } from '@agnes/extension-api/seams'
 import { type InferenceEvent, type RequestBody, type Timing, validateAgainst } from '@agnes/protocol'
+import { ModelRetryAttempt } from '@agnes/protocol/gen/agnes-v1'
 import { CostLedger as CostLedgerSchema } from '@agnes/protocol/gen/session-v1'
 import { bestEffort } from '../best-effort.js'
 import { settleTreeSpend, type TreePermit, takeTreeSpend, treePermitOf } from '../child/runtime-budget.js'
@@ -20,6 +21,7 @@ import {
 } from '../step/time-limit.js'
 import { estimateTokens, interruptedInputTokens } from './model-tokens.js'
 import { type ActionRequirement, actionAnswer } from './turn/action-evidence.js'
+import { rememberMcpNames } from './turn/mcp-catalog.js'
 import { PrivateDraftSize } from './turn/private-draft.js'
 import { recordToolAvailability } from './turn/tool-availability.js'
 
@@ -349,7 +351,15 @@ export class ModelExecution {
           this.controller.abort('turn deadline reached')
         }
         this.signal.throwIfAborted()
-        return s.d.provider.infer(input.wire, options)
+        if (input.purpose === 'side-call' || input.retry === false)
+          return s.d.provider.infer(input.wire, options)
+        return s.d.provider.infer(input.wire, {
+          ...options,
+          reportRetry: (retry) => {
+            if (!this.signal.aborted && validateAgainst(ModelRetryAttempt, retry).ok)
+              void s.diag('model-retry', { effectId: input.effect.effectId, retry })
+          },
+        })
       }
       const source = await interruptible(
         Promise.resolve(
@@ -432,8 +442,15 @@ export class ModelExecution {
           }
           if (input.header)
             await s.d.log.append([
-              s.ev('request/sent', stamp, { sourceEventSeqs: [input.headerSeq, input.intentSeq] }),
+              s.ev(
+                'request/sent',
+                { ...stamp, tools: input.wire.tools },
+                {
+                  sourceEventSeqs: [input.headerSeq, input.intentSeq],
+                },
+              ),
             ])
+          rememberMcpNames(s, input.wire.tools)
           sent = true
         } else if (!sent && event.type !== 'error') throw new CoreError('E_ENVELOPE', 'missing sent')
         s.loopScope.note()

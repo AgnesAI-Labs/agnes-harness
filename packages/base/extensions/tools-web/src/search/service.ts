@@ -1,3 +1,4 @@
+import { networkInterfaces } from 'node:os'
 import type { SearchProvider, SearchResult } from '@agnes/extension-api'
 import { queryBackend } from './backends.js'
 import {
@@ -25,6 +26,7 @@ export type SearchCredentialPort = {
 
 export type SearchRuntimeOptions = {
   dataDir: string
+  interfaces?: typeof networkInterfaces
   fetchImpl?: FetchLike
   now?: () => number
   timeoutSignal?: (ms: number) => AbortSignal
@@ -59,6 +61,11 @@ async function runQueries(
   config: StoredSearchConfig,
 ): Promise<SearchResult[]> {
   const provider = resolveProvider(config, providerId)
+  if (!networkAvailable(provider.endpoint, runtime.interfaces))
+    throw new SearchProviderError(
+      'SEARCH_OFFLINE',
+      'No external network interface is available for the configured search provider.',
+    )
   const budget = Math.min(provider.timeoutMs, timeoutMs)
   if (!runtime.take(provider.id, provider.ratePerMinute, queries.length))
     throw new SearchProviderError('SEARCH_RATE_LIMITED', 'The search provider rate limit was reached.')
@@ -91,12 +98,29 @@ function readSecret(resolveSecret: (ref: string) => string | undefined, ref: str
   }
 }
 
+function networkAvailable(endpoint: string, interfaces = networkInterfaces): boolean {
+  const host = new URL(endpoint).hostname.replace(/\.$/, '')
+  if (
+    host === 'localhost' ||
+    host === '[::1]' ||
+    host.endsWith('.localhost') ||
+    /^127(?:\.\d+){3}$/.test(host)
+  )
+    return true
+  try {
+    return Object.values(interfaces()).some((addresses) => addresses?.some((address) => !address.internal))
+  } catch {
+    return true // An unavailable interface inventory is inconclusive.
+  }
+}
+
 export function createOfficialSearchProvider(
-  options: SearchRuntimeOptions & { resolveSecret(ref: string): string | undefined },
+  options: SearchRuntimeOptions & {
+    resolveSecret(ref: string): string | undefined
+  },
 ): SearchProvider {
   const runtime = createRuntime(options)
-  // The selected backend and its key, when it is ready to search; undefined otherwise.
-  const usable = () => {
+  const configured = () => {
     const loaded = readSearchConfig(options.dataDir)
     const selected = loaded.config.defaultProvider
     if (loaded.invalid || !selected) return undefined
@@ -106,9 +130,12 @@ export function createOfficialSearchProvider(
     return { config: loaded.config, provider, secret }
   }
   return {
-    ready: () => usable() !== undefined,
+    ready: () => {
+      const selected = configured()
+      return Boolean(selected && networkAvailable(selected.provider.endpoint, options.interfaces))
+    },
     async search(queries, request) {
-      const selected = usable()
+      const selected = configured()
       if (!selected)
         throw new SearchProviderError('SEARCH_NOT_CONFIGURED', 'No search provider is configured.')
       return runQueries(
@@ -136,6 +163,7 @@ export type SearchProviderStatus = {
   secretRef: string
   secretConfigured: boolean
   isDefault: boolean
+  configured: boolean
   ready: boolean
 }
 
@@ -164,6 +192,7 @@ async function storedSecret(credentials: SearchCredentialPort, ref: string): Pro
 }
 
 async function describe(
+  interfaces: typeof networkInterfaces | undefined,
   credentials: SearchCredentialPort,
   loaded: { config: StoredSearchConfig; invalid: boolean },
 ): Promise<SearchStatus> {
@@ -171,7 +200,8 @@ async function describe(
     SEARCH_PROVIDER_IDS.map(async (id) => {
       const provider = resolveProvider(loaded.config, id)
       const secretConfigured = await storedSecret(credentials, provider.secretRef)
-      const ready = providerReady(provider, provider.needsKey ? secretConfigured : true)
+      const configured = providerReady(provider, provider.needsKey ? secretConfigured : true)
+      const ready = configured && networkAvailable(provider.endpoint, interfaces)
       return {
         id,
         label: provider.label,
@@ -184,11 +214,12 @@ async function describe(
         secretRef: provider.secretRef,
         secretConfigured,
         isDefault: loaded.config.defaultProvider === id,
+        configured,
         ready,
       }
     }),
   )
-  const selected = providers.find((provider) => provider.isDefault && provider.ready)
+  const selected = providers.find((provider) => provider.isDefault && provider.configured)
   return {
     version: 1,
     configured: Boolean(selected),
@@ -245,7 +276,10 @@ export function createSearchAdmin(
     async handle(method, path, body) {
       try {
         if (path === 'search' && method === 'GET')
-          return { status: 200, body: await describe(options.credentials, readSearchConfig(options.dataDir)) }
+          return {
+            status: 200,
+            body: await describe(options.interfaces, options.credentials, readSearchConfig(options.dataDir)),
+          }
         if (path === 'search' && method === 'PUT') return await save(runtime, options, body)
         if (path === 'search/test' && method === 'POST') return await testSaved(runtime, options, body)
         return {
@@ -321,7 +355,7 @@ async function save(
   return {
     status: 200,
     body: {
-      ...(await describe(options.credentials, readSearchConfig(options.dataDir))),
+      ...(await describe(options.interfaces, options.credentials, readSearchConfig(options.dataDir))),
       ...(verify ? { verifiedProvider: input.provider.id } : {}),
     },
   }

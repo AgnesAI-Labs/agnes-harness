@@ -205,7 +205,7 @@ it.each(['structured-sync', 'structured-async'] as const)(
       const s = f.session
       expect(s.d.log.contextIdentity?.metadata.contextPipeline.summary).toBe(summary)
       expect(s.hooks.hasContextHooks?.()).toBe(true)
-      s.preset.model.contextWindow = { primary: 24000 }
+      s.preset.model.contextWindow = { primary: 26000 }
       s.preset.compaction.reserveTokens = 2000
       const signal = new AbortController().signal
       const reasons: string[] = []

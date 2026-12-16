@@ -41,6 +41,9 @@ describe('child crash restart against sqlite', () => {
       stdio: 'ignore',
       env: process.env,
     })
+    let storage: ReturnType<typeof createSqliteStorage> | undefined
+    let now = Date.now
+    const clock = () => now()
     try {
       await waitForFile(readyFile)
       const payload = JSON.parse(readFileSync(readyFile, 'utf8')) as {
@@ -54,7 +57,7 @@ describe('child crash restart against sqlite', () => {
       child.kill('SIGKILL')
       await exited
 
-      const storage = createSqliteStorage({ file: dbFile, tablesDir: join(dir, 'tables') })
+      storage = createSqliteStorage({ file: dbFile, tablesDir: join(dir, 'tables'), clock })
       expect(await storage.lookupByKey(payload.liveKey)).toMatchObject({
         childKey: payload.liveKey,
         cwd: '/w',
@@ -106,14 +109,24 @@ describe('child crash restart against sqlite', () => {
           error: () => undefined,
         },
         timers: noTimers,
-        clock: () => Date.now(),
+        clock,
       })
-      const parent = await k.session('parent', {
-        actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
-        resolvedProfileHash: 'h1',
-        cwd: '/w',
-        writerRunId: 'r1',
-      })
+      const openParent = () =>
+        k.session('parent', {
+          actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+          resolvedProfileHash: 'h1',
+          cwd: '/w',
+          writerRunId: 'r1',
+        })
+      if (process.platform === 'win32') {
+        // Without a boot-scoped writer identity, recovery waits for the recorded leases to expire.
+        await expect(openParent()).rejects.toMatchObject({ code: 'E_WRITER_LEASE' })
+        const claims = storage.crashReclaim.listExpired(Number.MAX_SAFE_INTEGER)
+        expect(claims).not.toHaveLength(0)
+        const afterExpiry = Math.max(...claims.map((claim) => claim.until)) + 1
+        now = () => afterExpiry
+      }
+      const parent = await openParent()
       await expect(parent.d.children.inspect?.(payload.liveKey)).resolves.toMatchObject({
         state: 'running',
       })
@@ -137,6 +150,7 @@ describe('child crash restart against sqlite', () => {
       await k.close()
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      await storage?.close()
     }
   }, 20_000)
 })

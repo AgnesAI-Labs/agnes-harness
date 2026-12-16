@@ -225,6 +225,54 @@ it('dismisses the menu when content scrolls away or the mouse pointer leaves', a
   key(document.activeElement!, 'Escape')
   await closed()
 })
+it('opening a menu inside a scrolled container neither scrolls it nor dismisses itself', async () => {
+  // A browser scrolls each scrolled ancestor toward a newly focused element unless told not to, and
+  // reports the scroll on the next frame. antd first mounts the popup at an off-screen parking spot,
+  // so a scrolling focus there moves the anchor and the menu's scroll dismissal closes it at once.
+  let top = 100
+  const native = HTMLElement.prototype.focus
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
+    this: HTMLElement,
+    options?: FocusOptions,
+  ) {
+    native.call(this, options)
+    if (options?.preventScroll || !this.closest('.agh-menu-popup')) return
+    top = 0
+    requestAnimationFrame(() => document.dispatchEvent(new Event('scroll')))
+  })
+  cleanups.push(() => focus.mockRestore())
+  // The second menu is a list whose actions are all disabled, as while it reloads: focus goes to the menu.
+  for (const disabled of [false, true]) {
+    top = 100
+    const host = render(
+      createElement(Menu, {
+        label: 'Actions',
+        trigger: createElement(Button, null, 'More'),
+        items: [
+          { id: 'rename', label: 'Rename', disabled, onSelect: () => {} },
+          { id: 'delete', label: 'Delete', danger: true, disabled, onSelect: () => {} },
+        ],
+      }),
+    )
+    const anchor = host.querySelector<HTMLElement>('.agh-menu-anchor')!
+    vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => new DOMRect(10, top, 40, 20))
+    const trigger = host.querySelector('button')!
+    pointer(trigger, 'pointerdown')
+    trigger.click()
+    await vi.waitFor(() =>
+      expect(
+        disabled ? document.activeElement?.getAttribute('role') : document.activeElement?.textContent,
+      ).toBe(disabled ? 'menu' : 'Rename'),
+    )
+    await new Promise((done) => setTimeout(done, 250))
+    expect(top).toBe(100)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    key(document.activeElement!, 'Escape')
+    await vi.waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'))
+    for (const cleanup of cleanups.splice(1)) cleanup()
+    document.body.replaceChildren()
+  }
+})
 it('a context-menu trigger clicked and left by the mouse keeps focus where the user moved it', async () => {
   let launched = 0
   const host = render(

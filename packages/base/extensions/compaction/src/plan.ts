@@ -22,8 +22,12 @@ export function buildCompactionPlan(
   let cut = chooseCut(surface, keepRecentTokens, !!conversation, opening)
   // The tail target can land inside the first completed turn, leaving only a prior
   // summary or nothing to compact. Core checks the exact cost before any dispatch.
-  if (!cut && opening !== undefined && payload.reason !== 'requested')
-    cut = chooseCut(surface, 0, true, opening)
+  if (
+    !cut &&
+    (opening !== undefined || payload.summaryLanguageFor !== undefined) &&
+    payload.reason !== 'requested'
+  )
+    cut = chooseCut(surface, 0, !!conversation, opening)
   if (!cut) return null
 
   const prevSeq =

@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { startProviderFixture } from '../acceptance/provider-fixture.js'
+import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { firstRunSnapshots } from './first-run-snapshots.js'
 import { expect, test } from './fixtures.js'
 import { accessible, screen, translated } from './quality.js'
@@ -53,9 +53,7 @@ for (const locale of ['en', 'zh-CN']) {
       await expect(page.locator('#account-dialog[open]')).toHaveCount(0)
       await quality('setup-add-account')
       const client = await runtime.connect()
-      const catalog = (await client.config.test({ providerId: 'deepseek' })).models
-      const model = catalog[0]?.id
-      if (!model) throw new Error('The provider catalog must declare a fixture model')
+      const model = FIXTURE_MODEL
       const provider = await startProviderFixture('FIRST_TASK_COMPLETED', undefined, model)
       try {
         await connection.locator('#config-provider-trigger').click()

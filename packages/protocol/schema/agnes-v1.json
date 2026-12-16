@@ -5304,6 +5304,24 @@
         }
       }
     },
+    "ModelRetryAttempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempt", "maxRetries", "delayMs", "code"],
+      "properties": {
+        "attempt": { "type": "integer", "minimum": 1 },
+        "maxRetries": { "type": "integer", "minimum": 1 },
+        "delayMs": { "type": "integer", "minimum": 0 },
+        "code": { "$ref": "model.json#/$defs/AiErrorCode" },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "message": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Screened provider error JSON as received from the SDK, or a short rate limit notice."
+        },
+        "requestId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" }
+      }
+    },
     "UITurn": {
       "type": "object",
       "additionalProperties": false,
@@ -5372,6 +5390,26 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "modelRetries": {
+          "type": "array",
+          "description": "Retries grouped by inference effect in ledger order. retryAt is the last scheduled retry time in Unix milliseconds.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["seq", "effectId", "retryAt", "attempts"],
+            "properties": {
+              "seq": { "type": "integer", "minimum": 1 },
+              "effectId": { "type": "string" },
+              "retryAt": { "type": "number" },
+              "attempts": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "$ref": "#/$defs/ModelRetryAttempt" }
+              },
+              "outcome": { "enum": ["ok", "error", "aborted", "unknown"] }
+            }
           }
         },
         "argumentRecovery": {

@@ -97,8 +97,8 @@ export type RowExtensionApiInput = {
   attach(kind: 'tool' | 'hook' | 'provider', name: string, create: (ports: KernelPorts) => Disposer): Disposer
   /** The kernel ports, or undefined while the Host is still assembling. */
   ports(): KernelPorts | undefined
-  /** True when a tool name belongs to a builtin extension this row does not replace. */
-  reservedTool(name: string): boolean
+  /** The reserving builtin owner, or a boolean from older hosts. */
+  reservedTool(name: string): boolean | string
   info: ExtensionContext['info']
   /** Plugin package's private directory, created on first read of `info.stateDir`. */
   stateDir?: () => string
@@ -119,6 +119,15 @@ export type RowExtensionApi = Readonly<{
   events: ExtensionAPI['events']
   sessionWork: import('@agnes/extension-api').PluginSessionWorkPort
 }>
+
+export function reservedToolError(name: string, source: string, owner: string | true): ExtensionError {
+  const retained = typeof owner === 'string' ? owner : 'a builtin extension'
+  return new ExtensionError(
+    'E_CAPABILITY_UNDECLARED',
+    `Tool ${name} from ${source} rejected; the name is reserved for ${retained}.`,
+    { extId: source },
+  )
+}
 
 export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionApi {
   const { source, lease, signal } = input
@@ -278,7 +287,8 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
             invalidToolMessage(copy.name, [SAFE_REPLAY_NEEDS_READ_ONLY]),
             { extId: source },
           )
-        if (input.reservedTool(copy.name)) refuse('tool name is reserved for a builtin extension')
+        const owner = input.reservedTool(copy.name)
+        if (owner) throw reservedToolError(copy.name, source, owner)
         if (!lease.allows('toolPrefix', copy.name)) refuse('tool outside lease scope')
         const execute = copy.execute.bind(copy)
         return input.attach('tool', copy.name, (ports) => {

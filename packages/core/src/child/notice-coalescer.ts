@@ -5,6 +5,7 @@ import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import type { JsonValue, SystemInput } from '@agnes/protocol'
 import type { SessionImpl } from '../step/session.js'
+import { sessionUnattended } from '../step/turn-restore.js'
 import { compactChildHandoff } from './child-prompt-budget.js'
 import { type BatchChildEntry, buildCompletionBatch, childResultCollected } from './collected-result.js'
 import {
@@ -26,6 +27,7 @@ export function pollWaitMetadata(consecutivePolls: number) {
 }
 
 type Notice = Awaited<ReturnType<typeof childCompletionInput>> & {
+  admissionSeq?: number
   childKey: string
   omitClosingText?: boolean
   uncertainEffects?: readonly { toolName: string; argsHash: string; effectId: string }[]
@@ -91,7 +93,10 @@ function childData(entry: Notice): BatchChildEntry {
   if (entry.omitClosingText) {
     delete data.truncated
     data.omitClosingText = true
-  } else if (typeof result === 'string') data.handoff = compactChildHandoff(result)
+  } else if (typeof result === 'string') {
+    // The unattended notice already carries the bounded, identity-bound handoff.
+    data.handoff = entry.handoffOnly ? result : compactChildHandoff(result)
+  }
   if (entry.uncertainEffects?.length)
     data.uncertainEffects = entry.uncertainEffects.map(({ toolName, argsHash, effectId }) => ({
       toolName,
@@ -145,6 +150,22 @@ async function undelivered(parent: SessionImpl, entries: Notice[]) {
 }
 
 async function deliverBatch(parent: SessionImpl, epoch: AbortSignal, entries: Notice[]) {
+  const trigger = parent.op()?.meta.triggerSeq
+  if (trigger !== undefined && sessionUnattended(parent)) {
+    // A newer prompt may already be running when older siblings finish. Its stop gate
+    // can only join this turn's notifications; keep the two durable capsules separate.
+    const current = entries.filter(
+      (entry) => entry.admissionSeq !== undefined && entry.admissionSeq >= trigger,
+    )
+    if (current.length && current.length < entries.length) {
+      await enqueueBatch(parent, epoch, current)
+      entries = entries.filter((entry) => !current.includes(entry))
+    }
+  }
+  return enqueueBatch(parent, epoch, entries)
+}
+
+async function enqueueBatch(parent: SessionImpl, epoch: AbortSignal, entries: Notice[]) {
   while (entries.length && !epoch.aborted && !parent.closingOrClosed) {
     const one = entries.length === 1 ? entries[0] : undefined
     const system =
@@ -226,5 +247,14 @@ export async function deliverCoalescedChildCompletion(
     peers.every(
       (peer) => !isBackgroundChild(parent, peer) || peer.state === 'idle' || isTerminalChildState(peer.state),
     )
-  await queue.enqueue(owner, { ...options, ...notice, childKey: record.childKey }, idle)
+  await queue.enqueue(
+    owner,
+    {
+      ...options,
+      ...notice,
+      childKey: record.childKey,
+      ...(record.admissionSeq === undefined ? {} : { admissionSeq: record.admissionSeq }),
+    },
+    idle,
+  )
 }

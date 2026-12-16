@@ -1216,7 +1216,7 @@ describe
           const status = f.a.extensionStatus().find((entry) => entry.id === 'agnes/hooks-runner')
           const allowed = hooksDeployment === 'workspace' || hooksDeployment === 'data'
           expect(status).toMatchObject({ loaded: true })
-          expect(f.a.kernel.hooks.snapshot().entries('tool_call')).toHaveLength(1)
+          expect(f.a.kernel.hooks.snapshot('agnes/hooks-runner').entries('tool_call')).toHaveLength(1)
           const marker = join(f.workspace, 'assembly-hook.json')
           expect(existsSync(marker)).toBe(false)
           const verdict = await toolCallVerdict(f)

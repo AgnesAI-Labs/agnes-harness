@@ -253,7 +253,8 @@ for (const locale of ['en', 'zh-CN'] as const) {
     await chooseWorkspace(page, runtime, locale)
     await settings(page, locale)
     await section(page, 'skills')
-    const list = page.locator('.plugins-page-resources .plugin-list')
+    // Plugin tabs keep visited panels mounted and hidden; read the list from the visible one.
+    const list = page.locator('[data-plugin-tab]:not([hidden]) .plugins-page-resources .plugin-list')
     await expect(page.getByTestId('skill-new')).toBeVisible()
     await page.getByTestId('plugins-tab-review').click()
     await expect(page.getByTestId('plugin-candidates')).toBeVisible()
@@ -262,7 +263,9 @@ for (const locale of ['en', 'zh-CN'] as const) {
       .getByRole('radio', { name: locale === 'en' ? 'Feedback' : '反馈记录', exact: true })
       .check()
     await expect(page.getByTestId('feedback-admin')).toBeVisible()
+    // Returning to Skills reopens its default market segment; the search below filters installed skills.
     await page.getByTestId('plugins-tab-skills').click()
+    await page.getByTestId('skills-segment-installed').click()
     await list.locator('#skill-search').fill('no-such-skill')
     await expect(
       list.getByRole('heading', {

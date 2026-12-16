@@ -83,3 +83,46 @@ it('disables saving and retrying until the current workspace has finished loadin
   expect(host.querySelector<HTMLTextAreaElement>('textarea')?.disabled).toBe(false)
   expect(host.querySelector<HTMLButtonElement>('[data-testid="skill-scan-retry"]')?.disabled).toBe(false)
 })
+it('keeps MCP creation available while a package change re-syncs a list it has already read', async () => {
+  controller.waitForScope = undefined
+  const actionsHost = document.body.appendChild(document.createElement('div'))
+  const host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+  const render = (packageRevision: unknown) =>
+    act(async () =>
+      root?.render(
+        createElement(ResourcesTab, {
+          tab: 'mcp',
+          workspaceId: undefined,
+          canSave: true,
+          actionsHost,
+          packageRevision,
+          packageName: () => undefined,
+          t: (key) => key,
+        }),
+      ),
+    )
+  const disabled = () => [
+    host.querySelector<HTMLButtonElement>('[data-testid="mcp-create"]')?.disabled,
+    actionsHost.querySelector<HTMLButtonElement>('[data-testid="mcp-actions"]')?.disabled,
+  ]
+  await render([])
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  expect(disabled()).toEqual([false, false])
+  let finish!: () => void
+  controller.waitForScope = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  // The plugins view publishes a new package list. A click on either control must not be dropped
+  // while the MCP list, already read, re-syncs in the background.
+  await render([])
+  expect(disabled()).toEqual([false, false])
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  expect(disabled()).toEqual([false, false])
+  await act(async () => finish())
+  expect(disabled()).toEqual([false, false])
+})

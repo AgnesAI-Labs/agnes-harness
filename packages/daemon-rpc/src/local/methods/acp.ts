@@ -414,8 +414,10 @@ export function throwSessionOpenRpcError(error: unknown, sessionId = ''): never 
     )?.[0] ?? (e?.code === 'E_LEDGER_INTEGRITY' ? 'corrupt' : undefined)
   if (versionIssue) {
     const detail = (e as { detail?: { sessionKey?: unknown; ledgerPath?: unknown; cause?: unknown } }).detail
+    const cause = typeof detail?.cause === 'string' ? detail.cause : undefined
     const notice = sessionVersionNotice(versionIssue, {
       sessionId: typeof detail?.sessionKey === 'string' ? detail.sessionKey : sessionId,
+      ...(cause ? { cause } : {}),
       ...(typeof detail?.ledgerPath === 'string' ? { ledgerPath: detail.ledgerPath } : {}),
       repinnable: versionIssue === 'older',
     })
@@ -424,7 +426,7 @@ export function throwSessionOpenRpcError(error: unknown, sessionId = ''): never 
       issue: notice.issue,
       actions: notice.actions,
       localized: notice.message,
-      ...(typeof detail?.cause === 'string' ? { reason: detail.cause } : {}),
+      ...(cause ? { reason: cause } : {}),
     })
   }
   if (e?.code === 'E_SEAM_INIT') {
@@ -692,6 +694,9 @@ export function registerAcp(
     // then offers no tool that waits on a person. Per prompt, because the same session may be
     // resumed in the TUI or Web later and is attended again there.
     const unattended = pocket(params).unattended
+    const clarificationCallback = pocket(params).clarificationCallback
+    if (clarificationCallback !== undefined && (unattended !== true || clarificationCallback !== true))
+      throw rpcError('INVALID_PARAMS', { reason: 'invalid headless clarification capability' })
     if (unattended !== undefined && typeof unattended !== 'boolean')
       throw rpcError('INVALID_PARAMS', { reason: 'invalid unattended flag' })
     const { unattendedApproval, wrapUpOnMaxSteps, hardTimeLimit } = pocket(params)
@@ -744,7 +749,9 @@ export function registerAcp(
             content,
             actor: unattended
               ? unattendedActor(
-                  actor,
+                  clarificationCallback
+                    ? { ...actor, attrs: { ...actor.attrs, clarificationCallback: 'available' } }
+                    : actor,
                   unattendedApproval === 'notify' || unattendedApproval === 'refuse'
                     ? unattendedApproval
                     : undefined,

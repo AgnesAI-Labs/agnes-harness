@@ -1,5 +1,5 @@
 import type { Event } from '@agnes/core-common/types'
-import { validateAgainst } from '@agnes/protocol'
+import { UI_PROJECTION_DEFAULT_MAX_BYTES, validateAgainst } from '@agnes/protocol'
 import { UITimeline } from '@agnes/protocol/gen/agnes-v1'
 import { expect, it } from 'vitest'
 import { projectUI } from '../src/project/ui.js'
@@ -62,6 +62,35 @@ function toolTurn(args: Record<string, string>, result: string, name = 'shell', 
     event('turn/end', { reason: 'completed', lastAssistantSeq: null }),
   ]
 }
+
+it('fits repeated model failures in a default page without dropping attempts or changing the ledger', async () => {
+  const event = builder()
+  const events = [event('turn/start', { turn: 1, trigger: 'prompt' })]
+  const message = JSON.stringify({ message: '请求过于频繁。'.repeat(435) })
+  for (let i = 0; i < 6; i++) {
+    const effectId = `model-${i}`
+    events.push(event('effect/intent', { effectId }))
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      const retry = { attempt, maxRetries: 5, delayMs: 500, code: 'RATE_LIMIT', status: 429, message }
+      events.push(event('x/core/model-retry', { effectId, retry }))
+    }
+    events.push(event('effect/settled', { effectId, outcome: 'ok' }))
+  }
+  events.push(event('turn/end', { reason: 'completed' }))
+  const timeline = await projectUI(events, { sessionKey: 'bounds' })
+  const groups = timeline.turns[0]?.modelRetries ?? []
+  expect(Buffer.byteLength(JSON.stringify(timeline))).toBeLessThan(UI_PROJECTION_DEFAULT_MAX_BYTES)
+  expect(groups).toHaveLength(6)
+  for (const group of groups) {
+    expect(group.outcome).toBe('ok')
+    expect(group.attempts.map((retry) => retry.attempt)).toEqual([1, 2, 3, 4, 5])
+  }
+  expect(groups[0]?.attempts[0]).toMatchObject({ status: 429, delayMs: 500, code: 'RATE_LIMIT' })
+  expect(groups[0]?.attempts[0]).not.toHaveProperty('message')
+  expect(groups.at(-1)?.attempts.at(-1)?.message).toBe(message)
+  expect(events[2]?.data).toMatchObject({ retry: { message } })
+  expectPublishable(timeline)
+})
 
 it('keeps tool previews of astral characters within the published limits', async () => {
   const events = toolTurn({ cmd: EMOJI.repeat(1100) }, EMOJI.repeat(3000))

@@ -253,6 +253,7 @@ export async function* runInference(
     toolNames: opts.toolNames,
     ...(opts.inputTokens === undefined ? {} : { inputTokens: opts.inputTokens }),
     ...(opts.retry === false ? { retry: false as const } : {}),
+    ...(opts.reportRetry ? { reportRetry: opts.reportRetry } : {}),
     sessionKey: req.sessionKey,
     timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT,
   }

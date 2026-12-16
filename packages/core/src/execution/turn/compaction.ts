@@ -689,8 +689,10 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
     if (keep !== undefined) upper = p.surface.findIndex((n) => n.seq === keep) - 1
   }
   // Shortening leaves more of the old tail in the primary window. If even
-  // the measured minimum cannot fit, try the nearest later completed boundary.
-  if (failure.detail?.recovery === 'primary-window' && through > end) {
+  // the measured minimum cannot fit (or saves no tokens), try the nearest later completed boundary.
+  const needsLonger = (error: CoreError) =>
+    error.detail?.recovery === 'primary-window' || error.detail?.cut === 'longer'
+  if (needsLonger(failure) && through > end) {
     let probes = 1
     for (const i of expansionStops(p, from, end, through, intraTurn, completedEnds())) {
       if (probes >= 32) break
@@ -701,7 +703,7 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
         return await (probes + 2 <= 32 ? withinOffer(next, i) : prepare(next))
       } catch (error) {
         if (!expected(error)) throw error
-        if (error.detail?.recovery !== 'primary-window') break
+        if (!needsLonger(error)) break
       }
     }
   }

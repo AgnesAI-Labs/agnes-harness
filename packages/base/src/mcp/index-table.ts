@@ -1,6 +1,6 @@
 import type { PersistenceMetadataNamespace } from '@agnes/extension-api'
 
-export type ToolIndexRow = { name: string; description: string; schema: string }
+export type ToolIndexRow = { name: string; description: string; schema: string; remoteName?: string }
 export type ToolIndexHit = { name: string; score: number }
 
 export interface ToolIndex {
@@ -103,10 +103,14 @@ const scoreRows = (rows: ToolIndexRow[], query: string, limit: number): ToolInde
   return rows
     .map((row) => {
       const name = words(row.name)
+      const remoteWords = row.remoteName ? words(row.remoteName) : []
       const rawName = row.name.normalize('NFKC').toLowerCase()
+      const remote = row.remoteName?.normalize('NFKC').toLowerCase()
       const exactName = rawNames.has(rawName)
-      const exactAlias = rawName.startsWith('mcp__') && rawName.slice(5).endsWith(`__${lower}`)
-      const matchName = matchTerms(name)
+      const exactAlias =
+        (rawName.startsWith('mcp__') && rawName.slice(5).endsWith(`__${lower}`)) ||
+        (remote !== undefined && (remote === lower || rawNames.has(remote)))
+      const matchName = matchTerms(remoteWords.length ? [...name, ...remoteWords] : name)
       const matchDescription = matchTerms(words(row.description))
       const matchParameter = matchTerms(parameterWords(row.schema))
       let score = 0
@@ -120,8 +124,14 @@ const scoreRows = (rows: ToolIndexRow[], query: string, limit: number): ToolInde
         score += weight
       }
       const spelling = name.map(singular).join(' ')
+      const remoteSpelling = remoteWords.map(singular).join(' ')
       if (exactName) score += 2 * nameWeight
-      else if (exactAlias || spelling === phrase || (tokens.length > 1 && spelling.endsWith(` ${phrase}`)))
+      else if (
+        exactAlias ||
+        spelling === phrase ||
+        remoteSpelling === phrase ||
+        (tokens.length > 1 && (spelling.endsWith(` ${phrase}`) || remoteSpelling.endsWith(` ${phrase}`)))
+      )
         score += nameWeight
       return { name: row.name, score }
     })

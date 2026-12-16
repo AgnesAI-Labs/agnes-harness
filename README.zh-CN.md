@@ -19,7 +19,7 @@
 <img src="https://img.shields.io/badge/node-%E2%89%A5%2024.10-339933" alt="Node.js 24.10 及以上" />
 <img src="https://img.shields.io/badge/checks-macOS%20%C2%B7%20Linux-3b8fff" alt="持续维护的检查：macOS 与 Linux" />
 
-[快速开始](docs/guide/quickstart.zh-CN.md) · [架构](#architecture) · [写一个插件](#写一个插件) · [体验示例](docs/guide/demo.zh-CN.md) · [黑客松项目](docs/community/hackathons/README.zh-CN.md) · [完整文档](docs/README.zh-CN.md)
+[快速开始](docs/guide/quickstart.zh-CN.md) · [安装指南](docs/guide/install.zh-CN.md) · [架构](#architecture) · [写一个插件](#写一个插件) · [体验示例](docs/guide/demo.zh-CN.md) · [黑客松项目](docs/community/hackathons/README.zh-CN.md) · [完整文档](docs/README.zh-CN.md)
 
 开发者预览（pre-alpha） · [源码构建](#从源码开始) · [Apache-2.0](LICENSE)
 

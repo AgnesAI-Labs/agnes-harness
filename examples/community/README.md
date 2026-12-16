@@ -21,8 +21,8 @@ tarballs and independently built examples. Without it, artifacts are removed.
 
 For a quick author-only check, add --author-only; that explicitly skips packing
 and installing the harness. The full command needs the native build prerequisites
-in the installation guide. Registry dependencies are installed normally, so an
-initial run needs network access.
+in the [installation guide](../../docs/guide/install.md). Registry dependencies are installed
+normally, so an initial run needs network access.
 
 To work from your own copy outside the repository, install **all** tarballs in
 the printed directory, then build and test:

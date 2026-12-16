@@ -70,6 +70,20 @@ it('reads once on demand, keeps the rows on failure and does not retry by itself
   expect(inventory.getSnapshot().rows.map((item) => item.sessionId)).toEqual(['a'])
 })
 
+it('discards an in-flight list when another session starts before it returns', async () => {
+  const inventory = createSessionInventory()
+  const list = vi
+    .fn()
+    .mockResolvedValueOnce({ items: [row('a', false)] })
+    .mockResolvedValueOnce({ items: [row('new', false), row('a', false)] })
+  inventory.bind({ list, restore: vi.fn(), changed: vi.fn() })
+  const old = inventory.ensureLoaded()
+  inventory.invalidate()
+  await inventory.ensureLoaded()
+  await old
+  expect(inventory.getSnapshot().rows.map((item) => item.sessionId)).toEqual(['new', 'a'])
+})
+
 it('keeps a restored session as a live row and refreshes the paged list', async () => {
   const inventory = createSessionInventory()
   const restore = vi.fn().mockResolvedValue(undefined)

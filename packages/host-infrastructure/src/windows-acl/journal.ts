@@ -505,6 +505,11 @@ const STEP_GROUPS: readonly (readonly [
       `Stop the AGH sessions that use ${root}, inspect it again, then repair grant ${record?.grantId ?? ''}.`,
   ],
   [
+    ['refused-untouched'],
+    (root) =>
+      `Review the Windows permissions and inheritance of ${root} and the reported object before retrying.`,
+  ],
+  [
     ['changed'],
     (root) =>
       `Permissions of ${root} were changed outside AGH. Repair keeps those changes and removes only AGH's entries.`,

@@ -13,6 +13,7 @@ import {
   toolArgumentsDisabled,
 } from '../../step/tool-argument-recovery.js'
 import { checkAction } from './action-evidence.js'
+import { currentCatalogTool, missingToolMessage } from './mcp-catalog.js'
 import { toolAvailability } from './tool-availability.js'
 import { discloseRefusedCall } from './tool-disclosure.js'
 
@@ -42,7 +43,15 @@ export function checkModelToolCall(
   toolUseId: string,
 ): { refusal?: Refusal; policy?: ResolvedToolPolicyEnvelope; events: EventInput[] } {
   const def = s.turn?.snapshot.byName.get(call.name)
-  if (!def) return { refusal: { code: 'TOOL_NOT_FOUND', text: `unknown tool ${call.name}` }, events: [] }
+  if (!def) return { refusal: { code: 'TOOL_NOT_FOUND', text: missingToolMessage(s, call.name) }, events: [] }
+  if (!currentCatalogTool(s, def))
+    return {
+      refusal: {
+        code: 'TOOL_NOT_FOUND',
+        text: `MCP tool ${call.name} was retired or replaced; search the current catalog.`,
+      },
+      events: [],
+    }
   if (toolArgumentsDisabled(s, call.name))
     return {
       refusal: { code: 'TOOL_ARGS_EXHAUSTED', text: argumentFallback },

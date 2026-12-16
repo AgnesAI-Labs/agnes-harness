@@ -5,6 +5,7 @@ import { expect, type Page, test } from '@playwright/test'
 import { build } from 'esbuild'
 import { inCssLayer, readWebStyleSource, readWebUiStyleSource } from '../../../tools/web-style-source.mjs'
 import { tabsAria } from '../../../tools/web-tabs-aria.mjs'
+import { settled } from './settled.js'
 
 const root = resolve(import.meta.dirname, '../../..')
 const css = [
@@ -13,28 +14,8 @@ const css = [
   readWebUiStyleSource(resolve(root, 'packages/web-ui/src/tokens.css')),
 ].join('\n')
 
-async function settled(page: Page) {
-  await expect
-    .poll(() =>
-      page.evaluate(() => ({
-        preparing: [...document.querySelectorAll('[class]')].some((node) =>
-          [...node.classList].some((name) => /^ant-.*-(?:appear|enter|leave)-(?:prepare|start)$/.test(name)),
-        ),
-        running: document
-          .getAnimations()
-          .filter(
-            (animation) =>
-              animation.playState === 'running' &&
-              Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity),
-          ).length,
-      })),
-    )
-    .toEqual({ preparing: false, running: 0 })
-}
-
-test('narrow 5-tab hit targeting (320/360/390px), CopyableValue 44x44 touch target, and inline choice pills', async ({
-  page,
-}) => {
+// One probe page holds both tab strips, the CopyableValue pair and the inline choice pills.
+async function openHitTargetProbe(page: Page) {
   const result = await build({
     stdin: {
       loader: 'tsx',
@@ -122,9 +103,14 @@ test('narrow 5-tab hit targeting (320/360/390px), CopyableValue 44x44 touch targ
     </style></head><body><div id="fixture"></div></body></html>`,
   )
   await page.addScriptTag({ content: probeScript })
+}
 
-  // Grok P1-1 + P2-3: 320, 360, 390px en & zh-CN 5-tab single-line horizontal scroll + hit targeting, 0 doc overflow.
-  for (const width of [320, 360, 390]) {
+// Grok P1-1 + P2-3: 320, 360, 390px en & zh-CN 5-tab single-line horizontal scroll + hit targeting, 0 doc overflow.
+// Each width walks two strips through six animated tab switches (about half a second of real motion apiece on
+// macOS), so every width is its own test: as one test, the three widths took 18-21s of the 20s budget on hosted macOS.
+for (const width of [320, 360, 390]) {
+  test(`narrow 5-tab hit targeting at ${width}px`, async ({ page }) => {
+    await openHitTargetProbe(page)
     await page.setViewportSize({ width, height: 844 })
     await settled(page)
     expect(
@@ -199,7 +185,11 @@ test('narrow 5-tab hit targeting (320/360/390px), CopyableValue 44x44 touch targ
         await settled(page)
       }
     }
-  }
+  })
+}
+
+test('CopyableValue 44x44 touch target and inline choice pills', async ({ page }) => {
+  await openHitTargetProbe(page)
 
   // P2-4: CopyableValue single-line & multi-line 44x44 actual hit target at 390px without overflow or sibling overlap.
   await page.setViewportSize({ width: 390, height: 844 })

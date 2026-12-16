@@ -2,13 +2,14 @@ import { presetDefaults } from '@agnes/core-common/step/preset'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ModelRecord } from '@agnes/protocol'
 import { expect, it } from 'vitest'
+import { planPorts } from '../src/execution/turn/plan.js'
 import { Kernel } from '../src/kernel.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import { activeSessionRules } from '../src/step/session-rules.js'
 import { defaultLoops } from '../testkit/loops.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
-import { actor, noTimers, readTool, testFsOps } from './helpers/open-session.js'
+import { actor, noTimers, readTool, testFsOps, testWorkspaceInvocation } from './helpers/open-session.js'
 import { checkpointRules } from './helpers/rule-checkpoint.js'
 
 const logger = {
@@ -36,7 +37,12 @@ const model = (): ModelRecord => ({
   contract_id: null,
 })
 
-const sessionOpts = { actor, resolvedProfileHash: 'h1', cwd: '/w' }
+const sessionOpts = {
+  actor,
+  resolvedProfileHash: 'h1',
+  cwd: '/w',
+  workspaceInvocation: testWorkspaceInvocation(),
+}
 
 it('compacts a fork child over the tool results it inherited from its parent', async () => {
   const provider = fakeProvider([
@@ -78,12 +84,22 @@ it('compacts a fork child over the tool results it inherited from its parent', a
     contract: { contract_id: null, parser_version: '1' },
     preset: presetDefaults(),
     fsOps: testFsOps(),
+    hostToolDispatch: { dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }) },
     netFetch: async () => new Response(''),
     logger,
     timers: noTimers,
     clock: () => 1_757_203_200_000,
   })
-  k.tools.add(readTool(), { source: 'agnes/base', trust: 'builtin' })
+  k.tools.add(
+    readTool(async (args, ctx) => {
+      const path = (args as { path: string }).path
+      if (path === 'c.txt') return { content: [{ type: 'text', text: 'read c' }] }
+      const goal = path === 'a.txt' ? 'Draft old scope' : 'Audit current release'
+      await ctx.plan.set([{ id: 'draft', text: 'Prepare report', status: 'doing' }], { goal })
+      return { content: [{ type: 'text', text: goal }] }
+    }),
+    { source: 'agnes/base', trust: 'builtin' },
+  )
   const parent = await k.session('parent', { ...sessionOpts, writerRunId: 'r1' })
   await parent.enqueue('next-turn', { content: [{ type: 'text', text: 'Always read two files.' }], actor })
   expect((await parent.run({ until: 'turn-end', signal: signal() })).reason).toBe('completed')
@@ -152,5 +168,19 @@ it('compacts a fork child over the tool results it inherited from its parent', a
   await child.enqueue('next-turn', { content: [{ type: 'text', text: 'continue after compaction' }], actor })
   expect((await child.run({ until: 'turn-end', signal: signal() })).reason).toBe('completed')
   expect(liveNotes()).toHaveLength(1)
+  const projected = JSON.stringify(provider.requests.at(-1)?.messages)
+  const messages = provider.requests.at(-1)?.messages ?? []
+  const texts = messages.flatMap((message) =>
+    message.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])),
+  )
+  expect(texts).toContainEqual(
+    expect.stringMatching(/<untrusted[^>]+>.*Audit current release.*Prepare report.*<\/untrusted/),
+  )
+  expect(projected).not.toContain('Draft old scope')
+  await child.enqueue('next-turn', { content: [{ type: 'text', text: 'clear plan' }], actor })
+  await child.acceptInput()
+  await planPorts(child).appendPlan([], { revoked: true })
+  await child.run({ until: 'turn-end', signal: signal() })
+  expect(JSON.stringify(provider.requests.at(-1)?.messages)).not.toContain('Audit current release')
   await k.close()
 })

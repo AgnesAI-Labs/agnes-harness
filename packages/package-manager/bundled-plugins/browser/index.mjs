@@ -16,6 +16,24 @@ async function browserEffect(runtime, work) {
   }
 }
 
+// Keep the existing tool during a launch, and withdraw it after a terminal runtime failure.
+export function watchBrowserTool(runtime, register) {
+  let dispose
+  const sync = () => {
+    if (runtime.enabled && runtime.state === 'ready' && !dispose) dispose = register()
+    else if ((!runtime.enabled || runtime.state === 'failed' || runtime.state === 'stopped') && dispose) {
+      dispose()
+      dispose = undefined
+    }
+  }
+  runtime.listeners.add(sync)
+  sync()
+  return () => {
+    runtime.listeners.delete(sync)
+    dispose?.()
+  }
+}
+
 export const main = {
   inject: ['tools', 'hooks', 'services', 'profileRuntime'],
   apply(ctx) {
@@ -30,14 +48,17 @@ export const main = {
           assertCurrent: init.assertCurrent,
           protectedOrigins: process.env.AGNES_WEB_ORIGIN ? [process.env.AGNES_WEB_ORIGIN] : [],
         })
+        let stopWatching
         init.onShutdown(async () => {
+          stopWatching?.()
           // Preparation keeps its install lock until cancellation cleanup has finished.
           await Promise.all([launcher.cancel(), runtime.close()])
           return { state: 'settled' }
         })
-        await launcher.check(runtime)
+        await launcher.check(runtime, { forLaunch: true })
         init.assertCurrent()
         if (runtime.state === 'stopped') launcher.prepare(runtime)
+        stopWatching = watchBrowserTool(runtime, () => ctx.tools.register(browserTool))
         init.ready()
         return runtime
       },
@@ -127,7 +148,7 @@ export const main = {
         await (await resource.get()).closeSession(context.session.key)
       } catch {}
     })
-    ctx.tools.register({
+    const browserTool = {
       name: 'browser',
       description:
         "An optional background browser, sharing the SAME page with the workbench. Choose suitable tools for the task; always respect the user's specified browser or tool. It does not open a desktop window or expand the panel. Start local projects with shell/Jobs and open the actual URL. For open, pass a website as url, or use path for a workspace file. url also accepts workspace paths or file URLs. previewRoot optionally selects the permitted asset directory within the workspace. Browser-native files use their content types; unsupported formats are reported. status/tabs list pages; inspect returns a hierarchical snapshot, current refs and pageEpoch. Optional query searches literal text case-insensitively with ancestor context; ref plus pageEpoch reads only that region; depth (0–20) limits relative levels. Use cursor for more snapshot nodes and scopeRef for continued local reads; every inspect invalidates earlier refs. hover/drag (targetRef)/select (values) operate current refs. upload accepts path and requires explicit file consent. dialog binds exact type/message and accept/dismiss response to one action; screenshot returns an image; events reads console/network errors. Use another tab when the user is working. Never silently switch a specified browser or replay uncertain actions.",
@@ -196,6 +217,6 @@ export const main = {
           }
         }
       },
-    })
+    }
   },
 }

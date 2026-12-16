@@ -25,6 +25,8 @@ export type SessionVersionFacts = Readonly<{
   ledgerPath?: string
   /** What no longer matches, in plain words (build changed, provider gone, snapshot missing). */
   reason?: string
+  /** Stable cause, when known. An unavailable runtime does not establish the session's age. */
+  cause?: string
   /** True when an administrator can switch the session to the current version. */
   repinnable?: boolean
 }>
@@ -62,16 +64,24 @@ export function sessionVersionNotice(
         'zh-CN': `你的这个会话由更新版本的 AGH 写入${reasonZh}，当前版本无法继续它。请升级 AGH 后再继续；你仍然可以查看它。${where(facts, true)}没有任何内容被改动。`,
       },
     }
-  if (issue === 'older')
+  if (issue === 'older') {
+    const olderFormat = facts.cause === 'E_FORMAT_OLDER'
+    const en = olderFormat
+      ? `This session uses an older format${reasonEn} that this version of AGH cannot open.`
+      : `The runtime required by this session is unavailable${reasonEn}.`
+    const zh = olderFormat
+      ? `你的这个会话使用较旧格式${reasonZh}，当前 AGH 版本无法继续。`
+      : `此会话所需的运行环境不可用${reasonZh}。`
     return {
       code: SESSION_VERSION_CODES.older,
       issue,
       actions: facts.repinnable ? ['new-session', 'repin'] : ['new-session'],
       message: {
-        en: `This session was created with an older version of AGH${reasonEn} that is no longer available, so it cannot continue here. You can still read it, or start a new session.${facts.repinnable ? ' An administrator can switch this session to the current version; that is an explicit, recorded action.' : ''} ${where(facts, false)} Nothing was changed.`,
-        'zh-CN': `你的这个会话是用较旧版本的 AGH 创建的${reasonZh}，该版本已不可用，所以无法在这里继续。你仍然可以查看它，也可以新开一个会话。${facts.repinnable ? '管理员可以把此会话切换到当前版本，这是一项明确且会被记录的操作。' : ''}${where(facts, true)}没有任何内容被改动。`,
+        en: `${en} You can still read it, or start a new session.${facts.repinnable ? ' An administrator can switch this session to the current version; that is an explicit, recorded action.' : ''} ${where(facts, false)} Nothing was changed.`,
+        'zh-CN': `${zh}你仍然可以查看它，也可以新开一个会话。${facts.repinnable ? '管理员可以把此会话切换到当前版本，这是一项明确且会被记录的操作。' : ''}${where(facts, true)}没有任何内容被改动。`,
       },
     }
+  }
   return {
     code: SESSION_VERSION_CODES.corrupt,
     issue,

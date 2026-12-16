@@ -38,6 +38,8 @@ function prepareExit(overlay: HTMLDivElement, parts: readonly HTMLElement[], scr
       for (const attribute of ['id', 'data-testid', 'name', 'form', 'data-push-arrive'])
         node.removeAttribute(attribute)
     }
+    // Cloning keeps a control's typed value; a discarded secret draft must leave with the real view.
+    for (const secret of copy.querySelectorAll<HTMLInputElement>('input[type="password"]')) secret.value = ''
     copy.style.insetInlineStart = `${box.left - origin.left}px`
     copy.style.insetBlockStart = `${box.top - origin.top}px`
     copy.style.inlineSize = `${box.width}px`

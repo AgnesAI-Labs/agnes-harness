@@ -251,6 +251,12 @@ for (const version of ['5.1', '7'] as const)
 
       it('runs the selected PowerShell and Node with literal arguments, Unicode, stdin to EOF and exit code 7', async () => {
         const session = await newSession()
+        await expect(
+          session.jobsControl({ operation: 'open', shell: 'pwsh', columns: 100, rows: 30 }),
+        ).rejects.toMatchObject({
+          data: { code: 'SANDBOX_UNAVAILABLE', reason: 'windows-conpty-unavailable' },
+        })
+        expect((await session.jobsRead()).jobs).toEqual([])
         const shell = await (
           await job(session, "[Console]::Out.Write('ps=' + $PSVersionTable.PSVersion.Major + ' 中文')")
         ).done()

@@ -250,6 +250,6 @@ function failure(error: unknown): Pick<Rows, 'issue' | 'reason'> {
 }
 
 function noticeFor(issue: SessionVersionIssue, sessionId: string, reason?: string): SessionViewNotice {
-  const notice = sessionVersionNotice(issue, { sessionId, ...(reason ? { reason } : {}) })
+  const notice = sessionVersionNotice(issue, { sessionId, ...(reason ? { cause: reason } : {}) })
   return { code: notice.code, issue, actions: [...notice.actions], localized: notice.message }
 }

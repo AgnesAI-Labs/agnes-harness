@@ -365,13 +365,9 @@ describe.skipIf(!bin || !harness)('SEA smoke', () => {
         // Restore verified bytes so subsequent daemon scope resolution can perform normal shutdown.
         rmSync(tampered)
       }
-      const children = process.platform === 'win32' ? windowsChildren(status.owner.pid) : []
       const distribution = dirname(binary)
-      const before = process.platform === 'win32' ? windowsIdentities(distribution, children) : []
-      if (process.platform === 'win32') {
-        expect(children.length).toBeGreaterThan(0)
-        expect(before.every((value) => typeof value === 'string')).toBe(true)
-      }
+      const children = process.platform === 'win32' ? windowsChildren(distribution, status.owner.pid) : []
+      if (process.platform === 'win32') expect(children.length).toBeGreaterThan(0)
       const shutdownFiles = ['owner.json', 'discovery.json', 'web-credential.json'].map((file) =>
         join(home, 'daemon', file),
       )
@@ -388,9 +384,13 @@ describe.skipIf(!bin || !harness)('SEA smoke', () => {
       expect(stopped.stdout.trim()).toBe('stopped')
       for (const file of shutdownFiles) expect(existsSync(file), `shutdown removed ${file}`).toBe(false)
       if (process.platform === 'win32') {
-        const after = windowsIdentities(distribution, [status.owner.pid, ...children])
-        expect(after[0]).toBeNull()
-        for (let index = 0; index < children.length; index++) expect(after[index + 1]).not.toBe(before[index])
+        const [owner, ...after] = windowsIdentities(distribution, [
+          status.owner.pid,
+          ...children.map((child) => child.pid),
+        ])
+        expect(owner).toBeNull()
+        for (const [index, { pid, start }] of children.entries())
+          expect(after[index], `child ${pid}`).not.toBe(start)
       }
     } finally {
       spawnSync(binary, ['daemon', 'stop'], { env, cwd: workspace, timeout: 15_000 })

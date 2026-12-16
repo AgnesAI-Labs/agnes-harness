@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
-import { expect, type Page, test } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import { build } from 'esbuild'
 import { inCssLayer, readWebStyleSource, readWebUiStyleSource } from '../../../tools/web-style-source.mjs'
 import { tabsAria } from '../../../tools/web-tabs-aria.mjs'
+import { settled } from './settled.js'
 
 const root = resolve(import.meta.dirname, '../../..')
 const css = [
@@ -13,29 +14,8 @@ const css = [
   readWebUiStyleSource(resolve(root, 'packages/web-ui/src/tokens.css')),
 ].join('\n')
 
-async function settled(page: Page) {
-  await expect
-    .poll(() =>
-      page.evaluate(() => ({
-        preparing: [...document.querySelectorAll('[class]')].some((node) =>
-          [...node.classList].some((name) => /^ant-.*-(?:appear|enter|leave)-(?:prepare|start)$/.test(name)),
-        ),
-        running: document
-          .getAnimations()
-          .filter(
-            (animation) =>
-              animation.playState === 'running' &&
-              Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity),
-          ).length,
-      })),
-    )
-    .toEqual({ preparing: false, running: 0 })
-}
-
-test('V6 R2 remediation: mobile secret touch isolation, FactList bounds LTR/RTL, 3:1 boundaries, rollback parity, drain inset focus, single contribution hairline, active search cue', async ({
-  browser,
-  page,
-}) => {
+// One probe bundle renders every V6 R2 surface; the touch pages and the desktop page both load it.
+async function remediationProbe() {
   const result = await build({
     stdin: {
       resolveDir: resolve(root, 'packages/web-ui'),
@@ -206,47 +186,47 @@ test('V6 R2 remediation: mobile secret touch isolation, FactList bounds LTR/RTL,
     format: 'iife',
     plugins: [tabsAria],
   })
-  const probeScript = result.outputFiles[0]?.text ?? ''
-  await page.setContent(
-    `<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>V6 R3</title><style>${css}
-      html, body { display: block; height: auto; min-height: 0; margin: 0; background: var(--agnes-bg-page); }
-    </style></head><body data-agnes-region="app"><div id="fixture"></div></body></html>`,
-  )
-  await page.addScriptTag({ content: probeScript })
-  await settled(page)
+  return result.outputFiles[0]?.text ?? ''
+}
 
-  // 1. [P1 #1] Real mobile Chromium touchscreen.tap across 320/360/390px, DSF 1 & 3, and integer + fractional vertical offsets:
-  // tapping all 4 inner edges of Secret input NEVER triggers Show/Hide via touch-target adjustment.
-  for (const dsf of [1, 3] as const) {
-    const touchContext = await browser.newContext({
-      viewport: { width: 320, height: 900 },
-      hasTouch: true,
-      isMobile: true,
-      deviceScaleFactor: dsf,
-    })
-    const touchPage = await touchContext.newPage()
-    try {
-      await touchPage.setContent(
-        `<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>V6 R3 Touch</title><style>${css}
-          html, body { display: block; height: auto; min-height: 0; margin: 0; background: var(--agnes-bg-page); }
-          #touch-spacer { height: 0px; }
-        </style></head><body data-agnes-region="app"><div id="touch-spacer"></div><div id="fixture"></div></body></html>`,
-      )
-      await touchPage.addScriptTag({ content: probeScript })
-      await settled(touchPage)
-      await touchPage.evaluate(() => {
-        const win = window as unknown as { __lastTapClickTarget?: string }
-        document.addEventListener(
-          'click',
-          (event) => {
-            const el = event.target instanceof Element ? event.target : null
-            win.__lastTapClickTarget =
-              el?.id || el?.closest('[data-testid]')?.getAttribute('data-testid') || el?.tagName || ''
-          },
-          true,
-        )
+// 1. [P1 #1] Real mobile Chromium touchscreen.tap across 320/360/390px, DSF 1 & 3, and integer + fractional vertical offsets:
+// tapping all 4 inner edges of Secret input NEVER triggers Show/Hide via touch-target adjustment.
+// Each width and device scale factor taps 32 probes (4 input/offset cases x 8 points) and is its own test: run as one
+// test with the desktop checks below, the 192 taps exceeded the 20s budget on hosted macOS.
+for (const dsf of [1, 3] as const) {
+  for (const width of [320, 360, 390]) {
+    test(`V6 R2 remediation: mobile secret touch isolation at ${width}px, DSF ${dsf}`, async ({
+      browser,
+    }) => {
+      const probeScript = await remediationProbe()
+      const touchContext = await browser.newContext({
+        viewport: { width: 320, height: 900 },
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: dsf,
       })
-      for (const width of [320, 360, 390]) {
+      const touchPage = await touchContext.newPage()
+      try {
+        await touchPage.setContent(
+          `<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>V6 R3 Touch</title><style>${css}
+            html, body { display: block; height: auto; min-height: 0; margin: 0; background: var(--agnes-bg-page); }
+            #touch-spacer { height: 0px; }
+          </style></head><body data-agnes-region="app"><div id="touch-spacer"></div><div id="fixture"></div></body></html>`,
+        )
+        await touchPage.addScriptTag({ content: probeScript })
+        await settled(touchPage)
+        await touchPage.evaluate(() => {
+          const win = window as unknown as { __lastTapClickTarget?: string }
+          document.addEventListener(
+            'click',
+            (event) => {
+              const el = event.target instanceof Element ? event.target : null
+              win.__lastTapClickTarget =
+                el?.id || el?.closest('[data-testid]')?.getAttribute('data-testid') || el?.tagName || ''
+            },
+            true,
+          )
+        })
         await touchPage.setViewportSize({ width, height: 900 })
         await touchPage.evaluate(() => {
           const spacer = document.getElementById('touch-spacer')
@@ -274,6 +254,10 @@ test('V6 R2 remediation: mobile secret touch isolation, FactList bounds LTR/RTL,
           await touchPage.evaluate((px) => {
             const spacer = document.getElementById('touch-spacer')
             if (spacer) spacer.style.height = `${px}px`
+            // Show/Hide taps scroll the page to reach the wrapped toggle. The spacer offsets are viewport
+            // positions measured from the top, so every case starts there; a partly hidden input would also be
+            // scrolled into view by mobile Chromium after fill() focuses it, moving it after its box was read.
+            window.scrollTo(0, 0)
           }, spacerPx)
           await settled(touchPage)
           const targets =
@@ -344,11 +328,24 @@ test('V6 R2 remediation: mobile secret touch isolation, FactList bounds LTR/RTL,
             }
           }
         }
+      } finally {
+        await touchContext.close()
       }
-    } finally {
-      await touchContext.close()
-    }
+    })
   }
+}
+
+test('V6 R2 remediation: FactList bounds LTR/RTL, 3:1 boundaries, rollback parity, drain inset focus, single contribution hairline, active search cue', async ({
+  page,
+}) => {
+  const probeScript = await remediationProbe()
+  await page.setContent(
+    `<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>V6 R3</title><style>${css}
+      html, body { display: block; height: auto; min-height: 0; margin: 0; background: var(--agnes-bg-page); }
+    </style></head><body data-agnes-region="app"><div id="fixture"></div></body></html>`,
+  )
+  await page.addScriptTag({ content: probeScript })
+  await settled(page)
 
   // 2. [P2 #2] Bullet-free semantic lists preserve explicit role="list" (and keep native <li> semantics under alerts).
   const listChecks = await page.evaluate(() =>

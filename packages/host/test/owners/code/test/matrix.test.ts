@@ -111,6 +111,7 @@ describe('preset matrix through the host resolver', () => {
         'find',
         'ls',
         'todo',
+        'update_plan',
         'web_fetch',
         'web_search',
         'ask_user_question',

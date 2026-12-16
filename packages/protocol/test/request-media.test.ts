@@ -81,8 +81,11 @@ const sent = {
 }
 
 describe('deterministic request media protocol', () => {
-  it('keeps request/sent structurally identical to the provider ContractStamp', () => {
-    expect(dereferenceModelSha(sessionSchema.$defs.RequestSent)).toEqual(
+  it('adds the optional ledger tool declarations to the provider ContractStamp', () => {
+    const ledger = sessionSchema.$defs.RequestSent!
+    const { tools, ...stamp } = ledger.properties as Record<string, unknown>
+    expect(tools).toEqual({ type: 'array', items: { $ref: 'model.json#/$defs/ToolSchema' } })
+    expect(dereferenceModelSha({ ...ledger, properties: stamp })).toEqual(
       dereferenceModelSha(modelSchema.$defs.ContractStamp),
     )
   })

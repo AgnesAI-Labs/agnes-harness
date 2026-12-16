@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { RECOVERY_CONTINUATION_TEXT } from '../src/supervisor/managed-input-admission.js'
 import { ownerInputNotes } from '../src/supervisor/managed-input-notes.js'
 import { inputProgress } from '../src/supervisor/managed-input-submit.js'
@@ -80,6 +80,31 @@ describe('held owner inputs', () => {
     ])
     expect(w.core.state.submits).toEqual([])
   })
+
+  it.each(['held', 'queued', 'taken'])(
+    'settles an archive that wins at submission (%s)',
+    async (inputState) => {
+      const w = world()
+      w.open('s1')
+      if (inputState === 'held') await w.busy('s1', 'k1')
+      else await w.admit('s1', 'k1')
+      vi.spyOn(w.ports.sessions, 'submitInput').mockImplementationOnce(async (sessionId) => {
+        w.core.state.archived.add(sessionId)
+        if (inputState === 'taken') w.core.take(sessionId)
+        return { state: 'archived' }
+      })
+
+      await w.engine.sweep()
+
+      expect(w.row('s1', 'k1')).toMatchObject(
+        inputState === 'taken'
+          ? { state: 'consumed', consumedTurn: 1 }
+          : { state: 'retained', reason: 'sessionArchived', submittedSeq: null },
+      )
+      expect(w.core.take('s1')).toBeUndefined()
+      expect(w.core.ran('s1', 'text of s1-k1')).toBe(inputState === 'taken' ? 1 : 0)
+    },
+  )
 
   it('waitingQuestion advances to enqueued after the question closes, on inputResult and on idle', async () => {
     const w = world()

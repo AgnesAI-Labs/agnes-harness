@@ -42,6 +42,7 @@ import {
   abortableSleep,
   abortPromise,
   observeAttempt,
+  observeRetry,
   StreamAttempt,
   StreamWatchdog,
 } from './stream-watchdog.js'
@@ -460,6 +461,7 @@ export class PiAdapter extends WireAdapter {
         if (opts.reportAttempt) await reportAttempt()
         let retryAfter: number | undefined
         let retryError: Extract<WireEvent, { type: 'error' }> | undefined
+        let retryDiagnostic: string | undefined
         let requestAuth: ModelAuth | undefined
         if (this.resolveCredential) {
           try {
@@ -756,6 +758,7 @@ export class PiAdapter extends WireAdapter {
               ) {
                 retryAfter = w.retryAfterMs ?? nextRetryDelay(attempt + 1)
                 retryError = w
+                if (next.value.type === 'error') retryDiagnostic = next.value.error.errorMessage
                 // A zero-output EOF can use the transport budget. Bound repeated discarded generation
                 // separately, including output billed by the SDK without a corresponding delta.
                 const billedIncomplete =
@@ -914,6 +917,7 @@ export class PiAdapter extends WireAdapter {
             }
             return
           }
+          observeRetry(opts, attempt, this.maxRetries, retryAfter, retryError, wire, retryDiagnostic)
         }
         watchdog.pauseFirst()
         preservePending = !!retryError

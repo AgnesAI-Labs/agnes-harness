@@ -47,7 +47,7 @@ describe('web_fetch tool', () => {
     expect(() => renderHtml('<div/>'.repeat(600), 'https://example.com')).toThrow('WEB_CONVERSION_FAILED')
   })
   it.each([200, 204, 206, 302, 403, 404, 429, 500, 503])(
-    'preserves HTTP %s response text and marks non-success as a tool error',
+    'preserves HTTP %s response text and distinguishes HTTP responses from retrieval failures',
     async (statusCode) => {
       const ctx = fakeToolContext()
       ctx.net.fetchPublic = vi.fn(async () => ({ ...result('response body', 'text'), statusCode }))
@@ -56,15 +56,21 @@ describe('web_fetch tool', () => {
       expect(JSON.stringify(output.content)).toContain('response body')
       expect(JSON.stringify(output.content).includes('non-success response')).toBe(failed)
       expect(output.details).toMatchObject({ statusCode, truncated: false })
-      expect(output.isError).toBe(failed ? true : undefined)
-      expect(output.structured).toBeUndefined()
+      expect(output.isError).toBeUndefined()
+      if (failed) expect(output.structured).toMatchObject({ statusCode, kind: 'http_response' })
+      else expect(output.structured).toBeUndefined()
     },
   )
-  it.each([false, true])('bounds source and model output even if artifacts fail: %s', async (fail) => {
+  it.each([
+    [404, false],
+    [410, false],
+    [404, true],
+  ] as const)('bounds HTTP %s output even if artifacts fail: %s', async (statusCode, fail) => {
     // The page is sized against an 8 KiB limit, so the case asks for it rather than the default.
     const ctx = fakeToolContext({ outputMaxBytes: 8192, ...(fail ? { artifactsFail: 'offline' } : {}) })
     ctx.net.fetchPublic = async () => ({
       ...result('正文'.repeat(10_000), 'text'),
+      statusCode,
       truncation: { bytes: true, decoded: false },
     })
     const output = await webFetchTool.execute({ url: 'https://example.com' }, ctx)
@@ -86,6 +92,9 @@ describe('web_fetch tool', () => {
       tail = text.slice(note.index + note[0].length)
     const ref = output.content.find((block) => block.type === 'ref')
     expect(output.structured).toEqual({
+      statusCode,
+      url: 'https://example.com/final',
+      kind: 'http_response',
       ...(fail
         ? {}
         : {
@@ -187,11 +196,14 @@ describe('web_fetch tool', () => {
   it('preserves network policy, capability denial and caller cancellation', async () => {
     const ctx = fakeToolContext()
     ctx.net.fetchPublic = async () => {
-      throw Object.assign(new Error('Destination refused'), { code: 'WEB_BLOCKED_URL' })
+      throw Object.assign(new Error('Destination refused https://example.test/?q=private-marker'), {
+        code: 'WEB_BLOCKED_URL',
+      })
     }
     expect(await webFetchTool.execute({ url: 'https://example.com' }, ctx)).toMatchObject({
       isError: true,
       structured: { code: 'WEB_BLOCKED_URL' },
+      content: [{ type: 'text', text: expect.not.stringContaining('private-marker') }],
     })
     ctx.net.fetchPublic = async () => {
       throw Object.assign(new Error('denied'), { code: 'E_CAPABILITY_UNDECLARED' })

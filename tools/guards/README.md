@@ -2,8 +2,8 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Run from the repository root through the [pinned toolchain](../../docs/maintainers/verification.md):
-`pnpm test:guards` runs all guards, including their positive and negative fixtures.
+Run `mise exec -- node tools/toolchain/run.mjs test:guards` from the repository root to check all
+guards and their positive and negative fixtures. See the [pinned toolchain guide](../../docs/maintainers/verification.md).
 
 ## Source size: three different contracts
 

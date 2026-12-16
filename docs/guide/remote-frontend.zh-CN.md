@@ -80,9 +80,18 @@ agh serve
 
 连接页按所选凭证自动查找沙箱，没有手动地址输入项。旧的 `?remote=` 链接可显式选择后端来源，需要同一浏览器已为该来源保存凭证绑定。普通直连来源形如 `https://harness.example.com:8443`。首次使用的浏览器应在支持发现服务的部署上按上述凭证流程连接。请勿在链接中填写 Key 或临时连接凭证。
 
-需要使用部署专用发现服务时，在 **A 的 daemon 环境**中将 `AGH_LLMSG_API_BASE_URL` 设为部署方提供的 HTTPS 来源，例如 `https://broker.example.com`。只填写协议、主机和可选端口，重启 A 的 daemon 后生效。此变量与 B 的模型网关基地址分别配置。显式配置无效或无法访问时，仍以该配置为准。
+未显式配置发现服务时，A 的 daemon 根据托管 Key 的前缀选择默认来源：
 
-A 的 daemon 以托管的 LLMSG Key 作为 bearer 凭证，发送请求体为 `{}` 的 `POST /llmsg/api/agh/connection`。发现服务查询已开通的沙箱，返回绑定的 HTTPS 来源和平台流量令牌。令牌只保留在 A 的 daemon 和 launcher 中，用于转发已获授权的沙箱流量。凭证被拒时检查 Key。HTTP 409 表示沙箱不可用。遇到 HTTP 429 时，等待限流解除后再连接。
+| Key | 默认发现服务来源 |
+| --- | --- |
+| 默认／旧 `agh_sk_` Key、`agh_sk_lgl_` | `https://api.llm.sg` |
+| `agh_sk_pgl_` | `https://platform-backend.agnes-ai.com` |
+| `agh_sk_pcn_` | `https://platform-backend.agnes-ai.cn` |
+| `agh_sk_lcn_` | 暂无生产默认入口；在发出 Key 前返回“云端连接服务尚未配置” |
+
+需要使用部署专用发现服务时，在 **A 的 daemon 环境**中将 `AGH_LLMSG_API_BASE_URL` 设为部署方提供的 HTTPS 来源，例如 `https://broker.example.com`。只填写协议、主机和可选端口，重启 A 的 daemon 后生效。该显式配置优先于所有 Key 前缀，包括 `agh_sk_lcn_`；与 B 的模型网关基地址分别配置。显式配置无效或无法访问时，仍以该配置为准。默认入口请求失败时也不尝试其他区域或产品的域名。
+
+A 的 daemon 以托管 Key 作为 bearer 凭证，按 Key 类型拼接连接接口路径：LLMSG（默认／旧 Key、`agh_sk_lgl_`、`agh_sk_lcn_`）使用 `/llmsg/api/agh/connection`；Platform（`agh_sk_pgl_`、`agh_sk_pcn_`）使用 `/api/agh/connection`。显式设置 `AGH_LLMSG_API_BASE_URL` 时保留用户配置的来源，路径仍遵循此规则，与域名名称无关。自动发现发送请求体为 `{}` 的 `POST` 请求。发现服务查询已开通的沙箱，返回绑定的 HTTPS 来源和平台流量令牌。令牌只保留在 A 的 daemon 和 launcher 中，用于转发已获授权的沙箱流量。凭证被拒时检查 Key。HTTP 409 表示沙箱不可用。遇到 HTTP 429 时，等待限流解除后再连接。
 
 工作台地址会保留打开的本地页面或设置，以及本地草稿选定或技能页链接指定的工作区。刷新可恢复原位置。浏览器前进和后退会打开历史地址里的本地页面或云端会话。新建云端会话后刷新，仍会停在草稿界面。即使在云端刷新后，切回本地也会恢复离开前的页面；重连同一个云端部署会恢复选中的云端会话。
 

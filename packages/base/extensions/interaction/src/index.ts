@@ -3,13 +3,14 @@ import type { ProjectionDef } from '@agnes/extension-api'
 import { readUiAnswerFact } from '@agnes/intelligent-ui-contract'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { interactionSurfaceId, renderInteractionSurface } from '../../../src/interaction-surfaces.js'
-import { type Answers, QuestionParams, type Questions, questionSurface } from './question.js'
+import { type Answers, answerSchema, QuestionParams, type Questions, questionSurface } from './question.js'
 
 type Question = {
   id: string
   toolUseId: string
   questions: Questions
   answer: Answers | null
+  context?: string
   deadline?: number
 }
 type State = {
@@ -104,7 +105,7 @@ export default defineAgnesPlugin({
         defineTool({
           name: 'ask_user_question',
           description:
-            'Ask one to four questions with single choice, multiple choice, or free text. Use present for files the user should open or download, and ui_render for tables, charts, forms or dashboards in the UI instead. The agent continues immediately by default; timeoutMs optionally waits up to a bounded deadline. Late answers arrive as new input. Options are labels; omit options for free text; label optionally names a question in a few words. The person sees the questions in the UI, so do not restate them in your reply. Responses use authenticated surface actions and the ordinary queued-input delivery path.',
+            'Ask one to four questions with single choice, multiple choice, or free text. Use present for files the user should open or download, and ui_render for tables, charts, forms or dashboards in the UI instead. A connected headless callback supplies answers directly within the deadline. In the UI the agent continues immediately by default; timeoutMs optionally waits up to a bounded deadline. Late answers arrive as new input. Options are labels; omit options for free text; label optionally names a question in a few words. The person sees the questions in the UI, so do not restate them in your reply. Responses use authenticated surface actions and the ordinary queued-input delivery path.',
           parameters: QuestionParams,
           meta: {
             isReadOnly: true,
@@ -115,7 +116,7 @@ export default defineAgnesPlugin({
             costHint: {},
             deferLoading: false,
             requiresApproval: 'never',
-            // The answer comes from a person; an unattended turn does not offer the tool at all.
+            // Core admits this tool only for an attended UI or a dedicated clarification callback.
             requiresUser: true,
           },
           async execute(args, ctx) {
@@ -127,6 +128,38 @@ export default defineAgnesPlugin({
               }
             if (new Set(args.questions.map((q) => q.id)).size !== args.questions.length)
               return { content: [{ type: 'text', text: 'question ids must be unique' }], isError: true }
+            if (ctx.session.clarificationCallback) {
+              const { questions, context } = args
+              const timeoutMs = args.timeoutMs || 60000
+              const handle = await ctx.decisions.request({
+                key: ctx.session.toolUseId,
+                purpose: 'interaction.clarify',
+                subject: { questions, timeoutMs, ...(context ? { context } : {}) },
+                prompt: questions.map((q) => q.question).join('\n'),
+                options: ['answer'],
+                responseSchema: answerSchema(questions),
+              })
+              const decision = await ctx.decisions.wait(handle, { signal: ctx.signal })
+              ctx.signal.throwIfAborted()
+              const answer =
+                decision.status === 'resolved' && !decision.snapshot.invalidation
+                  ? decision.snapshot.result
+                  : null
+              if (answer?.reason === 'answered' && answer.response.option === 'answer')
+                return {
+                  content: [{ type: 'text', text: JSON.stringify(answer.response.value) }],
+                  details: { questionId: handle.id, answers: answer.response.value },
+                }
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: 'text',
+                    text: 'The clarification callback did not supply an answer before the deadline.',
+                  },
+                ],
+              }
+            }
             const state = await read(ctx)
             const previous = state.questions.find((q) => q.toolUseId === ctx.session.toolUseId)
             if (previous?.answer)
@@ -143,6 +176,7 @@ export default defineAgnesPlugin({
                 id,
                 toolUseId: id,
                 questions: args.questions,
+                ...(args.context ? { context: args.context } : {}),
                 answer: null,
                 deadline,
               })
@@ -151,7 +185,12 @@ export default defineAgnesPlugin({
               try {
                 await renderInteractionSurface(
                   ctx,
-                  questionSurface(interactionSurfaceId(id), previous?.questions ?? args.questions, deadline),
+                  questionSurface(
+                    interactionSurfaceId(id),
+                    previous?.questions ?? args.questions,
+                    deadline,
+                    previous?.context ?? args.context,
+                  ),
                 )
                 rendered = true
               } catch {

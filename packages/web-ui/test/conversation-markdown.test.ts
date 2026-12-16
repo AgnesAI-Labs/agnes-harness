@@ -118,6 +118,16 @@ it('renders GFM blocks in body and thinking without interpreting user HTML', asy
   expect(host.querySelector('table tbody td:last-child')?.textContent).toBe('1')
   expect(host.querySelector('script')).toBeNull()
   expect(host.textContent).toContain('<script>window.pwned = true</script>')
+  await render('ALPHA\nBETA\nGAMMA\n\n```\none\ntwo\n```')
+  const lines = host.querySelector('.conversation-markdown p')
+  expect([...lines!.childNodes].map((node) => (node.nodeName === 'BR' ? '<br>' : node.textContent))).toEqual([
+    'ALPHA',
+    '<br>',
+    'BETA',
+    '<br>',
+    'GAMMA',
+  ])
+  expect(host.querySelector('pre code')?.textContent?.trim()).toBe('one\ntwo')
   await render('思考 **文本**', 'thinking', 'dark')
   expect(host.querySelector('[data-conversation-markdown="thinking"] strong')?.textContent).toBe('文本')
   expect(host.querySelector('.x-markdown-dark')).not.toBeNull()

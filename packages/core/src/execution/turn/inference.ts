@@ -28,6 +28,7 @@ import {
   prepareAction,
   publicationCheck,
 } from './action-evidence.js'
+import { currentPlanNote } from './plan.js'
 import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
 import { bindCallRows } from './request-offer.js'
 import { requestEvidenceRevision } from './tool-gate-contract.js'
@@ -95,8 +96,8 @@ import { isChildSession } from '../../step/child-session.js'
 import { modelVisibleTool, resolvedModelRecord, toolsForModel } from '../../step/model-tools.js'
 import { runSlot } from '../../step/reentry.js'
 import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step/session.js'
-import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
-import { isUnattended } from '../../step/turn-restore.js'
+import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
+import { hasClarificationCallback, isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
 import {
   beforePrimaryStep,
@@ -117,6 +118,7 @@ import {
 } from './inference-admission.js'
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
+import { currentCatalogSnapshot } from './mcp-catalog.js'
 import { surfaceProducers } from './message-producers.js'
 import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
@@ -317,7 +319,7 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language),
+          text: unattendedNote(language, hasClarificationCallback(t)),
           delivery: 'live-note',
         },
       ],
@@ -491,6 +493,15 @@ const PRIMARY: import('@agnes/extension-api').LoopRequestOptions = Object.freeze
 
 export type PreparedInferenceRequest = DeriveOutput & { stamp: ExperienceStamp | undefined }
 
+function activeRequestTools(s: SessionImpl, computerUseAllowed: boolean, tools?: readonly string[]) {
+  const selected = selectRequestTools(s, computerUseAllowed, tools)
+  const snapshot = currentCatalogSnapshot(s, selected.snapshot)
+  const disclosed =
+    snapshot === selected.snapshot
+      ? selected.disclosed
+      : selected.disclosed.filter((name) => snapshot.byName.has(name))
+  return { snapshot, disclosed }
+}
 export async function prepareInferenceRequest(
   s: SessionImpl,
   options: import('@agnes/extension-api').LoopRequestOptions = PRIMARY,
@@ -516,7 +527,7 @@ export async function prepareInferenceRequest(
     })
     return { phase: 'terminal', reason: 'budget' }
   }
-  const { snapshot, disclosed: coreTools } = selectRequestTools(s, computerUseAllowed, options.tools)
+  const { snapshot, disclosed: coreTools } = activeRequestTools(s, computerUseAllowed, options.tools)
   const ctx: OpContext = {
     session: s,
     preset: s.preset,
@@ -600,6 +611,7 @@ export async function prepareInferenceRequest(
           inlineImageModel,
         )
       : undefined
+  const planNote = currentPlanNote(s)
   let out = deriveRequest({
     history,
     ...(history && !options.messages ? { hookData: untrustedContext } : {}),
@@ -643,6 +655,7 @@ export async function prepareInferenceRequest(
     requestNotes: [
       ...(turnTime ? [{ prefix: TURN_TIME_PREFIX, text: turnTime }] : []),
       ...(location ? [location] : []),
+      ...(planNote ? [planNote] : []),
     ],
     ...(tailNote ? { tailNote } : {}),
   })
@@ -962,7 +975,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     session: s,
     preset: s.preset,
     state: op,
-    snapshot: toolsForModel(t.snapshot, s.computerUseAllowed(target)),
+    snapshot: toolsForModel(currentCatalogSnapshot(s, t.snapshot), s.computerUseAllowed(target)),
     signal: s.ac.signal,
     disclosed: out.request.tools.map((tool) => tool.name),
     model: { slot, ...target },

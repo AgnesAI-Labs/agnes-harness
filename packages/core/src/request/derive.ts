@@ -125,9 +125,9 @@ export type DeriveInput = {
    * Trusted Core notes for this request only, such as a timed turn's measured time: sent after every
    * message that is written with the request and never written themselves, so a figure that changes
    * at each request never accumulates in history. The request counts them in `requestOnlyMessages`.
-   * Each is framed as harness context (`REQUEST_NOTE_OPEN`), not as something the user said.
+   * Each label is framed as harness context. Optional data travels in its own untrusted envelope.
    */
-  requestNotes?: ReadonlyArray<{ prefix: string; text: string; quotedData?: string }>
+  requestNotes?: ReadonlyArray<{ prefix: string; text: string; data?: string; quotedData?: string }>
   /**
    * A loop's note for this request: the last message, after Core's notes, scrubbed and never
    * enveloped. When `commit` is set it is also returned among `notes`, to be written with the request,
@@ -733,22 +733,26 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     guidesToolChoice(input) && input.history
       ? toolSelectionNote(input.history, input.disclosed, input.surface, isRebuiltContextNote)
       : undefined
-  const requestNotes = input.requestNotes ?? []
-  for (const note of selection ? [selection, ...requestNotes] : requestNotes)
-    if (note.text)
-      requestOnly.push({
-        role: 'user',
-        seq: 0,
-        content: [
-          {
-            type: 'text',
-            text: sanitize(`${REQUEST_NOTE_OPEN}${note.prefix}${note.text}${REQUEST_NOTE_CLOSE}`),
-          },
-          ...('quotedData' in note && typeof note.quotedData === 'string'
-            ? [{ type: 'text' as const, text: wrapNoteData(input.nonce, note.quotedData, 1) }]
-            : []),
-        ],
-      })
+  const requestNotes: NonNullable<DeriveInput['requestNotes']> = selection
+    ? [selection, ...(input.requestNotes ?? [])]
+    : (input.requestNotes ?? [])
+  for (const note of requestNotes) {
+    if (!note.text) continue
+    const noteData = note.data ?? note.quotedData
+    requestOnly.push({
+      role: 'user',
+      seq: 0,
+      content: [
+        {
+          type: 'text',
+          text: sanitize(`${REQUEST_NOTE_OPEN}${note.prefix}${note.text}${REQUEST_NOTE_CLOSE}`),
+        },
+        ...(typeof noteData === 'string'
+          ? [{ type: 'text' as const, text: wrapNoteData(input.nonce, noteData, 1) }]
+          : []),
+      ],
+    })
+  }
   if (tail) requestOnly.push(tail)
   messages.push(...requestOnly)
   // Tool schemas are scrubbed in every field, `parameters` to the leaves. A `ToolDef` arrives

@@ -54,9 +54,8 @@ import {
   contextStartRow,
   openContextTracked,
 } from './context-session-open.js'
-import { type DispatchContext, HookEngine } from './hooks/engine.js'
+import { type DispatchContext, HookEngine, sessionHookPorts } from './hooks/engine.js'
 import { type CoreLoopEventRegistry, LoopEventRegistry } from './loop/events.js'
-import { hookSideCallFactory } from './loop/scoped-side-call.js'
 import { bindRefinement, captureRefinement } from './refinement/capture.js'
 import type { RefinementDeps } from './refinement/scheduler.js'
 import type { RefinementTriggerSink } from './refinement/triggers.js'
@@ -359,7 +358,7 @@ export class Kernel {
         diag: (name, data) => logger.warn(`x/core/${name}`, data as never),
         eventsPerTurn: preset.ext.eventsPerTurn,
         platform: this.platform,
-        ...(session ? { sideCallFor: hookSideCallFactory(session) } : {}),
+        ...sessionHookPorts(session),
         toolResultMaxBytes: preset.tools.outputMaxBytes,
         ...(this.o.hookLeaseFor ? { leaseFor: this.o.hookLeaseFor } : {}),
         ...(this.o.retainSessionRefIdentity

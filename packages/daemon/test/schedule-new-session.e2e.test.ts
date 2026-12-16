@@ -125,6 +125,13 @@ it.each(['due', 'run-now'] as const)(
         }),
       ).rejects.toMatchObject({ data: { code: 'workspace_missing' } })
 
+      // The sidebar must be able to list the new session as soon as it hears the turn start.
+      let atStart: ReturnType<typeof sdk.session.list> | undefined
+      const stop = sdk.on('notice', (payload) => {
+        const { kind, detail } = payload as { kind: string; detail: { state: string } }
+        if (kind === 'session_activity' && detail.state === 'running')
+          atStart = sdk.session.list({ limit: 50 })
+      })
       const created = await sdk.call<Task>('_agnes/v1/schedules.upsert', {
         title: 'Daily report',
         prompt: 'go',
@@ -157,6 +164,7 @@ it.each(['due', 'run-now'] as const)(
         { timeout: 30_000, interval: 250 },
       )
       const sessionKey = run?.sessionKey
+      stop()
       expect(sessionKey).toBeTruthy()
       expect(sessionKey).not.toBe(origin.id)
       expect(run?.endedAt).toBeGreaterThan(0)
@@ -215,11 +223,7 @@ it.each(['due', 'run-now'] as const)(
       expect(independent.schedules.map((task) => task.id)).toEqual([created.id])
 
       // The run's session is an ordinary session in that workspace, titled after the task and time.
-      const sessions = await sdk.call<{ items: { sessionId: string; title?: string; cwd?: string }[] }>(
-        '_agnes/v1/session.list',
-        { limit: 50 },
-      )
-      const made = sessions.items.find((item) => item.sessionId === sessionKey)
+      const made = (await atStart)?.items.find((item) => item.sessionId === sessionKey)
       expect(made?.title).toMatch(/^Daily report · /)
       expect(made?.cwd).toBe(cwd)
       const opened = await sdk.session.load(sessionKey as string, { cwd })

@@ -13,6 +13,12 @@ import { type PowerShellDescriptor, powerShellStartError } from './powershell.js
 import { powerShellEncoding } from './powershell-command.js'
 import { preparePowerShellFile } from './powershell-file.js'
 
+export function windowsPtyUnavailable() {
+  return Object.assign(sandboxUnavailable('local Windows PTY needs a ConPTY provider'), {
+    reason: 'windows-conpty-unavailable',
+  })
+}
+
 /** Policy-authorized pipes. The invocation owns startup; the returned handle owns the Job. */
 export async function openWindowsProcess(
   request: SandboxProcessRequest,
@@ -27,7 +33,7 @@ export async function openWindowsProcess(
   const launch = options.windowsAcl ? windowsLaunch(options.windowsAcl) : undefined
   try {
     request.signal?.throwIfAborted()
-    if (request.pty) throw sandboxUnavailable('local Windows PTY needs a ConPTY provider')
+    if (request.pty) throw windowsPtyUnavailable()
     if (request.argv[0] === SHELL_STDIN_SENTINEL && (request.argv.length !== 1 || !options.powerShell))
       throw sandboxUnavailable('configured PowerShell stdin shell is unavailable')
   } catch (error) {

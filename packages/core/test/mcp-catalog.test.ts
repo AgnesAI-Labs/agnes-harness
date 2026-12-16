@@ -130,6 +130,34 @@ describe('turn MCP catalog admission', () => {
     await session.close()
   })
 
+  it('drops a retired MCP tool on the next request and refuses the stale call', async () => {
+    const registry = new ToolRegistry()
+    const name = mcpPublicToolName('lookup', 'ping')
+    const remove = registry.add(pingTool(name, 'Ping'), ownerOf('lookup'))
+    registry.add(
+      readTool(async () => {
+        remove()
+        return { content: [{ type: 'text', text: 'removed' }] }
+      }),
+      { source: 'test', trust: 'builtin' },
+    )
+    const provider = fakeProvider([toolTurn('read', {}), toolTurn(name, {}), textTurn('done')])
+    const { session } = await openSession({ provider, registry })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'refresh tools' }] })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(provider.requests[0]?.tools.map((tool) => tool.name)).toContain(name)
+      expect(provider.requests[1]?.tools.map((tool) => tool.name)).not.toContain(name)
+      const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
+      expect(results[1]?.data).toMatchObject({
+        isError: true,
+        content: [{ text: expect.stringContaining('retired') }],
+      })
+    } finally {
+      await session.close()
+    }
+  })
+
   it('does not admit an owned tool hidden by the session allow list', async () => {
     const registry = new ToolRegistry()
     const name = mcpPublicToolName('lookup', 'ping')

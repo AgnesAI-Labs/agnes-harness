@@ -112,7 +112,7 @@ export async function childResultCollected(
   return false
 }
 
-function pruneChildFromInbox(
+export function pruneChildFromInbox(
   inbox: Inbox | undefined,
   matches: (entry: { childKey?: string; commandId?: string }) => boolean,
 ): Inbox['items'] | undefined {
@@ -124,7 +124,7 @@ function pruneChildFromInbox(
       next.push(item)
       continue
     }
-    if (item.system.type === 'child-completed') {
+    if (item.system.type === 'child-completed' || item.system.type === 'child-state') {
       const data = item.system.data as { childKey?: string } | null
       if (
         matches({

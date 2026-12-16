@@ -31,12 +31,10 @@ node "$AGH_SOURCE/agnes.mjs" dev .agh/plugins/hello-tool
 node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"}'
 ```
 
-[Five-step tool tutorial](extend/quickstart.md) · [Four-step Loop tutorial](extend/first-loop.md) · [Acme reference application](../examples/acme/README.md)
+[Five-step tool tutorial](extend/quickstart.md) · [Four-step Loop tutorial](extend/first-loop.md) · [Acme reference application](../examples/acme/README.md) · [Product demos](guide/demos.md)
 
 <a id="选择你的起点"></a>
 
-
-[Product demos](guide/demos.md)
 ## Choose your starting point
 
 | Role | Start here | Outcome |

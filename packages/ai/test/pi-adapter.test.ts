@@ -1062,9 +1062,24 @@ describe('PiAdapter', () => {
           waits.push(ms)
         },
       })
-      const events = await collect(a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
+      const retries: unknown[] = []
+      const events = await collect(
+        a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), {
+          ...opts(),
+          reportRetry: (retry) => retries.push(retry),
+        }),
+      )
       expect(seen).toHaveLength(3)
       expect(waits).toHaveLength(2)
+      expect(retries).toEqual(
+        waits.map((delayMs, index) => ({
+          attempt: index + 1,
+          maxRetries: 2,
+          delayMs,
+          ...(/^[45]/.test(failure) ? { status: Number(failure.slice(0, 3)) } : {}),
+          code: failure.startsWith('429') ? 'RATE_LIMIT' : 'TRANSPORT',
+        })),
+      )
       for (const [index, base] of [500, 1000].entries()) {
         expect(waits[index]).toBeGreaterThanOrEqual(base * 0.9)
         expect(waits[index]).toBeLessThanOrEqual(base * 1.1)
@@ -1079,6 +1094,90 @@ describe('PiAdapter', () => {
       })
     },
   )
+
+  it('reports stream failures without using the successful handshake as the error status', async () => {
+    const sse = (data: string) =>
+      new Response(`data: ${data}\n\n`, {
+        headers: { 'content-type': 'text/event-stream', 'x-request-id': 'header_1' },
+      })
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        sse(
+          '{"error":{"message":"429 Too Many Requests (request id: body12345)","type":"rate_limit_exceeded"}}',
+        ),
+      )
+      .mockResolvedValueOnce(sse('[DONE]'))
+      .mockImplementation(async () => new Response('Bad request', { status: 400 }))
+    try {
+      const adapter = bound({ manualRoutes: [route], sleep: async () => {} })
+      const retries: unknown[] = []
+      await collect(
+        adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), {
+          ...opts(),
+          reportRetry: (retry) => retries.push(retry),
+        }),
+      )
+      expect(retries).toMatchObject([
+        { code: 'RATE_LIMIT', status: 429, requestId: 'header_1' },
+        { code: 'TRANSPORT' },
+      ])
+      expect(retries[1]).not.toHaveProperty('status')
+    } finally {
+      send.mockRestore()
+    }
+  })
+
+  it('preserves the gateway JSON for retries and omits sensitive response data', async () => {
+    const localized =
+      '您已达到免费用户的 API 速率限制。升级 Agent Plan 即可解锁更高限额，继续不间断使用 API。'
+    const json = `{"code":"", "message":"${localized} (request id: 20261129test003)", "type":"AgnesAI_error"}`
+    const message =
+      'You’ve reached the API rate limit for free users. Upgrade to an Agent Plan to unlock higher limits and continue using the API without interruption.'
+    const { impl } = fakeStream([
+      [
+        err(
+          `429 ${JSON.stringify({ error: { message: `${message} (request id: 20261129test001)`, debug: 'private prompt' } })}`,
+        ),
+      ],
+      [err(`429: ${json}`)],
+      [err('429: {"message":"Rate limit exceeded for sk-live123456789 (request id: 20261129test002)"}')],
+      [err('429 Too many requests at https://example.com/?token=private')],
+      [err('503: {"error":{"type":"server_error","message":"Service busy"}}')],
+      [
+        err(
+          '429: {"error":{"message":"Please try later","metadata":{"input_text":"private","client_secret":"private"}}}',
+        ),
+      ],
+      [err('429: {"message":"Rate limit exceeded, client_secret=private"}')],
+      [err('429: {"message":"Rate limit exceeded for demo@example.invalid"}')],
+      [err('429: {"message":"private","message":"Too many requests"}')],
+      [err('429: {"message":"Too many requests","code":{"value":"private"}}')],
+      [{ type: 'done', reason: 'stop', message: assistant() }],
+    ])
+    const adapter = bound({ manualRoutes: [route], streamImpl: impl, maxRetries: 10, sleep: async () => {} })
+    const retries: unknown[] = []
+    await collect(
+      adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), {
+        ...opts(),
+        timeoutMs: { firstToken: 30_000, total: 30_000 },
+        reportRetry: (retry) => retries.push(retry),
+      }),
+    )
+    expect(retries).toMatchObject([
+      { code: 'RATE_LIMIT', message, requestId: '20261129test001' },
+      { code: 'RATE_LIMIT', status: 429, message: json, requestId: '20261129test003' },
+      { code: 'RATE_LIMIT', requestId: '20261129test002' },
+      { code: 'RATE_LIMIT' },
+      {
+        code: 'TRANSPORT',
+        status: 503,
+        message: '{"error":{"type":"server_error","message":"Service busy"}}',
+      },
+      ...Array.from({ length: 5 }, () => ({ code: 'RATE_LIMIT' })),
+    ])
+    expect(JSON.stringify(retries)).not.toMatch(/private|sk-live|https:|debug|example\.invalid/)
+  })
 
   it.each(['503 upstream', '429 Too Many Requests, retry-after: 0'])(
     'stops when the attempt ledger cannot commit for %s',
@@ -1245,12 +1344,16 @@ describe('PiAdapter', () => {
       })
       const request = fakeRequest({ route: 'gw', model: 'flash' })
       const results = []
-      for await (const event of provider.infer(request, { ...opts(), retry: false })) results.push(event)
+      const delays: number[] = []
+      const options = { ...opts(), reportRetry: ({ delayMs }: { delayMs: number }) => delays.push(delayMs) }
+      for await (const event of provider.infer(request, { ...options, retry: false })) results.push(event)
+      expect(delays).toEqual([])
       expect(results.at(-1)).toMatchObject({ type: 'error', retryable: true })
       expect(seen).toHaveLength(1)
       expect(waits).toEqual([])
       // A request override must not mutate the shared adapter's defaults.
-      for await (const event of provider.infer(request, opts())) results.push(event)
+      for await (const event of provider.infer(request, options)) results.push(event)
+      expect(delays).toEqual(waits)
       expect(seen).toHaveLength(4)
       expect(waits).toHaveLength(2)
     },
@@ -1336,6 +1439,16 @@ describe('redact', () => {
   it('keeps a status code and a request id and drops everything else', () => {
     expect(redact('HTTP 503 upstream from sk-live-abc')).toBe('status=503')
     expect(redact('429 rate limited req_abc123def')).toBe('status=429 requestId=req_abc123def')
+    expect(redact('429 Rate limit exceeded, requested 20 per minute')).toBe('status=429')
+    expect(redact('429 requested 20 (request id: 20261215test_001)')).toBe(
+      'status=429 requestId=20261215test_001',
+    )
+    expect(redact('429 req_synthetic_123456789ABCDEF')).toBe(
+      'status=429 requestId=req_synthetic_123456789ABCDEF',
+    )
+    expect(redact('429 {"error":{"message":"requested 20","request_id":"server_id-001"}}')).toBe(
+      'status=429 requestId=server_id-001',
+    )
     expect(redact('connection reset by peer')).toBe('status=?')
     expect(redact('failed 4f8c2b1a-1111-2222-3333-444455556666')).toBe(
       'status=? requestId=4f8c2b1a-1111-2222-3333-444455556666',

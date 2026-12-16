@@ -220,6 +220,25 @@ describe('recovery after an interrupted grant', () => {
     expect(original()).toBe(before)
   })
 
+  it('reports the affected object locally when stale inheritance refused the workspace grant', async () => {
+    const before = original()
+    const { authority } = aclHost(world)
+    const path = join(world.workspace, 'child')
+    world.ntfs.beforeApply = () => {
+      throw Object.assign(new Error('native ACL details'), { code: 'E_ACL_STALE_INHERITANCE', path })
+    }
+    await expect(authority.acquire(writeLease(world.workspace))).rejects.toMatchObject({
+      code: 'E_ACL_STALE_INHERITANCE',
+      aclScope: 'workspace',
+    })
+    expect(await authority.inspect(world.workspace)).toMatchObject({
+      state: 'revoked',
+      repairable: false,
+      issues: [{ code: 'E_ACL_STALE_INHERITANCE', object: path }],
+    })
+    expect(original()).toBe(before)
+  })
+
   it.each(['EACCES', 'EPERM'])(
     'identifies a denied ACL setup (%s) without changing permissions',
     async (code) => {

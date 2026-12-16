@@ -1,5 +1,6 @@
 import type { Enforcement, SandboxSeam, SeamWorkspace } from '@agnes/core'
 import { type SandboxExecutionPolicy, SHELL_SENTINEL, SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
+import { windowsPtyUnavailable } from './adapters/process-win32.js'
 import { isWindowsWriteBoundary } from './windows-acl/policy.js'
 
 const fault = (code: string, message: string): Error & { code: string } =>
@@ -155,6 +156,8 @@ async function bindLocal(workspace: SeamWorkspace): Promise<SandboxSeam> {
     async openProcess(request) {
       if (!workspace.openProcess)
         throw fault('SANDBOX_UNAVAILABLE', 'interactive process backend is unavailable')
+      // The Host-started backend only supports pipes. Refuse before acquiring an ACL lease.
+      if (hostSpawn && request.pty) throw windowsPtyUnavailable()
       const singleCommand =
         (request.argv.length === 2 && request.argv[0] === SHELL_SENTINEL) ||
         (request.argv.length === 3 && request.argv[0] === 'sh' && request.argv[1] === '-c')

@@ -1,3 +1,4 @@
+import type { ModelRetryAttempt } from '../gen/ts/agnes-v1.js'
 import type {
   AiErrorCode,
   CountResult,
@@ -145,6 +146,7 @@ export interface Provider {
         /** Accounting only. A stopped transport can still deliver evidence for its dispatched attempt. */
         observeLateUsage?(evidence: PhysicalTerminal): void
       }
+      reportRetry?: (retry: ModelRetryAttempt) => void
     },
   ): AsyncIterable<InferenceEvent>
   /** Pin the deployment conversion and model tariff for this finalized transport request. */

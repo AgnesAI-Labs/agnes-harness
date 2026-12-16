@@ -6,7 +6,7 @@ import type { UINode, UITurn } from '@agnes/protocol'
 import { ConversationMessages, type ConversationMessagesProps } from '@agnes/web-ui/conversation'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   activitySummary,
   shortenHome,
@@ -486,6 +486,59 @@ describe('turn timeline', () => {
       )
     },
   )
+
+  it('groups model retries between tool steps and keeps the details open when the request settles', async () => {
+    const read = tool('read', 'read', { path: 'intro' })
+    const message =
+      '{"code":"", "message":"Rate limit exceeded (request id: req_example_1)", "type":"AgnesAI_error"}'
+    const first = {
+      attempt: 1,
+      maxRetries: 5,
+      delayMs: 477,
+      code: 'RATE_LIMIT' as const,
+      status: 429,
+      message,
+      requestId: 'req_example_1',
+    }
+    const retry = {
+      seq: seq++,
+      effectId: 'request',
+      retryAt: Date.now() + 8000,
+      attempts: [first],
+    }
+    const nodes = [user, read, tool('write', 'write', { path: 'report' })]
+    await render(nodes, turn(nodes, { modelRetries: [retry] }))
+    const row = host.querySelector('[data-testid="model-retry"]')
+    const toggle = row?.querySelector('button')
+    expect(toggle?.textContent).toContain('等待重试模型请求 (1/5)')
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    await click(toggle)
+    const lines = () =>
+      Array.from(host.querySelectorAll('.model-retry-detail > div'), (line) => line.textContent)
+    expect(lines()).toEqual(['重试延迟：477 毫秒', `失败原因：429:${message}`])
+    const streaming = [...nodes, say('reply', '已恢复', { streaming: true, effectId: 'request' })]
+    await render(streaming, turn(streaming, { modelRetries: [retry] }))
+    expect(toggle?.textContent).toContain('已重试模型请求 (1/5)')
+    retry.attempts.push({
+      ...first,
+      attempt: 2,
+      delayMs: 1050,
+      message: 'Rate limit exceeded',
+      requestId: 'req_example_2',
+    })
+    await render(nodes, turn(nodes, { modelRetries: [{ ...retry, outcome: 'ok' }] }))
+    expect(host.querySelectorAll('[data-testid="model-retry"]')).toHaveLength(1)
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle?.textContent).toContain('已重试模型请求 (2/5)')
+    expect(lines()).toHaveLength(4)
+    expect(lines()[2]).toBe('重试延迟：1050 毫秒')
+    expect(row?.textContent).toContain('req_example_2')
+    const write = wrapper('write')
+    assert.exists(write)
+    expect(row?.compareDocumentPosition(write)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    await render(nodes, turn(nodes, { modelRetries: [{ ...retry, outcome: 'aborted' }] }))
+    expect(toggle?.textContent).toContain('已取消模型重试')
+  })
 
   it.each(['zh-CN', 'en'] as const)('keeps usage out of the turn process details (%s)', async (locale) => {
     const calls: UITurn['usage']['calls'] = [1, 2, 3].map((n) => ({

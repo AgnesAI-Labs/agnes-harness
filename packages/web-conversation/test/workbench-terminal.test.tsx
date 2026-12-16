@@ -536,6 +536,34 @@ it.each(['zh-CN', 'en'] as const)(
   },
 )
 
+it('keeps a terminal refusal and its diagnostic ID when the job list refreshes', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  const { host, jobsControl, session } = mount([])
+  const reads = vi.spyOn(session, 'jobsRead')
+  const original = document.documentElement.lang
+  document.documentElement.lang = 'zh-CN'
+  const diagnosticId = '00000000-0000-4000-8000-000000000001'
+  try {
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    jobsControl.mockRejectedValueOnce({
+      data: { code: 'CAPABILITY_DENIED', diagnosticId },
+    })
+    await act(async () => click(host.querySelector('[data-testid=terminal-new]')))
+    expect(host.textContent).toContain(diagnosticId)
+    const count = reads.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    expect(reads.mock.calls.length).toBeGreaterThan(count)
+    expect(host.textContent).toContain(diagnosticId)
+    await act(async () => click(host.querySelector('[data-testid=terminal-new]')))
+    expect(host.querySelector('[data-testid=terminal-tab]')).not.toBeNull()
+    expect(host.textContent).not.toContain(diagnosticId)
+  } finally {
+    unmountRegion(host)
+    document.documentElement.lang = original
+    vi.useRealTimers()
+  }
+})
+
 it('pauses terminal reads while hidden and catches up output once on return', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   let hidden = false

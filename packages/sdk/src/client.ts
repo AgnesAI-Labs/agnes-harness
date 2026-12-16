@@ -650,18 +650,17 @@ export class Client {
     decide: (
       command: import('@agnes/protocol').ApprovalDecideParams,
       bridge?: { sourceCredential: Credential },
+      options: Pick<CallOptions, 'signal' | 'timeoutMs'> = {},
     ): Promise<import('@agnes/protocol').DecisionCommandReceipt> =>
-      this.call(
-        '_agnes/v1/approval.decide',
-        command,
-        bridge
-          ? {
-              metadata: { [META_KEY]: { sourceCredential: bridge.sourceCredential } },
-            }
-          : {},
-      ),
-    list: (sessionId: string): Promise<import('@agnes/protocol').DecisionListResult> =>
-      this.call('_agnes/v1/decision.list', { sessionId }),
+      this.call('_agnes/v1/approval.decide', command, {
+        ...options,
+        ...(bridge ? { metadata: { [META_KEY]: { sourceCredential: bridge.sourceCredential } } } : {}),
+      }),
+    list: (
+      sessionId: string,
+      options: Pick<CallOptions, 'signal' | 'timeoutMs'> = {},
+    ): Promise<import('@agnes/protocol').DecisionListResult> =>
+      this.call('_agnes/v1/decision.list', { sessionId }, options),
     listGrants: (
       sessionId: string,
       binding: { toolId: string; scope: string; policyVersion: string },

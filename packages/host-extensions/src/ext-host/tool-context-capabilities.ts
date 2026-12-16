@@ -146,7 +146,10 @@ export function capabilityToolContext(
         ? { admitMcpCatalog: (serverId: string) => context.tools.admitMcpCatalog!(serverId) }
         : {}),
       ...(context.tools?.authorizeMcpCatalog
-        ? { authorizeMcpCatalog: (serverId: string) => context.tools.authorizeMcpCatalog!(serverId) }
+        ? {
+            authorizeMcpCatalog: (serverId: string, name?: string) =>
+              context.tools.authorizeMcpCatalog!(serverId, name),
+          }
         : {}),
       ...(context.tools?.watchMcpCatalog
         ? {

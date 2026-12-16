@@ -59,8 +59,10 @@ describe('createMcpCatalogHub', () => {
     // alpha no longer contributes 'b'.
     hub.upsert('alpha', [row('a')])
     expect(index.get('b')).toBeUndefined()
+    expect(hub.retirements?.()).toEqual([{ name: 'b', server: 'alpha' }])
     // 'b' is claimable by another server now.
     expect(() => hub.upsert('beta', [row('b')])).not.toThrow()
+    expect(hub.retiredBy?.('b')).toBeUndefined()
   })
 
   it('clear releases every claim and empties the index', () => {
@@ -91,6 +93,22 @@ describe('createMcpCatalogHub', () => {
     hub.readiness('wiki', second)
     hub.clear()
     expect(hub.unready()).toEqual([])
+  })
+
+  it('keeps diagnostics for overlapping server namespaces bound to the owner of the visible name', () => {
+    const hub = createMcpCatalogHub(new MemFts())
+    const name = 'mcp__team__db__list'
+    const claimant = {}
+    hub.upsert('team__db', [row(name)], claimant)
+    hub.adjusted('team', claimant, {
+      name: 'Team',
+      renamed: [],
+      skipped: [{ name: 'db__list', code: 'invalid-schema' }],
+    })
+    expect(hub.adjustments(() => true)).toEqual([])
+    hub.remove('team__db', claimant)
+    expect(hub.adjustments(() => true)).toEqual([])
+    expect(hub.adjustments()).toHaveLength(1)
   })
 
   it('lists servers whose catalog skipped or renamed tools; an empty adjustment or the claimant drops one', () => {

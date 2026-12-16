@@ -77,7 +77,11 @@ const evidence = () => ({
       data: {
         version: 1,
         toolUseId: 'diagnostic',
-        result: { isError: true, details: { code: 'SHELL_JOB_BACKEND_UNAVAILABLE' } },
+        result: {
+          isError: true,
+          details: { code: 'SHELL_JOB_BACKEND_UNAVAILABLE' },
+          structured: { code: 'SHELL_JOB_BACKEND_UNAVAILABLE' },
+        },
       },
     },
     { seq: 19, type: 'tool/call', data: { toolUseId: 'read', name: 'fde_ops_read', args: {} } },
@@ -239,6 +243,7 @@ it('the shipped runbook refuses Windows jobs before reaching the raw process por
       { ...ctx, platform: { ...ctx.platform, shell: 'powershell' }, sandbox: seam },
     )
     expect(result).toMatchObject({ isError: true, details: { code: 'SHELL_JOB_BACKEND_UNAVAILABLE' } })
+    expect(result.structured).toEqual({ code: 'SHELL_JOB_BACKEND_UNAVAILABLE' })
     expect(result.details).not.toHaveProperty('jobId')
     expect(jobs.list(ctx)).toEqual([])
     expect(jobs.completions(ctx)).toEqual([])

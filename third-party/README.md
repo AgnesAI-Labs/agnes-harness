@@ -1,7 +1,7 @@
 # Dependency provenance
 
 This directory records the provenance of every external dependency declared directly by a
-workspace importer in `pnpm-lock.yaml`.
+workspace importer in [`pnpm-lock.yaml`](../pnpm-lock.yaml).
 
 - [`runtime-dependencies.json`](./runtime-dependencies.json) covers product runtime and optional
   integrations.

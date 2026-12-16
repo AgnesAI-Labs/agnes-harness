@@ -1990,6 +1990,62 @@ it('coalesces pending-review reads and rejects a response invalidated in flight'
   }
 })
 
+it('re-reads the retained review inbox each time its tab is shown again', async () => {
+  const { PluginAdminApi } = await import('@agnes/web-admin/admin/plugins/api')
+  const { PluginsPage } = await import('../src/pages/plugins-page.js')
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+  const adminContext = {
+    profile: 'synthetic',
+    clientId: 'web',
+    permissions: ['packages.read' as const],
+    readOnly: false,
+  }
+  vi.spyOn(PluginAdminApi, 'context').mockResolvedValue(adminContext)
+  vi.spyOn(PluginAdminApi, 'overview').mockResolvedValue({
+    context: adminContext,
+    inventory: { packages: [] },
+  })
+  vi.spyOn(PluginAdminApi.prototype, 'list').mockResolvedValue({ packages: [] } as never)
+  vi.spyOn(PluginAdminApi.prototype, 'treeList').mockResolvedValue({ nodes: [] } as never)
+  vi.spyOn(PluginAdminApi.prototype, 'surfaceLinks').mockResolvedValue({ surfaces: [] })
+  vi.spyOn(PluginAdminApi.prototype, 'runtime').mockRejectedValue(new Error('optional'))
+  vi.spyOn(PluginAdminApi.prototype, 'composition').mockRejectedValue(new Error('optional'))
+  vi.spyOn(PluginAdminApi.prototype, 'catalog').mockResolvedValue({ items: [], nextCursor: null })
+  vi.spyOn(PluginAdminApi.prototype, 'pinsInspect').mockRejectedValue(new Error('forbidden'))
+  vi.spyOn(PluginAdminApi.prototype, 'candidatesList').mockResolvedValue({ candidates: [] } as never)
+  for (const id of ['plugin-detail', 'source-dialog', 'plugin-confirm']) {
+    const dialog = document.createElement('dialog')
+    dialog.id = id
+    document.body.append(dialog)
+  }
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const data = { call: async () => ({}), sessionId: () => undefined, openSettings() {}, startDraft() {} }
+  const show = (tab: string) =>
+    act(async () =>
+      root.render(
+        createElement(PluginsPage, { context: { t: (key: string) => key, data, selection: { tab } } }),
+      ),
+    )
+  const changed = vi.fn()
+  window.addEventListener('agnes:candidates-changed', changed)
+  try {
+    // The first visit mounts the inbox, which reads on its own.
+    await show('review')
+    expect(changed).not.toHaveBeenCalled()
+    await show('plugins')
+    expect(changed).not.toHaveBeenCalled()
+    // Shown again, the retained inbox is told to re-read instead of keeping its first list.
+    await show('review')
+    expect(changed).toHaveBeenCalledTimes(1)
+  } finally {
+    window.removeEventListener('agnes:candidates-changed', changed)
+    await act(async () => root.unmount())
+    fetcher.mockRestore()
+    vi.restoreAllMocks()
+  }
+})
+
 describe('dynamic channels tab visibility and recovery', () => {
   const makeChannelPackage = (
     overrides: Partial<PackageInstalledDescriptor> = {},

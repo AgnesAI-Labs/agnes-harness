@@ -93,7 +93,7 @@ export const firstRunCatalog: LocaleCatalog = {
     'doctor.fix.credentials':
       'Open Settings → Models and re-enter the API key for an account whose credential is missing or unreadable. Diagnostics never show key values.',
     'doctor.fix.sandbox':
-      'Enable the OS sandbox: Seatbelt on macOS, bubblewrap and user namespaces on Linux. Check Landlock support with agh doctor platform. Unavailable isolation refuses protected commands.',
+      'On Windows, run agh doctor windows-acl --cwd <workspace> to inspect the workspace write restriction. This restriction does not provide full command isolation. On macOS, check Seatbelt. On Linux, check bubblewrap, user namespaces and Landlock with agh doctor platform.',
     'doctor.fix.connection':
       'Start AGH with the same home and profile. If the Web port is busy, choose another with --port.',
     'doctor.fix.disk': 'Free space on the home volume. Review session data before removing any files.',
@@ -195,7 +195,7 @@ export const firstRunCatalog: LocaleCatalog = {
     'doctor.fix.credentials':
       '在设置 → 模型与账号中为凭据缺失或无法读取的账号重新填写 API Key。诊断不会显示密钥内容。',
     'doctor.fix.sandbox':
-      '启用系统沙箱：macOS 使用 Seatbelt，Linux 使用 bubblewrap 与用户命名空间。运行 agh doctor platform 可检查 Landlock 支持；隔离不可用时，受保护的命令会被拒绝。',
+      'Windows 可运行 agh doctor windows-acl --cwd <工作区>，只读检查工作区写限制。写限制不提供完整命令隔离。macOS 请检查 Seatbelt。Linux 可运行 agh doctor platform 检查 bubblewrap、用户命名空间和 Landlock。',
     'doctor.fix.connection':
       '使用相同的运行目录和配置档启动 AGH。Web 端口被占用时，可用 --port 选择其他端口。',
     'doctor.fix.disk': '释放运行目录所在磁盘的空间。处理任何文件前，请先审阅会话数据。',
