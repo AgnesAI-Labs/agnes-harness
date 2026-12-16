@@ -5,6 +5,8 @@ import { filterLedgerMedia, type LedgerPreparedRequestMedia } from '../orchestra
 import { legacyImageLabel, legacyReferenceSlots, originalToolNode } from './legacy-image-surface.js'
 import type { RequestBody, RequestMessage } from './mint.js'
 
+import { classifyToolImageRef, toolRasterMime } from './tool-image-policy.js'
+
 export type InlineImagePolicy = {
   model: ModelRecord | undefined
   fitOptionalToolImages?: boolean
@@ -46,9 +48,7 @@ export function inlineImageMediaSurface(
     (n) =>
       n.kind === 'tool_result' &&
       (n.event.data as { content?: { type: string; name?: string; mimeType?: string }[] }).content?.some(
-        (b) =>
-          b.type === 'image' ||
-          (b.type === 'resource_link' && (b.name === 'image' || b.mimeType?.startsWith('image/'))),
+        (b) => (b.type === 'image' && toolRasterMime(b.mimeType)) || classifyToolImageRef(b),
       ),
   )
   const imageSet = new Set(imageNodes)

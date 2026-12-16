@@ -595,6 +595,9 @@ describe('Inference segment', () => {
       registry: mediaRegistry(auxiliaryMediaTool),
       requestMedia: {
         ...mediaRuntime,
+        readArtifact: () => {
+          throw new Error('text-only must not read artifacts')
+        },
         auxiliaryVision: {
           timeoutMs: { firstToken: 5_000, total: 30_000 },
           imageLimits: {

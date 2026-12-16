@@ -611,6 +611,10 @@ export async function prepareInferenceRequest(
         mediaLedger = surface
           .filter((node) => node.kind === 'tool_result')
           .map((node) => originalToolNode(node).event)
+        const auxiliaryVisionAvailable = auxiliaryVisionAvailableForSession(
+          s,
+          mediaRuntime.auxiliaryVision?.productionAdmission,
+        )
         let truncation: RequestMediaScanTruncation | undefined
         try {
           requestMedia = await prepareRequestMediaFromSurface({
@@ -635,10 +639,7 @@ export async function prepareInferenceRequest(
             lane: s.lane,
             signal: s.ac.signal,
             mainModelInput: modelInput,
-            auxiliaryVisionAvailable: auxiliaryVisionAvailableForSession(
-              s,
-              mediaRuntime.auxiliaryVision?.productionAdmission,
-            ),
+            auxiliaryVisionAvailable,
           })
         } finally {
           // Advisory only: it must never replace the preflight's own outcome or error.

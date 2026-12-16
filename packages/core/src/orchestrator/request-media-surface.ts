@@ -2,13 +2,14 @@ import { types as utilTypes } from 'node:util'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
-import { type RequestMediaHeader, validateRequestMedia } from '@agnes/protocol'
+import { deliveryDigest, type RequestMediaHeader, validateRequestMedia } from '@agnes/protocol'
 import {
   decodeSafeImageBytes,
   NativeRenditionRequired,
   pixelOnlyPng,
   SafeImageError,
 } from '@agnes/protocol-validation'
+import { classifyToolImageRef } from '../request/tool-image-policy.js'
 import {
   filterPreparedNativeMedia,
   forgetVerifiedRequestMediaImage,
@@ -175,12 +176,6 @@ function surfaceLimits(input: RequestMediaSurfaceLimits): RequestMediaSurfaceLim
     maxCandidatePixels: positive(input.maxCandidatePixels, 'maxCandidatePixels'),
   })
 }
-function isImageResource(block: Record<string, unknown>): boolean {
-  return (
-    block.name === 'image' ||
-    (typeof block.mimeType === 'string' && block.mimeType.toLowerCase().startsWith('image/'))
-  )
-}
 type LedgerIndex = Readonly<{ bySeq: ReadonlyMap<number, Event> }>
 
 function snapshotLedger(events: readonly Event[], limits: RequestMediaSurfaceLimits): LedgerIndex {
@@ -250,7 +245,7 @@ function snapshotReferences(
         fail('SURFACE_INVALID', `tool-result ${node.seq} block ${blockIndex} is invalid`)
       const block = value as Record<string, unknown>
       if (block.type === 'image') fail('INLINE_IMAGE_UNSUPPORTED', 'inline image has no artifact identity')
-      if (block.type !== 'resource_link' || !isImageResource(block)) continue
+      if (!classifyToolImageRef(block)) continue
       sourceTool ??= toolFromLedger(ledgerEvent, ledger)
       const match = typeof block.uri === 'string' ? ARTIFACT_URI.exec(block.uri) : null
       if (!match) fail('INVALID_ARTIFACT_URI', 'image resource URI must contain a lowercase sha256')
@@ -416,7 +411,7 @@ function scanNewestSegment(
         fail('SURFACE_INVALID', `tool-result ${node.seq} block ${blockIndex} is invalid`)
       const block = value as Record<string, unknown>
       if (block.type === 'image') fail('INLINE_IMAGE_UNSUPPORTED', 'inline image has no artifact identity')
-      if (block.type !== 'resource_link' || !isImageResource(block)) continue
+      if (!classifyToolImageRef(block)) continue
       const match = typeof block.uri === 'string' ? ARTIFACT_URI.exec(block.uri) : null
       if (!match) fail('INVALID_ARTIFACT_URI', 'image resource URI must contain a lowercase sha256')
       const key = `${node.seq}:${blockIndex}`
@@ -474,6 +469,7 @@ async function windowReferences(
 }
 
 type WindowCandidateInput = Readonly<{
+  scanOnly?: boolean
   userImageBudget?: {
     remaining: number
     perMessage: number
@@ -504,6 +500,7 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
   const media = requestMediaLimits(input.mediaLimits)
   const authority = snapshotReadAuthority(input.sessionKey, input.lane, input.signal)
   const found = scanNewestSegment([...input.surface], scan, input.onScanTruncated)
+  if (input.scanOnly) return []
   const newestFirst = [...found].sort((a, b) => b.node.seq - a.node.seq)
   const maxEntries = Math.min(scan.maxManifestEntries, media.maxManifestEntries)
   const used = { bytes: 0, pixels: 0 }
@@ -645,6 +642,7 @@ export async function prepareRequestMediaFromSurface(
       : await windowCandidates({
           ...(input.render ? { render: input.render } : {}),
           ...(input.userImageBudget ? { userImageBudget: input.userImageBudget } : {}),
+          scanOnly: !!input.userImageBudget && !mainModelInput.includes('image') && !auxiliaryVisionAvailable,
           surface: input.surface,
           lookupToolCalls: input.lookupToolCalls,
           ...(input.onScanTruncated ? { onScanTruncated: input.onScanTruncated } : {}),
@@ -754,7 +752,7 @@ export async function restoreRequestMediaFromLedger(
     const image = await readDecoded(ref, readArtifact, authority, media, scan, used, input.render)
     if (image === REQUEST_MEDIA_ARTIFACT_RECLAIMED)
       fail('ARTIFACT_RECLAIMED', `persisted selection ${manifestIndex} was reclaimed by retention`)
-    if (sha256Hex(image.bytes) !== (entry.deliverySha256 ?? entry.sha256))
+    if (sha256Hex(image.bytes) !== deliveryDigest(entry))
       fail('RESTORE_SOURCE_DRIFT', 'Rendition digest changed')
     if (image.mime !== entry.mime || image.width !== entry.width || image.height !== entry.height)
       fail('RESTORE_SOURCE_DRIFT', `artifact ${manifestIndex} metadata differs from manifest`)

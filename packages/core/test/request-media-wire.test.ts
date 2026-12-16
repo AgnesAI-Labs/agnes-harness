@@ -286,6 +286,21 @@ describe('request media derive and provider wire', () => {
       data: { ...(row.data as object), content: [{ ...img, data: 'invalid' }] },
     }
     const order = computeSurface([irrelevant, row], {})
+    const svg = {
+      ...row,
+      seq: 3,
+      data: {
+        ...(row.data as object),
+        content: [
+          { ...img, mimeType: 'image/svg+xml', data: 'not base64' },
+          { type: 'resource_link', name: 'image', mimeType: 'image/webp', uri: 'artifact://unused' },
+        ],
+      },
+    }
+    const rows = computeSurface([legacy(2), svg], {})
+    const cleaned = await sanitizeToolRows(session, rows, imageModel, 1, () => rows)
+    expect(JSON.stringify(cleaned[0]?.event.data)).toContain('"type":"image"')
+    expect(JSON.stringify(cleaned[1]?.event.data)).toContain('tool image omitted')
     const preselected = await sanitizeToolRows(session, order, imageModel, 1, () => order)
     expect(JSON.stringify(preselected[0]?.event.data)).toContain('tool image omitted')
     const run = async (rows: typeof source.ledger, cap = 1, maxRequestBytes = 100_000) => {

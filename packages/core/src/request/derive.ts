@@ -33,6 +33,7 @@ import { inheritRenderedImage, inheritRenderedMessages } from './legacy-image-su
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from './system-prompt.js'
+import { classifyToolImageRef } from './tool-image-policy.js'
 import { modelToolSchema, toolSchemaHash } from './tool-schema.js'
 
 /** Core-owned guidance remains present under deployment prompt overrides. */
@@ -379,10 +380,7 @@ function validatePreparedMedia(
     const data = node?.event.data as { content?: unknown } | undefined
     const blocks = Array.isArray(data?.content) ? data.content : []
     const block = blocks[image.blockIndex] as Record<string, unknown> | undefined
-    const imageResource =
-      block?.type === 'resource_link' &&
-      (block.name === 'image' ||
-        (typeof block.mimeType === 'string' && block.mimeType.toLowerCase().startsWith('image/')))
+    const imageResource = block && classifyToolImageRef(block)
     const sourceMatches = node?.event.origin === 'system' || node?.event.origin === `tool:${image.sourceTool}`
     if (
       matches.length !== 1 ||

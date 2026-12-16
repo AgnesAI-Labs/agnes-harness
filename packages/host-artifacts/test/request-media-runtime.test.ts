@@ -153,6 +153,30 @@ describe('production image token fallback', () => {
     expect(result).toEqual({ tokens: JSON.stringify(wire).length, imageCount: 1 })
   })
 
+  it('matches only delivered pixels and consumes each matching image exactly once', async () => {
+    const fallback = createProductionImageInputTokenFallback()
+    const delivered = structuredClone(media)
+    const entry = delivered.manifest[0]
+    if (!entry) throw new Error('Missing media fixture')
+    entry.deliverySha256 = sha256
+    entry.sha256 = '1'.repeat(64)
+    entry.artifactUri = `artifact://${entry.sha256}`
+    const signal = new AbortController().signal
+    const check = (messages: readonly unknown[], imageCount: number) =>
+      fallback({ wire: { ...wire, messages } as never, media: delivered, imageCount, signal })
+    await expect(check(wire.messages, 1)).resolves.toMatchObject({ imageCount: 1 })
+    const twice = [...wire.messages, ...wire.messages]
+    await expect(check(twice, 2)).resolves.toBeNull()
+    delivered.manifest.push({ ...entry, nodeSeq: 8 })
+    delivered.selectionOrder.push(1)
+    await expect(check(wire.messages, 1)).resolves.toBeNull()
+    await expect(check(twice, 2)).resolves.toMatchObject({ imageCount: 2 })
+    entry.deliverySha256 = '2'.repeat(64)
+    entry.sha256 = sha256
+    entry.artifactUri = `artifact://${sha256}`
+    await expect(check(twice, 2)).resolves.toBeNull()
+  })
+
   it('fails closed when persisted bytes, image count, or cancellation do not match', async () => {
     const fallback = createProductionImageInputTokenFallback()
     const signal = new AbortController()

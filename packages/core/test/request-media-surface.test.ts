@@ -152,6 +152,25 @@ const collect = (
   })
 
 describe('request media surface adapter', () => {
+  it('keeps unsupported files out of the image window, even for explicit image links', async () => {
+    const bytes = png()
+    const file = (mimeType: string, name = 'artifact') =>
+      ref(new Uint8Array(Buffer.from(mimeType)), { mimeType, name })
+    const mixed = node(1, [file('image/svg+xml'), ref(bytes, { name: 'artifact', mimeType: ' IMAGE/PNG ' })])
+    const surface = [
+      mixed,
+      node(2, [file('image/webp')]),
+      node(3, [file('image/gif', 'image')]),
+      node(4, [file('image/png;charset=utf-8'), file('image/svg+xml', 'image')]),
+    ]
+    const candidates = await collect(surface, (hash) => (hash === sha256Hex(bytes) ? bytes : undefined))
+    expect(candidates).toMatchObject([{ nodeSeq: mixed.seq, blockIndex: 1 }])
+    const legacy = { type: 'resource_link' as const, uri: `artifact://${sha256Hex(bytes)}` }
+    expect(await collect([node(5, [legacy, { ...legacy, name: 'image' }])], () => bytes)).toMatchObject([
+      { blockIndex: 1 },
+    ])
+  })
+
   it('accepts 100, 101 and 150 historical screenshots and lists only the node window', async () => {
     const bytes = png()
     const surface = Array.from({ length: 150 }, (_, index) => node(index + 1, [ref(bytes)]))

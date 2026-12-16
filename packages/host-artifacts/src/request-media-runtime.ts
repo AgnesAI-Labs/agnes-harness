@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
 import type { KernelOptions } from '@agnes/core'
-import { validateRequestMedia } from '@agnes/protocol'
+import { deliveryDigest, validateRequestMedia } from '@agnes/protocol'
 
 type RequestMediaRuntime = NonNullable<KernelOptions['requestMedia']>
 type ImageInputTokenFallback = NonNullable<KernelOptions['imageInputTokenFallback']>
@@ -149,7 +149,7 @@ export function createProductionImageInputTokenFallback(): ImageInputTokenFallba
         if (persisted.size > 0) return null
       } else {
         for (const entry of checked.value.selected) {
-          const key = `${entry.sha256}\0${entry.mime}`
+          const key = `${deliveryDigest(entry)}\0${entry.mime}`
           const remaining = persisted.get(key) ?? 0
           if (remaining < 1) return null
           if (remaining === 1) persisted.delete(key)
