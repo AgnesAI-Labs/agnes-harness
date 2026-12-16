@@ -146,6 +146,7 @@ export type TestHostOptions = {
   assemblyCause?: import('../src/runtime/assemble/assembly-deps.js').AssemblyCause
   /** Opt out of the production publisher view in tests that deliberately exercise raw Kernel ports. */
   currentRuntime?: import('@agnes/core').KernelOptions['currentRuntime']
+  mediaProvider?: HostOptions['mediaProvider']
   serviceAuthority?: import('@agnes/host-extensions/ext-host/service-invocation').ServiceAuthority
   channelRuntime?: HostOptions['channelRuntime']
   /** Daemon-owned owner client for release-granted bundled applications. */
@@ -462,6 +463,7 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
     ...(o.trajectoryFetch ? { trajectoryFetch: o.trajectoryFetch } : {}),
     ...(o.trajectoryResolver ? { trajectoryResolver: o.trajectoryResolver } : {}),
     ...(o.disableSessionTitle ? { disableSessionTitle: true } : {}),
+    ...(o.mediaProvider ? { mediaProvider: o.mediaProvider } : {}),
     ...(o.currentRuntime ? { currentRuntime: o.currentRuntime } : {}),
     // Omission exercises production buildProvider. A script explicitly requests the test model.
     ...(o.provider !== undefined || o.script !== undefined

@@ -15,10 +15,14 @@ function fromCatalog(catalog: MediaCatalogResult): Availability {
 
 async function availability(source: MediaGenerationPort | MediaService): Promise<Availability> {
   if (source instanceof MediaService) return fromCatalog(await source.catalog())
-  const [image, video] = await Promise.all([
-    source.hasCapability('image'),
-    source.generateVideo ? source.hasCapability('video') : false,
-  ])
+  const probe = async (kind: 'image' | 'video') => {
+    try {
+      return await source.hasCapability(kind)
+    } catch {
+      return false
+    }
+  }
+  const [image, video] = await Promise.all([probe('image'), source.generateVideo ? probe('video') : false])
   return { image, video }
 }
 

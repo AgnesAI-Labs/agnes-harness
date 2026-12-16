@@ -150,6 +150,48 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
   }
 })
 
+it('isolates custom media capability failures at startup and during refresh', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agnes-media-probes-'))
+  const failing = new Set(['image'])
+  const { host } = await createTestHost({
+    dataDir: root,
+    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+    disableSessionTitle: true,
+    mediaProvider: {
+      hasCapability(kind) {
+        if (!failing.has(kind)) return Promise.resolve(true)
+        if (kind === 'image') throw new Error('image probe failed')
+        return Promise.reject(new Error('video probe failed'))
+      },
+      generateImage: async () => [],
+      generateVideo: async () => {
+        throw new Error('unexpected video generation')
+      },
+    },
+  })
+  try {
+    const session = await host.createSession({ cwd: root })
+    const offered = () => {
+      const { byName } = session.freshTurn().snapshot
+      return ['generate_image', 'generate_video'].filter((name) => byName.has(name))
+    }
+    expect.soft(offered()).toEqual(['generate_video'])
+    failing.delete('image')
+    failing.add('video')
+    await host.applyModelProfile(host.profile)
+    expect(offered()).toEqual(['generate_image'])
+    failing.add('image')
+    await host.refreshMediaCredentials?.()
+    expect(offered()).toEqual([])
+    failing.clear()
+    await host.applyModelProfile(host.profile)
+    expect(offered()).toEqual(['generate_image', 'generate_video'])
+  } finally {
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('opens history with a removed selection and lets the user select an available model', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agnes-model-restore-'))
   const { host } = await createTestHost({ dataDir: root, disableSessionTitle: true })
