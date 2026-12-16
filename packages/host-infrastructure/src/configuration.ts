@@ -123,6 +123,7 @@ import {
   ACCOUNT_CREDENTIAL_REF,
   GENERIC_CREDENTIAL_REF,
   isPayloadOnlyEntry,
+  mediaSlotsChanged,
   parsePayloadOnlyCredentialRef,
   payloadOnlyAccountRow,
   payloadOnlyApiCapabilities,
@@ -1399,7 +1400,10 @@ export function createConfigurationService(
           revision: input.revision + 1,
           modelSlots: structuredClone(input.slots),
         }
-        await persistState(next)
+        // Fast and verifier are read directly. Only media changes require Host publication.
+        const publish = mediaSlotsChanged(current?.modelSlots, input.slots)
+        if (!publish) next.executionRevision = current?.executionRevision ?? current?.revision ?? 0
+        await persistState(next, !publish)
         return slotsSnapshot(next)
       }),
     async sessionDefaults() {

@@ -22,6 +22,9 @@ import { refreshMediaSettingsRevision } from './media-models.js'
 /** A save refused because the settings changed elsewhere since they were read. */
 class ModelSlotsConflict extends Error {}
 
+/** The write committed. Refresh the revision before retrying activation. */
+export class ModelSlotsPending extends Error {}
+
 export type ModelSlotsState = ModelSlotsSnapshot & { canSave: boolean }
 export type ModelSlotCatalog = { modelAdapters: AdminModelAdapter[] }
 export async function modelSlotsSettings(
@@ -41,6 +44,12 @@ export async function modelSlotsSettings(
   // 409 on a save: the revision this page read is no longer the saved one.
   if (input && response.status === 409) throw new ModelSlotsConflict('Model slots changed elsewhere')
   const value: unknown = await response.json()
+  if (
+    input &&
+    response.status === 503 &&
+    (value as { error?: { data?: { code?: string } } } | null)?.error?.data?.code === 'CONFIG_APPLY_PENDING'
+  )
+    throw new ModelSlotsPending('Model slots saved but not active')
   if (
     !response.ok ||
     !value ||

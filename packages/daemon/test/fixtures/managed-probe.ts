@@ -168,7 +168,7 @@ export function writePlugin(directory: string, exchange: string) {
   writeFileSync(join(directory, 'index.mjs'), pluginSource(exchange))
 }
 
-export function writeProfile(root: string, baseUrl: string) {
+export function writeProfile(root: string, baseUrl: string, options: { vision?: boolean } = {}) {
   const secretDir = join(root, 'secrets')
   mkdirSync(join(secretDir, 'fixture'), { recursive: true, mode: 0o700 })
   writeFileSync(join(secretDir, 'fixture', 'model'), 'synthetic-loop-fixture', { mode: 0o600 })
@@ -179,7 +179,7 @@ export function writeProfile(root: string, baseUrl: string) {
     api: 'openai-completions',
     baseUrl,
     reasoning: false,
-    input: ['text'],
+    input: options.vision ? ['text', 'image'] : ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 128000,
     maxTokens: 8192,

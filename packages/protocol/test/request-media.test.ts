@@ -93,6 +93,19 @@ describe('deterministic request media protocol', () => {
   it('keeps a legacy request/header readable while accepting a complete versioned media contract', () => {
     expect(validateEvent(envelope('request/header', legacyHeader)).ok).toBe(true)
     expect(validateEvent(envelope('request/header', { ...legacyHeader, media })).ok).toBe(true)
+    const check = (inlineToolImages: unknown[]) =>
+      validateEvent(envelope('request/header', { ...legacyHeader, media, inlineToolImages })).ok
+    const entry = {
+      nodeSeq: 9,
+      blockIndex: 1,
+      deliverySha256: 'a'.repeat(64),
+      mime: 'image/png',
+      width: 16,
+      height: 16,
+    }
+    expect(check([])).toBe(true)
+    expect(check([entry])).toBe(true)
+    expect(check([entry, { ...entry, width: 17 }])).toBe(false)
   })
 
   it('fails closed on partial or malformed media metadata without guessing runtime caps', () => {

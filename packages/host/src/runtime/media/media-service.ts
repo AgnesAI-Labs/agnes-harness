@@ -24,7 +24,12 @@ import type {
   MediaKind,
   ModelSlotsSnapshot,
 } from '@agnes/protocol'
-import { buildMediaCatalog, selectMediaCandidate } from './media-resolver.js'
+import {
+  buildMediaCatalog,
+  resolveMediaCandidates,
+  selectMediaCandidate,
+  selectMediaDefaults,
+} from './media-resolver.js'
 
 export type MediaServiceFailure = 'unavailable' | 'ambiguous' | 'unsupported' | 'timeout' | 'provider'
 
@@ -54,6 +59,8 @@ export type MediaConfigurationReader = Readonly<{
 }>
 
 export type MediaServiceDeps = Readonly<{
+  /** Pin default routing to the published selection. Always revalidate live accounts and credentials. */
+  publishedDefaults?: () => Pick<MediaCatalogResult, 'image' | 'video'>
   configuration?: MediaConfigurationReader | undefined
   dataDir?: string | undefined
   fetchImpl?: typeof globalThis.fetch | undefined
@@ -120,9 +127,26 @@ export class MediaService {
     return buildMediaCatalog(accounts, slotsSnap?.slots, this.knownImageModels, this.knownVideoModels)
   }
 
+  /** A deletion may narrow the published catalog, never activate uncommitted slot or model edits. */
+  async revalidateCredentials(previous: MediaCatalogResult): Promise<MediaCatalogResult> {
+    const accounts = await this.deps.configuration?.mediaAccounts()
+    const usable = new Set(
+      accounts
+        ?.filter((account) => account.enabled && account.credentialConfigured)
+        .map((account) => account.route),
+    )
+    return selectMediaDefaults(
+      previous.candidates.filter((candidate) => usable.has(candidate.route)),
+      {
+        image: previous.image ?? null,
+        video: previous.video ?? null,
+      },
+    )
+  }
+
   async hasCapability(kind: MediaKind): Promise<boolean> {
-    const cat = await this.catalog()
-    return cat.candidates.some((c) => c.mediaKind === kind)
+    const cat = this.deps.publishedDefaults?.() ?? (await this.catalog())
+    return cat[kind] !== undefined
   }
 
   private async resolveCandidateAndAccess(
@@ -132,12 +156,19 @@ export class MediaService {
     if (!this.deps.configuration) {
       throw new MediaServiceError('unavailable', 'No media model configuration service available')
     }
-    const [accounts, slotsSnap] = await Promise.all([
+    const published = this.deps.publishedDefaults?.()
+    const [accounts, slots] = await Promise.all([
       this.deps.configuration.mediaAccounts(),
-      this.deps.configuration.modelSlots?.() ?? Promise.resolve(undefined),
+      published ? undefined : this.deps.configuration.modelSlots?.(),
     ])
-    const cat = buildMediaCatalog(accounts, slotsSnap?.slots, this.knownImageModels, this.knownVideoModels)
-    const selection = selectMediaCandidate(cat.candidates, kind, slotsSnap?.slots, target)
+    const candidates = resolveMediaCandidates(accounts, this.knownImageModels, this.knownVideoModels)
+    // A missing published default must not fall back to a newly saved, unpublished one.
+    const selection = selectMediaCandidate(
+      candidates,
+      kind,
+      published ? { [kind]: null } : slots?.slots,
+      target ?? published?.[kind],
+    )
     if (!selection.ok) {
       const label = kind === 'video' ? 'video' : 'image'
       throw new MediaServiceError(

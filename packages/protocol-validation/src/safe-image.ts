@@ -30,6 +30,12 @@ export const USER_IMAGE_ORIGINAL_LIMITS: SafeImageLimits = Object.freeze({
   maxAggregatePixels: 64_000_000,
 })
 
+// Independent of delivery pixels and the aggregate user upload budget.
+export const TOOL_IMAGE_ORIGINAL_LIMITS: SafeImageLimits = Object.freeze({
+  ...USER_IMAGE_ORIGINAL_LIMITS,
+  maxAggregateBytes: 40 * 1024 * 1024,
+})
+
 export type SafeImageInput = Readonly<{ data: string; mimeType: string }>
 export type SafeImageBytesInput = Readonly<{ bytes: Uint8Array; mimeType: string }>
 

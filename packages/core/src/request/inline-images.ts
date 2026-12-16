@@ -2,12 +2,15 @@ import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { type ModelRecord, modelImageInputError, storedAttachment } from '@agnes/protocol'
 import { filterLedgerMedia, type LedgerPreparedRequestMedia } from '../orchestrator/request-media-surface.js'
-import { legacyImageLabel, legacyReferenceSlots, originalToolNode } from './legacy-image-surface.js'
+import { legacyImageIndex, legacyImageLabel, originalToolNode } from './legacy-image-surface.js'
 import type { RequestBody, RequestMessage } from './mint.js'
+
+import { eligibleToolImage, toolRasterMime } from './tool-image-policy.js'
 
 export type InlineImagePolicy = {
   model: ModelRecord | undefined
   fitOptionalToolImages?: boolean
+  frozenInline?: boolean
   persistOmissions?: boolean
   canRead: boolean
   requiredImageSeqs?: ReadonlySet<number>
@@ -31,6 +34,7 @@ const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stri
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
   requiredImageSeqs?: ReadonlySet<number>,
+  restricted = false,
 ): readonly SurfaceNode[] {
   const lastAssistant = surface.findLastIndex((n) => n.kind === 'assistant' || n.kind === 'summary')
   const fresh = surface.filter(
@@ -45,22 +49,21 @@ export function inlineImageMediaSurface(
   const imageNodes = surface.filter(
     (n) =>
       n.kind === 'tool_result' &&
-      (n.event.data as { content?: { type: string; name?: string; mimeType?: string }[] }).content?.some(
+      (
+        originalToolNode(n).event.data as { content?: { type: string; name?: string; mimeType?: string }[] }
+      ).content?.some(
         (b) =>
-          b.type === 'image' ||
-          (b.type === 'resource_link' && (b.name === 'image' || b.mimeType?.startsWith('image/'))),
+          (b.type === 'image' && toolRasterMime(b.mimeType)) || eligibleToolImage(b, n.event, restricted),
       ),
   )
   const imageSet = new Set(imageNodes)
   const latest = imageNodes.at(-1)
-  return surface
-    .filter((n) => {
-      if (!imageSet.has(n)) return true
-      if (n.seq < newestUpload) return false
-      if (latest?.event.origin === 'tool:read') return n === latest
-      return n.event.origin !== 'tool:read'
-    })
-    .map(originalToolNode)
+  return surface.filter((n) => {
+    if (!imageSet.has(n)) return true
+    if (n.seq < newestUpload) return false
+    if (latest?.event.origin === 'tool:read') return n === latest
+    return n.event.origin !== 'tool:read'
+  })
 }
 
 export function toolImageBudget(
@@ -80,7 +83,6 @@ export function toolImageBudget(
   )
   return {
     userImageBudget: {
-      ...legacyReferenceSlots(surface),
       remaining: Math.max(0, (model?.inputLimits?.images?.maxPerRequest ?? 8) - count),
       perMessage: model?.inputLimits?.images?.maxPerMessage ?? Infinity,
     },
@@ -94,10 +96,16 @@ const toolBytes = (image: ToolImage) =>
     { type: 'image', data: image.data, mimeType: image.mimeType },
   ])
 
+export type ToolImageTexts = Map<
+  RequestMessage,
+  { result: { text: string }; render: (selected: ReadonlySet<object>) => string }
+>
+
 export function selectRequestImages(
   body: RequestBody,
   policy: InlineImagePolicy | undefined,
   media: LedgerPreparedRequestMedia | undefined,
+  toolTexts: ToolImageTexts,
 ) {
   if (!policy) return { media }
   const model = policy.model
@@ -123,8 +131,12 @@ export function selectRequestImages(
       included,
       policy.canRead,
     )
+  const selected = new Set<object>()
   let bytes = limits?.maxRequestBytes ?? Infinity
-  if (Number.isFinite(bytes))
+  const bounded = Number.isFinite(bytes)
+  if (bounded) {
+    // Budget the same omitted positions a retry sees before restoring its frozen pixels.
+    for (const { result, render } of toolTexts.values()) result.text = render(selected)
     bytes -= jsonBytes({
       ...body,
       messages: body.messages.map((m) => {
@@ -137,7 +149,7 @@ export function selectRequestImages(
         }
       }),
     })
-  const selected = new Set<object>()
+  }
   let slots = cap
   function selectUser(m: RequestMessage): boolean {
     const images = m.content.filter((b) => b.type === 'image')
@@ -167,6 +179,7 @@ export function selectRequestImages(
   const references = media?.header.route === 'native-image' ? media.selected : []
   const tools = [
     ...references.map((image) => ({
+      caption: undefined,
       seq: image.nodeSeq,
       index: image.blockIndex,
       block: image,
@@ -180,11 +193,12 @@ export function selectRequestImages(
           b.type === 'image'
             ? [
                 {
+                  caption: toolTexts.get(m),
                   seq: m.seq,
-                  index: i,
+                  index: legacyImageIndex(b) ?? i,
                   block: b,
                   cost: toolBytes({ ...b, untrustedLabel: legacyImageLabel }),
-                  fixed: false,
+                  fixed: policy.frozenInline === true,
                 },
               ]
             : [],
@@ -194,15 +208,27 @@ export function selectRequestImages(
   const toolCounts = new Map<number, number>()
   for (const item of tools) {
     const count = toolCounts.get(item.seq) ?? 0
-    if (!supportsImages || slots <= 0 || count >= perMessage || item.cost > bytes) {
+    // Charge the change in the actual wrapped text, including escaping and the envelope length.
+    const caption = bounded && item.caption
+    let cost = item.cost
+    let text: string | undefined
+    if (caption) {
+      text = caption.render(new Set(selected).add(item.block))
+      cost += jsonBytes(text) - jsonBytes(caption.result.text)
+    }
+    if (!supportsImages || slots <= 0 || count >= perMessage || cost > bytes) {
       if (item.fixed)
         throw new CoreError('E_ENVELOPE', 'The restored images exceed the selected model request limit.')
       continue
     }
+    if (caption && text !== undefined) caption.result.text = text
     selected.add(item.block)
     slots--
-    bytes -= item.cost
+    bytes -= cost
     toolCounts.set(item.seq, count + 1)
+  }
+  if (!bounded) {
+    for (const { result, render } of toolTexts.values()) result.text = render(selected)
   }
   let cut = 0
   for (const m of [...users].reverse()) {

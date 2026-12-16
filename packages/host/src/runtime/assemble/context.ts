@@ -18,6 +18,7 @@ import {
 import { RuntimeMutationGate } from '@agnes/host-providers/runtime-mutation-gate'
 import { PackageError } from '@agnes/package-manager'
 import { Rollback } from '../lifecycle/lifecycle.js'
+import { createMediaTools } from '../media/media-tools.js'
 import type { Assembled } from './assembled.js'
 import type { AssembleDeps } from './assembly-deps.js'
 import type { SessionCapabilitiesFn } from './capabilities.js'
@@ -67,6 +68,7 @@ export type AssemblyGates = Readonly<{
 export type AssemblyContext = {
   profile: ResolvedProfile
   readonly deps: AssembleDeps
+  readonly media: ReturnType<typeof createMediaTools>
   readonly providerSelections: ReturnType<typeof readProviderSelections>
   readonly dataDir: string
   readonly workspaceRoot: string
@@ -110,6 +112,7 @@ export function createAssemblyContext(profile: ResolvedProfile, deps: AssembleDe
     profile,
     deps,
     providerSelections,
+    media: createMediaTools(deps, profile.name),
     dataDir: deps.dataDir,
     workspaceRoot: deps.workspaceRoot,
     env: deps.env ?? process.env,
