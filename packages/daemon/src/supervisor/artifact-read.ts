@@ -4,6 +4,7 @@ import {
   type ArtifactReadAuthorityPort,
   createAuthenticatedArtifactReadHandler,
   createTrustedSessionArtifactReadHandler,
+  MAX_ORIGINAL_IMAGE_BYTES,
   type TrustedSessionArtifactRead,
 } from '@agnes/daemon-rpc/local/artifact-read'
 import { PersistentArtifactReadAuthorityIndex } from '@agnes/daemon-rpc/local/artifact-read-authority'
@@ -11,7 +12,12 @@ import type {
   ArtifactReadRpcOptions,
   ArtifactReadScopeAuthority,
 } from '@agnes/daemon-rpc/local/methods/artifacts'
-import { ARTIFACT_RECLAIMED_FAILURE, createLocalArtifactReadStore, type ScanRead } from '@agnes/host'
+import {
+  ARTIFACT_RECLAIMED_FAILURE,
+  createLocalArtifactReadStore,
+  requestMediaOriginIsValid,
+  type ScanRead,
+} from '@agnes/host'
 import type { EventEnvelope } from '@agnes/protocol'
 import {
   type ArtifactAuthorityProjectionWriter,
@@ -233,12 +239,15 @@ export function composeProductionProjectedArtifactRead(
         ? {}
         : { readTimeoutMs: descriptors.readTimeoutMs.value as number }),
     })
-    const workerRead = createTrustedSessionArtifactReadHandler({
-      authority: legacy.authority,
-      artifacts: Object.freeze({ get: artifacts.get, readRange: artifacts.readRange }),
-      limits,
-      operationTimeoutMs: legacy.operationTimeoutMs,
-    })
+    const workerRead = createTrustedSessionArtifactReadHandler(
+      {
+        authority: legacy.authority,
+        artifacts: Object.freeze({ get: artifacts.get, readRange: artifacts.readRange }),
+        limits,
+        operationTimeoutMs: legacy.operationTimeoutMs,
+      },
+      artifacts.status,
+    )
     return Object.freeze({
       rpc: composeProductionArtifactReadWithStore(dataDir, legacy, projection.scope, artifacts),
       projection,
@@ -357,11 +366,12 @@ function composeProductionArtifactReadWithStore(
   }
 }
 
-/** The worker's `artifact-media-read` reply: a screenshot's bytes, reclaimed, or nothing. */
+/** Only the trusted reader can attest reclamation or a negotiated original's size limit. */
 export function artifactMediaReadReply(
   result: Awaited<ReturnType<TrustedSessionArtifactRead>>,
   sha256: string,
 ): Readonly<Record<string, unknown>> | undefined {
+  if (result && 'tooLarge' in result) return Object.freeze({ sha256, tooLarge: true })
   if (result && 'reclaimed' in result) return Object.freeze({ sha256, reclaimed: true })
   if (!result || (result.artifact.mime !== 'image/png' && result.artifact.mime !== 'image/jpeg'))
     return undefined
@@ -369,15 +379,36 @@ export function artifactMediaReadReply(
     sha256: result.artifact.sha256,
     size: result.artifact.size,
     mime: result.artifact.mime,
-    data: Buffer.from(result.body).toString('base64'),
+    data: Buffer.from(result.body.buffer, result.body.byteOffset, result.body.byteLength).toString('base64'),
   })
 }
 
-function isAuthorizedChildMediaOrigin(event: Pick<EventEnvelope, 'origin' | 'trust'>): boolean {
-  return (
-    (['tool:computer_use', 'tool:document_read'].includes(event.origin) && event.trust === 'untrusted') ||
-    (event.origin === 'tool:read' && event.trust === 'trusted')
+/** Check the exact result row in addition to the session-wide projection. */
+export async function mediaEventLink(
+  scan: ScanRead<EventEnvelope>,
+  lane: string,
+  nodeSeq: number,
+  sha256: string,
+  child: boolean,
+) {
+  const [event] = await scan({ fromSeq: nodeSeq, toSeq: nodeSeq, order: 'asc', limit: 1 })
+  if (
+    !event ||
+    event.seq !== nodeSeq ||
+    event.type !== 'tool/result' ||
+    (event.lane ?? 'main') !== lane ||
+    (child && !requestMediaOriginIsValid(event))
   )
+    return undefined
+  const data = event.data as { content?: unknown; isError?: unknown } | null
+  if (!Array.isArray(data?.content) || (child && data.isError !== false)) return undefined
+  for (const value of data.content) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    const block = value as Record<string, unknown>
+    if (block.type !== 'resource_link' || block.uri !== `artifact://${sha256}`) continue
+    if (!child || block.mimeType === 'image/png' || block.mimeType === 'image/jpeg') return block
+  }
+  return undefined
 }
 
 /**
@@ -388,6 +419,7 @@ function isAuthorizedChildMediaOrigin(event: Pick<EventEnvelope, 'origin' | 'tru
 export async function readChildSessionArtifactMedia(input: {
   dataDir: string
   maxArtifactBytes: number
+  maxBytes?: number
   sessionKey: string
   rootKey: string
   lane: string
@@ -397,55 +429,59 @@ export async function readChildSessionArtifactMedia(input: {
   sessionFactRead: (sessionId: string) => ScanRead<EventEnvelope>
   stillAuthorized: () => boolean
 }): Promise<Readonly<Record<string, unknown>> | undefined> {
-  if (!input.rootKey || !input.sessionKey.startsWith(`${input.rootKey}/`) || !input.stillAuthorized())
+  if (
+    !input.rootKey ||
+    !input.sessionKey.startsWith(`${input.rootKey}/`) ||
+    !input.stillAuthorized() ||
+    input.signal.aborted ||
+    !/^[a-f0-9]{64}$/u.test(input.sha256)
+  )
     return undefined
   try {
-    const [event] = await input.sessionFactRead(input.sessionKey)({
-      fromSeq: input.nodeSeq,
-      toSeq: input.nodeSeq,
-      order: 'asc',
-      limit: 1,
-    })
-    if (
-      !event ||
-      event.seq !== input.nodeSeq ||
-      event.type !== 'tool/result' ||
-      !isAuthorizedChildMediaOrigin(event) ||
-      (event.lane ?? 'main') !== input.lane
+    const link = await mediaEventLink(
+      input.sessionFactRead(input.sessionKey),
+      input.lane,
+      input.nodeSeq,
+      input.sha256,
+      true,
     )
+    const mime = link?.mimeType
+    if ((mime !== 'image/png' && mime !== 'image/jpeg') || !input.stillAuthorized() || input.signal.aborted)
       return undefined
-    const data = event.data as { content?: unknown; isError?: unknown } | null
-    if (data?.isError !== false || !Array.isArray(data.content)) return undefined
-    let mime: 'image/png' | 'image/jpeg' | undefined
-    for (const value of data.content) {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) continue
-      const block = value as Record<string, unknown>
-      if (
-        block.type === 'resource_link' &&
-        block.uri === `artifact://${input.sha256}` &&
-        (block.mimeType === 'image/png' || block.mimeType === 'image/jpeg')
-      ) {
-        mime = block.mimeType
-        break
-      }
-    }
-    if (!mime || !input.stillAuthorized()) return undefined
     const artifacts = createLocalArtifactReadStore({
       dataDir: input.dataDir,
       maxArtifactBytes: input.maxArtifactBytes,
     })
     try {
-      const ref = await artifacts.inspect({ sha256: input.sha256, mime }, input.signal)
+      const sha256 = input.sha256
+      const ref = await artifacts.stat({ sha256, mime }, input.signal)
+      if (
+        !input.stillAuthorized() ||
+        input.signal.aborted ||
+        ref.sha256 !== sha256 ||
+        ref.mime !== mime ||
+        !Number.isSafeInteger(ref.size) ||
+        ref.size < 1
+      )
+        return undefined
+      if (input.maxBytes !== undefined && (!Number.isSafeInteger(input.maxBytes) || input.maxBytes < 0))
+        return undefined
+      if (input.maxBytes !== undefined && ref.size > Math.min(input.maxBytes, MAX_ORIGINAL_IMAGE_BYTES)) {
+        const status = await artifacts.status(ref, input.signal)
+        if (!input.stillAuthorized() || input.signal.aborted) return undefined
+        if (status === 'reclaimed') return Object.freeze({ sha256, reclaimed: true })
+        return status === 'available' ? Object.freeze({ sha256, tooLarge: true }) : undefined
+      }
       const bytes = await artifacts.get(ref, input.signal)
-      if (!input.stillAuthorized()) return undefined
+      if (input.signal.aborted || !input.stillAuthorized()) return undefined
       return Object.freeze({
         sha256: ref.sha256,
         size: ref.size,
         mime: ref.mime,
-        data: Buffer.from(bytes).toString('base64'),
+        data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
       })
     } catch (error) {
-      if (error === ARTIFACT_RECLAIMED_FAILURE && input.stillAuthorized())
+      if (error === ARTIFACT_RECLAIMED_FAILURE && !input.signal.aborted && input.stillAuthorized())
         return Object.freeze({ sha256: input.sha256, reclaimed: true })
       return undefined
     }

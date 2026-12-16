@@ -24,6 +24,7 @@ import { packageManageReplyError } from './package-manage-error.js'
 import { PermissionFence } from './permission-fence.js'
 import { PermissionRequestFailure } from './permission-requests.js'
 import { skillInstallReplyError } from './skill-install-error.js'
+import { isMediaRelease } from './worker-media-permits.js'
 
 /** What a session open asks the worker for: the params of its `session.open` frame. */
 export type SessionOpenParams = Readonly<{
@@ -261,7 +262,13 @@ export class WorkerLink {
     const chain = this.frameChains.get(chainKey) ?? Promise.resolve()
     const next = chain
       .then(() => {
-        if (sessionKey && this.failedSessions.has(sessionKey) && frame.kind !== 'reply') return
+        if (
+          sessionKey &&
+          this.failedSessions.has(sessionKey) &&
+          frame.kind !== 'reply' &&
+          !(frame.kind === 'request' && isMediaRelease(frame))
+        )
+          return
         return this.processFrame(frame)
       })
       .catch((error) => {

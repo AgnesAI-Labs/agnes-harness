@@ -234,7 +234,6 @@ export {
 export { DEFAULT_LOOP } from '@agnes/extension-api'
 export type { Provider } from '@agnes/protocol'
 export { WORKSPACE_SECRET_DIRS } from '@agnes/protocol'
-export { TOOL_IMAGE_ORIGINAL_LIMITS } from '@agnes/protocol-validation'
 export {
   bindChildPrompt,
   childPromptSections,

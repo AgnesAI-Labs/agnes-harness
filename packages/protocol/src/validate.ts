@@ -24,6 +24,7 @@ export {
   decodeOriginalImage,
   decodeSafeImageBytes,
   decodeSafeImages,
+  TOOL_IMAGE_ORIGINAL_LIMITS,
   USER_IMAGE_ORIGINAL_LIMITS,
   USER_MESSAGE_IMAGE_LIMITS,
 } from '../../protocol-validation/src/safe-image.js'

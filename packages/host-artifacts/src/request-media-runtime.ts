@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
-import { type KernelOptions, TOOL_IMAGE_ORIGINAL_LIMITS } from '@agnes/core'
-import { deliveryDigest, validateRequestMedia } from '@agnes/protocol'
+import type { KernelOptions } from '@agnes/core'
+import { deliveryDigest, TOOL_IMAGE_ORIGINAL_LIMITS, validateRequestMedia } from '@agnes/protocol'
 
 type RequestMediaRuntime = NonNullable<KernelOptions['requestMedia']>
 type ImageInputTokenFallback = NonNullable<KernelOptions['imageInputTokenFallback']>
