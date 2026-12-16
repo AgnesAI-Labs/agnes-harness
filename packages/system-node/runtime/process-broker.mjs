@@ -39,12 +39,68 @@ const text = (value) => typeof value === 'string' && value.length > 0 && !value.
 // A target created but not resumed yet must never outlive this gate.
 process.on('disconnect', abandon)
 
+const dimension = (value) => Number.isInteger(value) && value >= 1 && value <= 1000
+
+async function forwardOutput(target) {
+  for (;;) {
+    const chunk = await target.readPty()
+    if (chunk === null) break
+    await new Promise((resolve, reject) => {
+      process.stdout.write(chunk, (cause) => (cause ? reject(cause) : resolve()))
+    })
+  }
+  process.stdout.end()
+}
+
+function terminal(target) {
+  let closing = false
+  let control = Promise.resolve()
+  const output = forwardOutput(target)
+  output.catch(fail)
+  const input = async () => {
+    for await (const chunk of process.stdin) {
+      if (closing) return
+      await target.writePty(chunk)
+    }
+  }
+  input().catch((cause) => {
+    if (!closing) fail(cause)
+  })
+  process.on('message', (request) => {
+    if (closing) return
+    if (
+      request?.type !== 'resize' ||
+      !Number.isSafeInteger(request.id) ||
+      !dimension(request.columns) ||
+      !dimension(request.rows)
+    )
+      return abandon()
+    control = control.then(async () => {
+      if (closing) return
+      try {
+        await target.resizePty(request.columns, request.rows)
+        send({ type: 'resized', id: request.id })
+      } catch {
+        send({ type: 'resize-error', id: request.id })
+      }
+    })
+  })
+  return async () => {
+    closing = true
+    send({ type: 'target-exited' })
+    await control
+    await Promise.all([target.closePty(), output])
+  }
+}
+
 // The Host resolved and encoded the command. The target is created suspended inside this gate's
 // Job, and the Host checks that membership itself before it sends `resume`.
 function run(message) {
-  const restricted = message?.type === 'run-restricted'
+  const restricted = message?.type === 'run-restricted' || message?.type === 'run-restricted-pty'
+  const pty = message?.type === 'run-pty' || message?.type === 'run-restricted-pty'
   if (
-    (!restricted && message?.type !== 'run') ||
+    (!restricted && !pty && message?.type !== 'run') ||
+    (pty && (!dimension(message.columns) || !dimension(message.rows))) ||
     !text(message.application) ||
     !text(message.commandLine) ||
     !text(message.cwd) ||
@@ -60,7 +116,13 @@ function run(message) {
   let target
   try {
     const binding = native()
-    const launch = restricted ? binding.spawnRestricted : binding.spawnSuspended
+    const launch = pty
+      ? restricted
+        ? binding.spawnRestrictedPty
+        : binding.spawnSuspendedPty
+      : restricted
+        ? binding.spawnRestricted
+        : binding.spawnSuspended
     if (typeof launch !== 'function') throw unavailable('Rebuild native artifact for suspended launches')
     target = launch(
       message.application,
@@ -68,6 +130,7 @@ function run(message) {
       message.cwd,
       message.environment,
       ...(restricted ? [message.writeSids, message.readOnly, message.isolationSid] : []),
+      ...(pty ? [message.columns, message.rows] : []),
     )
   } catch (error) {
     return fail(error)
@@ -85,6 +148,7 @@ function run(message) {
       target.close()
       return fail(error)
     }
+    const drain = pty ? terminal(target) : undefined
     send({ type: 'started', pid: target.pid })
     // Polled without blocking, so the gate keeps serving its IPC channel while the target runs.
     const poll = setInterval(() => {
@@ -97,12 +161,16 @@ function run(message) {
       }
       if (code === null) return
       clearInterval(poll)
-      target.close()
-      send({ type: 'exit', code, signal: null }, () => process.exit(0))
+      const finish = () => {
+        target.close()
+        send({ type: 'exit', code, signal: null }, () => process.exit(0))
+      }
+      if (drain) drain().then(finish, fail)
+      else finish()
     }, 10)
   })
   send({ type: 'created', pid: target.pid, start: target.startTime })
 }
 
 process.once('message', run)
-send({ type: 'ready', version: 1 })
+send({ type: 'ready', version: 1, ptyVersion: 1 })

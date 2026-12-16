@@ -39,13 +39,16 @@ const native = {
 }
 if (mode === 'test-build') native.testFaults = true
 if (mode !== 'missing')
-  for (const call of ['spawnRestricted', 'spawnSuspended']) native[call] = (...args) => {
+  for (const call of ['spawnRestricted', 'spawnSuspended', 'spawnSuspendedPty', 'spawnRestrictedPty']) native[call] = (...args) => {
     log({ call, args })
     if (mode === 'throws') throw fault('EACCES')
     if (mode === 'throws-win32') throw fault('EACCES', 5)
     if (mode === 'throws-invalid-win32') throw fault('EACCES', '5')
     let resumed = false
     let polls = 0
+    let deliver
+    let done = false
+    const terminal = call.endsWith('Pty')
     return {
       pid: 77,
       startTime: '888',
@@ -54,7 +57,11 @@ if (mode !== 'missing')
         if (mode === 'resume-throws') throw fault('EIO', 6)
         resumed = true
       },
-      exitCode: () => (resumed && ++polls > 2 ? 7 : null),
+      readPty: () => done ? null : new Promise(resolve => { deliver = resolve }),
+      writePty(bytes) { log({ text: bytes.toString() }); done = true },
+      resizePty(columns, rows) { log({ columns, rows }) },
+      closePty() { deliver(Buffer.from('最后的输出')) },
+      exitCode: () => (resumed && (terminal ? done : ++polls > 2) ? 7 : null),
       close: () => log({ call: 'close', resumed }),
     }
   }
@@ -111,9 +118,43 @@ const payload = () => ({
 })
 
 describe('process broker restricted launch', () => {
+  it.each(['run-pty', 'run-restricted-pty'])(
+    'transfers %s input, resize and final output before exit',
+    async (type) => {
+      const run = start('ok')
+      expect(await run.next()).toMatchObject({ type: 'ready', ptyVersion: 1 })
+      const stdout: Buffer[] = []
+      if (!run.child.stdout || !run.child.stdin) throw new Error('Missing broker streams')
+      run.child.stdout.on('data', (chunk) => stdout.push(chunk))
+      const closed = once(run.child, 'close')
+      run.child.send({ ...payload(), type, columns: 100, rows: 30 })
+      expect(await run.next()).toMatchObject({ type: 'created', pid: 77 })
+      expect(run.calls()[0]?.call).toBe(type === 'run-pty' ? 'spawnSuspendedPty' : 'spawnRestrictedPty')
+      run.child.send({ type: 'resume' })
+      expect(await run.next()).toEqual({ type: 'started', pid: 77 })
+      run.child.send({ type: 'resize', id: 4, columns: 120, rows: 40 })
+      expect(await run.next()).toEqual({ type: 'resized', id: 4 })
+      run.child.stdin.write('你好')
+      expect(await run.next()).toEqual({ type: 'target-exited' })
+      expect(await run.next()).toEqual({ type: 'exit', code: 7, signal: null })
+      await closed
+      expect(Buffer.concat(stdout).toString()).toBe('最后的输出')
+      expect(run.calls()).toContainEqual({ columns: 120, rows: 40 })
+      expect(run.calls()).toContainEqual({ text: '你好' })
+    },
+  )
+
+  it('refuses an older binding instead of starting a plain pipe target', async () => {
+    const run = start('missing')
+    expect(await run.next()).toMatchObject({ ptyVersion: 1 })
+    run.child.send({ ...payload(), type: 'run-pty', columns: 80, rows: 24 })
+    expect(await run.next()).toMatchObject({ type: 'error', code: 'E_SYSTEM_NATIVE_UNAVAILABLE' })
+    expect(run.calls()).toEqual([])
+  })
+
   it('creates the target suspended and resumes it only when told to', async () => {
     const run = start('ok')
-    expect(await run.next()).toEqual({ type: 'ready', version: 1 })
+    expect(await run.next()).toEqual({ type: 'ready', version: 1, ptyVersion: 1 })
     run.child.send(payload())
     expect(await run.next()).toEqual({ type: 'created', pid: 77, start: '888' })
     const sent = payload()
@@ -193,6 +234,7 @@ describe('process broker restricted launch', () => {
   )
 
   it.each([
+    ['invalid terminal dimensions', { type: 'run-pty', columns: 0, rows: 30 }],
     ['no application', { application: '' }],
     ['a NUL in the command line', { commandLine: 'a\0b' }],
     ['no working directory', { cwd: undefined }],

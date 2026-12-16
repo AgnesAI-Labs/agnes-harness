@@ -108,6 +108,68 @@ async function run(child: WindowsJobProcess, input = '') {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 500))
 
 describe.skipIf(process.platform !== 'win32')('restricted Windows launch', { timeout: 120_000 }, () => {
+  it.each(
+    [powershell, 'pwsh.exe'].flatMap((shell) =>
+      (['full-access', 'workspace-write', 'read-only'] as const).map((mode) => ({ shell, mode })),
+    ),
+  )('runs an interactive $shell with $mode and preserves its write boundary', async ({ shell, mode }) => {
+    const cwd = temporary()
+    const outside = temporary()
+    const temp = temporary()
+    const child = await startWindowsJobProcess([shell, '-NoLogo', '-NoProfile'], {
+      cwd,
+      nodeExecutable: process.execPath,
+      pty: { columns: 100, rows: 30 },
+      env: { ...env(), TEMP: temp, TMP: temp, OUTSIDE: outside },
+      ...(mode === 'full-access'
+        ? {}
+        : {
+            confinement: sealWindowsConfinement(
+              mode === 'read-only'
+                ? readOnly(cwd)
+                : {
+                    mode,
+                    root: cwd,
+                    writeSids: [grant(cwd), grant(temp)],
+                    tempRoot: temp,
+                  },
+            ),
+          }),
+    })
+    live.push(child)
+    child.stderr.resume()
+    let terminal = ''
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      terminal += chunk
+    })
+    const waitFor = (marker: string) => expect.poll(() => terminal, { timeout: 20_000 }).toContain(marker)
+    // Match computed results, never echoed input or the PSReadLine redraw sequence.
+    await waitFor('PS ')
+    child.stdin.write("Write-Output ('中文-' + (137 * 3))\r")
+    await waitFor('中文-411')
+    if (!child.resize) throw new Error('Missing terminal resize')
+    await child.resize(120, 40)
+    child.stdin.write("Write-Output ('cols-' + $Host.UI.RawUI.WindowSize.Width)\r")
+    await waitFor('cols-120')
+    child.stdin.write(
+      'Set-Content probe x; Set-Content $env:TEMP/probe x; Set-Content $env:OUTSIDE/probe x\r',
+    )
+    child.stdin.write("Write-Output ('ready-' + $PID); Start-Sleep 60\r")
+    await waitFor(`ready-${child.pid}`)
+    const interruptAt = terminal.length
+    child.stdin.write('\x03')
+    await expect.poll(() => terminal.slice(interruptAt), { timeout: 10_000 }).toContain('PS ')
+    child.stdin.write("Write-Output ('after-' + $PID)\r")
+    await waitFor(`after-${child.pid}`)
+    child.stdin.write("Write-Output ('END-' + (700 + 9)); exit 7\r")
+    expect(await child.completion).toMatchObject({ code: 7, cancelled: false })
+    expect(terminal).toContain('END-709')
+    expect(existsSync(join(cwd, 'probe'))).toBe(mode !== 'read-only')
+    expect(existsSync(join(temp, 'probe'))).toBe(mode !== 'read-only')
+    expect(existsSync(join(outside, 'probe'))).toBe(mode === 'full-access')
+    expect(windowsProcessStartTimeSync(child.pid)).toBeNull()
+  })
+
   it('preserves argv, Unicode, empty arguments, stdin, EOF and the target exit code', async () => {
     const args = ['', '中文 空格', 'a"b', 'trailing\\', '$HOME && echo nope']
     const child = await confined(

@@ -1,7 +1,7 @@
 // Write-restricted launch for the process broker, which its Host has already assigned to the
 // command's Job. The target is created suspended with a restricted Low integrity token, so it is a
 // member of that Job before any of its code runs, and it stays suspended until resume(). It gets
-// exactly the broker's three standard handles and shares the broker's hidden console.
+// either the broker's three standard handles or an explicitly attached pseudoconsole.
 // Included by windows.cc after process-detached.h and windows-acl.h, whose environment block and
 // SID helpers it reuses.
 //
@@ -11,7 +11,9 @@
 // (packages/sandbox/sandbox-windows-acl), MIT License, Copyright (c) 2026 DeepSeek; see
 // DEEPSEEK-LICENSE.txt in this directory.
 static const napi_type_tag restrictedProcessTag = {0x1f7c9b2e64a84d0bULL, 0xa36e05d1c8f24b97ULL};
+struct ProcessPty;
 struct RestrictedProcess {
+  std::shared_ptr<ProcessPty> pty;
   HANDLE process = nullptr;
   HANDLE thread = nullptr;  // Held only while the target is suspended.
   ~RestrictedProcess() {
@@ -37,6 +39,7 @@ static RestrictedProcess* restrictedReceiver(napi_env env, napi_callback_info in
   if (target->process) return target;
   napi_throw_error(env, "E_PROCESS_CLOSED", "Restricted process handle is closed"); return nullptr;
 }
+#include "process-conpty.h"
 static napi_value restrictedResume(napi_env env, napi_callback_info info) {
   auto* target = restrictedReceiver(env, info);
   if (!target) return nullptr;
@@ -209,6 +212,18 @@ struct RestrictedAttributes {
   std::vector<BYTE> storage;
   LPPROC_THREAD_ATTRIBUTE_LIST list = nullptr;
 };
+static bool initializeAttributes(napi_env env, RestrictedAttributes& attributes) {
+  SIZE_T size = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+  if (!size) { failure(env, "InitializeProcThreadAttributeList", GetLastError()); return false; }
+  attributes.storage.assign(size, 0);
+  auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.storage.data());
+  if (!InitializeProcThreadAttributeList(list, 1, 0, &size)) {
+    failure(env, "InitializeProcThreadAttributeList", GetLastError()); return false;
+  }
+  attributes.list = list;
+  return true;
+}
 // Inheritable copies of this gate's standard handles, and an attribute list that limits
 // inheritance to exactly those copies, so no other handle of this process reaches the target.
 static bool restrictedStdio(napi_env env, std::vector<std::unique_ptr<Handle>>& copies, HANDLE (&handles)[3],
@@ -225,17 +240,8 @@ static bool restrictedStdio(napi_env env, std::vector<std::unique_ptr<Handle>>& 
     copies.push_back(std::make_unique<Handle>(copy));
     handles[fd] = copy;
   }
-  SIZE_T size = 0;
-  InitializeProcThreadAttributeList(nullptr, 1, 0, &size);  // Sizes the list; fails by design.
-  if (!size) { failure(env, "InitializeProcThreadAttributeList", GetLastError()); return false; }
-  attributes.storage.assign(size, 0);
-  auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.storage.data());
-  if (!InitializeProcThreadAttributeList(list, 1, 0, &size)) {
-    failure(env, "InitializeProcThreadAttributeList", GetLastError()); return false;
-  }
-  attributes.list = list;
   if (injectedFault(L"stdio") ||
-      !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles), nullptr, nullptr)) {
+      !UpdateProcThreadAttribute(attributes.list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles), nullptr, nullptr)) {
     failure(env, "UpdateProcThreadAttribute handle list", GetLastError()); return false;
   }
   return true;
@@ -243,9 +249,10 @@ static bool restrictedStdio(napi_env env, std::vector<std::unique_ptr<Handle>>& 
 
 // (application, commandLine, cwd, environment block, writeSids, readOnly, isolationSid)
 // -> suspended target.
-static napi_value spawnSuspendedImpl(napi_env env, napi_callback_info info, bool restricted) {
-  napi_value args[7];
-  if (!arguments(env, info, restricted ? 7 : 4, args)) return nullptr;
+static napi_value spawnSuspendedImpl(napi_env env, napi_callback_info info, bool restricted, bool terminal = false) {
+  napi_value args[9];
+  const size_t base = restricted ? 7 : 4;
+  if (!arguments(env, info, base + (terminal ? 2 : 0), args)) return nullptr;
   std::wstring application, commandLine, cwd, environment;
   if (!stringArgument(env, args[0], application) || !stringArgument(env, args[1], commandLine) ||
       !stringArgument(env, args[2], cwd) || !detachedEnvironment(env, args[3], environment)) return nullptr;
@@ -270,9 +277,16 @@ static napi_value spawnSuspendedImpl(napi_env env, napi_callback_info info, bool
     {"exitCode", nullptr, guarded<restrictedExitCode>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"close", nullptr, guarded<restrictedClose>, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
+  const napi_property_descriptor ptyMethods[] = {
+    {"readPty", nullptr, guarded<queuePty<PtyOperation::Read>>, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"writePty", nullptr, guarded<queuePty<PtyOperation::Write>>, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"resizePty", nullptr, guarded<queuePty<PtyOperation::Resize>>, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"closePty", nullptr, guarded<queuePty<PtyOperation::Close>>, nullptr, nullptr, nullptr, napi_default, nullptr},
+  };
   if (napi_create_object(env, &result) != napi_ok ||
       napi_type_tag_object(env, result, &restrictedProcessTag) != napi_ok ||
       napi_define_properties(env, result, sizeof(methods) / sizeof(methods[0]), methods) != napi_ok ||
+      (terminal && napi_define_properties(env, result, sizeof(ptyMethods) / sizeof(ptyMethods[0]), ptyMethods) != napi_ok) ||
       napi_wrap(env, result, owner.get(), finalizeRestricted, nullptr, nullptr) != napi_ok) {
     napi_throw_error(env, "E_NATIVE_FAILURE", "Cannot initialize restricted process object"); return nullptr;
   }
@@ -290,23 +304,30 @@ static napi_value spawnSuspendedImpl(napi_env env, napi_callback_info info, bool
   std::vector<std::unique_ptr<Handle>> copies;
   HANDLE handles[3] = {};
   RestrictedAttributes attributes;
-  if (!restrictedStdio(env, copies, handles, attributes)) return nullptr;
+  if (!initializeAttributes(env, attributes)) return nullptr;
   STARTUPINFOEXW startup = {};
   startup.StartupInfo.cb = sizeof(startup);
-  startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-  startup.StartupInfo.wShowWindow = SW_HIDE;
-  startup.StartupInfo.hStdInput = handles[0];
-  startup.StartupInfo.hStdOutput = handles[1];
-  startup.StartupInfo.hStdError = handles[2];
   startup.lpAttributeList = attributes.list;
+  if (terminal) {
+    target->pty = std::make_shared<ProcessPty>();
+    if (!createPty(env, *target->pty, args + base, attributes.list)) return nullptr;
+  } else {
+    if (!restrictedStdio(env, copies, handles, attributes)) return nullptr;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startup.StartupInfo.wShowWindow = SW_HIDE;
+    startup.StartupInfo.hStdInput = handles[0];
+    startup.StartupInfo.hStdOutput = handles[1];
+    startup.StartupInfo.hStdError = handles[2];
+  }
   PROCESS_INFORMATION child = {};
   // No console flag: a restricted target that must create its own console fails to initialize, so
   // it attaches to this gate's hidden console, and its own console descendants do the same.
   const DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+  const BOOL inherit = terminal ? FALSE : TRUE;
   const BOOL spawned = injectedFault(L"create") ? FALSE : restricted
-    ? CreateProcessAsUserW(token.value, application.c_str(), commandLine.data(), &objectSecurity, &objectSecurity, TRUE,
+    ? CreateProcessAsUserW(token.value, application.c_str(), commandLine.data(), &objectSecurity, &objectSecurity, inherit,
                             flags, environment.data(), cwd.c_str(), &startup.StartupInfo, &child)
-    : CreateProcessW(application.c_str(), commandLine.data(), nullptr, nullptr, TRUE,
+    : CreateProcessW(application.c_str(), commandLine.data(), nullptr, nullptr, inherit,
                       flags, environment.data(), cwd.c_str(), &startup.StartupInfo, &child);
   if (!spawned) return failure(env, restricted ? "CreateProcessAsUserW" : "CreateProcessW suspended", GetLastError());
   target->process = child.hProcess;
@@ -330,6 +351,12 @@ static napi_value spawnSuspendedImpl(napi_env env, napi_callback_info info, bool
   return result;
 }
 
+static napi_value spawnRestrictedPty(napi_env env, napi_callback_info info) {
+  return spawnSuspendedImpl(env, info, true, true);
+}
+static napi_value spawnSuspendedPty(napi_env env, napi_callback_info info) {
+  return spawnSuspendedImpl(env, info, false, true);
+}
 static napi_value spawnRestricted(napi_env env, napi_callback_info info) {
   return spawnSuspendedImpl(env, info, true);
 }
