@@ -680,7 +680,9 @@ it.each(['implicit', 'explicit', 'image', 'image reserved', 'image contract', 'i
           : new NullContractStore(),
         clock: Date.now,
         secrets: () => 'loopback',
-        ...(mode === 'image reserved' ? { pricing: { creditsPerUsd: 1 } } : {}),
+        // A request that is charged nothing is admitted on the estimate, so the modes that must be
+        // refused run with a price.
+        ...(image && mode !== 'image' ? { pricing: { creditsPerUsd: 1 } } : {}),
       })
       const preset = presetDefaults()
       preset.model.id.primary = model.id
