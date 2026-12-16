@@ -27,22 +27,20 @@ const roots: string[] = []
 // Includes candidate merge/remove edits and bounded shell waits with retained background children.
 // Tool schemas now carry standard #/$defs refs and no $id (8db85dc27).
 // Background job tools (job_kill, job_list, job_output) are loaded up front.
-// Media tools (generate_image, generate_video) from agnes/media-gen are loaded up front.
+// Neither media generation tool is offered without a configured media model.
 // grep's context has no schema maximum (values above 10 are clamped), and web_search is absent
 // because no search provider is configured here.
 // shell says each call runs in a fresh shell (#728); present names ask_user_question and ui_render
 // only for when they are offered (#729).
 // present now exposes the optional ZIP bundle argument and accepts up to 64 file entries.
 // Includes edit/write guard schemas (#824), session-persistent bash (#815), subagent/MCP discovery (#819, #820), and update_plan (#827).
-const EXPECTED_SKILL_TOOL_SCHEMA_HASH = '1e44150e0436ff4fe2365e14e386defc749983bf853ab75ff0b576bd8a8fe19a'
+const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'fc03a38b1ddfba7f34077830c532eb6d9e8fac6d9ccd6b4e8a87f25bc9224245'
 const expectedToolNames = [
   'ask_user_question',
   'compact',
   'edit',
   'exit_plan_mode',
   'find',
-  'generate_image',
-  'generate_video',
   'grep',
   'job_kill',
   'job_list',
@@ -274,6 +272,7 @@ it.each([false, true])('Skill preload/discovery (shared=%s)', { timeout: 60_000 
     )
     const firstRequest = provider.calls[0]
     if (!firstRequest) throw new Error('missing first Skill request')
+    expect(firstRequest.system).not.toMatch(/generate_image|generate_video/)
     expect(firstRequest.tools.map((tool) => tool.name).sort()).toEqual(expectedToolNames)
     expect(firstRun).toMatchObject({ reason: 'completed' })
     const firstToolSchemaHash = sha256hex(canonicalJson(firstRequest.tools).normalize('NFC'))

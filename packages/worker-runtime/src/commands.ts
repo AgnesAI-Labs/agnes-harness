@@ -821,6 +821,10 @@ export async function handleServiceCommand(
   switch (cmd.method) {
     case 'ping':
       return { ok: true }
+    case 'configuration.refreshMedia':
+      if (!host?.refreshMediaCredentials) throw new Error('media refresh requires an assembled Host')
+      await host.refreshMediaCredentials()
+      return { ok: true }
     case 'memory.manage': {
       if (!host) throw new Error('memory requires an assembled Host')
       const input = p as import('@agnes/protocol/gen/app-server').AdminMemoryParams
