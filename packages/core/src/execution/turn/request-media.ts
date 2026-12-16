@@ -136,8 +136,19 @@ function mediaRoute(
       readArtifact: runtime.readArtifact,
       surfaceLimits: runtime.surfaceLimits,
       mediaLimits,
-      render: (bytes: Uint8Array, mimeType: string, signal: AbortSignal, source: string) =>
-        renderImage(s, { bytes, mimeType }, source === 'computer_use' ? screenshot : ordinary, signal),
+      render: (
+        bytes: Uint8Array,
+        mimeType: string,
+        signal: AbortSignal,
+        source: string,
+        onNativeWork: (settled: Promise<void>) => void,
+      ) =>
+        renderImage(
+          s,
+          { bytes, mimeType },
+          { ...(source === 'computer_use' ? screenshot : ordinary), onNativeWork },
+          signal,
+        ),
     },
   }
 }
@@ -231,6 +242,7 @@ export async function prepareTurnMedia(
       mediaLedger = surface
         .filter((node) => node.kind === 'tool_result')
         .map((node) => originalToolNode(node).event)
+      const decisions: Record<string, number> = {}
       let truncation: RequestMediaScanTruncation | undefined
       try {
         requestMedia = await prepareRequestMediaFromSurface({
@@ -249,6 +261,9 @@ export async function prepareTurnMedia(
             )
             return rows.flat()
           },
+          onImageDecision: (reason) => {
+            decisions[reason] = (decisions[reason] ?? 0) + 1
+          },
           onScanTruncated: (info) => {
             truncation = info
           },
@@ -258,6 +273,8 @@ export async function prepareTurnMedia(
       } finally {
         // Advisory only: it must never replace the preflight's own outcome or error.
         await reportMediaWindow(s, truncation).catch(() => undefined)
+        if (mediaRuntime.toolImages && Object.keys(decisions).length && !s.ac.signal.aborted)
+          await s.diag('request-media-images', decisions).catch(() => undefined)
       }
     }
     if (requestMedia.header.route === 'auxiliary-vision') {

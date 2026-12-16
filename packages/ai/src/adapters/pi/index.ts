@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ModelAdapterAttemptObservation } from '@agnes/extension-api'
 import type { InferenceEvent, ModelRecord, RequestBody, ResponseMeta, RouteDecl } from '@agnes/protocol'
-import { modelImageInputError } from '@agnes/protocol'
-import { isHighResolutionToolImage } from '@agnes/protocol/input-author'
 import { createDeploymentFetch, ensureDeploymentProxy } from '@agnes/system-node/deployment-network'
 import type {
   Api,
@@ -28,7 +26,7 @@ import { attemptTransport } from './attempt-fetch.js'
 import { accumulateUsage } from './attempt-usage.js'
 import { keepCacheBreakpointOnHistory } from './cache-breakpoint.js'
 import { classifyPiException, invalidBadRequest, statedRetryAfterMs } from './errors.js'
-import { providerPayloadImageError } from './input-limits.js'
+import { providerPayloadImageError, requestImageError } from './input-limits.js'
 import { networkEvent, networkFailure, observable } from './network.js'
 import { probeInference } from './probe.js'
 import { probeModelsEndpoint } from './probe-models.js'
@@ -347,9 +345,7 @@ export class PiAdapter extends WireAdapter {
       }
       return
     }
-    const imageError = modelImageInputError(record, req.messages, 'delivery', (message, block) =>
-      isHighResolutionToolImage(req.messages[message]?.content[block]),
-    )
+    const imageError = requestImageError(record, req.messages)
     if (imageError) {
       yield { type: 'error', reason: 'error', code: 'FORMAT', message: imageError, retryable: false }
       return

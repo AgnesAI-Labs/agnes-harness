@@ -8,6 +8,7 @@ import {
   imageRenditionLimits,
   NativeRenditionRequired,
   pixelOnlyPng,
+  type RenditionOptions,
   type SafeImage,
   SafeImageError,
   USER_IMAGE_ORIGINAL_LIMITS,
@@ -29,7 +30,7 @@ export function verifyImageReceipt(
 export async function renderImage(
   session: SessionImpl,
   input: { bytes: Uint8Array; mimeType: string },
-  requested: AttachmentImagePolicy & { maxPixels?: number },
+  requested: AttachmentImagePolicy & RenditionOptions,
   signal: AbortSignal,
 ) {
   signal.throwIfAborted()

@@ -78,6 +78,7 @@ export type Rendition = (
   mimeType: string,
   signal: AbortSignal,
   sourceTool: string,
+  onNativeWork: (settled: Promise<void>) => void,
 ) => Promise<Delivered>
 export type CandidateBudget = { inspected: number; bytes: number; pixels: number }
 
@@ -128,7 +129,7 @@ async function readOriginal(
   } catch {
     // Never expose credentials, paths, or provider details from a reader.
   }
-  fail('ARTIFACT_BYTES_MISSING', `artifact ${ref.sha256} could not be read`)
+  fail('ARTIFACT_BYTES_MISSING', 'Request image could not be read')
 }
 
 /** Release the transport permit only after inspection and rendering have both settled. */
@@ -165,6 +166,7 @@ export async function readDecoded(
     maxAggregatePixels: pixelsLeft,
   }
   let release: (() => void | Promise<void>) | undefined
+  let native: Promise<void> | undefined
   let inspected = false
   used.inspected++
   try {
@@ -194,7 +196,7 @@ export async function readDecoded(
         ? await decodeOriginalImage(input, limits, authority.signal)
         : decodeSafeImageBytes(input, limits)
     if (!policy && sha256Hex(image.bytes) !== ref.sha256)
-      fail('ARTIFACT_DIGEST_MISMATCH', `artifact ${ref.sha256} bytes differ from its URI`)
+      fail('ARTIFACT_DIGEST_MISMATCH', 'Artifact bytes differ from its URI')
     used.pixels += image.pixels
     inspected = true
     if (
@@ -204,7 +206,9 @@ export async function readDecoded(
     )
       return REQUEST_MEDIA_ARTIFACT_TOO_LARGE
     const delivered = render
-      ? await render(image.bytes, image.mime, authority.signal, ref.sourceTool)
+      ? await render(image.bytes, image.mime, authority.signal, ref.sourceTool, (settled) => {
+          native = settled
+        })
       : decodeSafeImageBytes(
           { bytes: await pixelOnlyPng(image, authority.signal), mimeType: image.mime },
           mediaDecodeLimits(media),
@@ -228,12 +232,14 @@ export async function readDecoded(
       if (error.code === 'BYTE_LIMIT' || error.code === 'PIXEL_LIMIT') {
         if (policy && optional && !inspected && !authority.signal.aborted)
           return REQUEST_MEDIA_ARTIFACT_TOO_LARGE
-        fail('CANDIDATE_BUDGET', `image candidate ${ref.sha256} exceeds inspection budget`)
+        fail('CANDIDATE_BUDGET', 'Image exceeds inspection budget')
       }
-      fail('IMAGE_INVALID', `unsafe image ${ref.sha256}: ${error.message}`)
+      fail('IMAGE_INVALID', `Unsafe image (${error.code})`)
     }
     throw error
   } finally {
-    await release?.()
+    // Cancellation and deadlines reject promptly. The transport permit must outlive late native work.
+    if (native && release) void native.then(release, release).catch(() => undefined)
+    else await release?.()
   }
 }

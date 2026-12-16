@@ -29,11 +29,11 @@ import {
 import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
 import { type InlineImagePolicy, selectRequestImages } from './inline-images.js'
-import { inheritRenderedImage, inheritRenderedMessages } from './legacy-image-surface.js'
+import { inheritRenderedImage, inheritRenderedMessages, originalToolNode } from './legacy-image-surface.js'
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from './system-prompt.js'
-import { classifyToolImageRef } from './tool-image-policy.js'
+import { classifyToolImageRef, isToolImageLink } from './tool-image-policy.js'
 import { modelToolSchema, toolSchemaHash } from './tool-schema.js'
 
 /** Core-owned guidance remains present under deployment prompt overrides. */
@@ -388,7 +388,7 @@ function validatePreparedMedia(
       !imageResource ||
       block?.uri !== image.artifactUri ||
       !sourceMatches ||
-      sha256Hex(canonicalJson(node.event)) !== image.sourceEventDigest
+      sha256Hex(canonicalJson(originalToolNode(node).event)) !== image.sourceEventDigest
     )
       throw new CoreError('E_ENVELOPE', 'selected request media lacks one exact tool-result message', {
         nodeSeq: image.nodeSeq,
@@ -402,6 +402,7 @@ export function toMessage(
   nonce: string,
   envelopeCache: EnvelopeCache,
   ownSignature = false,
+  media?: LedgerPreparedRequestMedia,
 ): RequestMessage {
   const d = node.event.data as Record<string, unknown>
   const untrusted = node.event.trust === 'untrusted'
@@ -441,6 +442,13 @@ export function toMessage(
   let msg: RequestMessage
   if (node.kind === 'tool_result') {
     const blocks = blocksOf(d.content)
+    // Wire fitting may drop a candidate after this text has been budgeted. A retry starts
+    // with that smaller manifest, so the text must depend only on the immutable links.
+    const text =
+      textOf(blocks) +
+      (media && blocks.some(isToolImageLink)
+        ? '\n[File references may omit pixels. Do not infer unseen image details.]'
+        : '')
     const content: RequestMessage['content'] = [
       {
         type: 'tool_result',
@@ -449,7 +457,7 @@ export function toMessage(
         // text is scrubbed for. It sits in the same block as the envelope but outside it, where a
         // forged closer carrying the real id would be a delimiter in the trusted frame.
         toolUseId: sanitize(String(d.toolUseId)),
-        text: wrap(textOf(blocks)),
+        text: wrap(text),
         isError: d.isError === true,
         ...processReceipt(d),
       },
@@ -732,7 +740,13 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   const messages = closeToolResultMessages(
     input.surface,
     (node) =>
-      toMessage(node, input.envelopeNonceFor(node.seq) ?? input.nonce, input.envelopeCache, own(node.seq)),
+      toMessage(
+        node,
+        input.envelopeNonceFor(node.seq) ?? input.nonce,
+        input.envelopeCache,
+        own(node.seq),
+        input.media,
+      ),
     input.toolCalls,
   )
   if (input.media !== undefined) validatePreparedMedia(messages, input.surface, input.media)

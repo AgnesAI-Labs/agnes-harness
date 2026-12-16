@@ -3,6 +3,7 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { deliveryDigest, type RequestMediaHeader, validateRequestMedia } from '@agnes/protocol'
+import { originalToolNode } from '../request/legacy-image-surface.js'
 import {
   type CandidateBudget,
   fail,
@@ -26,6 +27,7 @@ export {
 import {
   classifyToolImageRef,
   eligibleToolImage,
+  isToolImageLink,
   restrictedToolImages,
   type ToolImagePolicy,
 } from '../request/tool-image-policy.js'
@@ -204,7 +206,7 @@ function snapshotReferences(
       if (!value || typeof value !== 'object' || Array.isArray(value))
         fail('SURFACE_INVALID', `tool-result ${node.seq} block ${blockIndex} is invalid`)
       const block = value as Record<string, unknown>
-      if (block.type === 'image') fail('INLINE_IMAGE_UNSUPPORTED', 'inline image has no artifact identity')
+      // A frozen selection can only match an artifact URI, never a neighbouring inline block.
       if (!classifyToolImageRef(block)) continue
       sourceTool ??= toolFromLedger(ledgerEvent, ledger)
       const match = typeof block.uri === 'string' ? ARTIFACT_URI.exec(block.uri) : null
@@ -258,6 +260,7 @@ function scanNewestSegment(
   surface: readonly SurfaceNode[],
   limits: RequestMediaSurfaceLimits,
   restricted: boolean,
+  onDecision: WindowCandidateInput['onImageDecision'],
   onTruncated: ((info: RequestMediaScanTruncation) => void) | undefined,
 ): readonly ImageNode[] {
   const found: ImageNode[] = []
@@ -268,7 +271,8 @@ function scanNewestSegment(
   let blocks = 0
   let truncated: RequestMediaScanTruncation['reason'] | undefined
   for (let index = surface.length - 1; index >= 0; index -= 1) {
-    const node = surface[index] as SurfaceNode
+    const projected = surface[index] as SurfaceNode
+    const node = originalToolNode(projected)
     if (nodes >= limits.maxSurfaceNodes) {
       // Only tool results can carry request media; dropping plain messages loses nothing to report.
       if (surface.slice(0, index + 1).some((older) => older.kind === 'tool_result'))
@@ -302,8 +306,12 @@ function scanNewestSegment(
       if (!value || typeof value !== 'object' || Array.isArray(value))
         fail('SURFACE_INVALID', `tool-result ${node.seq} block ${blockIndex} is invalid`)
       const block = value as Record<string, unknown>
-      if (block.type === 'image') fail('INLINE_IMAGE_UNSUPPORTED', 'inline image has no artifact identity')
-      if (!classifyToolImageRef(block)) continue
+      if (block.type === 'image' && node === projected)
+        fail('INLINE_IMAGE_UNSUPPORTED', 'inline image has no artifact identity')
+      if (!classifyToolImageRef(block)) {
+        if (isToolImageLink(block)) onDecision?.('unsupported-format')
+        continue
+      }
       const match = typeof block.uri === 'string' ? ARTIFACT_URI.exec(block.uri) : null
       if (!match) fail('INVALID_ARTIFACT_URI', 'image resource URI must contain a lowercase sha256')
       const key = `${node.seq}:${blockIndex}`
@@ -313,7 +321,10 @@ function scanNewestSegment(
       if (identities.has(identity))
         fail('DUPLICATE_POSITION', `duplicate image artifact identity ${identity}`)
       identities.add(identity)
-      if (!eligibleToolImage(block, node.event, restricted)) continue
+      if (!eligibleToolImage(block, node.event, restricted)) {
+        onDecision?.('restricted-source')
+        continue
+      }
       images.push(
         Object.freeze({
           blockIndex,
@@ -364,6 +375,9 @@ async function windowReferences(
 
 type WindowCandidateInput = Readonly<{
   toolImages?: ToolImagePolicy
+  onImageDecision?: (
+    reason: 'unsupported-format' | 'restricted-source' | 'reclaimed' | 'outside-limits' | 'rendered',
+  ) => void
   scanOnly?: boolean
   userImageBudget?: {
     remaining: number
@@ -405,6 +419,7 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
     [...input.surface],
     scan,
     restrictedToolImages(input.toolImages, input.sessionKey),
+    input.onImageDecision,
     input.onScanTruncated,
   )
   if (input.scanOnly) return []
@@ -469,7 +484,10 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
         policy,
         true,
       )
-      if (image === REQUEST_MEDIA_ARTIFACT_RECLAIMED || image === REQUEST_MEDIA_ARTIFACT_TOO_LARGE) continue
+      if (image === REQUEST_MEDIA_ARTIFACT_RECLAIMED || image === REQUEST_MEDIA_ARTIFACT_TOO_LARGE) {
+        input.onImageDecision?.(image === REQUEST_MEDIA_ARTIFACT_RECLAIMED ? 'reclaimed' : 'outside-limits')
+        continue
+      }
       if (
         allowed &&
         (Math.min(image.width, image.height) < (media.minDimensionPerImage ?? 8) ||
@@ -480,6 +498,7 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
       pixelsLeft -= image.pixels
       bytesLeft -= image.bytes.length
       const digest = sha256Hex(image.bytes)
+      if (digest !== ref.sha256) input.onImageDecision?.('rendered')
       const { declared: _declared, ...source } = ref
       out.push(
         Object.freeze({
@@ -550,6 +569,7 @@ export async function prepareRequestMediaFromSurface(
           scanOnly: !!input.userImageBudget && !mainModelInput.includes('image') && !auxiliaryVisionAvailable,
           surface: input.surface,
           lookupToolCalls: input.lookupToolCalls,
+          ...(input.onImageDecision ? { onImageDecision: input.onImageDecision } : {}),
           ...(input.onScanTruncated ? { onScanTruncated: input.onScanTruncated } : {}),
           readArtifact: input.readArtifact,
           surfaceLimits: input.surfaceLimits,

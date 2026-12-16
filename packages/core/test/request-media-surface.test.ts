@@ -220,7 +220,12 @@ describe('request media surface adapter', () => {
         )
       },
     }
-    const first = await prepareRequestMediaFromSurface(input)
+    const stats: string[] = []
+    const first = await prepareRequestMediaFromSurface({
+      ...input,
+      onImageDecision: (reason) => stats.push(reason),
+    })
+    expect(stats).toEqual(['outside-limits', 'rendered'])
     expect(first.header.manifest).toMatchObject([
       { sha256: sha256Hex(original), deliverySha256: sha256Hex(small) },
     ])
@@ -258,6 +263,27 @@ describe('request media surface adapter', () => {
         },
       }),
     ).rejects.toThrow('codec unavailable')
+    expect(held).toBe(false)
+    const cancelled = new AbortController()
+    let finish!: () => void
+    const native = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    await expect(
+      prepareRequestMediaFromSurface({
+        ...input,
+        signal: cancelled.signal,
+        render: async (_bytes, _mime, signal, _tool, onNativeWork) => {
+          onNativeWork(native)
+          cancelled.abort(Error('cancelled'))
+          signal.throwIfAborted()
+          return input.render()
+        },
+      }),
+    ).rejects.toThrow('cancelled')
+    expect(held).toBe(true)
+    finish()
+    await new Promise<void>((resolve) => setImmediate(resolve))
     expect(held).toBe(false)
   })
 

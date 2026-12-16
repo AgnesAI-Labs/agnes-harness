@@ -44,13 +44,13 @@ export function authorizedLegacyImage(image: Pixel, session: string, seq: number
   return proof?.session === session && proof.seq === seq
 }
 
-const origins = new WeakMap<SurfaceNode, { node: SurfaceNode; references: ReadonlySet<number> }>()
+const origins = new WeakMap<SurfaceNode, { node: SurfaceNode; references?: ReadonlySet<number> }>()
 export const originalToolNode = (node: SurfaceNode) => origins.get(node)?.node ?? node
 export function legacyReferenceSlots(surface: readonly SurfaceNode[]) {
   const slots = new Map<number, ReadonlySet<number>>()
   for (const node of surface) {
     const plan = origins.get(node)
-    if (plan) slots.set(node.seq, plan.references)
+    if (plan?.references) slots.set(node.seq, plan.references)
   }
   return slots.size ? { referenceSlots: slots } : {}
 }
@@ -136,7 +136,7 @@ export async function sanitizeToolRows(
       content.push(delivery)
     }
     const projected = { ...node, event: { ...node.event, data: { ...data, content } } }
-    if (eligible) origins.set(projected, { node, references })
+    origins.set(projected, { node, ...(eligible ? { references } : {}) })
     result.push(projected)
   }
   return result.reverse()

@@ -157,6 +157,22 @@ Model image renditions are provider-owned cached derivatives. The original is un
 current-turn images must fit the selected model, missing older originals show a placeholder,
 and an omitted historical prefix remains omitted across model changes and restart.
 
+### Images delivered by tools
+
+SVG, WebP and other files keep their original bytes and references. The session does not
+execute or rasterize SVG. Use `read` for the source of a workspace SVG, or provide a PNG
+or JPEG for visual inspection. Without an available vision route, the session keeps tool
+text and references and skips reading optional pixels.
+
+Where access permits, Agnes selects up to four tool images per request from the three most
+recent tool results with eligible images. Ordinary tool originals are limited to 20 MiB
+and 64 million pixels each, with separate memory and aggregate inspection limits.
+Agnes scales images for delivery as needed. The default limits are 1456 pixels per side
+and 4 MiB per image. A model can impose lower limits. Computer Use captures also obey
+their own screenshot limits. Optional images that cannot fit remain references. Current
+uploads, explicit reads and retries with a frozen selection still require validation.
+Download limits and access rules remain unchanged.
+
 A worker that cannot start because a configured model credential is absent refuses opening with
 `E_SECRET_UNRESOLVED`; restore the credential in the selected home or its configured environment,
 then retry. A retired plugin-core format returns the clean-home guidance. Neither refusal converts

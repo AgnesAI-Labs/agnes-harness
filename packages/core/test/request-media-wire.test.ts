@@ -14,6 +14,7 @@ import {
 import {
   type LedgerPreparedRequestMedia,
   prepareRequestMediaFromSurface,
+  restoreRequestMediaFromLedger,
 } from '../src/orchestrator/request-media-surface.js'
 import { prepareAuxiliaryVisionDerivedText } from '../src/request/auxiliary-vision-derived-text.js'
 import {
@@ -23,6 +24,7 @@ import {
   remintRequestWithMaxTokens,
 } from '../src/request/derive.js'
 import { createEnvelopeCache } from '../src/request/envelope-cache.js'
+import { inlineImageMediaSurface, toolImageBudget } from '../src/request/inline-images.js'
 import { sanitizeToolRows } from '../src/request/legacy-image-surface.js'
 import { mintFrom } from '../src/request/mint.js'
 import { toProviderRequest } from '../src/request/to-provider.js'
@@ -260,11 +262,23 @@ describe('request media derive and provider wire', () => {
     const prepared = await media(source)
     const both = derive(prepared, surface, 'session-a', undefined, imageModel)
     const bytes = Buffer.byteLength(JSON.stringify(both.request)) + 8
-    const onlyUser = derive(prepared, surface, 'session-a', undefined, {
-      ...imageModel,
-      inputLimits: { maxRequestBytes: bytes },
-    })
+    const constrained = { ...imageModel, inputLimits: { maxRequestBytes: bytes } }
+    const onlyUser = derive(prepared, surface, 'session-a', undefined, constrained)
     expect(onlyUser.header.media?.route).toBe('text-only')
+    if (!onlyUser.header.media) throw new Error('Missing frozen media selection')
+    const restored = await restoreRequestMediaFromLedger({
+      sessionKey: 'session-a',
+      lane: 'main',
+      signal: new AbortController().signal,
+      header: onlyUser.header.media,
+      ledgerEvents: [...source.ledger, user],
+      readArtifact: () => {
+        throw new Error('Unexpected reread')
+      },
+      surfaceLimits,
+      mediaLimits: limits,
+    })
+    expect(derive(restored, surface, 'session-a', undefined, constrained).header).toEqual(onlyUser.header)
     const wire = toProviderRequest(onlyUser.request, {
       sessionKey: 'session-a',
       derivedHash: onlyUser.header.derived_hash,
@@ -301,6 +315,44 @@ describe('request media derive and provider wire', () => {
     const cleaned = await sanitizeToolRows(session, rows, imageModel, 1, () => rows)
     expect(JSON.stringify(cleaned[0]?.event.data)).toContain('"type":"image"')
     expect(JSON.stringify(cleaned[1]?.event.data)).toContain('tool image omitted')
+    const mixed = {
+      ...row,
+      data: {
+        ...(row.data as object),
+        content: [
+          ...svg.data.content,
+          { type: 'resource_link', name: 'artifact', uri: `artifact://${sha256}`, mimeType: 'image/png' },
+        ],
+      },
+    }
+    const call = source.ledger[0]
+    if (!call) throw new Error('Missing tool call')
+    const events = [call, mixed]
+    const nodes = computeSurface(events, {})
+    const safe = await sanitizeToolRows(session, nodes, imageModel, 1, () => inlineImageMediaSurface(nodes))
+    const input = {
+      sessionKey: 'session-a',
+      lane: 'main',
+      signal: new AbortController().signal,
+      surface: inlineImageMediaSurface(safe),
+      lookupToolCalls: toolCallLookup(events),
+      readArtifact: () => png,
+      surfaceLimits,
+      mediaLimits: limits,
+      ...toolImageBudget(safe, undefined, imageModel),
+      mainModelInput: imageModel.input,
+      auxiliaryVisionAvailable: false,
+    }
+    const first = await prepareRequestMediaFromSurface(input)
+    expect(first.selected).toMatchObject([{ nodeSeq: row.seq, blockIndex: 2 }])
+    const restored = await restoreRequestMediaFromLedger({
+      ...input,
+      header: first.header,
+      ledgerEvents: events,
+    })
+    const replay = derive(restored, safe)
+    expect(replay.header.media).toEqual(first.header)
+    expect(JSON.stringify(replay.request.messages)).toContain('Do not infer unseen image details.')
     const preselected = await sanitizeToolRows(session, order, imageModel, 1, () => order)
     expect(JSON.stringify(preselected[0]?.event.data)).toContain('tool image omitted')
     const run = async (rows: typeof source.ledger, cap = 1, maxRequestBytes = 100_000) => {

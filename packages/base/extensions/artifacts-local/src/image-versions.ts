@@ -14,6 +14,8 @@ import {
   imagePixelEdge,
   imageRenditionLimits,
   NativeRenditionRequired,
+  type RenditionOptions,
+  rasterDecodePlan,
   SafeImageError,
   USER_IMAGE_ORIGINAL_LIMITS,
 } from '@agnes/protocol-validation'
@@ -73,7 +75,12 @@ export function imageVersions(
   cache: PersistenceMetadataNamespace,
   capacity = 128,
 ): NonNullable<AttachmentStore['imageVersion']> {
-  type Shared = { result: Promise<AttachmentImageVersion>; stop: AbortController; callers: number }
+  type Shared = {
+    drained: Promise<void>
+    result: Promise<AttachmentImageVersion>
+    stop: AbortController
+    callers: number
+  }
   const inflight = new Map<string, Shared>()
   const join = async (key: string, entry: Shared, caller: AbortSignal) => {
     entry.callers++
@@ -89,7 +96,7 @@ export function imageVersions(
   return async (
     requestedScope: AttachmentScope,
     ref: ArtifactRef,
-    requested: AttachmentImagePolicy & { maxPixels?: number },
+    requested: AttachmentImagePolicy & RenditionOptions,
     caller: AbortSignal,
   ) => {
     caller.throwIfAborted()
@@ -138,7 +145,11 @@ export function imageVersions(
       )
       .digest()
     const inProgress = inflight.get(key)
-    if (inProgress) return join(key, inProgress, caller)
+    if (inProgress) {
+      policy.onNativeWork?.(inProgress.drained)
+      return join(key, inProgress, caller)
+    }
+    let native: Promise<void> | undefined
     const stop = new AbortController()
     const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(30_000)])
     const produce = async () => {
@@ -202,23 +213,9 @@ export function imageVersions(
             meta.height !== image.height
           )
             throw new AttachmentError('ATTACHMENT_DATA')
-          const sampleBytes =
-            meta.depth === 'uchar' || meta.depth === 'char'
-              ? 1
-              : meta.depth === 'ushort' || meta.depth === 'short'
-                ? 2
-                : 0
-          const decodedBytes = image.pixels * Math.max(4, meta.channels ?? 4) * sampleBytes
-          if (
-            (meta.pages ?? 1) !== 1 ||
-            !sampleBytes ||
-            decodedBytes > 256 * 1024 * 1024 ||
-            (meta.isProgressive && (image.pixels > 16_000_000 || decodedBytes > 64 * 1024 * 1024))
-          )
-            throw new AttachmentError('ATTACHMENT_PIXELS')
-          const rotated = (meta.orientation ?? 1) >= 5 && (meta.orientation ?? 1) <= 8
-          const visualWidth = rotated ? image.height : image.width
-          const visualHeight = rotated ? image.width : image.height
+          const plan = rasterDecodePlan(image.width, image.height, meta)
+          if ((meta.pages ?? 1) !== 1 || !plan?.fits) throw new AttachmentError('ATTACHMENT_PIXELS')
+          const { visualWidth, visualHeight } = plan
           const scale = Math.min(1, policy.maxWidth / visualWidth, policy.maxHeight / visualHeight)
           let edge = Math.round(Math.max(visualWidth, visualHeight) * scale)
           if (areaLimited)
@@ -279,6 +276,10 @@ export function imageVersions(
           release()
         }
       })()
+      native = work.then(
+        () => undefined,
+        () => undefined,
+      )
       // The shared slot is released by the native work. Discard publication if its final caller left.
       const version = await cancellable(work, signal).catch((error: unknown) => {
         if (signal.aborted) void work.then((v) => store.discard(scope, v.id)).catch(() => {})
@@ -304,14 +305,16 @@ export function imageVersions(
       }
       return version
     }
-    const entry: Shared = {
-      stop,
-      callers: 0,
-      result: produce().finally(() => {
-        if (inflight.get(key) === entry) inflight.delete(key)
-      }),
-    }
+    const result = produce().finally(() => {
+      if (inflight.get(key) === entry) inflight.delete(key)
+    })
+    const drained = result.then(
+      () => native,
+      () => native,
+    )
+    const entry: Shared = { stop, callers: 0, result, drained }
     inflight.set(key, entry)
+    policy.onNativeWork?.(drained)
     return join(key, entry, caller)
   }
 }

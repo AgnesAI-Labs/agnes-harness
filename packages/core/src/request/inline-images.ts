@@ -2,7 +2,7 @@ import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { type ModelRecord, modelImageInputError, storedAttachment } from '@agnes/protocol'
 import { filterLedgerMedia, type LedgerPreparedRequestMedia } from '../orchestrator/request-media-surface.js'
-import { legacyImageLabel, legacyReferenceSlots, originalToolNode } from './legacy-image-surface.js'
+import { legacyImageLabel, legacyReferenceSlots } from './legacy-image-surface.js'
 import type { RequestBody, RequestMessage } from './mint.js'
 
 import { eligibleToolImage, toolRasterMime } from './tool-image-policy.js'
@@ -55,14 +55,12 @@ export function inlineImageMediaSurface(
   )
   const imageSet = new Set(imageNodes)
   const latest = imageNodes.at(-1)
-  return surface
-    .filter((n) => {
-      if (!imageSet.has(n)) return true
-      if (n.seq < newestUpload) return false
-      if (latest?.event.origin === 'tool:read') return n === latest
-      return n.event.origin !== 'tool:read'
-    })
-    .map(originalToolNode)
+  return surface.filter((n) => {
+    if (!imageSet.has(n)) return true
+    if (n.seq < newestUpload) return false
+    if (latest?.event.origin === 'tool:read') return n === latest
+    return n.event.origin !== 'tool:read'
+  })
 }
 
 export function toolImageBudget(

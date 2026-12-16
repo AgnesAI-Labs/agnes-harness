@@ -1,5 +1,11 @@
 import { AttachmentError } from './attachment-errors.js'
-import { decodeSafeImage, USER_MESSAGE_IMAGE_LIMITS } from './safe-image.js'
+import { decodeSafeImage, TOOL_IMAGE_ORIGINAL_LIMITS, USER_MESSAGE_IMAGE_LIMITS } from './safe-image.js'
+
+// An internal lifecycle hook. The caller can stop waiting before the native codec stops running.
+export type RenditionOptions = {
+  maxPixels?: number
+  onNativeWork?: (settled: Promise<void>) => void
+}
 
 type ImageModel = {
   baseUrl?: string
@@ -94,6 +100,41 @@ export function imageRenditionLimits(policy: {
     minDimensionPerImage: minDimension,
     maxBytesPerImage: maxBytes,
     maxPixelsPerImage: Math.min(maxPixels, maxWidth * maxHeight),
+  }
+}
+
+// Shared pre-decode policy for workspace reads and stored originals. Dimensions in the
+// encoded header are raw axes. Both renderers rotate before fitting the delivery rectangle.
+export function rasterDecodePlan(
+  width: number,
+  height: number,
+  meta: {
+    depth?: string | undefined
+    channels?: number | undefined
+    orientation?: number | undefined
+    isProgressive?: boolean | undefined
+  },
+) {
+  const sample =
+    meta.depth === 'uchar' || meta.depth === 'char'
+      ? 1
+      : meta.depth === 'ushort' || meta.depth === 'short'
+        ? 2
+        : 0
+  if (!sample) return undefined
+  const pixels = width * height
+  const decodedBytes = pixels * Math.max(4, meta.channels ?? 4) * sample
+  const rotated = (meta.orientation ?? 1) >= 5 && (meta.orientation ?? 1) <= 8
+  return {
+    pixels,
+    decodedBytes,
+    visualWidth: rotated ? height : width,
+    visualHeight: rotated ? width : height,
+    fits:
+      Number.isSafeInteger(decodedBytes) &&
+      pixels <= TOOL_IMAGE_ORIGINAL_LIMITS.maxPixelsPerImage &&
+      decodedBytes <= 256 * 1024 ** 2 &&
+      (!meta.isProgressive || (pixels <= 16_000_000 && decodedBytes <= 64 * 1024 ** 2)),
   }
 }
 

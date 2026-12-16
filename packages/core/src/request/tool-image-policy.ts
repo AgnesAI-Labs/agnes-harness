@@ -38,6 +38,15 @@ export function toolRasterMime(value: unknown) {
   return mime === 'image/png' || mime === 'image/jpeg' ? mime : undefined
 }
 
+// Reference-only files may be mentioned in text even when their pixels cannot be delivered.
+export function isToolImageLink(block: { type?: unknown; name?: unknown; mimeType?: unknown }) {
+  return (
+    block.type === 'resource_link' &&
+    (block.name === 'image' ||
+      (typeof block.mimeType === 'string' && /^image\//i.test(block.mimeType.trim())))
+  )
+}
+
 /** A missing MIME on an old explicit image still requires trusted bytes and format verification. */
 export function classifyToolImageRef(block: { type?: unknown; name?: unknown; mimeType?: unknown }) {
   if (block.type !== 'resource_link') return undefined

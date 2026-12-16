@@ -567,7 +567,11 @@ it('caches model-specific renditions and thumbnails under independent receipt ro
   const render = store.imageVersion
   if (!render) throw Error('Missing image version service')
   const mutable = { ...landscapeRef }
-  const pending = render(scope, mutable, large, signal)
+  const native: Promise<void>[] = []
+  const tracked = { ...large, onNativeWork: (work: Promise<void>) => native.push(work) }
+  const pending = render(scope, mutable, tracked, signal)
+  expect(native).toHaveLength(1)
+  await Promise.all(native)
   Object.assign(mutable, original)
   const pilot = await pending
   expect(pilot).toMatchObject({ width: 2048, height: 1365 })
