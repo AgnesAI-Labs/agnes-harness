@@ -1,3 +1,4 @@
+import { canonicalJson } from '@agnes/core-common/request/hash'
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
@@ -20,7 +21,12 @@ import {
   type RequestMediaScanTruncation,
   restoreRequestMediaFromLedger,
 } from '../../orchestrator/request-media-surface.js'
-import { keptImageLimits, toolMediaLimits } from '../../request/attachment-image-policy.js'
+import {
+  keptImageDelivery,
+  keptImageLimits,
+  toolMediaLimits,
+  withinKeptImageBudget,
+} from '../../request/attachment-image-policy.js'
 import {
   type AuxiliaryVisionDerivedText,
   prepareAuxiliaryVisionDerivedText,
@@ -132,8 +138,12 @@ export async function freezeRequestMedia(
   const { media: mediaLimits, surface: surfaceLimits } = keep
     ? keptImageLimits(base, mediaRuntime.surfaceLimits)
     : { media: base, surface: mediaRuntime.surfaceLimits }
+  const standard = resolveImageDeliveryLimits(inlineImageModel, 'tool')
+  const delivery = keep ? keptImageDelivery(standard) : standard
   const render = (bytes: Uint8Array, mimeType: string, signal: AbortSignal) =>
-    renderImage(s, { bytes, mimeType }, resolveImageDeliveryLimits(inlineImageModel, 'tool'), signal)
+    renderImage(s, { bytes, mimeType }, delivery, signal)
+  // What decides a rendition besides the source bytes: the session scope it is made in and the limits.
+  const renderKey = canonicalJson([s.key, s.lane, delivery])
   const preflightBinding = {
     sessionKey: s.key,
     lane: s.lane,
@@ -157,6 +167,7 @@ export async function freezeRequestMedia(
         ledgerEvents: mediaLedger,
         readArtifact: mediaRuntime.readArtifact,
         render,
+        renderKey,
         surfaceLimits,
         mediaLimits,
         sessionKey: s.key,
@@ -173,7 +184,11 @@ export async function freezeRequestMedia(
       try {
         requestMedia = await prepareRequestMediaFromSurface({
           sessionKey: s.key,
-          surface: inlineImageMediaSurface(surface, requiredImageSeqs, keep),
+          surface: inlineImageMediaSurface(
+            keep ? withinKeptImageBudget(surface, inlineImageModel) : surface,
+            requiredImageSeqs,
+            keep,
+          ),
           ...toolImageBudget(surface, requiredImageSeqs, inlineImageModel, keep),
           lookupToolCalls: async (seqs) => {
             const rows = await Promise.all(
@@ -188,6 +203,7 @@ export async function freezeRequestMedia(
           },
           readArtifact: mediaRuntime.readArtifact,
           render,
+          renderKey,
           surfaceLimits,
           mediaLimits,
           lane: s.lane,

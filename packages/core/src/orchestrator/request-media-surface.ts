@@ -14,6 +14,7 @@ import {
   filterPreparedNativeMedia,
   forgetVerifiedRequestMediaImage,
   isPreparedRequestMedia,
+  KEPT_TOOL_IMAGES,
   type PreparedRequestMedia,
   prepareRequestMedia,
   REQUEST_MEDIA_NODE_WINDOW,
@@ -92,8 +93,36 @@ const mediaDecodeLimits = (media: RequestMediaLimits) => ({
   maxAggregatePixels: media.maxSelectedPixels,
 })
 type Delivered = ReturnType<typeof decodeSafeImageBytes>
+/** The image as it is sent, with the stored artifact's format beside it: compact delivery may differ. */
+type Read = Delivered & Readonly<{ sourceMime: Delivered['mime'] }>
 type Rendition = (bytes: Uint8Array, mimeType: string, signal: AbortSignal) => Promise<Delivered>
 type CandidateBudget = { bytes: number; pixels: number }
+
+/**
+ * Renditions already produced, so an image kept in history is decoded and rendered once, not on
+ * every request. Keyed by the caller's `renderKey` and the source digest; a hit needs the caller to
+ * hold bytes that hash to that digest, so one process-wide map leaks nothing between sessions.
+ * Oldest entries leave first; the count leaves room for two sessions' kept images.
+ */
+type RenditionMemo = Readonly<{
+  source: Readonly<{ mime: Delivered['mime']; width: number; height: number; pixels: number }>
+  delivered: Delivered
+  deliveredSha256: string
+}>
+const RENDITION_MEMO_ENTRIES = 2 * KEPT_TOOL_IMAGES
+const RENDITION_MEMO_BYTES = 256 * 1024 * 1024
+const renditionMemo = new Map<string, RenditionMemo>()
+let renditionMemoBytes = 0
+
+function rememberRendition(key: string, entry: RenditionMemo): void {
+  renditionMemo.set(key, entry)
+  renditionMemoBytes += entry.delivered.bytes.length
+  for (const [oldest, { delivered }] of renditionMemo) {
+    if (renditionMemo.size <= RENDITION_MEMO_ENTRIES && renditionMemoBytes <= RENDITION_MEMO_BYTES) break
+    renditionMemo.delete(oldest)
+    renditionMemoBytes -= delivered.bytes.length
+  }
+}
 
 export type LedgerPreparedRequestMedia = PreparedRequestMedia & Readonly<{ sessionKey: string }>
 const ledgerPreparedMedia = new WeakMap<object, PreparedRequestMedia>()
@@ -295,7 +324,8 @@ async function readDecoded(
   surface: RequestMediaSurfaceLimits,
   used: CandidateBudget,
   render?: Rendition,
-): Promise<ReturnType<typeof decodeSafeImageBytes> | typeof REQUEST_MEDIA_ARTIFACT_RECLAIMED> {
+  renderKey?: string,
+): Promise<Read | typeof REQUEST_MEDIA_ARTIFACT_RECLAIMED> {
   const bytesLeft = surface.maxCandidateBytes - used.bytes
   const pixelsLeft = surface.maxCandidatePixels - used.pixels
   if (bytesLeft < 1 || pixelsLeft < 1) fail('CANDIDATE_BUDGET', 'candidate inspection budget exhausted')
@@ -323,27 +353,58 @@ async function readDecoded(
   } catch {
     fail('ARTIFACT_BYTES_MISSING', `artifact ${ref.sha256} could not be read`)
   }
+  const maxBytes = Math.min(media.maxBytesPerImage, bytesLeft)
+  const maxPixels = Math.min(media.maxPixelsPerImage, pixelsLeft)
+  const sha256 = sha256Hex(bytes)
+  const memoKey = render && renderKey !== undefined ? `${sha256}:${renderKey}` : undefined
+  // The key holds the digest of the bytes just read, so only bytes equal to the ref's can hit.
+  const known = memoKey !== undefined && sha256 === ref.sha256 ? renditionMemo.get(memoKey) : undefined
+  if (known) {
+    // Same order and arithmetic as the decoder: byte ceiling first, then the pixel ceiling.
+    if (bytes.length > maxBytes || known.source.width > Math.floor(maxPixels / known.source.height))
+      fail('CANDIDATE_BUDGET', `image candidate ${ref.sha256} exceeds inspection budget`)
+    if (ref.size !== undefined && ref.size !== bytes.length)
+      fail('ARTIFACT_DIGEST_MISMATCH', `artifact ${ref.sha256} bytes differ from its URI`)
+    used.bytes += bytes.length
+    used.pixels += known.source.pixels
+    // A fresh copy each time: the verified-image record is keyed by array identity and used once.
+    const delivered = Object.freeze({
+      ...known.delivered,
+      bytes: new Uint8Array(known.delivered.bytes),
+      sourceMime: known.source.mime,
+    })
+    recordVerifiedRequestMediaImage(delivered, known.deliveredSha256)
+    return delivered
+  }
   try {
     const image = decodeSafeImageBytes(
       { bytes, mimeType: sniffMime(bytes) },
       {
-        maxBytesPerImage: Math.min(media.maxBytesPerImage, bytesLeft),
-        maxPixelsPerImage: Math.min(media.maxPixelsPerImage, pixelsLeft),
+        maxBytesPerImage: maxBytes,
+        maxPixelsPerImage: maxPixels,
         maxAggregateBytes: bytesLeft,
         maxAggregatePixels: pixelsLeft,
       },
     )
-    if ((ref.size !== undefined && ref.size !== image.bytes.length) || sha256Hex(image.bytes) !== ref.sha256)
+    if ((ref.size !== undefined && ref.size !== image.bytes.length) || sha256 !== ref.sha256)
       fail('ARTIFACT_DIGEST_MISMATCH', `artifact ${ref.sha256} bytes differ from its URI`)
     used.bytes += image.bytes.length
     used.pixels += image.pixels
-    const delivered = render
+    const rendered = render
       ? await render(image.bytes, image.mime, authority.signal)
       : decodeSafeImageBytes(
           { bytes: await pixelOnlyPng(image, authority.signal), mimeType: image.mime },
           mediaDecodeLimits(media),
         )
-    recordVerifiedRequestMediaImage(delivered, sha256Hex(delivered.bytes))
+    const deliveredSha256 = sha256Hex(rendered.bytes)
+    if (memoKey !== undefined)
+      rememberRendition(memoKey, {
+        source: { mime: image.mime, width: image.width, height: image.height, pixels: image.pixels },
+        delivered: { ...rendered, bytes: new Uint8Array(rendered.bytes) },
+        deliveredSha256,
+      })
+    const delivered = Object.freeze({ ...rendered, sourceMime: image.mime })
+    recordVerifiedRequestMediaImage(delivered, deliveredSha256)
     return delivered
   } catch (error) {
     if (error instanceof RequestMediaSurfaceError) throw error
@@ -486,6 +547,11 @@ type WindowCandidateInput = Readonly<{
   lookupToolCalls: RequestMediaToolCallLookup
   onScanTruncated?: (info: RequestMediaScanTruncation) => void
   render?: Rendition
+  /**
+   * Names everything besides the source bytes that decides what `render` returns. When given, a
+   * rendition is produced once per source image and reused by later requests with the same key.
+   */
+  renderKey?: string
   readArtifact: RequestMediaArtifactReader
   surfaceLimits: RequestMediaSurfaceLimits
   mediaLimits: RequestMediaLimits
@@ -543,18 +609,26 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
     const picked = new Set(eligible.flatMap((n) => n.images.map((i) => `${n.node.seq}/${i.blockIndex}`)))
     for (const ref of references) {
       if (!picked.has(`${ref.nodeSeq}/${ref.blockIndex}`)) continue
-      const image = await readDecoded(ref, readArtifact, authority, media, scan, used, input.render).catch(
-        (error: unknown): typeof REQUEST_MEDIA_ARTIFACT_RECLAIMED => {
-          if (error instanceof NativeRenditionRequired) return REQUEST_MEDIA_ARTIFACT_RECLAIMED
-          throw error
-        },
-      )
+      const image = await readDecoded(
+        ref,
+        readArtifact,
+        authority,
+        media,
+        scan,
+        used,
+        input.render,
+        input.renderKey,
+      ).catch((error: unknown): typeof REQUEST_MEDIA_ARTIFACT_RECLAIMED => {
+        if (error instanceof NativeRenditionRequired) return REQUEST_MEDIA_ARTIFACT_RECLAIMED
+        throw error
+      })
       if (image === REQUEST_MEDIA_ARTIFACT_RECLAIMED) continue
       out.push(
         Object.freeze({
           ...ref,
           ...(sha256Hex(image.bytes) === ref.sha256 ? {} : { deliverySha256: sha256Hex(image.bytes) }),
-          mime: image.mime,
+          mime: image.sourceMime,
+          ...(image.mime === image.sourceMime ? {} : { deliveryMime: image.mime }),
           width: image.width,
           height: image.height,
           bytes: image.bytes,
@@ -647,6 +721,7 @@ export async function prepareRequestMediaFromSurface(
       ? []
       : await windowCandidates({
           ...(input.render ? { render: input.render } : {}),
+          ...(input.renderKey !== undefined ? { renderKey: input.renderKey } : {}),
           ...(input.userImageBudget ? { userImageBudget: input.userImageBudget } : {}),
           surface: input.surface,
           lookupToolCalls: input.lookupToolCalls,
@@ -704,6 +779,8 @@ export async function restoreRequestMediaFromLedger(
     header: RequestMediaHeader
     ledgerEvents: readonly Event[]
     render?: Rendition
+    /** Same meaning as on the first-send input. */
+    renderKey?: string
     readArtifact: RequestMediaArtifactReader
     surfaceLimits: RequestMediaSurfaceLimits
     mediaLimits: RequestMediaLimits
@@ -754,12 +831,26 @@ export async function restoreRequestMediaFromLedger(
     if (matches.length !== 1)
       fail('RESTORE_SOURCE_DRIFT', `persisted selection ${manifestIndex} has no unique ledger image`)
     const ref = matches[0] as ImageReference
-    const image = await readDecoded(ref, readArtifact, authority, media, scan, used, input.render)
+    const image = await readDecoded(
+      ref,
+      readArtifact,
+      authority,
+      media,
+      scan,
+      used,
+      input.render,
+      input.renderKey,
+    )
     if (image === REQUEST_MEDIA_ARTIFACT_RECLAIMED)
       fail('ARTIFACT_RECLAIMED', `persisted selection ${manifestIndex} was reclaimed by retention`)
     if (sha256Hex(image.bytes) !== (entry.deliverySha256 ?? entry.sha256))
       fail('RESTORE_SOURCE_DRIFT', 'Rendition digest changed')
-    if (image.mime !== entry.mime || image.width !== entry.width || image.height !== entry.height)
+    if (
+      image.sourceMime !== entry.mime ||
+      image.mime !== (entry.deliveryMime ?? entry.mime) ||
+      image.width !== entry.width ||
+      image.height !== entry.height
+    )
       fail('RESTORE_SOURCE_DRIFT', `artifact ${manifestIndex} metadata differs from manifest`)
     sources.push({
       manifestIndex,

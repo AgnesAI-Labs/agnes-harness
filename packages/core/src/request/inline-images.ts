@@ -36,7 +36,8 @@ export function inlineImageMediaSurface(
   requiredImageSeqs?: ReadonlySet<number>,
   keep = false,
 ): readonly SurfaceNode[] {
-  // A session that keeps its image history sends every tool image where it was read, each time.
+  // A session that keeps its image history sends each tool image where it was read, each time;
+  // the caller has already left out the ones its budget no longer holds.
   if (keep) return surface.map(originalToolNode)
   const lastAssistant = surface.findLastIndex((n) => n.kind === 'assistant' || n.kind === 'summary')
   const fresh = surface.filter(

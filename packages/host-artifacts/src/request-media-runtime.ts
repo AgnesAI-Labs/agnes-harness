@@ -149,8 +149,8 @@ export function createProductionImageInputTokenFallback(): ImageInputTokenFallba
         if (persisted.size > 0) return null
       } else {
         for (const entry of checked.value.selected) {
-          // A re-encoded image is on the wire under the hash of the bytes delivered.
-          const key = `${entry.deliverySha256 ?? entry.sha256}\0${entry.mime}`
+          // A re-encoded image is on the wire under the hash and format of the bytes delivered.
+          const key = `${entry.deliverySha256 ?? entry.sha256}\0${entry.deliveryMime ?? entry.mime}`
           const remaining = persisted.get(key) ?? 0
           if (remaining < 1) return null
           if (remaining === 1) persisted.delete(key)

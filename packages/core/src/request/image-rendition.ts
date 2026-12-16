@@ -54,6 +54,7 @@ export async function renderImage(
     }
   }
   let bytes: Uint8Array
+  let mime = input.mimeType
   if (store?.imageVersion) {
     const scope = { sessionKey: session.key, lane: session.lane }
     const pending = store.store(scope, input.bytes, input.mimeType, signal)
@@ -72,7 +73,12 @@ export async function renderImage(
         store.imageVersion(scope, original.artifact, policy, signal),
         signal,
       )
-      if (version.artifact.mime !== input.mimeType || version.artifact.size > policy.maxBytes)
+      // Compact delivery may turn a PNG into a JPEG; nothing else changes the format.
+      mime = version.artifact.mime
+      if (
+        (mime !== input.mimeType && !(policy.compact && mime === 'image/jpeg')) ||
+        version.artifact.size > (policy.compact?.maxBytes ?? policy.maxBytes)
+      )
         throw new AttachmentError('ATTACHMENT_DATA')
       bytes = await attachmentOperation(session.d.runtime.artifactGet(version.artifact), signal)
       if (bytes.length !== version.artifact.size || sha256Hex(bytes) !== version.artifact.sha256)
@@ -84,7 +90,7 @@ export async function renderImage(
     bytes = await pixelOnlyPng(decodeSafeImageBytes(input, limits), signal)
   }
   signal.throwIfAborted()
-  const image = decodeSafeImageBytes({ bytes, mimeType: input.mimeType }, limits)
+  const image = decodeSafeImageBytes({ bytes, mimeType: mime }, limits)
   if (
     image.width > policy.maxWidth ||
     image.height > policy.maxHeight ||

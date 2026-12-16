@@ -61,6 +61,26 @@ function release() {
   else running--
 }
 
+/** The share of a 64x64 sample grid that must be see-through for an image to count as transparent. */
+const TRANSPARENT_SHARE = 0.05
+/** How far an image is scaled down each time no compact encoding of it fits. */
+const COMPACT_SCALE_STEP = 0.75
+
+/** Whether RGBA pixels are transparent over a real share of the image, not only at a few corners. */
+function transparent(rgba: Uint8Array, width: number, height: number): boolean {
+  const columns = Math.min(64, width)
+  const rows = Math.min(64, height)
+  let found = 0
+  for (let row = 0; row < rows; row++) {
+    const y = Math.floor(((row + 0.5) * height) / rows)
+    for (let column = 0; column < columns; column++) {
+      const x = Math.floor(((column + 0.5) * width) / columns)
+      if ((rgba[(y * width + x) * 4 + 3] as number) < 250) found++
+    }
+  }
+  return found / (columns * rows) > TRANSPARENT_SHARE
+}
+
 /** Cache keys include codec policy version, original identity, scope and every output constraint.
  * Cached receipts are GC roots, never authority to the original. Damaged cache entries regenerate.
  */
@@ -108,6 +128,19 @@ export function imageVersions(
       policy.jpegQuality > 100
     )
       throw new AttachmentError('ATTACHMENT_DATA')
+    const compact = policy.compact
+    if (
+      compact &&
+      (![compact.pngBytes, compact.maxBytes, ...compact.jpegQualities].every(Number.isSafeInteger) ||
+        compact.pngBytes < 1 ||
+        compact.maxBytes < compact.pngBytes ||
+        compact.maxBytes > policy.maxBytes ||
+        compact.jpegQualities.length < 1 ||
+        compact.jpegQualities.length > 8 ||
+        compact.jpegQualities.some((quality) => quality < 1 || quality > 100))
+    )
+      throw new AttachmentError('ATTACHMENT_DATA')
+    const maxBytes = compact?.maxBytes ?? policy.maxBytes
     const key = new IncrementalSha256()
       .update(
         new TextEncoder().encode(
@@ -124,6 +157,8 @@ export function imageVersions(
             policy.maxHeight,
             policy.maxBytes,
             policy.jpegQuality,
+            // Absent without compact delivery, so those keys are the ones written before it existed.
+            ...(compact ? [compact.pngBytes, compact.maxBytes, compact.jpegQualities] : []),
           ]),
         ),
       )
@@ -145,10 +180,11 @@ export function imageVersions(
             )
             if (
               data.length === cached.artifact.size &&
-              cached.artifact.mime === original.mime &&
+              (cached.artifact.mime === original.mime ||
+                (!!compact && cached.artifact.mime === 'image/jpeg')) &&
               new IncrementalSha256().update(data).digest() === cached.artifact.sha256 &&
               Math.min(image.width, image.height) >= minimum &&
-              data.length <= policy.maxBytes &&
+              data.length <= maxBytes &&
               image.width === cached.width &&
               image.height === cached.height &&
               image.width <= policy.maxWidth &&
@@ -212,28 +248,56 @@ export function imageVersions(
               .toColourspace('srgb')
               .resize({ ...dimensions, fit: 'inside', withoutEnlargement: true })
               .timeout({ seconds: 30 })
-            let output: Buffer
+            let output: Buffer | undefined
+            let mime = original.mime
+            let png: Buffer | undefined
+            let keepPng = false
             if (original.mime === 'image/png' && meta.hasAlpha) {
               const { data, info } = await resized
+                .clone()
                 .ensureAlpha()
                 .raw({ depth: 'uchar' })
                 .toBuffer({ resolveWithObject: true })
+              keepPng = !!compact && transparent(data, info.width, info.height)
               for (let i = 0; i < data.length; i += 4) {
                 if (data[i + 3] === 0) data.fill(0, i, i + 3)
               }
               // Sharp has already unpremultiplied raw output after resizing.
               const { width, height, channels } = info
-              output = await sharp(data, { raw: { width, height, channels } }).png().toBuffer()
+              png = await sharp(data, { raw: { width, height, channels } }).png().toBuffer()
+            } else if (original.mime === 'image/png') {
+              png = await resized.clone().png().toBuffer()
+            }
+            if (!compact) {
+              output = png ?? (await resized.jpeg({ quality: policy.jpegQuality }).toBuffer())
+            } else if (png && png.length <= (keepPng ? maxBytes : compact.pngBytes)) {
+              output = png
             } else {
-              output = await (original.mime === 'image/png'
-                ? resized.png()
-                : resized.jpeg({ quality: policy.jpegQuality })
-              ).toBuffer()
+              // What is see-through is put on white: JPEG has no alpha, and the codec's own choice,
+              // black, hides dark drawing on a clear background.
+              const opaque = meta.hasAlpha
+                ? resized.clone().flatten({ background: { r: 255, g: 255, b: 255 } })
+                : resized
+              for (const quality of compact.jpegQualities) {
+                signal.throwIfAborted()
+                // Colour at full resolution: halving it, the codec's choice below quality 90, smears
+                // small coloured text. Keeping it costs a screenshot or photograph a tenth to a
+                // quarter more bytes, and a picture of coloured noise up to two thirds more.
+                const jpeg = await opaque.clone().jpeg({ quality, chromaSubsampling: '4:4:4' }).toBuffer()
+                if (jpeg.length > maxBytes) continue
+                // A PNG that fits is replaced only by a smaller JPEG.
+                if (png && png.length <= maxBytes && png.length <= jpeg.length) output = png
+                else {
+                  output = jpeg
+                  mime = 'image/jpeg'
+                }
+                break
+              }
             }
             signal.throwIfAborted()
-            if (output.length <= policy.maxBytes) {
+            if (output && output.length <= maxBytes) {
               const checked = decodeSafeImageBytes(
-                { bytes: output, mimeType: original.mime },
+                { bytes: output, mimeType: mime },
                 USER_IMAGE_ORIGINAL_LIMITS,
               )
               if (
@@ -242,13 +306,16 @@ export function imageVersions(
                 checked.height > policy.maxHeight
               )
                 throw new AttachmentError('ATTACHMENT_PIXELS')
-              const receipt = await store.store(scope, output, original.mime, signal)
+              const receipt = await store.store(scope, output, mime, signal)
               return { ...receipt, width: checked.width, height: checked.height }
             }
             if (edge === minEdge) break
+            // Compact delivery leaves no output when nothing fitted, and steps down by a fixed share.
             edge = Math.max(
               minEdge,
-              Math.floor(edge * Math.min(0.9, Math.sqrt(policy.maxBytes / output.length))),
+              Math.floor(
+                edge * (output ? Math.min(0.9, Math.sqrt(maxBytes / output.length)) : COMPACT_SCALE_STEP),
+              ),
             )
           }
           throw new AttachmentError('ATTACHMENT_BYTES')

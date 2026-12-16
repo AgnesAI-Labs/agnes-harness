@@ -401,6 +401,13 @@ const mediaLimits = {
   maxSelectedPixels: 16384,
 }
 
+const mediaDecode = {
+  maxBytesPerImage: mediaLimits.maxBytesPerImage,
+  maxPixelsPerImage: mediaLimits.maxPixelsPerImage,
+  maxAggregateBytes: mediaLimits.maxSelectedBytes,
+  maxAggregatePixels: mediaLimits.maxSelectedPixels,
+}
+
 describe('decode count on the request-media paths', () => {
   const images = Array.from({ length: 6 }, (_, index) => png(8, 8, 500 + index))
   const artifacts = new Map(images.map((bytes) => [sha256Hex(bytes), bytes]))
@@ -455,5 +462,71 @@ describe('decode count on the request-media paths', () => {
     expect(() => prepareRequestMedia({ ...input, candidates })).toThrow(
       expect.objectContaining({ code: expect.stringMatching(/IMAGE_INVALID|DIGEST_MISMATCH/) }),
     )
+  })
+
+  it('renders a keyed image once and serves later requests the same bytes without decoding', async () => {
+    const kept = Array.from({ length: 3 }, (_, index) => png(8, 8, 700 + index))
+    const stored = new Map(kept.map((bytes) => [sha256Hex(bytes), bytes]))
+    const keptSurface = kept.map((bytes, index) => node(index + 1, bytes))
+    let renders = 0
+    const input = {
+      ...common,
+      readArtifact: ({ sha256 }: { sha256: string }) => stored.get(sha256),
+      surface: keptSurface,
+      lookupToolCalls: toolCallLookup(ledger(keptSurface)),
+      mainModelInput: ['text', 'image'] as const,
+      auxiliaryVisionAvailable: false,
+      // A rendition in another format than its source, as compact delivery makes of a large PNG.
+      render: async (bytes: Uint8Array) => {
+        renders += 1
+        return decodeSafeImageBytes({ bytes: jpeg(8, 8, bytes.length), mimeType: 'image/jpeg' }, mediaDecode)
+      },
+      renderKey: 'memo-test-a',
+    }
+    const first = await prepareRequestMediaFromSurface(input)
+    expect(first.selected).toHaveLength(3)
+    // The manifest names the stored artifact by its own digest and format, and the delivery by its.
+    expect(first.header.manifest.map((entry) => [entry.sha256, entry.mime, entry.deliveryMime])).toEqual(
+      kept.map((bytes) => [sha256Hex(bytes), 'image/png', 'image/jpeg']),
+    )
+    expect(
+      first.selected.map((image) => [image.mimeType, sha256Hex(Buffer.from(image.data, 'base64'))]),
+    ).toEqual(first.header.manifest.map((entry) => ['image/jpeg', entry.deliverySha256]))
+    expect(renders).toBe(3)
+
+    decodes.count = 0
+    const second = await prepareRequestMediaFromSurface(input)
+    const restored = await restoreRequestMediaFromLedger({
+      ...input,
+      header: first.header,
+      ledgerEvents: ledger(keptSurface),
+    })
+    expect(renders).toBe(3)
+    expect(decodes.count).toBe(0)
+    expect(second.header).toEqual(first.header)
+    expect(second.selected).toEqual(first.selected)
+    expect(canonicalJson(second.hashMaterial)).toBe(canonicalJson(first.hashMaterial))
+    expect(canonicalJson(restored.hashMaterial)).toBe(canonicalJson(first.hashMaterial))
+
+    // The inspection budget is still charged for a remembered image, with the decoder's error.
+    const tight = { ...surfaceLimits, maxCandidatePixels: 100 }
+    const fresh = prepareRequestMediaFromSurface({ ...input, surfaceLimits: tight, renderKey: 'memo-test-b' })
+    await expect(fresh).rejects.toMatchObject({ code: 'CANDIDATE_BUDGET' })
+    const remembered = prepareRequestMediaFromSurface({ ...input, surfaceLimits: tight })
+    await expect(remembered).rejects.toMatchObject({
+      code: 'CANDIDATE_BUDGET',
+      message: await fresh.catch((error: Error) => error.message),
+    })
+
+    // Another key is another rendition; bytes that do not hash to the ref never reach the memo.
+    renders = 0
+    await prepareRequestMediaFromSurface({ ...input, renderKey: 'memo-test-c' })
+    expect(renders).toBe(3)
+    renders = 0
+    const swapped = { ...input, readArtifact: () => kept[0] }
+    await expect(prepareRequestMediaFromSurface(swapped)).rejects.toMatchObject({
+      code: 'ARTIFACT_DIGEST_MISMATCH',
+    })
+    expect(renders).toBe(0)
   })
 })

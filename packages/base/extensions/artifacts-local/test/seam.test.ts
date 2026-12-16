@@ -592,3 +592,106 @@ it('caches model-specific renditions and thumbnails under independent receipt ro
   expect(refreshed.id).not.toBe(first.id)
   expect(refreshed.artifact).toEqual(first.artifact)
 })
+
+it('delivers compactly only when the policy asks: small PNGs as they are, large ones as JPEG under the ceiling', async () => {
+  const { createRequire } = await import('node:module')
+  const sharp = createRequire(import.meta.url)('sharp') as typeof import('sharp')
+  const seam = await artifactsLocal(fakeSeamInit())
+  const store = seam.attachments!
+  const scope = { sessionKey: 's', lane: 'main' }
+  const signal = new AbortController().signal
+  const policy = { maxWidth: 1456, maxHeight: 1456, maxBytes: 4 * 1024 * 1024, jpegQuality: 85 }
+  const compact = { pngBytes: 288 * 1024, maxBytes: 512 * 1024, jpegQualities: [80, 70, 55, 40] }
+  const version = async (bytes: Buffer, mime: string, spec: typeof policy & { compact?: typeof compact }) => {
+    const made = await store.imageVersion!(scope, await seam.put(bytes, { mime }), spec, signal)
+    return { ...made, bytes: Buffer.from(await seam.get(made.artifact)) }
+  }
+  // Photo-like pixels: a smooth field with grain, which PNG stores at several megabytes.
+  let seed = 1
+  const grain = Buffer.alloc(1456 * 819 * 3)
+  for (let i = 0; i < grain.length; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0
+    grain[i] = 96 + ((i / 3) % 1456) / 16 + (seed >>> 27)
+  }
+  const photo = await sharp(grain, { raw: { width: 1456, height: 819, channels: 3 } })
+    .png()
+    .toBuffer()
+  const text = await sharp({ create: { width: 800, height: 600, channels: 3, background: 'white' } })
+    .composite([{ input: { create: { width: 300, height: 4, channels: 3, background: 'black' } } }])
+    .png()
+    .toBuffer()
+
+  // Without the key nothing changes: the same format, and the bytes the plain encoding gives.
+  const plain = await version(photo, 'image/png', policy)
+  expect(plain.artifact.mime).toBe('image/png')
+  expect(plain.artifact.size).toBeGreaterThan(compact.maxBytes)
+  expect(plain.bytes).toEqual(await sharp(photo).rotate().toColourspace('srgb').png().toBuffer())
+
+  const small = await version(text, 'image/png', { ...policy, compact })
+  expect(small.artifact.mime).toBe('image/png')
+  expect(small.bytes).toEqual((await version(text, 'image/png', policy)).bytes)
+
+  const large = await version(photo, 'image/png', { ...policy, compact })
+  expect(large.artifact.mime).toBe('image/jpeg')
+  expect(large.artifact.size).toBeLessThanOrEqual(compact.maxBytes)
+  expect(large).toMatchObject({ width: 1456, height: 819 })
+  expect(await sharp(large.bytes).metadata()).toMatchObject({ format: 'jpeg', width: 1456, height: 819 })
+  // The same request again is served from the cache, as a JPEG of a PNG original.
+  expect(
+    await store.imageVersion!(
+      scope,
+      await seam.put(photo, { mime: 'image/png' }),
+      { ...policy, compact },
+      signal,
+    ),
+  ).toMatchObject({ id: large.id, artifact: large.artifact })
+
+  // A ceiling no quality reaches scales the picture down, a quarter per step.
+  const tight = await version(photo, 'image/png', {
+    ...policy,
+    compact: { ...compact, pngBytes: 1024, maxBytes: 24 * 1024 },
+  })
+  expect(tight.artifact.mime).toBe('image/jpeg')
+  expect(tight.artifact.size).toBeLessThanOrEqual(24 * 1024)
+  expect(tight.width).toBeLessThan(1456)
+
+  // A picture that is see-through over much of its area stays a PNG while that fits the ceiling;
+  // one that is see-through only at its corners is treated as opaque and put on white.
+  const alpha = (clear: (x: number, y: number) => boolean) => {
+    const rgba = Buffer.alloc(1456 * 819 * 4)
+    for (let p = 0; p < 1456 * 819; p++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      const see = clear(p % 1456, Math.floor(p / 1456))
+      rgba.set(see ? [0, 0, 0, 0] : [seed >>> 24, 80, 160, 255], p * 4)
+    }
+    return sharp(rgba, { raw: { width: 1456, height: 819, channels: 4 } })
+      .png()
+      .toBuffer()
+  }
+  const clear = await version(await alpha((x) => x > 300), 'image/png', { ...policy, compact })
+  expect(clear.artifact.size).toBeGreaterThan(compact.pngBytes)
+  expect(await sharp(clear.bytes).metadata()).toMatchObject({ format: 'png', hasAlpha: true })
+  const corners = await version(await alpha((x, y) => x < 24 && y < 24), 'image/png', { ...policy, compact })
+  expect(corners.artifact.mime).toBe('image/jpeg')
+  const { data } = await sharp(corners.bytes).raw().toBuffer({ resolveWithObject: true })
+  expect(Math.min(data[0] as number, data[1] as number, data[2] as number)).toBeGreaterThan(240)
+
+  // A JPEG original goes down the same quality steps.
+  const camera = await sharp(grain, { raw: { width: 1456, height: 819, channels: 3 } })
+    .jpeg({ quality: 98 })
+    .toBuffer()
+  expect(camera.length).toBeGreaterThan(compact.maxBytes)
+  const shot = await version(camera, 'image/jpeg', { ...policy, compact })
+  expect(shot.artifact.mime).toBe('image/jpeg')
+  expect(shot.artifact.size).toBeLessThanOrEqual(compact.maxBytes)
+
+  for (const bad of [
+    { ...compact, maxBytes: 5 * 1024 * 1024 },
+    { ...compact, pngBytes: 0 },
+    { ...compact, jpegQualities: [] },
+    { ...compact, jpegQualities: [101] },
+  ])
+    await expect(version(text, 'image/png', { ...policy, compact: bad })).rejects.toMatchObject({
+      code: 'ATTACHMENT_DATA',
+    })
+})

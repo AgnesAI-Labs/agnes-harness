@@ -724,6 +724,7 @@
         "selected": { "type": "boolean" },
         "reason": { "enum": ["latest-three", "deduplicated", "compacted", "unsupported", "too-small"] },
         "deliverySha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "deliveryMime": { "enum": ["image/png", "image/jpeg"] },
         "elementMapDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
       }
     },

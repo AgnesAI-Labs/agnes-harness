@@ -15,6 +15,13 @@ export type AttachmentImagePolicy = Readonly<{
   maxHeight: number
   maxBytes: number
   jpegQuality: number
+  /**
+   * Compact delivery. A PNG of at most `pngBytes` is delivered as it is. Any other image becomes a
+   * JPEG at the first of `jpegQualities` that fits `maxBytes`, and is scaled down by a quarter per
+   * step while none fits. A PNG that is transparent over a real share of its area stays a PNG
+   * while that fits `maxBytes`. The delivery of a PNG may therefore be a JPEG.
+   */
+  compact?: Readonly<{ pngBytes: number; maxBytes: number; jpegQualities: readonly number[] }>
 }>
 export type AttachmentImageVersion = AttachmentReceipt & { width: number; height: number }
 

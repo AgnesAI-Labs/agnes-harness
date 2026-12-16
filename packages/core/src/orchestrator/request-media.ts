@@ -46,7 +46,9 @@ export type RequestMediaCandidate = Readonly<{
   artifactUri: `artifact://${string}`
   sha256: Sha256
   deliverySha256?: Sha256
+  /** The stored artifact's format; `deliveryMime` is set when the bytes sent have another. */
   mime: ImageMime
+  deliveryMime?: ImageMime
   width: number
   height: number
   bytes?: Uint8Array
@@ -183,8 +185,9 @@ function validateCandidate(candidate: RequestMediaCandidate): void {
   assertDigest(candidate.sha256, 'sha256')
   if (candidate.artifactUri !== `artifact://${candidate.sha256}`)
     fail('INVALID_CANDIDATE', 'artifact URI digest does not match sha256')
-  if (candidate.mime !== 'image/png' && candidate.mime !== 'image/jpeg')
-    fail('INVALID_CANDIDATE', 'image MIME must be PNG or JPEG')
+  for (const mime of [candidate.mime, candidate.deliveryMime ?? candidate.mime])
+    if (mime !== 'image/png' && mime !== 'image/jpeg')
+      fail('INVALID_CANDIDATE', 'image MIME must be PNG or JPEG')
   if (
     !Number.isSafeInteger(candidate.width) ||
     !Number.isSafeInteger(candidate.height) ||
@@ -236,21 +239,9 @@ export function requestMediaRoute(
   return auxiliaryVisionAvailable ? 'auxiliary-vision' : 'text-only'
 }
 
+/** Standard padded base64. Native: building megabytes one character at a time costs seconds of GC. */
 function canonicalBase64(bytes: Uint8Array): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  let output = ''
-  for (let index = 0; index < bytes.length; index += 3) {
-    const a = bytes[index] as number
-    const hasB = index + 1 < bytes.length
-    const hasC = index + 2 < bytes.length
-    const b = hasB ? (bytes[index + 1] as number) : 0
-    const c = hasC ? (bytes[index + 2] as number) : 0
-    output += alphabet[a >>> 2]
-    output += alphabet[((a & 3) << 4) | (b >>> 4)]
-    output += hasB ? alphabet[((b & 15) << 2) | (c >>> 6)] : '='
-    output += hasC ? alphabet[c & 63] : '='
-  }
-  return output
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
 }
 
 function label(candidate: RequestMediaCandidate): string {
@@ -356,12 +347,13 @@ function buildSelected(
 
     const maxBytes = Math.min(limits.maxBytesPerImage, remainingBytes)
     const maxPixels = Math.min(limits.maxPixelsPerImage, remainingPixels)
+    const mime = entry.deliveryMime ?? entry.mime
     const verified = verifiedImages.get(bytes)
     verifiedImages.delete(bytes)
     const reuse =
       verified?.sha256 === (entry.deliverySha256 ?? entry.sha256) &&
       verified.byteLength === bytes.length &&
-      verified.mime === entry.mime
+      verified.mime === mime
     let image: Readonly<{ bytes: Uint8Array; mime: ImageMime; width: number; height: number; pixels: number }>
     if (reuse) {
       // Same order and arithmetic as the decoder: byte ceiling first, then the pixel ceiling.
@@ -372,7 +364,7 @@ function buildSelected(
     } else {
       try {
         image = decodeSafeImageBytes(
-          { bytes, mimeType: entry.mime },
+          { bytes, mimeType: mime },
           {
             maxBytesPerImage: maxBytes,
             maxPixelsPerImage: maxPixels,
@@ -399,7 +391,7 @@ function buildSelected(
       fail('DIMENSION_LIMIT', 'selected image exceeds dimension limit')
     if (!reuse && sha256Hex(image.bytes) !== (entry.deliverySha256 ?? entry.sha256))
       fail('DIGEST_MISMATCH', 'selected artifact bytes do not match the persisted digest')
-    if (image.mime !== entry.mime || image.width !== entry.width || image.height !== entry.height)
+    if (image.mime !== mime || image.width !== entry.width || image.height !== entry.height)
       fail('METADATA_MISMATCH', 'selected artifact MIME or dimensions do not match the manifest')
 
     totalBytes += image.bytes.length
@@ -503,6 +495,7 @@ export function prepareRequestMedia(
       sha256: candidate.sha256,
       ...(candidate.deliverySha256 ? { deliverySha256: candidate.deliverySha256 } : {}),
       mime: candidate.mime,
+      ...(candidate.deliveryMime ? { deliveryMime: candidate.deliveryMime } : {}),
       width: candidate.width,
       height: candidate.height,
       selected: reasons[index] === undefined,
