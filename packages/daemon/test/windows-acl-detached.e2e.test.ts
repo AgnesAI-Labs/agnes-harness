@@ -264,7 +264,7 @@ for (const version of ['5.1', '7'] as const)
             operation: 'send',
             jobId,
             commandId: randomUUID(),
-            text: "$count += 1; Write-Output ('version-' + $PSVersionTable.PSVersion.Major + '-中文')\r",
+            text: "$count += 1; 'version-' + $PSVersionTable.PSVersion.Major + '-中文'\r",
           } as const
           await session.jobsControl(input)
           await session.jobsControl(input)
@@ -275,7 +275,7 @@ for (const version of ['5.1', '7'] as const)
           await session.jobsControl({
             operation: 'send',
             jobId,
-            text: "Write-Output ('count-' + $count); exit 7\r",
+            text: "'count-' + $count; exit 7\r",
           })
           const result = await settled(session, jobId)
           expect(result.code).toBe(7)

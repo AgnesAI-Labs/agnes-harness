@@ -120,7 +120,8 @@ describe.skipIf(process.platform !== 'win32')('restricted Windows launch', { tim
       cwd,
       nodeExecutable: process.execPath,
       pty: { columns: 100, rows: 30 },
-      env: { ...env(), TEMP: temp, TMP: temp, OUTSIDE: outside },
+      // Keep Windows PowerShell 5.1 from scanning the runner's installed modules on first input.
+      env: { ...env(), TEMP: temp, TMP: temp, OUTSIDE: outside, PSModulePath: temporary() },
       ...(mode === 'full-access'
         ? {}
         : {

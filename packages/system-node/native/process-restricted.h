@@ -309,6 +309,9 @@ static napi_value spawnSuspendedImpl(napi_env env, napi_callback_info info, bool
   startup.StartupInfo.cb = sizeof(startup);
   startup.lpAttributeList = attributes.list;
   if (terminal) {
+    // Explicit null handles let ConPTY supply stdio. Otherwise Windows can duplicate the
+    // broker's redirected pipes into the target even with handle inheritance disabled.
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     target->pty = std::make_shared<ProcessPty>();
     if (!createPty(env, *target->pty, args + base, attributes.list)) return nullptr;
   } else {
