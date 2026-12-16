@@ -1284,7 +1284,7 @@
     max-width: 100%;
     border-radius: 12px;
     overflow: visible;
-    border: 1px solid var(--agnes-line-primary);
+    outline: 1px solid var(--agnes-line-primary);
     background-color: var(--agnes-bg-surface);
     background-image:
       linear-gradient(
@@ -1322,6 +1322,10 @@
     height: auto;
     border-radius: 11px;
     user-select: none;
+  }
+  .agnes-image-editor-canvas-wrap[data-zoomed="true"] {
+    flex-shrink: 0;
+    max-width: none;
   }
   .agnes-image-editor-canvas-wrap[data-zoomed="true"] .agnes-image-editor-img {
     width: 100%;

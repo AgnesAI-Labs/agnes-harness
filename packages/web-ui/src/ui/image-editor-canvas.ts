@@ -27,7 +27,7 @@ export const RATIO_OPTIONS: readonly RatioOption[] = [
   { ratio: '16:9', labelZh: '宽屏', labelEn: 'Widescreen' },
 ]
 
-export const ZOOM_STEPS = [50, 75, 100, 125, 150, 200] as const
+export const ZOOM_STEPS = [1, 2, 5, 10, 15, 20, 25, 33, 50, 75, 100, 125, 150, 200] as const
 
 export const BRUSH_SIZES = [
   { value: 0.014, labelZh: '细', labelEn: 'S' },
