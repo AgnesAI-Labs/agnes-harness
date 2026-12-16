@@ -89,6 +89,7 @@ A session makes two independent choices. The **permission** decides what the ses
 | `standard` (the default) | The standard tool set; the model calls tools directly |
 | `minimal` | Shows the model only `read`, `grep`, `find` and `ls`; other tools, including extension and MCP tools, are hidden. This limits what the model sees: the permission still decides what those tools may do |
 | `minimal-code` | Inherits `standard` and offers only `read`, `write`, `edit`, `shell` and, when available, `job_output`, `job_list` and `job_kill`. Discovery, other extension tools and MCP tools are hidden. Session permissions and the sandbox still govern file changes and commands |
+| `minimal-code-dv` | Inherits the tools and permissions of `minimal-code`. Prompts for an early working deliverable and allows one conditional review reminder on unattended turns |
 | `ptc` | Programmatic tool calling: the model writes code that calls tools through `run_code`; see [Programmatic tools and workflows](code-workflows.md) |
 | `channel` | Deployment recipe for chat channels: replies suited to a chat and approvals that wait as cards in the conversation |
 | `claw` | Deployment recipe for unattended runs: an approval nobody can answer is parked. It requires L1 isolation, so `claw` with `full-access` is refused |
@@ -96,7 +97,7 @@ A session makes two independent choices. The **permission** decides what the ses
 Choose both when creating a session: CLI and headless runs take `--preset NAME` and `--permission LEVEL`, the SDK takes `createSession({ cwd, preset, permission })`, and the Web composer offers a preset menu (a default entry that follows the administrator's default preset, **Minimal tools** and **Programmatic tools**) beside a separate permission selector. Administrators set the default permission under **Settings → Permissions & security**, next to the default preset for new sessions. The profile's `presets` and `permissions` blocks list what may be chosen:
 
 ```yaml
-presets: { default: standard, allowed: [standard, minimal, ptc, minimal-code] }
+presets: { default: standard, allowed: [standard, minimal, ptc, minimal-code, minimal-code-dv] }
 permissions: { default: workspace-write, allowed: [read-only, workspace-write, full-access] }
 ```
 
@@ -109,6 +110,8 @@ node agnes.mjs --new --preset minimal-code --tools shell
 ```
 
 Use the job controls offered in that session. Call `job_list` without arguments to check status. Pass a job ID to `job_output` to read output or to `job_kill` to stop an unneeded job. Without job controls, prefer foreground commands with `timeoutToBackground: false`. A command allowed to continue after a timeout can still be running. Check its state before retrying.
+
+Select `--preset minimal-code-dv` on a new session. At a normal stop, a missing check after an edit or an unresolved tool failure may trigger a fixed reminder. This requires an unattended turn with a deadline, at least 60 seconds remaining and at least four steps left if capped. The reminder grants no permissions, executes no commands and makes no correctness claim. A concurrent test started before an edit can finish after it and suppress the reminder.
 
 `minimal-code` keeps the standard coding rules. The extra `delivery-check` prompt is off by default. To ask the model to compare the final result with explicit requirements, append `delivery-check` to the existing `model.prompt_sections` list in a custom preset. This adds guidance only when tools are available and grants no permissions.
 

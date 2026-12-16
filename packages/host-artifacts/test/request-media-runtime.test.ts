@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { describe, expect, it, vi } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 import {
   composeProductionRequestMedia,
   createProductionImageInputTokenFallback,
@@ -153,12 +153,46 @@ describe('production image token fallback', () => {
     expect(result).toEqual({ tokens: JSON.stringify(wire).length, imageCount: 1 })
   })
 
+  function copyMedia() {
+    const rendered = structuredClone(media)
+    const [entry] = rendered.manifest
+    assert.isDefined(entry)
+    return { rendered, entry }
+  }
+
+  it('matches a tool rendition against its delivery digest and still checks the artifact identity', async () => {
+    const fallback = createProductionImageInputTokenFallback()
+    const { rendered, entry } = copyMedia()
+    entry.sha256 = createHash('sha256').update('original before rendering').digest('hex')
+    entry.artifactUri = `artifact://${entry.sha256}`
+    entry.deliverySha256 = sha256
+    const measure = () =>
+      fallback({ wire: wire as never, media: rendered, imageCount: 1, signal: new AbortController().signal })
+
+    await expect(measure()).resolves.toEqual({ tokens: JSON.stringify(wire).length, imageCount: 1 })
+
+    entry.artifactUri = `artifact://${sha256}`
+    await expect(measure()).resolves.toBeNull()
+    entry.artifactUri = `artifact://${entry.sha256}`
+    entry.mime = 'image/jpeg'
+    await expect(measure()).resolves.toBeNull()
+  })
+
+  it('rejects original bytes when the selected rendition requires another digest', async () => {
+    const fallback = createProductionImageInputTokenFallback()
+    const { rendered, entry } = copyMedia()
+    entry.deliverySha256 = '1'.repeat(64)
+    await expect(
+      fallback({ wire: wire as never, media: rendered, imageCount: 1, signal: new AbortController().signal }),
+    ).resolves.toBeNull()
+  })
+
   it('fails closed when persisted bytes, image count, or cancellation do not match', async () => {
     const fallback = createProductionImageInputTokenFallback()
     const signal = new AbortController()
-    const mismatched = structuredClone(media)
-    mismatched.manifest[0]!.sha256 = '1'.repeat(64)
-    mismatched.manifest[0]!.artifactUri = `artifact://${'1'.repeat(64)}`
+    const { rendered: mismatched, entry } = copyMedia()
+    entry.sha256 = '1'.repeat(64)
+    entry.artifactUri = `artifact://${entry.sha256}`
 
     await expect(
       fallback({ wire: wire as never, media: mismatched as never, imageCount: 1, signal: signal.signal }),

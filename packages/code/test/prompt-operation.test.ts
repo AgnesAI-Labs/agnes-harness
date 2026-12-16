@@ -253,6 +253,29 @@ describe('the prompt operation', () => {
     ).toContain('tool_search if offered')
   })
 
+  it('prefixes only a selected direct tool guide with delivery-first guidance', () => {
+    const preset = readPreset(loadPreset('minimal-code'), 'derived')
+    const defaults = preset.model.promptSections ?? []
+    const render = (promptSections: string[], disclosed: string[]) =>
+      contribute(ctxFor({ promptSections, disclosed }))
+    const prefix = loadPrompt('delivery-first')
+    expect(defaults).not.toContain('delivery-first')
+    for (const base of [defaults, [...defaults, 'tools-direct-short']]) {
+      const optedIn = [...base, 'delivery-first']
+      const offered = ['read', 'write', 'edit', 'shell', 'job_output', 'job_list', 'job_kill']
+      const original = render([...base], offered)
+      const guide = loadPrompt(base.includes('tools-direct-short') ? 'tools-direct-short' : 'tools-direct')
+      expect(original.find((s) => s.id === 'tools-direct')?.text).toBe(guide)
+      expect(render(optedIn, offered)).toEqual(
+        original.map((s) => (s.id === 'tools-direct' ? { ...s, text: `${prefix}\n\n${guide}` } : s)),
+      )
+      expect(render(optedIn, [])).toEqual(render([...base], []))
+    }
+    expect(render(['tools-available', 'delivery-first'], ['read'])).toEqual(
+      render(['tools-available'], ['read']),
+    )
+  })
+
   // The two doctrine sections are the pair that can lie about what the model can do, so each is
   // pinned to the condition that makes it true rather than to the preset that usually implies it.
   it('teaches run_code only where run_code is actually offered', () => {

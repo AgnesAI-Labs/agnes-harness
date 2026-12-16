@@ -1,6 +1,7 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
+import type { ToolDef } from '@agnes/extension-api'
 import { describe, expect, it, vi } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { domainDecisionSource } from '../src/step/domain-decision.js'
@@ -12,12 +13,60 @@ import {
   openSession,
   readTool,
   testWorkspaceInvocation,
+  writeTool,
 } from './helpers/open-session.js'
 
 const run = (h: Awaited<ReturnType<typeof openSession>>) =>
   h.session.run({ until: 'turn-end', signal: new AbortController().signal })
 
 describe('automatic verifier recovery', () => {
+  const timed = {
+    sections: ['tools-direct', 'delivery-review'],
+    attended: false,
+    time: 120_000,
+    steps: 10,
+    expected: 2,
+  }
+  it.each([
+    { ...timed, mode: 'default', sections: [] },
+    { ...timed, mode: 'direct only', sections: ['tools-direct'] },
+    { ...timed, mode: 'review only', sections: ['delivery-review'] },
+    { ...timed, mode: 'attended', attended: true },
+    { ...timed, mode: 'no deadline', time: 0 },
+    { ...timed, mode: 'near deadline', time: 59_999 },
+    { ...timed, mode: 'near step cap', steps: 5 },
+    { ...timed, mode: 'one review', expected: 3 },
+  ])(
+    'keeps a delivery check optional and bounded ($mode)',
+    async ({ sections, attended, time, steps, expected }) => {
+      const preset = presetDefaults()
+      if (sections.length) preset.model.promptSections = sections
+      const registry = new ToolRegistry()
+      registry.add({ ...(writeTool() as ToolDef), name: 'write' }, { source: 'test', trust: 'builtin' })
+      const provider = fakeProvider([toolTurn('write', {}), textTurn('draft'), textTurn('checked')])
+      const h = await openSession({ registry, provider, preset, clock: () => 1_750_000_000_000 })
+      try {
+        await h.session.enqueue('next-turn', {
+          actor: attended ? actor : { ...actor, attrs: { interaction: 'unattended' } },
+          content: [{ type: 'text', text: 'go' }],
+          maxSteps: steps,
+          ...(time ? { timeLimitMs: time } : {}),
+        })
+        expect((await run(h)).reason).toBe('completed')
+        expect(provider.requests).toHaveLength(expected)
+        expect(await h.session.decisions.list()).toEqual([])
+        expect(await h.log.scan({ type: 'repair/decision', limit: 1 })).toEqual([])
+        if (expected === 3) {
+          expect(JSON.stringify(provider.requests[2]?.messages)).toContain(
+            'the execution record may lack a passing check',
+          )
+        }
+      } finally {
+        await h.session.close()
+      }
+    },
+  )
+
   it.each(['pass', 'complete', 'unavailable'] as const)(
     'keeps Stop authoritative during after-core (%s)',
     async (mode) => {

@@ -1,0 +1,5 @@
+# Opt in to delivery guidance and a single conditional review. Inherit tools and permissions.
+name: minimal-code-dv
+extends: minimal-code
+model:
+  prompt_sections: [persona, environment, tools-direct, shell-foreground, coding-doctrine, delivery-first, delivery-review]

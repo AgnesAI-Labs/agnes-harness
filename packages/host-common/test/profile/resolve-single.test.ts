@@ -68,7 +68,7 @@ describe('resolveProfile (single layer)', () => {
     expect(p.seams).not.toHaveProperty('sandbox')
     expect(p.presets).toEqual({
       default: 'standard',
-      allowed: ['standard', 'minimal', 'ptc', 'minimal-code'],
+      allowed: ['standard', 'minimal', 'ptc', 'minimal-code', 'minimal-code-dv'],
     })
     expect(p.permissions).toEqual({
       default: 'workspace-write',

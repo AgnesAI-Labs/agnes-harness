@@ -76,6 +76,8 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'memory:index', order: 131, owner: 'core' },
   { id: 'coding-doctrine', order: 130, owner: 'code' },
   { id: 'delivery-check', order: 132, owner: 'code' },
+  { id: 'delivery-first', order: 133, owner: 'code' },
+  { id: 'delivery-review', order: 134, owner: 'code' },
   { id: 'code-doctrine', order: 140, owner: 'code' },
   { id: 'tools:sdk', order: 150, owner: 'code' },
   { id: 'core:deferred-tools', order: 155, owner: 'core' },

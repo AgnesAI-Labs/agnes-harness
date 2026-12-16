@@ -32,6 +32,8 @@ describe('prompt section order table', () => {
       ['shell-foreground', 125],
       ['coding-doctrine', 130],
       ['delivery-check', 132],
+      ['delivery-first', 133],
+      ['delivery-review', 134],
       ['code-doctrine', 140],
       ['tools:sdk', 150],
       ['skills', 160],
@@ -76,6 +78,8 @@ describe('prompt section order table', () => {
       'shell-foreground',
       'coding-doctrine',
       'delivery-check',
+      'delivery-first',
+      'delivery-review',
       'code-doctrine',
       'tools:sdk',
       'channel-style',
@@ -101,6 +105,7 @@ describe('prompt section order table', () => {
     'persona.md': 'persona',
     'tools-direct.md': 'tools-direct',
     'tools-direct-short.md': 'tools-direct',
+    'delivery-first.md': 'tools-direct',
     'delivery-check.md': 'delivery-check',
   }
   // Loaded directly by renderTools() (code-mode/environment.ts), not registered in PROMPT_SECTIONS:
@@ -139,6 +144,8 @@ describe('prompt section order table', () => {
 const PROMPT_TEXT: Record<string, string> = {
   'tools-direct-short':
     'Use only the tools offered here. Respect permissions and approvals. Report missing capabilities and continue independent work. Batch independent calls. If shell is available, combine steps that need no intermediate checks. Prefer foreground commands unless you can monitor and stop background work safely.',
+  'delivery-first':
+    "For an authorized implementation task, identify the requested deliverable, its exact form and the smallest end-to-end check. Inspect only what you need for the first working version. Put that version in the requested location early, then test the actual output against the original requirements. Preserve working behavior while resolving one demonstrated gap at a time. If setup stalls, keep progress on independent deliverables and reserve time for the final check. Finish once the requirements are supported by evidence. Follow the user's scope and output format.",
   'delivery-check':
     'For a deliverable, identify the explicit constraints in the original request. Check the final result itself for exact wording and format, completeness, validity or running state as required. Execution alone cannot confirm format. Reuse reliable evidence and combine independent checks to cover only remaining gaps. Preserve the requested reply format.',
   'channel-style': [

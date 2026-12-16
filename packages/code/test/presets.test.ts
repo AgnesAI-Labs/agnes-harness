@@ -392,6 +392,7 @@ describe('standard.yaml', () => {
       'minimal',
       'ptc',
       'minimal-code',
+      'minimal-code-dv',
       'permission-read-only',
       'permission-workspace-write',
       'permission-full-access',

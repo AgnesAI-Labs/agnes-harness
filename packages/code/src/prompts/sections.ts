@@ -59,6 +59,10 @@ export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSection
   { id: 'shell-foreground', order: 125, source: 'dynamic', owner: 'code' },
   { id: 'coding-doctrine', order: 130, source: 'file', owner: 'code' },
   { id: 'delivery-check', order: 132, source: 'dynamic', owner: 'code' },
+  // The first is rendered inside tools-direct. The second enables a conditional turn-end
+  // reminder. Neither adds a separate block to the initial prompt.
+  { id: 'delivery-first', order: 133, source: 'dynamic', owner: 'code' },
+  { id: 'delivery-review', order: 134, source: 'dynamic', owner: 'code' },
   { id: 'code-doctrine', order: 140, source: 'file', owner: 'code' },
   { id: 'tools:sdk', order: 150, source: 'dynamic', owner: 'code' },
   // Skill routing catalog. It is a context-hook section, not additionalContext: the shared

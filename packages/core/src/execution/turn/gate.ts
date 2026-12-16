@@ -39,6 +39,7 @@ import type {
 import { turnMaxSteps, wrapUpEnabled } from '../../step/step-cap.js'
 import { isDeadlineExceeded, requestTimeout, turnTimeLimit } from '../../step/time-limit.js'
 import { type CoreVerifyInput, turnVerifyInput } from '../../step/verify-input.js'
+import { deliveryReview } from './delivery-review.js'
 import { discloseTools, estimateTokens, resolveModel } from './inference.js'
 import { settleToolGate } from './tool-gate-contract.js'
 import { closingRequest } from './wrap-up.js'
@@ -452,6 +453,30 @@ async function builtinStopGate(s: SessionImpl, _resume: GateResume): Promise<Ste
     plan.items.length >= s.preset.completionGate.minItems &&
     plan.items.some((item) => item.status !== 'done')
   if (verdict.verdict === 'pass' && !openPlan) {
+    const sections = s.preset.model.promptSections
+    if (
+      _resume === 'continue' &&
+      verifyInput.lastFinishReason === 'stop' &&
+      sections?.includes('tools-direct') &&
+      sections.includes('delivery-review')
+    ) {
+      const note = await deliveryReview(verifiedAfterCoreCtx)
+      if (s.ac.signal.aborted) return finishAborted(s)
+      if (note) {
+        await s.transition(
+          [
+            signal,
+            s.ev('user/message', { kind: 'runtime_context', content: [{ type: 'text', text: note }] }),
+          ],
+          withPhase(op, {
+            kind: 'checkpoint',
+            continuation: 'need_assistant',
+            triggerSeq: op.meta.triggerSeq,
+          }),
+        )
+        return { phase: 'checkpoint' }
+      }
+    }
     return finishCompleted([signal])
   }
   const history = (

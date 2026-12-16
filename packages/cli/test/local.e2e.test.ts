@@ -29,6 +29,7 @@ const PRESETS = {
   minimal: { name: 'minimal', extends: 'standard' },
   ptc: { name: 'ptc', extends: 'standard' },
   'minimal-code': { name: 'minimal-code', extends: 'standard' },
+  'minimal-code-dv': { name: 'minimal-code-dv', extends: 'minimal-code' },
 }
 
 const tmp: string[] = []

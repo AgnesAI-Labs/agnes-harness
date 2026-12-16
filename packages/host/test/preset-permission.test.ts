@@ -132,6 +132,24 @@ describe('resolving a recipe under a chosen permission', () => {
         },
         tools: { ...(standard.tools as object), core: tools, allow: tools },
       })
+      const delivery = resolvePreset('minimal-code-dv', docs, { permission })
+      expect(delivery.chain).toEqual([...coding.chain, 'minimal-code-dv'])
+      expect(delivery.doc).toEqual({
+        ...coding.doc,
+        name: 'minimal-code-dv',
+        model: {
+          ...(coding.doc.model as object),
+          prompt_sections: [
+            'persona',
+            'environment',
+            'tools-direct',
+            'shell-foreground',
+            'coding-doctrine',
+            'delivery-first',
+            'delivery-review',
+          ],
+        },
+      })
       const fields = ['standard', 'ptc', 'channel', 'minimal'].map((name) => {
         const doc = resolvePreset(name, docs, { permission }).doc as Record<string, Record<string, unknown>>
         return {

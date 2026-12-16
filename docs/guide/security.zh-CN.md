@@ -83,6 +83,7 @@ Windows 保留工具审批、只读限制、文件工具的工作区与保护路
 | `standard`（默认） | 标准工具集，模型直接调用工具 |
 | `minimal` | 只向模型展示 `read`、`grep`、`find`、`ls`，其他工具（包括扩展和 MCP 工具）都不可见。这只限制模型能看到什么，这些工具能做什么仍由权限决定 |
 | `minimal-code` | 继承 `standard`，只提供 `read`、`write`、`edit`、`shell` 和可用的 `job_output`、`job_list`、`job_kill`。工具发现、其他扩展工具和 MCP 工具不可见。文件修改与命令执行仍由会话权限和沙箱决定 |
+| `minimal-code-dv` | 继承 `minimal-code` 的工具和权限。提示先交付可运行的结果，在无人值守任务结束前按需提醒复核一次 |
 | `ptc` | 程序化工具调用：模型编写代码，通过 `run_code` 调用工具，见[程序化工具调用与工作流](code-workflows.zh-CN.md) |
 | `channel` | 聊天频道的部署配方：回复适合聊天场景，审批以卡片形式在会话中等待 |
 | `claw` | 无人值守的部署配方：无人能回答的审批会停等。它要求 L1 隔离，因此 `claw` 搭配 `full-access` 会被拒绝 |
@@ -90,7 +91,7 @@ Windows 保留工具审批、只读限制、文件工具的工作区与保护路
 创建会话时分别选择：CLI 与无头运行使用 `--preset NAME` 和 `--permission LEVEL`，SDK 使用 `createSession({ cwd, preset, permission })`，Web 输入区提供预设菜单（「默认」项跟随管理员设置的默认预设，以及「最小工具集」「编程工具集」）和独立的权限选择。管理员在 **设置 → 权限与安全** 设置新会话的默认权限和默认预设。profile 的 `presets` 与 `permissions` 列出可选项：
 
 ```yaml
-presets: { default: standard, allowed: [standard, minimal, ptc, minimal-code] }
+presets: { default: standard, allowed: [standard, minimal, ptc, minimal-code, minimal-code-dv] }
 permissions: { default: workspace-write, allowed: [read-only, workspace-write, full-access] }
 ```
 
@@ -103,6 +104,8 @@ node agnes.mjs --new --preset minimal-code --tools shell
 ```
 
 按会话中实际可用的后台工具操作。调用 `job_list` 时无需参数，传入任务 ID 可用 `job_output` 读输出或用 `job_kill` 停止不再需要的任务。没有后台控制工具时，优先用 `timeoutToBackground: false` 在前台执行。如果允许超时转后台，原命令可能仍在运行，重试前先核实状态。
+
+在新会话中指定 `--preset minimal-code-dv`。普通结束时，如果最后一次修改后缺少检查记录，或工具曾报告未解决的失败，系统可以追加一条固定提醒。仅限无人值守、有明确截止时间、至少剩 60 秒且步数不限或至少剩 4 步的任务。提醒不会授予权限、执行命令或认定结果正确。并行执行时，较早启动的测试可能在修改后才返回，因而漏掉提醒。
 
 `minimal-code` 保留标准编码规则，默认关闭额外的 `delivery-check` 提示。若希望模型对照明确要求检查最终产物，可在自定义预设的 `model.prompt_sections` 原有列表末尾追加 `delivery-check`。该提示仅在有可用工具时出现，不授予任何权限。
 

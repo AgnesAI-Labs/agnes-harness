@@ -28,7 +28,7 @@ describe('templates', () => {
     expect(t.packages?.map((p) => p.id)).toEqual(['@agnes/ai', '@agnes/base', '@agnes/code'])
     expect(t.presets).toEqual({
       default: 'standard',
-      allowed: ['standard', 'minimal', 'ptc', 'minimal-code'],
+      allowed: ['standard', 'minimal', 'ptc', 'minimal-code', 'minimal-code-dv'],
     })
     expect(t.permissions).toEqual({
       default: 'workspace-write',
