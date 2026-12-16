@@ -595,6 +595,9 @@ describe('Inference segment', () => {
       registry: mediaRegistry(auxiliaryMediaTool),
       requestMedia: {
         ...mediaRuntime,
+        readArtifact: () => {
+          throw new Error('text-only must not read artifacts')
+        },
         auxiliaryVision: {
           timeoutMs: { firstToken: 5_000, total: 30_000 },
           imageLimits: {
@@ -641,7 +644,10 @@ describe('Inference segment', () => {
       textTurn('done'),
     ])
     Object.assign(provider, {
-      models: () => [primaryModel(['text']), imageModel],
+      models: () => [
+        { ...primaryModel(['text']), inputLimits: { images: { resize: { maxBytes: 1 } } } },
+        imageModel,
+      ],
       count: async (request: RequestBody) => ({
         tokens: 64,
         source: 'provider' as const,

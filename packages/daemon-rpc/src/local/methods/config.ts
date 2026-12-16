@@ -73,6 +73,7 @@ export function registerConfiguration(
           'CONFIG_AUTH_CANCELLED',
           'CONFIG_AUTH_EXPIRED',
           'CONFIG_AUTH_FAILED',
+          'CONFIG_APPLY_PENDING',
           'CONFIG_FAILED',
         ].includes(code)
           ? code
@@ -173,7 +174,19 @@ export function registerConfiguration(
         }
         throw Object.assign(new Error('model unavailable'), { code: 'CONFIG_MODEL_UNAVAILABLE' })
       }
-      return s.saveModelSlots({ ...input, slots: sanitizedSlots })
+      const saved = await s.saveModelSlots({ ...input, slots: sanitizedSlots })
+      if (applied) {
+        // Retry a pending publication even when the saved slots already match the request.
+        const snapshot = await s.get()
+        if (!present || status(snapshot).effect === 'restart-required') {
+          const result = await apply(snapshot)
+          if (result.effect === 'restart-required')
+            throw Object.assign(new Error('Saved configuration is pending activation'), {
+              code: 'CONFIG_APPLY_PENDING',
+            })
+        }
+      }
+      return saved
     }),
   )
   endpoint.register('_agnes/v1/config.providers', (params, context) =>

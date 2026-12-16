@@ -23,6 +23,7 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, useState } fr
 import type { PluginView } from './admin-view.js'
 import { ChannelSuiteCard } from './channel-suite-card.js'
 import { resolveChannelSuites } from './channel-suite-model.js'
+import { resolveCommunityInstallState } from './community-install-state.js'
 import {
   CommunityCard,
   CommunityDetails,
@@ -215,6 +216,11 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   const target = display.key === listKey ? display.target : BATCH_SIZE
   if (display.key !== listKey) setDisplay({ key: listKey, count: initialCount, target: BATCH_SIZE })
   const { catalog, installed } = view.state
+  const installedById = useMemo(() => new Map(installed.map((item) => [item.id, item])), [installed])
+  const communityCompatibilityKnown =
+    !view.state.communityReadFailed &&
+    view.state.connection !== 'offline' &&
+    view.state.connection !== 'forbidden'
   const groups = useMemo(() => {
     const grouped = new Map<string, PackageCatalogDescriptor[]>()
     if (!unknown)
@@ -244,6 +250,18 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
         })
       : []
   }, [snapshot?.items, source, query, kind, unknown, locale])
+  const communityInstallStates = useMemo(
+    () =>
+      new Map(
+        community.map((row) => [
+          row.id,
+          resolveCommunityInstallState(row, installedById.get(String(row.id)), {
+            compatibilityKnown: communityCompatibilityKnown,
+          }),
+        ]),
+      ),
+    [community, installedById, communityCompatibilityKnown],
+  )
   const entries = useMemo(
     () => [
       ...groups.map((group) => ({ kind: 'package' as const, group })),
@@ -383,6 +401,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
                     row={entry.row}
                     t={t}
                     onView={showRepository}
+                    installState={communityInstallStates.get(entry.row.id)}
                   />
                 ),
               )}
@@ -395,6 +414,14 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
           row={selected}
           view={view}
           t={t}
+          installState={
+            selected
+              ? (communityInstallStates.get(selected.id) ??
+                resolveCommunityInstallState(selected, installedById.get(String(selected.id)), {
+                  compatibilityKnown: communityCompatibilityKnown,
+                }))
+              : undefined
+          }
           onClose={closeDetail}
           onSkillImport={(url) => {
             setSelectedId(null)

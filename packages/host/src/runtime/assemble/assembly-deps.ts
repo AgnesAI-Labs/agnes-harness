@@ -56,6 +56,8 @@ export type AssembleDeps = HostPaths &
     /** Host-private builtin row identities to fit before a restored generation starts. */
     generationBuiltinRows?: readonly Readonly<EntryRow>[]
     searchProvider?: import('@agnes/extension-api').SearchProvider
+    /** One publication shared by the deployment's composition and generation assemblies. */
+    mediaPublication?: import('../media/media-tools.js').MediaPublication
     mediaProvider?: import('@agnes/extension-api').MediaGenerationPort
     publicFetch?: KernelOptions['publicFetch']
     seamTimeoutMs?: number

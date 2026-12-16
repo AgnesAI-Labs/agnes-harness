@@ -2536,6 +2536,7 @@ describe('headerEquals', () => {
     })
     expect(headerEquals(h(), h())).toBe(true)
     for (const over of [
+      { inlineToolImages: [] },
       { derived_hash: 'other' },
       { prompt_prefix_hash: 'other' },
       { tool_schema_hash: 'other' },

@@ -123,18 +123,21 @@ function mountedTrustedMcpCatalog(rows: AssemblyContext['live']['extensionRows']
  * so a fallback registry freezes the same fact without replacing its tools.
  */
 function sessionRuntimeLookup(
-  override: CurrentRuntimeLookup | undefined,
+  ctx: AssemblyContext,
   publisher: RuntimeTargetHost['publisher'],
-  rows: AssemblyContext['live']['extensionRows'],
 ): CurrentRuntimeLookup {
+  const rows = ctx.live.extensionRows
+  const override = ctx.deps.currentRuntime
   const delegate = override ?? {
     current: (sessionKey: string) => publisher.current().value.sessionScopes.get(sessionKey)?.runtime,
   }
   return {
     mcpCatalogCanPublish: () => mountedTrustedMcpCatalog(rows),
     current(sessionKey) {
-      const runtime = delegate.current(sessionKey)
-      if (!runtime || !mountedTrustedMcpCatalog(rows)) return runtime
+      const current = delegate.current(sessionKey)
+      if (!current) return undefined
+      const runtime = override ? { ...current, tools: ctx.media.view(current.tools) } : current
+      if (!mountedTrustedMcpCatalog(rows)) return runtime
       return { ...runtime, mcpCatalogCanPublish: true }
     },
   }
@@ -368,7 +371,8 @@ export async function createKernel(
     provider: models.provider,
     withModelSnapshot: (operation) => models.run(operation),
     operations,
-    currentRuntime: sessionRuntimeLookup(deps.currentRuntime, runtimeTargetPublisher, ctx.live.extensionRows),
+    currentRuntime: sessionRuntimeLookup(ctx, runtimeTargetPublisher),
+    fallbackToolView: ctx.media.view,
     sessionOverlay: {
       apply: (sessionKey, overlay) => bindRuntimeSession(sessionKey, overlay.preset),
     },
