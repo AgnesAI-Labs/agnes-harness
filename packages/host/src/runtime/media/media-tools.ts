@@ -2,20 +2,21 @@ import { dirname } from 'node:path'
 import { type ToolRegistry, ToolRegistryView } from '@agnes/core'
 import type { MediaGenerationPort } from '@agnes/extension-api'
 import { createConfigurationService } from '@agnes/host-infrastructure'
+import type { MediaCatalogResult } from '@agnes/protocol'
 import type { AssembleDeps } from '../assemble/assembly-deps.js'
 import { MediaService } from './media-service.js'
 
-type Availability = Readonly<{ image: boolean; video: boolean }>
+type Availability = Readonly<{ image: boolean; video: boolean; catalog?: MediaCatalogResult }>
 const unavailable: Availability = { image: false, video: false }
 
 async function availability(source: MediaGenerationPort | MediaService): Promise<Availability> {
   if (source instanceof MediaService) {
     const catalog = await source.catalog()
-    return { image: !!catalog.image, video: !!catalog.video }
+    return { image: !!catalog.image, video: !!catalog.video, catalog }
   }
   const [image, video] = await Promise.all([
-    source.hasCapability('image').catch(() => false),
-    source.generateVideo ? source.hasCapability('video').catch(() => false) : false,
+    source.hasCapability('image'),
+    source.generateVideo ? source.hasCapability('video') : false,
   ])
   return { image, video }
 }
@@ -39,34 +40,53 @@ class MediaToolView extends ToolRegistryView {
   }
 }
 
-/** One live capability snapshot per Host. Tool lookups never read configuration or credentials. */
-export function createMediaTools(deps: AssembleDeps, profile: string) {
+export type MediaPublication = ReturnType<typeof createMediaPublication>
+
+/** Only the outermost serialized Host publishes. A failed broadcast leaves the old selection intact. */
+export function createMediaPublication(
+  deps: Pick<AssembleDeps, 'mediaProvider' | 'homeDir' | 'profileDir'>,
+  profile: string,
+) {
+  let current: Availability | undefined
   const source =
     deps.mediaProvider ??
     new MediaService({
+      publishedDefaults: () => current?.catalog ?? {},
       configuration: createConfigurationService({
         home: deps.homeDir ?? dirname(dirname(deps.profileDir)),
         profileDir: deps.profileDir,
         profile,
       }),
     })
-  const port = source instanceof MediaService ? source.asPort() : source
+  return {
+    port: source instanceof MediaService ? source.asPort() : source,
+    async initialize() {
+      current ??= await availability(source).catch(() => unavailable)
+    },
+    async prepare() {
+      const next = await availability(source)
+      return () => {
+        current = next
+      }
+    },
+    available: () => current ?? unavailable,
+  }
+}
+
+/** Registration ownership stays local to each assembly, even when the selection is shared. */
+export function createMediaTools(deps: AssembleDeps, profile: string) {
+  const publication = deps.mediaPublication ?? createMediaPublication(deps, profile)
   const owners = new Map<string, string>()
   const views = new WeakMap<ToolRegistry, ToolRegistry>()
-  let available = unavailable
 
   return {
     /** Called only for an extension with the verified Host media grant. */
     portFor(owner: string, extensionId: string) {
       owners.set(extensionId, owner)
-      return port
+      return publication.port
     },
-    async prepare() {
-      const next = await availability(source).catch(() => unavailable)
-      return () => {
-        available = next
-      }
-    },
+    initialize: publication.initialize,
+    prepare: deps.mediaPublication ? undefined : publication.prepare,
     view(tools: ToolRegistry) {
       const existing = views.get(tools)
       if (existing) return existing
@@ -79,7 +99,7 @@ export function createMediaTools(deps: AssembleDeps, profile: string) {
           owners.get(tool.source.source) !== tool.packageIdentity
         )
           return true
-        return name === 'generate_image' ? available.image : available.video
+        return publication.available()[name === 'generate_image' ? 'image' : 'video']
       })
       views.set(tools, filtered)
       return filtered

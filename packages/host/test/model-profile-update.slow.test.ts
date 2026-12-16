@@ -10,15 +10,18 @@ import { createTestHost } from '../testkit/index.js'
 
 it('publishes a new catalogue to existing sessions and keeps the old runtime after candidate failure', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agnes-model-update-'))
+  let failOnBuild = 0
   const { host } = await createTestHost({
     dataDir: root,
     packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
     disableSessionTitle: true,
-    provider: (profile) =>
-      new ScriptedProvider({
+    provider: (profile) => {
+      if (failOnBuild && --failOnBuild === 0) throw new Error('second generation rejected provider')
+      return new ScriptedProvider({
         models: profile.provider.routes?.flatMap((r) => r.models ?? []) ?? [],
         scripts: [],
-      }),
+      })
+    },
   })
   try {
     const session = await host.createSession({ cwd: root })
@@ -83,7 +86,17 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
     ]
     expect(fresh.currentTools().resolve('generate_image')).toBeDefined()
     await configuration.saveModelSlots({ revision: 1, slots: { image: null } })
+    expect(session.pluginGenerationId).not.toBe(generationId)
+    const images = () => [session, fresh].map((s) => s.freshTurn().snapshot.byName.has('generate_image'))
+    failOnBuild = 2
+    await expect(host.applyModelProfile(broadcast)).rejects.toThrow('second generation rejected provider')
+    expect(images()).toEqual([true, true])
     await host.applyModelProfile(broadcast)
+    expect(images()).toEqual([false, false])
+    await configuration.saveModelSlots({ revision: 2, slots: {} })
+    failOnBuild = 2
+    await expect(host.applyModelProfile(broadcast)).rejects.toThrow('second generation rejected provider')
+    expect(images()).toEqual([false, false])
     for (const current of [fresh, session]) {
       expect(current.currentTools().resolve('generate_image')).toBeUndefined()
     }
@@ -94,8 +107,6 @@ it('publishes a new catalogue to existing sessions and keeps the old runtime aft
       'https://live.example/v1',
     )
     expect(fresh.pluginGenerationId).toBe(generationId)
-    expect(session.pluginGenerationId).not.toBe(generationId)
-    expect(generationId).not.toBe(session.pluginGenerationId)
     await fresh.close()
     await host.close()
     const { adapters: _selectedAdapters, ...providerInput } = broadcast.provider

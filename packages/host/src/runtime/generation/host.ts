@@ -44,6 +44,7 @@ import {
 } from '../lifecycle/host-routing.js'
 import { applyLivePluginConfig, overlayLivePluginConfig } from '../lifecycle/live-plugin-config.js'
 import { sessionHostRoutes } from '../lifecycle/session-host-routes.js'
+import { createMediaPublication } from '../media/media-tools.js'
 import { sessionKey } from '../sessions/session.js'
 import * as generationAliases from './aliases.js'
 import { type ChangeResult, type ContainerHandle, changeResult, sessionBindingOf } from './change-result.js'
@@ -89,6 +90,8 @@ export async function createRuntimeGenerationHost(
   factory: Factory,
   bootstrapGenerationId?: string,
 ): Promise<Host> {
+  const media = options.mediaPublication ? undefined : createMediaPublication(options, profile.name)
+  if (media) options = { ...options, mediaPublication: media }
   const store = await openGenerationStore(options.profileDir)
   const live = new Map<string, LiveGeneration>()
   const opening = new Map<string, Promise<LiveGeneration>>()
@@ -1074,6 +1077,7 @@ export async function createRuntimeGenerationHost(
         const head = await ensureCurrent()
         if (modelProfileDeployment(next) !== modelProfileDeployment(profile))
           throw new HostError('E_SEAM_IMMUTABLE', 'non-model configuration requires restart')
+        const publishMedia = await media?.prepare()
         const previous = profile
         const applied: { host: Host; profile: ResolvedProfile }[] = []
         try {
@@ -1091,6 +1095,7 @@ export async function createRuntimeGenerationHost(
           await publishTarget(
             head.host.runtimeTargetSnapshot?.() ?? decodeRuntimeTargetArtifact(head.snapshot.artifact),
           )
+          publishMedia?.()
         } catch (error) {
           const rollback = await Promise.allSettled(
             applied.reverse().map(({ host, profile }) => host.applyModelProfile(profile)),

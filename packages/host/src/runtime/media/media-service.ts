@@ -24,7 +24,7 @@ import type {
   MediaKind,
   ModelSlotsSnapshot,
 } from '@agnes/protocol'
-import { buildMediaCatalog, selectMediaCandidate } from './media-resolver.js'
+import { buildMediaCatalog, resolveMediaCandidates, selectMediaCandidate } from './media-resolver.js'
 
 export type MediaServiceFailure = 'unavailable' | 'ambiguous' | 'unsupported' | 'timeout' | 'provider'
 
@@ -54,6 +54,8 @@ export type MediaConfigurationReader = Readonly<{
 }>
 
 export type MediaServiceDeps = Readonly<{
+  /** Pin default routing to the published selection. Always revalidate live accounts and credentials. */
+  publishedDefaults?: () => Pick<MediaCatalogResult, 'image' | 'video'>
   configuration?: MediaConfigurationReader | undefined
   dataDir?: string | undefined
   fetchImpl?: typeof globalThis.fetch | undefined
@@ -121,7 +123,7 @@ export class MediaService {
   }
 
   async hasCapability(kind: MediaKind): Promise<boolean> {
-    const cat = await this.catalog()
+    const cat = this.deps.publishedDefaults?.() ?? (await this.catalog())
     return cat[kind] !== undefined
   }
 
@@ -132,12 +134,19 @@ export class MediaService {
     if (!this.deps.configuration) {
       throw new MediaServiceError('unavailable', 'No media model configuration service available')
     }
-    const [accounts, slotsSnap] = await Promise.all([
+    const published = this.deps.publishedDefaults?.()
+    const [accounts, slots] = await Promise.all([
       this.deps.configuration.mediaAccounts(),
-      this.deps.configuration.modelSlots?.() ?? Promise.resolve(undefined),
+      published ? undefined : this.deps.configuration.modelSlots?.(),
     ])
-    const cat = buildMediaCatalog(accounts, slotsSnap?.slots, this.knownImageModels, this.knownVideoModels)
-    const selection = selectMediaCandidate(cat.candidates, kind, slotsSnap?.slots, target)
+    const candidates = resolveMediaCandidates(accounts, this.knownImageModels, this.knownVideoModels)
+    // A missing published default must not fall back to a newly saved, unpublished one.
+    const selection = selectMediaCandidate(
+      candidates,
+      kind,
+      published ? { [kind]: null } : slots?.slots,
+      target ?? published?.[kind],
+    )
     if (!selection.ok) {
       const label = kind === 'video' ? 'video' : 'image'
       throw new MediaServiceError(
