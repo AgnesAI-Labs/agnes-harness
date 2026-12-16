@@ -126,8 +126,8 @@ it('runs the fresh local-dev demo through registry and provider without credenti
               input: 'synthetic-private-child-body',
               start: false,
             })
-            // This fresh demo has no deployment price for a tree reservation.
-            await expect(child.run('synthetic-private-child-body')).rejects.toThrow('child turn ended budget')
+            const reply = await child.run('synthetic-private-child-body')
+            expect(reply.text).toContain('[Demo model')
             return { content: [{ type: 'text', text: 'actual student result' }] }
           },
         },
