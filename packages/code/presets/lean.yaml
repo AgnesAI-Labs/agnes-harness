@@ -3,6 +3,7 @@
 # `tools.variant` makes tools-core, jobs and subagent register their lean tools; `tools.allow` keeps
 # every other registered tool (discovery, extension and MCP tools) out of the session.
 # `model.context: reminder` shows harness notes as system reminders and sends no per-request clock.
+# `model.limit_note: plain` words the notes about a turn's limits without advice to end early.
 # `model.untrusted_envelope: false` sends tool output as it is, under a short rule; the ledger
 # still marks it untrusted and the tool policy still acts on that.
 # `model.unattended_reply: outcome` asks an unattended run for a final reply of the outcome and its
@@ -10,11 +11,16 @@
 # `model.unattended_sources: own` tells an unattended run to reach the result from the request and
 # the given materials, not to obtain the answer itself from outside; installing what the work runs
 # on stays normal.
+# Benchmark runs of this preset are given the task's own time limit (`agh -p --timeout`), so the model
+# is told the limit at the start, reminded at 50%, 75% and 90% of it, and no command wait outlasts it.
+# The line below is read by the benchmark runner, not by the preset loader.
+# bench-run: time_limit=task
 name: lean
 extends: standard
 model:
   prompt_sections: [persona, environment, tools-direct, coding-doctrine]
   context: reminder
+  limit_note: plain
   untrusted_envelope: false
   image_history: keep
   unattended_reply: outcome

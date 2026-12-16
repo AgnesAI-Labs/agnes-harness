@@ -21,6 +21,8 @@ export type PresetView = {
     context?: 'reminder'
     /** `false` sends outside text without the untrusted envelope; which rows are untrusted is unchanged. */
     untrustedEnvelope?: false
+    /** `plain` words the turn-limit notes without advice to end the turn early. */
+    limitNote?: 'plain'
     /** `keep` leaves every tool image attached where it was read; omission sends only the newest. */
     imageHistory?: 'keep'
     /** `outcome` asks an unattended run for a final reply of the outcome and its gaps; omission keeps the summary of verified actions. */
@@ -212,6 +214,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
         : { promptSections: [...pick<string[]>(raw, 'model.prompt_sections', [])] }),
       ...(get(raw, 'model.context') === 'reminder' ? { context: 'reminder' as const } : {}),
       ...(get(raw, 'model.untrusted_envelope') === false ? { untrustedEnvelope: false as const } : {}),
+      ...(get(raw, 'model.limit_note') === 'plain' ? { limitNote: 'plain' as const } : {}),
       ...(get(raw, 'model.image_history') === 'keep' ? { imageHistory: 'keep' as const } : {}),
       ...(get(raw, 'model.unattended_reply') === 'outcome' ? { unattendedReply: 'outcome' as const } : {}),
       ...(get(raw, 'model.unattended_sources') === 'own' ? { unattendedSources: 'own' as const } : {}),

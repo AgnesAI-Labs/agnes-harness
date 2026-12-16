@@ -200,6 +200,28 @@ export function deadlineYield(ctx: ToolContext, waitMs: number, requestedMs: num
   return `stopped after ${waitMs}ms (requested ${requestedMs}ms) to leave time in this turn: about ${duration(deadlineAt - Date.now())} of the turn remains (deadline ${at} UTC)`
 }
 
+/** The part of a turn's time limit from which a cut-short wait also says to wrap up (`limit_note: plain`). */
+const WRAP_UP_FROM = 0.75
+
+/**
+ * `model.limit_note: plain`: a capped wait whose process continues, as facts only and in seconds,
+ * the unit the lean shell's `timeout` is given in. `requestedMs` is what the model asked for, before
+ * anything cut it. The wrap-up advice follows only once most of the turn is used.
+ */
+export function plainDeadlineYield(
+  ctx: ToolContext,
+  waitMs: number,
+  requestedMs: number,
+): { text: string; wrapUp: boolean } {
+  const limit = ctx.turnTimeLimit as NonNullable<ToolContext['turnTimeLimit']>
+  const left = limit.deadlineAt - Date.now()
+  const at = new Date(limit.deadlineAt).toISOString().slice(11, 19)
+  return {
+    text: `stopped after ${Math.floor(waitMs / 1000)}s (requested ${Math.floor(requestedMs / 1000)}s) because of this turn's time limit: about ${duration(left)} of the turn remains (deadline ${at} UTC)`,
+    wrapUp: left <= limit.timeLimitMs * (1 - WRAP_UP_FROM),
+  }
+}
+
 export const DEADLINE_ADVICE =
   'Use the time left for short steps: leave the work in its best checked state and end with a short summary.'
 

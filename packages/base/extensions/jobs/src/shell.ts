@@ -16,6 +16,7 @@ import {
   deadlineYield,
   FOREGROUND_WAIT_MAX_MS,
   jobToolsHint,
+  plainDeadlineYield,
   shellGuidance,
   shellSetupFailure,
   signalNote,
@@ -91,6 +92,8 @@ export async function runShellJob(
     persistent?: boolean
     /** `false` leaves a non-zero exit to its output and status, without the advice line. */
     failureAdvice?: boolean
+    /** `plain` words a wait the turn's time limit cut short as facts only (`model.limit_note`). */
+    limitNote?: 'plain'
     shell?: import('./persistent-shell.js').ShellName
     sessionId?: string
   },
@@ -133,12 +136,11 @@ export async function runShellJob(
     const requested = args.timeoutMs
     // In a turn with a time limit the foreground wait also stops short of the turn's deadline; a
     // background job is not waited on, so nothing is cut down for it.
-    const ownWaitMs = Math.min(
+    const askedMs =
       typeof requested === 'number' && Number.isInteger(requested) && requested > 0
         ? requested
-        : (ctx.defaultTimeoutMs ?? 120000),
-      Math.max(1, ctx.timeoutMs - 25),
-    )
+        : (ctx.defaultTimeoutMs ?? 120000)
+    const ownWaitMs = Math.min(askedMs, Math.max(1, ctx.timeoutMs - 25))
     // A wait whose process continues also ends at a fixed bound, whatever the turn has left; one that
     // kills its process at the timeout keeps the time it asked for.
     const boundedMs = continues ? Math.min(ownWaitMs, observationMs ?? FOREGROUND_WAIT_MAX_MS) : ownWaitMs
@@ -170,6 +172,10 @@ export async function runShellJob(
           isError: true,
         }
       }
+      const cut =
+        capped && args.limitNote === 'plain'
+          ? plainDeadlineYield(ctx, waitMs, askedMs)
+          : { text: deadlineYield(ctx, waitMs, ownWaitMs), wrapUp: true }
       const details = {
         ...shellFields(ctx, job, null, false),
         jobId: id,
@@ -179,7 +185,7 @@ export async function runShellJob(
       return {
         ...(await guardedCommandResult(
           ctx,
-          `${commandOutput(job)}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started${args.background ? '' : capped ? ` (foreground wait ${deadlineYield(ctx, waitMs, ownWaitMs)}; the same process continues)` : boundedMs < ownWaitMs ? ` (foreground wait stopped at ${waitMs}ms, the most one call waits (requested ${ownWaitMs}ms); the same process continues)` : ` (foreground wait reached ${waitMs}ms; the same process continues)`}; ${hint}${capped ? `. ${DEADLINE_ADVICE}` : ''}`,
+          `${commandOutput(job)}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started${args.background ? '' : capped ? ` (foreground wait ${cut.text}; the same process continues)` : boundedMs < ownWaitMs ? ` (foreground wait stopped at ${waitMs}ms, the most one call waits (requested ${ownWaitMs}ms); the same process continues)` : ` (foreground wait reached ${waitMs}ms; the same process continues)`}; ${hint}${capped && cut.wrapUp ? `. ${DEADLINE_ADVICE}` : ''}`,
           { stderr: capturedStream(job, 'stderr'), fields: details, capture: job.capture, ...captured(job) },
         )),
       }

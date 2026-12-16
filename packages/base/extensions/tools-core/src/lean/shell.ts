@@ -16,7 +16,7 @@ export const LEAN_SHELL_TIMEOUT_MAX_S = 3600
  * The lean shell: three parameters over the same job runner as the standard tool. Every call is a
  * fresh process, and a command that outlives its wait continues as a background task.
  */
-export function createLeanShellTool(jobs: ShellJobs) {
+export function createLeanShellTool(jobs: ShellJobs, limitNote?: 'plain') {
   return defineTool({
     name: 'shell',
     description:
@@ -45,6 +45,7 @@ export function createLeanShellTool(jobs: ShellJobs) {
           timeoutToBackground: true,
           // A non-zero exit is often the answer (no match, a failing test); the status says it.
           failureAdvice: false,
+          ...(limitNote ? { limitNote } : {}),
         },
         ctx,
         LEAN_SHELL_TIMEOUT_MAX_S * 1000,

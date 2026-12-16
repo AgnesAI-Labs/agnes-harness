@@ -124,6 +124,10 @@
               "enum": ["reminder"],
               "description": "Opt in to showing harness notes as system reminders, without per-request clock or turn-time notes. Omission keeps the bracketed notes."
             },
+            "limit_note": {
+              "enum": ["plain"],
+              "description": "Wording of the notes about a turn's own limits, and of a command wait cut short by the time limit. `plain` states the limit and asks for a working result early and checked before 80% of it, without advice to end the turn early. Omission keeps the default wording."
+            },
             "image_history": {
               "enum": ["keep"],
               "description": "Keep the images tools returned attached where they were read, in every later request, so the conversation only grows. They are sent compactly (a large one as JPEG) and within a budget of count and bytes; past it the oldest are left out in one cut. Omission sends the newest images only and leaves older ones out."

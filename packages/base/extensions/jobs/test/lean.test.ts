@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import type { HookContext, ProcessExit } from '@agnes/extension-api'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { createStopTool } from '../../../src/stop-tool.js'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createLeanShellTool } from '../../tools-core/src/lean/shell.js'
@@ -9,8 +9,8 @@ import { TASK_TAIL_BYTES, taskTail } from '../src/lean.js'
 import { ShellJobs } from '../src/registry.js'
 
 /** A session whose processes are driven by the test: each one emits and exits on request. */
-function leanSession(sessionKey: string) {
-  const tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey })
+function leanSession(sessionKey: string, limits: Parameters<typeof fakeToolContext>[0] = {}) {
+  const tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey, ...limits })
   // The lean preset offers stop and no job_* tool; the hints read that from the request.
   tool.tools.availability = (name: string) => ({ status: name === 'stop' ? 'offered' : 'absent' }) as never
   const processes: { emit(text: string): void; exit(code: number): Promise<void> }[] = []
@@ -199,6 +199,84 @@ it('reports a failing command by its output and exit status alone, and allows an
       .properties.timeout.description
     expect(timeout).toContain('maximum 3600')
   } finally {
+    await jobs.dispose()
+  }
+})
+
+// A lean run given the task's time limit (`agh -p --timeout`). The lean shell may wait an hour, which
+// is longer than many limits, so the wait has to end early enough for the model to act on the result.
+// With `model.limit_note: plain` the result states what happened, and advises wrapping up only once
+// three quarters of the limit are used.
+it('ends a wait that asks for more than a timed turn has left, keeps the command running and says what is left', async () => {
+  const START = 1_757_203_200_000 // 2025-09-07 00:00:00 UTC
+  const LIMIT = 900_000
+  let now = START
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  const jobs = new ShellJobs()
+  const waits: number[] = []
+  const wait = jobs.wait.bind(jobs)
+  vi.spyOn(jobs, 'wait').mockImplementation((ctx, id, ms, opts) => {
+    waits.push(ms)
+    return wait(ctx, id, 0, opts)
+  })
+  /** A call made `usedMs` into the 15-minute limit. Core hands it the time left less 5 s as its timeout. */
+  const at = (usedMs: number, sessionKey: string) => {
+    now = START + usedMs
+    return leanSession(sessionKey, {
+      timeoutMs: LIMIT - usedMs - 5_000,
+      turnTimeLimit: { timeLimitMs: LIMIT, deadlineAt: START + LIMIT },
+    })
+  }
+  const hint = (id: string) =>
+    `its result is delivered to you when it ends, so do not wait or poll for it; to end it early use stop with id ${id}`
+  const shell = createLeanShellTool(jobs, 'plain')
+  try {
+    // A third of the limit used: 600 s left less the 45 s margin (5% of the limit), halved because
+    // the process continues. The result names the 1800 s the model asked for, in its own unit.
+    const early = at(300_000, 'lean-deadline-early')
+    const result = await shell.execute({ command: 'make test', timeout: 1800 }, early.tool)
+    const id = String((result.details as { jobId: string }).jobId)
+    expect(waits).toEqual([277_500])
+    expect(result.isError).toBeUndefined()
+    expect(result.details).toMatchObject({ status: 'running' })
+    expect(text(result)).toBe(
+      `background job ${id} started (foreground wait stopped after 277s (requested 1800s) because of this turn's time limit: about 10m00s of the turn remains (deadline 00:15:00 UTC); the same process continues); ${hint(id)}`,
+    )
+    // The same process, still running: nothing was killed and nothing was started twice.
+    expect(early.processes).toHaveLength(1)
+    expect(jobs.list(early.tool).map((job) => job.status)).toEqual(['running'])
+
+    // A wait that fits in the time left is not cut and says nothing about the limit.
+    const short = await shell.execute({ command: 'make lint', timeout: 60 }, early.tool)
+    expect(waits).toEqual([277_500, 60_000])
+    expect(text(short)).toContain('(foreground wait reached 60000ms; the same process continues)')
+    expect(text(short)).not.toContain('this turn')
+
+    // Just short of three quarters used, still facts only; from three quarters on, the wrap-up advice.
+    const before = at(674_000, 'lean-deadline-before')
+    expect(text(await shell.execute({ command: 'make test', timeout: 1800 }, before.tool))).not.toContain(
+      'Use the time left',
+    )
+    const late = at(675_000, 'lean-deadline-late')
+    const last = await shell.execute({ command: 'make test', timeout: 1800 }, late.tool)
+    const lastId = String((last.details as { jobId: string }).jobId)
+    expect(waits.at(-1)).toBe(90_000)
+    expect(text(last)).toBe(
+      `background job ${lastId} started (foreground wait stopped after 90s (requested 1800s) because of this turn's time limit: about 3m45s of the turn remains (deadline 00:15:00 UTC); the same process continues); ${hint(lastId)}. Use the time left for short steps: leave the work in its best checked state and end with a short summary.`,
+    )
+
+    // Without the preset key the lean shell keeps the default wording.
+    const standard = at(300_000, 'lean-deadline-default')
+    const kept = await createLeanShellTool(jobs).execute(
+      { command: 'make test', timeout: 1800 },
+      standard.tool,
+    )
+    const keptId = String((kept.details as { jobId: string }).jobId)
+    expect(text(kept)).toBe(
+      `background job ${keptId} started (foreground wait stopped after 277500ms (requested 594975ms) to leave time in this turn: about 10m00s of the turn remains (deadline 00:15:00 UTC); the same process continues); ${hint(keptId)}. Use the time left for short steps: leave the work in its best checked state and end with a short summary.`,
+    )
+  } finally {
+    vi.restoreAllMocks()
     await jobs.dispose()
   }
 })

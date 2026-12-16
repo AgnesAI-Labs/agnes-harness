@@ -44,6 +44,7 @@ export function createToolsCoreExtension(
   // `tools.variant: lean` registers the lean read, write and edit under the same names. A preset has
   // its own Host container, so the two sets never share a registry.
   const lean = isLeanVariant(preset)
+  const limitNote = (preset.model as { limit_note?: 'plain' } | undefined)?.limit_note
   return defineAgnesPlugin({
     inject: ['tools', 'hooks', 'eventLog'],
     apply(plugin: Context) {
@@ -59,7 +60,7 @@ export function createToolsCoreExtension(
               withStaleWriteHint(createWriteTool(record, lsp)),
               createEditTool(record, lsp, logicalChanges),
             ]),
-        lean ? createLeanShellTool(jobs) : createShellTool(jobs, observationMs),
+        lean ? createLeanShellTool(jobs, limitNote) : createShellTool(jobs, observationMs),
         todoTool,
         updatePlanTool,
         memoryRecallTool,

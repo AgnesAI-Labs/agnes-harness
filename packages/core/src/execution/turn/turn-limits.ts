@@ -36,6 +36,16 @@ const ADVICE = [
 ] as const
 
 /**
+ * `model.limit_note: plain`: the same facts and thresholds, asking for a working result early and a
+ * checked one before 80% of the limit, with no advice to end the turn while time remains.
+ */
+const PLAIN_ADVICE = [
+  'If the requested result is not in place yet, put a working version in place now and check it before refining anything.',
+  'Finish the requested result now and verify it; stop exploring and skip optional extras.',
+  ADVICE[2],
+] as const
+
+/**
  * The limits in force for the open turn, read from turn memory and ledger state only. Only a prompt
  * that carries a limit of its own (a run budget such as `agh -p --timeout`, `--max-turns` or
  * `--max-budget`) turns the notes on; a preset's standing step ceiling alone is a runaway guard,
@@ -131,8 +141,18 @@ function remaining(limits: TurnLimits, kind: Kind, threshold: number): string {
 
 const KIND_NAME: Record<Kind, string> = { time: 'time limit', steps: 'step limit', credits: 'credit limit' }
 
-export function limitNoteText(limits: TurnLimits, notice: LimitNotice, language?: string): string {
+export function limitNoteText(
+  limits: TurnLimits,
+  notice: LimitNotice,
+  language?: string,
+  plain = false,
+): string {
   const all = describe(limits)
+  if (notice.level === 0 && plain)
+    return withNoteLanguage(
+      `${TITLE}\nThis turn has limits: ${all}. When one is reached the turn ends, and what is in place by then is the result. Put a working version of the requested result in place early, then use the remaining time to check it against the request. Have the result finished and checked before 80% of a limit is used.`,
+      language,
+    )
   if (notice.level === 0)
     return withNoteLanguage(
       `${TITLE}\nThis turn has limits: ${all}. When one is reached the turn ends, and what is finished and checked by then is the result. Plan the work to fit, and do the core of the request first. Finishing early is expected: once the requested result works and its check passes, end the turn with your reply. A result that has never been run has not passed a check: run it once before ending. What is left of a limit is a ceiling, not a budget for extra confidence checks, broader test sweeps or refinements the request did not ask for.`,
@@ -140,7 +160,7 @@ export function limitNoteText(limits: TurnLimits, notice: LimitNotice, language?
     )
   const threshold = LIMIT_THRESHOLDS[notice.level - 1] as number
   return withNoteLanguage(
-    `${TITLE}\n${Math.round(threshold * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, threshold)}. ${ADVICE[notice.level - 1]}\nLimits for this turn: ${all}.`,
+    `${TITLE}\n${Math.round(threshold * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, threshold)}. ${(plain ? PLAIN_ADVICE : ADVICE)[notice.level - 1]}\nLimits for this turn: ${all}.`,
     language,
   )
 }
@@ -164,7 +184,7 @@ export function turnLimitSection(
     order: 114,
     source: 'core',
     text:
-      limitNoteText(limits, notice, language) +
+      limitNoteText(limits, notice, language, s.preset.model.limitNote === 'plain') +
       (limits.steps && limits.steps.max <= 4 && limits.steps.used === limits.steps.max - 1
         ? '\nThis is the last regular step. Finish the requested work and report the result.'
         : ''),

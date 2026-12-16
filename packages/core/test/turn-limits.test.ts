@@ -195,6 +195,63 @@ describe('turn limits the model is told about', () => {
     expect(await timeNotes(log)).toEqual([])
   })
 
+  // The lean preset (`model.context: reminder`, `model.limit_note: plain`) run with `agh -p --timeout`:
+  // each request must stay a prefix of the next, so a provider cache written by one request is read
+  // by the following one. The plain wording asks for an early, checked result and never for an early end.
+  it('shows the plain notes as system reminders in the lean configuration, each appended once behind an unchanged prefix, with no measured time', async () => {
+    const base = presetDefaults()
+    const lean = {
+      ...base,
+      model: {
+        ...base.model,
+        context: 'reminder' as const,
+        limitNote: 'plain' as const,
+        untrustedEnvelope: false as const,
+      },
+    }
+    // Seconds into the 100 s limit at each request: 0, 30, 55, 60, 80, 95, 97.
+    const { session, provider } = await clocked([30_000, 25_000, 5_000, 20_000, 15_000, 2_000], lean)
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'do it' }],
+      actor,
+      timeLimitMs: 100_000,
+    })
+    await session.acceptInput()
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
+
+    const OPEN = '<system-reminder>\nTurn limits\n'
+    const CLOSE = `\n${ENGLISH}\n</system-reminder>`
+    const reminders = (request: Request | undefined) =>
+      (request?.messages ?? [])
+        .flatMap((message) => (message.role === 'user' ? message.content : []))
+        .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+        .filter((text) => text.startsWith(OPEN))
+    const until = '(until 2025-09-07 00:01:40 UTC)'
+    const limit = `a time limit of 1m40s ${until}`
+    expect(provider.requests).toHaveLength(7)
+    // One reminder more at the request that first sees 50%, 75% and 90% used, and at no other.
+    expect(provider.requests.map((request) => reminders(request).length)).toEqual([1, 1, 2, 2, 3, 4, 4])
+    expect(reminders(provider.requests.at(-1))).toEqual([
+      `${OPEN}This turn has limits: ${limit}. When one is reached the turn ends, and what is in place by then is the result. Put a working version of the requested result in place early, then use the remaining time to check it against the request. Have the result finished and checked before 80% of a limit is used.${CLOSE}`,
+      `${OPEN}50% of this turn's time limit is used: about 50s left ${until}. If the requested result is not in place yet, put a working version in place now and check it before refining anything.\nLimits for this turn: ${limit}.${CLOSE}`,
+      `${OPEN}75% of this turn's time limit is used: about 25s left ${until}. Finish the requested result now and verify it; stop exploring and skip optional extras.\nLimits for this turn: ${limit}.${CLOSE}`,
+      `${OPEN}90% of this turn's time limit is used: about 10s left ${until}. Wrap up: leave the work in its best checked state and end with a short reply saying what is done, how it was checked and what remains.\nLimits for this turn: ${limit}.${CLOSE}`,
+    ])
+    // Every request repeats the one before it unchanged and only adds to its end. The measured
+    // `[turn time]` reading, which is rewritten at each request, is not sent at all in this mode,
+    // not even in the last minute or past 90% (requests 5 and 6 here).
+    provider.requests.slice(1).forEach((request, i) => {
+      const before = provider.requests[i] as Request
+      expect(request.system).toBe(before.system)
+      expect(request.tools).toEqual(before.tools)
+      expect(request.messages.slice(0, before.messages.length)).toEqual(before.messages)
+      expect(request.messages.length).toBeGreaterThan(before.messages.length)
+    })
+    const sentText = JSON.stringify(provider.requests)
+    expect(sentText).not.toContain('turn time')
+    expect(sentText).not.toMatch(/end the turn|Finishing early|not a budget/)
+  })
+
   it('tells each tool call no more time than the turn has left, less a small margin', async () => {
     // Calls at 0, 30, 90 and 98 s into a 100 s limit; the preset's own call timeout is 120 s.
     const { session, timeouts } = await clocked([30_000, 60_000, 8_000, 0])
