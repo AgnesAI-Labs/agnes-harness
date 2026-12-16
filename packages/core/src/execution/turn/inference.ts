@@ -5,6 +5,7 @@ export { mediaLedgerForHeader } from './request-media.js'
 import { estimateRequestTokens } from '@agnes/extension-api/host'
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
 import { attachmentSurface } from '../../request/attachment-surface.js'
+import { hasLegacyToolImages } from '../../request/legacy-image-surface.js'
 import { finishAborted } from '../../step/control.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import { checkTurnAdmission, closeStoppedAdmission, TurnAdmissionStopped } from '../../step/time-limit.js'
@@ -571,10 +572,10 @@ export async function prepareInferenceRequest(
     attempt > 0 &&
     s.d.requestMedia &&
     t.lastHeader &&
-    !t.lastHeader.media &&
+    (!t.lastHeader.media || hasLegacyToolImages(surface)) &&
     out.header.derived_hash !== t.lastHeader.derived_hash
   )
-    throw new CoreError('E_ENVELOPE', 'The original text-only retry could not be reconstructed')
+    throw new CoreError('E_ENVELOPE', 'The original retry request could not be reconstructed')
   return prepareToolAvailability(
     { ...out, stamp },
     { imageInput: computerUseAllowed, defaultSelection: options.tools === undefined },

@@ -727,9 +727,8 @@ describe('request media surface adapter', () => {
   it('snapshots headers and limits before asynchronous artifact reads', async () => {
     const first = png(8, 8, 8)
     const second = png(8, 8, 9)
-    const candidates = await collect([node(1, [ref(first), ref(second)])], (sha) =>
-      sha === sha256Hex(first) ? first : second,
-    )
+    const nodes = [node(1, [ref(first, { mimeType: 'image/png' }), ref(second, { mimeType: 'image/png' })])]
+    const candidates = await collect(nodes, (sha) => (sha === sha256Hex(first) ? first : second))
     const prepared = prepareRequestMedia({
       candidates,
       mainModelInput: ['text', 'image'],
@@ -744,7 +743,7 @@ describe('request media surface adapter', () => {
       lane: 'main',
       signal: new AbortController().signal,
       header: mutableHeader,
-      ledgerEvents: ledgerEvents([node(1, [ref(first), ref(second)])]),
+      ledgerEvents: ledgerEvents(nodes),
       readArtifact: undefined as unknown as (input: { sha256: string }) => Promise<Uint8Array | undefined>,
       surfaceLimits: mutableSurfaceLimits,
       mediaLimits,
@@ -768,6 +767,22 @@ describe('request media surface adapter', () => {
     expect(restored.sessionKey).toBe('session-a')
     expect(restored.header.manifest[0]?.width).toBe(8)
     expect(restored.selected).toHaveLength(2)
+    await expect(
+      restoreRequestMediaFromLedger({
+        ...mutableInput,
+        header: restored.header,
+        sessionKey: 'session-a',
+        mediaLimits,
+        surfaceLimits,
+        readArtifact: originalReader,
+        toolImages: {
+          host: 'worker',
+          highResolution: false,
+          maxInspections: 8,
+          capture: { maxImageDimension: 1456, maxBytesPerImage: 4096, maxImagesPerModelRequest: 1 },
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'CANDIDATE_BUDGET' })
   })
 
   it('checks persisted manifest length and unsupported element maps before reads', async () => {

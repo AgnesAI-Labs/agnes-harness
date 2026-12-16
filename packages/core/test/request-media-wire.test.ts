@@ -312,7 +312,7 @@ describe('request media derive and provider wire', () => {
       },
     }
     const rows = computeSurface([legacy(2), svg], {})
-    const cleaned = await sanitizeToolRows(session, rows, imageModel, 1, () => rows)
+    const cleaned = await sanitizeToolRows(session, rows, imageModel, 1)
     expect(JSON.stringify(cleaned[0]?.event.data)).toContain('"type":"image"')
     expect(JSON.stringify(cleaned[1]?.event.data)).toContain('tool image omitted')
     const mixed = {

@@ -2,7 +2,7 @@ import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { type ModelRecord, modelImageInputError, storedAttachment } from '@agnes/protocol'
 import { filterLedgerMedia, type LedgerPreparedRequestMedia } from '../orchestrator/request-media-surface.js'
-import { legacyImageLabel, legacyReferenceSlots } from './legacy-image-surface.js'
+import { legacyImageIndex, legacyImageLabel, originalToolNode } from './legacy-image-surface.js'
 import type { RequestBody, RequestMessage } from './mint.js'
 
 import { eligibleToolImage, toolRasterMime } from './tool-image-policy.js'
@@ -48,7 +48,9 @@ export function inlineImageMediaSurface(
   const imageNodes = surface.filter(
     (n) =>
       n.kind === 'tool_result' &&
-      (n.event.data as { content?: { type: string; name?: string; mimeType?: string }[] }).content?.some(
+      (
+        originalToolNode(n).event.data as { content?: { type: string; name?: string; mimeType?: string }[] }
+      ).content?.some(
         (b) =>
           (b.type === 'image' && toolRasterMime(b.mimeType)) || eligibleToolImage(b, n.event, restricted),
       ),
@@ -80,7 +82,6 @@ export function toolImageBudget(
   )
   return {
     userImageBudget: {
-      ...legacyReferenceSlots(surface),
       remaining: Math.max(0, (model?.inputLimits?.images?.maxPerRequest ?? 8) - count),
       perMessage: model?.inputLimits?.images?.maxPerMessage ?? Infinity,
     },
@@ -181,7 +182,7 @@ export function selectRequestImages(
             ? [
                 {
                   seq: m.seq,
-                  index: i,
+                  index: legacyImageIndex(b) ?? i,
                   block: b,
                   cost: toolBytes({ ...b, untrustedLabel: legacyImageLabel }),
                   fixed: false,

@@ -2,6 +2,7 @@ import { types as utilTypes } from 'node:util'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { AttachmentError } from '@agnes/protocol'
 import {
+  decodeAttachmentData,
   decodeOriginalImage,
   decodeSafeImageBytes,
   NativeRenditionRequired,
@@ -9,6 +10,7 @@ import {
   SafeImageError,
   TOOL_IMAGE_ORIGINAL_LIMITS,
 } from '@agnes/protocol-validation'
+import type { LegacyCandidate } from '../request/legacy-image-surface.js'
 import type { ToolImagePolicy } from '../request/tool-image-policy.js'
 import { type RequestMediaLimits, recordVerifiedRequestMediaImage } from './request-media.js'
 export type RequestMediaSurfaceLimits = Readonly<{
@@ -79,6 +81,7 @@ export type Rendition = (
   signal: AbortSignal,
   sourceTool: string,
   onNativeWork: (settled: Promise<void>) => void,
+  storage: 'artifact' | 'inline',
 ) => Promise<Delivered>
 export type CandidateBudget = { inspected: number; bytes: number; pixels: number }
 
@@ -102,11 +105,15 @@ type Authority = Readonly<{ sessionKey: string; lane: string; signal: AbortSigna
 type Skipped = typeof REQUEST_MEDIA_ARTIFACT_RECLAIMED | typeof REQUEST_MEDIA_ARTIFACT_TOO_LARGE
 
 async function readOriginal(
-  ref: Reference,
+  ref: Reference | LegacyCandidate,
   reader: RequestMediaArtifactReader,
   authority: Authority,
   extra: Pick<RequestMediaArtifactRead, 'maxBytes' | 'onRelease'>,
 ): Promise<Uint8Array | Skipped> {
+  if ('inline' in ref) {
+    authority.signal.throwIfAborted()
+    return decodeAttachmentData(ref.inline, extra.maxBytes ?? TOOL_IMAGE_ORIGINAL_LIMITS.maxBytesPerImage)
+  }
   try {
     authority.signal.throwIfAborted()
     const value = await reader(
@@ -134,7 +141,7 @@ async function readOriginal(
 
 /** Release the transport permit only after inspection and rendering have both settled. */
 export async function readDecoded(
-  ref: Reference,
+  ref: Reference | LegacyCandidate,
   reader: RequestMediaArtifactReader,
   authority: Authority,
   media: RequestMediaLimits,
@@ -174,7 +181,7 @@ export async function readDecoded(
       ref,
       reader,
       authority,
-      policy
+      policy || 'inline' in ref
         ? {
             maxBytes: maxBytesPerImage,
             onRelease: (done) => {
@@ -184,18 +191,18 @@ export async function readDecoded(
         : {},
     )
     if (typeof bytes === 'symbol') return bytes
-    if (policy && sha256Hex(bytes) !== ref.sha256)
+    if (policy && 'sha256' in ref && sha256Hex(bytes) !== ref.sha256)
       fail('ARTIFACT_DIGEST_MISMATCH', 'Artifact bytes differ from its URI')
     used.bytes += bytes.length
     const mimeType = sniffMime(bytes)
-    if (policy && ref.declared !== 'legacy' && ref.declared !== mimeType)
-      fail('IMAGE_INVALID', 'Artifact format differs from declared MIME')
+    if ((policy || 'inline' in ref) && ref.declared !== 'legacy' && ref.declared !== mimeType)
+      fail('IMAGE_INVALID', 'Image format differs from declared MIME')
     const input = { bytes, mimeType }
     const image =
       policy && render
         ? await decodeOriginalImage(input, limits, authority.signal)
         : decodeSafeImageBytes(input, limits)
-    if (!policy && sha256Hex(image.bytes) !== ref.sha256)
+    if (!policy && 'sha256' in ref && sha256Hex(image.bytes) !== ref.sha256)
       fail('ARTIFACT_DIGEST_MISMATCH', 'Artifact bytes differ from its URI')
     used.pixels += image.pixels
     inspected = true
@@ -206,9 +213,16 @@ export async function readDecoded(
     )
       return REQUEST_MEDIA_ARTIFACT_TOO_LARGE
     const delivered = render
-      ? await render(image.bytes, image.mime, authority.signal, ref.sourceTool, (settled) => {
-          native = settled
-        })
+      ? await render(
+          image.bytes,
+          image.mime,
+          authority.signal,
+          ref.sourceTool,
+          (settled) => {
+            native = settled
+          },
+          'inline' in ref ? 'inline' : 'artifact',
+        )
       : decodeSafeImageBytes(
           { bytes: await pixelOnlyPng(image, authority.signal), mimeType: image.mime },
           mediaDecodeLimits(media),

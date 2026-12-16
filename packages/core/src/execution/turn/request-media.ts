@@ -29,7 +29,7 @@ import {
 import type { RequestHeaderData } from '../../request/derive.js'
 import { renderImage } from '../../request/image-rendition.js'
 import { inlineImageMediaSurface, toolImageBudget } from '../../request/inline-images.js'
-import { originalToolNode } from '../../request/legacy-image-surface.js'
+import { originalToolNode, pendingLegacyImages } from '../../request/legacy-image-surface.js'
 import { restrictedToolImages } from '../../request/tool-image-policy.js'
 import type { SessionImpl } from '../../step/session.js'
 
@@ -123,6 +123,7 @@ function mediaRoute(
   }
   const policy = runtime.toolImages
   const ordinary = toolDeliveryPolicy(model, mediaLimits, useNative && policy?.highResolution === true)
+  const inline = policy?.highResolution ? toolDeliveryPolicy(model, mediaLimits, false) : ordinary
   const screenshot = toolDeliveryPolicy(model, mediaLimits, false, policy?.capture)
   return {
     model,
@@ -142,13 +143,11 @@ function mediaRoute(
         signal: AbortSignal,
         source: string,
         onNativeWork: (settled: Promise<void>) => void,
-      ) =>
-        renderImage(
-          s,
-          { bytes, mimeType },
-          { ...(source === 'computer_use' ? screenshot : ordinary), onNativeWork },
-          signal,
-        ),
+        storage: 'artifact' | 'inline',
+      ) => {
+        const limits = source === 'computer_use' ? screenshot : storage === 'inline' ? inline : ordinary
+        return renderImage(s, { bytes, mimeType }, { ...limits, onNativeWork }, signal)
+      },
     },
   }
 }
@@ -223,17 +222,28 @@ export async function prepareTurnMedia(
     )
       throw new CoreError('E_ENVELOPE', 'Auxiliary preflight conflicts with the retry header')
     if (attempt > 0 && t.lastHeader && !persistedMedia) return { requestMedia, auxiliaryVision }
+    // The artifact header may be text-only when the primary request carries inline pixels.
+    const replayInline = persistedMedia && surface.some((n) => pendingLegacyImages(n).length)
     const { common, model, useNative, auxiliaryVisionAvailable } = mediaRoute(
       s,
       mediaRuntime,
       inlineImageModel,
-      persistedMedia,
+      replayInline && persistedMedia.route === 'text-only' ? undefined : persistedMedia,
     )
+    const history = () => ({
+      surface: inlineImageMediaSurface(
+        surface,
+        requiredImageSeqs,
+        restrictedToolImages(mediaRuntime.toolImages, s.key),
+      ),
+      ...toolImageBudget(surface, requiredImageSeqs, model),
+    })
     if (persistedMedia) {
       mediaLedger = await mediaLedgerForHeader(s, persistedMedia)
       requestMedia = await restoreRequestMediaFromLedger({
         header: persistedMedia,
         ledgerEvents: mediaLedger,
+        ...(replayInline ? { inlineHistory: history() } : {}),
         ...common,
       })
       if (durablePreflight)
@@ -247,12 +257,7 @@ export async function prepareTurnMedia(
       try {
         requestMedia = await prepareRequestMediaFromSurface({
           ...common,
-          surface: inlineImageMediaSurface(
-            surface,
-            requiredImageSeqs,
-            restrictedToolImages(mediaRuntime.toolImages, s.key),
-          ),
-          ...toolImageBudget(surface, requiredImageSeqs, model),
+          ...history(),
           lookupToolCalls: async (seqs) => {
             const rows = await Promise.all(
               seqs.map((seq) =>

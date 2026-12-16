@@ -165,7 +165,10 @@ or JPEG for visual inspection. Without an available vision route, the session ke
 text and references and skips reading optional pixels.
 
 Where access permits, Agnes selects up to four tool images per request from the three most
-recent tool results with eligible images. Ordinary tool originals are limited to 20 MiB
+recent tool results with eligible images. Inline images from older sessions and images
+linked to artifacts share these limits and retain their order within each result.
+If a new screenshot limit excludes a previously selected image, Agnes stops the retry.
+Ordinary tool originals are limited to 20 MiB
 and 64 million pixels each, with separate memory and aggregate inspection limits.
 Agnes scales images for delivery as needed. The default limits are 1456 pixels per side
 and 4 MiB per image. A model can impose lower limits. Computer Use captures also obey

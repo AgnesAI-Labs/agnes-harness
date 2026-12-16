@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { actor, fakeProvider, openSession, sent, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it, vi } from 'vitest'
 import {
   composeProductionRequestMedia,
@@ -260,5 +261,203 @@ describe('production image token fallback', () => {
         signal: new AbortController().signal,
       }),
     ).resolves.toEqual({ tokens: JSON.stringify(userWire).length, imageCount: 1 })
+  })
+})
+
+describe('tool image history through Core and the production image counter', () => {
+  const small =
+    'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVR4nGNYffY9HDEQxwEA44EmcWYLXysAAAAASUVORK5CYII='
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
+  const big =
+    'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAPElEQVR4nO3WSwkAMBBDwfq3Ei3REgtVUehhYO+BJZ930j29Q6BeNC6KoE1VRJvW4MRkFlUMeBU67mu6viYcnIjbbmvwAAAAAElFTkSuQmCC'
+  const originals = new Map<string, Uint8Array>()
+  const inline = (data: string) => ({ type: 'image', mimeType: 'image/png', data })
+  const ref = (data: string) => {
+    const bytes = Uint8Array.from(Buffer.from(data, 'base64'))
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    originals.set(digest, bytes)
+    return { type: 'resource_link', name: 'image', mimeType: 'image/png', uri: 'artifact://' + digest }
+  }
+  const image = inline(png)
+  const link = ref(png)
+  async function run(
+    rows: unknown[][],
+    {
+      tool = 'computer_use',
+      highResolution = false,
+      screenshots = 4,
+      cap = 8,
+      edge = 1456,
+      native = true,
+      pixels,
+      bytes,
+      retry,
+    }: {
+      tool?: string
+      highResolution?: boolean
+      screenshots?: number
+      cap?: number
+      edge?: number
+      native?: boolean
+      pixels?: number
+      bytes?: number
+      retry?: number
+    } = {},
+  ) {
+    const provider = fakeProvider(
+      retry
+        ? [
+            [
+              sent('primary'),
+              { type: 'error', reason: 'error', code: 'TRANSPORT', message: 'retry', retryable: true },
+            ],
+            textTurn('done'),
+          ]
+        : [textTurn('done')],
+    )
+    provider.models = () => [
+      {
+        id: 'primary',
+        name: 'primary',
+        api: 'openai-completions',
+        route: 'default',
+        baseUrl: 'https://example.invalid',
+        reasoning: false,
+        input: ['text', 'image'],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 128,
+        toolCallFormats: ['native'],
+        thinkingReplay: 'native',
+        contract_id: null,
+        slot: 'primary',
+        inputLimits: {
+          images: {
+            maxPerRequest: cap,
+            ...(highResolution ? { resize: { maxWidth: 2048, maxHeight: 2048 } } : {}),
+          },
+        },
+      },
+    ]
+    if (native)
+      provider.count = async (req) => ({ tokens: 100, source: 'provider', boundHash: req.derivedHash })
+    const counter = vi.fn(createProductionImageInputTokenFallback())
+    const runtime = (screenshots: number) =>
+      createToolMediaRuntime(
+        {
+          capture: { maxImagesPerModelRequest: screenshots, maxImageDimension: edge, maxBytesPerImage: 4096 },
+          retention: { maxRecentPerSession: 10 },
+        },
+        ({ sha256 }) => originals.get(sha256),
+        'worker',
+        highResolution,
+      )
+    const media = runtime(screenshots)
+    let now = 1757203200000
+    const { session, log } = await openSession({
+      clock: () => now,
+      provider,
+      imageInputTokenFallback: counter,
+      requestMedia: {
+        ...media,
+        mediaLimits: {
+          ...media.mediaLimits,
+          ...(pixels ? { maxSelectedPixels: pixels } : {}),
+          ...(bytes ? { maxSelectedBytes: bytes } : {}),
+        },
+      },
+    })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'describe' }] })
+      await session.acceptInput()
+      await session.append([session.ev('step/start', { turn: 1, step: 1 })])
+      for (const [i, content] of rows.entries()) {
+        const toolUseId = 'capture-' + i
+        await session.append([
+          session.ev('tool/call', { name: tool, toolUseId, args: {}, ordinal: 0 }, { origin: 'model' }),
+        ])
+        await session.append([
+          session.ev(
+            'tool/result',
+            {
+              toolUseId,
+              content,
+              isError: false,
+              enforcement: { level: 'full', scope: [] },
+              authz: { decisionId: 'n/a' },
+            },
+            { origin: `tool:${tool}`, trust: 'untrusted', sourceEventSeqs: [session.lastSeq] },
+          ),
+        ])
+      }
+      const op = session.op()
+      if (!op) throw Error('Missing turn')
+      await session.transition([session.ev('step/end', { turn: 1, step: 1 })], { ...op, step: 1 })
+      if (retry) {
+        expect(await session.runInference()).toEqual({ phase: 'inference' })
+        now += 60000
+        session.d.requestMedia = runtime(retry)
+      }
+      const outcome = await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      const refused = retry !== undefined && retry < screenshots
+      expect(outcome.reason, outcome.error?.message).toBe(refused ? 'error' : 'completed')
+      expect(provider.requests).toHaveLength(retry && !refused ? 2 : 1)
+      if (retry && !refused) expect(provider.requests[1]?.messages).toEqual(provider.requests[0]?.messages)
+      const widths = provider.requests[0]?.messages.flatMap((m) =>
+        m.content.flatMap((b) =>
+          b.type === 'image' ? [Buffer.from(b.data, 'base64').readUInt32BE(16)] : [],
+        ),
+      )
+      return { widths, input: counter.mock.calls[0]?.[0] }
+    } finally {
+      await log.close()
+    }
+  }
+  it('counts attested inline images alongside identical artifact pixels and refuses copies', async () => {
+    for (const content of [[image], [link, image]]) {
+      const { input, widths } = await run([content], { native: false })
+      expect(widths).toHaveLength(content.length)
+      if (!input) throw Error('Missing fallback')
+      const fallback = createProductionImageInputTokenFallback()
+      expect(await fallback({ ...input, wire: structuredClone(input.wire) })).toBeNull()
+    }
+  })
+  it('shares the result window, tool count, screenshot count and edge across both encodings', async () => {
+    expect((await run([[image], [image], [image], [image], [inline(big)]])).widths).toEqual([16, 16, 32])
+    expect((await run([[image, image], [image, image], [inline(big)]])).widths).toEqual([16, 16, 16, 32])
+    expect((await run([[image], [ref(big)]], { screenshots: 1 })).widths).toEqual([32])
+    expect((await run([[link], [inline(big)]], { screenshots: 1, edge: 16 })).widths).toEqual([16])
+  })
+  it('keeps the standard inline limit when only trusted artifacts may use high resolution', async () => {
+    const wide =
+      'iVBORw0KGgoAAAANSUhEUgAABdwAAAAQCAMAAAA7+U0+AAAAA1BMVEUAAACnej3aAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAALklEQVR4nO3BgQAAAADDoPlTX+AIVQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0DFd0AABpPtyjQAAAABJRU5ErkJggg=='
+    const options = { tool: 'document_read', highResolution: true }
+    // This test session has no resize store. Only the eligible original can be sent.
+    expect((await run([[inline(wide), ref(wide)]], { ...options, native: false })).widths).toEqual([1500])
+  })
+  it('charges delivered bytes and pixels across both image sources', async () => {
+    for (const rows of [
+      [[link], [image]],
+      [[image], [link]],
+    ]) {
+      expect((await run(rows, { pixels: 400 })).widths).toEqual([16])
+      expect((await run(rows, { bytes: 120 })).widths).toEqual([16])
+    }
+  })
+  it('replays the same pixels or stops before sending a changed screenshot selection', async () => {
+    for (const first of [link, image]) {
+      for (const retry of [1, 2])
+        expect((await run([[first, inline(big)]], { screenshots: 2, retry })).widths).toEqual([16, 32])
+    }
+  })
+  it('backfills the only slot after a too-small image even with an ignored inline format', async () => {
+    const webp = { ...image, mimeType: 'image/webp', data: 'ignored' }
+    expect((await run([[webp], [link], [ref(small)]], { screenshots: 1, cap: 1 })).widths).toEqual([16])
+    expect((await run([[image], [ref(small)]], { screenshots: 1, cap: 1 })).widths).toEqual([16])
+    expect((await run([[link], [inline(small)]], { screenshots: 1, cap: 1 })).widths).toEqual([16])
+  })
+  it('sends interleaved images in original block order', async () => {
+    expect((await run([[link, { type: 'text', text: 'next' }, inline(big)]])).widths).toEqual([16, 32])
   })
 })

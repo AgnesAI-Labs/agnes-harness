@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
-import type { KernelOptions } from '@agnes/core'
+import { isVerifiedInlineToolImage, type KernelOptions } from '@agnes/core'
 import { deliveryDigest, TOOL_IMAGE_ORIGINAL_LIMITS, validateRequestMedia } from '@agnes/protocol'
 
 type RequestMediaRuntime = NonNullable<KernelOptions['requestMedia']>
@@ -239,7 +239,8 @@ export function createProductionImageInputTokenFallback(): ImageInputTokenFallba
           images.push({
             data: block.data,
             mimeType: block.mimeType,
-            persisted: message.role === 'tool_result',
+            persisted:
+              message.role === 'tool_result' && !isVerifiedInlineToolImage(wire, images.length, block),
           })
     if (images.length !== imageCount || !Number.isSafeInteger(imageCount) || imageCount < 1) return null
 

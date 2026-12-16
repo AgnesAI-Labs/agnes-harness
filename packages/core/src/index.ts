@@ -422,7 +422,7 @@ export { createEnvelopeCache } from './request/envelope-cache.js'
 // brand exists to withhold, which is the ability to present a request that was never derived.
 export type { LedgerRequest } from './request/mint.js'
 export { isLedgerRequest } from './request/mint.js'
-export { toProviderRequest } from './request/to-provider.js'
+export { isVerifiedInlineToolImage, toProviderRequest } from './request/to-provider.js'
 export { requestMediaOriginIsValid } from './request/tool-image-policy.js'
 export type { BeforeRequestPatch, ContextResult } from './request/transforms.js'
 export {
