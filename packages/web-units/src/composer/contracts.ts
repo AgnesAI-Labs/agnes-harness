@@ -9,7 +9,7 @@ import type {
 } from '@agnes/protocol'
 import type { SessionControlledChild } from '@agnes/protocol/gen/agnes-v1'
 import type { FileMention, SessionAuxiliarySnapshot } from '@agnes/web-ui'
-import type { ComponentType, ReactNode } from 'react'
+import type { ComponentType, ReactNode, RefObject } from 'react'
 import { composerLocaleCatalog } from '../locales/composer.js'
 import type { Translate } from '../locales/index.js'
 import type { ComposerReferences } from '../reference-picker.js'
@@ -234,6 +234,10 @@ export interface ComposerRegionOptions {
   onCancel(): void
   onAttachmentsChange?(): void
   prepareUploadSession?(): Promise<string>
+  /** The active composer receives draft files after session preparation, even across a remount. */
+  draftUploads?: RefObject<
+    (files: readonly File[], saved: readonly ComposerAttachmentBlock[]) => Promise<void>
+  >
   onDraftChange(value: string): void
   onError(error: unknown): void
   onAuxiliaryRead?(): Promise<SessionAuxiliarySnapshot>
