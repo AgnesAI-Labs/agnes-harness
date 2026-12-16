@@ -11,6 +11,7 @@ export type EvalTweak =
   | 'short-shell-text'
   | 'no-turn-time-note'
   | 'plain-turn-limits'
+  | 'no-write-chunk-advice'
 
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is

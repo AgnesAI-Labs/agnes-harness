@@ -39,6 +39,7 @@ export function createToolsCoreExtension(
   // Bench build only: the eval-harness changes this preset turns on (`tools.eval_tweaks`).
   const presetTools = preset.tools as { eval_tweaks?: readonly string[]; timeout_ms?: number } | undefined
   const tweak = (name: string) => presetTools?.eval_tweaks?.includes(name) === true
+  const noChunkAdvice = tweak('no-write-chunk-advice')
   const shellTweaks = {
     noRetryHint: tweak('no-retry-hint'),
     shortText: tweak('short-shell-text'),
@@ -53,8 +54,8 @@ export function createToolsCoreExtension(
       }
       const tools = [
         readTool,
-        withStaleWriteHint(createWriteTool(record, lsp)),
-        createEditTool(record, lsp, logicalChanges),
+        withStaleWriteHint(createWriteTool(record, lsp, noChunkAdvice)),
+        createEditTool(record, lsp, logicalChanges, noChunkAdvice),
         createShellTool(jobs, observationMs, shellTweaks),
         todoTool,
         updatePlanTool,

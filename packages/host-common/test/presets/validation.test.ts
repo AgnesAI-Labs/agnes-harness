@@ -30,6 +30,9 @@ describe('merged preset production validation', () => {
       resolve({ name: 'custom', tools: { eval_tweaks: ['arg-aliases', 'compact-job-list'] } }).view.tools
         .evalTweaks,
     ).toEqual(['arg-aliases', 'compact-job-list'])
+    expect(
+      resolve({ name: 'custom', tools: { eval_tweaks: ['no-write-chunk-advice'] } }).view.tools.evalTweaks,
+    ).toEqual(['no-write-chunk-advice'])
     expect(() => resolve({ name: 'custom', tools: { eval_tweaks: ['no-such-tweak'] } })).toThrow(
       /E_PRESET_UNSUPPORTED/,
     )
