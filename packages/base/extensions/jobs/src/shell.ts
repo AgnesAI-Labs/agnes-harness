@@ -89,6 +89,8 @@ export async function runShellJob(
     timeoutMs?: number
     timeoutToBackground?: boolean
     persistent?: boolean
+    /** `false` leaves a non-zero exit to its output and status, without the advice line. */
+    failureAdvice?: boolean
     shell?: import('./persistent-shell.js').ShellName
     sessionId?: string
   },
@@ -212,7 +214,7 @@ export async function runShellJob(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 || args.failureAdvice === false ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
         { stderr: capturedStream(job, 'stderr'), fields: details, capture: job.capture, ...captured(job) },
       )),
       ...(code === 0 ? {} : { isError: true }),

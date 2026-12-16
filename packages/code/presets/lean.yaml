@@ -14,3 +14,5 @@ model:
 tools:
   variant: lean
   allow: [read, write, edit, shell, agent, stop]
+  # The lean shell waits up to an hour in the foreground; the call itself may run that long.
+  timeouts: { shell: 3660000 }

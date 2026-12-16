@@ -33,7 +33,7 @@ export function createWriteTool(record?: FileChangeRecorder) {
   return defineTool({
     name: 'write',
     description:
-      'Create a file, or replace the entire content of an existing one. An existing file must have been read in this session and not changed since.',
+      'Create a file, or replace the entire content of an existing one. If the file changed after you last read it, the write is refused so that those changes are not lost; read it again first.',
     parameters: WriteParams,
     meta: {
       paths: [{ arg: 'path', access: 'write' }],
@@ -75,17 +75,11 @@ export function createWriteTool(record?: FileChangeRecorder) {
           existed = false
         }
         const seen = observedVersion(ctx.session.key, abs)
-        if (existed && oldBytes.length > 0 && seen === undefined)
-          return {
-            content: [
-              {
-                type: 'text',
-                text: notObservedText('write', args.path),
-              },
-            ],
-            isError: true,
-            details: { code: 'FS_NOT_OBSERVED', path: args.path },
-          }
+        // A file this session never read is replaced all the same: a whole-file write states the
+        // content it wants, and refusing it costs a read and a second write to end in the same place.
+        // The result says the old content went unread. A file that changed after it was read is
+        // still refused below, because the content sent was written against the older version.
+        const unread = existed && oldBytes.length > 0 && seen === undefined
         if (seen !== undefined) {
           const now = existed
             ? seen.startsWith('sha256:')
@@ -207,7 +201,7 @@ export function createWriteTool(record?: FileChangeRecorder) {
             {
               type: 'text',
               text: existed
-                ? `overwrote ${args.path} (${count(content.length)} chars, was ${count(old.length)}). The file holds exactly the content you sent; there is no need to read it again.`
+                ? `overwrote ${args.path} (${count(content.length)} chars, was ${count(old.length)}${unread ? ', which this session had not read' : ''}). The file holds exactly the content you sent; there is no need to read it again.`
                 : `created ${args.path} (${count(content.length)} chars). The file holds exactly the content you sent; there is no need to read it again.`,
             },
           ],

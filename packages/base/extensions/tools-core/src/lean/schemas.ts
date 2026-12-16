@@ -58,7 +58,7 @@ export const ShellModelParams = Type.Object(
     timeout: Type.Optional(
       Type.Integer({
         minimum: 1,
-        description: 'Seconds to wait before the command moves to the background. Default 120, maximum 300.',
+        description: 'Seconds to wait before the command moves to the background. Default 120, maximum 3600.',
       }),
     ),
     background: Type.Optional(
@@ -80,7 +80,8 @@ export const WriteParams = Type.Object(
   { additionalProperties: false },
 )
 
-export const EditParams = Type.Object(
+/** What the model is shown for `edit`. */
+export const EditModelParams = Type.Object(
   {
     path: Type.String({ minLength: 1, maxLength: 4096, description: 'File to change.' }),
     edits: Type.Array(
@@ -99,3 +100,52 @@ export const EditParams = Type.Object(
   },
   { additionalProperties: false },
 )
+
+// What `edit` executes against. Models trained on other harnesses send one replacement at the top
+// level, or name the two texts differently; the call says what it means, so it is taken instead of
+// being refused for its shape. `normalizeEdits` turns every accepted form into `edits`.
+const OldText = Type.String({ minLength: 1 })
+const NewText = Type.String()
+const EDIT_SPELLINGS = {
+  old_text: Type.Optional(OldText),
+  new_text: Type.Optional(NewText),
+  oldText: Type.Optional(OldText),
+  newText: Type.Optional(NewText),
+  old_string: Type.Optional(OldText),
+  new_string: Type.Optional(NewText),
+  oldString: Type.Optional(OldText),
+  newString: Type.Optional(NewText),
+}
+export const EditParams = Type.Object(
+  {
+    // The path keeps its one name: the file policy reads the `path` argument.
+    path: Type.String({ minLength: 1, maxLength: 4096 }),
+    edits: Type.Optional(
+      Type.Array(Type.Object(EDIT_SPELLINGS, { additionalProperties: false }), { minItems: 1 }),
+    ),
+    ...EDIT_SPELLINGS,
+  },
+  { additionalProperties: false },
+)
+
+type EditSpelling = { [K in keyof typeof EDIT_SPELLINGS]?: string }
+const oldOf = (e: EditSpelling) => e.old_text ?? e.oldText ?? e.old_string ?? e.oldString
+const newOf = (e: EditSpelling) => e.new_text ?? e.newText ?? e.new_string ?? e.newString
+
+/** The path and the replacements of a call in any accepted form, or what is missing from it. */
+export function normalizeEdits(
+  args: EditSpelling & { path: string; edits?: EditSpelling[] },
+): { path: string; edits: { old_text: string; new_text: string }[] } | { missing: string } {
+  const { path } = args
+  const given = args.edits ?? (oldOf(args) !== undefined || newOf(args) !== undefined ? [args] : [])
+  if (!given.length) return { missing: 'edits' }
+  const edits: { old_text: string; new_text: string }[] = []
+  for (const [i, edit] of given.entries()) {
+    const old_text = oldOf(edit)
+    const new_text = newOf(edit)
+    if (old_text === undefined) return { missing: `edits[${i}].old_text` }
+    if (new_text === undefined) return { missing: `edits[${i}].new_text` }
+    edits.push({ old_text, new_text })
+  }
+  return { path, edits }
+}

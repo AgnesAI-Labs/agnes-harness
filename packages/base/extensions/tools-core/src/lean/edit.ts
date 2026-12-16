@@ -21,7 +21,7 @@ import { editEcho } from './edit-echo.js'
 import { editFailure, mismatchFeedback } from './edit-feedback.js'
 import { matchEdit } from './edit-match.js'
 import { isBinary, MAX_READ_BYTES } from './read.js'
-import { EditParams } from './schemas.js'
+import { EditModelParams, EditParams, normalizeEdits } from './schemas.js'
 
 // Keep the BOM in the decoded text so an unrelated edit preserves it on writeback.
 const dec = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -35,6 +35,9 @@ export function createEditTool(record?: FileChangeRecorder) {
     description:
       'Replace text in a file. Each old_text must match exactly one location in the current file; include surrounding lines to make it unique. Copy text from read output without the line-number prefix. Put all edits to one file in one call; they apply in order and later edits see the result of earlier ones. Nothing is written unless every edit applies. The result shows the changed lines as the file now holds them, so there is no need to read the file again to check an edit or to make the next one.',
     parameters: EditParams,
+    // The model is shown `path` and `edits`. The execution schema also takes one replacement at the
+    // top level and the names other harnesses use for the two texts.
+    modelParameters: EditModelParams,
     meta: {
       paths: [{ arg: 'path', access: 'write' }],
       isReadOnly: false,
@@ -46,7 +49,17 @@ export function createEditTool(record?: FileChangeRecorder) {
       deferLoading: false,
       requiresApproval: 'destructive',
     },
-    execute: async (args, ctx): Promise<ToolResult> => {
+    execute: async (raw, ctx): Promise<ToolResult> => {
+      const args = normalizeEdits(raw)
+      if ('missing' in args)
+        return editFailure(
+          ctx,
+          'FS_EDIT_INVALID_ARGS',
+          'invalid_args',
+          null,
+          false,
+          `edit refused: ${args.missing} is missing. Send { path, edits: [{ old_text, new_text }] }. Nothing was written.`,
+        )
       const { edits } = args
       const same = edits.findIndex((e) => e.old_text === e.new_text)
       if (same >= 0)

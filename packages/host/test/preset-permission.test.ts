@@ -149,6 +149,7 @@ describe('resolving a recipe under a chosen permission', () => {
           ...(standard.tools as object),
           variant: 'lean',
           allow: ['read', 'write', 'edit', 'shell', 'agent', 'stop'],
+          timeouts: { ...(standard.tools as { timeouts: object }).timeouts, shell: 3660000 },
         },
       })
       expect(lean.view.model.context).toBe('reminder')

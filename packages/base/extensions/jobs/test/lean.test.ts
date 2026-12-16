@@ -180,3 +180,24 @@ it('holds the turn open for a task that ended while the model was writing, atten
     await jobs.dispose()
   }
 })
+
+it('reports a failing command by its output and exit status alone, and allows an hour of waiting', async () => {
+  const jobs = new ShellJobs()
+  const { tool, processes } = leanSession('lean-failing')
+  const shell = createLeanShellTool(jobs)
+  try {
+    const pending = shell.execute({ command: 'grep -c absent file' }, tool)
+    await new Promise((settled) => setTimeout(settled, 0))
+    processes[0]!.emit('0\n')
+    await processes[0]!.exit(1)
+    const result = text(await pending)
+    expect(result).toContain('0\n')
+    expect(result).toContain('[exit 1]')
+    expect(result).not.toContain('Command failed')
+    const timeout = (shell.modelParameters as unknown as { properties: { timeout: { description: string } } })
+      .properties.timeout.description
+    expect(timeout).toContain('maximum 3600')
+  } finally {
+    await jobs.dispose()
+  }
+})

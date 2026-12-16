@@ -54,13 +54,42 @@ describe('edit feedback', () => {
     expect(Value.Check(editTool.parameters, { path: 'a', edits: [{ old_text: 'a', new_text: '' }] })).toBe(
       true,
     )
+    // The model is shown one form; a call in a form another harness taught it is still taken.
+    expect(Object.keys((editTool.modelParameters as unknown as { properties: object }).properties)).toEqual([
+      'path',
+      'edits',
+    ])
     for (const other of [
       { path: 'a', old_string: 'a', new_string: 'b' },
+      { path: 'a', oldText: 'a', newText: 'b' },
       { path: 'a', edits: [{ oldText: 'a', newText: 'b' }] },
-      { path: 'a', edits: [{ old_text: 'a' }] },
+    ])
+      expect(Value.Check(editTool.parameters, other)).toBe(true)
+    for (const other of [
       { path: 'a', edits: [] },
+      { edits: [{ old_text: 'a', new_text: 'b' }] },
+      { path: 'a', edits: [{ old_text: 'a', new_text: 'b', replace: true }] },
     ])
       expect(Value.Check(editTool.parameters, other)).toBe(false)
+  })
+  it.each([
+    [{ path: 'a.txt', oldText: 'one', newText: 'uno' }],
+    [{ path: 'a.txt', old_string: 'one', new_string: 'uno' }],
+    [{ path: 'a.txt', oldString: 'one', newString: 'uno' }],
+    [{ path: 'a.txt', edits: [{ oldText: 'one', newText: 'uno' }] }],
+  ])('applies an edit sent in another harness’s form: %j', async (args) => {
+    const ctx = await observedCtxOf({ files: { 'a.txt': 'one\ntwo\n' } })
+    const result = await editTool.execute(args as never, ctx)
+    expect(result.isError).toBeUndefined()
+    expect(dec.decode(ctx.mem.files.get('/work/proj/a.txt'))).toBe('uno\ntwo\n')
+  })
+  it('says what is missing when a call has no replacement or only half of one', async () => {
+    const ctx = await observedCtxOf({ files: { 'a.txt': 'one\n' } })
+    const none = await editTool.execute({ path: 'a.txt' } as never, ctx)
+    expect(textOf(none)).toContain('edits is missing')
+    const half = await editTool.execute({ path: 'a.txt', edits: [{ old_text: 'one' }] } as never, ctx)
+    expect(textOf(half)).toContain('edits[0].new_text is missing')
+    expect(dec.decode(ctx.mem.files.get('/work/proj/a.txt'))).toBe('one\n')
   })
   it.each([
     ['not_found', 1, false],
@@ -134,10 +163,6 @@ describe('failures in a lean session', () => {
       await editTool.execute({ path: 'a.ts', edits: [{ old_text: 'zzzz qqqq', new_text: 'x' }] }, ctx),
       await editTool.execute({ path: 'a.ts', edits: [{ old_text: 'const', new_text: 'let' }] }, ctx),
       await editTool.execute({ path: 'a.ts', edits: [{ old_text: 'x'.repeat(9000), new_text: 'x' }] }, ctx),
-      await writeTool.execute(
-        { path: 'src/config.ts', content: 'y' },
-        ctxOf({ files: { 'src/config.ts': 'x' } }),
-      ),
       ...(await Promise.all(
         ['dir', 'a.txt/x', 'locked'].flatMap((path) => [
           writeTool.execute({ path, content: 'y' }, failing),
@@ -1007,25 +1032,26 @@ describe('write refuses to replace a file that changed after it was read', () =>
   })
 })
 
-describe('write leaves alone what the session has not seen', () => {
-  it('refuses an existing file that was never read', async () => {
+describe('write and what the session has not seen', () => {
+  it('replaces an existing file that was never read, and says its old content went unread', async () => {
     const ctx = ctxOf({ files: { 'shared.txt': 'old\n' } })
-    expect((await overwrite(ctx, 'new\n')).details).toEqual({ code: 'FS_NOT_OBSERVED', path: 'shared.txt' })
-    expect(onDisk(ctx)).toBe('old\n')
+    const written = await overwrite(ctx, 'new\n')
+    expect(written.isError).toBeUndefined()
+    expect(textOf(written)).toContain(
+      'overwrote shared.txt (4 chars, was 4, which this session had not read)',
+    )
+    expect(onDisk(ctx)).toBe('new\n')
+    // Having written it, the session knows the file: the next write says nothing of the kind.
+    expect(textOf(await overwrite(ctx, 'newer\n'))).not.toContain('had not read')
   })
 
   it.each([
     ['shared.txt', 'inside the workspace'],
     ['/etc/nginx/nginx.conf', 'outside the workspace'],
-  ])('names the path the model gave (%s, %s) and the read tool that clears the way', async (path) => {
+  ])('names the path the model gave (%s, %s) in what it reports', async (path) => {
     const ctx = ctxOf({ files: { [path]: 'old\n' } })
     const written = await writeTool.execute({ path, content: 'new\n' }, ctx)
-    expect(textOf(written)).toBe(
-      `write refused: read ${JSON.stringify(path)} with the read tool in this session before overwriting it`,
-    )
-    expect(
-      (await editTool.execute({ path, edits: [{ old_text: 'old', new_text: 'new' }] }, ctx)).isError,
-    ).toBeUndefined()
+    expect(headOf(written)).toBe(`overwrote ${path} (4 chars, was 4, which this session had not read)`)
     expect(dec.decode(ctx.mem.files.get(path.startsWith('/') ? path : `/work/proj/${path}`))).toBe('new\n')
   })
 
@@ -1043,8 +1069,9 @@ describe('write leaves alone what the session has not seen', () => {
     const { a, b } = twoSessions('old\n')
     await read(a)
     put(a, 'changed\n')
-    // b never looked at the file; only a's view is out of date.
-    expect((await overwrite(b, 'by b\n')).details).toMatchObject({ code: 'FS_NOT_OBSERVED' })
+    // b never looked at the file; only a's view is out of date, and only a is refused.
+    expect((await overwrite(a, 'by a\n')).details).toMatchObject({ code: 'FS_STALE_VERSION' })
+    expect(textOf(await overwrite(b, 'by b\n'))).toContain('which this session had not read')
   })
 
   it('creates a file that does not exist without a check', async () => {
@@ -1056,13 +1083,13 @@ describe('write leaves alone what the session has not seen', () => {
     const ctx = ctxOf({ files: { 'shared.txt': new Uint8Array([0x61, 0x00, 0x62]) } })
     expect((await read(ctx)).isError).toBe(true)
     put(ctx, 'text now\n')
-    expect((await overwrite(ctx, 'mine\n')).details).toMatchObject({ code: 'FS_NOT_OBSERVED' })
+    expect(textOf(await overwrite(ctx, 'mine\n'))).toContain('which this session had not read')
     const other = ctxOf({ files: { 'shared.txt': 'old\n' } })
     expect((await readTool.execute({ path: `artifact://${'0'.repeat(64)}?size=3` }, other)).isError).toBe(
       true,
     )
     put(other, 'changed\n')
-    expect((await overwrite(other, 'mine\n')).details).toMatchObject({ code: 'FS_NOT_OBSERVED' })
+    expect(textOf(await overwrite(other, 'mine\n'))).toContain('which this session had not read')
   })
 
   it('keeps a file that was read again recently over files read since it was first read', async () => {
@@ -1091,7 +1118,7 @@ describe('write leaves alone what the session has not seen', () => {
       await readTool.execute({ path: `f${i}` }, ctx)
     }
     put(ctx, 'changed\n')
-    expect((await overwrite(ctx, 'mine\n')).details).toMatchObject({ code: 'FS_NOT_OBSERVED' })
+    expect(textOf(await overwrite(ctx, 'mine\n'))).toContain('which this session had not read')
     // A file inside the window is still held.
     put(ctx, 'last\n')
     await read(ctx)
