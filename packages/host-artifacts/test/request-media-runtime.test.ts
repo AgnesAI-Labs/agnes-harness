@@ -124,22 +124,25 @@ describe('production image token fallback', () => {
     ],
     tools: [],
   } as const
-  const media: NonNullable<FallbackInput['media']> = {
+  const manifest = (source: string, deliverySha256?: string): NonNullable<FallbackInput['media']> => ({
     version: 1,
     route: 'native-image',
     selectionOrder: [0],
     manifest: [
       {
         nodeSeq: 7,
-        artifactUri: `artifact://${sha256}`,
-        sha256,
+        artifactUri: `artifact://${source}`,
+        sha256: source,
+        ...(deliverySha256 ? { deliverySha256 } : {}),
         mime: 'image/png',
         width: 32,
         height: 24,
         selected: true,
       },
     ],
-  }
+  })
+  const media = manifest(sha256)
+  const other = createHash('sha256').update('different screenshot bytes').digest('hex')
 
   it('bounds the complete wire after matching persisted image bytes to the manifest', async () => {
     const fallback = createProductionImageInputTokenFallback()
@@ -151,18 +154,36 @@ describe('production image token fallback', () => {
     })
 
     expect(result).toEqual({ tokens: JSON.stringify(wire).length, imageCount: 1 })
+
+    // Rendering a JPEG again can change its bytes even at the same dimensions.
+    await expect(
+      fallback({
+        wire: wire as never,
+        media: manifest(other, sha256),
+        imageCount: 1,
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toEqual(result)
   })
 
   it('fails closed when persisted bytes, image count, or cancellation do not match', async () => {
     const fallback = createProductionImageInputTokenFallback()
     const signal = new AbortController()
-    const mismatched = structuredClone(media)
-    mismatched.manifest[0]!.sha256 = '1'.repeat(64)
-    mismatched.manifest[0]!.artifactUri = `artifact://${'1'.repeat(64)}`
-
-    await expect(
-      fallback({ wire: wire as never, media: mismatched as never, imageCount: 1, signal: signal.signal }),
-    ).resolves.toBeNull()
+    // Once a delivery digest is declared, matching the source alone is insufficient.
+    for (const mismatch of [manifest(other), manifest(sha256, other)]) {
+      await expect(
+        fallback({ wire: wire as never, media: mismatch, imageCount: 1, signal: signal.signal }),
+      ).resolves.toBeNull()
+    }
+    const msg = wire.messages[0]
+    const block = msg.content[1]
+    const delivered = { media: manifest(other, sha256), signal: signal.signal }
+    for (const content of [[{ ...block, mimeType: 'image/jpeg' }], [block, block]]) {
+      const altered = { ...wire, messages: [{ ...msg, content }] }
+      await expect(
+        fallback({ ...delivered, wire: altered as never, imageCount: content.length }),
+      ).resolves.toBeNull()
+    }
     await expect(
       fallback({ wire: wire as never, media, imageCount: 2, signal: signal.signal }),
     ).resolves.toBeNull()
