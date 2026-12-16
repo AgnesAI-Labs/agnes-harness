@@ -126,6 +126,49 @@
                 "no-turn-time-note"
               ]
             }
+          },
+          "fh-min": {
+            "name": "fh-min",
+            "extends": "minimal-code",
+            "budget": {
+              "per_request_cap": null
+            },
+            "model": {
+              "max_tokens": 131072,
+              "thinking": {
+                "primary": "max"
+              }
+            }
+          },
+          "fh-lean-ap": {
+            "name": "fh-lean-ap",
+            "extends": "fh-std",
+            "tools": {
+              "allow": [
+                "shell",
+                "read",
+                "write",
+                "edit",
+                "grep",
+                "find",
+                "ls",
+                "job_output",
+                "job_list",
+                "job_kill"
+              ],
+              "collapse_repeated_output": true,
+              "eval_tweaks": [
+                "no-unattended-note",
+                "no-retry-hint",
+                "arg-aliases",
+                "compact-job-list",
+                "short-shell-text",
+                "no-turn-time-note"
+              ]
+            },
+            "subagent": {
+              "max_depth": 0
+            }
           }
         }
       }

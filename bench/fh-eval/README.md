@@ -11,6 +11,10 @@ the bench branch only and is not part of a release.
 - `fh-std-p`, `fh-std-t`, `fh-std-r`, `fh-std-n`: comparison arms that each add one kind of
   fh-lean change to `fh-std`: its system prompt, its tool list (with no subagents), its tool-output
   changes (`collapse_repeated_output` and four switches), or its two note switches.
+- `fh-min`: the `minimal-code` preset with the official run settings, and none of the bench
+  switches.
+- `fh-lean-ap`: `fh-lean` without its system prompt and without `plain-turn-limits`, which is
+  `fh-std` with the ten task tools, no subagents, repeated-output collapsing and six switches.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default
