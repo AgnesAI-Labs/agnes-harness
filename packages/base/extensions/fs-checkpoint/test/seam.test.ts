@@ -409,6 +409,45 @@ describe('filesystem checkpoint seam', () => {
     await expect(h.make(two)).rejects.toThrow(/E_CHECKPOINT_IDENTITY/)
   })
 
+  // What a first init leaves when its process is killed: each step it had not reached is removed.
+  it.each([
+    ['only the directory', ['hooks', 'info', 'objects', 'refs', 'config', 'HEAD', 'identity.json']],
+    ['folders without config', ['config', 'HEAD', 'identity.json']],
+    ['config without HEAD', ['HEAD', 'identity.json']],
+    ['no identity', ['identity.json']],
+    ['an empty identity', []],
+  ])('finishes a first initialization that stopped with %s', async (_state, unreached) => {
+    const h = await setup()
+    const hash = h.deps.workspaceHash(realpathSync(h.workspace))
+    const gitdir = join(h.data, 'checkpoints', hash.slice(0, 16))
+    await h.make()
+    for (const name of unreached) await fs.rm(join(gitdir, name), { recursive: true })
+    if (!unreached.length) await fs.writeFile(join(gitdir, 'identity.json'), '')
+    const seam = await h.make()
+    await fs.writeFile(join(h.workspace, 'a.txt'), 'before')
+    const { id } = await seam.snapshot(['a.txt'], 'turn/1')
+    await fs.writeFile(join(h.workspace, 'a.txt'), 'after')
+    await (await h.make()).rewind(id)
+    expect(await fs.readFile(join(h.workspace, 'a.txt'), 'utf8')).toBe('before')
+    const other = { ...h.deps, workspaceHash: () => `${hash.slice(0, 16)}${'f'.repeat(48)}` }
+    await expect(h.make(other)).rejects.toThrow(/E_CHECKPOINT_IDENTITY: repository prefix collision/)
+  })
+
+  it.each(['missing', 'empty'])(
+    'refuses a repository that holds snapshots when its identity is %s',
+    async (state) => {
+      const h = await setup()
+      const hash = h.deps.workspaceHash(realpathSync(h.workspace))
+      const identity = join(h.data, 'checkpoints', hash.slice(0, 16), 'identity.json')
+      await fs.writeFile(join(h.workspace, 'a.txt'), 'before')
+      await (await h.make()).snapshot(['a.txt'], 'turn/1')
+      if (state === 'missing') await fs.rm(identity)
+      else await fs.writeFile(identity, '')
+      await expect(h.make()).rejects.toThrow(/E_CHECKPOINT_IDENTITY: missing identity/)
+      expect(existsSync(identity)).toBe(state === 'empty')
+    },
+  )
+
   it('serializes concurrent snapshots into complete, independently readable refs', async () => {
     const h = await setup()
     await fs.writeFile(join(h.workspace, 'a.txt'), 'same')
