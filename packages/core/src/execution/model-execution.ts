@@ -278,16 +278,25 @@ export class ModelExecution {
       const permit = input.sidePermit ?? this.primaryPermit
       const priced = !!s.d.provider.catalogPricing?.(input.wire.route, input.wire.model)
       const quoted = !!(permit && (permit.quote || permit.unpricedQuote))
+      const decisionUnpriced = !!(input.decision?.unpriced && !priced)
       const guarded = !!(
         priced ||
+        decisionUnpriced ||
         s.d.log.contextIdentity ||
         s.d.resolveAuthSnapshot ||
         quoted ||
         (permit && s.d.provider.physicalSendGate)
       )
       if (
-        (input.decision && (!priced || permit || input.purpose !== 'side-call' || input.transport)) ||
-        ((priced || quoted || (permit && typeof s.d.provider.catalogPricing === 'function')) &&
+        (input.decision &&
+          (priced === Boolean(input.decision.unpriced) ||
+            permit ||
+            input.purpose !== 'side-call' ||
+            input.transport)) ||
+        ((priced ||
+          decisionUnpriced ||
+          quoted ||
+          (permit && typeof s.d.provider.catalogPricing === 'function')) &&
           !s.d.provider.physicalSendGate)
       ) {
         this.reservationRefused = true
@@ -310,7 +319,7 @@ export class ModelExecution {
             }
           : {}),
         ...input.transport,
-        ...(priced && !permit
+        ...((priced || decisionUnpriced) && !permit
           ? {
               beforePhysicalSend:
                 input.decision?.beforePhysicalSend ??

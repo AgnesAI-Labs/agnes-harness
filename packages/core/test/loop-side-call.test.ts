@@ -363,15 +363,17 @@ describe('side model calls through the loop port', () => {
 
     it.each([
       'input only',
+      'without conversion',
       'unknown tariff',
       'output charge',
-      'missing conversion',
+      'input cap without conversion',
       'input cap',
       'request bytes',
       'window',
       'hard budget',
       'tree budget',
       'changed price',
+      'changed unpriced conversion',
       'changed body',
       'changed authority',
     ])('checks a typed decision with no output bound against its actual contract (%s)', async (mode) => {
@@ -406,14 +408,16 @@ describe('side model calls through the loop port', () => {
           },
         }),
       })
-      const pricing = { creditsPerUsd: 100 }
+      const pricing: { creditsPerUsd: number | undefined } = {
+        creditsPerUsd: mode === 'changed unpriced conversion' ? undefined : 100,
+      }
       const provider = createProvider({
         adapters: [adapter],
         routes: { primary: SIDE },
         contract: new NullContractStore(),
         secrets: () => 'fixture',
         clock: Date.now,
-        ...(mode === 'missing conversion' ? {} : { pricing }),
+        ...(mode === 'input cap without conversion' || mode === 'without conversion' ? {} : { pricing }),
       })
       if (mode === 'changed body') {
         const infer = provider.infer
@@ -423,11 +427,14 @@ describe('side model calls through the loop port', () => {
       const preset = presetDefaults()
       if (mode === 'tree budget') preset.treeBudgetCredits = 100
       if (mode === 'input cap') preset.budget.perRequestCap = 1
+      if (mode === 'input cap without conversion') preset.budget.perRequestCap = 0.01
+      if (mode === 'without conversion') preset.budget.perRequestCap = 4000
       const payload = { questions: {}, state: 'A' }
       try {
         const { session, revoke } = await structuredSession([], { deps: { provider, preset } })
         session.d.beforePhysicalSend = async () => () => {
-          if (mode === 'changed price') pricing.creditsPerUsd++
+          if (mode === 'changed price') pricing.creditsPerUsd = (pricing.creditsPerUsd ?? 100) + 1
+          if (mode === 'changed unpriced conversion') pricing.creditsPerUsd = 100
           if (mode === 'changed authority') revoke()
         }
         await session.enqueue('next-turn', {
@@ -440,6 +447,18 @@ describe('side model calls through the loop port', () => {
         const prepared = await port.prepare(options({ system: '', payload, sampling: { maxTokens: 1 } }))
         const result = await port.invoke(prepared, signal())
         const rows = await session.scan({ fromSeq: 1, limit: 500 })
+        if (mode === 'without conversion') {
+          const body = JSON.stringify({ model: record.id, state: 'A', questions: {} })
+          expect(result).toMatchObject({
+            status: 'ok',
+            usage: { credits: 0.012, tokens: { input: 12, output: 9 } },
+          })
+          // With creditsPerUsd = 1, the USD quote (Buffer.byteLength(body) / 1000) sits below the
+          // fake billing seam's projected credit floor of 1, so Math.max keeps 1.
+          expect(prepared.estimate.projectedCredits).toBe(Math.max(1, Buffer.byteLength(body) / 1000))
+          expect(hits).toEqual([body])
+          return
+        }
         if (mode === 'input only') {
           expect(result).toMatchObject({
             status: 'ok',

@@ -658,7 +658,8 @@ describe('unpriced deployment fallback when catalogPricing returns undefined', (
         ).toEqual({ status: 'blocked', reason: 'budget' })
       }
 
-      // Hard budget cap without an authoritative catalog price still fails closed.
+      // Hard budget cap without a bound conversion rate or for a summary still fails closed;
+      // a bindPricing-bound primary hard cap (e.g. batch) admits with requirePricing at physical send.
       const hard = await kernel.session('unpriced-hard', sessionOpts)
       hard.preset.treeBudgetCredits = null
       await hard.enqueue('next-turn', {
@@ -673,11 +674,32 @@ describe('unpriced deployment fallback when catalogPricing returns undefined', (
           hard,
           0,
           target,
-          { effectId: 'hard:unpriced', requestHash: 'f'.repeat(64) },
+          { effectId: 'hard:unbound', requestHash: 'f'.repeat(64) },
           100,
-          { creditsPerUsd: 1 },
         ),
       ).toEqual({ status: 'blocked', reason: 'budget' })
+      expect(
+        await reserveTreeBudgetHandle(
+          hard,
+          0,
+          target,
+          { effectId: 'hard:summary', requestHash: 'f'.repeat(64) },
+          100,
+          { creditsPerUsd: 1, syncSummary: true },
+        ),
+      ).toEqual({ status: 'blocked', reason: 'budget' })
+      const hardBound = await reserveTreeBudgetHandle(
+        hard,
+        0,
+        target,
+        { effectId: 'hard:bound', requestHash: 'f'.repeat(64) },
+        100,
+        { creditsPerUsd: 1 },
+      )
+      expect(hardBound).toMatchObject({
+        status: 'reserved',
+        handle: { unpricedQuote: { inputTokens: 100, requirePricing: true } },
+      })
     } finally {
       await kernel.close()
     }

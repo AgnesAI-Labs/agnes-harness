@@ -1,7 +1,8 @@
 // A stop of a few dozen real sessions on a real daemon: 36 Superagent sessions each run a turn with a long foreground
 // command, and the lifecycle's stop, through the real session adapter and the owner's SDK client, cancels every turn
 // and confirms every session quiet within the 4-second stop budget, below the Host's 5-second shutdown deadline.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, expect, it } from 'vitest'
@@ -115,7 +116,40 @@ it(`stops ${SESSIONS} running sessions within the stop budget`, async () => {
         (state) => state.running && state.jobs > 0,
       ),
     )
-    expect(pids.filter((pid) => !isAlive(pid))).toEqual([])
+    // On Linux with bubblewrap (`--unshare-pid`), `$$` inside each sandbox is a namespace-local pid
+    // (typically 1 or 2) that collides with host init/kthreadd, so `isAlive($$)` on the host never
+    // turns false. Resolve the real host-side sandbox pids carrying this run's unique `work` path
+    // directly from `/proc/<pid>/cmdline` (avoids `ps` column truncation on long bwrap argvs).
+    const namespaced = new Set(pids).size < SESSIONS || pids.some((pid) => pid <= 2)
+    const hostPids = namespaced
+      ? existsSync('/proc/self/cmdline')
+        ? readdirSync('/proc').flatMap((entry) => {
+            if (!/^\d+$/.test(entry)) return []
+            const pid = Number(entry)
+            if (pid === process.pid) return []
+            try {
+              const cmdline = readFileSync(`/proc/${entry}/cmdline`, 'utf8')
+              return cmdline.includes('--unshare-pid') && cmdline.includes(work) ? [pid] : []
+            } catch {
+              return []
+            }
+          })
+        : execFileSync('ps', ['-Aww', '-o', 'pid=,args='], { encoding: 'utf8' })
+            .split('\n')
+            .flatMap((line) => {
+              const match = /^\s*(\d+)\s+(.*)$/.exec(line)
+              const pid = match ? Number(match[1]) : NaN
+              const args = match?.[2]
+              return Number.isSafeInteger(pid) &&
+                pid !== process.pid &&
+                args?.includes('--unshare-pid') &&
+                args.includes(work)
+                ? [pid]
+                : []
+            })
+      : pids
+    expect(hostPids.length).toBeGreaterThanOrEqual(SESSIONS)
+    expect(hostPids.filter((pid) => !isAlive(pid))).toEqual([])
 
     const began = Date.now()
     await lifecycle.stop('disable')
@@ -128,7 +162,7 @@ it(`stops ${SESSIONS} running sessions within the stop budget`, async () => {
     const states = await Promise.all(ids.map((id) => sessions.state(id)))
     expect(states.filter((state) => state.running || state.jobs > 0)).toEqual([])
     // The stop reached the commands themselves, not only the daemon's record of them.
-    await until('every command ended', () => pids.every((pid) => !isAlive(pid)), 5_000)
+    await until('every command ended', () => hostPids.every((pid) => !isAlive(pid)), 5_000)
   } finally {
     store.close()
     await handle?.stop()

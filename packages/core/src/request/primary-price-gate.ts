@@ -87,6 +87,7 @@ export function primaryPriceGate(
           !Number.isSafeInteger(attempt.outputTokens) ||
           attempt.outputTokens < 1 ||
           attempt.outputTokens > funded ||
+          (unpriced.requirePricing && attempt.pricing === undefined) ||
           (attempt.pricing !== undefined &&
             (!validAttemptPricing(attempt.pricing) ||
               exceedsReservedMicro(unpriced.inputTokens, funded, attempt.pricing, unpriced.microCredits)))

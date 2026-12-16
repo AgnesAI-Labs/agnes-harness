@@ -553,7 +553,7 @@ it('meters concurrent cursor retries against one physical budget and reauthorize
   const dir = mkdtempSync(join(tmpdir(), 'agh-ref-budget-'))
   const f = await fixture(dir, [], 'x'.repeat(6 * 1024 ** 2), [], 'retention'.repeat(32768))
   mkdirSync(join(dir, 'tables'), { recursive: true })
-  using ownerDb = new DatabaseSync(join(dir, 'tables', 'meter.db'))
+  const ownerDb = new DatabaseSync(join(dir, 'tables', 'meter.db'))
   ownerDb.exec(`CREATE TABLE context_active_owners(session_id,principal_id,parent_session_id,boundary_seq);
     CREATE TABLE context_workspace_bindings(session_key,workspace_id,revision,canonical_root,roots)`)
   ownerDb.prepare('INSERT INTO context_active_owners VALUES(?,?,NULL,NULL)').run(key, 'owner')
@@ -674,6 +674,7 @@ it('meters concurrent cursor retries against one physical budget and reauthorize
     expect(await concurrent.next(page.cursor)).toEqual(error('DENIED'))
   } finally {
     measured.close()
+    ownerDb.close()
     await f.close()
     rmSync(dir, { recursive: true, force: true })
   }

@@ -37,7 +37,9 @@ export function reservationQuote(
   hardCap: number | undefined,
   input: number,
   opts: TreeRootOptions,
-): { upper: number; pricing?: CatalogPricing; unpriced?: true; maxTokens?: number } | undefined {
+):
+  | { upper: number; pricing?: CatalogPricing; unpriced?: true; requirePricing?: true; maxTokens?: number }
+  | undefined {
   const complete =
     model &&
     Number.isFinite(model.maxTokens) &&
@@ -76,12 +78,14 @@ export function reservationQuote(
         return
       }
     }
-    // Without a deployment credits rate, admit non-hard-bounded reservations on the same USD
-    // fallback (creditsPerUsd = 1) that @agnes/ai and summaryPrice use, while keeping hard caps,
-    // takeover escrows, and unlisted or malformed models fail-closed.
+    // Without a deployment credits rate, admit ordinary reservations at USD rate 1 and admit
+    // bindPricing-bound hard-capped primary reservations (e.g. batch) when opts.creditsPerUsd is
+    // explicitly bound, while keeping takeover escrows, hard-capped summaries, and unbound/malformed
+    // models fail-closed.
     if (
-      hardCap !== undefined ||
       opts.takeover ||
+      (hardCap !== undefined &&
+        (opts.syncSummary || opts.backgroundSummary || opts.creditsPerUsd === undefined)) ||
       !complete ||
       !Number.isSafeInteger(input) ||
       input < 0 ||
@@ -98,6 +102,7 @@ export function reservationQuote(
       return {
         upper: ratedCredits(model, input, opts),
         unpriced: true,
+        ...(hardCap !== undefined ? { requirePricing: true as const } : {}),
         maxTokens: Math.min(opts.maxOutputTokens ?? Infinity, model.maxTokens),
       }
     } catch (error) {

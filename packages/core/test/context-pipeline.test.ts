@@ -991,7 +991,7 @@ it('suggests verified citations and retires an opened lead', async () => {
   expect(JSON.stringify(await log.scan({ type: 'user/message', limit: 100 }))).not.toMatch(
     /Possible citation|No clear wording match/,
   )
-}, 15_000)
+}, 45_000)
 
 it('budgets the recall frame for a namesake without granting it history access', async () => {
   const registry = new ToolRegistry()

@@ -98,9 +98,9 @@ The [Jev agent loop](jev-loop.md) is a loop plugin, an optional bundled package 
 
 ## Pricing and budget checks
 
-For a Jev or Agnes Sys1 decision, configure the model's current `cost` and the deployment's `cost.credits_per_usd`. The System One request contains only `model`, `state` and `questions`. Neither a requested `maxTokens` nor the local reply size limit caps the provider's output.
+For a Jev or Agnes Sys1 decision, configure the model's current `cost` (and the deployment's `cost.credits_per_usd` when billing in deployment credits). The System One request contains only `model`, `state` and `questions`. Neither a requested `maxTokens` nor the local reply size limit caps the provider's output.
 
-Core can admit an ordinary decision when the tariff is known and output is free. It counts every UTF-8 byte of the final JSON as one possible input token, checks the request size, context window and per-request credit cap, then verifies the body digest, route, price, authority and cancellation before dispatch. A hard budget, a session tree reservation or an inherited limit requires a proven output bound, so Core refuses these decisions. Missing prices and positive output rates also cause a budget refusal.
+Core can admit an ordinary decision when the tariff is known and output is free. When `cost.credits_per_usd` is omitted (such as accounts saved in Settings), Core prices the decision in USD at rate `1` to match `@agnes/ai`. It counts every UTF-8 byte of the final JSON as one possible input token, checks the request size, context window and per-request credit cap, then verifies the body digest, route, price, authority and cancellation before dispatch. A hard budget, a session tree reservation or an inherited limit requires a proven output bound, so Core refuses these decisions. Unknown tariffs and positive output rates also cause a budget refusal.
 
 The estimate is for admission. The cost ledger keeps the provider's reported usage, including output tokens, and uses the gateway charge when available.
 

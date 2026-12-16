@@ -21,6 +21,7 @@ export const isSystemOne = (api: string) => api === 'typesafe-systemone' || api 
 export type DecisionQuote = Readonly<{
   inputTokens: number
   credits: number
+  unpriced?: true
   beforePhysicalSend: NonNullable<SendOptions['beforePhysicalSend']>
 }>
 
@@ -45,15 +46,10 @@ export function quoteDecision(
     description.adapter.id !== record.api ||
     !description.routeDigest ||
     record.pricingUnknown ||
-    pricing?.unit !== 'USD/1M tokens' ||
-    pricing.rounding !== 'nearest-microcredit' ||
-    !Number.isFinite(pricing.creditsPerUsd) ||
-    pricing.creditsPerUsd <= 0 ||
-    pricing.rates.output !== 0 ||
-    [pricing.rates.input, pricing.rates.cacheRead, pricing.rates.cacheWrite].some(
+    record.cost.output !== 0 ||
+    [record.cost.input, record.cost.cacheRead, record.cost.cacheWrite].some(
       (rate) => !Number.isFinite(rate) || rate < 0,
     ) ||
-    canonicalJson(record.cost) !== canonicalJson(pricing.rates) ||
     !payload ||
     typeof payload !== 'object' ||
     Array.isArray(payload) ||
@@ -63,6 +59,33 @@ export function quoteDecision(
     wire.contractId !== null
   )
     return null
+  let effectivePricing: CatalogPricing
+  let unpriced = false
+  if (pricing !== undefined) {
+    if (
+      pricing.unit !== 'USD/1M tokens' ||
+      pricing.rounding !== 'nearest-microcredit' ||
+      !Number.isFinite(pricing.creditsPerUsd) ||
+      pricing.creditsPerUsd <= 0 ||
+      pricing.rates.output !== 0 ||
+      [pricing.rates.input, pricing.rates.cacheRead, pricing.rates.cacheWrite].some(
+        (rate) => !Number.isFinite(rate) || rate < 0,
+      ) ||
+      canonicalJson(record.cost) !== canonicalJson(pricing.rates)
+    )
+      return null
+    effectivePricing = pricing
+  } else {
+    // Without cost.credits_per_usd (e.g. accounts saved in Settings or default local-dev), admit
+    // ordinary decisions at USD rate 1 just like @agnes/ai, primary inference, and summaryPrice.
+    effectivePricing = Object.freeze({
+      unit: 'USD/1M tokens',
+      rounding: 'nearest-microcredit',
+      rates: Object.freeze({ ...record.cost }),
+      creditsPerUsd: 1,
+    })
+    unpriced = true
+  }
   const bounds = s.d.provider.localBounds?.(wire)
   const body = JSON.stringify({ model, state: payload.state, questions: payload.questions })
   const inputTokens = bounds?.inputTokens
@@ -79,17 +102,18 @@ export function quoteDecision(
   )
     return null
   const credits = catalogCredits(
-    pricing.rates,
+    effectivePricing.rates,
     { input: inputTokens, output: 0, cacheRead: 0, cacheWrite: 0 },
-    pricing.creditsPerUsd,
+    effectivePricing.creditsPerUsd,
   )
   if (!Number.isFinite(credits)) return null
   const hash = sha256Hex(body)
-  const tariff = canonicalJson(pricing)
+  const tariff = canonicalJson(effectivePricing)
   let used = false
   return {
     inputTokens,
     credits,
+    ...(unpriced ? { unpriced: true as const } : {}),
     async beforePhysicalSend(attempt) {
       if (await treeBudgetApplies(s)) throw new CoreError('E_BUDGET', 'Decision requires a bounded output')
       return () => {
@@ -102,6 +126,7 @@ export function quoteDecision(
           attempt.outputTokens !== null ||
           attempt.sentHash !== hash ||
           canonicalJson(attempt.pricing ?? null) !== tariff ||
+          (unpriced && s.d.provider.catalogPricing?.(route, model) != null) ||
           !currentTarget() ||
           s.turn?.ledgerFailed ||
           isChildSession(s) ||

@@ -125,7 +125,7 @@ it('refuses cold preparation after the architecture check without launching the 
         const result = await deps.run(command, args)
         if (
           command.endsWith('/lipo') &&
-          args.at(-1)?.endsWith('CuaDriver.app/Contents/MacOS/cua-cursor-theme')
+          args.at(-1)?.replaceAll('\\', '/').endsWith('CuaDriver.app/Contents/MacOS/cua-cursor-theme')
         )
           revoke()
         return result

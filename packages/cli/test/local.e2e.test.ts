@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { sandboxWorkspaceProbe } from '@agnes/base'
-import type { Host, HostSession } from '@agnes/host'
+import type { Host } from '@agnes/host'
 import { attachTestSeamPlugins, baseSeamFactories, seamFactories } from '@agnes/host/testkit'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { sourceTranspileCache } from '../../daemon/test/source-transpile-cache.js'
@@ -82,23 +82,12 @@ describe('bootLocal', () => {
     if (!baseCreateHost) throw new Error('test host factory is unavailable')
     const createHostImpl = async (...args: Parameters<typeof baseCreateHost>): Promise<Host> => {
       const host = await baseCreateHost(...args)
+      const realCreateSession = host.createSession.bind(host)
       return {
         ...host,
         createSession: async (options) => {
           opened.push(options)
-          return {
-            key: options.key ?? sessionKey,
-            writerRunId: `writer-${opened.length}`,
-            lastSeq: 0,
-            preset: { name: options.preset ?? 'standard' },
-            d: { cwd: options.cwd, log: {} },
-            scan: async () => [],
-            onPreview: () => () => undefined,
-            onClosed: () => () => undefined,
-            onFault: () => () => undefined,
-            latest: () => undefined,
-            close: async () => undefined,
-          } as unknown as HostSession
+          return realCreateSession(options)
         },
       }
     }
