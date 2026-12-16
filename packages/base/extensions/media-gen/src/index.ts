@@ -574,7 +574,7 @@ export function createGenerateVideoTool(
 export function createMediaGenExtension(mediaProvider?: MediaGenerationPort) {
   return defineAgnesPlugin({
     inject: ['tools', 'projections', 'eventLog'],
-    apply(ctx: Context) {
+    async apply(ctx: Context) {
       const refCache = new Map<string, ArtifactRef>()
       const disposers: Array<() => void> = []
       if (ctx.projections) {
@@ -591,11 +591,14 @@ export function createMediaGenExtension(mediaProvider?: MediaGenerationPort) {
         await ctx.eventLog.append('generated', { refs })
       }
 
-      // Register synchronously during plugin apply() so the session tool registry always
-      // advertises generate_image / generate_video on the first turn; MediaService reads
-      // live configuration on every call.
-      disposers.push(ctx.tools.register(createGenerateImageTool(mediaProvider, refCache, recordRefs)))
-      if (mediaProvider.generateVideo) {
+      const [hasImage, hasVideo] = await Promise.all([
+        mediaProvider.hasCapability('image').catch(() => false),
+        mediaProvider.hasCapability('video').catch(() => false),
+      ])
+      if (hasImage) {
+        disposers.push(ctx.tools.register(createGenerateImageTool(mediaProvider, refCache, recordRefs)))
+      }
+      if (hasVideo && mediaProvider.generateVideo) {
         disposers.push(ctx.tools.register(createGenerateVideoTool(mediaProvider, refCache)))
       }
 
