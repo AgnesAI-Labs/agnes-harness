@@ -235,7 +235,8 @@ export async function reconcileDeclaredInputs(
 /**
  * A declared model as a chat record: declared input, else text and images, native tool calls. A model the known-model table
  * describes replays its reasoning signature and takes the table's limits unless the
- * person gave their own; any other model has the default capacity and drops reasoning. Reasoning
+ * person gave their own; any other model has the default capacity and drops reasoning, unless the
+ * account declares thinking levels for it, which makes it a reasoning model that replays. Reasoning
  * stays false for every record: a declared model has no thinking-level map, so with
  * `reasoning: true` pi-ai would send thinking as disabled on DeepSeek's API and switch the system
  * prompt to the `developer` role on unknown gateways. Replay needs neither.
@@ -265,7 +266,12 @@ function compatibleModelRecord(
     thinkingReplay: known?.thinkingReplay ?? 'drop',
     contract_id: null,
   }
-  return applyModelConfiguration(record, model)
+  const configured = applyModelConfiguration(record, model)
+  // A model the account declares thinking levels for, under a name the table does not know (a
+  // gateway alias, a vendor-prefixed id), produces reasoning the table cannot vouch for. It is sent
+  // back all the same: a provider with interleaved thinking refuses or degrades a tool loop whose
+  // earlier reasoning is missing, and an endpoint that does not read the field ignores it.
+  return known || !configured.reasoning ? configured : { ...configured, thinkingReplay: 'native' }
 }
 
 function compatibleRoute(
