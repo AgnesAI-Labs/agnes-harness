@@ -117,7 +117,7 @@ export function createPromptOperation(deps: PromptDeps): Operation {
         section('persona', renderPersona()),
         section(
           'environment',
-          renderEnvironment(environmentFacts(ctx, deps)) +
+          renderEnvironment(environmentFacts(ctx, deps), ctx.preset.model?.context === 'reminder') +
             (deps.adapters.platform.shell() === 'powershell'
               ? '\n\n' + loadPrompt('environment-powershell')
               : ''),

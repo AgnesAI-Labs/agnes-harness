@@ -9,6 +9,7 @@ import { deriveRequest, isRebuiltContextNote } from '../../request/derive.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
 import { fundedOutputLimit, reservationInput } from '../../request/model-limits.js'
 import { recordTable } from '../../request/record-table.js'
+import { usesReminders } from '../../request/reminder.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { applyBeforeRequestPatches } from '../../request/transforms.js'
 import { calibrationRouteFingerprint } from '../../step/calibrate.js'
@@ -262,6 +263,7 @@ export async function summaryRequest(
     deriveRequest({
       history,
       kind: 'summary',
+      ...(usesReminders(s.preset) ? { reminders: true } : {}),
       inlineImages: {
         model,
         canRead: false,

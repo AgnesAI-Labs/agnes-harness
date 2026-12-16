@@ -27,6 +27,7 @@ import { type InlineImagePolicy, selectRequestImages } from './inline-images.js'
 import { inheritRenderedMessages } from './legacy-image-surface.js'
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
+import { asReminder, isHarnessNote } from './reminder.js'
 import {
   blocksOf,
   HOOK_DATA_PREFIX,
@@ -129,6 +130,8 @@ export type DeriveInput = {
    * Each label is framed as harness context. Optional data travels in its own untrusted envelope.
    */
   requestNotes?: ReadonlyArray<{ prefix: string; text: string; quotedData?: string }>
+  /** The preset's `model.context: reminder`: harness notes are shown as system reminders. */
+  reminders?: boolean
   /**
    * A loop's note for this request: the last message, after Core's notes, scrubbed and never
    * enveloped. When `commit` is set it is also returned among `notes`, to be written with the request,
@@ -563,16 +566,20 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
   // a fixed user line keeps two assistant messages from meeting. Written by core, never from input.
   const messages = closeToolResultMessages(
     input.surface,
-    (node) =>
-      toMessage(
+    (node) => {
+      const message = toMessage(
         node,
         input.envelopeNonceFor(node.seq) ?? input.nonce,
         input.envelopeCache,
         own(node.seq),
         input.history,
-      ),
+      )
+      return input.reminders && isHarnessNote(node) ? asReminder(message) : message
+    },
     input.toolCalls,
   )
+  // A note written with this request is shown as the committed row will be shown by the next one.
+  const noteMessage = (message: RequestMessage) => (input.reminders ? asReminder(message) : message)
   if (view) projectToolOutputs(view, input, messages)
   // Layered turns append a freshness note. Keep previously sent receipts byte-identical.
   if (input.kind === 'summary' || input.history?.assembly !== 'layered')
@@ -669,7 +676,9 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
     notes.push(event)
     // seq 0: the row has not been written yet, so it has no sequence. Storage assigns one when the
     // event above is appended, and the next derivation reads it off the surface like any other row.
-    messages.push({ role: 'user', seq: 0, content: [{ type: 'text', text: runtimeContextText }] })
+    messages.push(
+      noteMessage({ role: 'user', seq: 0, content: [{ type: 'text', text: runtimeContextText }] }),
+    )
   }
   if (input.kind === 'turn') {
     // A progress check goes after the live notes, the last of the notes written with the request.
@@ -709,7 +718,7 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
       // Rendered by `toMessage` itself, as every later request renders the committed row.
       messages.push(
         data === undefined
-          ? { role: 'user', seq: 0, content: [{ type: 'text', text: rendered }] }
+          ? noteMessage({ role: 'user', seq: 0, content: [{ type: 'text', text: rendered }] })
           : toMessage(pendingUserNode(event), input.nonce, input.envelopeCache),
       )
     }
@@ -730,7 +739,7 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
     tail = { role: 'user', seq: 0, content: [{ type: 'text', text }] }
     if (input.tailNote.commit) {
       notes.push(noteEvent(text))
-      messages.push(tail)
+      messages.push(noteMessage(tail))
       tail = undefined
     }
   }

@@ -4,6 +4,7 @@ import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { PromptSection } from '../../request/contribute.js'
 import { deriveRequest, HOOK_CONTEXT_PREFIX, SKILL_LOADED_PREFIX } from '../../request/derive.js'
 import { createEnvelopeCache } from '../../request/envelope-cache.js'
+import { usesReminders } from '../../request/reminder.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
@@ -53,6 +54,7 @@ export async function replacementSavings(
     }
     const derived = deriveRequest({
       kind: 'turn',
+      ...(usesReminders(s.preset) ? { reminders: true } : {}),
       merged: { ...merged, sections },
       notes: [
         { prefix: HOOK_CONTEXT_PREFIX, text: additionalContext, dedup: { kind: 'latest' } },

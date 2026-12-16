@@ -17,6 +17,8 @@ export type PresetView = {
     /** Omitted retains package defaults; an explicit empty list disables package prompt sections. */
     promptSections?: readonly string[]
     systemPrompt?: import('@agnes/protocol').SystemPromptConfig
+    /** `reminder` shows harness notes as system reminders and drops the notes that restate the clock. */
+    context?: 'reminder'
     route: Record<string, string>
     thinking: Partial<Record<string, ThinkingLevel>>
     /** Durable per-session windows, keyed by model slot. */
@@ -200,6 +202,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
       ...(get(raw, 'model.prompt_sections') === undefined
         ? {}
         : { promptSections: [...pick<string[]>(raw, 'model.prompt_sections', [])] }),
+      ...(get(raw, 'model.context') === 'reminder' ? { context: 'reminder' as const } : {}),
       route: pick(raw, 'model.route', d.model.route),
       thinking: pick(raw, 'model.thinking', d.model.thinking),
       id: pick(raw, 'model.id', d.model.id),

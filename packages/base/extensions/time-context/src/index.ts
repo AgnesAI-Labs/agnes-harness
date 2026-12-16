@@ -43,37 +43,45 @@ export function renderTimeContext(now: number, zone: string, preceding: number |
       : `${Math.max(0, Math.floor((now - preceding) / 1000))} seconds`
   return `Current time: ${current}\nTime zone: ${zone}.\nElapsed since the preceding turn ended: ${elapsed}.`
 }
-export default defineAgnesPlugin({
-  inject: ['hooks', 'projections'],
-  apply(plugin: Context) {
-    const disposers = [
-      plugin.projections.register(timeProjection),
-      plugin.hooks.register('context', async (_payload, ctx) => {
-        const config = readContextConfig()
-        if (!config.timeEnabled) return { refreshOnRequest: true }
-        const read = await ctx.projections.readOwn<TimeState>('clock')
-        if (read.status !== 'available') throw new Error('time context persistence unavailable')
-        const now = Date.now()
-        const start = read.value.sampledAt || now
-        const interval = config.refreshIntervalMs
-        const sampledAt =
-          interval === 0 ? now : start + Math.floor(Math.max(0, now - start) / interval) * interval
-        return {
-          refreshOnRequest: true,
-          sections: [
-            {
-              id: 'clock',
-              order: 166,
-              content:
-                "Use the latest clock. Its display zone may differ from the user's. Ask only when needed.",
-            },
-          ],
-          additionalContext: renderTimeContext(sampledAt, config.timeZone, read.value.precedingTurnAt),
-        }
-      }),
-    ]
-    return () => {
-      for (const dispose of disposers.reverse()) dispose()
-    }
-  },
-})
+/**
+ * `model.context: reminder` states the date once with the session context and no clock reading, so
+ * this extension contributes nothing for such a preset.
+ */
+export function createTimeContextExtension(preset: Record<string, unknown> = {}) {
+  const reminders = (preset.model as { context?: unknown } | undefined)?.context === 'reminder'
+  return defineAgnesPlugin({
+    inject: ['hooks', 'projections'],
+    apply(plugin: Context) {
+      const disposers = [
+        plugin.projections.register(timeProjection),
+        plugin.hooks.register('context', async (_payload, ctx) => {
+          const config = readContextConfig()
+          if (!config.timeEnabled || reminders) return { refreshOnRequest: true }
+          const read = await ctx.projections.readOwn<TimeState>('clock')
+          if (read.status !== 'available') throw new Error('time context persistence unavailable')
+          const now = Date.now()
+          const start = read.value.sampledAt || now
+          const interval = config.refreshIntervalMs
+          const sampledAt =
+            interval === 0 ? now : start + Math.floor(Math.max(0, now - start) / interval) * interval
+          return {
+            refreshOnRequest: true,
+            sections: [
+              {
+                id: 'clock',
+                order: 166,
+                content:
+                  "Use the latest clock. Its display zone may differ from the user's. Ask only when needed.",
+              },
+            ],
+            additionalContext: renderTimeContext(sampledAt, config.timeZone, read.value.precedingTurnAt),
+          }
+        }),
+      ]
+      return () => {
+        for (const dispose of disposers.reverse()) dispose()
+      }
+    },
+  })
+}
+export default createTimeContextExtension()

@@ -119,6 +119,10 @@
             },
             "system_prompt": {
               "$ref": "agnes-v1.json#/$defs/SystemPromptConfig"
+            },
+            "context": {
+              "enum": ["reminder"],
+              "description": "Opt in to showing harness notes as system reminders, without per-request clock or turn-time notes. Omission keeps the bracketed notes."
             }
           }
         },

@@ -39,7 +39,7 @@ import {
 import { skillsExtension } from '../extensions/skills/src/runtime.js'
 import { createSubagentExtension, type SubagentLimits } from '../extensions/subagent/src/index.js'
 import { gitWorktrees, type WorktreeEntry } from '../extensions/subagent/src/worktree.js'
-import timeContextExtension from '../extensions/time-context/src/index.js'
+import { createTimeContextExtension } from '../extensions/time-context/src/index.js'
 import { createToolsCoreExtension } from '../extensions/tools-core/src/index.js'
 import { isLeanVariant } from '../extensions/tools-core/src/lean/variant.js'
 import toolsSearchExtension from '../extensions/tools-search/src/index.js'
@@ -194,7 +194,8 @@ const bundled = {
   'agnes/follow-up-hint': (init: SeamInitContext): BundledPlugin =>
     createFollowUpHintExtension(init.sessionTasks),
   'agnes/heads-up': (init: SeamInitContext): BundledPlugin => createHeadsUpExtension(init.sessionTasks),
-  'agnes/time-context': (): BundledPlugin => timeContextExtension,
+  'agnes/time-context': (init: SeamInitContext): BundledPlugin =>
+    createTimeContextExtension(init.profile.preset),
 
   'agnes/goal': (init: SeamInitContext): BundledPlugin =>
     createGoalExtension(init.provideTaskScope ? { provideTaskScope: init.provideTaskScope } : {}),

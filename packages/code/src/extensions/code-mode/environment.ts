@@ -11,8 +11,9 @@ export type EnvironmentFacts = {
   shell: string
 }
 
-export function renderEnvironment(facts: EnvironmentFacts): string {
-  return applyVars(loadPrompt('environment'), facts)
+/** `reminders`: the preset shows session facts as a "Session context" reminder, which the text then names. */
+export function renderEnvironment(facts: EnvironmentFacts, reminders = false): string {
+  return applyVars(loadPrompt(reminders ? 'environment-reminder' : 'environment'), facts)
 }
 
 /**

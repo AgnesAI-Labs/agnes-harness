@@ -90,6 +90,7 @@ import { historyLocationNote } from '../../request/history-locations.js'
 import { fitsPrimaryBounds, inputBound, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { primaryRecount, verifyProjectedPrimary } from '../../request/projected-primary.js'
+import { usesReminders } from '../../request/reminder.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { attemptProviderCount, countCalibration, type ProviderCountAttempt } from '../../step/calibrate.js'
 import { isChildSession } from '../../step/child-session.js'
@@ -300,7 +301,8 @@ export async function assembleRequestPrefix(
     op: 'core:durable-context',
     promptSections: durableSections ?? (await durableContextSections(s, language, ctx.disclosed)),
   })
-  const receipts = await childReceiptNarrative(s, language)
+  // Restated on every child state change; the reminder presentation leaves it to the child's own result.
+  const receipts = usesReminders(s.preset) ? undefined : await childReceiptNarrative(s, language)
   if (receipts)
     contribs.push({
       op: 'child-receipts',
@@ -584,7 +586,10 @@ export async function prepareInferenceRequest(
   await s.ensureEnvelopeEpochs()
   // Measured now, as late as assembly allows, so the figure is as fresh as the request.
   const language = await turnLanguage(s, t, op.meta.triggerSeq)
-  const turnTime = turnTimeNote(s, t, language)
+  // The reminder presentation keeps every request a prefix of the next, so it sends no per-request
+  // clock reading; the turn's limit is still stated by the turn-limits note.
+  const reminders = usesReminders(s.preset)
+  const turnTime = reminders ? undefined : turnTimeNote(s, t, language)
   const progressCheck = await progressCheckNote(s, t, op, language)
   // A loop that brings its own message list (`options.messages`) gets no task experience: that list
   // is not the surface, so the frozen-snapshot check could never see a note it had sent.
@@ -606,6 +611,7 @@ export async function prepareInferenceRequest(
       : undefined
   const input: DeriveInput = {
     history,
+    ...(reminders ? { reminders } : {}),
     ...(history && !options.messages ? { hookData: untrustedContext } : {}),
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),

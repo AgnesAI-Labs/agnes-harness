@@ -142,6 +142,7 @@ describe('resolving a recipe under a chosen permission', () => {
         model: {
           ...(standard.model as object),
           prompt_sections: ['persona', 'environment', 'tools-direct', 'coding-doctrine'],
+          context: 'reminder',
         },
         tools: {
           ...(standard.tools as object),
@@ -149,6 +150,8 @@ describe('resolving a recipe under a chosen permission', () => {
           allow: ['read', 'write', 'edit', 'shell', 'agent', 'stop'],
         },
       })
+      expect(lean.view.model.context).toBe('reminder')
+      expect(resolvePreset('standard', docs, { permission }).view.model.context).toBeUndefined()
       const fields = ['standard', 'ptc', 'channel', 'minimal'].map((name) => {
         const doc = resolvePreset(name, docs, { permission }).doc as Record<string, Record<string, unknown>>
         return {

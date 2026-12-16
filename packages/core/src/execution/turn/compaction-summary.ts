@@ -23,6 +23,7 @@ import { deriveRequest, requestMemoryRevision } from '../../request/derive.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
 import { fundedOutputLimit } from '../../request/model-limits.js'
 import { primaryPriceGate } from '../../request/primary-price-gate.js'
+import { usesReminders } from '../../request/reminder.js'
 import { modelToolSchema, toolSchemaHash } from '../../request/tool-schema.js'
 import { attemptProviderCount, quoteBudget } from '../../step/calibrate.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
@@ -374,6 +375,7 @@ export async function primaryPrefix(s: SessionImpl, history?: ContextHistory): P
   )
   const target = resolveModel(s, 'primary')
   const out = deriveRequest({
+    ...(usesReminders(s.preset) ? { reminders: true } : {}),
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     kind: 'turn',
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
