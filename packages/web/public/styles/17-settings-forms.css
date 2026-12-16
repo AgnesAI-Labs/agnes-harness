@@ -520,11 +520,18 @@
   .config-detail-footer > .agnes-settings-actions {
     margin-inline-start: auto;
   }
-  #config-account-guard {
-    max-width: 27rem;
-    color: var(--agnes-text-tertiary);
-    font-size: var(--font-size-xs);
-    line-height: 1.6;
+  #config-account-guard:not([hidden]) {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--s8);
+  }
+  #config-account-model-manager:not(:empty) ~ #config-account-guard {
+    margin-block-start: var(--s12);
+  }
+  #config-account-guard > svg {
+    flex: none;
+    width: 1em;
+    height: 1lh;
   }
   #config-save {
     min-width: 7rem;
@@ -1820,15 +1827,10 @@
   }
   .account-help {
     margin: 0;
-    padding: var(--s8) var(--s12);
-    border-radius: var(--radius-control);
-    color: var(--agnes-status-info-text);
-    background: var(--agnes-status-info-bg);
+    max-inline-size: min(18rem, 100vw - var(--s48));
+    overflow-wrap: anywhere;
     font-size: var(--font-size-sm);
     line-height: 1.6;
-  }
-  .account-help[hidden] {
-    display: none;
   }
   /* A unit or the show-key toggle sits inside the field's right edge. */
   .account-input {

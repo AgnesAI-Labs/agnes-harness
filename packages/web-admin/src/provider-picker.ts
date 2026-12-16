@@ -1,5 +1,5 @@
 import { tr } from '@agnes/web-foundation/locale-bridge'
-import { createSelectPicker, type SelectPicker } from '@agnes/web-ui'
+import { bindAccountModel, createSelectPicker, type SelectPicker } from '@agnes/web-ui'
 
 export function createProviderPicker(select: HTMLSelectElement): SelectPicker {
   return createSelectPicker(select, {
@@ -16,7 +16,7 @@ export function createAccountPickers(ui: {
 }): Pick<SelectPicker, 'sync' | 'close'> {
   const pickers = [
     createProviderPicker(ui.provider),
-    createSelectPicker(ui.models, { label: tr('accounts.defaultModelLabel') }),
+    bindAccountModel(ui.models),
     ...(ui.thinking ? [createSelectPicker(ui.thinking, { label: tr('settings.model.thinkingLabel') })] : []),
   ]
   return {

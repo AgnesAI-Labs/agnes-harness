@@ -24,6 +24,10 @@ import { refinementLocaleCatalog } from './refinement.js'
 
 const primitiveCatalog: LocaleCatalog = {
   en: {
+    'settings.modelPicker.listAria': 'Available models',
+    'settings.modelPicker.search': 'Search models…',
+    'settings.modelPicker.searchAria': 'Search models',
+    'settings.modelPicker.noMatch': 'No models match “{query}”.',
     'ui.valueUnavailable': 'Saved value unavailable. Choose another value.',
     'ui.settingsSaved': 'Settings saved.',
     'ui.defaultsSaved': 'Defaults saved. New sessions use these settings.',
@@ -80,6 +84,10 @@ const primitiveCatalog: LocaleCatalog = {
     'settings.selectPicker.ariaJoin': '{label}: {value}',
   },
   'zh-CN': {
+    'settings.modelPicker.listAria': '可用模型',
+    'settings.modelPicker.search': '搜索模型…',
+    'settings.modelPicker.searchAria': '搜索模型',
+    'settings.modelPicker.noMatch': '没有匹配“{query}”的模型。',
     'ui.valueUnavailable': '已保存的值不可用，请重新选择。',
     'ui.settingsSaved': '设置已保存。',
     'ui.defaultsSaved': '默认设置已保存。新会话会使用这些设置。',

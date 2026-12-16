@@ -71,6 +71,7 @@ export type AccountFormState = {
   tested: ConfigTestResult | undefined
   /** The endpoint listed models for this draft, so a locked model group is waiting for a choice. */
   catalogue: boolean
+  manager?: boolean
   /** Whether a compatible endpoint is currently valid (always true for direct providers). */
   endpointValid?: boolean
   /** Whether the inline relay-gateway switch card is currently shown beneath the key field. */
@@ -176,7 +177,7 @@ export function accountForm(ui: SettingsElements) {
         body.dataset.oauth = String(state.oauth)
       }
       const endpointHost = byId('config-endpoint-host')
-      const endpointSlot = byId(compatible ? 'config-endpoint-top-slot' : 'config-endpoint-advanced-slot')
+      const endpointSlot = byId('config-endpoint-top-slot')
       if (endpointHost && endpointSlot && endpointHost.parentElement !== endpointSlot) {
         endpointSlot.appendChild(endpointHost)
       }
@@ -220,7 +221,8 @@ export function accountForm(ui: SettingsElements) {
             ? 'accounts.keyPlaceholder'
             : 'accounts.keyPlaceholderNew',
       )
-      const locked = !state.tested?.models.length || (!state.oauth && !state.tested.verified)
+      const locked =
+        !state.manager && (!state.tested?.models.length || (!state.oauth && !state.tested.verified))
       const group = byId('config-model-fields')
       if (group) {
         group.dataset.locked = String(locked)

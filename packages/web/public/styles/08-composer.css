@@ -1379,7 +1379,7 @@
   }
 
   /* Approval mode list, inside the shared popover surface. */
-  :is(.model-picker-surface, .permission-picker-surface) :is(.ant-popover-container, .ant-popover-inner) {
+  .permission-picker-surface :is(.ant-popover-container, .ant-popover-inner) {
     padding: 0.375rem;
   }
   .permission-picker {

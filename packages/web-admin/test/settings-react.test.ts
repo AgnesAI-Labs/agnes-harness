@@ -283,16 +283,16 @@ it('operates the React settings pane and account dialog without losing native fo
     })
     dialog.querySelector<HTMLButtonElement>('#config-save')?.click()
     await vi.waitFor(() => expect(baseUrl.getAttribute('aria-invalid')).toBe('true'))
-    // Standard providers tuck optional Base URL under Advanced options; a baseUrl error expands it and focuses the field.
+    // Connection errors stay next to the visible service address and leave advanced options closed.
     expect(dialog.querySelector('#config-base-url-error')?.textContent).toBe(
       zhT('settings.config.invalidBaseUrl'),
     )
     expect(baseUrl.getAttribute('aria-describedby')).toContain('config-base-url-error')
     expect(baseUrl.closest('.account-connection-step')).not.toBeNull()
-    expect(baseUrl.closest('#config-account-advanced')).not.toBeNull()
+    expect(baseUrl.closest('#config-endpoint-top-slot')).not.toBeNull()
     expect(baseUrl.required).toBe(false)
     expect(baseUrl.getAttribute('aria-required')).toBeNull()
-    expect(dialog.querySelector('#config-account-advanced')?.getAttribute('data-open')).toBe('true')
+    expect(dialog.querySelector('#config-account-advanced')?.getAttribute('data-open')).not.toBe('true')
     expect(dialog.querySelector('#config-error')?.textContent).toBe('')
     dialog.querySelector<HTMLButtonElement>('#config-save')?.click()
     await vi.waitFor(() =>
@@ -322,7 +322,7 @@ it('operates the React settings pane and account dialog without losing native fo
         'connection',
       ),
     )
-    expect(baseUrl.closest('#config-account-advanced')).not.toBeNull()
+    expect(baseUrl.closest('#config-endpoint-top-slot')).not.toBeNull()
     expect(baseUrl.required).toBe(false)
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
@@ -376,7 +376,7 @@ it('operates the React settings pane and account dialog without losing native fo
       expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(false)
       dialog.querySelector<HTMLButtonElement>('#config-account-keep')?.click()
       expect(dialog.querySelector<HTMLElement>('#config-account-discard')?.hidden).toBe(true)
-      // Edit name and Advanced Base URL alongside the key; Back -> Forward restores every field and keeps Advanced open.
+      // Edit the advanced name and server URL alongside the key; Back -> Forward restores every field and keeps Advanced open.
       const nameInput = dialog.querySelector<HTMLInputElement>('#config-account-name')
       const advancedBox = dialog.querySelector<HTMLElement>('#config-account-advanced')
       if (!nameInput || !advancedBox) throw new Error('missing account name or advanced disclosure')
