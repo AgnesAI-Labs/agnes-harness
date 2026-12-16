@@ -111,6 +111,9 @@ describe('real shells load the script', () => {
   it('bash completes commands, verbs, enum values and flags', () => {
     expect(bash('agh sess')).toEqual(['sessions'])
     expect(bash('agh sessions ar')).toEqual(['archive'])
+    expect(bash('agh stats ca')).toEqual(['cache'])
+    expect(bash('agh stats de')).toEqual(['deviation'])
+    expect(bash('agh stats cache --sin')).toEqual(['--since'])
     expect(bash('agh --mode ')).toEqual(['text', 'json', 'stream-json', 'acp'])
     expect(bash('agh --no-al')).toEqual(['--no-alt-screen'])
     expect(bash('agh completion z')).toEqual(['zsh'])
@@ -141,6 +144,8 @@ describe('real shells load the script', () => {
     expect(zsh('agh ""', 2)).toContain('sessions')
     expect(zsh('agh --mode ""', 3)).toEqual(['text', 'json', 'stream-json', 'acp'])
     expect(zsh('agh sessions ""', 3)).toContain('archive')
+    expect(zsh('agh stats ""', 3)).toEqual(expect.arrayContaining(['cache', 'deviation']))
+    expect(zsh('agh stats cache --sin', 4)).toContain('--since')
     const fake = `agh() { printf 'k1\\tfirst\\n'; }`
     expect(zsh('agh resume ""', 3, fake)).toEqual(expect.arrayContaining(['k1']))
   })
