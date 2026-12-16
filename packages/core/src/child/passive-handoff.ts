@@ -1,4 +1,4 @@
-import { hasChildControl } from '@agnes/core-child-control/child/store'
+import { type ChildControlStore, hasChildControl } from '@agnes/core-child-control/child/store'
 import { withPhase } from '@agnes/core-common/step/op-state'
 import type { Inbox, InboxItem } from '@agnes/core-ledger/reduce/shapes'
 import { claimedInputEvents } from '../step/delivery-marker.js'
@@ -16,12 +16,9 @@ import {
 import { ChildEventStream, supportsChildEvents } from './event-stream.js'
 
 function belongsToChildren(item: InboxItem, keys: Set<string>) {
-  if (
-    item.origin !== 'system' ||
-    item.system?.source !== CHILD_COMPLETION_SOURCE ||
-    item.target !== 'next-turn'
-  )
-    return false
+  // A lean parent's notice is queued for its next step; one that arrives as the parent ends its
+  // message is taken here like any other.
+  if (item.origin !== 'system' || item.system?.source !== CHILD_COMPLETION_SOURCE) return false
   const data = item.system.data as { childKey?: string; children?: { childKey: string }[] } | undefined
   if (item.system.type === 'child-batch-completed')
     return !!data?.children?.length && data.children.every((child) => keys.has(child.childKey))
@@ -60,6 +57,25 @@ async function claimHandoffs(s: SessionImpl, keys: Set<string>) {
     )
     return true
   })
+}
+
+const APPROVAL_SETTLE_MS = 500
+
+async function staysParked(
+  storage: Pick<ChildControlStore, 'lookupByKey'>,
+  row: { childKey: string; stateRevision: number },
+  signal: AbortSignal,
+): Promise<boolean> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(done, APPROVAL_SETTLE_MS)
+    function done() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    signal.addEventListener('abort', done, { once: true })
+  })
+  return !signal.aborted && (await storage.lookupByKey(row.childKey))?.stateRevision === row.stateRevision
 }
 
 /** A print client closes on the first turn/end. Join this turn's children before committing that row. */
@@ -114,6 +130,9 @@ export async function waitForChildHandoff(
           (row.state === 'waiting_approval' || row.state === 'paused' || row.state === 'disconnected') &&
           notifiedRevision.get(row.childKey) !== row.stateRevision
         ) {
+          // Every tool call that needs a decision puts the child in this state, also when the policy
+          // answers by itself a few milliseconds later. Only a child that stays there is waiting.
+          if (row.state === 'waiting_approval' && !(await staysParked(storage, row, signal))) continue
           await deliverChildStateNotice(s, row, row.state)
           notifiedRevision.set(row.childKey, row.stateRevision)
         }

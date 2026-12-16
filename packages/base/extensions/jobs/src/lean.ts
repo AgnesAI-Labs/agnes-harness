@@ -3,9 +3,11 @@ import { Type } from '@sinclair/typebox'
 import type { JobOwner, ShellJobs, ShellJobView } from './registry.js'
 import { commandOutput } from './shell.js'
 
-/** How much of a task's output its result carries when it is delivered or the task is stopped. */
-export const TASK_TAIL_BYTES = 4096
-const TASK_TAIL_LINES = 100
+/**
+ * How much of a task's output its result carries when it is delivered or the task is stopped: what
+ * one tool result holds by default, so a command reads the same whether it was waited for or not.
+ */
+export const TASK_TAIL_BYTES = 32768
 
 /** The end of a task's output, cut on a line boundary. */
 export function taskTail(jobs: ShellJobs, owner: JobOwner, id: string): string {
@@ -16,11 +18,16 @@ export function taskTail(jobs: ShellJobs, owner: JobOwner, id: string): string {
     return ''
   }
   const lines = text.replace(/\n$/, '').split('\n')
-  let kept = lines.slice(-TASK_TAIL_LINES)
-  while (kept.length > 1 && Buffer.byteLength(kept.join('\n')) > TASK_TAIL_BYTES) kept = kept.slice(1)
-  const tail = kept.join('\n')
+  let from = lines.length
+  let bytes = 0
+  while (from > 0) {
+    bytes += Buffer.byteLength(lines[from - 1] ?? '') + 1
+    if (bytes > TASK_TAIL_BYTES && from < lines.length) break
+    from--
+  }
+  const tail = lines.slice(from).join('\n')
   if (!tail) return '(no output)'
-  return kept.length < lines.length ? `[last ${kept.length} of ${lines.length} lines]\n${tail}` : tail
+  return from > 0 ? `[last ${lines.length - from} of ${lines.length} lines]\n${tail}` : tail
 }
 
 const ended = (job: Pick<ShellJobView, 'status' | 'code'>) =>

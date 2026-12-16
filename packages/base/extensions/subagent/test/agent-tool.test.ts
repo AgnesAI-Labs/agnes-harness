@@ -107,7 +107,7 @@ describe('agent', () => {
 
     expect(result.isError).toBeUndefined()
     expect(text(result)).toContain('started child agent child:key-1.')
-    expect(text(result)).toContain('reaches you after you end your message')
+    expect(text(result)).toContain('is delivered to you when it ends')
     expect(result.details).toEqual({ id: 'child:key-1', childKey: 'key-1' })
     expect(spawned).toHaveLength(1)
     expect(spawned[0]?.[0]).toBe('survey the parser')

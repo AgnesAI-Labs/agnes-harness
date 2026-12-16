@@ -101,12 +101,42 @@ async function batchFacts(parent: SessionImpl) {
   }
 }
 
+/**
+ * A parent on the lean tool set has `agent` and no collect tool: the notice is its only reading of a
+ * child's result, so it carries the result as the child wrote it, and a parent still working gets it
+ * before its next step.
+ */
+export const readsResultInNotice = (parent: SessionImpl): boolean =>
+  parent.currentTools().resolve('agent') !== undefined
+
+/** The queue a child notice goes to: a working lean parent reads it before its next step. */
+export const childNoticeTarget = (parent: SessionImpl): 'next-step' | 'next-turn' =>
+  readsResultInNotice(parent) && parent.op() ? 'next-step' : 'next-turn'
+
+/** What the lean parent is sent: the child's own text, up to what one tool result may hold. */
+function fullResult(parent: SessionImpl, head: string, result: string): string {
+  const limit = parent.preset.tools.outputMaxBytes
+  const cut = result.length > limit
+  return `${head}\n${cut ? clip(result, limit) : result}${
+    cut
+      ? '\n[The result was shortened. Send the child a follow-up for the rest, or have it write the result to a file.]'
+      : ''
+  }`
+}
+
 export async function childCompletionInput(
   parent: SessionImpl,
   record: ChildTaskRecord,
   outcome: ChildOutcome,
   options: ChildCompletionOptions = {},
-): Promise<{ system: SystemInput; commandId: string; resultSeq: number; handoffOnly?: boolean }> {
+): Promise<{
+  system: SystemInput
+  commandId: string
+  resultSeq: number
+  handoffOnly?: boolean
+  /** The message the model reads when it differs from `system.summary`. */
+  text?: string
+}> {
   const { text, endReason, endSeq, end, stepsUsed } = await childOutcome(parent, record)
   const status =
     outcome === 'failed' && (endReason === 'budget' || endReason === 'max_steps')
@@ -127,6 +157,7 @@ export async function childCompletionInput(
   }
   const binding = await childDispatch(parent, record)
   const result = text.trim()
+  const full = readsResultInNotice(parent)
   const trigger = parent.op()?.meta.triggerSeq
   if (
     outcome === 'completed' &&
@@ -140,6 +171,7 @@ export async function childCompletionInput(
     return {
       ...receipt,
       handoffOnly: true,
+      ...(full ? { text: fullResult(parent, `Child ${record.childKey} (${status}):`, result) } : {}),
       system: {
         source: CHILD_COMPLETION_SOURCE,
         type: CHILD_COMPLETED,
@@ -166,7 +198,7 @@ export async function childCompletionInput(
   const summaryLimit = MAX_SUMMARY_CHARS - batch.suffix.length
   // A parent on the lean tool set has `agent` and no collect tool; every other parent keeps the
   // wording it always had.
-  const collect = parent.currentTools().resolve('agent') === undefined
+  const collect = !full
   const shortfall =
     !result || outcome !== 'completed'
       ? {
@@ -218,7 +250,13 @@ export async function childCompletionInput(
     summary,
     presentation: { kind: 'child-completed', status, label },
   }
-  return { system, ...receipt }
+  return {
+    system,
+    ...receipt,
+    ...(full && result
+      ? { text: fullResult(parent, `${handled}${lead} Result:`, result) + batch.suffix }
+      : {}),
+  }
 }
 
 /** True when `commandId` was already queued either standalone or inside a coalesced `child-batch-completed` item. */
@@ -277,11 +315,11 @@ export async function deliverChildCompletion(
 ): Promise<void> {
   if (parent.closingOrClosed || !isBackgroundChild(parent, record) || (await scopedChild(parent, record)))
     return
-  const { system, commandId, resultSeq } = await childCompletionInput(parent, record, outcome, options)
+  const { system, commandId, resultSeq, text } = await childCompletionInput(parent, record, outcome, options)
   await parent.enqueue(
-    'next-turn',
+    childNoticeTarget(parent),
     {
-      content: [{ type: 'text', text: system.summary }],
+      content: [{ type: 'text', text: text ?? system.summary }],
       system,
       actor: parent.d.actor,
       commandId,

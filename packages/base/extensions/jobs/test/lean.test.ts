@@ -4,7 +4,7 @@ import { expect, it } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createLeanShellTool } from '../../tools-core/src/lean/shell.js'
 import { jobHooks } from '../src/index.js'
-import { createStopTool } from '../src/lean.js'
+import { createStopTool, TASK_TAIL_BYTES, taskTail } from '../src/lean.js'
 import { ShellJobs } from '../src/registry.js'
 
 /** A session whose processes are driven by the test: each one emits and exits on request. */
@@ -142,4 +142,18 @@ it('lists a running background task once before an unattended run ends, naming s
   } finally {
     await jobs.dispose()
   }
+})
+
+it('reports the end of a long output whole lines at a time, and a short output unmarked', () => {
+  const line = 'x'.repeat(99)
+  const output = (count: number) =>
+    ({
+      output: () => ({ stdout: `${Array.from({ length: count }, () => line).join('\n')}\n`, stderr: '' }),
+    }) as never
+  const owner = {} as never
+  expect(taskTail(output(3), owner, 'sh-1')).toBe([line, line, line].join('\n'))
+  const kept = Math.floor(TASK_TAIL_BYTES / 100)
+  const tail = taskTail(output(1000), owner, 'sh-1')
+  expect(tail.startsWith(`[last ${kept} of 1000 lines]\n${line}\n`)).toBe(true)
+  expect(tail.split('\n')).toHaveLength(kept + 1)
 })

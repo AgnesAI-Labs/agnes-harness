@@ -12,6 +12,7 @@ import {
   CHILD_COMPLETION_SOURCE,
   type ChildCompletionOptions,
   childCompletionInput,
+  childNoticeTarget,
   isBackgroundChild,
   scopedChild,
 } from './completion-notice.js'
@@ -173,10 +174,19 @@ async function enqueueBatch(parent: SessionImpl, epoch: AbortSignal, entries: No
     const commandId =
       one?.commandId ?? `child-batch:${sha256Hex(canonicalJson(entries.map((e) => e.commandId).sort()))}`
     let retry: Notice[] = []
+    // A lean parent reads each child's own text; the summary stays what a client shows.
+    const text =
+      one && system === one.system
+        ? (one.text ?? system.summary)
+        : entries.some((entry) => entry.text !== undefined && !entry.omitClosingText)
+          ? entries
+              .map((entry) => (entry.omitClosingText ? undefined : entry.text) ?? childData(entry).summary)
+              .join('\n\n')
+          : system.summary
     await parent.enqueue(
-      'next-turn',
+      childNoticeTarget(parent),
       {
-        content: [{ type: 'text', text: system.summary }],
+        content: [{ type: 'text', text }],
         system,
         commandId,
         signal: epoch,

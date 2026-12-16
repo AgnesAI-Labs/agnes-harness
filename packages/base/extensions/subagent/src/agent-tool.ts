@@ -80,7 +80,7 @@ async function start(deps: SubagentDeps, task: string, ctx: ToolContext): Promis
     content: [
       {
         type: 'text',
-        text: `started child agent ${id}. Its result reaches you after you end your message; do not sleep or poll for it.`,
+        text: `started child agent ${id}. Its result is delivered to you when it ends: keep working, or end your message to wait for it. Do not sleep or poll for it.`,
       },
     ],
     details,
@@ -125,7 +125,7 @@ async function followUp(id: string, task: string, ctx: ToolContext): Promise<Too
         type: 'text',
         text: running
           ? `delivered to ${taskId} (running)`
-          : `resumed ${taskId} with this message. Its result reaches you after you end your message.`,
+          : `resumed ${taskId} with this message. Its result is delivered to you when it ends.`,
       },
     ],
     details,
@@ -138,7 +138,7 @@ export function agentTool(deps: SubagentDeps): ToolDef<typeof parameters> {
   return defineTool({
     name: AGENT_TOOL_NAME,
     description:
-      'Start a child agent on a task. The child runs as a background task with its own context and the same tools except this one. It sees nothing of this conversation, so write the task as a complete brief: the goal, what is already known, and what to return. It works in the same directory as you, so do not give two children overlapping files to change. Its final message reaches you in a new turn after you end your current message, so to wait for a child, end your message; do not sleep or poll. A long final message is shortened, so have the child write long results to a file and report the path. Pass id to send a follow-up to a child you started earlier; a child that has ended resumes with its context intact.',
+      'Start a child agent on a task. The child runs as a background task with its own context and the same tools except this one. It sees nothing of this conversation, so write the task as a complete brief: the goal, what is already known, and what to return. It works in the same directory as you, so do not give two children overlapping files to change. Its final message is delivered to you in full when it ends: before your next step if you are still working, otherwise once you have ended your message. To wait for a child, end your message; do not sleep or poll. Pass id to send a follow-up to a child you started earlier; a child that has ended resumes with its context intact.',
     parameters,
     meta: {
       isReadOnly: false,

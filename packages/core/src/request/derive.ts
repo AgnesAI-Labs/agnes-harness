@@ -573,6 +573,7 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
         input.envelopeCache,
         own(node.seq),
         input.history,
+        input.reminders,
       )
       return input.reminders && isHarnessNote(node) ? asReminder(message) : message
     },
