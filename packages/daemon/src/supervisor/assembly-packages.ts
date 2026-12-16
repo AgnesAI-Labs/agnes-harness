@@ -21,6 +21,18 @@ import { PACKAGE_MANAGER_VERSION } from './workspace-deployments.js'
 
 type Scope = Awaited<ReturnType<typeof resolveDaemonScope>>
 type Platform = ReturnType<ReturnType<typeof createPlatform>['snapshot']>
+/**
+ * AGNES_SKIP_BUNDLED_PLUGINS names bundled plugins a fresh home is started without: a comma
+ * separated list of package ids, such as "@agnes/browser". A headless installation that never
+ * opens a browser saves the unpacking of its runtime on every new home.
+ */
+export function skippedBundledPlugins(env: NodeJS.ProcessEnv): string[] {
+  return (env.AGNES_SKIP_BUNDLED_PLUGINS ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean)
+}
+
 export async function preparePackageRuntime(
   scope: Scope,
   profile: ResolvedProfile,
@@ -59,7 +71,13 @@ export async function preparePackageRuntime(
     const initializePolicy = () => snapshotPolicy(profileDir, profile, '0.0.0')
     const bootDefaultHelpers = bootVerification.bind(initializeDefaultHelpers)
     if (deps.packageAdmin) await initializePolicy()
-    else await bootDefaultHelpers({ profileDir, manager: packageManager, initializePolicy })
+    else
+      await bootDefaultHelpers({
+        profileDir,
+        manager: packageManager,
+        initializePolicy,
+        skip: skippedBundledPlugins(process.env),
+      })
   } catch (error) {
     // Helper inventory can encounter the same damaged lock before policy initialization.
     // Keep the recovery-only admin surface available; never replace or trust the damaged state.

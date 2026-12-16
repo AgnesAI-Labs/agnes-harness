@@ -23,6 +23,11 @@ export async function initializeDefaultHelpers(options: {
   profileDir: string
   manager: PackageManager
   initializePolicy(): Promise<void>
+  /**
+   * Package ids this installation does not want. Each is recorded as offered without being
+   * installed, exactly as if its owner had removed it, so no later start installs it either.
+   */
+  skip?: readonly string[]
 }): Promise<void> {
   await withDefaultHelperState(options.profileDir, async (state, save) => {
     // A committed remove may still need its audit record appended by transaction recovery.
@@ -34,7 +39,8 @@ export async function initializeDefaultHelpers(options: {
     // past offers from a version number: that would hide newly shipped defaults again.
     const offered = new Set(state?.version === 4 ? state.offered : Object.keys(state?.integrity ?? {}))
     for (const helper of DEFAULT_ENABLED_BUNDLED_PACKAGES)
-      if (inventory?.packages.some((pkg) => pkg.id === helper.id)) offered.add(helper.id)
+      if (inventory?.packages.some((pkg) => pkg.id === helper.id) || options.skip?.includes(helper.id))
+        offered.add(helper.id)
     const candidates = DEFAULT_ENABLED_BUNDLED_PACKAGES.filter(
       (helper) => !offered.has(helper.id) && !(helper.freshOnly && (state || inventory)),
     )

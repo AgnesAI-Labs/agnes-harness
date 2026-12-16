@@ -170,6 +170,16 @@ function setup(
   }
   return { root, profileDir, manager, exec, initializePolicy }
 }
+it('leaves a skipped default out, on this start and on later ones without the skip', async () => {
+  const s = setup()
+  await initializeDefaultHelpers({ ...s, skip: ['@agnes/browser'] })
+  const ids = async () => (await s.manager.inventory(s.profileDir)).packages.map((p) => p.id)
+  expect(await ids()).not.toContain('@agnes/browser')
+  expect(await ids()).toContain('@agnes/document-reader')
+  await initializeDefaultHelpers(s)
+  expect(await ids()).not.toContain('@agnes/browser')
+})
+
 it('installs release defaults and their primary entries offline once and preserves disable/remove on subsequent starts', async () => {
   const s = setup()
   await initializeDefaultHelpers(s)
