@@ -27,7 +27,7 @@ it('builds one self-contained runner and a matching immutable manifest', async (
   expect(createHash('sha256').update(bytes).digest('hex')).toBe(manifest.sha256)
   expect(JSON.parse(readFileSync(join(output, HOOKS_RUNNER_MANIFEST), 'utf8'))).toEqual(manifest)
   expect(secondManifest).toEqual(manifest)
-  expect(readFileSync(join(second, HOOKS_RUNNER_ENTRY))).toEqual(bytes)
+  expect(readFileSync(join(second, HOOKS_RUNNER_ENTRY)).equals(bytes)).toBe(true)
   // The builder checks actual esbuild import metadata; Babel parser strings also contain "from".
   // Running the artifact below from a fresh temp tree additionally checks its real bootstrap.
   expect(manifest.node).toEqual({ minimum: '24.10.0', major: 24 })
