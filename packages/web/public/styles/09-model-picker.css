@@ -72,7 +72,7 @@
     align-items: center;
     gap: var(--s8);
     text-align: start;
-    padding-block: var(--s6);
+    padding-block: calc(var(--s12) / 2);
     padding-inline-start: var(--s12);
   }
   .fusion-row-copy {
