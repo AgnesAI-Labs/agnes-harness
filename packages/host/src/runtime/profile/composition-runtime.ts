@@ -245,6 +245,7 @@ export async function createCompositionHost(
             ...(binding.sessionKey ? { session: binding.sessionKey } : {}),
           },
           compositionPin: binding.tree,
+          compositionProfileHash: binding.legacy ? undefined : binding.profile.hash,
           ...(pinned && binding.sessionKey ? { retainedModelBootstrap: true } : {}),
           ...(reason !== 'boot' ? { profileAuthorityPublication: 'retained' as const } : {}),
           ...(target && !pinned

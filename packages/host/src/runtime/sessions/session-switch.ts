@@ -47,6 +47,10 @@ export function assertSandboxUnchanged(
   next: ResolvedPreset,
   target: string,
 ): void {
+  if ((current.name === 'fusion-x') !== (next.view.name === 'fusion-x'))
+    throw new HostError('E_PRESET_UNSUPPORTED', 'switching into or out of fusion-x requires a new session', {
+      detail: { reason: 'fusion-preset-immutable', current: current.name, source: target },
+    })
   const before = resolvePreset(current.name, a.presets, {
     ...a.sessionPresetLimits(),
     ...(current.permission ? { permission: current.permission } : {}),
@@ -78,7 +82,7 @@ export function assertSandboxUnchanged(
  */
 export function validateModelSwitch(
   profile: ResolvedProfile,
-  a: Assembled,
+  a: Pick<Assembled, 'preconfiguredRoutes' | 'provider' | 'modelAdapterCatalog'>,
   sel: {
     slot: string
     route: string

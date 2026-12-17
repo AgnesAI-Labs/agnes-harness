@@ -606,7 +606,8 @@ it('connects a relay through the OpenAI-compatible form: listed or typed models,
   // Every listed model joins a new draft, so each can be picked in a conversation; the first is
   // the default, so saving needs no second pick.
   const listed = (id: string) => ({ id, name: id, contextWindow: 32768, maxTokens: 8192 })
-  h.config.test.mockResolvedValue({ models: [listed('Qwen/Qwen3-32B'), listed('other')], verified: true })
+  const thinkingModel = { ...listed('Qwen/Qwen3-32B'), reasoning: true, thinkingLevelMap: { low: 'low' } }
+  h.config.test.mockResolvedValue({ models: [thinkingModel, listed('other')], verified: true })
   fetchModels()
   await vi.waitFor(() => expect(panel?.textContent).toContain('Qwen/Qwen3-32B'))
   expect(panel?.textContent).not.toContain(zhT('accounts.compatible.error.http404'))
@@ -642,6 +643,13 @@ it('connects a relay through the OpenAI-compatible form: listed or typed models,
   expect(selectAll()).toBeUndefined()
   expect(h.doc.getElementById('config-model-lock')?.hasAttribute('hidden')).toBe(true)
   expect(h.input('config-save').hasAttribute('data-disabled-reason')).toBe(false)
+  h.input('config-thinking').value = 'low'
+  h.doc.getElementById('config-thinking')?.dispatchEvent(new (window as Window).Event('change'))
+  const updated = { ...thinkingModel, thinkingLevelMap: { low: 'low', high: 'high' } }
+  h.config.test.mockResolvedValueOnce({ models: [updated, listed('other')], verified: true })
+  fetchModels()
+  await vi.waitFor(() => expect(h.doc.querySelector('#config-thinking option[value="high"]')).not.toBeNull())
+  expect(h.input('config-thinking').value).toBe('low')
   await h.click('#config-save')
   await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
   const saved = h.config.save.mock.calls.at(-1) as unknown as [Record<string, unknown>]
@@ -650,7 +658,8 @@ it('connects a relay through the OpenAI-compatible form: listed or typed models,
     baseUrl: 'https://api.siliconflow.cn/v1',
     label: zhT('accounts.preset.siliconflow'),
     model: 'Qwen/Qwen3-32B',
-    models: [listed('Qwen/Qwen3-32B'), listed('other')],
+    defaultSettings: { thinking: 'low' },
+    models: [{ ...updated, defaultSettings: { thinking: 'low' } }, listed('other')],
   })
   expect(saved[0]).not.toHaveProperty('apiKey')
   // Choosing it from the provider list (as the first-run guide does) asks for the address in place.
@@ -681,7 +690,17 @@ it('edits a saved OpenAI-compatible account: its models are part of the draft, a
     providerId: 'openai-compatible',
     baseUrl: 'http://relay.example/v1',
     model: 'a',
-    models: [model('a'), model('b')],
+    models: [
+      {
+        ...model('a'),
+        input: ['text', 'image'],
+        inputUserOverride: true,
+        reasoning: true,
+        thinkingLevelMap: { low: 'low' },
+        defaultSettings: { thinking: 'low', contextWindow: 64000 },
+      },
+      model('b'),
+    ],
   }
   const h = await setup([relay], [OPENAI, compatible])
   const discardShown = () => !h.doc.getElementById('config-account-discard')?.hasAttribute('hidden')
@@ -697,22 +716,54 @@ it('edits a saved OpenAI-compatible account: its models are part of the draft, a
   ;(h.doc.getElementById('account-dialog-close') as unknown as HTMLButtonElement).click()
   expect(discardShown()).toBe(true)
   ;(h.doc.getElementById('config-account-keep') as unknown as HTMLButtonElement).click()
+  const levels = () =>
+    [...h.doc.querySelectorAll('#config-thinking option')].map((option) => option.getAttribute('value'))
+  const fetchModels = () =>
+    [...(panel?.querySelectorAll('button') ?? [])]
+      .find((button) => button.textContent === zhT('accounts.compatible.fetch'))
+      ?.click()
+  expect(h.input('config-thinking').value).toBe('low')
   h.config.test.mockResolvedValueOnce({
     verified: true,
-    models: [{ ...model('a'), contextWindow: 1048576 }, model('b')],
+    models: [
+      { ...model('a'), contextWindow: 1048576, reasoning: true, thinkingLevelMap: { high: 'high' } },
+      model('b'),
+    ],
   })
-  ;[...(panel?.querySelectorAll('button') ?? [])]
-    .find((button) => button.textContent === zhT('accounts.compatible.fetch'))
-    ?.click()
-  await vi.waitFor(() => expect(h.config.test).toHaveBeenCalled())
-  await settle()
+  fetchModels()
+  await vi.waitFor(() => expect(levels()).toEqual(['', 'high']))
+  expect(h.input('config-thinking').value).toBe('')
+  expect(h.input('config-context-window').value).toBe('64000')
+  h.input('config-thinking').value = 'high'
+  h.input('config-context-window').value = '32K'
+  h.doc.getElementById('config-thinking')?.dispatchEvent(new (window as Window).Event('change'))
+  // A failed listing cannot revoke a previously confirmed model or its edited defaults.
+  h.config.test.mockResolvedValueOnce({ verified: false, models: [] })
+  fetchModels()
+  await vi.waitFor(() => expect(panel?.querySelector('button[aria-label="Remove a"]')).not.toBeNull())
+  expect(h.input('config-thinking').value).toBe('high')
+  // A successful listing without a makes it manual. Neither the saved low nor the draft high survives.
+  h.config.test.mockResolvedValueOnce({ verified: true, models: [model('b')] })
+  fetchModels()
+  await vi.waitFor(() => expect(levels()).toEqual(['']))
+  expect(h.input('config-model').value).toBe('a')
+  expect(h.input('config-context-window').value).toBe('32000')
   await h.click('#config-save')
   await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
   await vi.waitFor(() =>
     expect(h.doc.querySelector('[data-testid="account-page-edit"] #config-base-url')).toBeNull(),
   )
   const saved = h.config.save.mock.calls.at(-1) as unknown as [Record<string, unknown>]
-  expect(saved[0]).toMatchObject({ models: [{ ...model('a'), contextWindow: 1048576 }] })
+  expect(saved[0].defaultSettings).toEqual({ contextWindow: 32000 })
+  expect(saved[0].models).toEqual([
+    {
+      ...model('a'),
+      contextWindow: 1048576,
+      input: ['text', 'image'],
+      inputUserOverride: true,
+      defaultSettings: { contextWindow: 32000 },
+    },
+  ])
   expect(saved[0]).not.toHaveProperty('modelSelection')
   // A new address saves without a key; the backend decides whether a stored key may follow.
   await h.click('button[aria-label="编辑 relay"]')
@@ -729,6 +780,11 @@ it('edits a saved OpenAI-compatible account: its models are part of the draft, a
   await vi.waitFor(() => expect(h.config.save).toHaveBeenCalledTimes(2))
   const moved = h.config.save.mock.calls.at(-1) as unknown as [Record<string, unknown>]
   expect(moved[0]).toMatchObject({ baseUrl: 'http://moved.example/v1' })
+  expect(moved[0].defaultSettings).toEqual({})
+  expect(moved[0].models).toEqual([
+    { id: 'a', name: 'a' },
+    { id: 'b', name: 'b' },
+  ])
   expect(moved[0]).not.toHaveProperty('apiKey')
   h.controller.close()
 })
@@ -797,9 +853,10 @@ it.each(['openai-compatible', 'deepseek'])(
     const original = compatible ? ['Org/Manual', 'chat'] : ['chat']
     await vi.waitFor(() => expect(options()).toEqual(original))
     const extra = { id: 'extra', name: 'Extra', contextWindow: 32000, maxTokens: 4096 }
+    const discovered = compatible ? { ...extra, reasoning: true, thinkingLevelMap: { low: 'low' } } : extra
     h.config.test.mockResolvedValue({
       verified: true,
-      models: [{ id: 'chat', name: 'Upstream chat' }, extra, { id: 'unused', name: 'Unused' }],
+      models: [{ id: 'chat', name: 'Upstream chat' }, discovered, { id: 'unused', name: 'Unused' }],
     })
     const candidate = (id: string) => `.account-discovery-list input[value="${id}"]`
     const preview = async () => {

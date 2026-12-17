@@ -25,6 +25,7 @@ import { timingMark } from '../timing.js'
 import { parseTimeoutMs, parseTurnCaps, requireTurnCaps, timeLimitCap } from '../turn-caps.js'
 import type { Booted, ParsedArgs } from '../types.js'
 import { resolveAppendSystemPrompt, verifyAppendApplied } from './append-system-prompt.js'
+import { refuseFusionPrimaryModelChange } from './fusion-resume.js'
 import { promptWords, readPromptInput } from './prompt-input.js'
 import {
   cliEventLine,
@@ -189,6 +190,7 @@ async function openSession(
   // showed, because a unit test on either side agreed with itself.
   const resume = await sessionToOpen(booted, p, cwd, breadcrumb)
   if (resume !== undefined) {
+    await refuseFusionPrimaryModelChange(booted.client, resume, p.model)
     try {
       return await booted.client.session.load(resume, {
         cwd,
@@ -210,6 +212,7 @@ async function openSession(
     cwd,
     ...extraDirs,
     ...(p.preset ? { preset: p.preset } : {}),
+    ...(p.bundles ? { bundles: p.bundles } : {}),
     ...(p.permission !== undefined || !p.agent ? { permission: p.permission ?? 'default' } : {}),
     ...(p.loop ? { loop: p.loop } : {}),
     ...(p.agent ? { agent: p.agent } : {}),
