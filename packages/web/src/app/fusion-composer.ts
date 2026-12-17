@@ -9,6 +9,7 @@ import {
   activateFusionOnLiveSession,
   applyRoleChoice,
   applyThinkingChoice,
+  canAutoRestoreDraft,
   canSwitchLiveSession,
   ensureRuntimeCatalog,
   FUSION_PRESET,
@@ -16,17 +17,19 @@ import {
   type FusionModel,
   type FusionPair,
   type FusionPreview,
+  fallbackSingleModel,
   fusionAvailableInCatalog,
   hasCustomChoices,
-  hasExplicitNewDraftUrlParams,
   isInsufficientFusionModels,
   isTurnBusy,
   leaveFusionOnLiveSession,
+  liveRollbackChoices,
   pairRollbackChoices,
   plannerModel,
   previewFusion,
   readFusionMemory,
   readLiveFusionHydration,
+  readLockedFusionPair,
   resolveDefaultBasePreset,
   stageFusion,
   updateFusionOnLiveSession,
@@ -93,15 +96,6 @@ export type FusionView =
       retry(): void
     }
 
-function canAutoRestore(context: Context): boolean {
-  if (!context.draftingNew) return false
-  if (context.draftPreset !== undefined || context.draftBundles.length > 0) return false
-  if (context.draftLoopEdited) return false
-  if (hasExplicitNewDraftUrlParams()) return false
-  const request = context.draftSessionRequest?.()
-  return !(request && 'agent' in request)
-}
-
 /** Per workbench. A preview belongs to one draft and catalog; a confirmed pair belongs to one session. */
 export class FusionComposer {
   private readonly persist: boolean
@@ -128,7 +122,8 @@ export class FusionComposer {
   private request: AbortController | undefined
   private session: { id: string; pair?: LockedPair; loading: boolean } | undefined
   private liveSession: LiveSessionState | undefined
-  private livePending = false
+  private liveMutationSeq = 0
+  private livePendingToken = 0
   active = false
 
   constructor(options?: { persist?: boolean }) {
@@ -157,7 +152,7 @@ export class FusionComposer {
     this.request = undefined
     this.session = undefined
     this.liveSession = undefined
-    this.livePending = false
+    this.livePendingToken = 0
     this.pendingForkId = undefined
     this.fallbackThinkingKey = undefined
     this.basePresetBySession.clear()
@@ -243,14 +238,15 @@ export class FusionComposer {
       context.sessionPending ||
       context.submissions.sending ||
       context.modelChangePending ||
-      this.livePending ||
+      this.livePendingToken !== 0 ||
       isTurnBusy(context) ||
       !canSwitchLiveSession(context, session)
     )
       return false
     const epoch = context.sessionBinding.capture()
     const stillCurrent = () => context.sessionBinding.isCurrent(epoch, session) && !context.sessionPending
-    this.livePending = true
+    const token = ++this.liveMutationSeq
+    this.livePendingToken = token
     context.modelChangePending = true
     changed()
     try {
@@ -259,11 +255,10 @@ export class FusionComposer {
       if (stillCurrent()) context.showError?.(error)
       return false
     } finally {
-      this.livePending = false
-      if (stillCurrent()) {
-        context.modelChangePending = false
-        changed()
-      }
+      const ownsPending = this.livePendingToken === token
+      if (ownsPending) this.livePendingToken = 0
+      if (stillCurrent()) context.modelChangePending = false
+      if (ownsPending || stillCurrent()) changed()
     }
   }
 
@@ -342,8 +337,18 @@ export class FusionComposer {
     fallbackKey: 'plannerThinking' | 'workerThinking' | undefined,
     changed: () => void,
   ): Promise<boolean> {
+    const rollback = liveRollbackChoices(
+      this.liveSession?.id === session.id ? this.liveSession.pair : undefined,
+      this.choices,
+    )
     return this.runLiveMutation(context, session, changed, async (stillCurrent) => {
-      const result = await updateFusionOnLiveSession(session, nextChoices, fallbackKey, stillCurrent)
+      const result = await updateFusionOnLiveSession(
+        session,
+        nextChoices,
+        fallbackKey,
+        rollback,
+        stillCurrent,
+      )
       if (!result) return false
       this.commitLiveFusion(context, session.id, result.pair, result.choices, result.effectiveFromSeq)
       return true
@@ -415,23 +420,13 @@ export class FusionComposer {
     const locked: NonNullable<typeof this.session> = { id: session.id, loading: true }
     this.session = locked
     // Fusion pins the child allowlist in Planner, Worker order. Never recompute a past Auto choice.
-    void session
-      .capabilities()
-      .catch(() => undefined)
-      .then((snapshot) => {
-        if (this.session !== locked) return
-        const [planner, worker] = snapshot?.childModels ?? []
-        if (
-          snapshot?.preset === FUSION_PRESET &&
-          snapshot.childModels.length === 2 &&
-          planner?.enabled &&
-          worker?.enabled
-        )
-          locked.pair = { planner: planner.id, worker: worker.id }
-        // The preset still locks the picker on older hosts or when the read was unavailable.
-        locked.loading = false
-        changed()
-      })
+    void readLockedFusionPair(session).then((pair) => {
+      if (this.session !== locked) return
+      if (pair) locked.pair = pair
+      // The preset still locks the picker on older hosts or when the read was unavailable.
+      locked.loading = false
+      changed()
+    })
   }
 
   private hydrateLiveFusion(context: Context, session: Session, changed: () => void): void {
@@ -501,12 +496,17 @@ export class FusionComposer {
   private syncLiveSession(context: Context, session: Session, isFusion: boolean, changed: () => void): void {
     const row = context.sessionRows.find((entry) => entry.sessionId === session.id)
     if (this.liveSession?.id !== session.id) {
+      this.livePendingToken = 0
       this.request?.abort()
       this.request = undefined
       this.previewSettled = false
       this.fallbackThinkingKey = undefined
       if (isFusion) {
         this.pendingForkId = undefined
+        this.choices = {}
+        this.choicesFromMemory = false
+        this.preview = undefined
+        this.model = undefined
         this.hydrateLiveFusion(context, session, changed)
       } else {
         const saved = readFusionMemory(this.persist)
@@ -538,36 +538,34 @@ export class FusionComposer {
     if (!session || !canSwitchLiveSession(context, session)) {
       this.request?.abort()
       this.request = undefined
-      this.models = undefined
-      this.liveSession = undefined
+      if (!(!session && context.sessionPending && this.liveSession?.id === context.sessionBinding.targetId)) {
+        this.models = undefined
+        this.liveSession = undefined
+      }
       this.active = false
       return this.lockedView(context, changed)
     }
-    this.session = undefined
+    if (this.session?.id !== session.id) this.session = undefined
     const row = context.sessionRows.find((entry) => entry.sessionId === session.id)
+    if (row && row.preset !== FUSION_PRESET && this.liveSession?.id !== session.id) this.session = undefined
     const isFusion =
       row?.preset === FUSION_PRESET ||
       (this.liveSession?.id === session.id && this.liveSession.preset === FUSION_PRESET) ||
+      this.session?.id === session.id ||
       this.pendingForkId === session.id
     this.active = isFusion
     this.syncLiveSession(context, session, isFusion, changed)
+    if (row?.preset === FUSION_PRESET || this.liveSession?.id === session.id) this.session = undefined
 
     const activePair = isFusion
       ? (this.liveSession?.pair ?? this.preview?.selection)
       : this.preview?.selection
     if (isFusion && activePair) this.model = plannerModel(activePair)
-    const loading = Boolean(this.request || this.livePending || this.liveSession?.loading)
+    const loading = Boolean(this.request || this.livePendingToken !== 0 || this.liveSession?.loading)
     const insufficientModels =
       !isFusion &&
       isInsufficientFusionModels(this.preview, context.runtimeModels.length, this.previewSettled, loading)
     if (!isFusion && !activePair && !insufficientModels) return
-    const fallbackSingleModel = (): Pick<ModelPickerOption, 'route' | 'id'> | undefined => {
-      if (activePair) return { route: activePair.planner.route, id: activePair.planner.model }
-      if (context.knownSessionModel)
-        return { route: context.knownSessionModel.route, id: context.knownSessionModel.id }
-      const first = context.runtimeModels[0]
-      return first ? { route: first.route, id: first.id } : undefined
-    }
     return {
       kind: 'draft',
       live: true,
@@ -579,7 +577,7 @@ export class FusionComposer {
       ...(!loading && activePair ? { pair: activePair } : {}),
       toggle: () => {
         if (isFusion) {
-          const target = fallbackSingleModel()
+          const target = fallbackSingleModel(activePair, context.knownSessionModel, context.runtimeModels)
           return target ? this.leaveLive(context, target, changed) : Promise.resolve(false)
         }
         return !this.preview?.selection || loading
@@ -623,7 +621,7 @@ export class FusionComposer {
       return this.liveView(context, changed)
     }
     this.liveSession = undefined
-    this.livePending = false
+    this.livePendingToken = 0
     if (!context.sessionPending) this.session = undefined
     const key = context.pendingSessionKey
     if (this.key !== key) {
@@ -635,12 +633,12 @@ export class FusionComposer {
       this.choices = saved?.choices ? { ...saved.choices } : {}
       this.choicesFromMemory = hasCustomChoices(this.choices)
       this.fallbackThinkingKey = undefined
-      this.restoreActive = Boolean(saved?.active) && canAutoRestore(context)
+      this.restoreActive = Boolean(saved?.active) && canAutoRestoreDraft(context)
       this.previewSettled = false
       this.preview = undefined
       this.models = undefined
     }
-    if (this.restoreActive && !canAutoRestore(context)) this.restoreActive = false
+    if (this.restoreActive && !canAutoRestoreDraft(context)) this.restoreActive = false
     const available = Boolean(
       key &&
         context.connected &&
@@ -693,7 +691,7 @@ export class FusionComposer {
       !this.active &&
       !this.request &&
       this.preview?.selection &&
-      canAutoRestore(context) &&
+      canAutoRestoreDraft(context) &&
       editable()
     ) {
       this.restoreActive = false
@@ -804,7 +802,7 @@ export class FusionComposer {
     this.preview = result
     this.model = result?.selection ? plannerModel(result.selection) : undefined
     if (!result?.selection) this.restoreActive = false
-    else if (this.restoreActive && !this.active && canAutoRestore(context) && editable()) {
+    else if (this.restoreActive && !this.active && canAutoRestoreDraft(context) && editable()) {
       this.restoreActive = false
       enable()
     }

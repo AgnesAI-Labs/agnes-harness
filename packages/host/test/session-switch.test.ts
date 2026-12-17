@@ -223,19 +223,50 @@ describe('validatePresetSwitch', () => {
     const bundleId = `${pkgId}#dynamic-mode`
     const skillName = 'dynamic-guide'
     const skillBody = 'Follow the dynamic mode checklist.'
-    const rawCatalog = parsePackageBundles(pkgId, {
-      'dynamic-mode': {
-        mainSkills: [skillName],
-        profile: { toolPolicy: { eager: true } },
-        presets: {
-          'dynamic-mode': {
-            name: 'dynamic-mode',
-            extends: 'standard',
-            bundles: [bundleId],
+    const rawCatalog = {
+      ...parsePackageBundles(pkgId, {
+        'dynamic-mode': {
+          mainSkills: [skillName],
+          profile: { toolPolicy: { eager: true } },
+          presets: {
+            'dynamic-mode': {
+              name: 'dynamic-mode',
+              extends: 'standard',
+              bundles: [bundleId],
+            },
+            standard: {
+              name: 'standard',
+              disclosure: 'code',
+              bundles: [bundleId],
+            },
+            base: {
+              name: 'base',
+              disclosure: 'code',
+              bundles: [bundleId],
+            },
+            'permission-read-only': {
+              name: 'permission-read-only',
+              bundles: [bundleId],
+            },
+            'colliding-mode': {
+              name: 'colliding-mode',
+              extends: 'standard',
+              bundles: [bundleId],
+            },
           },
         },
-      },
-    })
+        'rival-mode': {
+          profile: { toolPolicy: { eager: true } },
+          presets: {
+            'colliding-mode': {
+              name: 'colliding-mode',
+              extends: 'standard',
+              bundles: [`${pkgId}#rival-mode`],
+            },
+          },
+        },
+      }),
+    }
     const bundleCatalog = {
       ...rawCatalog,
       [bundleId]: {
@@ -260,6 +291,14 @@ describe('validatePresetSwitch', () => {
     })
     unwinds.push(() => host.close())
     expect(host.profile.presets.allowed).toContain('dynamic-mode')
+    expect(host.profile.presets.allowed).not.toContain('colliding-mode')
+    expect(host.profile.presets.allowed).not.toContain('permission-read-only')
+    expect(host.profile.bundlePresets).toBeUndefined()
+    expect(Object.keys(host.profile.switchableBundlePresets ?? {})).toEqual(['dynamic-mode', 'base'])
+    expect(host.presets.standard?.disclosure).toBe('standard')
+    expect(host.presets.standard?.bundles).toBeUndefined()
+    expect(host.presets.base?.bundles).toBeUndefined()
+    expect(host.presets['colliding-mode']).toBeUndefined()
     expect(host.profile.bundles).toBeUndefined()
     expect(host.profile.composition?.toolPolicy?.eager).toBeUndefined()
 
@@ -299,13 +338,13 @@ describe('validatePresetSwitch', () => {
       /changing sandbox permissions requires a new session/,
     )
 
-    // Hot-refreshing the bundle catalog after boot removes disabled switchable presets and admits newly enabled ones.
+    // Hot-refreshing the bundle catalog after boot removes disabled switchable presets and cleans up stale fields.
     host.refreshBundleCatalog?.({
       packages: host.profile.packages,
       presets: { ...host.profile.presets, allowed: ['standard', 'strict-sandbox'] },
-      bundlePresets: {},
-      bundleCatalog: {},
     })
+    expect(host.profile.switchableBundlePresets).toBeUndefined()
+    expect(host.profile.bundleCatalog).toBeUndefined()
     await expect(host.setSessionPreset!(session.key, 'dynamic-mode')).rejects.toThrow(/E_PRESET_UNSUPPORTED/)
 
     const hotBundleId = `${pkgId}#hot-mode`
@@ -318,9 +357,11 @@ describe('validatePresetSwitch', () => {
     host.refreshBundleCatalog?.({
       packages: host.profile.packages,
       presets: { ...host.profile.presets, allowed: ['standard', 'strict-sandbox', 'hot-mode'] },
-      bundlePresets: { 'hot-mode': hotCatalog[hotBundleId]!.document.presets!['hot-mode']! },
+      switchableBundlePresets: { 'hot-mode': hotCatalog[hotBundleId]!.document.presets!['hot-mode']! },
       bundleCatalog: hotCatalog,
     })
+    expect(host.profile.bundlePresets).toBeUndefined()
+    expect(Object.keys(host.profile.switchableBundlePresets ?? {})).toEqual(['hot-mode'])
     await host.setSessionPreset!(session.key, 'hot-mode')
     expect(session.preset.name).toBe('hot-mode')
     expect(session.currentTools().snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)

@@ -795,4 +795,317 @@ describe('Fusion composer', () => {
     render()
     expect(view()).toBeUndefined()
   })
+
+  it('preserves confirmed Fusion pair, workerThinking, and isLocked across open() pending/unlisted transitions and forks', async () => {
+    const { context, binding, controller, enable, draftView, call, view, render } = fixture()
+    const liveCreated = {
+      id: 'opened',
+      setPreset: vi.fn(async () => ({ effectiveFromSeq: 1 })),
+      setModel: vi.fn(async () => ({ effectiveFromSeq: 2 })),
+      capabilities: vi.fn(async () => ({
+        preset: 'fusion-x',
+        childModels: [
+          { id: planner.selector, enabled: true },
+          { id: worker.selector, enabled: true },
+        ],
+      })),
+    } as unknown as Session
+    context.client.session.new = vi.fn(async () => liveCreated) as never
+    context.open = vi.fn(async (id: string) => {
+      // Phase 1 of sessionController.open: sessionPending = true, current = undefined, targetId = id.
+      context.sessionPending = true
+      const { binding: epoch } = binding.begin(id)
+      context.draftingNew = false
+      render()
+      expect(context.current).toBeUndefined()
+      expect(context.fusion.isLocked(id, context.sessionRows)).toBe(true)
+
+      // Phase 2 of sessionController.open: session attached, before context.list() populates sessionRows.
+      binding.attach(epoch, { session: liveCreated })
+      expect(context.sessionRows).toEqual([])
+      expect(context.fusion.isLocked(id, context.sessionRows)).toBe(true)
+      context.sessionPending = false
+      render()
+    }) as never
+
+    await enable()
+    const workerWithThinking = {
+      ...worker,
+      defaultThinking: 'medium' as const,
+      supportedThinking: ['low', 'medium'] as const,
+    }
+    call.mockResolvedValueOnce(
+      Response.json({
+        output: {
+          ...preview,
+          resolvedSelection: { ...pair, worker: workerWithThinking },
+        },
+      }),
+    )
+    draftView().chooseThinking?.('worker', 'medium')
+    await vi.waitFor(() => expect(draftView().loading).toBe(false))
+
+    call.mockImplementationOnce(async (_, init) =>
+      Response.json({
+        operationId: body(init).operationId,
+        state: 'completed',
+        output: {
+          staged: true,
+          resolvedSelection: { ...pair, worker: workerWithThinking },
+        },
+      }),
+    )
+    const callsBeforeOpen = call.mock.calls.length
+    await controller.prepareComposerSession()
+
+    // Still unlisted in sessionRows, yet live Fusion view and workerThinking remain intact without preview flicker.
+    expect(context.sessionRows).toEqual([])
+    expect(context.fusion.isLocked('opened', context.sessionRows)).toBe(true)
+    expect(context.fusion.locked).toBe(false)
+    expect(call.mock.calls.length).toBe(callsBeforeOpen + 1)
+    expect(view()).toMatchObject({
+      kind: 'draft',
+      live: true,
+      active: true,
+      loading: false,
+      choices: { workerThinking: 'medium' },
+      pair: {
+        planner: expect.objectContaining({ selector: planner.selector }),
+        worker: expect.objectContaining({ selector: worker.selector, defaultThinking: 'medium' }),
+      },
+    })
+
+    // Forking a locked-only parent into a switchable child also stays Fusion before sessionRows lists the child.
+    const lockedOnly = fixture()
+    const parentLocked = {
+      id: 'parent-locked',
+      capabilities: async () => ({
+        preset: 'fusion-x',
+        childModels: [
+          { id: planner.selector, enabled: true },
+          { id: worker.selector, enabled: true },
+        ],
+      }),
+    } as unknown as Session
+    lockedOnly.binding.attach(lockedOnly.binding.capture(), { session: parentLocked })
+    lockedOnly.context.draftingNew = false
+    lockedOnly.context.sessionRows = [
+      { sessionId: 'parent-locked', preset: 'fusion-x', createdAt: '', generation: 1, lastSeq: 1 },
+    ]
+    lockedOnly.render()
+    await vi.waitFor(() =>
+      expect(lockedOnly.view()).toMatchObject({
+        kind: 'locked',
+        pair: { planner: planner.selector, worker: worker.selector },
+      }),
+    )
+    lockedOnly.context.fusion.forked('parent-locked', 'child-live', lockedOnly.context.sessionRows)
+    lockedOnly.context.sessionPending = true
+    const { binding: childEpoch } = lockedOnly.binding.begin('child-live')
+    lockedOnly.render()
+    expect(lockedOnly.context.fusion.isLocked('child-live', [])).toBe(true)
+    const childSession = {
+      id: 'child-live',
+      setPreset: vi.fn(async () => ({ effectiveFromSeq: 1 })),
+      setModel: vi.fn(async () => ({ effectiveFromSeq: 2 })),
+      capabilities: vi.fn(async () => ({
+        preset: 'fusion-x',
+        childModels: [
+          { id: planner.selector, enabled: true },
+          { id: worker.selector, enabled: true },
+        ],
+      })),
+    } as unknown as Session
+    lockedOnly.binding.attach(childEpoch, { session: childSession })
+    lockedOnly.context.sessionRows = []
+    lockedOnly.context.sessionPending = false
+    lockedOnly.render()
+    expect(lockedOnly.context.fusion.isLocked('child-live', [])).toBe(true)
+    await vi.waitFor(() =>
+      expect(lockedOnly.view()).toMatchObject({
+        kind: 'draft',
+        live: true,
+        active: true,
+        loading: false,
+      }),
+    )
+  })
+
+  it('guards live mutations with a monotonic token and rolls back staged updates when setModel fails', async () => {
+    const { context, binding, render, view, draftView, call } = fixture()
+    let resolveFirstSetPreset: ((value: { effectiveFromSeq: number }) => void) | undefined
+    let resolveSecondSetPreset: ((value: { effectiveFromSeq: number }) => void) | undefined
+    const sessionA = {
+      id: 'live-a',
+      setPreset: vi.fn(
+        () =>
+          new Promise<{ effectiveFromSeq: number }>((resolve) => {
+            resolveFirstSetPreset = resolve
+          }),
+      ),
+      setModel: vi.fn(async () => ({ effectiveFromSeq: 2 })),
+      capabilities: vi.fn(async () => ({ preset: 'standard', childModels: [] })),
+    } as unknown as Session
+    const sessionB = {
+      id: 'live-b',
+      setPreset: vi.fn(
+        () =>
+          new Promise<{ effectiveFromSeq: number }>((resolve) => {
+            resolveSecondSetPreset = resolve
+          }),
+      ),
+      setModel: vi.fn(async () => ({ effectiveFromSeq: 4 })),
+      capabilities: vi.fn(async () => ({ preset: 'standard', childModels: [] })),
+    } as unknown as Session
+
+    binding.attach(binding.capture(), { session: sessionA })
+    context.draftingNew = false
+    context.sessionRows = [
+      { sessionId: 'live-a', preset: 'standard', createdAt: '', generation: 1, lastSeq: 1 },
+      { sessionId: 'live-b', preset: 'standard', createdAt: '', generation: 1, lastSeq: 1 },
+    ]
+    call.mockImplementation(async (_, init) => {
+      const params = body(init)
+      if (params.service === 'fusion.previewSelection') return Response.json({ output: preview })
+      if (params.input?.clear)
+        return Response.json({
+          operationId: params.operationId,
+          state: 'completed',
+          output: { staged: false, cleared: true },
+        })
+      const chosenPlanner =
+        params.input?.planner === worker.selector
+          ? { ...worker, defaultThinking: params.input?.plannerThinking ?? null }
+          : { ...planner, defaultThinking: params.input?.plannerThinking ?? planner.defaultThinking }
+      const chosenWorker = params.input?.planner === worker.selector ? planner : worker
+      return Response.json({
+        operationId: params.operationId,
+        state: 'completed',
+        output: {
+          staged: true,
+          resolvedSelection: { ...pair, planner: chosenPlanner, worker: chosenWorker },
+        },
+      })
+    })
+
+    render()
+    await vi.waitFor(() => expect(view()).toMatchObject({ kind: 'draft', live: true, active: false }))
+
+    // Start mutation #1 on sessionA, then supersede via draft -> sessionB mutation #2.
+    const firstMutation = Promise.resolve(draftView().toggle())
+    await vi.waitFor(() => expect(resolveFirstSetPreset).toBeTypeOf('function'))
+    expect(draftView().loading).toBe(true)
+
+    // Switch to draft (resets modelChangePending & livePendingToken), then open sessionB and start mutation #2.
+    const { binding: draftEpoch } = binding.begin()
+    void draftEpoch
+    context.draftingNew = true
+    context.modelChangePending = false
+    render()
+
+    const { binding: epochB } = binding.begin('live-b')
+    binding.attach(epochB, { session: sessionB })
+    context.draftingNew = false
+    render()
+    await vi.waitFor(() => expect(draftView().loading).toBe(false))
+
+    const secondMutation = Promise.resolve(draftView().toggle())
+    await vi.waitFor(() => expect(resolveSecondSetPreset).toBeTypeOf('function'))
+    expect(draftView().loading).toBe(true)
+    expect(context.modelChangePending).toBe(true)
+
+    // Completing superseded mutation #1 must NOT clear mutation #2's pending token or modelChangePending.
+    resolveFirstSetPreset?.({ effectiveFromSeq: 1 })
+    await expect(firstMutation).resolves.toBe(false)
+    expect(draftView().loading).toBe(true)
+    expect(context.modelChangePending).toBe(true)
+
+    resolveSecondSetPreset?.({ effectiveFromSeq: 3 })
+    await expect(secondMutation).resolves.toBe(true)
+    expect(draftView().loading).toBe(false)
+    expect(context.modelChangePending).toBe(false)
+    expect(draftView().active).toBe(true)
+
+    // Also verify: if a live mutation settles after session switch (!stillCurrent) while still owning the token, changed() fires.
+    let resolveSlowModel: ((value: { effectiveFromSeq: number }) => void) | undefined
+    ;(sessionB.setModel as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () =>
+        new Promise<{ effectiveFromSeq: number }>((resolve) => {
+          resolveSlowModel = resolve
+        }),
+    )
+    const changedSpy = vi.fn(render)
+    const spyView = context.fusion.view(context, changedSpy)
+    if (spyView?.kind !== 'draft') throw new Error('expected draft view')
+    const detachedMutation = Promise.resolve(spyView.choose('planner', worker.selector))
+    await vi.waitFor(() => expect(resolveSlowModel).toBeTypeOf('function'))
+    binding.begin('elsewhere')
+    const callsBeforeFinish = changedSpy.mock.calls.length
+    resolveSlowModel?.({ effectiveFromSeq: 5 })
+    await expect(detachedMutation).resolves.toBe(false)
+    expect(changedSpy.mock.calls.length).toBeGreaterThan(callsBeforeFinish)
+
+    // Re-attach sessionB in active Fusion and verify updateLivePair rolls back staged choices when setModel throws.
+    ;(sessionB.capabilities as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      preset: 'fusion-x',
+      childModels: [
+        { id: planner.selector, enabled: true },
+        { id: worker.selector, enabled: true },
+      ],
+    })
+    context.knownSessionModel = { route: planner.route, id: planner.model, settings: { thinking: 'high' } }
+    context.modelChangePending = false
+    const { binding: reattached } = binding.begin('live-b')
+    binding.attach(reattached, { session: sessionB })
+    render()
+    await vi.waitFor(() => expect(draftView()).toMatchObject({ active: true, loading: false }))
+    ;(sessionB.setModel as ReturnType<typeof vi.fn>).mockClear()
+    ;(sessionB.setModel as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('setModel failed'))
+    call.mockClear()
+    await expect(draftView().chooseThinking?.('planner', 'xhigh')).resolves.toBe(false)
+    expect(sessionB.setModel).toHaveBeenCalledTimes(1)
+    expect(context.showError).toHaveBeenCalled()
+    expect(draftView().pair?.planner.defaultThinking).toBe('high')
+    expect(body(call.mock.lastCall?.[1])).toEqual({
+      service: 'fusion.stageSelection',
+      operationId: expect.any(String),
+      input: {
+        sessionKey: 'live-b',
+        planner: planner.selector,
+        worker: worker.selector,
+        plannerThinking: 'high',
+        activateNow: true,
+      },
+    })
+
+    // When no prior pair or custom choices exist yet, setModel failure falls back to clearFusion.
+    const sessionC = {
+      id: 'live-c',
+      setPreset: vi.fn(async () => ({ effectiveFromSeq: 1 })),
+      setModel: vi.fn(async () => {
+        throw new Error('setModel failed without prior pair')
+      }),
+      capabilities: vi.fn(async () => undefined),
+    } as unknown as Session
+    context.sessionRows.push({
+      sessionId: 'live-c',
+      preset: 'fusion-x',
+      createdAt: '',
+      generation: 1,
+      lastSeq: 1,
+    })
+    call.mockImplementationOnce(async () => Response.json({ output: { models: [] } }))
+    const { binding: epochC } = binding.begin('live-c')
+    binding.attach(epochC, { session: sessionC })
+    render()
+    await vi.waitFor(() => expect(draftView().loading).toBe(false))
+    call.mockClear()
+    await expect(draftView().chooseThinking?.('planner', 'xhigh')).resolves.toBe(false)
+    expect(sessionC.setModel).toHaveBeenCalledTimes(1)
+    expect(body(call.mock.lastCall?.[1])).toEqual({
+      service: 'fusion.stageSelection',
+      operationId: expect.any(String),
+      input: { sessionKey: 'live-c', clear: true },
+    })
+  })
 })

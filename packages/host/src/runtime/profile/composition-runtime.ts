@@ -3,6 +3,7 @@ import { CoreError } from '@agnes/core'
 import { HostError } from '@agnes/host-common/errors'
 import { resolvePreset } from '@agnes/host-common/presets/resolve'
 import {
+  applyBundleCatalogRefresh,
   loopPatch,
   type ResolvedComposition,
   resolveComposition,
@@ -84,7 +85,10 @@ export async function createCompositionHost(
     ? { ...hostOptions, runtimePluginSources: resolution.read }
     : hostOptions
   const legacyPublication =
-    !profile.composition && !profile.bundlePresets && !Object.keys(profile.bundleCatalog ?? {}).length
+    !profile.composition &&
+    !profile.bundlePresets &&
+    !profile.switchableBundlePresets &&
+    !Object.keys(profile.bundleCatalog ?? {}).length
   const store = new CompositionSessionStore(options.profileDir)
   const configuration = createConfigurationService({
     home: options.homeDir ?? dirname(dirname(options.profileDir)),
@@ -369,7 +373,7 @@ export async function createCompositionHost(
     { ...options, runtimePluginSources: async () => options.runtimePluginSnapshots ?? [] },
     undefined,
   )
-  let displayedBundles = bootProfile.bundleCatalog
+  let displayedBundles: ResolvedProfile['bundleCatalog'] = bootProfile.bundleCatalog
   const initialTree = resolveComposition(
     { ...profile, bundleCatalog: bootProfile.bundleCatalog },
     {
@@ -733,14 +737,8 @@ export async function createCompositionHost(
         return report
       }),
     refreshBundleCatalog: (next) => {
-      modelProfile = {
-        ...modelProfile,
-        packages: next.packages,
-        presets: next.presets,
-        ...(next.bundlePresets ? { bundlePresets: next.bundlePresets } : {}),
-        ...(next.bundleCatalog ? { bundleCatalog: next.bundleCatalog } : {}),
-      }
-      if (next.bundleCatalog) displayedBundles = next.bundleCatalog
+      modelProfile = applyBundleCatalogRefresh(modelProfile, next)
+      displayedBundles = next.bundleCatalog
       for (const { host } of containers.values()) host.refreshBundleCatalog?.(next)
     },
     applyModelProfile: (next) =>

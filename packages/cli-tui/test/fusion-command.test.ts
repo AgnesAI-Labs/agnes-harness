@@ -245,8 +245,8 @@ describe('/fusion command', () => {
       'service:fusion.previewSelection',
       'service:fusion.stageSelection',
       'session:setPreset:fusion-x',
-      'session:setModel',
       'statusBar:setPreset:fusion-x',
+      'session:setModel',
     ])
     expect(stageCalls(h.call)[0]?.[1]).toMatchObject({
       input: { sessionKey: 'cur', activateNow: true },
@@ -294,6 +294,46 @@ describe('/fusion command', () => {
     expect(stageCalls(h.call).at(-1)?.[1]).toMatchObject({
       input: { sessionKey: 'cur', planner: 'auto', worker: 'auto', activateNow: true },
     })
+
+    // If setModel fails while hot-updating an active Fusion session, re-stage the previous live pair.
+    h.events.length = 0
+    h.setModel.mockRejectedValueOnce(new Error('model rejected'))
+    await expect(
+      runSlash(h.app, '/fusion models openai/gpt-5-mini anthropic/claude-opus-4-6'),
+    ).rejects.toThrow('model rejected')
+    expect(stageCalls(h.call).at(-1)?.[1]).toMatchObject({
+      input: {
+        sessionKey: 'cur',
+        planner: 'anthropic/claude-opus-4-6',
+        worker: 'openai/gpt-5-mini',
+        activateNow: true,
+      },
+    })
+
+    h.setModel.mockRejectedValueOnce(new Error('enable update rejected'))
+    await expect(runSlash(h.app, '/fusion on openai/gpt-5-mini anthropic/claude-opus-4-6')).rejects.toThrow(
+      'enable update rejected',
+    )
+    expect(stageCalls(h.call).at(-1)?.[1]).toMatchObject({
+      input: {
+        sessionKey: 'cur',
+        planner: 'anthropic/claude-opus-4-6',
+        worker: 'openai/gpt-5-mini',
+        activateNow: true,
+      },
+    })
+
+    // Entering Fusion when setPreset succeeds and setModel throws updates statusBar and clears staged state.
+    const enteringFail = makeHarness({ preset: 'code' })
+    enteringFail.setModel.mockRejectedValueOnce(new Error('initial planner rejected'))
+    await expect(runSlash(enteringFail.app, '/fusion on')).rejects.toThrow('initial planner rejected')
+    expect(enteringFail.events).toEqual([
+      'service:fusion.previewSelection',
+      'service:fusion.stageSelection',
+      'session:setPreset:fusion-x',
+      'statusBar:setPreset:fusion-x',
+      'service:fusion.stageSelection:clear',
+    ])
   })
 
   it('switches an active Fusion session back to standard on /fusion off and disables future sessions', async () => {
@@ -303,12 +343,18 @@ describe('/fusion command', () => {
     expect(h.newSession.mock.calls[0]?.[0]).toMatchObject({ preset: 'fusion-x' })
     expect(h.newSession.mock.calls[0]?.[0]).not.toHaveProperty('bundles')
 
+    // If setPreset fails on /fusion off, Fusion staged/allowlist state must NOT be cleared first.
+    h.events.length = 0
+    h.setPreset.mockRejectedValueOnce(new Error('leave preset rejected'))
+    await expect(runSlash(h.app, '/fusion off')).rejects.toThrow('leave preset rejected')
+    expect(h.events).toEqual([])
+
     h.events.length = 0
     const off = await runSlash(h.app, '/fusion off')
     expect(off.text).toContain('Fusion is off for this session and new sessions.')
     expect(h.events).toEqual([
-      'service:fusion.stageSelection:clear',
       'session:setPreset:standard',
+      'service:fusion.stageSelection:clear',
       'statusBar:setPreset:standard',
     ])
     expect(stageCalls(h.call).at(-1)?.[1]).toMatchObject({
@@ -332,8 +378,8 @@ describe('/fusion command', () => {
     custom.events.length = 0
     await runSlash(custom.app, '/fusion off')
     expect(custom.events).toEqual([
-      'service:fusion.stageSelection:clear',
       'session:setPreset:code',
+      'service:fusion.stageSelection:clear',
       'statusBar:setPreset:code',
     ])
 
@@ -351,24 +397,41 @@ describe('/fusion command', () => {
     expect(h.events).toEqual([
       'service:fusion.stageSelection',
       'session:setPreset:fusion-x',
-      'session:setModel',
       'statusBar:setPreset:fusion-x',
+      'session:setModel',
     ])
     expect(stageCalls(h.call)[0]?.[1]).toMatchObject({
       input: { sessionKey: 'cur', activateNow: true },
     })
 
+    // If leaving Fusion via /preset <other> fails in setPreset, do not clear Fusion selection or overwrite base preset.
+    h.events.length = 0
+    h.setPreset.mockRejectedValueOnce(new Error('unknown preset'))
+    await expect(runSlash(h.app, '/preset broken')).rejects.toThrow('unknown preset')
+    expect(h.events).toEqual([])
+
     h.events.length = 0
     const out = await runSlash(h.app, '/preset standard')
     expect(out.text).toBe('preset standard from seq 5')
     expect(h.events).toEqual([
-      'service:fusion.stageSelection:clear',
       'session:setPreset:standard',
+      'service:fusion.stageSelection:clear',
       'statusBar:setPreset:standard',
     ])
     expect(stageCalls(h.call).at(-1)?.[1]).toMatchObject({
       input: { sessionKey: 'cur', clear: true },
     })
+
+    // Entering /preset fusion-x when setModel fails updates statusBar and clears staged state.
+    const modelFail = makeHarness()
+    modelFail.setModel.mockRejectedValueOnce(new Error('switch planner failed'))
+    await expect(runSlash(modelFail.app, '/preset fusion-x')).rejects.toThrow('switch planner failed')
+    expect(modelFail.events).toEqual([
+      'service:fusion.stageSelection',
+      'session:setPreset:fusion-x',
+      'statusBar:setPreset:fusion-x',
+      'service:fusion.stageSelection:clear',
+    ])
   })
 
   it('stages before session/new with preset fusion-x (no bundle) and preserves the planner', async () => {

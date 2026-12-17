@@ -1762,6 +1762,7 @@ async function beginNewDraft(
   permissionRefreshPending = false
   initialPermissionPending = undefined
   initialModelPending = undefined
+  modelChangePending = false
   liveApproval?.finish({ unanswered: 'detached' })
   liveApproval = undefined
   renderer.reset()

@@ -6,11 +6,11 @@ import type { AgentSource } from '@agnes/host-common/profile/agent'
 import { agentSelection, validateAgentBundles } from '@agnes/host-common/profile/agent'
 import { canonicalJson, sha256hex } from '@agnes/host-common/profile/canonical'
 import {
+  applyBundleCatalogRefresh,
   collectSwitchableBundlePresets,
   expandBundles,
   loopPatch,
   resolveComposition,
-  sessionBundlePresets,
 } from '@agnes/host-common/profile/composition'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { materializeRoutes, pinPresetModelDefaults } from '@agnes/host-providers/assemble/routes'
@@ -163,37 +163,33 @@ export async function sessionAdmission(
       ].map((source) => source.snapshot.packageId),
     ),
   )
-  const appliedBundleIds = [...(modelProfile.bundles ?? []), ...(modelProfile.adminBundles ?? [])]
-  const appliedBundles = new Set(appliedBundleIds)
-  const appliedPresetNames = new Set(
-    appliedBundleIds.length
-      ? Object.keys(sessionBundlePresets(appliedBundleIds, profile.bundleCatalog ?? {}))
-      : [],
+  const appliedBundles = new Set([...(modelProfile.bundles ?? []), ...(modelProfile.adminBundles ?? [])])
+  const oldSwitchable = new Set(Object.keys(modelProfile.switchableBundlePresets ?? {}))
+  const baseAllowed = modelProfile.presets.allowed.filter(
+    (name) => !oldSwitchable.has(name) || Object.hasOwn(modelProfile.bundlePresets ?? {}, name),
   )
-  const staleSwitchableNames = new Set(
-    Object.keys(modelProfile.bundlePresets ?? {}).filter((name) => !appliedPresetNames.has(name)),
-  )
-  const baseBundlePresets = Object.fromEntries(
-    Object.entries(modelProfile.bundlePresets ?? {}).filter(([name]) => !staleSwitchableNames.has(name)),
-  )
-  const baseAllowed = modelProfile.presets.allowed.filter((name) => !staleSwitchableNames.has(name))
+  const reservedNames = new Set([...baseAllowed, modelProfile.presets.default])
   const liveSwitchable = collectSwitchableBundlePresets(
     nextBundleCatalog,
     nextPackages,
-    baseBundlePresets,
+    modelProfile.bundlePresets,
     appliedBundles,
+    reservedNames,
   )
-  const current = {
-    ...modelProfile,
-    // Empty admin selection has the same authority before and after configuration is persisted.
-    adminBundles: modelProfile.adminBundles ?? [],
+  const refreshed = applyBundleCatalogRefresh(modelProfile, {
     packages: nextPackages,
-    bundleCatalog: nextBundleCatalog,
-    bundlePresets: { ...baseBundlePresets, ...liveSwitchable },
     presets: {
       ...modelProfile.presets,
       allowed: [...new Set([...baseAllowed, ...Object.keys(liveSwitchable)])],
     },
+    bundleCatalog: nextBundleCatalog,
+    ...(Object.keys(liveSwitchable).length ? { switchableBundlePresets: liveSwitchable } : {}),
+  })
+  const current = {
+    ...refreshed,
+    bundleCatalog: nextBundleCatalog,
+    // Empty admin selection has the same authority before and after configuration is persisted.
+    adminBundles: modelProfile.adminBundles ?? [],
   }
   return { current, sources }
 }

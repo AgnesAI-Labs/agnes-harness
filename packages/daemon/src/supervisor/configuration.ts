@@ -1,4 +1,5 @@
 import {
+  applyBundleCatalogRefresh,
   type ConfigurationService,
   canonicalJson,
   hashInput,
@@ -16,15 +17,25 @@ function fixedRuntime(profile: ResolvedProfile): string {
     packages: _packages,
     bundleCatalog: _bundleCatalog,
     bundlePresets: _bundlePresets,
+    switchableBundlePresets,
     compositionSources: _compositionSources,
+    presets,
     composition,
     adminBundles,
     adapters,
     ...rest
   } = profile
   const { secrets: _secrets, ...fixedAdapters } = adapters
+  const switchable = new Set(Object.keys(switchableBundlePresets ?? {}))
   return canonicalJson({
     ...rest,
+    ...(presets === undefined
+      ? {}
+      : {
+          presets: switchable.size
+            ? { ...presets, allowed: presets.allowed.filter((name) => !switchable.has(name)) }
+            : presets,
+        }),
     ...(composition && Object.keys(composition).length ? { composition } : {}),
     ...(adminBundles?.length ? { adminBundles } : {}),
     adapters: fixedAdapters,
@@ -33,10 +44,11 @@ function fixedRuntime(profile: ResolvedProfile): string {
 
 /** Publish only account-owned fields. Package activation owns the running code and bundle choices. */
 function modelProfile(current: ResolvedProfile, desired: ResolvedProfile): ResolvedProfile {
+  const refreshed = applyBundleCatalogRefresh(current, { ...desired, packages: current.packages })
   const { hash: _hash, ...candidate } = {
-    ...current,
+    ...refreshed,
     provider: desired.provider,
-    adapters: { ...current.adapters, secrets: desired.adapters.secrets },
+    adapters: { ...refreshed.adapters, secrets: desired.adapters.secrets },
   }
   return { ...candidate, hash: `sha256-${sha256hex(canonicalJson(hashInput(candidate)))}` }
 }

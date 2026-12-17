@@ -150,7 +150,15 @@ function presetSwitched(state: FusionState, row: ProjectionEvent): FusionState {
   const next: FusionState = {
     ...state,
     role: nextRole,
-    ...(nextRole === 'none' ? { selection: null, selectionError: null } : {}),
+    ...(nextRole === 'none'
+      ? {
+          selection: null,
+          selectionError: null,
+          visibleNudges: [],
+          downshiftCount: 0,
+          highSpawnNotified: false,
+        }
+      : {}),
     step: emptyStep(),
     stepTier: null,
     execution: null,

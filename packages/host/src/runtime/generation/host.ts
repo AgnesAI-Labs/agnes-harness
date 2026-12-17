@@ -1,6 +1,7 @@
 import { resolve as resolvePath } from 'node:path'
 import { providerRestartRequired } from '@agnes/extension-api'
 import { HostError } from '@agnes/host-common/errors'
+import { applyBundleCatalogRefresh } from '@agnes/host-common/profile/composition'
 import { modelProfileDeployment } from '@agnes/host-common/profile/model-compatibility'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { composeExtensionRowTarget } from '@agnes/host-extensions/assemble/ext-rows'
@@ -141,10 +142,7 @@ export async function createRuntimeGenerationHost(
   const idleSince = new Map<Host, number>()
   const idleMs = generationIdleMs(profile.limits)
   let collector: ReturnType<typeof setTimeout> | undefined
-  for (const id of profile.packages
-    .filter((pkg) => Object.values(profile.adapters).includes(pkg.id))
-    .map((pkg) => pkg.id))
-    basePackages.add(id)
+  for (const p of profile.packages) if (Object.values(profile.adapters).includes(p.id)) basePackages.add(p.id)
   // Mutable model routes and credential stores follow applyModelProfile. Deployment identity
   // still pins backend and plugin registries, including their loop/adapter selections.
   const runPlanFor = (profile: ResolvedProfile) =>
@@ -965,9 +963,7 @@ export async function createRuntimeGenerationHost(
       enqueue(async () => {
         if (
           owner(key, true).kernel.get(key) ||
-          (await readLiveCompositionSessions(options.profileDir)).some(
-            (session) => session.sessionKey === key,
-          )
+          (await readLiveCompositionSessions(options.profileDir)).some((s) => s.sessionKey === key)
         )
           throw generationError('E_GENERATION_SESSION_OPEN', 'close the session before migration')
         const pin = store.session(key)
@@ -1112,7 +1108,10 @@ export async function createRuntimeGenerationHost(
     ...(media ? { refreshMediaCredentials: () => enqueue(media.refreshCredentials) } : {}),
     refreshModelCatalog: () => updateModels(),
     applyModelProfile: updateModels,
-    refreshBundleCatalog: (next) => void [...live.values()].map((g) => g.host.refreshBundleCatalog?.(next)),
+    refreshBundleCatalog: (next) => {
+      profile = applyBundleCatalogRefresh(profile, next)
+      for (const g of live.values()) g.host.refreshBundleCatalog?.(next)
+    },
     applyRuntimeTarget: (target) => enqueue(() => publishTarget(target)),
     refreshSkillRow: (fresh) =>
       enqueue(async () => {

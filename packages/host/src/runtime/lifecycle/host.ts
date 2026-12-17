@@ -12,7 +12,12 @@ import { HostError } from '@agnes/host-common/errors'
 import { type ResolvedPreset, resolvePreset } from '@agnes/host-common/presets/resolve'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
 import { canonicalJson, sha256hex } from '@agnes/host-common/profile/canonical'
-import { assertCompositionCompatible, loopPatch } from '@agnes/host-common/profile/composition'
+import {
+  applyBundleCatalogRefresh,
+  assertCompositionCompatible,
+  type BundleCatalogRefresh,
+  loopPatch,
+} from '@agnes/host-common/profile/composition'
 import { withAssemblyIsolation } from '@agnes/host-common/profile/isolation'
 import { modelProfileDeployment } from '@agnes/host-common/profile/model-compatibility'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
@@ -193,9 +198,7 @@ export interface Host extends HostManagement {
   refreshModelCatalog?(): Promise<void | HostPublicationReport>
   applyModelProfile(next: ResolvedProfile): Promise<void | HostPublicationReport>
   /** Refreshes live switchable bundle presets and catalog after a hot plugin publication. */
-  refreshBundleCatalog?(
-    next: Pick<ResolvedProfile, 'packages' | 'presets' | 'bundlePresets' | 'bundleCatalog'>,
-  ): void
+  refreshBundleCatalog?(next: BundleCatalogRefresh): void
   readonly profile: ResolvedProfile
   readonly kernel: Kernel
   /** cli reads it for `agnes models` and for --probe. */
@@ -279,6 +282,7 @@ export async function createHost(profile: ResolvedProfile, opts: HostOptions): P
   if (
     profile.composition ||
     profile.bundlePresets ||
+    profile.switchableBundlePresets ||
     Object.keys(profile.bundleCatalog ?? {}).length > 0 ||
     opts.runtimePluginSources
   )
@@ -423,13 +427,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
     },
     refreshBundleCatalog(next) {
       if (closed) return
-      profile = {
-        ...profile,
-        packages: next.packages,
-        presets: next.presets,
-        ...(next.bundlePresets ? { bundlePresets: next.bundlePresets } : {}),
-        ...(next.bundleCatalog ? { bundleCatalog: next.bundleCatalog } : {}),
-      }
+      profile = applyBundleCatalogRefresh(profile, next)
       a.refreshBundleCatalog(next)
     },
     kernel: a.kernel,
