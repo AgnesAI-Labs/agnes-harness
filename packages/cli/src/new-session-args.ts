@@ -1,11 +1,11 @@
 import { UsageError } from './errors.js'
+import { FUSION_X_PRESET } from './modes/fusion-resume.js'
 import type { ParsedArgs } from './types.js'
 import { takeWorktreeFlag } from './worktree-args.js'
 
 /** Most `--add-dir` directories one session may carry; the daemon enforces the same bound. */
 export const MAX_ADD_DIRS = 8
 
-export const FUSION_X_PRESET = 'fusion-x'
 const FUSION_X_BUNDLE = '@agnes/fusion-x#fusion-x'
 
 /**
