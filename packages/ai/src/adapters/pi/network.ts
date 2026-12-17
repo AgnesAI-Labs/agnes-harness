@@ -138,13 +138,3 @@ export function watchResponse(
     headers: response.headers,
   })
 }
-
-export const observable = new Set([
-  'openai-completions',
-  'openai-responses',
-  'openai-codex-responses',
-  'azure-openai-responses',
-  'anthropic-messages',
-  'mistral-conversations',
-  'pi-messages',
-])

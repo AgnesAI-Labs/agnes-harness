@@ -4,6 +4,9 @@ import type { OutputPosition } from './output-cursor.js'
 import type { PersistentShellName } from './persistent-shell.js'
 
 export interface ShellJobView {
+  incompleteStreams?: Partial<Record<'stdout' | 'stderr', boolean>>
+  /** Per stream, where its preview left out the middle: the index its omission line starts at. */
+  omittedAt?: Partial<Record<'stdout' | 'stderr', number>>
   id: string
   owner: 'human' | 'agent'
   ownerSessionId: string

@@ -320,7 +320,8 @@ export type ChannelTransportStateUpdate = {
 export type ConnectOptions = {
   credentials: Record<string, string>
   signal: AbortSignal
-  onEvent: (event: ChannelEvent) => void
+  /** Await acceptance before acknowledging the event to its source. Rejection leaves it eligible for redelivery. */
+  onEvent: (event: ChannelEvent) => void | Promise<void>
   log: ChannelAdapterLog
   checkpoint?: ChannelCheckpointPort
   receiveGroupQuestions?: boolean

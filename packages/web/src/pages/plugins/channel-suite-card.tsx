@@ -25,6 +25,7 @@ import {
   installSuiteMember,
   type ResolvedChannelSuite,
   type SuiteMemberReview,
+  suiteBaselineMatches,
 } from './channel-suite-model.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
@@ -279,9 +280,14 @@ export function ChannelSuiteCard({
       for (let index = 0; index < selectedMembers.length; index++) {
         const member = selectedMembers[index]
         if (!member || controller.signal.aborted) return
+        const installedBaseline = view.state.installed.find((row) => row.id === member.id)
         const reviewed = await inspectSuiteMember(api, member, controller.signal, t)
         if (controller.signal.aborted) return
-        results[index] = reviewed
+        const activation =
+          installedBaseline?.desired === 'enabled' && reviewed.preview
+            ? view.reviewedUpdateActivation(installedBaseline, reviewed.preview)
+            : undefined
+        results[index] = { ...reviewed, installedBaseline, activation }
         setReviews([...results])
       }
       if (!controller.signal.aborted) setPhase('reviewed')
@@ -314,11 +320,24 @@ export function ChannelSuiteCard({
         const item = next[index]
         if (item?.status !== 'ready' || !item.preview || item.preview.blockers.length > 0) continue
         if (controller.signal.aborted) return
+        const latest = view.state.installed.find((row) => row.id === item.member.id)
+        if (!suiteBaselineMatches(item.installedBaseline, latest)) {
+          next[index] = { ...item, status: 'failed', error: t('market.channelSuite.error.stale') }
+          setReviews([...next])
+          continue
+        }
         next[index] = { ...item, status: 'installing' }
         setReviews([...next])
-        const outcome = await installSuiteMember(api, item.preview, permissions, controller.signal, t, () => {
-          installedAny = true
-        })
+        const outcome = await installSuiteMember(
+          api,
+          { ...item, preview: item.preview },
+          permissions,
+          controller.signal,
+          t,
+          () => {
+            installedAny = true
+          },
+        )
         if (controller.signal.aborted) return
         if (outcome.ok) {
           installedAny = true

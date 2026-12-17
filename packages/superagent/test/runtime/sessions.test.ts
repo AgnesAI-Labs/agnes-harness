@@ -290,6 +290,7 @@ describe('main session and pending inputs', () => {
     session.running = true
     expect(await sessions.state(id)).toEqual({
       running: true,
+      parked: false,
       pending: [{ itemId: 'i1', commandId: 'superagent:a' }, { itemId: 'i2' }],
       jobs: 1,
     })
@@ -297,6 +298,11 @@ describe('main session and pending inputs', () => {
     expect((await sessions.state(id)).pending).toEqual([{ itemId: 'i2' }])
     await sessions.cancel(id)
     expect((await sessions.state(id)).running).toBe(false)
+    // A turn parked on a decision reads as not running, and as parked.
+    session.parked = true
+    expect(await sessions.state(id)).toMatchObject({ running: false, parked: true })
+    await sessions.cancel(id)
+    expect(await sessions.state(id)).toMatchObject({ running: false, parked: false })
   })
 
   it('finds the role of a child session through its key', () => {

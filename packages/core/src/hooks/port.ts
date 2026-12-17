@@ -1,6 +1,8 @@
 import { CoreError } from '@agnes/core-common/types'
+import { acceptHookResult } from '@agnes/core-effects/effects/tool-dispatch'
 import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { inspectJsonData, type JsonValue } from '@agnes/protocol'
+import { checkDelivery } from '../loop/delivery.js'
 import type { HookSnapshot } from '../registry/hooks.js'
 import type { PromptSection } from '../request/contribute.js'
 import type { DeriveOutput } from '../request/derive.js'
@@ -43,10 +45,10 @@ function rejected(): never {
 
 /** One adapter per assembled session. Live state comes from that session, never a shared default. */
 export class SessionHookPort implements HookPort {
-  private discovered: ResourceDiscovery = { resources: [], contributions: [] }
+  private discovered?: ResourceDiscovery | undefined
 
   resources(): ResourceDiscovery['resources'] {
-    return structuredClone(this.discovered.resources)
+    return structuredClone(this.discovered?.resources ?? [])
   }
 
   private turnSnapshot: HookSnapshot | undefined
@@ -63,6 +65,7 @@ export class SessionHookPort implements HookPort {
   ) {}
 
   async sessionStart(p: { reason: 'new' | 'resume'; preset: string; cwd: string }): Promise<void> {
+    this.discovered = undefined
     await this.engine.dispatch('session_start', () => p, {
       ...this.inputs.context(),
       replayed: p.reason === 'resume',
@@ -97,7 +100,7 @@ export class SessionHookPort implements HookPort {
       })
     } finally {
       this.turnSnapshot = undefined
-      this.discovered = { resources: [], contributions: [] }
+      this.discovered = undefined
       this.contextResults = []
     }
   }
@@ -207,13 +210,13 @@ export class SessionHookPort implements HookPort {
     base: PromptSection[],
     refreshOnly = false,
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }> {
+    const registrations = this.snapshot().entries('context')
     const results: CachedContextResult[] = structuredClone(
-      refreshOnly ? this.contextResults : this.discovered.contributions,
+      refreshOnly && registrations.length ? this.contextResults : (this.discovered?.contributions ?? []),
     )
     const refresh = new Set(
       results.filter((entry) => entry.result.refreshOnRequest).map((entry) => entry.hook),
     )
-    const registrations = this.snapshot().entries('context')
     const initial = applyContextResults(base, results)
     let sections = initial.sections
     let additionalContext = initial.additionalContext
@@ -287,6 +290,8 @@ export class SessionHookPort implements HookPort {
       () => ({ ...payload, ...(exposeOriginal ? { originalResult: p.result } : {}), result }),
       this.callContext(signal),
       {
+        resultOwner: p,
+        checkDelivery: () => checkDelivery(p.result),
         snapshot: this.snapshot(),
         accept: (value, _source, pluginRowId) => {
           if (value.reminder && pluginRowId) {
@@ -299,6 +304,7 @@ export class SessionHookPort implements HookPort {
             reminders.set(JSON.stringify(reminder), reminder)
           }
           if (value.result) {
+            acceptHookResult(value.result)
             // Later handlers may inspect originalResult for provenance until a transform masks the source.
             exposeOriginal &&= retainsResultContent(result, value.result) && !value.reminder?.secretRedacted
             result = reconcileStreamPreviews(result, value.result)
@@ -420,6 +426,45 @@ export class SessionHookPort implements HookPort {
     )
     if (outcome.kind === 'rejected') rejected()
     return Object.keys(patch).length ? { patch } : {}
+  }
+
+  freezeContext() {
+    const discovery = this.discovered
+    const snapshot = this.snapshot()
+    const check = () => {
+      if (
+        this.hasRequestTransform() ||
+        this.snapshot() !== snapshot ||
+        this.discovered !== discovery ||
+        (this.inputs.discovery && !discovery)
+      )
+        throw new CoreError('E_BUDGET', 'resource discovery or hook context is not stable')
+    }
+    check()
+    return {
+      check,
+      context: async (base: PromptSection[]) => {
+        check()
+        if (this.hasContextHooks())
+          throw new CoreError('E_BUDGET', 'primary context needs a matching foreground assembly')
+        return applyContextResults(base, discovery?.contributions ?? [])
+      },
+    }
+  }
+
+  hasCompactionInterceptor(): boolean {
+    // The bundled hooks runner observes PreCompact and always returns HOOK_UNHANDLED.
+    return this.snapshot()
+      .entries('before_compact')
+      .some(({ meta }) => meta.trust !== 'builtin' || meta.pluginRowId !== 'ext:agnes/hooks-runner')
+  }
+
+  hasContextHooks(): boolean {
+    return this.snapshot().entries('context').length > 0
+  }
+
+  hasRequestTransform(): boolean {
+    return this.snapshot().entries('before_request').length > 0
   }
 
   async beforeRequest(base: DeriveOutput, slot: string, attempt: number): Promise<DeriveOutput> {

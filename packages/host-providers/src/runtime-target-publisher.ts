@@ -357,7 +357,9 @@ export class RuntimeTargetPublisher<Resources, Overlay = unknown> {
                   const fiber = ordinary.pluginTree.tree.fiber(id)
                   if (fiber?.state !== FiberState.PENDING) return undefined
                   const missing = Object.keys(fiber.inject)
-                    .filter((name) => fiber.ctx.get(name) === undefined)
+                    .filter(
+                      (name) => fiber.inject[name]?.required !== false && fiber.ctx.get(name) === undefined,
+                    )
                     .sort()
                   return `waiting for ${missing.length === 1 ? 'service' : 'services'}: ${missing.join(', ') || 'unknown'}`
                 },

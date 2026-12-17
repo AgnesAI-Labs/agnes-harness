@@ -33,6 +33,7 @@ export async function imageInput(
   session: SessionImpl,
   input: Parameters<NonNullable<ToolContext['session']['imageInput']>>[0],
   signal: AbortSignal,
+  stage?: (bytes: Uint8Array, mime: string) => import('@agnes/protocol').ArtifactRef,
 ): Promise<ToolResult> {
   const abort = () => signal.throwIfAborted()
   abort()
@@ -46,12 +47,15 @@ export async function imageInput(
     if (image.pixels > limits.maxPixels)
       return text('The image exceeds the active model or runtime pixel limits.', true)
     abort()
-    const ref = await session.d.runtime.artifactPut(image.bytes, { mime: image.mime, name: input.name })
+    const ref = stage
+      ? stage(image.bytes, image.mime)
+      : await session.d.runtime.artifactPut(image.bytes, { mime: image.mime, name: input.name })
     verifyImageReceipt(ref, image.bytes, image.mime)
     abort()
-    await session.d.log.append([
-      session.ev(ARTIFACT_REGISTERED_EVENT, { artifact: ref }, { ignorable: true }),
-    ])
+    if (!stage)
+      await session.d.log.append([
+        session.ev(ARTIFACT_REGISTERED_EVENT, { artifact: ref }, { ignorable: true }),
+      ])
     abort()
     return {
       content: [

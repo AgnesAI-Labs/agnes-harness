@@ -1,5 +1,4 @@
-import { type DiagnosticsExportParams, validateAgainst, validateMethod } from '@agnes/protocol'
-import { DiagnosticsExportResult } from '@agnes/protocol/gen/agnes-v1'
+import { type DiagnosticsExportParams, validateMethod } from '@agnes/protocol'
 
 export class DiagnosticsRequestError extends Error {
   constructor(readonly envelope: unknown) {
@@ -24,7 +23,8 @@ export function diagnosticsApi(fetcher: typeof fetch = fetch) {
     return value
   }
   function bundle(value: unknown): import('@agnes/protocol').DiagnosticsExportResult {
-    if (!validateAgainst(DiagnosticsExportResult, value).ok) throw new DiagnosticsRequestError(undefined)
+    if (!validateMethod('_agnes/v1/diagnostics.export', 'result', value).ok)
+      throw new DiagnosticsRequestError(undefined)
     return value as import('@agnes/protocol').DiagnosticsExportResult
   }
   return {

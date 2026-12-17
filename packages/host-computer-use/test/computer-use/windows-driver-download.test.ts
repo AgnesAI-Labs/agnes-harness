@@ -6,6 +6,7 @@ import {
   inspectComputerUseDriverLock,
 } from '../../src/computer-use/driver-lock.js'
 import { downloadLockedWindowsComputerUseDriver } from '../../src/computer-use/windows-driver-download.js'
+import { coldVerification } from './cold-verification-fixture.js'
 
 const inspected = inspectComputerUseDriverLock(lockValue)
 if (!inspected.ok) throw new Error('fixture lock is invalid')
@@ -64,6 +65,23 @@ describe('locked Windows Computer Use download', () => {
       }).then(Array.from),
     ).resolves.toEqual(Array.from(expected))
     expect(calls).toHaveLength(2)
+    calls.length = 0
+    const revoked = await coldVerification((revoke) =>
+      downloadLockedWindowsComputerUseDriver(lock, {
+        transport: async (url) => {
+          calls.push(url)
+          revoke()
+          return {
+            statusCode: 302,
+            location:
+              'https://release-assets.githubusercontent.com/github-production-release-asset/1/locked?sig=x',
+            body: body(),
+          }
+        },
+      }),
+    )
+    expect(revoked).toMatchObject({ phase: 'not_sent' })
+    expect(calls).toHaveLength(1)
     await expect(
       downloadLockedWindowsComputerUseDriver(lock, {
         transport: async () => ({

@@ -7,6 +7,7 @@ import {
   type ChildTaskRecord,
   isTerminalChildState,
 } from '@agnes/core-child-control/child/types'
+import { DEFAULT_CONTEXT_PIPELINE_PINS } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { ChildHandle, ChildrenFactory, ChildStatus } from '@agnes/core-effects/effects/tool-context'
@@ -234,7 +235,13 @@ export class KernelChildren implements ChildrenFactory {
     const guard = await ChildAdmissionGuard.reserve(
       store,
       {
-        ...(opts.role ? { fresh: true } : {}),
+        ...(opts.role
+          ? {
+              fresh: true,
+              // Named roles use their own composition and start without the parent's history.
+              ...(parent.d.log.contextIdentity ? { contextPipeline: DEFAULT_CONTEXT_PIPELINE_PINS } : {}),
+            }
+          : {}),
         childKey,
         parentKey: parent.key,
         boundarySeq,

@@ -26,6 +26,7 @@ export type ConfigurationProfileInputsOptions = {
   agnesVersion: string
   /** Test seam: an explicit lock wins over the profile's own agnes-lock.json. */
   lock?: LockState
+  beforeReadPackageLock?(dataDir: string): Promise<void>
   /** Opt in to the teaching route for an unconfigured, fresh local-dev installation only. */
   demoFallback?: boolean
   /** Host configuration overlay; it never contains a credential value. */
@@ -95,6 +96,9 @@ export async function readConfigurationProfileInputs(
     join(options.workspaceRoot, AGH_DIR, 'profile.local.yaml'),
   )
 
+  let userLayer = mergeConfiguration(profile, user, options.configuration)
+  const configuredDataDir = userLayer?.dataDir ?? defaultDataDir(options.home)
+  if (options.lock === undefined) await options.beforeReadPackageLock?.(configuredDataDir)
   // A supplied lock is a test seam and wins over the profile's lockfile. If no lockfile exists,
   // leave the lock key absent so the resolver sees the same empty-lock fallback as CLI boot.
   const installedLock =
@@ -107,7 +111,6 @@ export async function readConfigurationProfileInputs(
       : undefined
   const lock = options.lock ?? projected?.lock
   const adminBundles = readBundleSelection(profileDir).bundles
-  let userLayer = mergeConfiguration(profile, user, options.configuration)
   const adapterSelected = (layer: Partial<RuntimeProfileManifest> | undefined) =>
     layer?.providers?.['model-adapter'] !== undefined
   if (
@@ -125,7 +128,6 @@ export async function readConfigurationProfileInputs(
     !userLayer?.bundles?.length
   )
     userLayer = { ...userLayer, name: profile, provider: demoProvider() }
-  const configuredDataDir = userLayer?.dataDir ?? defaultDataDir(options.home)
   const dataDir =
     configuredDataDir === '~'
       ? options.home

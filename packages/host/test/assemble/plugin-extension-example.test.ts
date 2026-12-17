@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pluginStateDirectory } from '@agnes/host-extensions/profile/plugin-state'
 import { hashDirectory, type RuntimePluginSnapshot } from '@agnes/package-manager'
 import { buildRuntimeTarget, createPluginRow } from '@agnes/plugin-runtime/host'
 import type { InferenceEvent } from '@agnes/protocol'
@@ -14,6 +15,7 @@ import {
   targetOf as pluginTarget,
   scratch,
   settle,
+  VENDOR,
 } from './plugin-extension-fixture.js'
 
 const EXAMPLE = fileURLToPath(new URL('../../../../examples/packages/hot-tool-plugin', import.meta.url))
@@ -161,6 +163,24 @@ it('preserves request availability through the production ordinary plugin bridge
       await session.close()
     }
   } finally {
+    await host.close()
+  }
+}, 30_000)
+
+it('gives an installed plugin row its private state directory under the profile data directory', async () => {
+  const seen = globalThis as { pluginStateInfo?: import('@agnes/extension-api').ExtensionContext['info'] }
+  const { host, dataDir } = await pluginHost(pluginSource('globalThis.pluginStateInfo = ctx.self.info'))
+  try {
+    await host.applyRuntimeTarget(pluginTarget([pluginRow()]))
+    await settle()
+    const info = seen.pluginStateInfo
+    if (!info) throw new Error('plugin row did not run')
+    const expected = pluginStateDirectory(join(dataDir, 'plugin-state'), info.profileName, VENDOR)
+    expect(existsSync(expected)).toBe(false)
+    expect(info.stateDir).toBe(expected)
+    expect(existsSync(expected)).toBe(true)
+  } finally {
+    delete seen.pluginStateInfo
     await host.close()
   }
 }, 30_000)

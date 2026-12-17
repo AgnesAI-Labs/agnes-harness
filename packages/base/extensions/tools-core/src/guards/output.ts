@@ -66,6 +66,7 @@ export type OutputTruncation = {
 
 export type GuardedOutput = {
   text: string
+  blocks?: ToolResult['content']
   ref?: ArtifactRef
   page?: {
     total_bytes: number
@@ -81,11 +82,18 @@ export type GuardedOutput = {
   truncation?: OutputTruncation
 }
 
+/**
+ * Options for a guarded output. `captureLimitBytes` is set by a producer whose capture stopped at
+ * that many bytes (a job's capture limit), so the notice does not call the stored copy the full output.
+ */
 export type GuardOptions = CaptureScope & {
   mime?: string
   collapse?: boolean
   stderr?: string
   pagedSource?: boolean
+  captureOpen?: boolean
+  captureTailComplete?: boolean
+  captureLimitBytes?: number
 }
 
 // The message in a store-failure note comes from outside this package — an artifact backend can
@@ -335,11 +343,85 @@ const collapseNotice = (ctx: Pick<ToolContext, 'tools'>, ref: ArtifactRef, scope
 
 const lineCount = (text: string): number => (text === '' ? 0 : text.split('\n').length)
 
+// The trusted invocation owns the budget and policy. A source guard can request a bounded
+// view, but receives neither a quarantine handle nor a capability to publish the observation.
+const resultGuard = Symbol.for('agnes.context.resultGuard.v1')
+type SourceGuard = ((
+  content: ToolResult['content'],
+  force?: boolean,
+  transport?: {
+    media?: [string, number][]
+    original?: ToolResult['content']
+    captureOnly?: boolean
+    captureLimitBytes?: number
+    captureOpen?: boolean
+    captureTailComplete?: boolean
+    notice?: string
+  },
+) => Promise<{
+  content: ToolResult['content']
+  cut: boolean
+  omitted?: number
+}>) & { readonly evidenceFields?: readonly string[] }
+export const typedGuard = (ctx: ToolContext) =>
+  (ctx as ToolContext & { [resultGuard]?: SourceGuard })[resultGuard]
+
+async function typedText(guard: SourceGuard, text: string, opts: GuardOptions): Promise<GuardedOutput> {
+  const lines = lineCount(text)
+  const collapsed = opts.collapse ? collapseRepeatedLines(text, new Set(guard.evidenceFields)) : text
+  const result = await guard([{ type: 'text', text: collapsed }], lines > OUTPUT_LIMITS.maxLines, {
+    ...(opts.captureOpen ? { captureOpen: true } : {}),
+    ...(opts.captureLimitBytes === undefined
+      ? {}
+      : {
+          captureLimitBytes: opts.captureLimitBytes,
+          captureTailComplete: opts.captureTailComplete === true,
+        }),
+    ...(collapsed !== text
+      ? { original: [{ type: 'text', text }], notice: '[Repeated output collapsed.]' }
+      : {}),
+  })
+  if (!result.cut && opts.captureLimitBytes === undefined && collapsed === text)
+    return {
+      text: result.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n'),
+      blocks: result.content,
+      truncated: false,
+    }
+  const parts = result.content.flatMap((b) => (b.type === 'text' ? [b.text] : []))
+  const body = parts.join('\n')
+  let head = 0,
+    tail = 0
+  while (head < body.length && body[head] === text[head]) head++
+  while (tail < body.length - head && body[body.length - 1 - tail] === text[text.length - 1 - tail]) tail++
+  return {
+    blocks: result.content,
+    text: body,
+    truncated: true,
+    kept: { head, tail },
+    truncation: {
+      totalBytes: byteLength(text),
+      totalLines: lines,
+      shownBytes: byteLength(text.slice(0, head)) + byteLength(text.slice(text.length - tail)),
+      shownLines: lineCount(text.slice(0, head)) + lineCount(text.slice(text.length - tail)),
+      storedBytes: 0,
+      ...(opts.capture ? { capture: opts.capture } : {}),
+      ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
+      ...(opts.cursorSlice ? { cursorSlice: opts.cursorSlice } : {}),
+    },
+  }
+}
+
 export async function guardOutput(
   ctx: ToolContext,
   text: string,
   opts: GuardOptions = {},
 ): Promise<GuardedOutput> {
+  const guard = typedGuard(ctx)
+  if (guard)
+    return typedText(guard, text, {
+      ...opts,
+      collapse: !!opts.collapse && ctx.collapseRepeatedOutput === true,
+    })
   const original = text
   const scope = captureDescription(opts)
   let collapseRef: ArtifactRef | undefined
@@ -506,6 +588,37 @@ export async function guardOutputSet(
   input: readonly GuardedBlock[],
   opts: { mime?: string } = {},
 ): Promise<GuardedSet> {
+  const guard = typedGuard(ctx)
+  if (guard) {
+    const blocks: ToolResult['content'] = []
+    const original = input.map((block) =>
+      block.kind === 'text' ? { type: 'text' as const, text: block.text } : block.content,
+    )
+    let omitted = 0,
+      physical = 0
+    const media: [string, number][] = []
+    for (const [i, block] of input.entries()) {
+      if (block.kind === 'passthrough') {
+        if (
+          !Number.isSafeInteger(block.bytes) ||
+          block.bytes < 0 ||
+          physical + block.bytes > ctx.outputMaxBytes
+        ) {
+          omitted++
+          continue
+        }
+        physical += block.bytes
+        // The private guard already charges the block's JSON representation.
+        if (block.content.type !== 'text') media.push([block.content.ref.sha256, block.bytes])
+      }
+      blocks.push(original[i]!)
+    }
+    const result = await guard(blocks, omitted > 0, {
+      media,
+      ...(omitted ? { original, notice: `[Omitted ${omitted} media blocks.]` } : {}),
+    })
+    return { blocks: result.content, omitted: omitted + (result.omitted ?? 0) }
+  }
   const blocks: ToolResult['content'] = []
   const callLimit = callOutputLimitBytes(ctx)
   let remaining = callLimit
@@ -584,13 +697,19 @@ export async function guardedResult(
 ): Promise<ToolResult> {
   const g = await guardOutput(ctx, text)
   const block = { type: 'text' as const, text: g.text }
-  return { content: g.ref ? [block, refBlock(g.ref)] : [block], ...withTruncation(structured, g) }
+  return {
+    content: g.blocks ?? (g.ref ? [block, refBlock(g.ref)] : [block]),
+    ...withTruncation(structured, g),
+  }
 }
 
 export type CommandGuardOptions = CaptureScope & {
   stderr?: string
   fields?: Record<string, string | number | boolean | null>
   structured?: Record<string, unknown>
+  captureOpen?: boolean
+  captureTailComplete?: boolean
+  captureLimitBytes?: number
 }
 
 /** Command-only opt-in; file reads and search results remain literal. */
@@ -609,6 +728,9 @@ export async function guardedCommandResult(
     ...(opts.stderr ? { stderr: opts.stderr } : {}),
     capture: opts.capture,
     cursorSlice: opts.cursorSlice,
+    ...(opts.captureOpen ? { captureOpen: true } : {}),
+    captureTailComplete: opts.captureTailComplete === true,
+    ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
   })
   const block = { type: 'text' as const, text: g.text }
   const merged = {
@@ -619,7 +741,7 @@ export async function guardedCommandResult(
   }
   const hasStructured = Object.keys(merged).length > 0
   return {
-    content: g.ref ? [block, refBlock(g.ref)] : [block],
+    content: g.blocks ?? (g.ref ? [block, refBlock(g.ref)] : [block]),
     ...(opts.fields?.providerExecuted === true
       ? {
           providerExecuted: true as const,

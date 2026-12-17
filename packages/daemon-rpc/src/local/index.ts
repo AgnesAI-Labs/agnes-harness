@@ -444,6 +444,9 @@ export function createLocalEndpoint(
     sessionOwnership,
     hasSessionFact: (sessionId: string) =>
       host.kernel.get(sessionId) !== undefined || host.sessionGeneration?.(sessionId) !== undefined,
+    // The store the kernel reads to decide whether opening a key creates or resumes its session.
+    hasSessionLedger: async (sessionId: string) =>
+      (await host.readSessionRows(sessionId, { limit: 1 })).length > 0,
     // An embedded endpoint has no package control plane that could be locked, so only a configured
     // one can say "read-only"; the diagnostics gate below stays closed without it.
     configurationReadOnly: (context: import('@agnes/daemon-foundation/local/endpoint').CallContext) =>

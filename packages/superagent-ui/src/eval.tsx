@@ -195,7 +195,23 @@ function SourcePart({
   const { t, call, notify } = usePanel()
   const policy = source.policy!
   const sync = policy.sync
-  const run = useAction(() => call('POST policy-sync/:id', { id: source.id }), { reload })
+  const run = useAction(
+    async () => {
+      const { added, removed } = await call('POST policy-sync/:id', { id: source.id })
+      const names = (list: typeof added, mark: string) =>
+        list.map((entry) => `${mark}${entry.name ?? entry.id}`)
+      // Say whom the saved list gained and lost; a sync that changed nothing says nothing.
+      if (added.length || removed.length)
+        notify(
+          t('syncChanges', {
+            added: added.length,
+            removed: removed.length,
+            names: [...names(added, '+'), ...names(removed, '−')].join(t('listSeparator')),
+          }),
+        )
+    },
+    { reload },
+  )
   // Syncing saves the Policy block, so require unsaved edits to be saved or discarded first.
   const syncNow = () => {
     if (dirty) notify(t('syncNeedsSave'))

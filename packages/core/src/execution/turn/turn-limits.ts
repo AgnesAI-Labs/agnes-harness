@@ -3,6 +3,7 @@ import { withNoteLanguage } from '../../request/note-language.js'
 import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { turnMaxSteps } from '../../step/step-cap.js'
 import { type TurnTimeLimit, turnTimeLimit } from '../../step/time-limit.js'
+import { liveTurn } from '../../step/turn-view.js'
 import { admittedStep } from './gate.js'
 
 /**
@@ -85,7 +86,8 @@ export function dueLimitNotice(limits: TurnLimits, now: number, previous?: Limit
 }
 
 /** Whether the turn's limit note has reached its last threshold, the wrap-up. */
-export const wrapUpDue = (t: TurnMemory): boolean => notices.get(t)?.level === LIMIT_THRESHOLDS.length
+export const wrapUpDue = (t: TurnMemory): boolean =>
+  notices.get(liveTurn(t))?.level === LIMIT_THRESHOLDS.length
 
 /** `11m30s`, `45s`, `1h05m`: whole seconds, rounded down so the model never hears it has more. */
 export function formatDuration(ms: number): string {
@@ -155,7 +157,7 @@ export function turnLimitSection(
 ): PromptSection | undefined {
   const limits = currentTurnLimits(s, t)
   if (!limits.time && !limits.steps && !limits.credits) return undefined
-  const notice = dueLimitNotice(limits, s.d.clock(), notices.get(t))
+  const notice = dueLimitNotice(limits, s.d.clock(), notices.get(t) ?? notices.get(liveTurn(t)))
   notices.set(t, notice)
   return {
     id: 'core:turn-limits',
@@ -172,17 +174,29 @@ export function turnLimitSection(
 
 /** The measured time is stated to the nearest 10 s: precise enough to plan with, and not noisy. */
 const CLOCK_STEP_MS = 10_000
+/**
+ * Only emit the request-only `[turn time]` tail note once remaining time enters the wrap-up window
+ * (at most 60 s left and at least half of the turn's time limit elapsed, or once the deadline has
+ * passed). Earlier in a timed turn, committed `core:turn-limits` threshold notes already state the
+ * limit and 50%/75%/90% crossings without appending an ephemeral message that invalidates automatic
+ * KV-cache prefix blocks on every step.
+ */
+export const TURN_TIME_WARNING_MS = 60_000
+
+export function shouldEmitTurnTime(limit: TurnTimeLimit, now: number): boolean {
+  const left = limit.deadlineAt - now
+  return left <= 0 || left <= Math.min(TURN_TIME_WARNING_MS, limit.timeLimitMs * 0.5)
+}
 
 /**
  * The turn's measured time for the request being assembled, in a turn with a time limit. The
- * threshold notes above say what remained when a threshold was crossed; between them the model knew
- * the deadline but not the current time, and in one run concluded the limit was reached with minutes
- * left. This text is measured from the clock at each request and sent as a request-only Core note
- * (`[turn time]`): it is never written to the ledger, so a long turn does not pile up one stale
- * figure per request in its history, and no earlier figure stays behind to contradict it. The
- * provider adapter keeps its cache breakpoint on the history before it, so the cached prefix holds.
- * A recovered turn needs nothing rebuilt: the limit comes back from its own ledger row (see
- * `time-limit.ts`) and the next request measures against that deadline again.
+ * threshold notes above say what remained when a threshold was crossed; once remaining time enters
+ * the low-time warning window (`shouldEmitTurnTime`), this text is measured from the clock at each
+ * request and sent as a request-only Core note (`[turn time]`): it is never written to the ledger,
+ * so a long turn does not pile up one stale figure per request in its history, and no earlier
+ * figure stays behind to contradict it. A recovered turn needs nothing rebuilt: the limit comes
+ * back from its own ledger row (see `time-limit.ts`) and the next request measures against that
+ * deadline again.
  */
 export function turnTimeText(limit: TurnTimeLimit, now: number, language?: string): string {
   const left = limit.deadlineAt - now
@@ -201,8 +215,13 @@ export function turnTimeText(limit: TurnTimeLimit, now: number, language?: strin
   )
 }
 
-/** The measured time for the request being assembled, or none when the turn has no time limit. */
+/**
+ * The measured time for the request being assembled, or none when the turn has no time limit or
+ * still has plenty of time left before the low-time warning window.
+ */
 export function turnTimeNote(s: SessionImpl, t: TurnMemory, language?: string): string | undefined {
   const limit = turnTimeLimit(t)
-  return limit ? turnTimeText(limit, s.d.clock(), language) : undefined
+  if (!limit) return undefined
+  const now = s.d.clock()
+  return shouldEmitTurnTime(limit, now) ? turnTimeText(limit, now, language) : undefined
 }

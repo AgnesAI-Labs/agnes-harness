@@ -27,6 +27,8 @@ interface Paged {
   offset?: number
   limit?: number
 }
+/** An entry of a Source's `allowed` list: its id and, when known, its name. */
+type Member = { id: string; name?: string }
 /** Whether a context update was already injected into the main Session or is still pending delivery. */
 type Delivery = 'injected' | 'pending'
 
@@ -58,7 +60,7 @@ export interface Api {
     response: { revision: number; restarting: boolean }
   }
   'GET policy/history': { response: HistoryView }
-  'POST policy-sync/:id': { response: { policy: unknown } }
+  'POST policy-sync/:id': { response: { policy: unknown; added: Member[]; removed: Member[] } }
   'POST setup/check': { response: { restarting: true } }
   'GET models': { response: ModelCatalog }
   'GET prompts': { query?: { revision?: number; offset?: number }; response: PromptsView }

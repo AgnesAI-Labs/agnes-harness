@@ -64,7 +64,7 @@ import { feedbackPorts } from './feedback-ports.js'
 import { registerOwnerInputReview } from './managed-input-review.js'
 import { registerManagedWorkspaceGrants } from './managed-workspace-grants.js'
 import { registerPluginRuntimeIngress } from './plugin-runtime-ingress.js'
-import { activateForkOwnership } from './registry-facade.js'
+import { activateForkBeforeStart, activateForkOwnership } from './registry-facade.js'
 import { detachArchivedSessionChannels, registerSessionMethods } from './session-methods.js'
 import { telemetrySurface } from './telemetry/wire.js'
 import { workspaceDeployments } from './workspace-deployments.js'
@@ -171,6 +171,8 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
   const attached = new Map<string, AttachedFeed>()
   const factRead: (key: string) => ScanRead<import('@agnes/protocol').EventEnvelope> =
     o.sessionFactRead ?? ((key) => (query) => cx.registry.require(key).session.scan(query))
+  // The ledger workers decide create-or-resume by; this read reaches it only under the default persistence.
+  const ledgerRead = o.profile.persistence === undefined ? o.sessionFactRead : undefined
   const cx: AgnesContext = {
     profileFeatures: [...profilePorts.features, ...(effectivePackageAdmin?.service.features ?? [])],
     sessionServices: {
@@ -213,6 +215,12 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
     hasSessionFact: (sessionId: string) =>
       supervisorRegistry.get(sessionId) !== undefined ||
       workspaceCatalog.sessionPath(sessionId) !== undefined,
+    ...(ledgerRead
+      ? {
+          hasSessionLedger: async (sessionId: string) =>
+            (await ledgerRead(sessionId)({ limit: 1 })).length > 0,
+        }
+      : {}),
     configurationReadOnly: (context) =>
       configurationReadOnly(async () =>
         effectivePackageAdmin?.service.call(
@@ -251,6 +259,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
       if (!Number.isSafeInteger(at) || at < 1)
         throw rpcError('SEMANTIC_REJECTED', { reason: 'fork boundary must be a completed turn/end' })
       const ownedChildKey = childKey ?? `agnes:fork:${randomUUID()}`
+      let undoActivation = () => {}
       try {
         if (sessionOwnership.resolve(sessionId)?.principalId !== ownerPrincipal) denyFork()
         if (!sessionOwnership.inherit(sessionId, ownedChildKey, ownerPrincipal, at)) denyFork()
@@ -265,17 +274,25 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
           // The child keeps every directory the parent had; admission checks the union as a whole.
           [...new Set([...(parentBinding.extraRoots ?? []), ...(additionalDirectories ?? [])])],
         )
+        undoActivation = activateForkBeforeStart(
+          sessionOwnership,
+          sessionId,
+          ownedChildKey,
+          ownerPrincipal,
+          at,
+        )
         const created = await supervisorRegistry.fork({
           parent: sessionId,
           at,
           childKey: ownedChildKey,
           binding: childBinding,
-          // The durable fork exists before activation; history replay requires its active owner.
+          // History replay requires the active owner; this confirms it still holds.
           beforeHistoryReplay: (key) => {
             if (!sessionOwnership.activateFork(sessionId, key, ownerPrincipal, at)) denyFork()
           },
           ...(credential === undefined ? {} : { credential }),
         })
+        undoActivation = () => {}
         const entry = await activateForkOwnership(supervisorRegistry, created, () =>
           sessionOwnership.activateFork(sessionId, created.key, ownerPrincipal, at),
         )
@@ -283,6 +300,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
         o.telemetry?.sessionCreated(entry.key, telemetrySurface(ep.conn, entry.key))
         return { result: { sessionId: entry.key } }
       } catch (error) {
+        undoActivation()
         if ((error as { code?: unknown }).code === 'E_LANE_BUSY')
           throw rpcError('SESSION_BUSY', { sessionId, reason: 'fork requires an idle parent' })
         throw error
@@ -351,23 +369,32 @@ function registerSessionEndpoints(
   const isManagedSession = (id: string) =>
     state.managedSessionRecords?.get(id) !== undefined ||
     state.managedSessionRecords?.opening.has(id) === true
-  sessionPrefs.registerSessionPreferences(ep, lister, preferences, {
-    commandQueue: cx.commandQueue,
-    serializeArchiveWithInput: isManagedSession,
-    onArchiving: async (sessionId) => {
-      if (!/^channel:[a-f0-9]{32}$/.test(sessionId)) return false
-      const workspace = workspaceCatalog.sessionPath(sessionId)
-      const worker = await pool.acquireSharedWorker()
-      await worker.command(
-        'channels.detachSession',
-        { sessionId, ...(workspace ? { workspace } : {}) },
-        { timeoutMs: 10_000 },
-      )
-      return true
+  sessionPrefs.registerSessionPreferences(
+    ep,
+    lister,
+    preferences,
+    {
+      commandQueue: cx.commandQueue,
+      serializeArchiveWithInput: isManagedSession,
+      onArchiving: async (sessionId) => {
+        if (!/^channel:[a-f0-9]{32}$/.test(sessionId)) return false
+        const workspace = workspaceCatalog.sessionPath(sessionId)
+        const worker = await pool.acquireSharedWorker()
+        await worker.command(
+          'channels.detachSession',
+          { sessionId, ...(workspace ? { workspace } : {}) },
+          { timeoutMs: 10_000 },
+        )
+        return true
+      },
+      onArchived: detachArchived,
+      onUnarchived: (id) => state.pendingChannelDetaches.remove(id),
     },
-    onArchived: detachArchived,
-    onUnarchived: (id) => state.pendingChannelDetaches.remove(id),
-  })
+    async (key) => {
+      const [start] = await context.factRead(key)({ type: 'session/start', order: 'desc', limit: 1 })
+      return (start?.data as { key?: string } | undefined)?.key === key ? start?.id : undefined
+    },
+  )
   registerSessionMethods(ep, pool, cx, o.sessionViewRead, state.pendingChannelDetaches, {
     isArchived: (id) => preferences.get(id).archived,
   })

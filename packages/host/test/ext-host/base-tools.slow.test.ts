@@ -1357,11 +1357,12 @@ describe('a host assembled from a profile naming @agnes/base', () => {
     // tools-web 1 (web_search waits for a usable search provider), interaction 1, intelligent-ui 5, deliverables 1, media-gen 2, jobs 10, compaction 1,
     // refine 3 (registered; offered only to sessions that run task experience), subagent 12,
     // mcp-search 2, computer-use 1, plugin-creator 6, exit_plan_mode, and the three stable MCP
-    // resource tools, workflow and workflow_status, session-query 6, two goal tools, and the four
-    // schedule reminders, plus the LSP diagnostics tool.
-    expect(host.kernel.tools.size).toBe(75)
+    // resource tools, workflow and workflow_status, session-query 7 (including session_ref_read),
+    // two goal tools, and the four schedule reminders, plus the LSP diagnostics tool.
+    expect(host.kernel.tools.size).toBe(76)
     for (const name of [
       'lsp_diagnostics',
+      'session_ref_read',
       'generate_image',
       'generate_video',
       'memory_recall',

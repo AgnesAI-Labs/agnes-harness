@@ -109,6 +109,35 @@ describe('default durable production artifact projection', () => {
     expect(item.sessionOwnership.activateNew('session-a', 'owner-a')).toBe(true)
     expect(item.sessionOwnership.bindNew('session-b', 'owner-b')).toBe(true)
     expect(item.sessionOwnership.activateNew('session-b', 'owner-b')).toBe(true)
+    const signal = new AbortController().signal
+    const stale = { sessionId: 'session-a', laneId: 'main', ownerId: 'owner-a', artifact: item.artifact }
+    expect(
+      item.artifactAuthority.append(
+        { permission: 'append', sessionId: 'session-a', laneId: 'main', principalId: 'owner-a' },
+        stale,
+      ).ok,
+    ).toBe(true)
+    await item.composed.projection.observe(
+      'session-a',
+      {
+        ...header(item.artifact.sha256),
+        type: 'x/core/artifact.registered',
+        ignorable: true,
+        data: { artifact: { ...item.artifact, sha256: 'f'.repeat(64) } },
+      },
+      signal,
+    )
+    await expect(
+      item.composed.rpc.read(
+        { sessionId: 'session-a', laneId: 'main', artifact: item.artifact },
+        {
+          principalId: 'owner-a',
+          authKind: 'local',
+          sessionId: 'session-a',
+          laneId: 'main',
+        },
+      ),
+    ).resolves.toMatchObject({ ok: false, status: 404 })
     await item.composed.projection.observe(
       'session-a',
       header(item.artifact.sha256),
@@ -186,6 +215,12 @@ describe('default durable production artifact projection', () => {
     const signal = new AbortController().signal
     const sha256 = item.artifact.sha256
     await item.composed.projection.observe(sessionKey, header(sha256), signal)
+    const registration = {
+      ...header(sha256),
+      type: 'x/core/artifact.registered',
+      ignorable: true,
+      data: { artifact: item.artifact },
+    }
     let revoked = false
     let revokeDuringRead = false
     const dispatch = createWorkerRequests(
@@ -193,18 +228,23 @@ describe('default durable production artifact projection', () => {
         o: {
           config: { dataDir: item.dataDir },
           profile: { name: 'p' },
-          sessionFactRead: (key: string) => async () => [
-            {
-              seq: 2,
-              type: 'tool/result',
-              origin: key === sessionKey ? 'tool:present' : 'tool:read',
-              trust: 'trusted',
-              data: {
-                isError: false,
-                content: [{ type: 'resource_link', uri: `artifact://${sha256}`, mimeType: 'image/png' }],
-              },
-            },
-          ],
+          sessionFactRead: (key: string) => async (q: { fromSeq?: number }) =>
+            q.fromSeq !== 2
+              ? [registration]
+              : [
+                  {
+                    seq: 2,
+                    type: 'tool/result',
+                    origin: key === sessionKey ? 'tool:present' : 'tool:read',
+                    trust: 'trusted',
+                    data: {
+                      isError: false,
+                      content: [
+                        { type: 'resource_link', uri: `artifact://${sha256}`, mimeType: 'image/png' },
+                      ],
+                    },
+                  },
+                ],
         },
         ownerHome: item.dataDir,
         resourceControlDirectory: item.dataDir,
@@ -392,7 +432,24 @@ describe('default durable production artifact projection', () => {
         ],
       },
     }
-    const scan = (key: string) => async () => (key === childKey ? [childEvent as never] : [])
+    const registration = {
+      ...childEvent,
+      seq: 10,
+      id: '01J6ZM2Q3R4S5T6V7W8X9Y0Z10',
+      type: 'x/core/artifact.registered',
+      origin: 'system',
+      ignorable: true,
+      data: { artifact: item.artifact },
+    }
+    const scan =
+      (event = childEvent) =>
+      (key: string) =>
+      async (q: { fromSeq?: number; order?: string }) =>
+        key !== childKey
+          ? []
+          : q.order === 'desc' || q.fromSeq === 1
+            ? [registration as never]
+            : [event as never]
     const child = {
       dataDir: item.dataDir,
       maxArtifactBytes: 1_024,
@@ -402,7 +459,7 @@ describe('default durable production artifact projection', () => {
       nodeSeq: 9,
       sha256: item.artifact.sha256,
       signal: new AbortController().signal,
-      sessionFactRead: scan,
+      sessionFactRead: scan(),
       stillAuthorized: () => true,
     }
     await expect(readChildSessionArtifactMedia(child)).resolves.toMatchObject({
@@ -420,7 +477,8 @@ describe('default durable production artifact projection', () => {
       { sessionKey: 'session-b/01CHILD' },
       { lane: 'side' },
       { nodeSeq: 10 },
-      { sessionFactRead: () => async () => [{ ...childEvent, origin: 'tool:present' } as never] },
+      { sessionFactRead: () => async () => [childEvent as never] },
+      { sessionFactRead: scan({ ...childEvent, origin: 'tool:present' }) },
     ]) {
       await expect(readChildSessionArtifactMedia({ ...limited, ...override })).resolves.toBeUndefined()
     }

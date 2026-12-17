@@ -16,6 +16,8 @@ import { decideAttention } from './attention.js'
 import { parseCommand, runCommand } from './commands.js'
 import type { RunnerConfig } from './config.js'
 import { historyRefusalText, shouldAck } from './notices.js'
+import type { Outbound } from './outbound.js'
+import type { RefStore } from './ref-store.js'
 import type { BoundSession, SessionCache } from './session-cache.js'
 
 export { SessionCache } from './session-cache.js'
@@ -31,10 +33,12 @@ type Log = {
 }
 
 type CachePort = Pick<SessionCache, 'get' | 'busy' | 'current' | 'markParticipant' | 'unmarkParticipant'>
+const MAX_CAPACITY_REPLIES = 16
 
 export type InboundDeps = {
   adapter: ChannelAdapter
   claim: { once(kind: string, value: string, expiresAtMs?: number): Promise<boolean> }
+  receipts?: Pick<RefStore, 'inboundReceipt' | 'beginInbound' | 'completeInbound'>
   joinParticipant?: (sessionId: string, credential: ChannelCredential) => Promise<void>
   cache: CachePort
   queueWhileBusy?: boolean
@@ -58,6 +62,7 @@ export type InboundDeps = {
   onHistoryRefused?: (key: string) => void
   canRoute?: (key: string, session?: BoundSession) => boolean
   assertSendable?: () => void
+  sendRetry?: Outbound['sendMessage']
   onSent?: (ref: MessageRef) => void
   signal?: AbortSignal
   maxPendingLanes?: number
@@ -109,14 +114,12 @@ export class Inbound {
   private readonly lanes = new Map<string, Promise<void>>()
   // Keep refusals even after cache eviction: queued/new messages must never reopen that history.
   private readonly refused = new Set<string>()
+  private readonly retryNotices = new Set<Promise<void>>()
 
   constructor(private readonly dependencies: InboundDeps) {}
 
-  handle(event: ChannelEvent): Promise<void> {
-    const intent = this.dependencies.adapter.toSession(event, {
-      tenant: this.dependencies.config.tenant,
-      agent: this.dependencies.config.agent,
-    })
+  handle(event: ChannelEvent, routeStillLive?: () => boolean): Promise<void> {
+    const intent = this.toSession(event)
     if (intent === null || this.paused.has(intent.sessionKey)) return Promise.resolve()
     if (this.refused.has(intent.sessionKey) && !isNewSession(intent)) return Promise.resolve()
 
@@ -128,10 +131,7 @@ export class Inbound {
       this.dependencies.cache.current(intent.sessionKey) === undefined &&
       this.lanes.size + this.refused.size >= maxPendingLanes
     ) {
-      this.safeWarn('channel inbound lane capacity reached; dropping event', {
-        sessionKey: intent.sessionKey,
-      })
-      return Promise.resolve()
+      return this.replyAtCapacity(event, routeStillLive, intent)
     }
     const previous = this.lanes.get(intent.sessionKey) ?? Promise.resolve()
     let current: Promise<void>
@@ -146,6 +146,69 @@ export class Inbound {
       })
     this.lanes.set(intent.sessionKey, current)
     return current
+  }
+
+  async replyAtCapacity(event: ChannelEvent, routeStillLive?: () => boolean, admittedIntent?: InboundIntent) {
+    this.safeWarn(
+      admittedIntent
+        ? 'channel inbound lane capacity reached; dropping event'
+        : 'channel inbound task capacity reached; dropping event',
+      { eventId: event.eventId },
+    )
+    const { adapter, config, sendRetry } = this.dependencies
+    if (
+      !sendRetry ||
+      this.retryNotices.size >= MAX_CAPACITY_REPLIES ||
+      event.kind !== 'message' ||
+      event.groupQuestion ||
+      event.sender.kind === 'bot' ||
+      adapter.renderPassiveReply ||
+      isApprovalText(event.text) ||
+      (config.allowFrom.length > 0 && !config.allowFrom.includes(event.sender.userId))
+    )
+      return
+
+    try {
+      const intent = admittedIntent ?? this.toSession(event)
+      if (!intent) return
+      const attention =
+        adapter.attention?.(event) ?? decideAttention(event, config, intent.kind === 'command')
+      const live = () =>
+        !this.isStopped() &&
+        this.canSendAdapter() &&
+        this.ready(intent.sessionKey) &&
+        this.canRoute(intent.sessionKey) &&
+        (routeStillLive?.() ?? true)
+      if (attention !== 'respond' || !live()) return
+      const notice = Promise.resolve().then(async () => {
+        if (!(await this.claim(intent)) || !live()) return
+        const target = chatTarget(event)
+        await sendRetry(
+          target,
+          {
+            blocks: [{ kind: 'text', markdown: '当前消息处理繁忙，请稍后重新发送。' }],
+            replyTo: { chatId: event.chat.id, messageId: event.messageId, accountId: event.accountId },
+          },
+          `inbound-capacity:${event.accountId}:${event.eventId}`,
+          () => {
+            if (!live()) throw new Error('The channel route changed')
+            return target
+          },
+        )
+      })
+      this.retryNotices.add(notice)
+      try {
+        await notice
+      } finally {
+        this.retryNotices.delete(notice)
+      }
+    } catch {
+      this.safeWarn('channel inbound retry notice delivery failed', { eventId: event.eventId })
+    }
+  }
+
+  pendingRetryNotices(): Iterable<Promise<void>> {
+    return this.retryNotices
   }
 
   async refuseHistory(key: string, target: ChatTarget, error: unknown): Promise<boolean> {
@@ -186,16 +249,24 @@ export class Inbound {
     const possibleApproval =
       !this.dependencies.adapter.renderPassiveReply && event.kind === 'message' && isApprovalText(event.text)
     if (attention !== 'respond' && !possibleApproval) return
+    const command =
+      intent.kind === 'command' && intent.command !== undefined
+        ? parseCommand(`/${intent.command.name} ${intent.command.args.join(' ')}`)
+        : null
+    const receipts = this.dependencies.receipts
+    const receiptKey =
+      receipts &&
+      event.kind === 'message' &&
+      !possibleApproval &&
+      !command &&
+      !this.refused.has(intent.sessionKey)
+        ? JSON.stringify([event.accountId, event.eventId])
+        : undefined
 
-    const claimKey = `${this.dependencies.adapter.manifest.id}:${intent.credential.accountId}:${intent.eventId}`
-    let fresh = false
-    try {
-      fresh = await this.dependencies.claim.once('channel-event', claimKey)
-    } catch {
-      this.safeWarn('channel event claim unavailable; treating event as already processed')
-    }
     if (
-      !fresh ||
+      (receiptKey === undefined
+        ? !(await this.claim(intent))
+        : receipts?.inboundReceipt(receiptKey)?.complete === 1) ||
       !this.canSendAdapter() ||
       this.paused.has(intent.sessionKey) ||
       !this.canRoute(intent.sessionKey)
@@ -277,40 +348,59 @@ export class Inbound {
     await this.joinParticipant(intent.sessionKey, session.id, credential)
     if (!isRouteLive()) return
 
-    if (intent.kind === 'command' && intent.command !== undefined) {
-      const command = parseCommand(`/${intent.command.name} ${intent.command.args.join(' ')}`)
-      if (command !== null) {
-        if (this.dependencies.adapter.renderPassiveReply) return
-        const openNew = this.dependencies.onNewSession
-        const text = await runCommand(command, {
-          session,
-          ...(openNew ? { newSession: () => openNew(intent.sessionKey) } : {}),
-        })
-        if (
-          !this.canSendAdapter() ||
-          this.paused.has(intent.sessionKey) ||
-          !this.canRoute(intent.sessionKey, command.name === 'new' ? undefined : session)
-        )
-          return
-        const ref = await this.dependencies.adapter.send(
-          {
-            chatId: event.chat.id,
-            accountId: event.accountId,
-            ...(event.chat.threadId === undefined ? {} : { threadId: event.chat.threadId }),
-          },
-          { blocks: [{ kind: 'text', markdown: text }], ephemeral: true },
-        )
-        this.dependencies.onSent?.(ref)
+    if (command !== null) {
+      if (this.dependencies.adapter.renderPassiveReply) return
+      const openNew = this.dependencies.onNewSession
+      const text = await runCommand(command, {
+        session,
+        ...(openNew ? { newSession: () => openNew(intent.sessionKey) } : {}),
+      })
+      if (
+        !this.canSendAdapter() ||
+        this.paused.has(intent.sessionKey) ||
+        !this.canRoute(intent.sessionKey, command.name === 'new' ? undefined : session)
+      )
         return
-      }
+      const ref = await this.dependencies.adapter.send(
+        {
+          chatId: event.chat.id,
+          accountId: event.accountId,
+          ...(event.chat.threadId === undefined ? {} : { threadId: event.chat.threadId }),
+        },
+        { blocks: [{ kind: 'text', markdown: text }], ephemeral: true },
+      )
+      this.dependencies.onSent?.(ref)
+      return
     }
 
-    await this.dispatch(session, intent)
+    if (receiptKey !== undefined) {
+      const receipt = receipts?.beginInbound(receiptKey, session.id)
+      if (receipt && (receipt.complete || receipt.sessionId !== session.id)) return
+    }
+    if ((await this.dispatch(session, intent)) && receiptKey !== undefined)
+      receipts?.completeInbound(receiptKey)
   }
 
-  private async dispatch(session: BoundSession, intent: InboundIntent): Promise<void> {
+  private toSession(event: ChannelEvent): InboundIntent | null {
+    return this.dependencies.adapter.toSession(event, {
+      tenant: this.dependencies.config.tenant,
+      agent: this.dependencies.config.agent,
+    })
+  }
+
+  private async claim(intent: InboundIntent): Promise<boolean> {
+    const key = `${this.dependencies.adapter.manifest.id}:${intent.credential.accountId}:${intent.eventId}`
     try {
-      await this.submit(session, intent)
+      return await this.dependencies.claim.once('channel-event', key)
+    } catch {
+      this.safeWarn('channel event claim unavailable; treating event as already processed')
+      return false
+    }
+  }
+
+  private async dispatch(session: BoundSession, intent: InboundIntent): Promise<boolean> {
+    try {
+      return await this.submit(session, intent)
     } catch (error) {
       const reason = attachmentErrorCode(error)
       if (
@@ -321,7 +411,7 @@ export class Inbound {
         throw error
       // A definitive image-admission refusal may degrade to ordinary files. Never retry uncertain
       // submissions, quotas, authorization failures or storage outages under a new command id.
-      await this.submit(session, {
+      return this.submit(session, {
         ...intent,
         messageId: `${intent.messageId}:image-as-file`,
         content: [

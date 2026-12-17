@@ -50,6 +50,8 @@ describe('repo', () => {
       '@agnes/intelligent-ui-contract',
       '@agnes/judgment',
       '@agnes/judgment-ui',
+      '@agnes/knowledge',
+      '@agnes/knowledge-store',
       '@agnes/lexical-search',
       '@agnes/loop-default',
       '@agnes/loop-jev',

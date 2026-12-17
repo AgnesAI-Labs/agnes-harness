@@ -34,6 +34,7 @@ import type { McpRowRuntime } from './mcp-row-runtime.js'
 import { noticeConnectingMcp } from './mcp-turn-notice.js'
 import { selectSessionModel } from './model-selection.js'
 import { deliverBoundSystemInput, isProfileCommand, profileServiceCommand } from './profile-commands.js'
+import { sessionProviderSelections } from './provider-selections.js'
 import { commandReferences } from './references.js'
 import { sessionServiceCommand } from './service-commands.js'
 import { auditSessionHistory } from './session-integrity.js'
@@ -821,10 +822,6 @@ export async function handleServiceCommand(
   switch (cmd.method) {
     case 'ping':
       return { ok: true }
-    case 'configuration.refreshMedia':
-      if (!host?.refreshMediaCredentials) throw new Error('media refresh requires an assembled Host')
-      await host.refreshMediaCredentials()
-      return { ok: true }
     case 'memory.manage': {
       if (!host) throw new Error('memory requires an assembled Host')
       const input = p as import('@agnes/protocol/gen/app-server').AdminMemoryParams
@@ -891,6 +888,8 @@ export async function handleServiceCommand(
       if (!host?.resolveAgent || typeof p.ref !== 'string') throw new Error('agent resolution unavailable')
       return host.resolveAgent(p.ref)
     }
+    case 'session.providerSelections':
+      return sessionProviderSelections(host)
     case 'session.runtime': {
       if (!host?.sessionRuntime) throw new Error('Session runtime requires an assembled Host')
       if (typeof p.sessionId !== 'string') throw new TypeError('invalid session key')

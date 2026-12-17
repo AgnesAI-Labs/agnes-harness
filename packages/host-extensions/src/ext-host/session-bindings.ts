@@ -14,6 +14,7 @@ const REF_KEYS = new Set([
   'step',
   'telemetryConsent',
   'telemetryConsentPendingAudit',
+  'principal',
 ])
 const CONSENTS = new Set(['DISABLED', 'LOCAL', 'ANON', 'FULL'])
 
@@ -38,7 +39,10 @@ function validCanonicalRef(ref: SessionRef, session: SessionImpl): boolean {
     const consent = value('telemetryConsent')
     if (consent !== undefined && !CONSENTS.has(consent as string)) return false
     const pending = value('telemetryConsentPendingAudit')
-    return pending === undefined || typeof pending === 'boolean'
+    if (pending !== undefined && typeof pending !== 'boolean') return false
+    // The session owner is either absent or a real principal; an empty one would name nobody.
+    const principal = value('principal')
+    return principal === undefined || (typeof principal === 'string' && principal !== '')
   } catch {
     return false
   }

@@ -53,6 +53,7 @@ export const HOST_MEMBER_SCOPES = {
   memory: 'session',
   savedParagraphs: 'deployment',
   providers: 'deployment',
+  providerCatalogs: 'deployment',
   seamBindings: 'deployment',
   runtimes: 'deployment',
   lockedPackageMutations: 'deployment',

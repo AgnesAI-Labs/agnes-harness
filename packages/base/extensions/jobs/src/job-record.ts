@@ -33,10 +33,17 @@ export const captureBounds = (job: Job): ShellJobView['capture'] =>
   job.view.kind === 'child' && job.view.truncated
     ? { kind: 'child-transcript', limitCodeUnits: CHILD_OUTPUT_LIMIT }
     : job.capture.bounds()
+/** A stream whose last line has no newline yet may still grow while its job, or what it detached, runs. */
+const incompleteStreams = (view: ShellJobView, text: Pick<ShellJobView, 'stdout' | 'stderr'>) => {
+  const open = view.code === null || view.detachedOutput === true
+  const incomplete = (stream: 'stdout' | 'stderr') => open && !text[stream].endsWith('\n')
+  return { stdout: incomplete('stdout'), stderr: incomplete('stderr') }
+}
 export const copy = (job: Job) => {
   const view = job.capture.preview(job.view)
   const capture = captureBounds(job)
   if (capture) view.capture = capture
+  view.incompleteStreams = incompleteStreams(job.view, view)
   return view
 }
 export const copySummary = (outputLimit?: number) => (job: Job) => {
@@ -63,17 +70,12 @@ export function jobView(kind: ShellJobView['kind'], command: string, cwd: string
 }
 
 export function outputPage(job: Job, cursors: OutputCursors, owner: string, cursor?: string) {
-  const page = cursors.read(
-    owner,
-    job.view.id,
-    job.position,
-    job.capture.tail(job.view, 'stdout'),
-    job.capture.tail(job.view, 'stderr'),
-    cursor,
-  )
+  const tail = { stdout: job.capture.tail(job.view, 'stdout'), stderr: job.capture.tail(job.view, 'stderr') }
+  const page = cursors.read(owner, job.view.id, job.position, tail.stdout, tail.stderr, cursor)
   const capture = captureBounds(job)
   return {
     ...job.view,
+    incompleteStreams: incompleteStreams(job.view, tail),
     startedAt: job.startedAt,
     ...page,
     capture,

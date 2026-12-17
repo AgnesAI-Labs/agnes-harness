@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
+import { constants, existsSync } from 'node:fs'
 import { open, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -13,6 +13,7 @@ import {
   verifyRootsUnderLedgerLock,
 } from './artifact-ref-index.js'
 import { readPrivateMarker, validatePrivateMarkerDirectory } from './computer-use-marker.js'
+import { CONTEXT_SPILL_DATABASE, collectContextSpills } from './context-spill.js'
 import { withComputerUseArtifactMutation } from './private-artifact-store.js'
 
 const GRACE_MS = 24 * 60 * 60 * 1000
@@ -112,11 +113,20 @@ export function createStoredObjectGc(input: {
 }) {
   return createArtifactGcScheduler(
     async () => {
+      if (existsSync(join(input.dataDir, 'artifacts', CONTEXT_SPILL_DATABASE))) {
+        const path = join(input.dataDir, 'sessions.db')
+        if (!existsSync(path)) throw new Error('Artifact ledger roots are unavailable')
+        const ledger = new DatabaseSync(path)
+        try {
+          await collectContextSpills(input.dataDir, ledger)
+        } finally {
+          ledger.close()
+        }
+      }
       await withComputerUseArtifactMutation(input.dataDir, async () => {
         const candidates = await scanStoredObjects(input.dataDir, Date.now())
         if (!candidates.length) return
         // No database means no proof of absence. Opening a missing ledger must never create one.
-        const { existsSync } = await import('node:fs')
         const ledgerPath = join(input.dataDir, 'sessions.db')
         if (!existsSync(ledgerPath)) throw new Error('Artifact ledger roots are unavailable')
         const ledger = new DatabaseSync(ledgerPath)

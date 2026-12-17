@@ -1,3 +1,4 @@
+import { withDriverPreparation } from './dispatch-authorization.js'
 import {
   type ComputerUseDriverOperationOutcome,
   createComputerUseDriverOperationRuntime,
@@ -74,7 +75,9 @@ export function createLazyComputerUseRuntime(input: {
       task.phase('installing')
       try {
         attempt.abort.signal.throwIfAborted()
-        const candidate = await input.initialize(attempt.abort.signal)
+        const candidate = await withDriverPreparation(attempt.abort.signal, () =>
+          input.initialize(attempt.abort.signal),
+        )
         if (closed || attempt.abort.signal.aborted) {
           await candidate.dispose()
           throw new DOMException('Computer Use preparation cancelled', 'AbortError')

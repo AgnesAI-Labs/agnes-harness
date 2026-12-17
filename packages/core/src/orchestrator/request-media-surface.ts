@@ -61,6 +61,7 @@ type ImageReference = Readonly<{
   blockIndex: number
   artifactUri: `artifact://${string}`
   sha256: string
+  size?: number
   sourceTool: string
   sourceEventDigest: string
 }>
@@ -142,6 +143,11 @@ function surfaceLimits(input: RequestMediaSurfaceLimits): RequestMediaSurfaceLim
     maxCandidateBytes: positive(input.maxCandidateBytes, 'maxCandidateBytes'),
     maxCandidatePixels: positive(input.maxCandidatePixels, 'maxCandidatePixels'),
   })
+}
+function imageSize(event: Event, sha: string) {
+  const refs = (event.data as { artifactRefs?: { sha256: string; size: number }[] }).artifactRefs
+  const ref = refs?.find((r) => r.sha256 === sha)
+  return ref ? { size: ref.size } : {}
 }
 type LedgerIndex = Readonly<{ bySeq: ReadonlyMap<number, Event> }>
 
@@ -230,6 +236,7 @@ function snapshotReferences(
           declared: classifyToolImageRef(block),
           artifactUri: block.uri as `artifact://${string}`,
           sha256: match[1] as string,
+          ...imageSize(node.event, match[1]!),
           sourceTool,
           sourceEventDigest: sha256Hex(canonicalJson(ledgerEvent)),
         }),
@@ -340,6 +347,7 @@ function scanNewestSegment(
           declared: classifyToolImageRef(block),
           artifactUri: block.uri as `artifact://${string}`,
           sha256: match[1] as string,
+          ...imageSize(node.event, match[1]!),
         }),
       )
     }

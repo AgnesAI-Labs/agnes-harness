@@ -4,8 +4,8 @@ import type { ResourceAdminApi } from './api.js'
 import { sandboxProfileOf } from './mcp-form.js'
 
 export async function readMcpTools(api: ResourceAdminApi, id: string, cursor?: string) {
-  const { items, nextCursor } = await api.mcpTools(id, cursor)
-  return { items, nextCursor }
+  const { items, nextCursor, catalogRevision } = await api.mcpTools(id, cursor)
+  return { items, nextCursor, revision: catalogRevision }
 }
 
 export async function readMcpStatus(

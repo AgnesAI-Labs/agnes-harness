@@ -35,6 +35,8 @@ type Options = {
   /** Trusted Node executable, supplied explicitly; never substitute the CLI's SEA executable. */
   nodeExecutable: string
   signal?: AbortSignal
+  /** Revalidate invocation authority before broker spawn, target creation and target resume. */
+  checkLaunch?: () => void
   startupTimeoutMs?: number
   pty?: { columns: number; rows: number }
   /** Extra parsing only for a known batch wrapper forwarding %* to a native program. */
@@ -192,6 +194,7 @@ export function startWindowsJobProcess(argv: string[], options: Options): Promis
     }
     let broker: ChildProcessWithoutNullStreams
     try {
+      options.checkLaunch?.()
       broker = spawn(options.nodeExecutable, [brokerPath], {
         cwd: dirname(brokerPath),
         env: bootstrapEnv,
@@ -292,6 +295,7 @@ export function startWindowsJobProcess(argv: string[], options: Options): Promis
           if (pid === undefined || identity === null)
             throw error('E_PROCESS_EXITED', 'Process gate exited before assignment')
           job.assign(pid, identity)
+          options.checkLaunch?.()
           released = true
           broker.send(
             {
@@ -321,6 +325,7 @@ export function startWindowsJobProcess(argv: string[], options: Options): Promis
           if (!job.contains?.(created, message.start)) job.assign(created, message.start)
           if (!job.contains?.(created, message.start))
             throw error('E_JOB_MEMBERSHIP', 'Windows process is outside its Job')
+          options.checkLaunch?.()
           broker.send({ type: 'resume' }, (cause) => {
             if (cause) fail(cause)
           })

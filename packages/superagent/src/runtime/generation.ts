@@ -5,8 +5,8 @@
  */
 import type { BundledAppGrant } from '@agnes/extension-api'
 import type { Store } from '../app/store.js'
-import { UserError } from '../core/index.js'
 import { type Deployment, type Machine, type Probe, resolveDeployment, workerProbe } from '../deployment.js'
+import { ticketHead } from '../sources/github-pull.js'
 import { createRuntimeParts, createSuperagentApp, type Log, type SuperagentApp } from './app.js'
 import { verifyDirectory, writeEnvironment } from './environment.js'
 import { claimHookState, type HookStateCell, type HookStateHolder } from './hook-state.js'
@@ -77,7 +77,8 @@ export function composeGeneration(input: GenerationInput): Generation {
     log,
     environment: ticketVariables,
     verify: (dir) => verifyDirectory(dir),
-    instructions: (ticket, dir) => writeTicketInstructions(dir, ticket, ticketVariables(ticket)),
+    instructions: (ticket, dir) =>
+      writeTicketInstructions(dir, ticket, ticketVariables(ticket), ticketHead(ticket, store.threads.get)),
     workerPrompt: (_ticket, dir) => workerSystemPromptAppend(dir),
   })
   const built = createSuperagentApp({
@@ -204,11 +205,8 @@ function panelParts(
     workerSessionId: (ticketId) => registry.id({ kind: 'worker', ticketId }),
     ticketEnvironment: (ticket) => parts.ticketEnvironment(ticket),
     checkSetup() {
-      const current = lifecycle()
-      // As the setup check always did: nothing to check once everything is set up.
-      if (current?.status().state === 'running' && !parts.setupProblem() && !parts.feishuProblem())
-        throw new UserError('setupComplete')
-      current?.recheck()
+      // A running Superagent is checked again too: its agent's CLI may act as another account now.
+      lifecycle()?.recheck()
     },
     requestPass: () => parts.passes.request(),
     async models() {

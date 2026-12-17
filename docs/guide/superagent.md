@@ -369,7 +369,7 @@ again after you fixed something outside the panel.
 | Problem | Fix |
 | --- | --- |
 | `The GitHub Source names no repository.` | Open **Settings → Source**, enter the repository (`owner/name`) and the agent's GitHub CLI on the GitHub card, and save; setup goes on without a restart |
-| The panel says it cannot connect to Superagent, and its calls return `CAPABILITY_DENIED` | Install from the marketplace; a local-path install has no privileged grant. A folder path installs a `local-source` package, which never receives the bundled-app grant Superagent runs with; this is intended. Uninstall it, then install from **Plugins → Marketplace** or with `agh plugins add file:./bundled-plugins/superagent` |
+| `agh plugins add` refuses Superagent from a folder path, or an installed copy shows the blocker `bundled-origin-required` | Superagent runs only from the copy provided with AGH; a copy from any other source never receives the bundled-app grant it runs with, so review refuses it. Uninstall the other copy, then install from **Plugins → Marketplace** or with `agh plugins add file:./bundled-plugins/superagent` |
 | `agh package add @agnes/superagent` is refused | A package name is not a source. Install from the marketplace, or with `agh plugins add file:./bundled-plugins/superagent` |
 | The first `agh serve` refuses the home with `E_HOME_VERSION` | Something was created under the fresh `AGH_HOME` before its first start, such as a log file. Remove it, start again, and write the log outside the home |
 | `git would sign in to github.com with …/.netrc, not with the agent's GitHub CLI` | Remove the file's `machine github.com` or `default` entry, or run the service as a user without one; then select **Check again** |

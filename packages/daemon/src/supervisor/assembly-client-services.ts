@@ -5,7 +5,7 @@ import { runQueued } from '@agnes/daemon-rpc/local/command-queue'
 import { createFollowUpRunner } from '@agnes/daemon-rpc/local/follow-up-runner'
 import type { AgnesContext } from '@agnes/daemon-rpc/local/methods/agnes'
 import { createPlanCommands } from '@agnes/daemon-rpc/local/plan-commands'
-import type { Host } from '@agnes/host'
+import { type createSqliteStorage, type Host, openHistoryAuditView } from '@agnes/host'
 import { type ApprovalDecideParams, rpcError, type UiActionParams, validateMethod } from '@agnes/protocol'
 import type { DispatchState } from './assembly-client-dispatch.js'
 import type { AssemblyLifetime } from './assembly-lifetime.js'
@@ -60,6 +60,23 @@ function wakeIdleSession<T extends { inflight: unknown }>(
   }
 }
 
+function attachedActorResolver(
+  o: AssemblyBase['o'],
+  registry: WorkersState['registry'],
+): NonNullable<AgnesContext['resolveActor']> {
+  return (
+    o.ports?.resolveActor ??
+    (async (credential, surface, sessionId) => {
+      if (!sessionId)
+        throw rpcError('CAPABILITY_DENIED', {
+          method: 'resolveActor',
+          reason: 'session identity context unavailable',
+        })
+      return registry.require(sessionId).session.resolveActor(credential, surface)
+    })
+  )
+}
+
 function createChannelGroupQuestion({
   sessionOwnership,
   preferences,
@@ -96,6 +113,7 @@ function createChannelGroupQuestion({
 export function openClientServices(
   state: AssemblyBase & StoresState & WorkersState & DispatchState & RuntimeState & SessionsState,
   lifetime: AssemblyLifetime,
+  historyStorage?: ReturnType<typeof createSqliteStorage>,
 ) {
   const {
     o,
@@ -120,16 +138,7 @@ export function openClientServices(
     ownerInputHolder,
     preferences,
   } = state
-  const resolveActor: NonNullable<AgnesContext['resolveActor']> =
-    o.ports?.resolveActor ??
-    (async (credential, surface, sessionId) => {
-      if (!sessionId)
-        throw rpcError('CAPABILITY_DENIED', {
-          method: 'resolveActor',
-          reason: 'session identity context unavailable',
-        })
-      return registry.require(sessionId).session.resolveActor(credential, surface)
-    })
+  const resolveActor = attachedActorResolver(o, registry)
   const resolveNewSessionActor = newSessionActorResolver(o.profile)
   const idle = o.idleSignal ?? createIdleSignal()
   const continueTrigger = createFollowUpRunner(
@@ -266,6 +275,12 @@ export function openClientServices(
     : undefined
   void workspaceGrants?.prune().catch(() => undefined)
   const appServerAdmin = createAppServerAdmin({
+    historyAuditView: createHistoryAuditResolver(
+      o.config.dataDir,
+      historyStorage,
+      sessionOwnership,
+      workspaceCatalog,
+    ),
     triggerSession: triggerSessions.create,
     onCredentialDeleted: mediaCredentialDeleted(pool, notices, o.audit),
     credentialConfigurations: async () => {
@@ -311,3 +326,46 @@ export function openClientServices(
 }
 
 export type ClientsState = ReturnType<typeof openClientServices>
+
+/** A proved local owner application with one attached session can audit that session's
+ * lane under its live owner/workspace grant. Ordinary admin calls use the legacy directory. */
+export function createHistoryAuditResolver(
+  dataDir: string,
+  storage: ReturnType<typeof createSqliteStorage> | undefined,
+  owners: Pick<StoresState['sessionOwnership'], 'resolve'>,
+  workspaces: Pick<StoresState['workspaceCatalog'], 'sessionPath'>,
+) {
+  return async ({ conn, signal }: import('@agnes/daemon-foundation/local/endpoint').CallContext) => {
+    if (!storage || !conn.bundledApp || conn.attached.size !== 1) return undefined
+    const attachment = conn.attached.entries().next().value
+    if (!attachment) return undefined
+    const [session, prefs] = attachment
+    const lane = prefs.filter.lanes?.[0] ?? 'main'
+    const principal = conn.principalId
+    const workspace = workspaces.sessionPath(session)
+    const current = () =>
+      !signal.aborted &&
+      conn.initialized &&
+      conn.bundledApp === true &&
+      conn.authKind === 'local' &&
+      conn.credentialKind === 'local' &&
+      conn.localListener === 'unix' &&
+      conn.attached.size === 1 &&
+      conn.attached.get(session) === prefs &&
+      (prefs.filter.lanes?.length ?? 0) <= 1 &&
+      (prefs.filter.lanes?.[0] ?? 'main') === lane &&
+      conn.principalId === principal &&
+      owners.resolve(session)?.principalId === principal &&
+      workspaces.sessionPath(session) === workspace
+    if (!workspace || !current()) throw new Error('history authority unavailable')
+    if (!(await storage.contextV2.inspect(session))) return undefined
+    return openHistoryAuditView(dataDir, '@agnes/daemon', storage, {
+      session,
+      lane,
+      principal,
+      workspace,
+      current,
+      signal,
+    })
+  }
+}

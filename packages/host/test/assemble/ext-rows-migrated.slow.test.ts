@@ -168,6 +168,7 @@ const SUPPLIED: Record<string, string[]> = {
     'tool:session_trace',
     'tool:session_event_trace',
     'tool:session_event_read',
+    'tool:session_ref_read',
     'hook:context',
   ],
   'agnes/schedule': [

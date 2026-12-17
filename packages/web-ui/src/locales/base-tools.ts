@@ -59,6 +59,7 @@ const titles: Record<string, readonly [string, string]> = {
   session_trace: ['Read session trace', '查看会话轨迹'],
   session_event_trace: ['Trace session event', '追溯会话事件'],
   session_event_read: ['Read session event', '读取会话事件'],
+  session_ref_read: ['Read session reference', '读取会话引用'],
   subagent_spawn: ['Start subagent', '启动子代理'],
   subagent_fork: ['Fork subagent', '派生子代理'],
   subagent_collect: ['Collect subagent result', '收取子代理结果'],

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import lockValue from '../../src/computer-use/computer-use-driver-lock.json' with { type: 'json' }
 import { inspectComputerUseDriverLock } from '../../src/computer-use/driver-lock.js'
 import { verifyWindowsComputerUseDriver } from '../../src/computer-use/windows-driver-verifier.js'
+import { coldVerification } from './cold-verification-fixture.js'
 
 const files = [
   'cua_driver_abi.h',
@@ -90,4 +91,20 @@ describe('locked Windows Computer Use driver verification', () => {
       'version does not match',
     )
   })
+})
+
+it('refuses cold preparation after signing inspection without running the version command', async () => {
+  const deps = dependencies()
+  const outcome = await coldVerification((revoke) =>
+    verifyWindowsComputerUseDriver('C:/driver', lock, {
+      ...deps,
+      inspectExecutable: (path) => {
+        const evidence = deps.inspectExecutable(path)
+        revoke()
+        return evidence
+      },
+    }),
+  )
+  expect(outcome).toMatchObject({ phase: 'not_sent' })
+  expect(deps.readVersion).not.toHaveBeenCalled()
 })

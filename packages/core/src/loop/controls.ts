@@ -134,6 +134,7 @@ export class SessionControls {
 
   /** Queue claim and delivery share the same lock as edit/withdraw; stale selections never resurrect content. */
   async claim(itemId?: string) {
+    await this.s.admissionHistoryReady
     return this.s.locked(async () => {
       const op = this.s.op()
       if (!op || this.activeEffects > 0 || (await this.paused())) return null
@@ -142,16 +143,20 @@ export class SessionControls {
         (item) => item.target === 'next-step' && (!itemId || item.itemId === itemId),
       )
       if (!item) return null
+      const skip = {
+        skipInboxOnce: true as const,
+        ...(this.s.d.log.contextIdentity ? { skipAdmissionSeq: this.s.latestAdmissionSeq } : {}),
+      }
       const next =
         op.phase.kind === 'failure_drain'
           ? withPhase(op, {
               kind: 'checkpoint',
               continuation: 'need_assistant',
               triggerSeq: op.meta.triggerSeq,
-              skipInboxOnce: true,
+              ...skip,
             })
           : op.phase.kind === 'checkpoint'
-            ? withPhase(op, { ...op.phase, continuation: 'need_assistant', skipInboxOnce: true })
+            ? withPhase(op, { ...op.phase, continuation: 'need_assistant', ...skip })
             : op
       await this.s.d.log.append(
         [

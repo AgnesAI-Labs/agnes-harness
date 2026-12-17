@@ -51,6 +51,7 @@ import {
   createCompositeTargetActivation,
 } from './publication/composite-target-activation.js'
 import { createTargetReverter, readLoadableSnapshots } from './publication/composite-target-revert.js'
+import { readRunningProviderSelections } from './publication/provider-selection-facts.js'
 import { createRuntimePinCoordinator } from './publication/runtime-pin-coordinator.js'
 import { publishProbedRuntimeTarget } from './publication/runtime-target-publisher.js'
 import { createManagementSkillImports } from './skill-install-requests.js'
@@ -209,7 +210,11 @@ async function openRuntimeSurfaces(state: PackageInput, lifetime: AssemblyLifeti
       : undefined
   if (runtimeStore)
     packageRuntime.references?.initialize(
-      createCompositeReferenceFacts(runtimeStore, () => pool.businessWorker()?.generation),
+      createCompositeReferenceFacts(
+        runtimeStore,
+        () => pool.businessWorker()?.generation,
+        () => readRunningProviderSelections(pool),
+      ),
     )
   if (runtimeStore && pinCoordinator && runtimeTargetProbe) {
     await activateDefaultHelpers({
@@ -394,6 +399,7 @@ async function openRuntimeActivation(
   const compositeActivation = runtimeStore
     ? createCompositeTargetActivation({
         store: runtimeStore,
+        providerSelections: () => readRunningProviderSelections(pool),
         clearChannels: async (packageId) => {
           const worker = await pool.acquireSharedWorker()
           await worker.command('channels.clear', { packageId })

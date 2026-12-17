@@ -366,7 +366,7 @@ export class Timeline implements Component {
     return this.items().flatMap((item) => {
       const rows = item.view.transcript?.(width) ?? item.view.render(width)
       const text = item.nodes
-        ?.map((n) => (n.kind === 'user' ? nodeText(n).slice(5) : nodeText(n)))
+        ?.map((n) => (n.kind === 'user' ? nodeText(n).replace(/^you: /u, '') : nodeText(n)))
         .filter(Boolean)
         .join('\n')
       return rows.length === 0 ? [] : [{ rows, text: text || rows.join('\n').replace(ANSI_RE, '') }]

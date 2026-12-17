@@ -18,6 +18,7 @@ export const memoryRecallTool = defineTool({
     'Search learned memory for relevant preferences and notes. Each match includes its file and line range.',
   parameters: MemoryRecallParams,
   meta: {
+    resultPolicy: { volatility: 'volatile', rereadCost: 'cheap', maxAgeMs: 0 },
     isReadOnly: true,
     isDestructive: false,
     isConcurrencySafe: true,
@@ -38,7 +39,13 @@ export const memoryRecallTool = defineTool({
       ]
       if (!result.hits.length) lines.push('No matching memory.')
       if (result.truncated) lines.push('Results truncated. Narrow the query for more specific matches.')
-      return guardedResult(ctx, lines.join('\n\n'))
+      return guardedResult(ctx, lines.join('\n\n'), {
+        sourceObservation: {
+          version: result.revision,
+          captureComplete: !result.truncated,
+          viewComplete: !result.truncated,
+        },
+      })
     } catch (error) {
       const code = failureCode(error, '')
       if (code === 'MEMORY_DISABLED' || code === 'MEMORY_RECALL_UNAVAILABLE') return unavailable()

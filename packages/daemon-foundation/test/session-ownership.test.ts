@@ -70,6 +70,28 @@ describe.each([
     await f.close()
   })
 
+  it('withdraws only its own owner’s reservation back to pending, keeping its identity', async () => {
+    const f = fixture()
+    expect(f.ownership.bindNew('parent', 'owner-a') && f.ownership.activateNew('parent', 'owner-a')).toBe(
+      true,
+    )
+    expect(f.ownership.withdraw('parent', 'owner-b')).toBe(false)
+    expect(f.ownership.withdraw('missing', 'owner-a')).toBe(false)
+    expect(f.ownership.withdraw('parent', 'owner-a')).toBe(true)
+    expect(f.ownership.resolve('parent')).toBeUndefined()
+    expect(f.ownership.ownsNewReservation('parent', 'owner-a')).toBe(true)
+    expect(f.ownership.activeSessionIds('owner-a')).toEqual([])
+    expect(f.ownership.activateNew('parent', 'owner-a')).toBe(true)
+    expect(f.ownership.inherit('parent', 'child', 'owner-a', 3)).toBe(true)
+    expect(f.ownership.activateFork('parent', 'child', 'owner-a', 3)).toBe(true)
+    expect(f.ownership.withdraw('child', 'owner-a')).toBe(true)
+    expect(f.ownership.lineage('child')).toBeUndefined()
+    expect(f.ownership.activateFork('parent', 'child', 'owner-a', 4)).toBe(false)
+    expect(f.ownership.activateFork('parent', 'child', 'owner-a', 3)).toBe(true)
+    expect(f.ownership.lineage('child')).toEqual({ parent: 'parent', forkAt: 3 })
+    await f.close()
+  })
+
   it('rejects malformed identities without creating a claim', async () => {
     const f = fixture()
     for (const value of ['', 'bad\u0000id', 'x'.repeat(513)]) {

@@ -285,6 +285,7 @@
       "required": ["key", "resolvedProfileHash", "preset", "agnesVersion"],
       "properties": {
         "key": { "type": "string", "maxLength": 512 },
+        "contextPipeline": { "$ref": "context-pipeline.json#/$defs/ContextPipelinePins" },
         "resolvedProfileHash": { "type": ["string", "null"], "maxLength": 128 },
         "preset": { "type": ["string", "null"], "maxLength": 128 },
         "agnesVersion": { "type": "string", "maxLength": 64 },
@@ -631,6 +632,7 @@
       "additionalProperties": false,
       "required": ["toolUseId", "name", "args", "ordinal"],
       "properties": {
+        "resultPolicy": { "$ref": "context-pipeline.json#/$defs/ResultPolicy" },
         "presentation": { "$ref": "#/$defs/ToolPresentation" },
         "toolUseId": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$" },
@@ -661,6 +663,8 @@
         "providerExecuted": ["exitCode", "signal", "timedOut"]
       },
       "properties": {
+        "resultPolicy": { "$ref": "context-pipeline.json#/$defs/ResultPolicy" },
+        "deliveredBytes": { "type": "integer", "minimum": 0 },
         "dispatchPhase": { "enum": ["not_sent", "may_have_sent", "responded"] },
         "toolUseId": { "type": "string", "maxLength": 128 },
         "content": { "type": "array", "items": { "$ref": "#/$defs/ContentBlock" } },
@@ -908,7 +912,8 @@
                     "continuation": { "enum": ["need_assistant", "may_finish"] },
                     "triggerSeq": { "type": "integer" },
                     "thresholdCheckedSeq": { "type": "integer" },
-                    "skipInboxOnce": { "const": true }
+                    "skipInboxOnce": { "const": true },
+                    "skipAdmissionSeq": { "type": "integer", "minimum": 0 }
                   }
                 },
                 {
@@ -2419,6 +2424,19 @@
             "usdMicrosDelta": {
               "type": "integer"
             },
+            "tokensDelta": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["input", "output", "cacheRead", "cacheWrite"],
+              "properties": {
+                "input": { "type": "integer" },
+                "output": { "type": "integer" },
+                "cacheRead": { "type": "integer" },
+                "cacheWrite": { "type": "integer" }
+              }
+            },
+            "fillsCredits": { "const": true },
+            "fillsBilling": { "const": true },
             "reason": {
               "type": "string",
               "maxLength": 512

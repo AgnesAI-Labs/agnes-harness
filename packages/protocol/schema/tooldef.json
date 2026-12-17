@@ -32,6 +32,10 @@
           "enum": ["safe", "never", "idempotent"],
           "description": "How crash recovery treats an unsettled call: safe reruns it verbatim, idempotent reruns it under the same effectId, never synthesises an unknown outcome. Consumed by the effect sandwich."
         },
+        "resultPolicy": {
+          "$ref": "context-pipeline.json#/$defs/ResultPolicy",
+          "description": "Optional policy for retaining approved tool results and their evidence fields."
+        },
         "costHint": {
           "oneOf": [
             {

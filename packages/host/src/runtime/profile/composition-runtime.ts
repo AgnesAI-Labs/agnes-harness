@@ -55,11 +55,13 @@ import {
 } from './agent-plan.js'
 import { createCompositionLiveStatus } from './composition-live-status.js'
 import { compositionPresets } from './composition-presets.js'
+import { publishToCompositions } from './composition-publication.js'
 import {
   type CompositionContainer as Container,
   effectiveCompositionTarget,
   profileForComposition,
   projectCompositionRows,
+  retainedBundlePackage,
 } from './composition-selection.js'
 import { mergeCompositionStatuses } from './composition-status.js'
 import { modelCatalogPublisher } from './model-catalog-publication.js'
@@ -148,17 +150,11 @@ export async function createCompositionHost(
       [...containers.values()].flatMap((container) => builtinRows.get(container.host) ?? []),
     )
   const draining = (rows: readonly PluginRow[], tree: ResolvedComposition, host?: Host) => {
-    const loop = tree.selection.loop
-    const source =
-      loop &&
-      host?.kernel.loops.catalog().find((entry) => entry.id === loop.id && entry.version === loop.version)
-        ?.sourcePackage
+    const source = retainedBundlePackage(tree, trustedPackages, host)
     // Only a removed package-provided selected loop makes this composition dormant.
     // Bundles containing solely live resources need no retained code container.
     return (
       !!source &&
-      trustedPackages.has(source) &&
-      (tree.toolScope?.activePackages ?? []).includes(source) &&
       !rows.some((row) => !row.disabled && pluginSnapshotIdentity(row.plugin)?.packageId === source)
     )
   }
@@ -446,33 +442,13 @@ export async function createCompositionHost(
     operation: HostPublicationReport['operation'],
     apply: (container: Container) => Promise<unknown>,
   ): Promise<HostPublicationReport> => {
-    const results: HostPublicationReport['containers'][number][] = []
-    let failure: unknown
-    for (const container of containers.values()) {
-      // Skills, models and extension rows change a container outside the runtime target, so the next
-      // target is applied to it in full.
-      if (operation !== 'runtime-target') delete container.applied
-      try {
-        const report = await apply(container)
-        if (report && typeof report === 'object' && 'ok' in report && report.ok === false)
-          throw new Error('Container did not converge; inspect ordinaryConvergence for row failures')
-        results.push({ compositionHash: container.tree.hash, status: 'applied' })
-      } catch (error) {
-        failure ??= error
-        results.push({ compositionHash: container.tree.hash, status: 'failed', error: String(error) })
-      }
-    }
+    const { report, failure } = await publishToCompositions(containers.values(), operation, apply)
     // Every session may read what changed, including a registry its next description subscribes to.
     liveStatus.markAll()
-    lastPublication = Object.freeze({
-      operation,
-      ok: results.every((result) => result.status === 'applied'),
-      recovery: 'retry-same-input',
-      containers: Object.freeze(results.map((result) => Object.freeze(result))),
-    })
+    lastPublication = report
     // Live-source admission adds composition isolation without changing legacy publication errors.
     if (legacyPublication && failure) throw failure
-    return lastPublication
+    return report
   }
   const publishAdapters = modelCatalogPublisher(initial.host, options, () => modelProfile)
   await publishAdapters()
@@ -513,6 +489,13 @@ export async function createCompositionHost(
     kernel,
     runtimeTargetSnapshot: () => latestTarget ?? initial.host.runtimeTargetSnapshot!(),
     ordinaryConvergence: () => convergence(),
+    // A retained bundle package keeps serving its own sessions after disable, so its selections
+    // there do not hold the package.
+    providerCatalogs: () =>
+      [...containers.values()].map(({ host, tree }) => {
+        const retained = retainedBundlePackage(tree, trustedPackages, host)
+        return host.providers.catalog().filter((entry) => entry.sourcePackage !== retained)
+      }),
     compositionSessions: liveStatus.sessions,
     securityStatus: () => {
       const initialStatus = initial.host.securityStatus?.()

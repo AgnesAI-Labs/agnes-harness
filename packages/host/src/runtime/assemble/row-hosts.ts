@@ -136,37 +136,13 @@ export function createRowHosts(
         }
       : {}),
     info: extensionInfo,
+    pluginStateRoot: join(deps.dataDir, 'plugin-state'),
     log: deps.log,
     audit: say,
     order: extensionOrder,
     owners: extensionOwners,
-    describePackage: (packageId, snapshotId, exportName, rowId) => {
-      const description = pluginCatalogue.describe(packageId, snapshotId)
-      const source = pluginCatalogue.get(packageId, snapshotId)
-      const declaredCapabilities = source
-        ? readPluginCapabilities(source.snapshot.directory, exportName)
-        : undefined
-      const row = source
-        ? parseAgnesPluginEntries(
-            packageId,
-            JSON.parse(readFileSync(join(source.snapshot.directory, 'package.json'), 'utf8')).agnes?.plugins,
-          ).find((entry) => entry.id === rowId && entry.export === exportName)
-        : undefined
-      return (
-        description && {
-          ...description,
-          ...(row?.inject?.includes('sessionWork') &&
-          row.runtime === 'in-process' &&
-          declaredCapabilities?.sessionWork === true
-            ? { sessionWorkDeclared: true }
-            : {}),
-          ...(row?.inject?.includes('sideCall') && row.runtime === 'in-process'
-            ? { sideCallDeclared: true }
-            : {}),
-          ...(declaredCapabilities === undefined ? {} : { declaredCapabilities }),
-        }
-      )
-    },
+    describePackage: (packageId, snapshotId, exportName, rowId) =>
+      describePluginRow(pluginCatalogue, packageId, snapshotId, exportName, rowId),
   })
   const describeServices = (packageId: string, snapshotId: string, exportName?: string) => {
     const description = pluginCatalogue.describe(packageId, snapshotId)
@@ -231,6 +207,41 @@ export function createRowHosts(
     rowServices,
     refreshPluginCatalogue,
   }
+}
+
+/** What Host inventory knows about an installed row: its description, capabilities and in-process opt-ins. */
+function describePluginRow(
+  pluginCatalogue: RuntimePluginCatalogue,
+  packageId: string,
+  snapshotId: string,
+  exportName?: string,
+  rowId?: string,
+) {
+  const description = pluginCatalogue.describe(packageId, snapshotId)
+  const source = pluginCatalogue.get(packageId, snapshotId)
+  const declaredCapabilities = source
+    ? readPluginCapabilities(source.snapshot.directory, exportName)
+    : undefined
+  const row = source
+    ? parseAgnesPluginEntries(
+        packageId,
+        JSON.parse(readFileSync(join(source.snapshot.directory, 'package.json'), 'utf8')).agnes?.plugins,
+      ).find((entry) => entry.id === rowId && entry.export === exportName)
+    : undefined
+  return (
+    description && {
+      ...description,
+      ...(row?.inject?.includes('sessionWork') &&
+      row.runtime === 'in-process' &&
+      declaredCapabilities?.sessionWork === true
+        ? { sessionWorkDeclared: true }
+        : {}),
+      ...(row?.inject?.includes('sideCall') && row.runtime === 'in-process'
+        ? { sideCallDeclared: true }
+        : {}),
+      ...(declaredCapabilities === undefined ? {} : { declaredCapabilities }),
+    }
+  )
 }
 
 /**

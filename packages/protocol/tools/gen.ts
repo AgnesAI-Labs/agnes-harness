@@ -14,6 +14,11 @@ const TARGETS: Array<{
   imports?: ImportSpec[]
 }> = [
   {
+    schema: 'schema/context-pipeline.json',
+    out: 'gen/ts/context-pipeline.ts',
+    module: 'ContextPipelineSchema',
+  },
+  {
     schema: 'schema/app-server.json',
     out: 'gen/ts/app-server.ts',
     module: 'AppServerV1',
@@ -84,6 +89,7 @@ const TARGETS: Array<{
     imports: [
       { from: 'schema/model.json', defs: ['ModelSettings', 'ThinkingLevel', 'ToolSchema'] },
       { from: 'schema/agnes-v1.json', defs: ['SystemPromptConfig'] },
+      { from: 'schema/context-pipeline.json', defs: ['ResultPolicy', 'ContextPipelinePins'] },
     ],
   },
   {
@@ -287,6 +293,7 @@ const TARGETS: Array<{
     out: 'gen/ts/model.ts',
     module: 'ModelV1',
     imports: [
+      { from: 'schema/context-pipeline.json', defs: ['ResultPolicy'] },
       { from: 'schema/agnes-v1.json', defs: ['SystemPromptSection'] },
       {
         from: 'schema/session-v1.json',
@@ -307,7 +314,10 @@ const TARGETS: Array<{
     schema: 'schema/tooldef.json',
     out: 'gen/ts/tooldef.ts',
     module: 'ToolDefSchema',
-    imports: [{ from: 'schema/session-v1.json', defs: ['JsonValue', 'ToolPresentation'] }],
+    imports: [
+      { from: 'schema/session-v1.json', defs: ['JsonValue', 'ToolPresentation'] },
+      { from: 'schema/context-pipeline.json', defs: ['ResultPolicy'] },
+    ],
   },
   {
     schema: 'schema/hooks.json',
@@ -329,6 +339,7 @@ const TARGETS: Array<{
         ],
       },
       { from: 'schema/tooldef.json', defs: ['ToolMeta'] },
+      { from: 'schema/context-pipeline.json', defs: ['ResultPolicy'] },
     ],
   },
   {
@@ -341,6 +352,7 @@ const TARGETS: Array<{
       { from: 'schema/profile.json', defs: ['CompositionPatch', 'PackageRef'] },
       { from: 'schema/model.json', defs: ['RouteTable', 'RouteTarget', 'ThinkingLevel'] },
       { from: 'schema/hooks.json', defs: ['HookEvent'] },
+      { from: 'schema/context-pipeline.json', defs: ['ContextPipelinePins'] },
     ],
   },
   {
@@ -580,6 +592,11 @@ for (const t of TARGETS) {
   // in tools/guards). `pkg` is the absolute path to packages/protocol, so prefixing the fixed segment
   // is enough — no need to resolve the repo root a second time.
   let src = generateModule(doc, t.module, `packages/protocol/${t.schema}`)
+  if (t.module === 'ContextPipelineSchema') {
+    for (const [name, def] of Object.entries(doc.$defs ?? {}))
+      if (Array.isArray(def.enum))
+        src += `export const ${name}Values = Object.freeze(${JSON.stringify(def.enum)} as const)\n`
+  }
   if (t.module === 'AppServerV1') {
     const methods = doc['x-methods'] as Record<string, { params: string; result: string }>
     src +=

@@ -32,8 +32,7 @@ export class EffectRuntime {
   ) {}
 
   /** Mints the id, stamps the start time, and hands back both rows of the sandwich. */
-  start(body: Record<string, unknown>): EffectHandle {
-    const effectId = this.o.effectId()
+  start(body: Record<string, unknown>, effectId = this.o.effectId()): EffectHandle {
     const started = this.o.clock()
     return {
       effectId,

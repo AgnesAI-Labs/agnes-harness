@@ -9,9 +9,19 @@ import type { ModelRecord, RequestBody } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it, vi } from 'vitest'
 import { Kernel } from '../src/kernel.js'
+import { matchesCalibration } from '../src/step/calibrate.js'
 import type { SessionDeps } from '../src/step/session.js'
 import { defaultLoops } from '../testkit/loops.js'
-import { fakeProvider, sent, sentFor, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
+import {
+  fakeProvider,
+  offlineBounds,
+  offlinePricing,
+  sent,
+  sentFor,
+  textTurn,
+  toolTurn,
+  usage,
+} from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, noTimers, testFsOps, testWorkspaceInvocation } from './helpers/open-session.js'
 
@@ -167,36 +177,68 @@ describe('independent-review remediations R1–R9', () => {
     await k.close()
   })
 
-  it('R3: missing catalogue price/maxTokens falls back to the ledger projection instead of refusing', async () => {
-    // A model resolved by a pinned id may legitimately never appear in the local static catalogue
-    // snapshot (remote catalogues publish ids only). Missing/incomplete catalogue data now means
-    // "no conservative upper bound available", not "refuse the turn": the request is still
-    // admitted, holding against the ledger's own projectedCredits alone.
-    const bare = fakeProvider([textTurn('sent anyway')])
-    const k = kernel(
-      {
-        provider: bare,
-        preset: { ...presetDefaults(), treeBudgetCredits: 10, generationLimit: 1, maxFanOut: 4 },
-      },
-      bare,
-    )
-    const parent = await k.session('parent', sessionOpts)
-    await parent.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
-    const result = await parent.run({ until: 'turn-end', signal: new AbortController().signal })
-    expect(result.reason).toBe('completed')
-    expect(bare.calls).toBe(1)
-    await k.close()
-  })
+  it.each([false, true])(
+    'R3: applies the provider pricing contract to a pinned unlisted model (authoritative: %s)',
+    async (authoritative) => {
+      const provider = fakeProvider([textTurn('sent')])
+      if (authoritative) provider.catalogPricing = offlinePricing(provider)
+      const k = kernel(
+        {
+          provider,
+          preset: { ...presetDefaults(), treeBudgetCredits: 10, generationLimit: 1, maxFanOut: 4 },
+        },
+        provider,
+      )
+      try {
+        const parent = await k.session('parent', sessionOpts)
+        await parent.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
+        const result = await parent.run({ until: 'turn-end', signal: new AbortController().signal })
+        expect(result.reason).toBe(authoritative ? 'budget' : 'completed')
+        expect(provider.calls).toBe(authoritative ? 0 : 1)
+      } finally {
+        await k.close()
+      }
+    },
+  )
 
-  it('R3: admitted inference puts catalogue maxTokens on the wire', async () => {
-    const provider = Object.assign(fakeProvider([textTurn('ok')]), { models: () => [catalogue()] })
-    const k = kernel({ provider }, provider)
-    const parent = await k.session('parent', sessionOpts)
-    await parent.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
-    await parent.run({ until: 'turn-end', signal: new AbortController().signal })
-    expect(provider.requests[0]?.sampling?.maxTokens).toBe(128)
-    await k.close()
-  })
+  it.each([false, true])(
+    'R3: binds a legacy reservation to the catalogue output cap (attempt priced: %s)',
+    async (priced) => {
+      const provider = Object.assign(fakeProvider([textTurn('ok')]), {
+        models: () => [catalogue()],
+        ...(priced ? { physicalSendGate: true as const } : {}),
+      })
+      const presented: RequestBody[] = []
+      if (priced) {
+        const infer = provider.infer.bind(provider)
+        provider.infer = async function* (wire, options) {
+          presented.push(wire)
+          const check = await options.beforePhysicalSend?.({
+            attemptId: 'first',
+            route: wire.route,
+            model: wire.model,
+            sentHash: wire.derivedHash,
+            pricing: required(offlinePricing(provider)(wire.route, wire.model), 'attempt price'),
+          })
+          check?.()
+          options.onPhysicalDispatch?.()
+          yield* infer(wire, options)
+        }
+      }
+      const k = kernel({ provider }, provider)
+      try {
+        const parent = await k.session('parent', sessionOpts)
+        await parent.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
+        await parent.run({ until: 'turn-end', signal: new AbortController().signal })
+        if (priced) {
+          expect(presented[0]?.sampling?.maxTokens).toBe(128)
+          expect(provider.requests).toHaveLength(0)
+        } else expect(provider.requests[0]?.sampling?.maxTokens).toBe(128)
+      } finally {
+        await k.close()
+      }
+    },
+  )
 
   it('R4/R8: spawn persists start/inbox and restored generationDepth stays 1', async () => {
     const storage = new MemoryStorage()
@@ -737,10 +779,13 @@ describe('independent-review V1–V7', () => {
     expect(countCalls).toBe(1)
     expect(fallbackCalls).toBe(0)
     expect(provider.calls).toBe(1)
-    // The provider counted the exact request carrying the output clamp.
-    expect(parent.latest('budget.state')).toMatchObject({
-      lastPreflight: { tokens: 17, source: 'count', boundHash: provider.requests[0]!.derivedHash },
-    })
+    // The output clamp is already on the counted wire, so calibration keeps its exact hash.
+    expect(provider.requests[0]?.sampling?.maxTokens).toBe(vision().maxTokens)
+    const state = parent.latest('budget.state') as { lastPreflight: { source: string; boundHash: string } }
+    expect(state.lastPreflight).toMatchObject({ tokens: 17, source: 'count' })
+    expect(
+      matchesCalibration(parent, required(provider.requests[0], 'sent request'), state.lastPreflight),
+    ).toBe(true)
     await k.close()
   })
 
@@ -1178,4 +1223,93 @@ describe('independent-review V1–V7', () => {
     ).toEqual([])
     await k.close()
   })
+
+  it.each([
+    'ok',
+    'rate-appeared',
+    'invalid-attempt-rate',
+    'malformed-attempt-pricing',
+    'exceeds-hold',
+  ] as const)(
+    'runs a subagent when catalogPricing returns undefined and guards physical send (%s)',
+    async (mode) => {
+      let livePricing: ReturnType<typeof offlinePricing> | undefined
+      const storage = new MemoryStorage()
+      const base = fakeProvider([textTurn('child-ok')])
+      const model = { ...catalogue(), cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } }
+      const provider = Object.assign(base, {
+        models: () => [model],
+        localBounds: offlineBounds,
+        physicalSendGate: true as const,
+        catalogPricing(route: string, id: string) {
+          return livePricing?.(route, id)
+        },
+      })
+      const infer = provider.infer.bind(provider)
+      provider.infer = async function* (wire, options) {
+        if (mode === 'rate-appeared') livePricing = offlinePricing(provider, 100)
+        const factor = mode === 'invalid-attempt-rate' ? Number.NaN : mode === 'exceeds-hold' ? 100 : 1
+        const check = await options.beforePhysicalSend?.({
+          attemptId: 'physical-1',
+          route: wire.route,
+          model: wire.model,
+          sentHash: wire.derivedHash,
+          outputTokens: wire.sampling?.maxTokens ?? null,
+          pricing:
+            mode === 'malformed-attempt-pricing'
+              ? ({
+                  unit: 'USD/1M tokens',
+                  rounding: 'nearest-microcredit',
+                  rates: undefined,
+                  creditsPerUsd: 1,
+                } as unknown as import('@agnes/protocol').CatalogPricing)
+              : {
+                  unit: 'USD/1M tokens',
+                  rounding: 'nearest-microcredit',
+                  rates: model.cost,
+                  creditsPerUsd: factor,
+                },
+        })
+        check?.()
+        options.onPhysicalDispatch?.()
+        yield* infer(wire, options)
+      }
+      const k = kernel(
+        {
+          storage,
+          provider,
+          preset: {
+            ...presetDefaults(),
+            // Default local-dev preset has treeBudgetCredits=null; child creation sets default cap.
+            treeBudgetCredits: null,
+            generationLimit: 2,
+            maxFanOut: 4,
+            model: {
+              ...presetDefaults().model,
+              id: { primary: 'm1' },
+              retry: { maxAttempts: 1, baseDelayMs: 0 },
+            },
+          },
+        },
+        provider,
+      )
+      try {
+        const parent = await k.session('parent', sessionOpts)
+        const child = await parent.d.children.create({ parent: parent.key, cwd: '/w', input: 'hello child' })
+        if (mode === 'ok') {
+          await child.run('hello child')
+          expect(await child.status()).toMatchObject({ state: 'done', text: 'child-ok' })
+          expect(provider.calls).toBe(1)
+        } else {
+          await expect(child.run('hello child')).rejects.toMatchObject({ code: 'E_RELATION' })
+          expect(provider.calls).toBe(0)
+          expect((await child.status())?.state).toBe('error')
+          const rec = required(await requireChildControl(storage).lookupByKey(child.key), 'child record')
+          expect((await requireChildControl(storage).projectTree(rec.rootTaskId))?.heldMicro).toBe(0n)
+        }
+      } finally {
+        await k.close()
+      }
+    },
+  )
 })

@@ -5,12 +5,14 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
 import fixed from '../../src/computer-use/computer-use-driver-lock.json' with { type: 'json' }
 import type { ComputerUseDriverLock } from '../../src/computer-use/driver-lock.js'
+import { downloadLockedMacOSComputerUseDriver } from '../../src/computer-use/macos-driver-download.js'
 import {
   doctorLockedMacOSComputerUseDriver,
   installOrUpdateLockedMacOSComputerUseDriver,
   probeMacOSComputerUseDriverHealth,
   readMacOSComputerUseDriverState,
 } from '../../src/computer-use/macos-driver-install.js'
+import { coldVerification } from './cold-verification-fixture.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -183,6 +185,44 @@ it('repairs a same-version unhealthy active into a fresh immutable directory', a
   expect(repaired.state.active?.directory).not.toBe(broken)
   expect(repaired.state.generation).toBe(2)
 })
+
+it.each(['verification', 'fallback health'])(
+  'preserves the installation after revocation during %s',
+  async (stage) => {
+    const root = mkdtempSync(join(tmpdir(), 'agnes-mac-install-'))
+    roots.push(root)
+    const deps = dependencies()
+    const input = { root, lock: fixed as ComputerUseDriverLock, dependencies: deps }
+    const first = await installOrUpdateLockedMacOSComputerUseDriver(input)
+    const transport = vi.fn(async () => {
+      throw new Error('Unexpected archive GET')
+    })
+    const outcome = await coldVerification(async (revoke) => {
+      if (stage === 'verification') {
+        deps.verify.mockImplementation(async () => {
+          revoke()
+          throw new Error('verification interrupted')
+        })
+      } else {
+        deps.health.mockRejectedValueOnce(new Error('health timed out')).mockImplementationOnce(async () => {
+          // The fallback loses authority while its successful health reply is pending.
+          await Promise.resolve().then(revoke)
+          return undefined
+        })
+      }
+      return installOrUpdateLockedMacOSComputerUseDriver({
+        ...input,
+        dependencies: {
+          ...deps,
+          download: (lock, opts) => downloadLockedMacOSComputerUseDriver(lock, { ...opts, transport }),
+        },
+      })
+    })
+    expect(outcome).toMatchObject({ phase: 'not_sent' })
+    expect(transport).not.toHaveBeenCalled()
+    expect(readMacOSComputerUseDriverState(root)).toEqual(first.state)
+  },
+)
 
 it('keeps the healthy previous version when a candidate fails post-activation health', async () => {
   const root = mkdtempSync(join(tmpdir(), 'agnes-mac-install-'))

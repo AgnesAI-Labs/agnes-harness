@@ -771,7 +771,8 @@ function confirmPackageInstall(
     | 'trust'
     | 'enable'
     | 'install, trust and enable'
-    | 'update source and enable' = 'install',
+    | 'update source and enable'
+    | 'rollback' = 'install',
 ): Promise<boolean> {
   if (io.stdin.isTTY !== true || io.stdout.isTTY !== true)
     return Promise.reject(

@@ -1,6 +1,7 @@
 import { presetDefaults, ToolRegistry } from '@agnes/core'
 import { actor, fakeProvider, openSession, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
 import { checkToolDef, type ToolDef } from '@agnes/extension-api'
+import { Type } from '@sinclair/typebox'
 import { describe, expect, it, vi } from 'vitest'
 import { MetadataToolIndex, type ToolIndex } from '../../../src/mcp/index-table.js'
 import { mcpStablePrefix } from '../../../src/mcp/naming.js'
@@ -80,6 +81,72 @@ describe('MetadataToolIndex', () => {
     expect(index.search('UI_RENDER render detail card UI', 1).map((hit) => hit.name)).toEqual(['ui_render'])
     // Without an exact name term the description-heavy row wins on plain substring score.
     expect(index.search('render detail card', 2).map((hit) => hit.name)).toEqual(['render_card', 'ui_render'])
+  })
+
+  it.each([
+    ['MCP__tracker__create_issue extra details', ['mcp__tracker__create_issue']],
+    ['MCP__TRACKER__CLOSEISSUE', ['mcp__tracker__closeIssue']],
+    ['CLOSEISSUE', ['mcp__tracker__closeIssue']],
+    ['create-issue', ['mcp__tracker__create_issue']],
+    ['createIssue', ['mcp__tracker__create_issue']],
+    ['create issues', ['mcp__tracker__create_issue']],
+    ['crea issu', ['mcp__tracker__create_issue']],
+    ['close_issues', ['mcp__tracker__closeIssue']],
+    ['请帮我看一下商品还有多少库存', ['mcp__shop__list_products']],
+    ['linked repository', ['mcp__tracker__create_issue']],
+    ['容差范围', ['mcp__tracker__create_issue']],
+    ['string object properties type required sampleFixture', []],
+  ])('ranks tool intent and meaningful parameters for %s', (query, expected) => {
+    const index = new MetadataToolIndex(new MemNamespace())
+    index.upsert([
+      {
+        name: 'mcp__archive__browse',
+        description: 'Read documentation about how to create issues and close issues.',
+        schema: JSON.stringify({
+          type: 'object',
+          properties: { path: { type: 'string', examples: ['sampleFixture'] } },
+          required: ['path'],
+        }),
+      },
+      {
+        name: 'mcp__tracker__create_issue',
+        description: 'Open a work item',
+        schema: JSON.stringify({
+          type: 'object',
+          properties: {
+            linkedRepository: { type: 'string' },
+            batch: {
+              type: 'array',
+              items: { type: 'object', properties: { tolerance: { description: '容差范围' } } },
+            },
+          },
+        }),
+      },
+      { name: 'mcp__tracker__closeIssue', description: '关闭工单', schema: '{}' },
+      { name: 'mcp__shop__list_products', description: '搜索商品库存', schema: '{}' },
+      { name: 'mcp__shop__get_prices', description: '查看商品价格', schema: '{}' },
+    ])
+    expect(index.search(query, 1).map(({ name }) => name)).toEqual(expected)
+  })
+
+  it.each(['$defs', 'definitions'])('finds declared parameters under %s', (definitions) => {
+    const index = new MetadataToolIndex(new MemNamespace())
+    const name = 'mcp__tracker__create_issue'
+    index.upsert([
+      {
+        name,
+        description: 'Open a work item',
+        schema: JSON.stringify({
+          type: 'object',
+          properties: { payload: { $ref: `#/${definitions}/internalFixture` } },
+          [definitions]: {
+            internalFixture: { type: 'object', properties: { recordOwner: { type: 'string' } } },
+          },
+        }),
+      },
+    ])
+    expect(index.search('record owner', 1).map((hit) => hit.name)).toEqual([name])
+    expect(index.search('internal fixture', 1)).toEqual([])
   })
 
   it('delete removes exactly the named rows and leaves the rest untouched', () => {
@@ -985,9 +1052,21 @@ describe('tool_search / tool_describe', () => {
       expect(text).toMatch(query === 'search tool' ? /^search_panel —/ : /^web_search —/)
       expect(text.match(/web_search —/g)).toHaveLength(1)
       expect(text).toContain('Availability unknown')
-      expect(await toolSearchTool(new MemFts()).execute({ query, limit: 2 }, ctx)).toEqual(result)
+      const visibleOnly = await toolSearchTool(new MemFts()).execute(
+        { query, limit: query === 'queries' ? 1 : 2 },
+        ctx,
+      )
+      if (query === 'queries') {
+        const visibleText = (visibleOnly.content[0] as { text: string }).text
+        expect(text).toBe(`${visibleText}\nmcp_db_query — 查询销售数据${unknownAvailability}`)
+      } else {
+        expect(result).toEqual(visibleOnly)
+      }
       if (query === 'search tool') expect(text).toContain('search_panel —')
     }
+    expect(await toolSearchTool(index).execute({ query: 'query', limit: 1 }, ctx)).toMatchObject({
+      content: [{ text: 'mcp_db_query — 查询销售数据' + unknownAvailability }],
+    })
     // Matching metadata in a stale indexed duplicate must not revive a hidden description.
     index.upsert([{ name: web.name, description: 'retired-provider-marker', schema: '{}' }])
     expect(await toolSearchTool(index).execute({ query: 'retired-provider-marker' }, ctx)).toMatchObject({
@@ -1101,19 +1180,92 @@ describe('tool_search / tool_describe', () => {
 
   it('describes an exact tool, caps schema bytes, and errors on unknown names', async () => {
     const index = populated()
-    index.upsert([{ name: 'huge', description: 'large', schema: '🙂'.repeat(5000) }])
+    const names = Array.from({ length: 1000 }, (_, i) => `选项${i}`)
+    const fields = Object.fromEntries(names.map((name) => [name, { type: 'string' }]))
+    const large = [
+      '🙂'.repeat(5000),
+      JSON.stringify({ type: 'object', properties: fields, required: names }),
+      JSON.stringify({
+        type: 'object',
+        properties: { key: { type: 'string', enum: names } },
+        required: ['key'],
+      }),
+    ]
+    index.upsert(large.map((schema, i) => ({ name: 'huge' + i, description: 'large', schema })))
     const describe = toolDescribeTool(index)
     const result = await describe.execute({ name: 'mcp_db_query' }, fakeToolContext())
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining('"sql"') })
 
-    const huge = await describe.execute({ name: 'huge' }, fakeToolContext())
-    const schema = (huge.content[0] as { text: string }).text.split('\nparameters: ')[1] as string
-    expect(new TextEncoder().encode(schema).byteLength).toBeLessThanOrEqual(8192)
+    const exact = JSON.stringify({ type: 'object', description: '界'.repeat(2719) + '.' })
+    expect(new TextEncoder().encode(exact)).toHaveLength(8192)
+    index.upsert([{ name: 'boundary', description: 'lookup', schema: exact }])
+    expect((await describe.execute({ name: 'boundary' }, fakeToolContext())).content[0]).toMatchObject({
+      text: `boundary: lookup\nparameters: ${exact}`,
+    })
+
+    for (const i of large.keys()) {
+      const huge = await describe.execute({ name: 'huge' + i }, fakeToolContext())
+      const text = (huge.content[0] as { text: string }).text
+      expect(text.includes('schema omitted')).toBe(true)
+      expect(new TextEncoder().encode(text.slice(text.indexOf('\n') + 1)).byteLength).toBeLessThanOrEqual(
+        8192,
+      )
+      expect(text).toContain('Do not call')
+      expect(text).not.toContain('\nparameters: ')
+      expect(text).not.toContain('�')
+    }
     expect(await describe.execute({ name: 'nope' }, fakeToolContext())).toMatchObject({
       content: [{ text: 'unknown tool: nope' }],
       isError: true,
     })
   })
+
+  it.each(['index', 'equivalent', 'missing field', 'different default'])(
+    'preserves constraints and defaults past long UTF-8 field descriptions (%s)',
+    async (mode) => {
+      const schema = (description: string, scale = 1) =>
+        Type.Object(
+          {
+            location: Type.String({ description, minLength: 1 }),
+            description: Type.Optional(Type.String({ default: '原文' })),
+            scale: Type.Number({ default: scale, minimum: 0 }),
+          },
+          { additionalProperties: false },
+        )
+      const parameters = schema('中文说明'.repeat(900))
+      const concise = schema('位置', mode === 'different default' ? 2 : 1)
+      const modelParameters = mode === 'missing field' ? Type.Object({ location: Type.String() }) : concise
+      const ctx = fakeToolContext()
+      const disclosed: string[] = []
+      ctx.tools.disclose = async (name) => {
+        disclosed.push(name)
+      }
+      const index = new MemFts()
+      const tool = { ...(readTool() as ToolDef), name: 'locate', parameters, modelParameters }
+      if (mode === 'index')
+        index.upsert([{ name: tool.name, description: 'lookup', schema: JSON.stringify(parameters) }])
+      else ctx.tools.list = () => [tool]
+      const result = await toolDescribeTool(index).execute({ name: tool.name }, ctx)
+      const text = (result.content[0] as { text: string }).text
+      const shown = JSON.parse(text.split('\nparameters: ')[1]!)
+      expect(text).toContain('shortened')
+      expect(new TextEncoder().encode(text.slice(text.indexOf('\n') + 1)).byteLength).toBeLessThanOrEqual(
+        8192,
+      )
+      expect(shown).toMatchObject({
+        required: ['location', 'scale'],
+        properties: {
+          location: { minLength: 1 },
+          description: { default: '原文' },
+          scale: { default: 1, minimum: 0 },
+        },
+        additionalProperties: false,
+      })
+      if (mode === 'equivalent') expect(shown).toEqual(JSON.parse(JSON.stringify(concise)))
+      else expect(shown.properties.location.description).toBeUndefined()
+      expect(disclosed).toEqual(mode === 'index' ? [] : [tool.name])
+    },
+  )
 
   it('describes an MCP tool by its bare name when one server offers it, and lists the servers when several do', async () => {
     const index = populated()

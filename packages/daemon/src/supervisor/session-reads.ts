@@ -2,14 +2,15 @@ import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/
 import { type createSqliteStorage, readStoredSessionView, type ScanRead } from '@agnes/host'
 import {
   type EventEnvelope,
+  type RequestHeader,
   rpcError,
-  SESSION_ARTIFACT_ROOT_EVENT_TYPES,
   type SessionRuntimeParams,
   type SessionViewParams,
-  sessionArtifactRoots,
   validateEvent,
 } from '@agnes/protocol'
 import type { TrustedArtifactHistory } from './artifact-authority-projection.js'
+import { type ProjectionRoot, projectionRoots } from './artifact-projection-roots.js'
+import { captureReplay, replayTypes } from './legacy-capture.js'
 import type { WorkerPool } from './worker-pool.js'
 
 /** A recorded session's view read from the daemon's own ledger connection. */
@@ -23,11 +24,50 @@ const MAX_SINGLE_EVENT_BYTES = 16 * 1024 * 1024 + 65_536
 const MAX_SCANNED_CANDIDATE_ROWS = 250_000
 
 type RetainedArtifactRoot = {
-  ref: Readonly<{ sha256: string; mime: string; size?: number }>
+  ref: ProjectionRoot
+  header?: EventEnvelope
   seq: number
   ts: string
   id: string
   actor: EventEnvelope['actor']
+}
+
+// A validated header can contain large optional request metadata. Keep only the header fields
+// required to revalidate this manifest entry, so retained memory scales with distinct roots.
+function mediaHeader(row: EventEnvelope, ref: RetainedArtifactRoot['ref']): EventEnvelope {
+  const {
+    derived_hash,
+    prompt_prefix_hash,
+    tool_schema_hash,
+    parser_version,
+    contract_id,
+    model,
+    envelopeNonce,
+    media,
+  } = row.data as RequestHeader
+  const entry = media?.manifest.find((i) => i.sha256 === ref.sha256 && i.mime === ref.mime)
+  if (!media || !entry) throw new Error('artifact media manifest unavailable')
+  return {
+    seq: row.seq,
+    ts: row.ts,
+    id: row.id,
+    lane: row.lane ?? 'main',
+    type: 'request/header',
+    v: 1,
+    origin: 'system',
+    trust: 'trusted',
+    actor: row.actor,
+    data: {
+      derived_hash,
+      prompt_prefix_hash,
+      tool_schema_hash,
+      parser_version,
+      contract_id,
+      model,
+      envelopeNonce,
+      media: { version: 1, route: media.route, manifest: [entry], selectionOrder: entry.selected ? [0] : [] },
+    },
+  }
 }
 
 function compactArtifactHistoryEnvelopes(
@@ -35,9 +75,9 @@ function compactArtifactHistoryEnvelopes(
   roots: Iterable<RetainedArtifactRoot>,
 ): EventEnvelope[] {
   const envelopes: EventEnvelope[] = []
-  const unsized: RetainedArtifactRoot[] = []
   for (const entry of roots) {
-    if (entry.ref.size !== undefined) {
+    if (entry.ref.verificationOnly && entry.header) envelopes.push(entry.header)
+    else if (entry.ref.size !== undefined) {
       envelopes.push({
         seq: entry.seq,
         ts: entry.ts,
@@ -50,6 +90,7 @@ function compactArtifactHistoryEnvelopes(
         trust: 'trusted',
         ignorable: true,
         data: {
+          ...(entry.ref.localCapture ? { source: 'host-computer-use' } : {}),
           artifact: {
             sha256: entry.ref.sha256,
             size: entry.ref.size,
@@ -57,37 +98,9 @@ function compactArtifactHistoryEnvelopes(
           },
         },
       } as unknown as EventEnvelope)
-    } else {
-      unsized.push(entry)
+    } else if (entry.header) {
+      envelopes.push(entry.header)
     }
-  }
-  for (let i = 0; i < unsized.length; i += 256) {
-    const chunk = unsized.slice(i, i + 256)
-    const anchor = chunk.at(-1)
-    if (!anchor) continue
-    envelopes.push({
-      seq: anchor.seq,
-      ts: anchor.ts,
-      id: anchor.id,
-      lane: laneId,
-      type: 'tool/result',
-      v: 1,
-      actor: anchor.actor,
-      origin: 'tool:present',
-      trust: 'trusted',
-      data: {
-        toolUseId: `artifact-history-${i}`,
-        isError: false,
-        content: chunk.map(({ ref }) => ({
-          type: 'resource_link',
-          name: 'artifact',
-          uri: `artifact://${ref.sha256}`,
-          mimeType: ref.mime,
-        })),
-        enforcement: { level: 'full', scope: [] },
-        authz: { decisionId: 'n/a' },
-      },
-    } as unknown as EventEnvelope)
   }
   return envelopes
 }
@@ -99,6 +112,7 @@ export function artifactHistoryReader(
   return Object.freeze({
     async read(sessionId, laneId, signal) {
       const scan = read(sessionId)
+      const observe = captureReplay()
       const seenRoots = new Map<string, RetainedArtifactRoot>()
       let fromSeq = 1,
         scanned = 0,
@@ -117,7 +131,7 @@ export function artifactHistoryReader(
           fromSeq,
           toSeq: head,
           lane: laneId,
-          type: [...SESSION_ARTIFACT_ROOT_EVENT_TYPES],
+          type: replayTypes,
           order: 'asc',
           limit: 100,
         })
@@ -134,17 +148,37 @@ export function artifactHistoryReader(
             throw new Error('artifact history unavailable')
           const checked = validateEvent(row)
           if (!checked.ok) throw new Error('artifact history unavailable')
-          const roots = sessionArtifactRoots(checked.value as EventEnvelope)
+          observe(checked.value as EventEnvelope)
+          const roots = projectionRoots(checked.value as EventEnvelope)
           if (!roots?.length) continue
           for (const ref of roots) {
-            const identity = `${ref.sha256}:${ref.mime}`
+            const identity = JSON.stringify([ref.sha256, ref.mime])
             const prev = seenRoots.get(identity)
             if (!prev) {
-              seenRoots.set(identity, { ref, seq: row.seq, ts: row.ts, id: row.id, actor: row.actor })
-            } else if (prev.ref.size === undefined && ref.size !== undefined) {
-              seenRoots.set(identity, { ref, seq: row.seq, ts: row.ts, id: row.id, actor: row.actor })
+              seenRoots.set(identity, {
+                ref,
+                ...(ref.verificationOnly ? { header: checked.value as EventEnvelope } : {}),
+                ...(ref.size === undefined && row.type === 'request/header'
+                  ? { header: mediaHeader(row, ref) }
+                  : {}),
+                seq: row.seq,
+                ts: row.ts,
+                id: row.id,
+                actor: row.actor,
+              })
             } else if (prev.ref.size !== undefined && ref.size !== undefined && prev.ref.size !== ref.size) {
               throw new Error('artifact history unavailable')
+            } else {
+              // Either source can supply read authority. A local verification obligation survives
+              // a later header, and a historical receipt alone never supplies authority.
+              const size = prev.ref.size ?? ref.size
+              prev.ref = {
+                sha256: ref.sha256,
+                mime: ref.mime,
+                ...(size !== undefined ? { size } : {}),
+                ...(prev.ref.localCapture || ref.localCapture ? { localCapture: true } : {}),
+                ...(prev.ref.verificationOnly && ref.verificationOnly ? { verificationOnly: true } : {}),
+              }
             }
             if (seenRoots.size > MAX_RETAINED_ARTIFACT_ROOTS) throw new Error('artifact history unavailable')
           }

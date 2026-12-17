@@ -7,6 +7,15 @@ it('writes the same bytes in chunks as jcs returns whole', () => {
   jcsWrite(value, (chunk) => parts.push(chunk))
   expect(parts.join('')).toBe(jcs(value))
   expect(parts.length).toBeGreaterThan(1)
+
+  const record = JSON.parse('{"constructor":1,"__proto__":2,"a":3}')
+  const chunks: string[] = []
+  jcsWrite(record, (chunk) => {
+    chunks.push(chunk)
+    record.a = 4
+    record.added = true
+  })
+  expect(chunks.join('')).toBe('{"__proto__":2,"a":3,"constructor":1}')
 })
 
 it('never splits a string token across chunks', () => {

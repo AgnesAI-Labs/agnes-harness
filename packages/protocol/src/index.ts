@@ -523,6 +523,10 @@ export type {
   McpToolCatalogPage,
   McpToolDisclosure,
   McpToolPolicy,
+  McpToolReview,
+  McpToolReviewDigest,
+  McpToolReviewRecord,
+  McpToolReviews,
   McpToolsListParams,
   McpTrustSetParams,
   ProfileId,
@@ -665,6 +669,7 @@ export { configurationRevision, JcsByteLimitError, jcs, jcsChunks, jcsWrite } fr
 export { DEFAULT_JSON_DATA_MAX_BYTES, inspectJsonData } from './json-data.js'
 export * from './loop-selection.js'
 export type * from './managed-input.js'
+export { expiryTime } from './memory-expiry.js'
 export * from './meta.js'
 export * from './method-tiers.js'
 export * from './methods.js'
@@ -717,6 +722,7 @@ export * from './runtime-admin.js'
 export * from './runtime-target-artifact.js'
 export type { RuntimeVersionQueryPort } from './runtime-version.js'
 export * from './schedules.js'
+export { SECRET_LIKE_PATTERN } from './secret-like.js'
 export * from './sequence.js'
 export { validateExtensionCall, validateExtensionCallError, validateServiceCapability } from './services.js'
 export * from './session-artifacts.js'

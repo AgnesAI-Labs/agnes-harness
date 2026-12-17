@@ -4,6 +4,13 @@ A proactive agent for one GitHub repository, run as an Agnes plugin: it listens 
 assesses requests under a policy, turns authorized ones into tickets, and hands each ticket to its own session.
 This package is installed and enabled by default. Until configured, it waits for setup without listening to sources,
 starting tasks or calling models. Existing configuration and explicit disable or uninstall choices are preserved.
+To install or upgrade it by hand, run `agh plugins add file:./bundled-plugins/superagent`: this reserved source names
+the copy shipped with AGH. Never give the payload's absolute path. The same files from any other source are an
+ordinary package without the bundled-app grant Superagent runs with, and the install review refuses them.
+
+Follow-up messages in the same conversation continue its ticket, including a ticket that has ended. To ask for new
+work, start a new conversation: a new issue, or a new Feishu message (in a direct message, a new message rather than a
+reply to the old one).
 
 ## Origin
 
@@ -64,9 +71,10 @@ History cursors are bound to bot identity. Existing tickets, policies, triggers 
 old channel-only configuration opens with its chat policy intact and a path-required setup state. Old unstamped
 work cannot perform external reads or replies as a newly configured bot; start a new request to authorize new work.
 Changing the wrapper path checks the new bot before saving; reconnects and each read/write also verify identity.
-A pending reply with an uncertain outcome is retained for operator reconciliation instead of silently resent.
-Its durable marker and the outbox receipt must be reconciled together after checking the external message;
-there is no panel action to override an uncertain delivery in this version.
+A reply whose send result was lost is reconciled on the next attempt: if the bot's reply with the same text appears
+in the target's topic after the send started, it is recorded as sent; otherwise it is sent once more with the same
+idempotency key, which Feishu dedupes within its window. If the read-back fails, the reply stays pending until the
+next retry.
 
 CLI adapter validation uses synthetic executable fixtures. Actual bot event availability, grants and permissions,
 and platform-specific wrapper configuration require a coordinated real-bot check. Public CLI help was checked

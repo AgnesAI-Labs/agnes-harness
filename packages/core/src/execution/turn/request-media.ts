@@ -189,13 +189,13 @@ export async function prepareTurnMedia(
     inlineImageModel: ModelRecord | undefined
     modelInput: readonly ('text' | 'image')[]
   },
+  mediaRuntime = s.d.requestMedia,
 ): Promise<{
   requestMedia: LedgerPreparedRequestMedia | undefined
   auxiliaryVision: AuxiliaryVisionDerivedText | undefined
 }> {
   let requestMedia: LedgerPreparedRequestMedia | undefined
   let auxiliaryVision: AuxiliaryVisionDerivedText | undefined
-  const mediaRuntime = s.d.requestMedia
   if (attempt > 0 && (mediaRuntime || t.lastHeader?.media)) await verifyRetryHeader(s, op, t, attempt)
   if (!mediaRuntime && attempt > 0 && t.lastHeader?.media)
     throw new CoreError('E_ENVELOPE', 'Retry requires the original media service')

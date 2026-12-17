@@ -445,6 +445,13 @@ describe('request media surface adapter', () => {
     await expect(collect([node(1, [ref(bytes)])], () => png(8, 8, 99))).rejects.toMatchObject({
       code: 'ARTIFACT_DIGEST_MISMATCH',
     })
+    const wrongSize = node(1, [ref(bytes)])
+    Object.assign(wrongSize.event.data as object, {
+      artifactRefs: [{ sha256: sha256Hex(bytes), size: bytes.length + 1, mime: 'image/png' }],
+    })
+    await expect(collect([wrongSize], () => bytes)).rejects.toMatchObject({
+      code: 'ARTIFACT_DIGEST_MISMATCH',
+    })
   })
 
   it('binds every first-send and restore read to one frozen session lane and signal', async () => {

@@ -87,10 +87,10 @@ async function noteRows(log: Log): Promise<number> {
 
 const at = (used: string, left: string) =>
   `${used} of this turn's 1m40s time limit used, ${left} left. Measured at this request, it replaces any earlier time figure: do not conclude that the time limit is reached unless this note says so. The time left is a ceiling, not a budget: once the requested result works and its check passes, end the turn.\n${ENGLISH}`
-/** The figures sent at 0, 30, 55, 60, 80, 95 and 97 s into a 100 s limit. */
-const MEASURED = [
-  at('0s', 'about 1m40s'),
-  at('30s', 'about 1m10s'),
+/** The figures sent at 0, 30, 55, 60, 80, 95 and 97 s into a 100 s limit (only once <= 50 s remain). */
+const MEASURED: Array<string | undefined> = [
+  undefined,
+  undefined,
   at('50s', 'about 40s'),
   at('1m00s', 'about 40s'),
   at('1m20s', 'about 20s'),
@@ -141,7 +141,7 @@ describe('turn limits the model is told about', () => {
     expect(provider.requests.at(-1)?.system).toBe(provider.requests[0]?.system)
   })
 
-  it('tells every request of a timed turn its measured time, as a request-only note history never keeps', async () => {
+  it('tells requests of a timed turn its measured time only once in the low-time window, as a request-only note history never keeps', async () => {
     // Seconds into the 100 s limit at each request: 0, 30, 55, 60, 80, 95, 97.
     const { session, log, provider, seen } = await clocked([30_000, 25_000, 5_000, 20_000, 15_000, 2_000])
     await session.enqueue('next-turn', {
@@ -156,7 +156,11 @@ describe('turn limits the model is told about', () => {
     expect(seen).toHaveLength(6)
 
     expect(provider.requests.map(lastTime)).toEqual(MEASURED)
-    for (const request of provider.requests) {
+    for (const [i, request] of provider.requests.entries()) {
+      if (MEASURED[i] === undefined) {
+        expect(request.requestOnlyMessages).toBeUndefined()
+        continue
+      }
       // The figure is the request's last message, framed as harness context the user did not
       // write, and the request says it is not history.
       expect(request.messages.at(-1)).toMatchObject({
@@ -174,12 +178,12 @@ describe('turn limits the model is told about', () => {
     // Nothing of it is written: the only notes on the ledger are the threshold notes.
     expect(await timeNotes(log)).toEqual([])
     expect(await noteRows(log)).toBe((await limitNotes(log)).length)
-    // Each request's history is the start of the next one's, and the system prompt never changes,
-    // so the provider's cached prefix survives every new figure.
+    // Before the low-time window, each request's whole message list is an exact prefix of the next
+    // one's; inside it, the history before the request-only note stays an exact prefix.
     for (const [i, request] of provider.requests.entries()) {
       expect(request.system).toBe(provider.requests[0]?.system)
       const next = provider.requests[i + 1]
-      const history = request.messages.slice(0, -1)
+      const history = request.messages.slice(0, request.messages.length - (request.requestOnlyMessages ?? 0))
       if (next) expect(next.messages.slice(0, history.length)).toEqual(history)
     }
 
@@ -212,8 +216,9 @@ describe('turn limits the model is told about', () => {
   })
 
   it('a long timed turn adds no more history rows than its threshold notes', async () => {
-    // Forty requests 10 s apart in a 500 s limit: every figure differs, and it reaches 80%.
-    const { session, log, provider } = await clocked(Array.from({ length: 39 }, () => 10_000))
+    // Fifty requests 10 s apart in a 500 s limit: silent for the first 440 s (> 60 s left), then
+    // six distinct request-only countdown figures in the final minute (440 s .. 490 s).
+    const { session, log, provider } = await clocked(Array.from({ length: 49 }, () => 10_000))
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'do it' }],
       actor,
@@ -221,10 +226,20 @@ describe('turn limits the model is told about', () => {
     })
     await session.acceptInput()
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
-    expect(provider.requests).toHaveLength(40)
-    expect(new Set(provider.requests.map(lastTime)).size).toBe(40)
-    // The opening note, then 50% and 75%: three rows for forty requests.
-    expect(await noteRows(log)).toBe(3)
+    expect(provider.requests).toHaveLength(50)
+    // First 44 requests (0..430 s elapsed, > 60 s left) carry no ephemeral tail note at all.
+    for (let i = 0; i < 44; i++) {
+      expect(lastTime(provider.requests[i])).toBeUndefined()
+      expect(provider.requests[i]?.requestOnlyMessages).toBeUndefined()
+      expect(provider.requests[i + 1]?.messages.slice(0, provider.requests[i]!.messages.length)).toEqual(
+        provider.requests[i]!.messages,
+      )
+    }
+    const lowTime = provider.requests.slice(44).map(lastTime)
+    expect(lowTime.every((text) => typeof text === 'string')).toBe(true)
+    expect(new Set(lowTime).size).toBe(6)
+    // The opening note, then 50%, 75% and 90%: four rows for fifty requests.
+    expect(await noteRows(log)).toBe(4)
     expect(await timeNotes(log)).toEqual([])
   })
 

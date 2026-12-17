@@ -26,7 +26,7 @@ An imported MCP package appears in **Plugins** with the same source badge, state
 
 Runtime checks use the new service's execution environment, not a previous installation report. After changing Node, stop the old service and restart AGH using the intended Node executable; changing a terminal's Node does not replace the runtime of an already running service. The package row reports actual readiness separately from the desired switch state.
 
-Use **Uninstall plugin** in that detail to remove the package's unchanged resources. Uninstall requires current install and remove permissions; it retains edited resources and reports conflicts, and tolerates resources already removed individually. Managed source files are removed only after a complete uninstall. This record does not add native AGH runtime compatibility or automatic external package updates.
+Use **Uninstall plugin** in that detail to remove the package's unchanged resources. Uninstall requires current install and remove permissions. It preserves edited resources, reports the conflicts, and continues removing unchanged resources. When a conflict remains, the uninstall record and managed files stay available for retry after the conflict is resolved. This record does not add native AGH runtime compatibility or automatic external package updates.
 
 In **Plugins → Market**, open a community repository and choose **Check and install**. The background check recognizes static `mcpServers` declarations in `.mcp.json`, `mcp.json`, `.codex-plugin/mcp.json`, or `.claude-plugin/plugin.json`. It supports stdio, HTTP and SSE; conflicting declarations, unknown settings, shell commands and unsafe paths are refused. Index listing permits discovery only. This entry does not emulate another host's plugins.
 
@@ -64,19 +64,53 @@ Each remote tool has one local name, `mcp__<server>__<tool>`. Names changed by s
 
 For SDK group enable/disable operations, inspect activation.outcomes and phase: installed can mean partial success. Outcomes identify succeeded, failed and skipped resources; recheck before retrying.
 
+## Review individual tool definitions
+
+Every managed MCP connection requires administrator review of each tool definition before the
+model can discover or call it. This applies to new and existing connections, including presets
+and connections added from a session. A server can be connected while its tools await review.
+Trusted tools shipped in built-in packages do not require this review. Managed HTTP and SSE
+connections and connection tests only follow same-origin redirects.
+
+Open **Plugins → Connections (MCP)**, select the connection and choose **View tool catalog**.
+An administrator with MCP management and trust permissions can inspect the tool description,
+parameter schema and server hints, then record a decision and the evidence used to reach it.
+Use the read-only checkbox only when an independent reference confirms the operation is
+read-only. Save the selected decisions together.
+
+AGH publishes reviewed tools for search and normal calls. The session's existing policies
+still govern each operation. A changed definition returns to pending review, and a rejected
+definition is blocked before it is sent to the server. AGH tells the model when a connected
+server has tools withheld by review. Check the connection's tool catalog for each decision.
+AGH reuses a review for the same source and exact definition. The review covers the advertised
+definition and capabilities.
+
+From the CLI, use `agh api mcp.servers.tools.list --params - --json` with a JSON object
+containing `profile` and `serverId` to inspect the definitions and their review digests.
+With the same fields, `agh api mcp.servers.get --params - --json` returns the connection
+definition and revision. Send `agh api mcp.servers.update --params - --json` the same
+`profile` and `serverId`, the revision as `expectedRevision`, a `clientId`, a unique
+`commandId`, and the complete `definition` with only its `toolReviews` changed.
+Keep the other review decisions and record the inspected tool's `digest`,
+`decision` (`approved` or `rejected`), and evidence in `reason`. Set `readOnly: true` only
+for an approved tool independently verified as read-only. Use `agh resources operation` with
+the returned operation ID to check the result.
+
 ## Add a service in a session
 
 Under full access, helper requests to register, trust, enable and start MCP servers are allowed automatically without approval prompts. Evidence retains the exact configuration and reason `full-access`. Human management-page edits still require administration authority; hard deployment refusals and connection failures remain effective.
 
 Automatic registration/start authority is bound to the exact configuration, session, actor and expiry. Switching away from Full access, cancelling or closing the session stops remaining effects, including queued writes; restart cannot revive an unfinished automatic authorization. Already completed management changes are not rolled back. Re-read the definition and operation receipt before continuing; ordinary administrator review remains available.
 
-`tool_search` searches all session-visible tools, including tools already provided to the model, by name, description and parameter keywords. Deferred and eager tools share ranking and appear once; ready Skills retain their discovery slots. Search loads matching deferred tools for the next model request. Use `tool_describe` to inspect or load one tool by name. It also accepts an MCP tool's name without its `mcp__<server>__` prefix when exactly one server offers that tool; when several do, it lists their exact names. Search-provider names such as Tavily refer to the configured provider behind `web_search`, not a separate tool. Discovery is not a connectivity test; invoke the tool or use the settings test to verify readiness. Provider examples in the description are static, so configuration changes do not rewrite tool schemas.
+The parameter display in `tool_describe` is limited to 8,192 UTF-8 bytes. Long descriptions may be shortened or omitted to keep required fields, allowed values and defaults intact. If the definition still cannot fit, the tool says so. Do not infer arguments from an omitted definition.
+
+`tool_search` searches all session-visible tools, including tools already provided to the model, by name, description and parameter keywords. Search matches common identifier spellings, English plurals and Chinese text fragments. Parameter matches use declared property names and descriptions. Deferred and eager tools share ranking and appear once; ready Skills retain their discovery slots. Search loads matching deferred tools for the next model request. Use `tool_describe` to inspect or load one tool by name. It also accepts an MCP tool's name without its `mcp__<server>__` prefix when exactly one server offers that tool; when several do, it lists their exact names. Search-provider names such as Tavily refer to the configured provider behind `web_search`, not a separate tool. Discovery is not a connectivity test; invoke the tool or use the settings test to verify readiness. Provider examples in the description are static, so configuration changes do not rewrite tool schemas.
 
 MCP catalogs retain remote names up to 256 characters. Public names fit the 64-character provider limit and dispatch uses the original name. The last declaration of a name on a server wins. An invalid final declaration disables that tool. Status diagnostics identify the displaced and winning declaration indices (starting at zero) and can include bounded structural evidence for invalid schemas. After a catalog refresh, retired tools leave subsequent requests.
 
-In a local AGH session, ask to connect an MCP service and provide its project URL or connection details. The helper targets the current AGH instance by default. After confirming the configuration, inspect registration and connection state under **Plugins → Connections (MCP)**. Connections and tool lists update at turn boundaries; you can use the service in the next turn of the same session.
+In a local AGH session, ask to connect an MCP service and provide its project URL or connection details. The helper targets the current AGH instance by default. After confirming the configuration, inspect registration and connection state under **Plugins → Connections (MCP)** and have an administrator review the tool definitions. The approved tools are available on a subsequent turn in the same session.
 
-An agent can require MCP connections by id through its bundle. Launching it from the **Agents** page is refused while one of them is not configured here, or is not enabled or not trusted: the error names the missing ids and points to **Plugins → Connections (MCP)**. A connection that is ready but still connecting does not stop the launch. Only that launch is checked: other conversations, schedules, an example package's install-and-launch and sessions started directly with a preset start as before, without that connection's tools. Before that, the plugin's install review already lists the connections its agents need and whether each is set up, and the installed plugin shows **Needs setup** in **Plugins** until they are; installing is never blocked by it.
+An agent can require MCP connections by id through its bundle. Launching it from the **Agents** page is refused while a required connection is missing, disabled, untrusted, needs sign-in, or has a confirmed connection failure. The error names the affected IDs and points to **Plugins → Connections (MCP)**. A connection that is still connecting or awaiting a runtime observation can pass this launch check. To confirm availability, check the connection status and make a real tool call. Only that launch is checked: other conversations, schedules, an example package's install-and-launch and sessions started directly with a preset start as before, without that connection's tools. Before that, the plugin's install review already lists the connections its agents need and whether each needs setup or repair. The installed plugin shows **Needs setup** in **Plugins** while a required connection needs attention; installing is never blocked by it.
 
 This entry point is provided by `@agnes/mcp-helper`, installed and enabled by default. The first upgrade of an existing configuration also installs missing default helpers. If you disabled or removed it, inspect or install it through [plugin management](packages.md). Disabling the helper removes its session management tools; existing MCP services remain independently managed. When AGH refuses a helper request before changing anything, for example because the server ID is already registered with a different definition or the stdio executable is not found, the tool call fails with that reason and the next step instead of asking whether the request took effect.
 
@@ -195,6 +229,8 @@ For an HTTP/SSE server that signs in with OAuth, use `--oauth`. If you already h
 Every tool schema the model can call is sent with every request, so a large MCP catalog costs context and money on every turn. Measured with the official tool set: one server with 15 typical tools adds about 2,750 tokens per request, ten such servers about 27,500.
 
 You do not have to choose anything. Each server's tool loading mode is **Automatic** by default: while the session holds at most 15 automatic tools whose schemas stay under about 4,000 tokens, they are sent as usual. Past either limit, all automatic tools move behind `tool_search`, and the model sees one line per server instead: its name, how many tools it has and a few of their names. The model searches by task or server name, loads matching tools through search or an exact `tool_describe` lookup, and that tool stays loaded for the rest of the session, including after compaction and reopening. Loading grants nothing: argument validation, policy and approvals are the same as for any other call.
+
+When `tool_search` reports that a tool joined the current turn, the next model request in that turn may include its schema or list it for on-demand loading. You can continue without sending another message to refresh the catalog.
 
 With advanced settings shown, the server's detail page has a **Tool loading** control: Automatic, Always visible (the schemas are always sent) or On demand (always behind `tool_search`). It is the definition's `toolDisclosure` field (`auto`, `always` or `on-demand`; omitted means `auto`), saved through the normal `mcp update` path. Changing only this mode keeps the server trusted and enabled, because nothing that runs or connects changes; any other edit still asks for review again. The session runtime dialog marks the tools that load on demand.
 

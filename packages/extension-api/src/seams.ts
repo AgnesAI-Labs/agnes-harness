@@ -104,7 +104,15 @@ export type CostLedger = {
   model: string
   timing?: Record<string, number | string>
   interrupted?: boolean
-  adjustment?: { of: Seq; delta: number; usdMicrosDelta?: number; reason: string }
+  adjustment?: {
+    of: Seq
+    delta: number
+    usdMicrosDelta?: number
+    tokensDelta?: Pick<TokenCounts, 'input' | 'output' | 'cacheRead' | 'cacheWrite'>
+    fillsCredits?: true
+    fillsBilling?: true
+    reason: string
+  }
   billing?: Billing
   /** Route the call went to, when the row is for a side call. */
   route?: string
@@ -169,7 +177,20 @@ export type JobSpec = {
   budget?: number
   protected?: boolean
 }
+export interface ResultImageHold {
+  readonly id: string
+  readonly after: number
+  readonly refs: ArtifactRef[]
+}
+/** Private, session/lane-scoped outbox. Its bytes have no public artifact identity until promotion. */
+export interface ResultImageStaging {
+  hold(batch: ResultImageHold, images: Uint8Array[]): void
+  pending(): ResultImageHold[]
+  read(id: string, index: number): Uint8Array
+  release(batch: ResultImageHold): void
+}
 export interface ArtifactsSeam {
+  resultImages?(session: string, lane: string): ResultImageStaging
   /** Bounded metadata admission for an already authorized reference. */
   available?(ref: ArtifactRef): Promise<boolean>
   /** Absent providers retain inline input compatibility; supplied references fail closed. */

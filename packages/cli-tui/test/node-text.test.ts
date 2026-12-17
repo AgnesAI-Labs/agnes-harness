@@ -15,6 +15,20 @@ it('renders original file and image reference metadata in terminal history witho
   expect(text).not.toContain('base64')
 })
 
+it('shows a retained-history notice as a system update in the terminal', () => {
+  const summary = '摘要不可用，本轮已保留原文。'
+  expect(
+    nodeText({
+      kind: 'user',
+      id: 'notice',
+      seq: 3,
+      origin: 'system',
+      system: { source: 'agnes/core', type: 'compaction-fallback', data: {}, summary },
+      content: [{ type: 'text', text: summary }],
+    }),
+  ).toBe(summary)
+})
+
 it('renders an experience review by state, reason and changed entry names', () => {
   expect(
     nodeText({

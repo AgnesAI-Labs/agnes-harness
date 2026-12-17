@@ -157,7 +157,7 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
             .positive()
             .nullish()
             .describe(
-              "The ticket's PR: its source PR, or one by the deployment's GitHub account from a branch named after this ticket (DSH_SUPERAGENT_NAME).",
+              "The ticket's PR: its source PR, or one by the deployment's GitHub account from the ticket branch in SUPERAGENT.md.",
             ),
           reply_to_trigger_id: z
             .string()

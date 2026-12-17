@@ -26,7 +26,8 @@ export const timeProjection: ProjectionDef<TimeState> = {
       return data.continues
         ? { ...state, turn: data.turn }
         : { turn: data.turn, sampledAt: time, precedingTurnAt: state.endedAt, endedAt: state.endedAt }
-    if (event.type === 'turn/end' && data.reason !== 'parked') return { ...state, endedAt: time }
+    if (event.type === 'turn/end' && data.reason !== 'parked' && time !== state.endedAt)
+      return { ...state, endedAt: time }
     return state as TimeState
   },
 }
@@ -40,7 +41,7 @@ export function renderTimeContext(now: number, zone: string, preceding: number |
     preceding === null
       ? 'unavailable (first turn)'
       : `${Math.max(0, Math.floor((now - preceding) / 1000))} seconds`
-  return `Current time: ${current}\nTime zone: ${zone}. This is the configured display zone; ask for clarification when the user's zone matters.\nElapsed since the preceding turn ended: ${elapsed}.`
+  return `Current time: ${current}\nTime zone: ${zone}.\nElapsed since the preceding turn ended: ${elapsed}.`
 }
 export default defineAgnesPlugin({
   inject: ['hooks', 'projections'],
@@ -59,6 +60,14 @@ export default defineAgnesPlugin({
           interval === 0 ? now : start + Math.floor(Math.max(0, now - start) / interval) * interval
         return {
           refreshOnRequest: true,
+          sections: [
+            {
+              id: 'clock',
+              order: 166,
+              content:
+                "Use the latest clock. Its display zone may differ from the user's. Ask only when needed.",
+            },
+          ],
           additionalContext: renderTimeContext(sampledAt, config.timeZone, read.value.precedingTurnAt),
         }
       }),

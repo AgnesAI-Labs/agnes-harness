@@ -98,6 +98,7 @@ function sniffMime(bytes: Uint8Array): 'image/png' | 'image/jpeg' {
 type Reference = Readonly<{
   nodeSeq: number
   sha256: string
+  size?: number
   declared: string | undefined
   sourceTool: string
 }>
@@ -191,7 +192,10 @@ export async function readDecoded(
         : {},
     )
     if (typeof bytes === 'symbol') return bytes
-    if (policy && 'sha256' in ref && sha256Hex(bytes) !== ref.sha256)
+    if (
+      'sha256' in ref &&
+      ((ref.size !== undefined && ref.size !== bytes.length) || (policy && sha256Hex(bytes) !== ref.sha256))
+    )
       fail('ARTIFACT_DIGEST_MISMATCH', 'Artifact bytes differ from its URI')
     used.bytes += bytes.length
     const mimeType = sniffMime(bytes)

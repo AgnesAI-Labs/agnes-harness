@@ -14,6 +14,7 @@ import { clipUtf16 } from './clip.js'
 import { addCredits } from './credits-math.js'
 import { SideCallDisplay } from './side-call-display.js'
 import { createTraceState, hydrateTraceState, type TraceFoldState, traceFold } from './trace.js'
+import { adjustUsageTokens, recordCostRow } from './usage.js'
 
 type TurnEndReason = NonNullable<UITurn['reason']>
 
@@ -54,8 +55,8 @@ class UsageSum {
   private hasCredits = false
   private hasBilling = false
   private originals = 0
-  private creditsComplete = true
-  private billingComplete = true
+  private missingCredits = 0
+  private missingBilling = 0
   private creditsGateway = true
   private billingGateway = true
   private subscription = true
@@ -63,6 +64,18 @@ class UsageSum {
 
   add(call: UITurnCall): void {
     if (call.adjustment) {
+      adjustUsageTokens(this.totals, call.adjustment)
+      if (call.adjustment.fillsCredits) {
+        this.hasCredits = true
+        this.missingCredits--
+        this.creditsGateway &&= call.creditSource === 'gateway'
+      }
+      if (call.adjustment.fillsBilling) {
+        this.hasBilling = true
+        this.missingBilling--
+        this.billingGateway &&= call.billing?.source === 'gateway'
+        this.subscription &&= call.billing?.subscription === true
+      }
       this.credits = addCredits(this.credits, call.adjustment.delta)
       this.usdMicros += call.adjustment.usdMicrosDelta ?? 0
       return
@@ -81,20 +94,20 @@ class UsageSum {
       this.hasCredits = true
       this.credits = addCredits(this.credits, call.credits)
       this.creditsGateway &&= call.creditSource === 'gateway'
-    } else this.creditsComplete = false
+    } else this.missingCredits++
     if (call.billing) {
       this.hasBilling = true
       this.usdMicros += call.billing.usdMicros
       this.billingGateway &&= call.billing.source === 'gateway'
       this.subscription &&= call.billing.subscription
-    } else this.billingComplete = false
+    } else this.missingBilling++
   }
 
   view(calls: UITurnCall[]): UITurnUsage {
     // Every completeness flag needs at least one call that is not an adjustment to stand on.
     const any = this.originals > 0
-    const creditsComplete = any && this.creditsComplete
-    const billingComplete = any && this.billingComplete
+    const creditsComplete = any && this.missingCredits === 0
+    const billingComplete = any && this.missingBilling === 0
     return {
       totals: { ...this.totals },
       ...(this.hasCredits
@@ -122,8 +135,8 @@ class UsageSum {
   }
 }
 
-const callFrom = (event: EventEnvelope, row: CostLedger): UITurnCall => ({
-  id: row.effectId,
+const callFrom = (event: EventEnvelope, row: CostLedger, id: string): UITurnCall => ({
+  id,
   seq: event.seq,
   purpose: row.purpose,
   model: row.model,
@@ -157,7 +170,7 @@ export class TurnProjection {
   private readonly traceFailed = new Set<string>()
   // Per turn: the running usage sum and the effect ids already counted, built from the turn's calls
   // the first time they are needed (a turn restored from a checkpoint arrives with calls already).
-  private readonly usageSums = new Map<string, { sum: UsageSum; counted: Set<string> }>()
+  private readonly usageSums = new Map<string, { sum: UsageSum; counted: Map<string, number> }>()
 
   get turns(): readonly UITurn[] {
     return this.values
@@ -309,11 +322,11 @@ export class TurnProjection {
         )
           break
         const usage = this.usageOf(turn)
-        if (usage.counted.has(row.effectId)) break
-        const call = callFrom(event, row)
+        const id = recordCostRow(row, event.seq, usage.counted)
+        if (id === undefined) break
+        const call = callFrom(event, row, id)
         this.sideCallDisplay.attach(row, call, turn.id, event.lane ?? 'main')
         turn.usage.calls.push(call)
-        usage.counted.add(call.id)
         usage.sum.add(call)
         turn.usage = usage.sum.view(turn.usage.calls)
         if (!row.adjustment && row.purpose === 'inference' && turn.finalModel !== row.model)
@@ -402,13 +415,13 @@ export class TurnProjection {
     }
   }
 
-  private usageOf(turn: UITurn): { sum: UsageSum; counted: Set<string> } {
+  private usageOf(turn: UITurn): { sum: UsageSum; counted: Map<string, number> } {
     let usage = this.usageSums.get(turn.id)
     if (!usage) {
-      usage = { sum: new UsageSum(), counted: new Set() }
+      usage = { sum: new UsageSum(), counted: new Map() }
       for (const call of turn.usage.calls) {
         usage.sum.add(call)
-        usage.counted.add(call.id)
+        usage.counted.set(call.id, call.seq)
       }
       this.usageSums.set(turn.id, usage)
     }

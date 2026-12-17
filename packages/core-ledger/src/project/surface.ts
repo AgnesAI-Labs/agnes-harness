@@ -156,7 +156,8 @@ export function computeSurface(
   const state = newFoldState()
   for (const e of events) {
     if (opts.upto !== undefined && e.seq > opts.upto) break
-    if ((e.lane ?? 'main') !== lane) continue
+    // A session/start establishes a conversation boundary for every lane.
+    if (e.type !== 'session/start' && (e.lane ?? 'main') !== lane) continue
     applyEvent(nodes, e, pins, state)
   }
   return nodes
@@ -273,7 +274,7 @@ export class SurfaceCache {
   push(events: Event[]): void {
     for (const e of events) {
       if (e.seq > this.#upto) this.#upto = e.seq
-      if ((e.lane ?? 'main') !== this.#lane) continue
+      if (e.type !== 'session/start' && (e.lane ?? 'main') !== this.#lane) continue
       const applied = applyEvent(this.#nodes, e, this.#pins, this.#fold)
       if (KIND[e.type] && !this.#fold.hidden.has(e.seq)) this.#byId.set(e.seq, e)
       if (applied.changed) this.#view = undefined

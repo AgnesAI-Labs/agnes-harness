@@ -127,3 +127,24 @@ export function provenBundledOrigin(
     return undefined
   return grantsOwnerApplication(candidate.id, candidate.rows, declarations) ? { ownerApplication: true } : {}
 }
+
+/** The reserved source a shipped plugin must come from when it runs only on the bundled-app grant
+ * and was named by another source: the grant needs the bundled origin, so review refuses the copy
+ * rather than installing a plugin that cannot start. The reserved source itself is never refused; an
+ * older installed release there is replaced by the release refresh. */
+export function requiredBundledSource(
+  candidate: Readonly<{
+    id: string
+    source: unknown
+    rows: readonly Readonly<{ id: string; runtime: string }>[]
+  }>,
+): string | undefined {
+  const entry = [...DEFAULT_ENABLED_BUNDLED_PACKAGES, ...OPTIONAL_BUNDLED_PACKAGES].find(
+    (item) => item.id === candidate.id,
+  )
+  return entry &&
+    !bundledReleaseEntry(candidate.id, candidate.source) &&
+    grantsOwnerApplication(candidate.id, candidate.rows, HOST_CAPABILITY_GRANTS)
+    ? entry.ref
+    : undefined
+}

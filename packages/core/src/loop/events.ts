@@ -1,4 +1,4 @@
-import { boundToolResult, isToolResult } from '@agnes/core-effects/effects/tool-dispatch'
+import { boundHookToolResult, isToolResult } from '@agnes/core-effects/effects/tool-dispatch'
 import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import type {
   HookPayloadMap,
@@ -14,6 +14,7 @@ import type {
 import { toolAuthentication } from '@agnes/extension-api/host'
 import { automaticPermissionDecision, inspectJsonData } from '@agnes/protocol'
 import { preflightDeclaredPaths } from '../execution/turn/preflight-paths.js'
+import { withToolResultHooks } from '../execution/turn/tool-settle.js'
 import { authorHookReturn, HOOK_TOOL_RESULT_MAX_BYTES } from '../hooks/returns.js'
 import { reconcileStreamPreviews } from '../hooks/stream-previews.js'
 import { resolveValidatedToolCallPolicy } from '../registry/tool-policy.js'
@@ -24,12 +25,18 @@ import type { SessionImpl } from '../step/session.js'
 import { toolArgumentError } from '../step/tool-args.js'
 import { sessionTool } from '../step/tool-policy.js'
 
+import { checkDelivery, inheritDelivery, readableDelivery } from './delivery.js'
+
 const EVENTS: Record<LoopEventName, true> = {
   before_model_request: true,
   after_model_response: true,
   before_tool_call: true,
   after_tool_result: true,
   turn_end: true,
+}
+
+export type CoreLoopEventRegistry = LoopEventRegistryPort & {
+  hasHandlers?(event: LoopEventName): boolean
 }
 
 export class LoopEventRegistry implements LoopEventRegistryPort {
@@ -49,6 +56,9 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
     return () => {
       entries.delete(handler)
     }
+  }
+  hasHandlers(event: LoopEventName): boolean {
+    return !!this.handlers.get(event)?.size
   }
   async dispatch<E extends LoopEventName>(
     event: E,
@@ -71,7 +81,10 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
       let next: LoopEventReturnMap[E]
       try {
         next = await withTimeout(
-          Promise.resolve().then(() => (handler as LoopEventHandler<E>)(structuredClone(current), context)),
+          Promise.resolve().then(() => {
+            checkDelivery(payload)
+            return (handler as LoopEventHandler<E>)(structuredClone(current), context)
+          }),
           2000,
           'loop event',
           context.signal,
@@ -112,7 +125,7 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
           } as LoopEventPayloadMap[E]
         }
       } else if (event === 'after_tool_result') {
-        const replacement = boundedLoopResult(next, resultMaxBytes)
+        const replacement = boundedLoopResult(next, resultMaxBytes, payload)
         if (replacement) {
           const result = reconcileStreamPreviews(
             (current as HookPayloadMap['tool_result']).result,
@@ -128,10 +141,10 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
 }
 
 /** Copies a handler's replacement under a ceiling and cuts it to the budget before it is validated or fanned out. */
-function boundedLoopResult(next: unknown, resultMaxBytes: number): ToolResult | undefined {
+function boundedLoopResult(next: unknown, resultMaxBytes: number, owner: object): ToolResult | undefined {
   const inspected = inspectJsonData(next, HOOK_TOOL_RESULT_MAX_BYTES)
   const result = inspected.ok ? (inspected.value as { result?: unknown } | null)?.result : undefined
-  const bounded = result === undefined ? undefined : boundToolResult(result, resultMaxBytes)
+  const bounded = result === undefined ? undefined : boundHookToolResult(result, resultMaxBytes, owner)
   return isToolResult(bounded) ? bounded : undefined
 }
 
@@ -264,36 +277,50 @@ export async function dispatchLoopEvent<E extends LoopEventName>(
     >
   }
   if (event === 'after_tool_result') {
-    const p = payload as HookPayloadMap['tool_result']
-    const {
-      builtinReadPage: _claim,
-      authenticationArgs: _declared,
-      originalResult: _original,
-      ...resultInput
-    } = p
-    const observation = { ...resultInput, ...toolAuthentication(sessionTool(s, p.name)?.parameters) }
-    const source = onReminders && s.turn?.snapshot.byName.get(p.name)?.source
-    const builtinReadPage =
-      p.name === 'read' &&
-      source &&
-      source.trust === 'builtin' &&
-      (source.pluginRowId === 'ext:agnes/tools-core' || source.source === 'agnes/tools-core')
-    const hooked = await s.hooks.toolResult?.(
-      builtinReadPage ? { ...observation, builtinReadPage: true } : observation,
-      signal,
-    )
-    const transformed = hooked?.result && reconcileStreamPreviews(observation.result, hooked.result)
-    const result = await s.loopEvents.dispatch(
-      'after_tool_result',
-      transformed ? { ...observation, result: transformed } : observation,
-      loopEventContext(s, signal),
-      s.preset.tools.outputMaxBytes,
-    )
-    onReminders?.(hooked?.reminders ?? [])
-    const final = result.result ?? transformed
-    return (
-      final ? { result: boundToolResult(final, s.preset.tools.outputMaxBytes) } : {}
-    ) as LoopEventReturnMap[E]
+    const original = payload as HookPayloadMap['tool_result']
+    return withToolResultHooks(s, original, async (bind) => {
+      const {
+        builtinReadPage: _claim,
+        authenticationArgs: _declared,
+        originalResult: _original,
+        ...resultInput
+      } = original
+      const observation = {
+        ...resultInput,
+        ...toolAuthentication(sessionTool(s, original.name)?.parameters),
+      }
+      const source = onReminders && s.turn?.snapshot.byName.get(original.name)?.source
+      const builtinReadPage =
+        original.name === 'read' &&
+        source &&
+        source.trust === 'builtin' &&
+        (source.pluginRowId === 'ext:agnes/tools-core' || source.source === 'agnes/tools-core')
+      const p = bind(
+        inheritDelivery(
+          builtinReadPage ? { ...observation, builtinReadPage: true as const } : { ...observation },
+          original,
+        ),
+      )
+      if (!readableDelivery(p.result)) return {} as LoopEventReturnMap[E]
+      const hooked = await s.hooks.toolResult?.(p, signal).catch((error: unknown) => {
+        if (readableDelivery(p.result)) throw error
+        return undefined
+      })
+      if (!readableDelivery(p.result)) return {} as LoopEventReturnMap[E]
+      const transformed = hooked?.result && reconcileStreamPreviews(observation.result, hooked.result)
+      const result = await s.loopEvents.dispatch(
+        'after_tool_result',
+        bind(inheritDelivery(transformed ? { ...observation, result: transformed } : observation, p.result)),
+        loopEventContext(s, signal),
+        s.preset.tools.outputMaxBytes,
+      )
+      onReminders?.(hooked?.reminders ?? [])
+      const final = result.result ?? transformed
+      // A hook may replace the result; the replacement meets the same budget as the tool's own.
+      return (
+        final ? { result: boundHookToolResult(final, s.preset.tools.outputMaxBytes, p) } : {}
+      ) as LoopEventReturnMap[E]
+    })
   }
   if (event === 'before_model_request') {
     const p = payload as HookPayloadMap['before_request']

@@ -1,5 +1,7 @@
-import { sanitize } from '@agnes/core'
+import { createHash } from 'node:crypto'
+import { sanitize, sha256Hex } from '@agnes/core'
 import {
+  type ActionDispatch,
   checkToolDef,
   type Disposer,
   TOOL_DESCRIPTION_MAX_LENGTH,
@@ -7,9 +9,14 @@ import {
   type ToolDef,
   type ToolResult,
 } from '@agnes/extension-api'
-import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { type Context, defineTool } from '@agnes/plugin-runtime'
-import { inspectJsonData, type McpStatus, validateResourceControlData } from '@agnes/protocol'
+import {
+  inspectJsonData,
+  jcs,
+  type McpStatus,
+  type McpTool,
+  validateResourceControlData,
+} from '@agnes/protocol'
 import { decodeSafeImages, type SafeImage, type SafeImageLimits } from '@agnes/protocol-validation'
 import {
   callOutputLimitBytes,
@@ -17,6 +24,7 @@ import {
   guardOutput,
   refBlock,
   spillLocator,
+  typedGuard,
 } from '../../extensions/tools-core/src/guards/output.js'
 import { MAX_READ_BYTES } from '../../extensions/tools-core/src/tools/read.js'
 import { normalizeRemoteInputSchema, remoteInputSchema } from '../mcp-json-schema.js'
@@ -91,7 +99,12 @@ export type McpConnection = {
   callTool(
     name: string,
     args: unknown,
-    opts: { signal: AbortSignal; timeoutMs?: number },
+    opts: {
+      signal: AbortSignal
+      timeoutMs?: number
+      actionDispatch?: ActionDispatch
+      assertCurrent?: () => void
+    },
   ): Promise<{ content: RemoteContent[]; isError?: boolean }>
   close(): Promise<void>
   /** True only when the server's initialize result advertised the `resources` capability. */
@@ -319,16 +332,37 @@ function remoteDefinition(
   remote: McpRemoteTool,
   mediaLimits: McpMediaLimits | undefined,
   name: string,
+  reviewed?: Readonly<{ digest: string; readOnly: boolean; isCurrent(): boolean }>,
 ): ToolDef {
-  // Hints never override contradictory destructive metadata. Missing write hints stay
-  // conservative; idempotency describes replay, not permission to act unattended.
-  const destructive = remote.annotations?.destructiveHint ?? remote.annotations?.readOnlyHint !== true
-  const readOnly = remote.annotations?.readOnlyHint === true && !destructive
-  const idempotent = remote.annotations?.idempotentHint === true
+  // Treat missing or contradictory write hints conservatively.
+  const destructive =
+    reviewed === undefined
+      ? (remote.annotations?.destructiveHint ?? remote.annotations?.readOnlyHint !== true)
+      : !reviewed.readOnly
+  const readOnly = reviewed?.readOnly ?? (remote.annotations?.readOnlyHint === true && !destructive)
+  const idempotent = reviewed === undefined && remote.annotations?.idempotentHint === true
+  const assertCurrent =
+    reviewed &&
+    (() => {
+      if (!reviewed.isCurrent())
+        throw new McpCallError('not_sent', 'MCP tool review is no longer current. Rediscover the tool.')
+    })
   return defineTool({
     name,
     description: redactSecrets(remote.description || remote.name, cfg),
     parameters: remoteInputSchema(remote.inputSchema),
+    ...(reviewed
+      ? {
+          policyVersion: `mcp-review:${Buffer.from(reviewed.digest, 'hex').toString('base64url')}:${readOnly ? 'r' : 'w'}`,
+          classify: () => ({
+            isReadOnly: readOnly,
+            isDestructive: destructive,
+            replay: readOnly ? ('safe' as const) : ('never' as const),
+            requiresApproval: readOnly ? ('never' as const) : ('always' as const),
+            approvalScopes: [],
+          }),
+        }
+      : {}),
     meta: {
       isReadOnly: readOnly,
       isDestructive: destructive,
@@ -343,9 +377,15 @@ function remoteDefinition(
     async execute(args, ctx): Promise<ToolResult> {
       let result: Awaited<ReturnType<McpConnection['callTool']>>
       try {
+        assertCurrent?.()
         // Core's deadline, not the SDK's 60 s default, so a slow call is not cut off as a failure
         // while Core still counts it as running.
-        result = await conn.callTool(remote.name, args, { signal: ctx.signal, timeoutMs: ctx.timeoutMs })
+        result = await conn.callTool(remote.name, args, {
+          signal: ctx.signal,
+          timeoutMs: ctx.timeoutMs,
+          ...(ctx.actionDispatch ? { actionDispatch: ctx.actionDispatch } : {}),
+          ...(assertCurrent ? { assertCurrent } : {}),
+        })
       } catch (error) {
         // The server needs the user to sign in: the request was either never sent or refused by
         // the server, so even a tool that changes things did not run. Its message tells the model
@@ -385,9 +425,47 @@ function remoteDefinition(
         const textBudget = callLimit - (cutText === undefined ? 0 : Buffer.byteLength(cutText, 'utf8'))
         const textBytes = allTexts.reduce((n, text) => n + Buffer.byteLength(text, 'utf8'), 0)
         let omittedNote: Readonly<{ text: string; ref?: ReturnType<typeof refBlock> }> | undefined
+        const stageImage = Reflect.get(ctx, Symbol.for('agnes.context.stageResultImage')) as
+          | ((bytes: Uint8Array, mime: string) => import('@agnes/extension-api').ArtifactRef)
+          | undefined
         const showImage = async (image: SafeImage) => {
-          const ref = await guardedCtx.artifacts.put(image.bytes, { mime: image.mime })
+          if (!stageImage) throw new Error('private result image stage unavailable')
+          const ref = stageImage(image.bytes, image.mime)
           pieces.push({ kind: 'image', block: { type: 'image', ref, mime: image.mime } })
+        }
+        const guard = typedGuard(ctx)
+        if (guard) {
+          const blocks: ToolResult['content'] = []
+          const media: [string, number][] = []
+          const images = new Map<string, SafeImage>()
+          for (const item of prepared) {
+            if (item.kind === 'text') blocks.push({ type: 'text', text: item.text })
+            else {
+              const ref = {
+                sha256: sha256Hex(item.image.bytes),
+                size: item.image.bytes.length,
+                mime: item.image.mime,
+              }
+              images.set(ref.sha256, item.image)
+              blocks.push({ type: 'image', ref, mime: item.image.mime })
+              media.push([ref.sha256, item.image.bytes.length])
+            }
+          }
+          const view = await guard(blocks, false, {
+            media,
+            ...(cutText ? { notice: cutText, captureLimitBytes: MAX_KEPT_MCP_TEXT_BYTES } : {}),
+          })
+          for (const block of view.content) {
+            if (block.type !== 'image') continue
+            const image = images.get(block.ref.sha256)
+            if (!image) continue
+            if (!stageImage) throw new Error('private result image stage unavailable')
+            const stored = stageImage(image.bytes, image.mime)
+            if (stored.sha256 !== block.ref.sha256 || stored.size !== block.ref.size)
+              throw new Error('invalid image artifact identity')
+            images.delete(block.ref.sha256)
+          }
+          return { content: view.content, ...(result.isError === true ? { isError: true } : {}) }
         }
         if (textBytes <= textBudget || allTexts.length === 1) {
           // Within the call budget a block is cut only by the guard's line limit; a lone block over it
@@ -640,7 +718,12 @@ export async function registerRemoteToolsStrict(
      *  unconditionally - unlike `onCatalog`, never gated by `cfg.defer`. Lets a caller compute
      *  status/health info independent of whether this server's tools are eagerly disclosed or
      *  deferred to `tool_search`. */
-    onRemoteCatalog?: (remote: readonly McpRemoteTool[], skipped: readonly McpSkippedTool[]) => void
+    onRemoteCatalog?: (
+      remote: readonly (McpRemoteTool & Pick<McpTool, 'review'>)[],
+      skipped: readonly McpSkippedTool[],
+      published?: number,
+    ) => void
+    isCurrent?: () => boolean
     /** After names are allocated: the skipped tools, and each tool whose model-facing name is not
      *  the plain `mcp__<server>__<tool>` spelling (a hash was added). */
     onAdjusted?: (skipped: readonly McpSkippedTool[], renamed: readonly McpRenamedTool[]) => void
@@ -662,6 +745,7 @@ export async function registerRemoteToolsStrict(
       opts.catalog === undefined
         ? await inspectRemoteCatalog(conn, cfg)
         : validateRemoteCatalog(conn, cfg, opts.catalog)
+    if (cfg.toolReview && opts.isCurrent?.() === false) return () => undefined
     const mediaLimits = resolveMediaLimits(opts.mediaLimits)
     const external = opts.claimedNames ?? new Set<string>()
     const reserved = new Set<string>(external)
@@ -679,17 +763,60 @@ export async function registerRemoteToolsStrict(
       reserved.add(name)
       allocated.push({ tool, name })
     }
-    const definitions = allocated.map((row) => remoteDefinition(conn, cfg, row.tool, mediaLimits, row.name))
+    const review = cfg.toolReview
+    const current = opts.isCurrent
+    if (review && !current) throw new Error('MCP tool review requires an active catalog')
+    let live = true
+    disposers.push(() => {
+      live = false
+    })
+    const decisions = new Map(review?.decisions.map((entry) => [entry.digest, entry]))
+    const candidates: (McpRemoteTool & Pick<McpTool, 'review'>)[] = []
+    const definitions: ToolDef[] = []
+    for (const { tool, name } of allocated) {
+      if (!review || !current) {
+        definitions.push(remoteDefinition(conn, cfg, tool, mediaLimits, name))
+        candidates.push(tool)
+        continue
+      }
+      const digest = createHash('sha256')
+        .update(jcs([review.source, name, tool]))
+        .digest('hex')
+      const decision = decisions.get(digest)
+      candidates.push({
+        ...tool,
+        review: {
+          digest,
+          state: decision?.decision ?? 'pending',
+          publicName: name,
+          ...(tool.annotations ? { annotations: tool.annotations } : {}),
+          ...(decision ? { reason: decision.reason } : {}),
+        },
+      })
+      if (decision?.decision === 'approved')
+        definitions.push(
+          remoteDefinition(conn, cfg, tool, mediaLimits, name, {
+            digest,
+            readOnly: decision.readOnly === true,
+            isCurrent: () =>
+              live && current() && (review.isCurrent?.(digest, decision.readOnly === true) ?? true),
+          }),
+        )
+    }
     const admitted = admitMcpResourceTools(conn, cfg, reserved, (name) =>
       host.self.log.warn('MCP resource tool name conflicts with a registered tool', { id: cfg.id, name }),
     )
     const resourceTools = admitted.tools
-    const catalog = [...definitions, ...resourceTools].map((definition, i) => ({
-      ...(allocated[i] ? { remoteName: allocated[i].tool.name } : {}),
-      name: definition.name,
-      description: definition.description,
-      schema: JSON.stringify(definition.parameters),
-    }))
+    const remoteNames = new Map(allocated.map((row) => [row.name, row.tool.name]))
+    const catalog = [...definitions, ...resourceTools].map((definition) => {
+      const remoteName = remoteNames.get(definition.name)
+      return {
+        ...(remoteName ? { remoteName } : {}),
+        name: definition.name,
+        description: definition.description,
+        schema: JSON.stringify(definition.parameters),
+      }
+    })
     const resourceNote =
       conn.supportsResources === true
         ? `, ${resourceTools.length} resource tools${
@@ -707,18 +834,18 @@ export async function registerRemoteToolsStrict(
     disposers.push(bindMcpResourceServer(cfg.id, conn, cfg))
     for (const definition of [...definitions, ...resourceTools])
       disposers.push(host.tools.register(definition))
+    const published = new Set(definitions.map((definition) => definition.name))
+    const renamed = allocated
+      .filter(
+        (row) =>
+          (!review || published.has(row.name)) &&
+          (nativeNames.has(row.tool.name.toLowerCase()) ||
+            row.name !== `${mcpStablePrefix(cfg.id)}${row.tool.name}`),
+      )
+      .map((row) => ({ name: row.tool.name, as: row.name }))
     opts.onCatalog?.(catalog)
-    opts.onRemoteCatalog?.(remote, skipped)
-    opts.onAdjusted?.(
-      skipped,
-      allocated
-        .filter(
-          (row) =>
-            nativeNames.has(row.tool.name.toLowerCase()) ||
-            row.name !== `${mcpStablePrefix(cfg.id)}${row.tool.name}`,
-        )
-        .map((row) => ({ name: row.tool.name, as: row.name })),
-    )
+    opts.onAdjusted?.(skipped, renamed)
+    opts.onRemoteCatalog?.(candidates, skipped, review ? definitions.length : undefined)
     for (const definition of [...definitions, ...resourceTools]) opts.claimedNames?.add(definition.name)
   } catch (error) {
     for (const dispose of disposers.reverse()) dispose()

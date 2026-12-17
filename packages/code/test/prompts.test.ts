@@ -26,6 +26,7 @@ describe('prompt section order table', () => {
       ['tools-available', 115],
       ['jobs:completed', 117],
       ['mcp:readiness', 118],
+      ['mcp:tool-review', 119],
       ['agents-md', 120],
       ['coding-doctrine', 130],
       ['code-doctrine', 140],
@@ -33,6 +34,7 @@ describe('prompt section order table', () => {
       ['skills', 160],
       ['plan-mode', 162],
       ['persistent-goal', 164],
+      ['clock', 166],
       ['session-query', 168],
       ['channel-style', 170],
     ])
@@ -55,10 +57,12 @@ describe('prompt section order table', () => {
       'workflow:receipts',
       'jobs:completed',
       'mcp:readiness',
+      'mcp:tool-review',
       'agents-md',
       'skills',
       'plan-mode',
       'persistent-goal',
+      'clock',
       'session-query',
     ])
     expect(byOwner('code')).toEqual([

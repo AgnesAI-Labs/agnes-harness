@@ -113,6 +113,7 @@ const LAYER: Record<string, number> = {
   '@agnes/worker-runtime': 8,
   '@agnes/resource-control-cli': 10,
   '@agnes/history-index': 0,
+  '@agnes/knowledge-store': 0.5, // Versioned knowledge base over the lexical kernel; no author API.
   '@agnes/extension-api': 1,
   '@agnes/git-worktree-contract': 1.5, // Pure Git worktree token so Host does not import Base.
   '@agnes/observability': 2, // Official telemetry consumes only public author contracts and OS primitives.
@@ -124,6 +125,7 @@ const LAYER: Record<string, number> = {
   '@agnes/core': 2,
   '@agnes/loop-default': 2, // First-party loop plugin consumes the author API.
   '@agnes/judgment': 2,
+  '@agnes/knowledge': 2, // Optional knowledge base plugin; its payload bundles the store and the search kernel.
   '@agnes/judgment-ui': 5,
   '@agnes/superagent': 4, // Bundled app plugin: consumes the public author contracts and the SDK client.
   '@agnes/superagent-ui': 5, // Browser panel of the plugin: types of the plugin and the web client.
