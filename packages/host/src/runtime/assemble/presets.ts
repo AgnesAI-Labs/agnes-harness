@@ -52,11 +52,22 @@ function validatePresetCatalog(
   return resolvePreset(profile.presets.default, presets, { limits: profile.limits })
 }
 
-function collectImmutablePresets(profile: ResolvedProfile): ReadonlySet<string> {
+function collectImmutablePresets(
+  profile: ResolvedProfile,
+  modules: ReadonlyMap<string, PackageModule>,
+): ReadonlySet<string> {
+  const basePresets = new Set<string>()
+  for (const module of modules.values())
+    for (const name of Object.keys(module.presets ?? {})) basePresets.add(name)
   const immutable = new Set<string>()
   for (const entry of Object.values(profile.bundleCatalog ?? {})) {
     const preset = entry.document.launch?.preset
-    if (preset && entry.document.presets && Object.hasOwn(entry.document.presets, preset))
+    if (
+      preset &&
+      !basePresets.has(preset) &&
+      entry.document.presets &&
+      Object.hasOwn(entry.document.presets, preset)
+    )
       immutable.add(preset)
   }
   return immutable
@@ -66,6 +77,7 @@ function collectImmutablePresets(profile: ResolvedProfile): ReadonlySet<string> 
 export type PresetCatalog = Readonly<{
   presets: Record<string, PresetDoc>
   immutablePresets: ReadonlySet<string>
+  published: Readonly<{ presets: Record<string, PresetDoc>; immutablePresets: ReadonlySet<string> }>
   defaultPreset: ReturnType<typeof resolvePreset>
   profileConsent: ReturnType<typeof readProfileTelemetryConsent>
 }>
@@ -83,9 +95,11 @@ export function resolvePresetCatalog(ctx: AssemblyContext, pkgs: PackageSet): Pr
       applyProviderPreset(doc, ctx.providerSelections),
     ]),
   )
+  const immutablePresets = collectImmutablePresets(ctx.profile, pkgs.modules)
   return {
     presets,
-    immutablePresets: collectImmutablePresets(ctx.profile),
+    immutablePresets,
+    published: { presets, immutablePresets },
     defaultPreset: validatePresetCatalog(ctx.profile, presets),
     profileConsent,
   }

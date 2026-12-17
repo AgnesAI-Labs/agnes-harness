@@ -47,7 +47,10 @@ export function assertSandboxUnchanged(
   next: ResolvedPreset,
   target: string,
 ): void {
-  if (a.immutablePresets.has(current.name) !== a.immutablePresets.has(next.view.name))
+  if (
+    current.name !== next.view.name &&
+    (a.immutablePresets.has(current.name) || a.immutablePresets.has(next.view.name))
+  )
     throw new HostError(
       'E_PRESET_UNSUPPORTED',
       `switching into or out of ${a.immutablePresets.has(current.name) ? current.name : next.view.name} requires a new session`,

@@ -226,16 +226,29 @@ describe('validatePresetSwitch', () => {
           launch: { title: { en: 'Mode' }, description: { en: 'Mode' }, preset: 'locked-mode' },
           presets: { 'locked-mode': { name: 'locked-mode', extends: 'standard' } },
         },
+        other: {
+          launch: { title: { en: 'Other' }, description: { en: 'Other' }, preset: 'other-locked' },
+          presets: { 'other-locked': { name: 'other-locked', extends: 'standard' } },
+        },
+        'patched-base': {
+          launch: { title: { en: 'Standard' }, description: { en: 'Standard' }, preset: 'standard' },
+          presets: { standard: { name: 'standard', subagent: { max_depth: 1 } } },
+        },
       }),
     })
     const standard = validatePresetSwitch(profile, assembled, 'standard')
     const lockedNext = { ...standard, view: { ...standard.view, name: 'locked-mode' } }
+    const otherLockedNext = { ...standard, view: { ...standard.view, name: 'other-locked' } }
+    expect(assembled.immutablePresets.has('standard')).toBe(false)
     expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, lockedNext, 'locked-mode')).toThrow(
       /switching into or out of locked-mode requires a new session/,
     )
     expect(() => assertSandboxUnchanged(assembled, { name: 'locked-mode' }, standard, 'standard')).toThrow(
       /switching into or out of locked-mode requires a new session/,
     )
+    expect(() =>
+      assertSandboxUnchanged(assembled, { name: 'locked-mode' }, otherLockedNext, 'other-locked'),
+    ).toThrow(/switching into or out of locked-mode requires a new session/)
     try {
       assertSandboxUnchanged(assembled, { name: 'standard' }, lockedNext, 'locked-mode')
     } catch (error) {
@@ -244,6 +257,13 @@ describe('validatePresetSwitch', () => {
         detail: { reason: 'bundle-preset-immutable', current: 'standard', source: 'locked-mode' },
       })
     }
+    const withAdmittedLocked = {
+      ...assembled,
+      presets: { ...assembled.presets, 'locked-mode': assembled.presets.standard! },
+    }
+    expect(() =>
+      assertSandboxUnchanged(withAdmittedLocked, { name: 'locked-mode' }, lockedNext, 'locked-mode'),
+    ).not.toThrow()
     expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, standard, 'standard')).not.toThrow()
   })
 })
