@@ -16,6 +16,10 @@ export function refuseFlagConflicts(p: ParsedArgs): void {
     throw new UsageError(
       '--keep-background-jobs requires a daemon-backed print session (-p or --mode text/json/stream-json)',
     )
+  if (p.promptFile !== undefined && p.prompt !== undefined)
+    throw new UsageError('--prompt and --prompt-file are mutually exclusive')
+  if (p.promptFile !== undefined && p.command && p.command !== 'resume')
+    throw new UsageError('--prompt-file is supported only with -p')
   refuseToolFilterElsewhere(p)
   refusePrivateHostFlags(p)
   refuseAppendSystemPromptMisuse(p)

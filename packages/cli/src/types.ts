@@ -137,6 +137,8 @@ export type ParsedArgs = {
   steer?: boolean
   /** `schedules add|edit` task text, title and exactly one of the selector flags. */
   prompt?: string
+  /** `-p --prompt-file`: the `--prompt` text, read from a local regular file. */
+  promptFile?: string
   title?: string
   every?: string
   cron?: string

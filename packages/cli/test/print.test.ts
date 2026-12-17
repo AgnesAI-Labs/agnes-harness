@@ -359,6 +359,39 @@ describe('runPrint in text mode', () => {
     expect(prompt.prompt).toEqual([{ type: 'text', text: 'from the pipe' }])
   })
 
+  it('--prompt-file sends the request --prompt "$(cat file)" sends, and refuses a file it will not read', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agh-prompt-file-'))
+    try {
+      // Command substitution drops every trailing newline and nothing else; so does the file form.
+      const text = '- task with a leading dash\n\n  indented line, then server.py \n'
+      writeFileSync(join(dir, 'task.txt'), `${text}\n\n`)
+      const sent = async (argv: string[]) => {
+        const ep = scriptedEndpoint()
+        expect(await runPrint(await booted(ep), parseArgs(argv), { ...io(), cwd: dir })).toBe(0)
+        return ep.calls.find((c) => c.method === 'session/prompt')?.params as { prompt: unknown }
+      }
+      const fromFile = await sent(['-p', '--prompt-file', 'task.txt'])
+      expect(fromFile.prompt).toEqual([{ type: 'text', text: text.slice(0, -1) }])
+      expect(fromFile).toEqual(await sent(['-p', '--prompt', text.slice(0, -1)]))
+
+      symlinkSync(join(dir, 'task.txt'), join(dir, 'link.txt'))
+      for (const file of ['link.txt', 'missing.txt', '.']) {
+        const ep = scriptedEndpoint()
+        const e = await runPrint(await booted(ep), parseArgs(['-p', '--prompt-file', file]), {
+          ...io(),
+          cwd: dir,
+        }).catch((x: unknown) => x)
+        expect(e, file).toMatchObject({ name: 'UsageError', code: 2 })
+        expect(
+          ep.calls.map((c) => c.method),
+          file,
+        ).not.toContain('session/new')
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   // A positional prompt plus a stdin that never closes is a silent hang; text mode says why on
   // stderr, the machine modes keep stderr quiet by contract.
   it.each([

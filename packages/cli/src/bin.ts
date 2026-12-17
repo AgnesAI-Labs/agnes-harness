@@ -506,6 +506,8 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
       io.stderr.write(`note: ${p.positional[0]} is sent as a prompt; did you mean the command ${near}?\n`)
     if (p.outputSchema !== undefined && mode !== 'print')
       throw new UsageError('--output-schema is supported only with -p')
+    if (p.promptFile !== undefined && mode !== 'print')
+      throw new UsageError('--prompt-file is supported only with -p')
     refuseTurnCapsOutsidePrint(p, mode)
     // Resolve the selected mode before installing its signal ladder, so loading cannot race cancel.
     const tuiMode = mode === 'tui' ? await import('./modes/tui.js') : undefined

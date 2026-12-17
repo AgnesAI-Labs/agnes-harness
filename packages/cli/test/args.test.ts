@@ -326,6 +326,20 @@ describe('parseArgs: subcommands', () => {
     expect(promptWords(parseArgs(['-p', '--prompt', '- x']))).toEqual(['- x'])
     expect(promptWords(parseArgs(['-p', '--prompt', '--json', 'more']))).toEqual(['--json', 'more'])
     expect(promptWords(parseArgs(['resume', 'abc', '-p', '--prompt', '-x']))).toEqual(['-x'])
+    // --prompt-file names where the same text is; it is read later, by print mode.
+    expect(parseArgs(['-p', '--prompt-file', 'task.txt'])).toMatchObject({
+      print: true,
+      promptFile: 'task.txt',
+    })
+    expect(parseArgs(['resume', 'abc', '-p', '--prompt-file=task.txt']).promptFile).toBe('task.txt')
+    for (const argv of [
+      ['-p', '--prompt-file'],
+      ['-p', '--prompt-file', '--json'],
+      ['-p', '--prompt', 'a', '--prompt-file', 'task.txt'],
+      ['schedules', 'add', '--prompt-file', 'task.txt', '--every', '1h'],
+    ])
+      expect(() => parseArgs(argv), argv.join(' ')).toThrow(UsageError)
+    expect(usage()).toContain('[--prompt <text> | --prompt-file <file>]')
     // The new-session pre-pass leaves --prompt's value alone too.
     for (const flag of ['--worktree', '--worktree=x', '--add-dir']) {
       const parsed = parseArgs(['-p', '--prompt', flag])

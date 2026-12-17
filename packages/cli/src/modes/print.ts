@@ -25,7 +25,7 @@ import { timingMark } from '../timing.js'
 import { parseTimeoutMs, parseTurnCaps, requireTurnCaps, timeLimitCap } from '../turn-caps.js'
 import type { Booted, ParsedArgs } from '../types.js'
 import { resolveAppendSystemPrompt, verifyAppendApplied } from './append-system-prompt.js'
-import { promptWords, readPromptInput } from './prompt-input.js'
+import { promptWords, readPromptInput, withPromptFile } from './prompt-input.js'
 import {
   cliEventLine,
   collectPrintAnswer,
@@ -309,7 +309,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
   })
   io.registerCancel?.(async () => signalArrived())
   const readBlocks = readPromptInput({
-    positional: promptWords(p).join(' '),
+    positional: promptWords(await withPromptFile(p, io.cwd)).join(' '),
     stdin: io.stdin,
     stdinIsTTY: io.stdin.isTTY === true,
     ...(machine

@@ -102,6 +102,7 @@ export const VALUE_FLAGS: Record<string, keyof ParsedArgs> = Object.assign(Objec
   '--key': 'key',
   '--session': 'key',
   '--prompt': 'prompt',
+  '--prompt-file': 'promptFile',
   '--title': 'title',
   '--every': 'every',
   '--cron': 'cron',
