@@ -12,6 +12,7 @@
     "./memory-expiry": "./src/memory-expiry.ts",
     "./plugin-dependency": "./src/plugin-dependency.ts",
     "./layout": "./src/constants/layout.ts",
+    "./minimal-harness": "./src/minimal-harness.ts",
     "./gen/*": "./gen/ts/*.ts"
   },
   "scripts": {
