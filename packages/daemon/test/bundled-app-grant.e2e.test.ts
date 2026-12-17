@@ -188,7 +188,7 @@ it.skipIf(process.platform === 'win32')(
         journal: memoryJournal(),
         auth: { kind: 'local' },
         transport: { kind: 'unix', path: owner.socketPath },
-        timeouts: { request: STEP_MS },
+        timeouts: { request: SOURCE_WORKER_STARTUP_MS },
       })
       sdk = client
       await client.initialize()

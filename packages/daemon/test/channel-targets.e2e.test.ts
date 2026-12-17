@@ -978,7 +978,10 @@ it.skipIf(process.platform === 'win32')(
         )?.target,
       ).toMatchObject({ chatId: 'owner-dm', accountId: 'app-1', chatType: 'dm' })
 
-      await operation(await client.packages.disable({ ...(await command()), id: DESK }))
+      await operation(
+        await client.packages.disable({ ...(await command()), id: DESK }),
+        SOURCE_WORKER_STARTUP_MS,
+      )
       await operation(await client.packages.remove({ ...(await command()), id: DESK }))
       rmSync(join(deskDir, 'events.jsonl'), { force: true })
       await install(DESK, plugins.desk)
