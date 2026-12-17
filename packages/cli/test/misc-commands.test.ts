@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PassThrough, Readable } from 'node:stream'
-import { readProfileTelemetryConsent } from '@agnes/host'
+import { initializeHome, readProfileTelemetryConsent } from '@agnes/host'
 import { createPrivateDirectorySync, hasPrivateDaclSync } from '@agnes/system-node'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseArgs } from '../src/args.js'
@@ -114,6 +114,136 @@ describe('consent', () => {
     expect(await main(['consent', 'ANON'], io)).toBe(0)
     expect(await main(['consent', 'FULL'], io)).toBe(0)
     expect(out).toContain('local-dev: FULL')
+  })
+})
+
+describe('stats cache', () => {
+  async function run(d: BootDeps, ...args: string[]) {
+    const stdout = new PassThrough(),
+      stderr = new PassThrough()
+    let out = '',
+      error = ''
+    stdout.on('data', (chunk) => {
+      out += chunk.toString()
+    })
+    stderr.on('data', (chunk) => {
+      error += chunk.toString()
+    })
+    const code = await main(['stats', 'cache', ...args], {
+      env: { AGH_HOME: d.home },
+      stdin: Object.assign(Readable.from([]), { isTTY: false }),
+      stdout,
+      stderr,
+      cwd: d.cwd,
+      agnesVersion: d.agnesVersion,
+    })
+    return { code, out: out.trim(), error }
+  }
+  it('leaves an empty home untouched and validates cache-only options', async () => {
+    const d = deps()
+    expect(await run(d, '--json')).toMatchObject({ code: 0, out: '{}' })
+    expect((await run(d)).out).toMatch(/^0 rows/)
+    expect(() => lstatSync(join(d.home, 'data', 'sessions.db'))).toThrow()
+    expect((await run(d, '--since', '2026-02-30T11:00:00Z')).code).toBe(2)
+    expect((await run(d, '--since', 'not-a-date')).code).toBe(2)
+    expect(() => parseArgs(['stats', 'deviation', '--since', '2026-01-01T00:00:00Z'])).toThrow()
+  })
+
+  it('sums tokens, isolates sessions, and follows only sent primary requests across a window', async () => {
+    const d = deps()
+    initializeHome(d.home)
+    mkdirSync(join(d.home, 'data'), { recursive: true })
+    const file = join(d.home, 'data', 'sessions.db')
+    const db = new DatabaseSync(file)
+    db.exec(
+      'CREATE TABLE events (session_key TEXT, seq INTEGER, ts TEXT, type TEXT, lane BLOB, data TEXT, source_event_seqs TEXT, surface_op TEXT, PRIMARY KEY(session_key,seq))',
+    )
+    const insert = db.prepare('INSERT INTO events VALUES (?,?,?,?,?,?,?,?)')
+    let seq = 0
+    const row = (
+      type: string,
+      data: unknown,
+      refs?: number[],
+      session = 'one',
+      ts = '2026-11-01T01:00:00.000Z',
+      lane = 'main',
+    ) => {
+      insert.run(
+        session,
+        ++seq,
+        ts,
+        type,
+        Buffer.from(lane),
+        JSON.stringify(data),
+        refs ? JSON.stringify(refs) : null,
+        null,
+      )
+      return seq
+    }
+    const cost = (input: number, cacheRead: number, purpose = 'inference') => ({
+      purpose,
+      tokens: { input, cacheRead, output: 3, cacheWrite: 2 },
+      creditSource: 'gateway',
+    })
+    row('cost/ledger', cost(20, 80))
+    row('cost/ledger', cost(10, 0))
+    row('cost/ledger', cost(0, 0, 'verifier'))
+    row('cost/ledger', { purpose: 'side-call' })
+    row('cost/ledger', cost(50, 0), undefined, 'two')
+    row('cost/ledger', cost(30, 0), undefined, 'one', '2026-10-31T23:59:00.000Z')
+    const header = (prompt: string, tools: string) =>
+      row('request/header', { model: 'm', prompt_prefix_hash: prompt, tool_schema_hash: tools })
+    const send = (h: number, route = 'a', slot = 'primary') => {
+      const intent = row('effect/intent', { kind: 'inference', slot })
+      return row('request/sent', { model: { route, id: 'm' } }, [h, intent])
+    }
+    const first = header('old', 'initial')
+    send(first)
+    header('unsent', 'unchanged')
+    send(first)
+    send(header('verifier', 'ignored'), 'a', 'verifier')
+    const changed = header('current', 'initial')
+    send(changed)
+    const disclosure = header('current', 'more')
+    send(disclosure)
+    row('x/core/compaction-end', {})
+    send(header('new', 'reset'))
+    send(header('switch', 'again'), 'b')
+    row('request/sent', { model: { route: 'b', id: 'm' } })
+    send(header('unlinked', 'not-compared'), 'b')
+    db.close()
+    const before = readFileSync(file)
+    const result = await run(d, '--session', 'one', '--since', '2026-11-01T08:00:00+08:00', '--json')
+    expect(result.code, result.error).toBe(0)
+    const report = JSON.parse(result.out)
+    expect(report.byPurpose.inference).toMatchObject({
+      requests: 2,
+      inputTokens: 30,
+      outputTokens: 6,
+      cacheReadTokens: 80,
+      cacheWriteTokens: 4,
+      cacheHitRate: 80 / 110,
+    })
+    expect(report.byPurpose.verifier.cacheHitRate).toBe(0)
+    expect(report.byPurpose['side-call'].missingUsage).toBe(1)
+    expect(report.total).toMatchObject({ requests: 4, inputTokens: 30, cacheReadTokens: 80, outputTokens: 9 })
+    expect(report.prefixMutations).toMatchObject({
+      count: 2,
+      promptChanged: 1,
+      toolsChanged: 1,
+      unattributed: 1,
+      details: [
+        { seq: changed, promptChanged: true, toolsChanged: false },
+        { seq: disclosure, promptChanged: false, toolsChanged: true },
+      ],
+    })
+    expect((await run(d, '--session', 'two')).out).toContain('inference')
+    expect(JSON.parse((await run(d, '--json')).out).total.inputTokens).toBe(110)
+    expect(readFileSync(file)).toEqual(before)
+    const broken = new DatabaseSync(file)
+    broken.exec("UPDATE events SET data='{' WHERE type='cost/ledger'")
+    broken.close()
+    expect((await run(d, '--json')).code).not.toBe(0)
   })
 })
 

@@ -1,5 +1,5 @@
 import { dirname } from 'node:path'
-import { hasChildControl, type SeamImplementations } from '@agnes/core'
+import { hasChildControl, type SeamImplementations, skillCatalogWindow } from '@agnes/core'
 import type { PackageModule, SeamInitContext } from '@agnes/host-extensions/assemble/packages'
 import { bindSkillRuntimeToWorkspace } from '@agnes/host-extensions/resources/skill-preload'
 import type { SkillRuntimeInput } from '@agnes/host-extensions/resources/skills'
@@ -74,7 +74,19 @@ export function createEcosystemContexts(
       ...(grant.searchProvider && deps.searchProvider ? { searchProvider: deps.searchProvider } : {}),
       ...(grant.mediaProvider ? { mediaProvider: ctx.media.portFor(owner, extensionId) } : {}),
       ...(grant.trustedHookCommands && hookCommands ? { trustedHookCommands: hookCommands } : {}),
-      ...(liveResources?.includes('skills') && skills ? { skillResources: skills } : {}),
+      ...(liveResources?.includes('skills') && skills
+        ? {
+            skillResources: Object.freeze({
+              ...skills,
+              catalog: async (key: string, visible: readonly string[]) => {
+                const session = ctx.live.kernel.peek()?.get(key)
+                if (!session || session.closingOrClosed) return
+                return skillState.usage.catalog(skillCatalogWindow(session), visible)
+              },
+              used: skillState.usage.used,
+            }),
+          }
+        : {}),
       ...(grant.skillDiscovery ? { skillDiscovery: skillState.discovery } : {}),
       ...(grant.refinementSettings ? { refinementRuns: (planner) => refinement.connect(planner) } : {}),
       ...(grant.taskScope

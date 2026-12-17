@@ -199,6 +199,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         binding.output.stamp,
         admitted.inputTokens,
       )) {
+        if (event.type === 'sent') binding.output.sentPrefix?.(admitted.output.request)
         events.push(event)
         if (event.type === 'done' || event.type === 'error') {
           await invocations.settle(binding.invocationId, request, events)

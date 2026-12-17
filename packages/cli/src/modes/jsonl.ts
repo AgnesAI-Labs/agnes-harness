@@ -93,6 +93,7 @@ export async function pump({ endpoint, stdin, stdout, stderr, signal }: PumpOpti
   let writes = Promise.resolve()
   // In-flight session/prompt dispatches and the session each one runs a turn in.
   const turns = new Map<Promise<void>, unknown>()
+  const asides = new Set<Promise<void>>()
   const closing = new AbortController()
   let stopped = false
   const send = (message: JsonRpcMessage): Promise<void> => {
@@ -125,6 +126,13 @@ export async function pump({ endpoint, stdin, stdout, stderr, signal }: PumpOpti
     chain = chain
       .then(() => {
         if (closing.signal.aborted) return
+        // Side questions may wait for the model too. Keep reading control
+        // frames and concurrent calls, but never send a turn cancel for one.
+        if ('method' in message && ['_agnes/session/btw', '_agnes/v1/session.btw'].includes(message.method)) {
+          const aside = dispatch(message).finally(() => asides.delete(aside))
+          asides.add(aside)
+          return
+        }
         if (
           !('method' in message) ||
           !['session/prompt', '_agnes/v1/session.promptWithPermission'].includes(message.method)
@@ -201,6 +209,16 @@ export async function pump({ endpoint, stdin, stdout, stderr, signal }: PumpOpti
     await chain
     // EOF does not cancel a running turn (see write()); its answer is still owed to the client.
     await Promise.all(turns.keys())
+    if (asides.size && !closing.signal.aborted) {
+      // EOF still owes replies. A shutdown instead closes the endpoint,
+      // whose lifecycle signal aborts the worker or local side call.
+      await Promise.race([
+        Promise.all(asides),
+        new Promise<void>((resolve) =>
+          closing.signal.addEventListener('abort', () => resolve(), { once: true }),
+        ),
+      ])
+    }
   } catch (reason) {
     // A caller-triggered cancellation is the normal shutdown path. The abort also rejects a
     // pending stdout drain so that endpoint.close() and the ephemeral main() finally can run.

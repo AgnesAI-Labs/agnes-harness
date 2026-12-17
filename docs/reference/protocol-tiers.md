@@ -31,6 +31,7 @@ What third-party clients rely on: sessions, submit, decisions and events. These 
 - `_agnes/v1/session.groups`
 - `_agnes/v1/session.activity`
 - `_agnes/v1/session.fork`
+- `_agnes/session/btw`
 - `_agnes/v1/session.btw`
 - `_agnes/v1/session.refine`
 - `_agnes/v1/session.refine.rollback`

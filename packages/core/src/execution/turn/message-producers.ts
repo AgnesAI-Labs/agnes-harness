@@ -1,5 +1,7 @@
 import type { Event, Seq } from '@agnes/core-common/types'
-import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import { scanAll } from '@agnes/core-ledger/log/scan-pages'
+import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
+import type { DeriveInput } from '../../request/derive.js'
 import type { SessionImpl } from '../../step/session.js'
 
 /** The route and model a request went to, as its `request/sent` receipt recorded them. */
@@ -70,4 +72,73 @@ async function producerOf(s: SessionImpl, message: Event): Promise<MessageProduc
   if (header === undefined || header > requestSeq) return null
   if (typeof model?.route !== 'string' || typeof model.id !== 'string') return null
   return { route: model.route, model: model.id }
+}
+
+/**
+ * The tool uses the conversation already contains, each attributed to the assistant message that
+ * asked for it. Read from the ledger rather than from folded state, because the fold keeps a call's
+ * name but not its arguments, and it is the arguments the model has to see beside its own request.
+ */
+export async function surfaceToolCalls(
+  s: SessionImpl,
+  nodes = s.surface(),
+  upto = s.lastSeq,
+): Promise<NonNullable<DeriveInput['toolCalls']>> {
+  const onSurface = nodes.filter((n) => n.kind === 'assistant').map((n) => n.seq)
+  const first = onSurface[0]
+  if (first === undefined) return []
+  const visible = new Set(onSurface)
+  // Ownership is read off the ledger, not off the surface. A call belongs to the assistant message
+  // written in the same settlement transaction, and that is a fact about the rows; inferring it as
+  // "the newest *surviving* assistant before this row" re-attributes a call to the previous
+  // survivor the moment a summary masks a message in the middle. That is exactly the mis-attachment
+  // the derive side drops calls to avoid, so it is settled here rather than left to hold by luck.
+  const rows = await scanAll((q) => s.scan(q), {
+    fromSeq: first,
+    toSeq: upto,
+    type: ['assistant/message', 'tool/call'],
+    lane: s.lane,
+  })
+  const out: Array<{
+    assistantSeq: Seq
+    toolUseId: string
+    name: string
+    args: unknown
+    ordinal: number
+  }> = []
+  // One ascending pass: the owner of a call is the newest assistant message before it.
+  let owner: Seq | undefined
+  for (const row of rows) {
+    if (row.type === 'assistant/message') {
+      owner = row.seq
+      continue
+    }
+    // A call whose own assistant message is no longer on the surface has no landing site: it is
+    // dropped with the message rather than moved onto one that did not ask for it.
+    if (owner === undefined || !visible.has(owner)) continue
+    // A nested call (a tool's own `ctx.tools.invoke`) was never asked for by the model.
+    if (isNestedCall(row.data)) continue
+    const d = row.data as { toolUseId?: unknown; name?: unknown; args?: unknown; ordinal?: unknown }
+    out.push({
+      assistantSeq: owner,
+      toolUseId: String(d.toolUseId),
+      name: String(d.name),
+      args: d.args,
+      // The turn-wide ordinal the id was minted from, carried rather than recomputed downstream:
+      // an array index disagrees with it the moment one turn has two assistant messages with calls.
+      ordinal: Number(d.ordinal ?? 0),
+    })
+  }
+  return out
+}
+
+/**
+ * What the ledger says about the history a request renders, beyond the rows themselves: which
+ * assistant message asked for each tool use, and which model produced each signed message.
+ */
+export async function historyFacts(
+  s: SessionImpl,
+  surface: readonly SurfaceNode[],
+): Promise<Pick<DeriveInput, 'toolCalls' | 'producers'>> {
+  return { toolCalls: await surfaceToolCalls(s), producers: await surfaceProducers(s, surface) }
 }

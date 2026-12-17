@@ -19,4 +19,19 @@ export function refuseFlagConflicts(p: ParsedArgs): void {
   refuseToolFilterElsewhere(p)
   refusePrivateHostFlags(p)
   refuseAppendSystemPromptMisuse(p)
+  if (p.since !== undefined && !(p.command === 'stats' && p.positional[0] === 'cache'))
+    throw new UsageError('--since is supported only by stats cache')
+  if (p.steer && p.command !== 'queue') throw new UsageError('--steer is supported only by queue')
+  if (p.continue && p.resume !== undefined)
+    throw new UsageError('--continue and --resume are mutually exclusive')
+  if (p.dataDir !== undefined && !(p.command === 'computer-use' && p.positional[0] === 'rescue'))
+    throw new UsageError('--data-dir is supported only by computer-use rescue')
+  if (
+    p.probe &&
+    !(
+      p.command === 'doctor' &&
+      (p.positional.length === 0 || (p.positional[0] === 'provider' && p.positional.length === 1))
+    )
+  )
+    throw new UsageError('--probe is supported only by doctor or doctor provider')
 }

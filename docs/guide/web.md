@@ -102,6 +102,12 @@ A failed turn shows a localized explanation and any safe HTTP status/request ID.
 
 Type `/` at the start of an empty draft to see the commands available in the composer. Use ↑ or ↓ to select a command, Tab or Enter to complete it, or Esc to close the menu. `/plan` asks for a plan before changing files. `/goal` sets or manages a long-running goal when the goal plugin is active in an open session. `/refine` reviews an open top-level conversation for lessons. After completing `/refine`, send it as is or add a focus or a save option.
 
+### Ask a side question
+
+In an existing session, type `/btw What did the last check verify?` and press Enter. During a running turn the guidance shortcut also asks on the side. The current task continues. The model sees completed conversation history only and cannot execute tools. Ask one text-only question at a time per session, up to 4,000 characters.
+
+The answer appears above the composer. Close the card or switch sessions to discard it. The question and answer stay out of conversation history and saved drafts. Usage is recorded as a `side-call`. Closing a card still leaves any usage already incurred billable.
+
 ### Continue a conversation in WeChat
 
 Install and enable a WeChat channel plugin that supports QR session binding. Go to **Plugins → Channels → WeChat** and select **Bind WeChat**. Approve the request in AGH, then scan the QR code with your phone and confirm in WeChat. When binding finishes, select **Enter conversation** on the bot's card to open its new conversation. The first message you send in WeChat appears in that conversation, even if you have yet to open it in AGH.

@@ -27,6 +27,7 @@ import {
   type RpcError,
   rpcError,
   SESSION_VERSION_CODES,
+  type SessionBtwParams,
   type SessionVersionIssue,
   sessionVersionNotice,
   setHarnessMeta,
@@ -48,6 +49,7 @@ import type { SessionEntry } from '../sessions.js'
 // load agnes.ts back at runtime in the other direction.
 import { mapCore } from './agnes.js'
 import { authPromptError } from './prompt-error.js'
+import { createSessionBtw } from './session-btw.js'
 import { registerSessionIntegrity } from './session-integrity.js'
 import { throwWorkspaceRpcError } from './workspaces.js'
 
@@ -618,6 +620,9 @@ export function registerAcp(
             unattendedRefusal: true,
             sessionOpen: true,
             sessionLoadPreparation: true,
+            // ACP clients may ask a read-only side question while a turn runs; the answer is not part
+            // of the conversation and the turn is never cancelled by it.
+            sessionBtw: true,
             ...(cx.sessionPromptTitles ? { sessionPromptTitles: true } : {}),
             ...(cx.workspaces.admitsExtraRoots ? { forkAdditionalDirectories: true } : {}),
           },
@@ -648,6 +653,11 @@ export function registerAcp(
   })
 
   registerSessionIntegrity(ep, cx, requireOwner)
+
+  // The same side question as `_agnes/v1/session.btw`, with the same ownership check and the same
+  // per-session in-flight slot: whichever wire asks first wins, the other is told SESSION_BUSY.
+  const askBtw = createSessionBtw(cx, requireOwner)
+  ep.register('_agnes/session/btw', async (params, c) => askBtw(params as SessionBtwParams, c, 'session/btw'))
 
   const runPrompt = async (params: unknown, c: CallContext, permissionReceipt?: string) => {
     const p = params as { sessionId: string; prompt: unknown[] }
