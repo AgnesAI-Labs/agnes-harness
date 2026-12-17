@@ -128,13 +128,12 @@ export class ChildAgentRegistry extends Service implements ChildAgentService {
   }
 
   setSessionAllowlist(sessionKey: string, allowlist: ChildAgentAllowlist | undefined): void {
-    const call = this.authority?.admission()
-    // Assembly-time configuration uses the legacy named layer; callbacks own only their live session.
-    if (!call) {
+    if (!this.authority) {
       setChildAgentAllowlist(sessionKey, allowlist)
       return
     }
-    if (!call.owner || !call.active || call.signal.aborted || call.session.key !== sessionKey)
+    const call = this.authority.admission()
+    if (!call || !call.owner || !call.active || call.signal.aborted || call.session.key !== sessionKey)
       throw new CoreError('E_CLOSED', 'child allowlist requires the active session invocation')
     setChildAgentAllowlist(sessionKey, allowlist, { session: call.session, owner: call.owner })
   }

@@ -9,6 +9,7 @@ import { loadAllPresets } from '@agnes/code'
 import { CompactionRunner } from '@agnes/core'
 import { fakeSeams, testFsPolicy } from '@agnes/core/testkit'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
+import { parsePackageBundles } from '@agnes/host-common/profile/composition'
 import { resolveProfile } from '@agnes/host-common/profile/resolve'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { MemoryPackageLoader, type PackageModule } from '@agnes/host-extensions/assemble/packages'
@@ -159,6 +160,7 @@ async function profileWithRoutes(routes: RouteDecl[]): Promise<ResolvedProfile> 
 async function buildFixture(
   extraRoutes: RouteDecl[] = [],
   prepareHome?: (home: string) => Promise<void>,
+  bundleCatalog?: ResolvedProfile['bundleCatalog'],
 ): Promise<{ assembled: Assembled; profile: ResolvedProfile }> {
   const dataDir = scratch()
   await prepareHome?.(dataDir)
@@ -180,7 +182,8 @@ async function buildFixture(
     baseUrl: 'https://alt.example.invalid/v1',
     models: [modelRecord('alt', 'm2')],
   }
-  const profile = await profileWithRoutes([route, alternate, ...extraRoutes])
+  const resolved = await profileWithRoutes([route, alternate, ...extraRoutes])
+  const profile = bundleCatalog ? { ...resolved, bundleCatalog } : resolved
   const codePresets: Record<string, PresetDoc> = {
     standard: {
       name: 'standard',
@@ -216,16 +219,31 @@ describe('validatePresetSwitch', () => {
     const { assembled, profile } = await buildFixture()
     expect(() => validatePresetSwitch(profile, assembled, 'nope')).toThrow(/E_PRESET_UNSUPPORTED/)
   })
-  it('refuses switching into or out of fusion-x mid-session', async () => {
-    const { assembled, profile } = await buildFixture()
+  it('refuses switching into or out of an immutable bundle launch preset mid-session', async () => {
+    const { assembled, profile } = await buildFixture([], undefined, {
+      ...parsePackageBundles('@fixture/mode', {
+        mode: {
+          launch: { title: { en: 'Mode' }, description: { en: 'Mode' }, preset: 'locked-mode' },
+          presets: { 'locked-mode': { name: 'locked-mode', extends: 'standard' } },
+        },
+      }),
+    })
     const standard = validatePresetSwitch(profile, assembled, 'standard')
-    const fusionNext = { ...standard, view: { ...standard.view, name: 'fusion-x' } }
-    expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, fusionNext, 'fusion-x')).toThrow(
-      /switching into or out of fusion-x requires a new session/,
+    const lockedNext = { ...standard, view: { ...standard.view, name: 'locked-mode' } }
+    expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, lockedNext, 'locked-mode')).toThrow(
+      /switching into or out of locked-mode requires a new session/,
     )
-    expect(() => assertSandboxUnchanged(assembled, { name: 'fusion-x' }, standard, 'standard')).toThrow(
-      /switching into or out of fusion-x requires a new session/,
+    expect(() => assertSandboxUnchanged(assembled, { name: 'locked-mode' }, standard, 'standard')).toThrow(
+      /switching into or out of locked-mode requires a new session/,
     )
+    try {
+      assertSandboxUnchanged(assembled, { name: 'standard' }, lockedNext, 'locked-mode')
+    } catch (error) {
+      expect(error).toMatchObject({
+        code: 'E_PRESET_UNSUPPORTED',
+        detail: { reason: 'bundle-preset-immutable', current: 'standard', source: 'locked-mode' },
+      })
+    }
     expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, standard, 'standard')).not.toThrow()
   })
 })

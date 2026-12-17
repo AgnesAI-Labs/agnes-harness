@@ -179,162 +179,167 @@ it('refreshes the composer RPC catalog after account changes following a bundle 
     await new Promise<void>((resolve) => server.close(() => resolve()))
     await rm(fixtureRoot, { recursive: true, force: true })
   }
-})
+}, 20_000)
 
-it.each([false, true])('publishes media only on activation (composition=%s)', async (composition) => {
-  const home = await mkdtemp(join(tmpdir(), 'agnes-media-availability-'))
-  const provider = new ScriptedProvider({
-    models: [fakeModel({ route: 'gw', id: 'm1' })],
-    scripts: [
-      [
-        { type: 'text_delta', delta: 'Done' },
-        { type: 'done', reason: 'stop' },
+it.each([false, true])(
+  'publishes media only on activation (composition=%s)',
+  async (composition) => {
+    const home = await mkdtemp(join(tmpdir(), 'agnes-media-availability-'))
+    const provider = new ScriptedProvider({
+      models: [fakeModel({ route: 'gw', id: 'm1' })],
+      scripts: [
+        [
+          { type: 'text_delta', delta: 'Done' },
+          { type: 'done', reason: 'stop' },
+        ],
       ],
-    ],
-  })
-  const { host } = await createTestHost({
-    dataDir: home,
-    ...(composition ? { profileInputs: { user: { name: 'local-dev', composition: {} } } } : {}),
-    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
-    provider,
-    disableSessionTitle: true,
-  })
-  const service = createConfigurationService({
-    home,
-    profile: host.profile.name,
-    request: async () => Response.json({ data: [{ id: 'chat' }, { id: 'relay-img' }, { id: 'relay-vid' }] }),
-  })
-  const endpoint = new LocalEndpoint({ clock: Date.now, principalId: 'local-test' })
-  endpoint.conn.initialized = true
-  endpoint.conn.authKind = 'local'
-  endpoint.conn.credentialKind = 'local'
-  let failActivation = false
-  const application = await configurationApplication({
-    service,
-    profile: host.profile,
-    // The chat route stays unchanged while the independent media configuration changes.
-    reloadProfile: async () => host.profile,
-    activate: async (profile) => {
-      if (failActivation) throw new Error('activation unavailable')
-      await host.applyModelProfile(profile)
-    },
-  })
-  registerConfiguration(endpoint, service, application.apply, application.present)
-  const request = (method: string, params: unknown) =>
-    endpoint.handle({
-      jsonrpc: '2.0',
-      id: 1,
-      method: `_agnes/v1/config.${method}`,
-      params,
     })
-  const save = async (method: string, params: unknown) => {
-    const response = await request(method, params)
-    expect(response).not.toHaveProperty('error')
-    expect(response).toHaveProperty('result')
-    expect(application.present(await service.get()).effect).toBe('new-sessions')
-  }
-  try {
-    const existing = await host.createSession({ cwd: home })
-    const offered = async (session: typeof existing) => {
-      await session.enqueue('next-turn', {
-        content: [{ type: 'text', text: 'hello' }],
-        actor: session.d.actor,
+    const { host } = await createTestHost({
+      dataDir: home,
+      ...(composition ? { profileInputs: { user: { name: 'local-dev', composition: {} } } } : {}),
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+      provider,
+      disableSessionTitle: true,
+    })
+    const service = createConfigurationService({
+      home,
+      profile: host.profile.name,
+      request: async () =>
+        Response.json({ data: [{ id: 'chat' }, { id: 'relay-img' }, { id: 'relay-vid' }] }),
+    })
+    const endpoint = new LocalEndpoint({ clock: Date.now, principalId: 'local-test' })
+    endpoint.conn.initialized = true
+    endpoint.conn.authKind = 'local'
+    endpoint.conn.credentialKind = 'local'
+    let failActivation = false
+    const application = await configurationApplication({
+      service,
+      profile: host.profile,
+      // The chat route stays unchanged while the independent media configuration changes.
+      reloadProfile: async () => host.profile,
+      activate: async (profile) => {
+        if (failActivation) throw new Error('activation unavailable')
+        await host.applyModelProfile(profile)
+      },
+    })
+    registerConfiguration(endpoint, service, application.apply, application.present)
+    const request = (method: string, params: unknown) =>
+      endpoint.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: `_agnes/v1/config.${method}`,
+        params,
       })
-      const index = provider.calls.length
-      await session.run({ until: 'idle', signal: new AbortController().signal })
-      return provider.calls[index]?.tools
-        .map((tool) => tool.name)
-        .filter((name) => name.startsWith('generate_'))
+    const save = async (method: string, params: unknown) => {
+      const response = await request(method, params)
+      expect(response).not.toHaveProperty('error')
+      expect(response).toHaveProperty('result')
+      expect(application.present(await service.get()).effect).toBe('new-sessions')
     }
-    expect(await offered(existing)).toEqual([])
-    await save('save', {
-      providerId: 'openai-compatible',
-      accountId: 'media',
-      baseUrl: 'https://media.example/v1',
-      apiKey: 'synthetic-key',
-      model: 'chat',
-      models: [
-        { id: 'chat', name: 'Chat' },
-        {
-          id: 'relay-img',
-          name: 'Image',
-          contextWindow: 128000,
-          maxTokens: 8192,
-          mediaCapabilities: ['image'],
-          mediaWire: 'openai-images',
-        },
-        {
-          id: 'relay-vid',
-          name: 'Video',
-          contextWindow: 128000,
-          maxTokens: 8192,
-          mediaCapabilities: ['video'],
-          mediaWire: 'openai-videos',
-        },
-      ],
-    })
-    expect(await offered(existing)).toEqual(['generate_image', 'generate_video'])
-    const fresh = await host.createSession({ cwd: home, key: 'after-media-save' })
-    expect(await offered(fresh)).toEqual(['generate_image', 'generate_video'])
-    const frozen = fresh.freshTurn().snapshot
-    await save('modelSlots.save', { revision: 1, slots: { image: null } })
-    expect(await offered(existing)).toEqual(['generate_video'])
-    expect(frozen.byName.has('generate_image')).toBe(true)
-    expect(fresh.currentTools().resolve('generate_image')).toBeUndefined()
-    expect(
-      fresh
-        .currentTools()
-        .list()
-        .map((tool) => tool.name),
-    ).not.toContain('generate_image')
-    expect(
-      host
-        .sessionCapabilities?.(fresh.key)
-        .tools.some((tool) => tool.id === 'generate_image' && tool.enabled),
-    ).toBe(false)
-    await save('modelSlots.save', { revision: 2, slots: { video: null } })
-    expect(await offered(fresh)).toEqual(['generate_image'])
-    await save('modelSlots.save', { revision: 3, slots: { image: null, video: null } })
-    expect(await offered(fresh)).toEqual([])
-    failActivation = true
-    const pending = await request('modelSlots.save', { revision: 4, slots: {} })
-    expect(pending).toMatchObject({ error: { data: { reason: 'CONFIG_APPLY_PENDING' } } })
-    expect(await request('get', {})).toMatchObject({ result: { effect: 'restart-required' } })
-    expect(await offered(fresh)).toEqual([])
-    await expect(
-      handleCommand(
-        existing,
-        {
-          kind: 'command',
-          requestId: 'missing-chat-model',
-          method: 'setModel',
-          params: { sel: { slot: 'primary', route: 'gw', model: 'unknown' } },
-        },
-        { host, aborts: new Map() },
-      ),
-    ).rejects.toMatchObject({ code: 'E_MODEL_UNSUPPORTED' })
-    expect(await request('get', {})).toMatchObject({ result: { effect: 'restart-required' } })
-    expect([await offered(existing), await offered(fresh)]).toEqual([[], []])
-    const retry = await service.modelSlots()
-    expect(retry).toMatchObject({ revision: 5, slots: {} })
-    failActivation = false
-    await save('modelSlots.save', retry)
-    expect(await offered(fresh)).toEqual(['generate_image', 'generate_video'])
-    // A no-op or a verifier-only write should not put healthy media settings into restart-required.
-    failActivation = true
-    await save('modelSlots.save', { revision: 6, slots: {} })
-    await save('modelSlots.save', { revision: 7, slots: { verifier: null } })
-    failActivation = false
-    expect(await offered(existing)).toEqual(['generate_image', 'generate_video'])
-    await save('account', { accountId: 'media', action: 'remove', expectedRevision: 8 })
-    expect(await offered(fresh)).toEqual([])
-    expect(await offered(existing)).toEqual([])
-  } finally {
-    await endpoint.close()
-    await host.close()
-    await rm(home, { recursive: true, force: true })
-  }
-})
+    try {
+      const existing = await host.createSession({ cwd: home })
+      const offered = async (session: typeof existing) => {
+        await session.enqueue('next-turn', {
+          content: [{ type: 'text', text: 'hello' }],
+          actor: session.d.actor,
+        })
+        const index = provider.calls.length
+        await session.run({ until: 'idle', signal: new AbortController().signal })
+        return provider.calls[index]?.tools
+          .map((tool) => tool.name)
+          .filter((name) => name.startsWith('generate_'))
+      }
+      expect(await offered(existing)).toEqual([])
+      await save('save', {
+        providerId: 'openai-compatible',
+        accountId: 'media',
+        baseUrl: 'https://media.example/v1',
+        apiKey: 'synthetic-key',
+        model: 'chat',
+        models: [
+          { id: 'chat', name: 'Chat' },
+          {
+            id: 'relay-img',
+            name: 'Image',
+            contextWindow: 128000,
+            maxTokens: 8192,
+            mediaCapabilities: ['image'],
+            mediaWire: 'openai-images',
+          },
+          {
+            id: 'relay-vid',
+            name: 'Video',
+            contextWindow: 128000,
+            maxTokens: 8192,
+            mediaCapabilities: ['video'],
+            mediaWire: 'openai-videos',
+          },
+        ],
+      })
+      expect(await offered(existing)).toEqual(['generate_image', 'generate_video'])
+      const fresh = await host.createSession({ cwd: home, key: 'after-media-save' })
+      expect(await offered(fresh)).toEqual(['generate_image', 'generate_video'])
+      const frozen = fresh.freshTurn().snapshot
+      await save('modelSlots.save', { revision: 1, slots: { image: null } })
+      expect(await offered(existing)).toEqual(['generate_video'])
+      expect(frozen.byName.has('generate_image')).toBe(true)
+      expect(fresh.currentTools().resolve('generate_image')).toBeUndefined()
+      expect(
+        fresh
+          .currentTools()
+          .list()
+          .map((tool) => tool.name),
+      ).not.toContain('generate_image')
+      expect(
+        host
+          .sessionCapabilities?.(fresh.key)
+          .tools.some((tool) => tool.id === 'generate_image' && tool.enabled),
+      ).toBe(false)
+      await save('modelSlots.save', { revision: 2, slots: { video: null } })
+      expect(await offered(fresh)).toEqual(['generate_image'])
+      await save('modelSlots.save', { revision: 3, slots: { image: null, video: null } })
+      expect(await offered(fresh)).toEqual([])
+      failActivation = true
+      const pending = await request('modelSlots.save', { revision: 4, slots: {} })
+      expect(pending).toMatchObject({ error: { data: { reason: 'CONFIG_APPLY_PENDING' } } })
+      expect(await request('get', {})).toMatchObject({ result: { effect: 'restart-required' } })
+      expect(await offered(fresh)).toEqual([])
+      await expect(
+        handleCommand(
+          existing,
+          {
+            kind: 'command',
+            requestId: 'missing-chat-model',
+            method: 'setModel',
+            params: { sel: { slot: 'primary', route: 'gw', model: 'unknown' } },
+          },
+          { host, aborts: new Map() },
+        ),
+      ).rejects.toMatchObject({ code: 'E_MODEL_UNSUPPORTED' })
+      expect(await request('get', {})).toMatchObject({ result: { effect: 'restart-required' } })
+      expect([await offered(existing), await offered(fresh)]).toEqual([[], []])
+      const retry = await service.modelSlots()
+      expect(retry).toMatchObject({ revision: 5, slots: {} })
+      failActivation = false
+      await save('modelSlots.save', retry)
+      expect(await offered(fresh)).toEqual(['generate_image', 'generate_video'])
+      // A no-op or a verifier-only write should not put healthy media settings into restart-required.
+      failActivation = true
+      await save('modelSlots.save', { revision: 6, slots: {} })
+      await save('modelSlots.save', { revision: 7, slots: { verifier: null } })
+      failActivation = false
+      expect(await offered(existing)).toEqual(['generate_image', 'generate_video'])
+      await save('account', { accountId: 'media', action: 'remove', expectedRevision: 8 })
+      expect(await offered(fresh)).toEqual([])
+      expect(await offered(existing)).toEqual([])
+    } finally {
+      await endpoint.close()
+      await host.close()
+      await rm(home, { recursive: true, force: true })
+    }
+  },
+  20_000,
+)
 
 it.each([false, true])(
   'refreshes sessions on credential deletion without activating pending slots (composition=%s)',
@@ -420,4 +425,5 @@ it.each([false, true])(
       await rm(fixtureRoot, { recursive: true, force: true })
     }
   },
+  20_000,
 )

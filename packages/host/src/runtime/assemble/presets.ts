@@ -52,9 +52,20 @@ function validatePresetCatalog(
   return resolvePreset(profile.presets.default, presets, { limits: profile.limits })
 }
 
+function collectImmutablePresets(profile: ResolvedProfile): ReadonlySet<string> {
+  const immutable = new Set<string>()
+  for (const entry of Object.values(profile.bundleCatalog ?? {})) {
+    const preset = entry.document.launch?.preset
+    if (preset && entry.document.presets && Object.hasOwn(entry.document.presets, preset))
+      immutable.add(preset)
+  }
+  return immutable
+}
+
 /** The preset catalogue and the default preset resolved from it. */
 export type PresetCatalog = Readonly<{
   presets: Record<string, PresetDoc>
+  immutablePresets: ReadonlySet<string>
   defaultPreset: ReturnType<typeof resolvePreset>
   profileConsent: ReturnType<typeof readProfileTelemetryConsent>
 }>
@@ -72,5 +83,10 @@ export function resolvePresetCatalog(ctx: AssemblyContext, pkgs: PackageSet): Pr
       applyProviderPreset(doc, ctx.providerSelections),
     ]),
   )
-  return { presets, defaultPreset: validatePresetCatalog(ctx.profile, presets), profileConsent }
+  return {
+    presets,
+    immutablePresets: collectImmutablePresets(ctx.profile),
+    defaultPreset: validatePresetCatalog(ctx.profile, presets),
+    profileConsent,
+  }
 }

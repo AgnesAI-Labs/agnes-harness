@@ -1,43 +1,51 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
-import { isMcpServerRowId } from '@agnes/extension-api/mcp-naming'
 import { type RegisteredTool, type RegistrySnapshot, resolveAutoDeferral, ToolRegistry } from './tools.js'
 
-function isMcpTool(tool: RegisteredTool): boolean {
-  const rowId = tool.source.pluginRowId
-  return (rowId !== undefined && isMcpServerRowId(rowId)) || isMcpServerRowId(`ext:${tool.source.source}`)
-}
+type EagerMatcher = ReadonlySet<string> | 'all' | Readonly<{ test: (tool: RegisteredTool) => boolean }>
 
-function promoteTool(tool: RegisteredTool, eager: ReadonlySet<string> | 'all'): RegisteredTool {
-  if (eager === 'all') {
-    if (!isMcpTool(tool) && tool.meta.deferLoading !== false)
-      return Object.freeze({ ...tool, meta: Object.freeze({ ...tool.meta, deferLoading: false }) })
-    return tool
-  }
-  if (eager.has(tool.name) && tool.meta.deferLoading !== false)
+function promoteTool(tool: RegisteredTool, eager: EagerMatcher): RegisteredTool {
+  if (tool.meta.deferLoading === false) return tool
+  if (eager === 'all' || ('test' in eager ? eager.test(tool) : eager.has(tool.name)))
     return Object.freeze({ ...tool, meta: Object.freeze({ ...tool.meta, deferLoading: false }) })
   return tool
 }
 
 const RESOLVE_UNSETTLED = Symbol('resolveUnsettled')
+const RESOLVE_ALL_UNSETTLED = Symbol('resolveAllUnsettled')
 
 function resolveFrom(registry: ToolRegistry, name: string): RegisteredTool | undefined {
   return registry instanceof ToolRegistryView ? registry[RESOLVE_UNSETTLED](name) : registry.resolve(name)
 }
 
+function resolveAllFrom(registry: ToolRegistry): Map<string, RegisteredTool> {
+  if (registry instanceof ToolRegistryView) return registry[RESOLVE_ALL_UNSETTLED]()
+  const result = new Map<string, RegisteredTool>()
+  for (const tool of registry.list()) {
+    const resolved = registry.resolve(tool.name)
+    if (resolved) result.set(tool.name, resolved)
+  }
+  return result
+}
+
 /** A live catalog view. Tool policy still decides what each visible tool may do. */
 export class ToolRegistryView extends ToolRegistry {
   private readonly allowed: () => ReadonlySet<string>
-  private readonly eager: () => ReadonlySet<string> | 'all'
+  private readonly eager: () => EagerMatcher
   constructor(
     source: ToolRegistry,
     names: readonly string[] | (() => readonly string[]),
-    eager: readonly string[] | (() => readonly string[]) | 'all' = [],
+    eager:
+      | readonly string[]
+      | (() => readonly string[])
+      | 'all'
+      | Readonly<{ test: (tool: RegisteredTool) => boolean }> = [],
   ) {
     super()
     this.source = source
     if (typeof eager === 'function') this.eager = () => new Set(eager())
+    else if (eager === 'all' || (!Array.isArray(eager) && 'test' in eager)) this.eager = () => eager
     else {
-      const fixed = eager === 'all' ? eager : new Set(eager)
+      const fixed = new Set(eager)
       this.eager = () => fixed
     }
     this.add = source.add.bind(source)
@@ -57,6 +65,16 @@ export class ToolRegistryView extends ToolRegistry {
     const base = resolveFrom(this.source, name)
     return base ? promoteTool(base, this.eager()) : undefined
   }
+  [RESOLVE_ALL_UNSETTLED](): Map<string, RegisteredTool> {
+    const allowed = this.allowed()
+    const eager = this.eager()
+    const result = new Map<string, RegisteredTool>()
+    for (const [name, tool] of resolveAllFrom(this.source)) {
+      if (!allowed.has(name)) continue
+      result.set(name, promoteTool(tool, eager))
+    }
+    return result
+  }
   override resolve(name: string) {
     return this.allowed().has(name) ? this.source.resolve(name) : undefined
   }
@@ -64,14 +82,11 @@ export class ToolRegistryView extends ToolRegistry {
     return this.list().length
   }
   override list(filter: Parameters<ToolRegistry['list']>[0] = {}) {
-    const allowed = this.allowed()
-    if (filter.deferred === undefined)
+    if (filter.deferred === undefined) {
+      const allowed = this.allowed()
       return this.source.list(filter).filter((tool) => allowed.has(tool.name))
-    const visible: RegisteredTool[] = []
-    for (const tool of this.source.list()) {
-      const resolved = this[RESOLVE_UNSETTLED](tool.name)
-      if (resolved) visible.push(resolved)
     }
+    const visible = [...this[RESOLVE_ALL_UNSETTLED]().values()]
     const names = filter.names ? new Set(filter.names) : undefined
     return resolveAutoDeferral(visible).filter(
       (tool) =>
@@ -82,12 +97,11 @@ export class ToolRegistryView extends ToolRegistry {
   }
   override snapshot(seq: number): RegistrySnapshot {
     const original = this.source.snapshot(seq)
-    const allowed = this.allowed()
+    const unsettled = this[RESOLVE_ALL_UNSETTLED]()
     // Eager names affect disclosure only after the authoritative visibility filter.
     const candidates: RegisteredTool[] = []
     for (const { name } of original.defs) {
-      if (!allowed.has(name)) continue
-      const tool = this[RESOLVE_UNSETTLED](name) ?? original.byName.get(name)
+      const tool = unsettled.get(name)
       if (!tool) continue
       candidates.push(tool)
     }
@@ -124,6 +138,13 @@ export class WithoutToolsView extends ToolRegistryView {
   override [RESOLVE_UNSETTLED](name: string): RegisteredTool | undefined {
     if (this.hidden.has(name)) return undefined
     return resolveFrom(this.base, name)
+  }
+  override [RESOLVE_ALL_UNSETTLED](): Map<string, RegisteredTool> {
+    const result = new Map<string, RegisteredTool>()
+    for (const [name, tool] of resolveAllFrom(this.base)) {
+      if (!this.hidden.has(name)) result.set(name, tool)
+    }
+    return result
   }
   override resolve(name: string) {
     return this.hidden.has(name) ? undefined : this.base.resolve(name)

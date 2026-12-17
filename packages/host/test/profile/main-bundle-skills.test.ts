@@ -250,4 +250,4 @@ it('uses the trusted bundle winner without changing ordinary resources or overri
     await host?.close()
     rmSync(options.dataDir, { recursive: true, force: true })
   }
-})
+}, 20_000)

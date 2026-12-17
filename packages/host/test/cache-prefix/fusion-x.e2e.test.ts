@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { closeSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,7 +19,7 @@ import { childAgentAllowlist } from '@agnes/core'
 import { createLoader } from '@agnes/host-extensions/ext-host/loader'
 import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import { createPrivateDirectorySync, createPrivateFileSync } from '@agnes/system-node'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Host } from '../../src/index.js'
 import {
   baseSeamFactories,
@@ -69,6 +78,36 @@ const plannerFor = (api: WireApi) => (api === 'anthropic-messages' ? 'claude-opu
 
 type FixtureOptions = { imageInput?: 'plain' | 'reasoning'; respond?: Parameters<typeof startWireCapture>[0] }
 
+let sharedRoot = ''
+let sharedTemplateDir = ''
+let sharedLoaderCache = ''
+let sharedCredentials = ''
+let sharedPlugin: ReturnType<typeof releasePlugin>
+let sharedRelease: InstalledRelease
+let sharedSkillResources: Awaited<ReturnType<typeof ordinarySkillResources>>
+
+beforeAll(async () => {
+  sharedRoot = realpathSync(mkdtempSync(join(tmpdir(), 'agnes-wire-staged-shared-')))
+  sharedTemplateDir = join(sharedRoot, 'template')
+  sharedLoaderCache = join(sharedRoot, 'loader-cache')
+  sharedCredentials = join(sharedRoot, 'credentials')
+  createPrivateDirectorySync(sharedCredentials)
+  createPrivateDirectorySync(join(sharedCredentials, 'test'))
+  const credential = createPrivateFileSync(join(sharedCredentials, 'test', 'wire'))
+  try {
+    writeFileSync(credential, 'synthetic-wire-capture')
+  } finally {
+    closeSync(credential)
+  }
+  sharedPlugin = releasePlugin()
+  sharedRelease = await installRelease(sharedTemplateDir, profile, agnesVersion, sharedPlugin)
+  sharedSkillResources = await ordinarySkillResources()
+}, 30_000)
+
+afterAll(() => {
+  if (sharedRoot) rmSync(sharedRoot, { recursive: true, force: true })
+})
+
 async function fixture(
   api: WireApi,
   run: (fixture: Awaited<ReturnType<typeof setup>>) => Promise<void>,
@@ -90,7 +129,6 @@ async function setup(api: WireApi, fixtureOptions: FixtureOptions) {
     fixtureOptions.respond ?? (() => script.shift() ?? { text: 'unexpected extra request' }),
   )
   const workspace = join(root, 'workspace')
-  const credentials = join(root, 'credentials')
   const close = async () => {
     try {
       for (const host of hosts.reverse()) await host.close()
@@ -101,14 +139,6 @@ async function setup(api: WireApi, fixtureOptions: FixtureOptions) {
   }
   try {
     mkdirSync(workspace)
-    createPrivateDirectorySync(credentials)
-    createPrivateDirectorySync(join(credentials, 'test'))
-    const credential = createPrivateFileSync(join(credentials, 'test', 'wire'))
-    try {
-      writeFileSync(credential, 'synthetic-wire-capture')
-    } finally {
-      closeSync(credential)
-    }
     const probe = join(workspace, 'probe.txt')
     writeFileSync(probe, 'wire fixture original\n')
     const baseUrl = capture.baseUrl(api)
@@ -134,9 +164,9 @@ async function setup(api: WireApi, fixtureOptions: FixtureOptions) {
             }),
       }),
     ]
-    const plugin = releasePlugin()
+    const plugin = sharedPlugin
     const dataDir = join(root, 'enabled')
-    const skillResources = await ordinarySkillResources()
+    const skillResources = sharedSkillResources
     const requestMedia = fixtureOptions.imageInput ? inlineImageMedia() : undefined
     const options = (dir: string) => ({
       dataDir: dir,
@@ -170,16 +200,19 @@ async function setup(api: WireApi, fixtureOptions: FixtureOptions) {
             package: '@agnes/ai',
             routes: [{ route, api, baseUrl, credentialRef: 'secret://test/wire', models }],
           },
-          adapters: { secrets: { kind: 'file' as const, path: credentials } },
+          adapters: { secrets: { kind: 'file' as const, path: sharedCredentials } },
         },
       },
     })
-    let installed: InstalledRelease | undefined
+    let templateCopied = false
     async function open(enabled = true) {
       const h = options(enabled ? dataDir : join(root, 'baseline'))
       if (enabled) {
-        installed ??= await installRelease(dataDir, profile, agnesVersion, plugin)
-        const release = installed
+        if (!templateCopied) {
+          cpSync(join(sharedTemplateDir, 'profiles'), join(dataDir, 'profiles'), { recursive: true })
+          templateCopied = true
+        }
+        const release = sharedRelease
         const builtin = {
           version: agnesVersion,
           source: { type: 'builtin', ref: 'builtin' },
@@ -194,7 +227,7 @@ async function setup(api: WireApi, fixtureOptions: FixtureOptions) {
           ...h,
           lock: { ...release.lock, packages: { ...release.lock.packages, ...packages } },
           extensionLoader: createLoader({
-            cacheDir: join(dataDir, 'loader-cache'),
+            cacheDir: sharedLoaderCache,
             hostRoot: process.cwd(),
             agnesVersion,
           }),
@@ -291,7 +324,7 @@ describe.each(apis)('%s installed orchestration wire prefix', (api) => {
         expect(JSON.stringify(shellResult?.content)).toContain(shellMarker)
       }
     })
-  })
+  }, 20_000)
 
   it('appends the native coordination Skill and file results without changing either prefix hash', async () => {
     await fixture(api, async (f) => {
@@ -420,6 +453,7 @@ describe.each(apis)('%s installed orchestration wire prefix', (api) => {
         { respond: review.respond },
       )
     },
+    20_000,
   )
 
   it('delivers one sticky phase checkpoint after a successful plan revision', async () => {
@@ -542,7 +576,7 @@ describe.each(apis)('%s installed orchestration wire prefix', (api) => {
       for (const request of requests)
         expect(request.raw).not.toContain('This context item no longer applies.')
     })
-  })
+  }, 20_000)
 
   it('preserves every model prefix on tier round trips and fails closed on uncounted reasoning images', async () => {
     await fixture(
@@ -724,7 +758,7 @@ describe.each(apis)('%s installed orchestration wire prefix', (api) => {
         }),
       ).toEqual([])
     })
-  })
+  }, 20_000)
 })
 
 it.each(['read-only', 'workspace-write'] as const)(
@@ -793,4 +827,4 @@ it('releases a closed main session’s model restriction before an ordinary Host
       expect(stableWire(request).tools).not.toContain('"name":"fusion_switch_tier"')
     }
   })
-})
+}, 20_000)

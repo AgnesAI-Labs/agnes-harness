@@ -288,6 +288,7 @@ function publish(
     captureSessionCapabilities: c.capabilities.captureSessionCapabilities,
     applyModelProfile: c.providerStage.applyModelProfile,
     presets: f.presets.presets,
+    immutablePresets: f.presets.immutablePresets,
     ...(ctx.deps.retainedModelBootstrap ? { retainedModelBootstrap: true } : {}),
     runtimes: c.runtimes,
     adapters: f.proc.adapters,

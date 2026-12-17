@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { type SessionImpl, sha256Hex, type ToolRegistry, ToolRegistryView } from '@agnes/core'
 import { expandBundles } from '@agnes/host-common/profile/composition'
+import { normalizeSkillName } from '@agnes/host-extensions/resources/skill-preload'
 import type { SkillActual, SkillRuntimeInput } from '@agnes/host-extensions/resources/skills'
 import { CompositionSessionStore } from '@agnes/host-providers/profile/composition-state'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
@@ -8,7 +9,7 @@ import type { AssemblyContext } from '../assemble/context.js'
 import { capabilityEnabled, resolveSessionCapabilities } from './session-capabilities.js'
 
 const skillRead = 'skill_read'
-const nameKey = (name: string) => name.normalize('NFKC').trim().toLocaleLowerCase('en-US')
+const nameKey = (name: string) => normalizeSkillName(name)
 const notFound = Object.freeze({ ok: false as const, code: 'NOT_FOUND' as const })
 const shadowed = Object.freeze({ ok: false as const, code: 'SHADOWED' as const })
 const noSkills: readonly SkillActual[] = Object.freeze([])
