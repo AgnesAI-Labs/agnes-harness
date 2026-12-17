@@ -5,6 +5,7 @@ import type { VerifierVerdict } from '@agnes/core-effects/effects/seams'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { BudgetState, Inbox, PlanItems, RepairDecision } from '@agnes/core-ledger/reduce/shapes'
 import { minimumContextBudget } from '@agnes/protocol'
+import { HARNESS_TURN_RESUME, HARNESS_TURN_WAIT } from '@agnes/protocol/minimal-harness'
 import { waitForChildHandoff } from '../../child/passive-handoff.js'
 import { compactionGate, installedCompaction } from '../../loop/background-compaction.js'
 import { bindStrictPrimaryWire } from '../../loop/background-primary-wire.js'
@@ -381,10 +382,51 @@ function repairNote(verdict: VerifierVerdict, input: CoreVerifyInput): string {
   ].join('\n')
 }
 
+/** How long a held turn waits before asking the `turn_stopping` hooks again. */
+const HARNESS_HOLD_MS = 1000
+/** Resolves after `ms`, or as soon as the turn is cancelled. */
+function holdTurn(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve()
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener('abort', done, { once: true })
+  })
+}
+
 /** The gate a turn has to pass to be allowed to finish. */
 async function builtinStopGate(s: SessionImpl, _resume: GateResume): Promise<StepOutcome> {
   const op = s.op() as OpStateObj
-  const hook = await s.hooks.turnStopping({ turn: op.meta.turn, step: op.step, proposedReason: 'completed' })
+  const stopping = { turn: op.meta.turn, step: op.step, proposedReason: 'completed' as const }
+  let hook = await s.hooks.turnStopping(stopping)
+  if (s.preset.tools.evalTweaks.includes('minimal-harness')) {
+    // Bench switch: a command that outlived its timeout became a background task the model is still
+    // waiting on. Its report is what the model needs next, so the turn is held, asking again at
+    // intervals, until the command ends, the turn is cancelled or its time is up.
+    while (hook.action === 'continue' && hook.note === HARNESS_TURN_WAIT) {
+      if (s.ac.signal.aborted) return finishAborted(s)
+      const limit = turnTimeLimit(s.turn)
+      if (limit?.hardTimeLimit && isDeadlineExceeded(limit, s.d.clock())) {
+        await requestTimeout(s)
+        return finishAborted(s)
+      }
+      await holdTurn(HARNESS_HOLD_MS, s.ac.signal)
+      hook = await s.hooks.turnStopping(stopping)
+    }
+    // The command has ended and its report is not in the conversation yet: back to the model. The
+    // report is written with the next request, so no note is written here.
+    if (hook.action === 'continue' && hook.note === HARNESS_TURN_RESUME) {
+      await s.transition(
+        [],
+        withPhase(op, { kind: 'checkpoint', continuation: 'need_assistant', triggerSeq: op.meta.triggerSeq }),
+      )
+      return { phase: 'checkpoint' }
+    }
+  }
   if (hook.action === 'continue') {
     await s.transition(
       [s.ev('user/message', { content: [{ type: 'text', text: hook.note }], kind: 'runtime_context' })],

@@ -6,7 +6,7 @@ import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
 import { type BundledPlugin, extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import compactionExtension from '../extensions/compaction/src/index.js'
 import { createComputerUseExtension } from '../extensions/computer-use/src/index.js'
-import contextRulesExtension from '../extensions/context-rules/src/index.js'
+import { createContextRulesExtension } from '../extensions/context-rules/src/index.js'
 import deliverablesExtension from '../extensions/deliverables/src/index.js'
 import { createFollowUpHintExtension } from '../extensions/follow-up-hint/src/index.js'
 import { createGoalExtension } from '../extensions/goal/src/index.js'
@@ -38,7 +38,7 @@ import {
 import { skillsExtension } from '../extensions/skills/src/runtime.js'
 import { createSubagentExtension, type SubagentLimits } from '../extensions/subagent/src/index.js'
 import { gitWorktrees, type WorktreeEntry } from '../extensions/subagent/src/worktree.js'
-import timeContextExtension from '../extensions/time-context/src/index.js'
+import { createTimeContextExtension } from '../extensions/time-context/src/index.js'
 import { createToolsCoreExtension } from '../extensions/tools-core/src/index.js'
 import toolsSearchExtension from '../extensions/tools-search/src/index.js'
 import { createToolsWebExtension } from '../extensions/tools-web/src/index.js'
@@ -184,11 +184,13 @@ const bundled = {
     createWorkflowExtension(
       init.provideWorkflowRuns ? { provideWorkflowRuns: init.provideWorkflowRuns } : {},
     ),
-  'agnes/context-rules': (): BundledPlugin => contextRulesExtension,
+  'agnes/context-rules': (init: SeamInitContext): BundledPlugin =>
+    createContextRulesExtension(init.profile.preset),
   'agnes/follow-up-hint': (init: SeamInitContext): BundledPlugin =>
     createFollowUpHintExtension(init.sessionTasks),
   'agnes/heads-up': (init: SeamInitContext): BundledPlugin => createHeadsUpExtension(init.sessionTasks),
-  'agnes/time-context': (): BundledPlugin => timeContextExtension,
+  'agnes/time-context': (init: SeamInitContext): BundledPlugin =>
+    createTimeContextExtension(init.profile.preset),
 
   'agnes/goal': (init: SeamInitContext): BundledPlugin =>
     createGoalExtension(init.provideTaskScope ? { provideTaskScope: init.provideTaskScope } : {}),

@@ -154,3 +154,46 @@ export async function loadContextRules(
   if (!result.files.length) result.content = ''
   return result
 }
+
+export type InstructionFile = { path: string; text: string; truncated?: true }
+
+/**
+ * Bench switch `minimal-harness`: the project instruction files at the workspace root, each stated
+ * to the model as one session-context entry. A file longer than `maxBytes` is cut there and marked
+ * truncated; one that is absent, empty, unreadable or linked to outside the workspace has no entry.
+ * Files in subdirectories are the model's to read.
+ */
+export async function loadInstructionFiles(
+  workspaceRoot: string,
+  config: ContextConfig = readContextConfig(),
+  signal?: AbortSignal,
+): Promise<InstructionFile[]> {
+  if (!config.rulesEnabled) return []
+  const files: InstructionFile[] = []
+  for (const name of config.instructionFiles) {
+    signal?.throwIfAborted()
+    try {
+      const root = await realpath(workspaceRoot)
+      const canonical = await realpath(join(root, name))
+      if (!within(root, canonical)) continue
+      const file = await open(canonical, 'r')
+      try {
+        if (!(await file.stat()).isFile()) continue
+        const buffer = Buffer.alloc(config.maxBytes + 1)
+        const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
+        const truncated = bytesRead > config.maxBytes
+        // A cut may land inside a character; the incomplete tail is dropped rather than replaced.
+        const text = new TextDecoder('utf-8')
+          .decode(buffer.subarray(0, Math.min(bytesRead, config.maxBytes)), { stream: truncated })
+          .replace(/\n+$/, '')
+        if (text.trim()) files.push({ path: name, text, ...(truncated ? { truncated } : {}) })
+      } finally {
+        await file.close()
+      }
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (error instanceof Error && error.name === 'AbortError') throw error
+    }
+  }
+  return files
+}

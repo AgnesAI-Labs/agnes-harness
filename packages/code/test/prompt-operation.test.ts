@@ -1,6 +1,7 @@
 import { type Enforcement, type OpContext, readPreset } from '@agnes/core'
 import { actor, fakeProvider, openSession, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it } from 'vitest'
+import { platformText, sandboxText } from '../src/extensions/code-mode/prompts.js'
 import { createPromptOperation, loadPreset, loadPrompt, operations, PROMPT_SECTIONS } from '../src/index.js'
 
 const platform = {
@@ -420,5 +421,61 @@ describe('the command isolation fact', () => {
         'commandIsolation',
       )
     }
+  })
+})
+
+describe('the prompt operation under the minimal-harness switch', () => {
+  it('hands Core the workspace, platform and sandbox, which open the request as a context message', async () => {
+    const provider = fakeProvider([textTurn('answer')])
+    const preset = readPreset({ tools: { eval_tweaks: ['minimal-harness'] } }, 'trial')
+    const h = await openSession({ provider, preset, operations: [createPromptOperation(deps)] })
+    try {
+      await h.session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'help with this file' }],
+      })
+      expect((await h.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      const messages = (provider.requests[0]?.messages ?? []).map((message) =>
+        message.content.map((block) => ('text' in block ? block.text : '')).join('|'),
+      )
+      expect(messages).toHaveLength(2)
+      expect(messages[1]).toBe('help with this file')
+      const lines = (messages[0] ?? '').split('\n')
+      expect(lines[0]).toBe('<harness kind="context">')
+      expect(lines.slice(1, 7).map((line) => line.split(': ')[0])).toEqual([
+        'workspace',
+        'platform',
+        'model',
+        'date',
+        'sandbox',
+        'run',
+      ])
+      expect(lines.at(-1)).toBe('</harness>')
+      // The runtime snapshot is not sent as a message; the entries above carry what it held.
+      expect(messages.join('\n')).not.toContain('[runtime context]')
+    } finally {
+      await h.session.close()
+    }
+  })
+  it('names the platform the way a person would, with the release when it is known', () => {
+    expect(platformText('linux', 'x64')).toBe('Linux, x64')
+    expect(platformText('linux', 'x64', '6.8.0')).toBe('Linux 6.8.0, x64')
+    expect(platformText('darwin', 'arm64', '27.2.0')).toBe('macOS (Darwin 27.2.0), arm64')
+    expect(platformText('freebsd', 'x64')).toBe('freebsd, x64')
+  })
+  it('states what confines the session in one line', () => {
+    const enforced = { level: 'full', scope: ['file', 'network'] }
+    expect(sandboxText({ access: 'full-access', enforcement: enforced })).toBe('off')
+    expect(sandboxText({ access: 'workspace-write', enforcement: enforced })).toBe(
+      'writes limited to the workspace, network off',
+    )
+    expect(sandboxText({ access: 'workspace-write', enforcement: { level: 'full', scope: ['file'] } })).toBe(
+      'writes limited to the workspace',
+    )
+    expect(sandboxText({ access: 'read-only', enforcement: { level: 'none', scope: [] } })).toBe(
+      'read-only, no writes; not enforced on shell commands here',
+    )
   })
 })

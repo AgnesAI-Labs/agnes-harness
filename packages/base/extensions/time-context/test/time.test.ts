@@ -2,7 +2,7 @@ import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import { describe, expect, it, vi } from 'vitest'
 import * as context from '../../context-rules/src/config.js'
-import plugin, { renderTimeContext, timeProjection } from '../src/index.js'
+import plugin, { createTimeContextExtension, renderTimeContext, timeProjection } from '../src/index.js'
 
 describe('default time context', () => {
   it('renders the configured zone and preceding-turn elapsed, including first turn and backward clocks', () => {
@@ -86,5 +86,23 @@ describe('default time context', () => {
     } finally {
       vi.restoreAllMocks()
     }
+  })
+})
+
+describe('time context under the minimal-harness switch', () => {
+  it('states nothing: the date is a session-context entry Core writes', async () => {
+    const registerHook = vi.fn(
+      (_event: string, _fn: (p: unknown, ctx: unknown) => Promise<Record<string, unknown>>) => () => {},
+    )
+    extensionFactoryOf(createTimeContextExtension({ tools: { eval_tweaks: ['minimal-harness'] } }))({
+      ctx: { signal: new AbortController().signal },
+      registerHook,
+      registerProjection: () => () => {},
+    } as unknown as ExtensionAPI)
+    const hook = registerHook.mock.calls.find(([name]) => name === 'context')?.[1]
+    if (!hook) throw new Error('Missing clock context hook')
+    expect(await hook({}, { projections: { readOwn: async () => ({ status: 'unavailable' }) } })).toEqual({
+      refreshOnRequest: true,
+    })
   })
 })

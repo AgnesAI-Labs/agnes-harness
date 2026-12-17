@@ -17,7 +17,7 @@ import { bindPreparedWire, rememberHistory } from '../../request/context-send.js
 import { watchPrefix } from '../../request/prefix-commit.js'
 import { finishAborted } from '../../step/control.js'
 import { PublishedStreams } from '../../step/preview.js'
-import { closeStoppedAdmission, TurnAdmissionStopped } from '../../step/time-limit.js'
+import { closeStoppedAdmission, TurnAdmissionStopped, turnTimeLimit } from '../../step/time-limit.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { estimateTokens } from '../model-tokens.js'
 import { observePrefixAttempts, recordRequestComposition } from '../request-composition.js'
@@ -87,6 +87,7 @@ import {
 } from '../../request/experience.js'
 import { experienceForRequest } from '../../request/experience-room.js'
 import { historyLocationNote } from '../../request/history-locations.js'
+import { dateEntry, runEntry } from '../../request/minimal-harness.js'
 import { fitsPrimaryBounds, inputBound, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { primaryRecount, verifyProjectedPrimary } from '../../request/projected-primary.js'
@@ -587,9 +588,13 @@ export async function prepareInferenceRequest(
   const language = await turnLanguage(s, t, op.meta.triggerSeq)
   // Bench build: fh-lean drops the per-request time; it is never written, so it breaks the cached
   // prefix every request. The threshold notices still tell the model how much time is left.
-  const turnTime = s.preset.tools.evalTweaks.includes('no-turn-time-note')
-    ? undefined
-    : turnTimeNote(s, t, language)
+  // `minimal-harness` states the limit once, on the run line of its context message.
+  const minimalHarness = s.preset.tools.evalTweaks.includes('minimal-harness')
+  const timeLimit = turnTimeLimit(t)
+  const turnTime =
+    minimalHarness || s.preset.tools.evalTweaks.includes('no-turn-time-note')
+      ? undefined
+      : turnTimeNote(s, t, language)
   const progressCheck = await progressCheckNote(s, t, op, language)
   // A loop that brings its own message list (`options.messages`) gets no task experience: that list
   // is not the surface, so the frozen-snapshot check could never see a note it had sent.
@@ -615,7 +620,21 @@ export async function prepareInferenceRequest(
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
-    ...(s.preset.tools.evalTweaks.includes('minimal-harness') ? { minimalHarness: true } : {}),
+    ...(minimalHarness
+      ? {
+          minimalHarness: true,
+          // What Core itself states: the model, the date and how the turn runs. A session another
+          // agent started has no user to ask, so it runs unattended.
+          harnessEntries: [
+            { name: 'model', text: resolveModel(s, 'primary').model },
+            dateEntry(s.d.clock()),
+            runEntry({
+              unattended: isChildSession(s) || isUnattended(t),
+              ...(timeLimit ? { timeLimitMs: timeLimit.timeLimitMs } : {}),
+            }),
+          ],
+        }
+      : {}),
     inlineImages: {
       model: inlineImageModel,
       persistOmissions: options.messages === undefined,

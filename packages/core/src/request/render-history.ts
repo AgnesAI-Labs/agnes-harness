@@ -14,6 +14,7 @@ import { sanitize, wrapNoteData, wrapUntrusted } from './envelope.js'
 import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
 import { inheritRenderedImage } from './legacy-image-surface.js'
+import { HARNESS_TASK_OPEN } from './minimal-harness.js'
 import type { RequestMessage } from './mint.js'
 import { historyEvidence, structuredBlocks } from './structured-history.js'
 
@@ -203,7 +204,8 @@ export function toMessage(
       node.event.origin === 'system' &&
       d.kind === 'runtime_context' &&
       blocks[0]?.type === 'text' &&
-      [NESTED_RESULT_PREFIX, HOOK_DATA_PREFIX, EXPERIENCE_PREFIX].some((prefix) =>
+      // A minimal-harness task report: the row's first block is its tag, the report its data.
+      [NESTED_RESULT_PREFIX, HOOK_DATA_PREFIX, EXPERIENCE_PREFIX, HARNESS_TASK_OPEN].some((prefix) =>
         String(blocks[0]?.text).startsWith(prefix),
       )
         ? blocks[0]
@@ -211,7 +213,8 @@ export function toMessage(
     dataNote =
       nestedHeader !== undefined &&
       (nestedHeader.text === REQUEST_HOOK_DATA_HEADER ||
-        String(nestedHeader.text).startsWith(EXPERIENCE_PREFIX))
+        String(nestedHeader.text).startsWith(EXPERIENCE_PREFIX) ||
+        String(nestedHeader.text).startsWith(HARNESS_TASK_OPEN))
     for (const b of blocks) {
       if (b === nestedHeader) content.push({ type: 'text', text: sanitize(String(b.text)) })
       else if (b.type === 'text')
