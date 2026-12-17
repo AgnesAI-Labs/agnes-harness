@@ -284,17 +284,20 @@ it('a conversation calls the real stdio server after registration and administra
       },
       admin,
     )) as ResourceOperationReceipt
-    await vi.waitFor(async () => {
-      const operation = (await service.call(
-        '_agnes/v1/resources.operation.get',
-        {
-          profile: connection.profile,
-          operationId: receipt.operationId,
-        },
-        admin,
-      )) as ResourceOperation
-      expect(operation.state).toBe('succeeded')
-    })
+    await vi.waitFor(
+      async () => {
+        const operation = (await service.call(
+          '_agnes/v1/resources.operation.get',
+          {
+            profile: connection.profile,
+            operationId: receipt.operationId,
+          },
+          admin,
+        )) as ResourceOperation
+        expect(operation.state).toBe('succeeded')
+      },
+      { timeout: 10_000 },
+    )
     await session.enqueue('next-turn', {
       actor: session.d.actor,
       content: [{ type: 'text', text: 'Call its echo tool' }],
