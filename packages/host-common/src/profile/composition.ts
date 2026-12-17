@@ -527,8 +527,19 @@ export function applyBundleCatalogRefresh<P extends ResolvedProfile>(prev: P, ne
   )
   const keys = Object.keys(filtered),
     allowed = [...new Set([...base, ...keys])]
+  const rawFallback = next.presets?.default ?? 'standard'
+  const fallbackDefault =
+    !old.has(rawFallback) || allowed.includes(rawFallback)
+      ? rawFallback
+      : allowed.includes('standard')
+        ? 'standard'
+        : (allowed[0] ?? 'standard')
+  const prevDefault = prev.presets?.default ?? fallbackDefault
+  const defaultPreset = old.has(prevDefault) && !allowed.includes(prevDefault) ? fallbackDefault : prevDefault
   const presets =
-    prev.presets || keys.length ? { ...(prev.presets ?? { default: 'standard' }), allowed } : undefined
+    prev.presets || keys.length
+      ? { ...(prev.presets ?? { default: defaultPreset }), default: defaultPreset, allowed }
+      : undefined
   const scopePackages = Object.values(next.bundleCatalog ?? {}).map((e) => e.sourcePackage)
   const nextScope: ResolvedProfile['compositionToolScope'] = compositionToolScope
     ? {

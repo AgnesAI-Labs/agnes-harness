@@ -20,6 +20,9 @@ const nameKey = (name: string) => normalizeSkillName(name)
 const notFound = Object.freeze({ ok: false as const, code: 'NOT_FOUND' as const })
 const shadowed = Object.freeze({ ok: false as const, code: 'SHADOWED' as const })
 const noSkills: readonly SkillActual[] = Object.freeze([])
+const noCandidates: readonly Candidate[] = Object.freeze([])
+const noIds: ReadonlySet<string> = new Set()
+const noOwners: ReadonlyMap<string, string> = new Map()
 
 type Candidate = Readonly<{ bundleId: string; skill: SkillActual; packageId: string; body: string }>
 
@@ -105,10 +108,21 @@ function bundleCandidates(ctx: AssemblyContext): {
 
   const collected = new Map<string, Candidate>()
   if (pin?.bundles.length && deps.compositionProfileHash !== undefined) {
-    const pinned = filterByCapabilities(extractCandidates(expandBundles(pin.bundles, catalog), catalog), {
-      composition: pin,
+    const availablePinned = pin.bundles.filter((id) => {
+      try {
+        expandBundles([id], catalog)
+        return true
+      } catch {
+        return false
+      }
     })
-    for (const item of pinned) collected.set(`${item.bundleId}\0${item.skill.resourceId}`, item)
+    if (availablePinned.length) {
+      const pinned = filterByCapabilities(
+        extractCandidates(expandBundles(availablePinned, catalog), catalog),
+        { composition: pin },
+      )
+      for (const item of pinned) collected.set(`${item.bundleId}\0${item.skill.resourceId}`, item)
+    }
   }
 
   const enabledPackages = enabledSwitchablePackages(ctx)
@@ -170,12 +184,27 @@ function eligibleRoot(ctx: AssemblyContext, key: string): SessionImpl | undefine
 
 /** A body-only native Skill view: no global registration, persisted Skill resource, or file fence. */
 export function createMainBundleSkills(ctx: AssemblyContext) {
-  const { candidates, switchableIds } = bundleCandidates(ctx)
-  if (!candidates.length) return undefined
-  const owners = new Map(candidates.map(({ skill, packageId }) => [skill.resourceId, packageId]))
+  let cachedCatalog: ResolvedProfile['bundleCatalog']
+  let hasCatalog = false
+  let cached = { candidates: noCandidates, switchableIds: noIds, owners: noOwners }
+  const current = () => {
+    if (!hasCatalog || cachedCatalog !== ctx.profile.bundleCatalog) {
+      hasCatalog = true
+      cachedCatalog = ctx.profile.bundleCatalog
+      const next = bundleCandidates(ctx)
+      cached = {
+        ...next,
+        owners: next.candidates.length
+          ? new Map(next.candidates.map(({ skill, packageId }) => [skill.resourceId, packageId]))
+          : noOwners,
+      }
+    }
+    return cached
+  }
   const store = new CompositionSessionStore(ctx.deps.profileDir)
 
   const activeBundleIds = (session: SessionImpl): ReadonlySet<string> => {
+    const { switchableIds } = current()
     const catalog = ctx.profile.bundleCatalog ?? {}
     const active = new Set<string>()
     const presetBundles = presetBundleIds(ctx.profile, session.preset.name)
@@ -202,6 +231,8 @@ export function createMainBundleSkills(ctx: AssemblyContext) {
   }
 
   const activeScope = (key: string) => {
+    const { candidates } = current()
+    if (!candidates.length) return undefined
     const session = eligibleRoot(ctx, key)
     if (!session) return undefined
     const allow = session.preset.tools.allow
@@ -262,11 +293,11 @@ export function createMainBundleSkills(ctx: AssemblyContext) {
           : active.listed
       },
       read: (id, session) => {
-        if (owners.has(id)) return scoped(session.sessionKey)?.bodies.get(id) ?? notFound
+        if (current().owners.has(id)) return scoped(session.sessionKey)?.bodies.get(id) ?? notFound
         return shadows(id, session.sessionKey) ? shadowed : (base?.read(id, session) ?? notFound)
       },
       readFile: (id, revision, path, session) => {
-        if (owners.has(id)) return notFound
+        if (current().owners.has(id)) return notFound
         return shadows(id, session.sessionKey)
           ? shadowed
           : (base?.readFile(id, revision, path, session) ?? notFound)
@@ -286,7 +317,9 @@ export function createMainBundleSkills(ctx: AssemblyContext) {
   }
   const scopedViews = new WeakMap<ToolRegistry, Map<string, ToolRegistry>>()
   return {
-    owners,
+    get owners() {
+      return current().owners
+    },
     augment,
     readable,
     scopeTools(key: string, tools: ToolRegistry): ToolRegistry {
@@ -299,10 +332,13 @@ export function createMainBundleSkills(ctx: AssemblyContext) {
       if (!view) {
         view = new ToolRegistryView(tools, () => {
           const all = tools.list().map(({ name }) => name)
-          const session = eligibleRoot(ctx, key)
-          if (session) {
-            const activeIds = activeBundleIds(session)
-            if (candidates.some((candidate) => activeIds.has(candidate.bundleId))) return all
+          const { candidates } = current()
+          if (candidates.length) {
+            const session = eligibleRoot(ctx, key)
+            if (session) {
+              const activeIds = activeBundleIds(session)
+              if (candidates.some((candidate) => activeIds.has(candidate.bundleId))) return all
+            }
           }
           return all.filter((name) => name !== skillRead && name !== 'skill_read_file')
         })

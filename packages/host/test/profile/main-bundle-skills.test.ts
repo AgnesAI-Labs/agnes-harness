@@ -251,3 +251,87 @@ it('uses the trusted bundle winner without changing ordinary resources or overri
     rmSync(options.dataDir, { recursive: true, force: true })
   }
 })
+
+it('dynamically exposes mainSkills after an in-place bundle catalog enable on a Host booted without bundle skills', async () => {
+  const dataDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'agnes-main-bundle-inplace-')))
+  const switchPreset = 'guide-mode'
+  const switchBundleId = `${packageId}#guide-mode`
+  const rawSwitchCatalog = parsePackageBundles(packageId, {
+    'guide-mode': {
+      mainSkills: [name],
+      profile: { toolPolicy: { eager: true } },
+      presets: {
+        [switchPreset]: { name: switchPreset, extends: 'standard', bundles: [switchBundleId] },
+      },
+    },
+  })
+  const dynamicCatalog: BundleCatalog = {
+    ...rawSwitchCatalog,
+    [switchBundleId]: {
+      ...rawSwitchCatalog[switchBundleId]!,
+      mainSkills: [{ name, description, body }],
+    },
+  }
+  let host: Host | undefined
+  try {
+    host = (
+      await createTestHost({
+        dataDir,
+        script: [],
+        disableSessionTitle: true,
+        packageDirs: { '@agnes/base': fileURLToPath(new URL('../../../base', import.meta.url)) },
+        profileInputs: { bundleCatalog: {} },
+      })
+    ).host
+    const session = await host.createSession({ key: 'inplace-root', cwd: dataDir })
+    expect(session.currentTools().resolve('skill_read')).toBeUndefined()
+
+    // Simulate in-place setEnabled(true) refreshing bundleCatalog and switchableBundlePresets on initial.
+    host.refreshBundleCatalog?.({
+      packages: [
+        ...host.profile.packages,
+        {
+          id: packageId,
+          version: '1.0.0',
+          integrity: 'test:1.0.0',
+          source: 'test',
+          trust: 'trusted',
+          enabled: true,
+        },
+      ],
+      presets: { ...host.profile.presets, allowed: [...host.profile.presets.allowed, switchPreset] },
+      bundleCatalog: dynamicCatalog,
+      switchableBundlePresets: {
+        [switchPreset]: dynamicCatalog[switchBundleId]!.document.presets![switchPreset]!,
+      },
+    })
+    // Still in standard: mainSkills stay hidden.
+    expect(session.currentTools().resolve('skill_read')).toBeUndefined()
+
+    // Hot-switch into guide-mode: mainSkills, skill_read, prompt preloader, and dynamic owners activate.
+    await host.setSessionPreset(session.key, switchPreset)
+    expect(session.currentTools().resolve('skill_read')).toBeDefined()
+    await expect(execute(session, 'skill_read', { name })).resolves.toMatchObject({
+      content: [{ type: 'text', text: expect.stringContaining(`directory: -\n\n${body}`) }],
+    })
+    await expect(
+      session.currentRuntimePromptPreloader()?.({ sessionKey: session.key, prompt: `$${name}` }),
+    ).resolves.toMatchObject({ note: expect.stringContaining(body) })
+    const caps = await host.captureSessionCapabilities!(session.key, {
+      run: (fn: (view: unknown) => unknown) => fn({ workspaceRoot: dataDir }),
+    } as never)
+    expect(caps.skills.find((s) => s.id.startsWith('skill/package/package/'))).toMatchObject({
+      enabled: true,
+    })
+
+    // Hot-switch back to standard: mainSkills and skill_read disappear cleanly.
+    await host.setSessionPreset(session.key, 'standard')
+    expect(session.currentTools().resolve('skill_read')).toBeUndefined()
+    await expect(
+      session.currentRuntimePromptPreloader()?.({ sessionKey: session.key, prompt: `$${name}` }),
+    ).resolves.toBeUndefined()
+  } finally {
+    await host?.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})

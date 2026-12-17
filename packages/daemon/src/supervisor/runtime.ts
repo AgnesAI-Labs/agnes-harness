@@ -332,14 +332,16 @@ export async function runAgnesd(args: RunAgnesdArgs = {}, deps: RunAgnesdDeps = 
         .profile
     }
     const { config, localWeb, remoteAuth } = resolveLaunchConfig(args, deps, scope, profile, platform)
-    const { packageRuntime, packageAdmin, lockChanged } = await preparePackageRuntime(
+    const preparedPackages = await preparePackageRuntime(
       scope,
       profile,
       platform,
       bootVerification,
       deps,
+      reloadProfile,
     )
-    if (!deps.packageAdmin && lockChanged) profile = await bootVerification.bind(reloadProfile)()
+    const { packageRuntime, packageAdmin } = preparedPackages
+    profile = preparedPackages.profile
     const { record: audit, close: flushAudit } = openDaemonLogs(scope.dataDir)
     const lifetime = new AssemblyLifetime()
     lifetime.own({ dispose: flushAudit })

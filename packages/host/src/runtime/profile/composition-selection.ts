@@ -12,7 +12,7 @@ import type { CompositionBinding } from '@agnes/host-providers/profile/compositi
 import { pluginSnapshotIdentity } from '@agnes/host-providers/runtime-plugin-catalogue'
 import type { RuntimePluginSnapshot } from '@agnes/package-manager'
 import type { PluginRow } from '@agnes/plugin-runtime/host'
-import { generationPackages } from '../generation/packages.js'
+import { generationPackages, scopeBundleRefreshForSources } from '../generation/packages.js'
 import { targetRows } from '../generation/target-code.js'
 import type { Host } from '../lifecycle/host.js'
 import { capabilityEnabled, resolveSessionCapabilities } from './session-capabilities.js'
@@ -134,13 +134,13 @@ export function refreshOpenedBindingProfile(
   binding: CompositionBinding,
   current: ResolvedProfile,
 ): ResolvedProfile {
-  if (binding.legacy) return binding.profile
   const pinnedCatalog = binding.profile.bundleCatalog ?? {}
-  const pinnedEntries = binding.tree.bundles.length
-    ? Object.fromEntries(
-        expandBundles(binding.tree.bundles, pinnedCatalog).map((entry) => [entry.id, entry] as const),
-      )
-    : {}
+  const pinnedEntries =
+    !binding.legacy && binding.tree.bundles.length
+      ? Object.fromEntries(
+          expandBundles(binding.tree.bundles, pinnedCatalog).map((entry) => [entry.id, entry] as const),
+        )
+      : {}
   const mergedCatalog =
     current.bundleCatalog || Object.keys(pinnedCatalog).length
       ? { ...(!binding.sessionKey ? pinnedCatalog : {}), ...(current.bundleCatalog ?? {}), ...pinnedEntries }
@@ -161,15 +161,30 @@ export function refreshOpenedBindingProfile(
 }
 
 export function deploymentForOpenedBinding(
+  binding: CompositionBinding,
   refreshed: ResolvedProfile,
   current: ResolvedProfile,
   sources: readonly RuntimePluginSnapshot[] | undefined,
+  pinned = false,
 ): ResolvedProfile {
+  const scoped =
+    pinned && sources
+      ? applyBundleCatalogRefresh(
+          refreshed,
+          scopeBundleRefreshForSources(
+            binding.profile,
+            refreshed,
+            sources,
+            [binding.profile.bundleCatalog, refreshed.bundleCatalog, current.bundleCatalog],
+            { preservePackages: true },
+          ),
+        )
+      : refreshed
   return {
-    ...refreshed,
-    ...(sources ? { packages: generationPackages(refreshed, sources) } : {}),
+    ...scoped,
+    ...(!pinned && sources ? { packages: generationPackages(scoped, sources) } : {}),
     provider: current.provider,
-    adapters: { ...refreshed.adapters, secrets: current.adapters.secrets },
+    adapters: { ...scoped.adapters, secrets: current.adapters.secrets },
   }
 }
 

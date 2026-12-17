@@ -143,9 +143,8 @@ export function resolveSessionCapabilities(input: SessionCapabilityInput): Capab
         ...Object.values(input.profile.bundleCatalog ?? {}).map((entry) => entry.sourcePackage),
       ]
     : []
-  const scope = input.pin?.legacy
-    ? undefined
-    : baseScope || profileBundlePackages.length
+  const scope =
+    baseScope || profileBundlePackages.length
       ? {
           bundlePackages: [
             ...new Set([...(baseScope?.bundlePackages ?? []), ...profileBundlePackages]),

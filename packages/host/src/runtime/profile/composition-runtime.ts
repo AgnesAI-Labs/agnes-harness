@@ -235,7 +235,13 @@ export async function createCompositionHost(
           options.agnesVersion ?? '0.0.0',
           options.runtimePluginSources,
         )
-      const deployment = deploymentForOpenedBinding(refreshedProfile, modelProfile, sources)
+      const deployment = deploymentForOpenedBinding(
+        binding,
+        refreshedProfile,
+        modelProfile,
+        sources,
+        !!pinned,
+      )
       const host = await createRuntimeGenerationHost(
         binding.legacy ? deployment : profileForComposition(deployment, binding.tree),
         {

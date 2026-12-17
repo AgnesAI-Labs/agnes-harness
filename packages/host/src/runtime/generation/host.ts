@@ -114,7 +114,7 @@ export async function createRuntimeGenerationHost(
     options.onGenerationBasePackages?.(ids)
   }
   // Optional host grants follow the generations each container serves, including in-place ones.
-  const grants = generationGrants(profile, live, options)
+  const grants = generationGrants(() => profile, live, options)
   const failures = new Map<string, GenerationFailure>()
   const failedSnapshots = new Map<string, PluginGenerationSnapshot>()
   const pendingRestart = new Set<string>()
@@ -259,7 +259,7 @@ export async function createRuntimeGenerationHost(
       plan.seams.map((seam) => [seam.kind, seam.selection]),
     ) as ResolvedProfile['seams']
     const host = await factory(
-      { ...profile, packages: assembly.packages, seams },
+      { ...assembly.profile, seams },
       {
         ...generationOptions,
         assemblyCause: { ...generationOptions.assemblyCause, reason: 'generation' },

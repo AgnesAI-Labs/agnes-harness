@@ -1,7 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { fakeModel, ScriptedProvider } from '@agnes/ai/testkit'
 import { mcpStablePrefix } from '@agnes/extension-api/mcp-naming'
 import { agentSelection } from '@agnes/host-common/profile/agent'
 import {
@@ -113,7 +114,7 @@ const capabilityCases: [
     'legacy session',
     {},
     { session: { tools: ['read'], toolPolicy: { readOnly: true } } },
-    ['read', 'write', 'owned'],
+    ['read', 'write'],
     'session',
   ],
   ['cold resume', { bundles: ['acme/cap#reader'] }, {}, ['read', 'owned'], 'profile'],
@@ -1084,3 +1085,363 @@ it('isolates newly backfilled bundle tools on historical standard sessions while
     await host2.close()
   }
 })
+
+it('preserves live and cold-reopened retained switchable sessions on disable, scopes direct Core subagents across switches, and enforces bundle-ownership on migrated legacy bindings', async () => {
+  const switchVendor = '@acme/switchable-retained'
+  const switchSnap = `sha256-${'3'.repeat(64)}`
+  const sharedVendor = '@acme/shared-deferred'
+  const sharedSnap = `sha256-${'4'.repeat(64)}`
+  const rawSwitch = pluginSourceWith(
+    [
+      {
+        exportName: 'plugin',
+        rowId: 'ext:acme/switchable-retained',
+        body: "ctx.tools.register(tool('retained_switch_tool'))",
+      },
+    ],
+    { vendor: switchVendor, snapshotId: switchSnap },
+  )
+  const rawShared = pluginSourceWith(
+    [
+      {
+        exportName: 'plugin',
+        rowId: 'ext:acme/shared-deferred',
+        body: "const t = tool('shared_deferred_tool'); ctx.tools.register({ ...t, meta: { ...t.meta, deferLoading: true } })",
+      },
+    ],
+    { vendor: sharedVendor, snapshotId: sharedSnap },
+  )
+  const sharedEnabled: RuntimePluginSnapshot = { ...rawShared, enabled: true }
+  const sharedRow = pluginRow('ext:acme/shared-deferred', 'plugin', false, {
+    vendor: sharedVendor,
+    snapshotId: sharedSnap,
+  })
+  const bundleId = `${switchVendor}#retained-mode`
+  const skillName = 'retained-guide'
+  const skillDescription = 'Retained switchable mode instructions.'
+  const skillBody = 'Use the retained switchable coordination checklist.\n'
+  mkdirSync(join(rawSwitch.snapshot.directory, 'skills', skillName), { recursive: true })
+  writeFileSync(
+    join(rawSwitch.snapshot.directory, 'skills', skillName, 'SKILL.md'),
+    `---\nname: ${skillName}\ndescription: ${skillDescription}\n---\n${skillBody}`,
+  )
+  const bundlesDef = {
+    'retained-mode': {
+      mainSkills: [skillName],
+      profile: { toolPolicy: { eager: true } },
+      presets: {
+        'retained-mode': { name: 'retained-mode', extends: 'standard', bundles: [bundleId] },
+      },
+    },
+  }
+  const manifestPath = join(rawSwitch.snapshot.directory, 'package.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  manifest.agnes.bundles = bundlesDef
+  writeFileSync(manifestPath, JSON.stringify(manifest))
+  const switchEnabled: RuntimePluginSnapshot = {
+    ...rawSwitch,
+    enabled: true,
+    snapshot: {
+      ...rawSwitch.snapshot,
+      treeIntegrity: hashDirectory(rawSwitch.snapshot.directory, { exclude: [] }),
+    },
+  }
+  const switchDisabled: RuntimePluginSnapshot = { ...switchEnabled, enabled: false }
+  const enabledRow = pluginRow('ext:acme/switchable-retained', 'plugin', false, {
+    vendor: switchVendor,
+    snapshotId: switchSnap,
+  })
+  const disabledRow = pluginRow('ext:acme/switchable-retained', 'plugin', true, {
+    vendor: switchVendor,
+    snapshotId: switchSnap,
+  })
+  const parsedCatalog = parsePackageBundles(switchVendor, bundlesDef)
+  const initialCatalog = {
+    ...parsedCatalog,
+    [bundleId]: {
+      ...parsedCatalog[bundleId]!,
+      mainSkills: [{ name: skillName, description: skillDescription, body: skillBody }],
+    },
+  }
+
+  const dataDir = scratch()
+  const loader = {
+    import: async (file: string) => (await import(pathToFileURL(file).href)) as Record<string, unknown>,
+  }
+
+  const withRows = (
+    host: Awaited<ReturnType<typeof createTestHost>>['host'],
+    extra: ReturnType<typeof pluginRow>[],
+  ) =>
+    buildCompleteRuntimeTarget({
+      rows: [...host.extensionRows.current(), ...extra],
+      resources: { mcp: [], skills: {} },
+    }).target
+
+  // Step 0: Create a pre-upgrade legacy: true historical session on a Host without composition or bundles.
+  const hostLegacy = (
+    await createTestHost({
+      dataDir,
+      treeBudgetCredits: 100,
+      disableSessionTitle: true,
+      extensionLoader: loader,
+      packageDirs: { '@agnes/base': join(process.cwd(), 'packages/base') },
+    })
+  ).host
+  const legacyKey = 'legacy-historical-standard'
+  try {
+    expect((await hostLegacy.applyRuntimeTarget(withRows(hostLegacy, []))).ok).toBe(true)
+    const legacySession = await hostLegacy.createSession({ key: legacyKey, cwd: dataDir })
+    expect(legacySession.preset.name).toBe('standard')
+    const legacyPin = new CompositionSessionStore(join(dataDir, 'profiles', 'local-dev')).read(legacyKey)
+    expect(legacyPin?.legacy).toBe(true)
+    await legacySession.close()
+  } finally {
+    await hostLegacy.close()
+  }
+
+  // Step 1: Boot with switchVendor enabled; test subagent tool/eager scoping, legacy migration, and setEnabled(false) retained generation isolation.
+  let pluginActive = true
+  const provider = new ScriptedProvider({
+    models: [fakeModel({ route: 'gw', id: 'm1' })],
+    scripts: [
+      [
+        {
+          type: 'toolcall_end',
+          via: 'native',
+          call: {
+            toolUseId: '',
+            name: 'tool_describe',
+            args: { name: 'subagent_spawn' },
+            ordinal: 0,
+          },
+        },
+        { type: 'done', reason: 'toolUse' },
+      ],
+      [
+        {
+          type: 'toolcall_end',
+          via: 'native',
+          call: {
+            toolUseId: '',
+            name: 'subagent_spawn',
+            args: { task: 'Child after exiting switchable preset.', isolation: 'shared', wait: true },
+            ordinal: 0,
+          },
+        },
+        { type: 'done', reason: 'toolUse' },
+      ],
+      [
+        { type: 'text_delta', delta: 'Child 1 done.' },
+        { type: 'done', reason: 'stop' },
+      ],
+      [
+        { type: 'text_delta', delta: 'Parent 1 done.' },
+        { type: 'done', reason: 'stop' },
+      ],
+      [
+        {
+          type: 'toolcall_end',
+          via: 'native',
+          call: {
+            toolUseId: '',
+            name: 'subagent_spawn',
+            args: { task: 'Child after entering switchable preset.', isolation: 'shared', wait: true },
+            ordinal: 0,
+          },
+        },
+        { type: 'done', reason: 'toolUse' },
+      ],
+      [
+        { type: 'text_delta', delta: 'Child 2 done.' },
+        { type: 'done', reason: 'stop' },
+      ],
+      [
+        { type: 'text_delta', delta: 'Parent 2 done.' },
+        { type: 'done', reason: 'stop' },
+      ],
+    ],
+    onExhausted: 'error',
+  })
+  const host1 = (
+    await pluginHost([switchEnabled, sharedEnabled], {
+      dataDir,
+      treeBudgetCredits: 100,
+      disableSessionTitle: true,
+      extensionLoader: loader,
+      provider,
+      packageDirs: { '@agnes/base': join(process.cwd(), 'packages/base') },
+      profileInputs: { bundleCatalog: initialCatalog },
+      runtimePluginSources: async () => [pluginActive ? switchEnabled : switchDisabled, sharedEnabled],
+    })
+  ).host
+  const hotKey = 'retained-hot-switched'
+  const nativeKey = 'retained-native-preset'
+  try {
+    expect((await host1.applyRuntimeTarget(withRows(host1, [enabledRow, sharedRow]))).ok).toBe(true)
+
+    // Migrate legacy: true session to current generation; verify bundle-ownership blocks retained_switch_tool in standard.
+    expect((await host1.migrateSessionGeneration!(legacyKey)).changed).toBe(true)
+    const migratedLegacy = await host1.createSession({ key: legacyKey, cwd: dataDir })
+    expect(migratedLegacy.preset.name).toBe('standard')
+    expect(migratedLegacy.currentTools().resolve('retained_switch_tool')).toBeUndefined()
+    expect(
+      host1.sessionCapabilities!(legacyKey).tools.find((t) => t.id === 'retained_switch_tool'),
+    ).toMatchObject({
+      enabled: false,
+      reasons: expect.arrayContaining([expect.objectContaining({ rule: 'bundle-ownership' })]),
+    })
+    const deniedHook = await migratedLegacy.hooks.toolCall({
+      toolUseId: 'legacy-deny',
+      name: 'retained_switch_tool',
+      args: {},
+      actor: migratedLegacy.d.actor,
+      taint: false,
+      meta: {
+        isReadOnly: true,
+        isDestructive: false,
+        isConcurrencySafe: true,
+        isOpenWorld: false,
+        replay: 'safe',
+        costHint: undefined,
+        deferLoading: false,
+        requiresApproval: 'never',
+      },
+      resolvedPolicy: {
+        isReadOnly: true,
+        isDestructive: false,
+        replay: 'safe',
+        requiresApproval: 'never',
+        approvalScopes: [],
+        policyVersion: 'static-v1',
+      },
+      executionDomain: 'workspace',
+      definitionFingerprint: 'a'.repeat(64),
+      policyHash: 'b'.repeat(64),
+    })
+    expect(deniedHook.allow).toBe(false)
+    await host1.setSessionPreset(legacyKey, 'retained-mode')
+    expect(migratedLegacy.currentTools().resolve('retained_switch_tool')).toBeDefined()
+    await host1.setSessionPreset(legacyKey, 'standard')
+    expect(migratedLegacy.currentTools().resolve('retained_switch_tool')).toBeUndefined()
+    await migratedLegacy.close()
+
+    // Direct Core subagent 1: start in retained-mode -> exit to standard -> subagent_spawn must NOT leak retained_switch_tool or eager.
+    const exitedParent = await host1.createSession({
+      key: 'subagent-exit-parent',
+      cwd: dataDir,
+      preset: 'retained-mode',
+    })
+    await host1.setSessionPreset(exitedParent.key, 'standard')
+    await exitedParent.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'Spawn standard child.' }],
+      actor: exitedParent.d.actor,
+      kind: 'prompt',
+    })
+    await expect(
+      exitedParent.run({ until: 'turn-end', signal: new AbortController().signal }),
+    ).resolves.toMatchObject({ reason: 'completed' })
+    const exitChildCall = provider.calls.find(
+      (call) => call.sessionKey && call.sessionKey !== exitedParent.key,
+    )
+    expect(exitChildCall).toBeDefined()
+    const exitChildToolNames = exitChildCall!.tools.map((t) => t.name)
+    expect(exitChildToolNames).not.toContain('retained_switch_tool')
+    expect(exitChildToolNames).not.toContain('shared_deferred_tool')
+    await exitedParent.close()
+
+    // Direct Core subagent 2: start in standard -> enter retained-mode -> subagent_spawn MUST get eager promotion.
+    const beforeCount = provider.calls.length
+    const enteredParent = await host1.createSession({ key: 'subagent-enter-parent', cwd: dataDir })
+    await host1.setSessionPreset(enteredParent.key, 'retained-mode')
+    await enteredParent.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'Spawn eager child.' }],
+      actor: enteredParent.d.actor,
+      kind: 'prompt',
+    })
+    await expect(
+      enteredParent.run({ until: 'turn-end', signal: new AbortController().signal }),
+    ).resolves.toMatchObject({ reason: 'completed' })
+    const enterChildCall = provider.calls
+      .slice(beforeCount)
+      .find((call) => call.sessionKey && call.sessionKey !== enteredParent.key)
+    expect(enterChildCall).toBeDefined()
+    const enterChildToolNames = enterChildCall!.tools.map((t) => t.name)
+    expect(enterChildToolNames).toContain('retained_switch_tool')
+    expect(enterChildToolNames).toContain('shared_deferred_tool')
+    await enteredParent.close()
+
+    // Open retained sessions S_hot and S_native on g1 before disabling switchVendor.
+    const sHot = await host1.createSession({ key: hotKey, cwd: dataDir })
+    await host1.setSessionPreset(hotKey, 'retained-mode')
+    const sNative = await host1.createSession({ key: nativeKey, cwd: dataDir, preset: 'retained-mode' })
+    const g1 = sHot.pluginGenerationId
+    expect(g1).toBeDefined()
+    expect(sNative.pluginGenerationId).toBeDefined()
+
+    // Disable switchVendor (simulating setEnabled(false)): forks g2 while keeping sHot and sNative live on g1.
+    pluginActive = false
+    expect((await host1.applyRuntimeTarget(withRows(host1, [disabledRow, sharedRow]))).ok).toBe(true)
+
+    for (const retained of [sHot, sNative]) {
+      expect(host1.sessionCapabilities!(retained.key).preset).toBe('retained-mode')
+      expect(retained.currentTools().resolve('retained_switch_tool')).toBeDefined()
+      expect(retained.currentTools().resolve('skill_read')).toBeDefined()
+      await expect(
+        retained.currentRuntimePromptPreloader()?.({ sessionKey: retained.key, prompt: `$${skillName}` }),
+      ).resolves.toMatchObject({ note: expect.stringContaining(skillBody.trim()) })
+    }
+
+    // New sessions on g2 cannot enter retained-mode.
+    await expect(
+      host1.createSession({ key: 'blocked-new-native', cwd: dataDir, preset: 'retained-mode' }),
+    ).rejects.toMatchObject({ code: 'E_PRESET_UNSUPPORTED' })
+    const newStd = await host1.createSession({ key: 'new-g2-std', cwd: dataDir })
+    expect(newStd.pluginGenerationId).not.toBe(g1)
+    await expect(host1.setSessionPreset(newStd.key, 'retained-mode')).rejects.toThrow(/E_PRESET_/)
+    await newStd.close()
+    await sHot.close()
+    await sNative.close()
+  } finally {
+    await host1.close()
+  }
+
+  // Step 2: Cold reopen S_hot and S_native on a fresh Host booted while switchVendor remains disabled.
+  const host2 = (
+    await pluginHost([switchDisabled, sharedEnabled], {
+      dataDir,
+      treeBudgetCredits: 100,
+      disableSessionTitle: true,
+      extensionLoader: loader,
+      packageDirs: { '@agnes/base': join(process.cwd(), 'packages/base') },
+      profileInputs: { bundleCatalog: {} },
+      runtimePluginSources: async () => [switchDisabled, sharedEnabled],
+    })
+  ).host
+  try {
+    expect((await host2.applyRuntimeTarget(withRows(host2, [disabledRow, sharedRow]))).ok).toBe(true)
+    const coldHot = await host2.createSession({ key: hotKey, cwd: dataDir })
+    const coldNative = await host2.createSession({ key: nativeKey, cwd: dataDir })
+    for (const reopened of [coldHot, coldNative]) {
+      expect(reopened.preset.name).toBe('retained-mode')
+      expect(host2.sessionCapabilities!(reopened.key).preset).toBe('retained-mode')
+      expect(reopened.currentTools().resolve('retained_switch_tool')).toBeDefined()
+      expect(reopened.currentTools().resolve('skill_read')).toBeDefined()
+      await expect(
+        reopened.currentRuntimePromptPreloader()?.({ sessionKey: reopened.key, prompt: `$${skillName}` }),
+      ).resolves.toMatchObject({ note: expect.stringContaining(skillBody.trim()) })
+    }
+    await host2.setSessionPreset(hotKey, 'standard')
+    await coldHot.close()
+    await coldNative.close()
+
+    // Once migrated to g2, retained-mode is revoked cleanly.
+    expect((await host2.migrateSessionGeneration!(hotKey)).changed).toBe(true)
+    const migratedHot = await host2.createSession({ key: hotKey, cwd: dataDir })
+    expect(migratedHot.preset.name).toBe('standard')
+    await expect(host2.setSessionPreset(hotKey, 'retained-mode')).rejects.toThrow(/E_PRESET_/)
+    await migratedHot.close()
+  } finally {
+    await host2.close()
+  }
+}, 30_000)

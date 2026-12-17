@@ -270,18 +270,16 @@ export async function createKernel(
     { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
   )
   rollback.push('observability-lease', () => observabilityLease.revoke('host closed'))
-  const compositionLease = ctx.profile.composition
-    ? leaseFor(
-        {
-          id: 'agnes/composition',
-          version: '0.1.0',
-          apiRange: '^5.0.0',
-          entry: './composition',
-          capabilities: { hooks: ['tool_call'] },
-        },
-        { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
-      )
-    : undefined
+  const compositionLease = leaseFor(
+    {
+      id: 'agnes/composition',
+      version: '0.1.0',
+      apiRange: '^5.0.0',
+      entry: './composition',
+      capabilities: { hooks: ['tool_call'] },
+    },
+    { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
+  )
   const sessionChannelLease = createSessionChannelLease()
   const extensionSessions = new ExtensionSessions<HookPort>()
   // One owner lookup per profile: hooks read it once as the session opens, tools on every call.
@@ -347,7 +345,13 @@ export async function createKernel(
     provider: models.provider,
     withModelSnapshot: (operation) => models.run(operation),
     operations,
-    ...createSessionRuntimePorts(ctx, runtimeTarget.publisher, skillState.scopeTools, hooksFactory),
+    ...createSessionRuntimePorts(
+      ctx,
+      runtimeTarget.publisher,
+      presets.presets,
+      skillState.scopeTools,
+      hooksFactory,
+    ),
     fallbackToolView: ctx.media.view,
     sessionOverlay: {
       apply: (sessionKey, overlay) => bindRuntimeSession(sessionKey, overlay.preset),
