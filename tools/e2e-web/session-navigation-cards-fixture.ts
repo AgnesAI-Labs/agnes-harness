@@ -9,10 +9,17 @@ const packArchive = promisify(execFile)
 const clientFixturePath = fileURLToPath(
   new URL('./fixtures/session-navigation-cards/client.mjs', import.meta.url),
 )
+const cardRendererFixturePath = fileURLToPath(
+  new URL('./fixtures/session-navigation-cards/card-renderer.mjs', import.meta.url),
+)
 
 const packageId = '@fixture/studio-nav-cards'
 const rowId = 'ext:fixture/studio-nav'
 const clientId = 'studio-nav-client'
+const cardRowId = 'ext:fixture/studio-nav-cards-ui'
+const cardClientId = 'studio-nav-card-renderer'
+const customComponentKind = `${packageId}/task-card@1`
+const customComponentFallback = '请打开工作台查看任务详情。'
 const pageId = 'studio-workbench'
 const rowOwner = `plugin/${createHash('sha256').update(rowId).digest('hex').slice(0, 16)}`
 const unavailableCopy =
@@ -22,6 +29,10 @@ export const STUDIO_NAV_FIXTURE = {
   packageId,
   rowId,
   clientId,
+  cardRowId,
+  cardClientId,
+  customComponentKind,
+  customComponentFallback,
   pageId,
   rowOwner,
   unavailableCopy,
@@ -106,6 +117,10 @@ const customServiceDefs = [
         taskId: { type: 'string' },
         label: { type: 'string' },
         phase: { type: 'string' },
+        cardMode: { type: 'string' },
+        taskName: { type: 'string' },
+        fallback: { type: 'string' },
+        catchError: { type: 'boolean' },
       },
       required: ['bindingId', 'idempotencyKey', 'summary', 'withCard'],
       additionalProperties: false,
@@ -123,6 +138,7 @@ const customServiceDefs = [
       properties: {
         taskRef: { type: 'string', minLength: 1 },
         locale: { type: 'string' },
+        cardMode: { type: 'string' },
       },
       required: ['taskRef'],
       additionalProperties: false,
@@ -147,6 +163,7 @@ const customServiceDefs = [
       properties: {
         taskRef: { type: 'string', minLength: 1 },
         locale: { type: 'string' },
+        cardMode: { type: 'string' },
       },
       required: ['taskRef'],
       additionalProperties: false,
@@ -175,7 +192,7 @@ export async function buildStudioPluginArchive(workspace: string): Promise<{ arc
         {
           id: rowId,
           export: 'main',
-          apiRange: '^5.31.0',
+          apiRange: '^5.32.0',
           runtime: 'in-process',
           inject: ['tools', 'services', 'profileRuntime'],
           capabilities: {
@@ -198,6 +215,16 @@ export async function buildStudioPluginArchive(workspace: string): Promise<{ arc
             services: [...managedCapabilities('studio'), ...customServiceDefs],
           },
         },
+        {
+          id: cardRowId,
+          export: 'cardUi',
+          apiRange: '^5.32.0',
+          runtime: 'in-process',
+          inject: [],
+          capabilities: {
+            ui: true,
+          },
+        },
       ],
       bundles: {
         assistant: {
@@ -208,7 +235,10 @@ export async function buildStudioPluginArchive(workspace: string): Promise<{ arc
           },
         },
       },
-      clientDescriptors: [{ rowId, path: './agnes.client.json' }],
+      clientDescriptors: [
+        { rowId, path: './agnes.client.json' },
+        { rowId: cardRowId, path: './cards/agnes.client.json' },
+      ],
     },
   }
   const descriptor = {
@@ -230,6 +260,33 @@ export async function buildStudioPluginArchive(workspace: string): Promise<{ arc
       ],
     },
   }
+  const cardDescriptor = {
+    client: {
+      id: cardClientId,
+      entry: './card-renderer.mjs',
+      lifetime: 'session',
+      intelligentComponents: [
+        {
+          kind: customComponentKind,
+          propsSchema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['status', 'name'],
+            properties: {
+              status: { type: 'string', minLength: 1, maxLength: 64 },
+              name: { type: 'string', minLength: 1, maxLength: 120 },
+            },
+          },
+          maxPropsBytes: 1024,
+          fallback: customComponentFallback,
+          accessibility: {
+            label: 'Task status summary',
+            keyboard: true,
+          },
+        },
+      ],
+    },
+  }
   const backendSource = `
 import { access, writeFile } from 'node:fs/promises'
 
@@ -237,10 +294,70 @@ const Kind = Symbol.for('TypeBox.Kind')
 const emptySchema = ${JSON.stringify(emptyObjectSchema)}
 const serviceDefs = Object.fromEntries(${JSON.stringify(customServiceDefs)}.map((def) => [def.name, def]))
 
-function buildCard({ surfaceId, title, summary, status, projectId, taskId, label, phase }) {
+function buildCard({
+  surfaceId,
+  title,
+  summary,
+  status,
+  projectId,
+  taskId,
+  label,
+  phase,
+  cardMode = 'native',
+  taskName,
+  fallback,
+}) {
   const selection = phase === undefined
     ? { kind: 'training', projectId, taskId }
     : { kind: 'training', projectId, taskId, phase }
+  const navigation = {
+    label,
+    pageId: ${JSON.stringify(pageId)},
+    selection,
+  }
+  if (cardMode === 'native') {
+    return {
+      surface: {
+        id: surfaceId,
+        revision: 1,
+        title,
+        summary,
+        placement: { inline: true, workbench: false, preferred: 'inline' },
+        components: [
+          {
+            id: 'detail',
+            kind: 'detail-card',
+            dataKey: 'summary',
+            statusKey: 'status',
+            fields: [
+              { key: 'projectId', label: 'Project' },
+              { key: 'taskId', label: 'Task' },
+            ],
+          },
+        ],
+        data: {
+          summary: { status, projectId, taskId },
+        },
+        actions: [],
+      },
+      navigation,
+    }
+  }
+  const resolvedKind =
+    cardMode === 'invalid-cross-package'
+      ? '@other/pkg/task-card@1'
+      : cardMode === 'undeclared'
+        ? ${JSON.stringify(`${packageId}/undeclared-card@1`)}
+        : ${JSON.stringify(customComponentKind)}
+  const resolvedFallback =
+    cardMode === 'invalid-fallback'
+      ? 'Tampered fallback text'
+      : (fallback ?? ${JSON.stringify(customComponentFallback)})
+  const resolvedActionIds = cardMode === 'invalid-actions' ? ['forged'] : []
+  const resolvedData =
+    cardMode === 'invalid-schema'
+      ? { status, extraDisallowed: true }
+      : { status, name: taskName ?? title }
   return {
     surface: {
       id: surfaceId,
@@ -250,26 +367,19 @@ function buildCard({ surfaceId, title, summary, status, projectId, taskId, label
       placement: { inline: true, workbench: false, preferred: 'inline' },
       components: [
         {
-          id: 'detail',
-          kind: 'detail-card',
+          id: 'summary',
+          kind: resolvedKind,
           dataKey: 'summary',
-          statusKey: 'status',
-          fields: [
-            { key: 'projectId', label: 'Project' },
-            { key: 'taskId', label: 'Task' },
-          ],
+          fallback: resolvedFallback,
+          actionIds: resolvedActionIds,
         },
       ],
       data: {
-        summary: { status, projectId, taskId },
+        summary: resolvedData,
       },
       actions: [],
     },
-    navigation: {
-      label,
-      pageId: ${JSON.stringify(pageId)},
-      selection,
-    },
+    navigation,
   }
 }
 
@@ -283,6 +393,9 @@ const startTaskParams = {
     status: { [Kind]: 'String', type: 'string', minLength: 1, maxLength: 40 },
     surfaceId: { [Kind]: 'String', type: 'string', minLength: 1, maxLength: 64 },
     label: { [Kind]: 'String', type: 'string', minLength: 1, maxLength: 120 },
+    cardMode: { [Kind]: 'String', type: 'string', minLength: 1, maxLength: 40 },
+    taskName: { [Kind]: 'String', type: 'string', minLength: 1, maxLength: 120 },
+    fallback: { [Kind]: 'String', type: 'string', minLength: 1, maxLength: 200 },
   },
   required: ['taskId', 'projectId'],
   additionalProperties: false,
@@ -311,6 +424,11 @@ const safeToolMeta = {
 
 let activeProfileRuntime = null
 
+export const cardUi = {
+  inject: [],
+  apply() {},
+}
+
 export const main = {
   inject: ['tools', 'services', 'profileRuntime'],
   apply(ctx) {
@@ -322,10 +440,14 @@ export const main = {
         if (init.wakes.supportsNavigationCard !== true) {
           throw new Error('Expected init.wakes.supportsNavigationCard === true')
         }
+        if (init.wakes.supportsCustomNavigationCard !== true) {
+          throw new Error('Expected init.wakes.supportsCustomNavigationCard === true')
+        }
         const instance = {
           wakes: init.wakes,
           store: init.store,
           supportsNavigationCard: init.wakes.supportsNavigationCard === true,
+          supportsCustomNavigationCard: init.wakes.supportsCustomNavigationCard === true,
         }
         activeProfileRuntime = instance
         init.onShutdown(async () => {
@@ -355,6 +477,9 @@ export const main = {
           projectId: args.projectId,
           taskId: args.taskId,
           label,
+          cardMode: args.cardMode ?? 'native',
+          taskName: args.taskName,
+          fallback: args.fallback,
         })
         return {
           content: [{ type: 'text', text: 'Started task ' + args.taskId + ' in ' + args.projectId }],
@@ -392,7 +517,10 @@ export const main = {
       ...serviceDefs['studio.info'],
       async handler() {
         const runtime = await managed.get()
-        return { supportsNavigationCard: runtime.supportsNavigationCard }
+        return {
+          supportsNavigationCard: runtime.supportsNavigationCard,
+          supportsCustomNavigationCard: runtime.supportsCustomNavigationCard,
+        }
       },
     })
 
@@ -419,14 +547,32 @@ export const main = {
               taskId: input.taskId ?? 'job-42',
               label: input.label ?? 'Open task in Studio',
               phase: input.phase,
+              cardMode: input.cardMode ?? 'native',
+              taskName: input.taskName,
+              fallback: input.fallback,
             })
           : undefined
-        const receipt = await runtime.wakes.enqueue({
+        const request = {
           target: { bindingId: input.bindingId },
           idempotencyKey: input.idempotencyKey,
           event: { name: 'studio.task.update', summary: input.summary },
           ...(navigationCard ? { navigationCard } : {}),
-        })
+        }
+        if (input.catchError) {
+          try {
+            const receipt = await runtime.wakes.enqueue(request)
+            return { ok: true, wakeId: receipt.wakeId, state: receipt.state }
+          } catch (error) {
+            const err = error && typeof error === 'object' ? error : {}
+            return {
+              ok: false,
+              errorCode: err.code ?? null,
+              errorMessage: typeof err.message === 'string' ? err.message : String(error),
+              errorData: err.data ?? null,
+            }
+          }
+        }
+        const receipt = await runtime.wakes.enqueue(request)
         return { wakeId: receipt.wakeId, state: receipt.state }
       },
     })
@@ -436,7 +582,11 @@ export const main = {
       async handler(input) {
         return {
           title: 'Studio handoff ' + input.taskRef,
-          input: { taskRef: input.taskRef, locale: input.locale ?? 'en' },
+          input: {
+            taskRef: input.taskRef,
+            locale: input.locale ?? 'en',
+            cardMode: input.taskRef.includes('custom') ? 'custom' : 'native',
+          },
         }
       },
     })
@@ -447,6 +597,7 @@ export const main = {
         if (!serviceCtx.handoff) throw new Error('Expected handoff wake binding port')
         const target = await serviceCtx.handoff.bindWake()
         const runtime = activeProfileRuntime ?? (await managed.get())
+        const cardMode = input.cardMode ?? (input.taskRef.includes('custom') ? 'custom' : 'native')
         const receipt = await runtime.wakes.enqueue({
           target,
           idempotencyKey: 'handoff-start-' + input.taskRef,
@@ -459,6 +610,8 @@ export const main = {
             projectId: 'proj-handoff',
             taskId: input.taskRef,
             label: 'Return to handoff task',
+            cardMode,
+            taskName: 'Handoff task ' + input.taskRef,
           }),
         })
         return { wakeId: receipt.wakeId, state: receipt.state }
@@ -467,14 +620,19 @@ export const main = {
   },
 }
 `
-  const clientSource = await readFile(clientFixturePath, 'utf8')
+  const [clientSource, cardRendererSource] = await Promise.all([
+    readFile(clientFixturePath, 'utf8'),
+    readFile(cardRendererFixturePath, 'utf8'),
+  ])
 
-  await mkdir(directory, { recursive: true })
+  await mkdir(join(directory, 'cards'), { recursive: true })
   await Promise.all([
     writeFile(join(directory, 'package.json'), JSON.stringify(manifest, null, 2)),
     writeFile(join(directory, 'index.mjs'), backendSource),
     writeFile(join(directory, 'agnes.client.json'), JSON.stringify(descriptor, null, 2)),
     writeFile(join(directory, 'client.mjs'), clientSource),
+    writeFile(join(directory, 'cards', 'agnes.client.json'), JSON.stringify(cardDescriptor, null, 2)),
+    writeFile(join(directory, 'cards', 'card-renderer.mjs'), cardRendererSource),
   ])
   await packArchive('tar', ['-czf', archivePath, '-C', root, 'package'])
   return { archivePath }

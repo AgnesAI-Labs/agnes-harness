@@ -29,12 +29,12 @@ export function apply(ctx) {
       }
     }
 
-    const startHandoff = async () => {
+    const startHandoff = async (taskRef) => {
       setErrorText('')
       try {
         const result = await ctx.profile.handoffs.start(
           'assist',
-          { taskRef: 'handoff-88' },
+          { taskRef },
           { operationId: crypto.randomUUID() },
         )
         setHandoffState(JSON.stringify(result))
@@ -72,9 +72,18 @@ export function apply(ctx) {
         {
           type: 'button',
           'data-testid': 'studio-start-handoff',
-          onClick: () => void startHandoff(),
+          onClick: () => void startHandoff('handoff-88'),
         },
         'Start task handoff',
+      ),
+      createElement(
+        'button',
+        {
+          type: 'button',
+          'data-testid': 'studio-start-custom-handoff',
+          onClick: () => void startHandoff('handoff-custom-99'),
+        },
+        'Start custom task handoff',
       ),
       createElement('output', { 'data-testid': 'studio-handoff-result' }, handoffState),
       errorText ? createElement('p', { 'data-testid': 'studio-error' }, errorText) : null,
