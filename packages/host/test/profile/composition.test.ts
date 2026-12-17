@@ -1277,6 +1277,8 @@ it('preserves live and cold-reopened retained switchable sessions on disable, sc
   ).host
   const hotKey = 'retained-hot-switched'
   const nativeKey = 'retained-native-preset'
+  let g1: string | undefined
+  let g1Native: string | undefined
   try {
     expect((await host1.applyRuntimeTarget(withRows(host1, [enabledRow, sharedRow]))).ok).toBe(true)
 
@@ -1375,9 +1377,10 @@ it('preserves live and cold-reopened retained switchable sessions on disable, sc
     const sHot = await host1.createSession({ key: hotKey, cwd: dataDir })
     await host1.setSessionPreset(hotKey, 'retained-mode')
     const sNative = await host1.createSession({ key: nativeKey, cwd: dataDir, preset: 'retained-mode' })
-    const g1 = sHot.pluginGenerationId
+    g1 = sHot.pluginGenerationId
+    g1Native = sNative.pluginGenerationId
     expect(g1).toBeDefined()
-    expect(sNative.pluginGenerationId).toBeDefined()
+    expect(g1Native).toBeDefined()
 
     // Disable switchVendor (simulating setEnabled(false)): forks g2 while keeping sHot and sNative live on g1.
     pluginActive = false
@@ -1420,8 +1423,14 @@ it('preserves live and cold-reopened retained switchable sessions on disable, sc
   ).host
   try {
     expect((await host2.applyRuntimeTarget(withRows(host2, [disabledRow, sharedRow]))).ok).toBe(true)
+    // Migrating S_native or an un-exited S_hot while switchVendor is disabled refuses with E_GENERATION_INCOMPATIBLE and keeps g1 intact.
+    await expect(host2.migrateSessionGeneration!(nativeKey)).rejects.toThrow('E_GENERATION_INCOMPATIBLE')
+    await expect(host2.migrateSessionGeneration!(hotKey)).rejects.toThrow('E_GENERATION_INCOMPATIBLE')
+
     const coldHot = await host2.createSession({ key: hotKey, cwd: dataDir })
     const coldNative = await host2.createSession({ key: nativeKey, cwd: dataDir })
+    expect(coldHot.pluginGenerationId).toBe(g1)
+    expect(coldNative.pluginGenerationId).toBe(g1Native)
     for (const reopened of [coldHot, coldNative]) {
       expect(reopened.preset.name).toBe('retained-mode')
       expect(host2.sessionCapabilities!(reopened.key).preset).toBe('retained-mode')
@@ -1432,10 +1441,18 @@ it('preserves live and cold-reopened retained switchable sessions on disable, sc
       ).resolves.toMatchObject({ note: expect.stringContaining(skillBody.trim()) })
     }
     await host2.setSessionPreset(hotKey, 'standard')
+    await host2.setSessionPreset(nativeKey, 'standard')
     await coldHot.close()
     await coldNative.close()
 
-    // Once migrated to g2, retained-mode is revoked cleanly.
+    // Even after switching to standard, S_native's pinned composition still depends on the disabled bundle preset.
+    await expect(host2.migrateSessionGeneration!(nativeKey)).rejects.toThrow('E_GENERATION_INCOMPATIBLE')
+    const reopenedNative = await host2.createSession({ key: nativeKey, cwd: dataDir })
+    expect(reopenedNative.pluginGenerationId).toBe(g1Native)
+    expect(reopenedNative.preset.name).toBe('standard')
+    await reopenedNative.close()
+
+    // Once S_hot switched back to standard, migrating it to g2 succeeds and revokes retained-mode cleanly.
     expect((await host2.migrateSessionGeneration!(hotKey)).changed).toBe(true)
     const migratedHot = await host2.createSession({ key: hotKey, cwd: dataDir })
     expect(migratedHot.preset.name).toBe('standard')

@@ -5,6 +5,7 @@ import {
   type CompositionProviders,
   expandBundles,
   type ResolvedComposition,
+  sessionBundlePresets,
 } from '@agnes/host-common/profile/composition'
 import { freezeTree } from '@agnes/host-common/profile/composition-freeze'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
@@ -12,6 +13,7 @@ import type { CompositionBinding } from '@agnes/host-providers/profile/compositi
 import { pluginSnapshotIdentity } from '@agnes/host-providers/runtime-plugin-catalogue'
 import type { RuntimePluginSnapshot } from '@agnes/package-manager'
 import type { PluginRow } from '@agnes/plugin-runtime/host'
+import { generationError } from '../generation/failure.js'
 import { generationPackages, scopeBundleRefreshForSources } from '../generation/packages.js'
 import { targetRows } from '../generation/target-code.js'
 import type { Host } from '../lifecycle/host.js'
@@ -42,6 +44,30 @@ export function retainedBundlePackage(
   return source && trusted.has(source) && (tree.toolScope?.activePackages ?? []).includes(source)
     ? source
     : undefined
+}
+
+/** Refuse migration when target admission no longer serves the session's pinned bundle or preset. */
+export function assertCompositionMigrationCompatible(
+  binding: CompositionBinding,
+  current: ResolvedProfile,
+  draining?: boolean,
+): void {
+  if (draining) throw new Error('E_GENERATION_LOOP_INCOMPATIBLE: session bundle is disabled')
+  if (binding.legacy) return
+  const catalog = current.bundleCatalog ?? {}
+  const sessionOffered = binding.tree.sessionBundles?.length
+    ? sessionBundlePresets(binding.tree.sessionBundles, catalog)
+    : {}
+  if (
+    (!current.presets.allowed.includes(binding.tree.preset) &&
+      !Object.hasOwn(sessionOffered, binding.tree.preset)) ||
+    binding.tree.bundles.some((id) => !Object.hasOwn(catalog, id))
+  ) {
+    throw generationError(
+      'E_GENERATION_INCOMPATIBLE',
+      'session composition bundle or preset is not active in target generation',
+    )
+  }
 }
 
 /** Only enabled rows and live resources determine whether a projected publication changes a container. */

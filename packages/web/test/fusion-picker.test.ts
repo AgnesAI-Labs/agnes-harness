@@ -377,6 +377,7 @@ it('awaits async live toggle before expanding configuration and exits live Fusio
   expect(document.querySelector('.fusion-row .agh-tooltip-anchor')?.getAttribute('aria-label')).toContain(
     '2 distinct models',
   )
+  expect(document.querySelector('.fusion-row > .agh-tooltip-anchor > #model-picker-fusion')).not.toBeNull()
 
   // Error view "Use a single model" when !view.active (entered via fusion-configure) navigates back without calling toggle().
   toggle.mockClear()
