@@ -2352,7 +2352,7 @@
   }
   .agnes-navigation-card-footer {
     min-height: 2rem;
-    padding-block: var(--s6);
+    padding-block: var(--s4);
   }
   .agnes-navigation-card-action {
     color: var(--agnes-brand-primary);
@@ -2365,6 +2365,34 @@
   }
   .agnes-navigation-card-unavailable {
     color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+  .agnes-navigation-card-custom-body {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    pointer-events: none;
+    user-select: none;
+  }
+  .agnes-navigation-card .agnes-custom-ui-frame {
+    height: 72px;
+  }
+  .agnes-navigation-card-custom-body [data-testid^="ui-custom-fallback-"] {
+    display: grid;
+    gap: var(--s4);
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .agnes-navigation-card-custom-body [data-testid^="ui-custom-fallback-"] > p {
+    margin: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-md);
+  }
+  .agnes-navigation-card-custom-body [data-testid^="ui-custom-fallback-"] > p[role="status"] {
+    color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
   }
 

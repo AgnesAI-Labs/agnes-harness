@@ -103,7 +103,14 @@ export function TurnViews({ turn, surfaceIds = [] }: { turn: UITurn; surfaceIds?
           ))}
         </UiLocaleProvider>
       )}
-      {hasNavigationCards && <TurnNavigationCards turn={turn} locale={binding?.locale} />}
+      {hasNavigationCards && (
+        <TurnNavigationCards
+          turn={turn}
+          locale={binding?.locale}
+          sessionId={navigationSnapshot.sessionId ?? client?.sessionId}
+          customModules={binding?.customModules}
+        />
+      )}
     </>
   )
 }

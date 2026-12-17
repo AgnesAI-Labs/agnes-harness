@@ -1,4 +1,9 @@
-import { NAVIGATION_CARD_PAGE_ID_PATTERN, parseNavigationCardPayload, type UITurn } from '@agnes/protocol'
+import {
+  NAVIGATION_CARD_PAGE_ID_PATTERN,
+  parseNavigationCardProjection,
+  type SessionNavigationCard,
+  type UITurn,
+} from '@agnes/protocol'
 import {
   type HomeEntry,
   homeEntries,
@@ -6,8 +11,14 @@ import {
   type NavigationCardsSnapshot,
   type NavigationCardsStore,
 } from '@agnes/web-client'
-import { NavigationDetailCard, UiLocaleProvider, type UiLocaleSource } from '@agnes/web-ui'
-import { useSyncExternalStore } from 'react'
+import {
+  type CustomUiRenderProps,
+  NavigationDetailCard,
+  UiLocaleProvider,
+  type UiLocaleSource,
+} from '@agnes/web-ui'
+import { useCallback, useSyncExternalStore } from 'react'
+import { CustomUiHost, type CustomUiModuleSource } from './custom-host.js'
 
 const PACKAGE_ID_PATTERN =
   /^(?:@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)?)$/
@@ -79,12 +90,60 @@ function useHomeEntriesVersion(): number {
   return useSyncExternalStore(homeEntries.subscribe, homeEntries.getSnapshot)
 }
 
+function TurnNavigationCardItem({
+  card,
+  resolved,
+  sessionId,
+  customModules,
+}: {
+  card: SessionNavigationCard
+  resolved: ResolvedNavigationTarget
+  sessionId: string | undefined
+  customModules: CustomUiModuleSource | undefined
+}) {
+  const component = card.surface.components[0]
+  const isCustom = Boolean(component && 'fallback' in component)
+  const renderCustom = useCallback(
+    (props: CustomUiRenderProps) =>
+      sessionId && customModules ? (
+        <CustomUiHost
+          {...props}
+          sessionId={sessionId}
+          source={customModules}
+          expectedPackageId={card.packageId}
+        />
+      ) : null,
+    [card.packageId, customModules, sessionId],
+  )
+  const onOpen = () => {
+    const currentTarget = resolveNavigationTarget(card.packageId, card.navigation.pageId)
+    if (!currentTarget.ok) return
+    homeNavigation.openRef(
+      currentTarget.ref,
+      card.navigation.selection === undefined ? undefined : structuredClone(card.navigation.selection),
+    )
+  }
+  return (
+    <NavigationDetailCard
+      surface={card.surface}
+      navigationLabel={card.navigation.label}
+      disabled={!resolved.ok}
+      onOpen={onOpen}
+      {...(isCustom && sessionId && customModules ? { renderCustom } : {})}
+    />
+  )
+}
+
 export function TurnNavigationCards({
   turn,
   locale,
+  sessionId,
+  customModules,
 }: {
   turn: Pick<UITurn, 'id' | 'status'>
   locale?: UiLocaleSource | undefined
+  sessionId?: string | undefined
+  customModules?: CustomUiModuleSource | undefined
 }) {
   const { snapshot, locale: boundLocale } = useNavigationCards()
   useHomeEntriesVersion()
@@ -92,27 +151,20 @@ export function TurnNavigationCards({
   const cards = snapshot.byTurn.get(turn.id)
   if (!cards?.length) return null
   const validCards = cards.filter(
-    (card) => parseNavigationCardPayload({ surface: card.surface, navigation: card.navigation }).ok,
+    (card) => parseNavigationCardProjection({ surface: card.surface, navigation: card.navigation }).ok,
   )
   if (!validCards.length) return null
   const resolvedLocale = locale ?? boundLocale
+  const resolvedSessionId = sessionId ?? snapshot.sessionId
   const content = validCards.map((card) => {
     const resolved = resolveNavigationTarget(card.packageId, card.navigation.pageId)
-    const onOpen = () => {
-      const currentTarget = resolveNavigationTarget(card.packageId, card.navigation.pageId)
-      if (!currentTarget.ok) return
-      homeNavigation.openRef(
-        currentTarget.ref,
-        card.navigation.selection === undefined ? undefined : structuredClone(card.navigation.selection),
-      )
-    }
     return (
-      <NavigationDetailCard
+      <TurnNavigationCardItem
         key={`${card.packageId}:${card.surface.id}:${card.seq}`}
-        surface={card.surface}
-        navigationLabel={card.navigation.label}
-        disabled={!resolved.ok}
-        onOpen={onOpen}
+        card={card}
+        resolved={resolved}
+        sessionId={resolvedSessionId}
+        customModules={customModules}
       />
     )
   })
