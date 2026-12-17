@@ -1445,3 +1445,27 @@ it('preserves live and cold-reopened retained switchable sessions on disable, sc
     await host2.close()
   }
 }, 30_000)
+
+it('preserves container refusal cause on HostPublicationError without adding enumerable report keys', async () => {
+  const { publishToCompositions } = await import('../../src/runtime/profile/composition-publication.js')
+  const { assertHostPublication, HostPublicationError } = await import(
+    '../../src/runtime/lifecycle/host-facade.js'
+  )
+  const rootCause = new Error('Synthetic configuration refusal')
+  const wrapped = new Error('EntryTreeTransactionError', { cause: rootCause })
+  const container = {
+    tree: { hash: 'sha256-test' },
+  } as unknown as Parameters<typeof publishToCompositions>[0] extends Iterable<infer C> ? C : never
+  const { report } = await publishToCompositions([container], 'runtime-target', async () => {
+    throw wrapped
+  })
+  expect(Object.keys(report).sort()).toEqual(['containers', 'ok', 'operation', 'recovery'])
+  let caught: unknown
+  try {
+    assertHostPublication(report)
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBeInstanceOf(HostPublicationError)
+  expect(((caught as Error).cause as Error)?.cause).toBe(rootCause)
+})

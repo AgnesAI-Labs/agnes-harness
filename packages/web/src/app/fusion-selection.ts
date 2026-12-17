@@ -210,6 +210,49 @@ export function fusionAvailableInCatalog(catalog: RuntimeAdminSnapshot | undefin
   )
 }
 
+export type LockedPair = { planner: string; worker: string }
+
+export type FusionView =
+  | { kind: 'locked'; pair?: LockedPair; loading: boolean }
+  | {
+      kind: 'draft'
+      live?: boolean
+      active: boolean
+      loading: boolean
+      insufficientModels?: boolean
+      choices: FusionChoices
+      models: readonly FusionModel[]
+      pair?: FusionPair
+      toggle(): void | Promise<boolean>
+      choose(role: 'planner' | 'worker', value: string): void | Promise<boolean>
+      chooseThinking?(role: 'planner' | 'worker', value: string): void | Promise<boolean>
+      retry(): void
+    }
+
+const UNSWITCHABLE_BUILTIN_PRESETS = new Set(['claw', 'minimal-rl'])
+
+export function isSandboxCompatibleWithFusion(
+  preset: string | null | undefined,
+  catalog: RuntimeAdminSnapshot | undefined,
+): boolean {
+  if (!preset || preset === FUSION_PRESET) return true
+  const policies = catalog?.security?.presetPolicies
+  if (policies?.length) {
+    const target = policies.find((entry) => entry.id === preset)
+    const fusion =
+      policies.find((entry) => entry.id === FUSION_PRESET) ??
+      policies.find((entry) => entry.id === 'standard')
+    if (target && fusion) {
+      return (
+        target.level === fusion.level &&
+        target.required === fusion.required &&
+        target.onUnavailable === fusion.onUnavailable
+      )
+    }
+  }
+  return !UNSWITCHABLE_BUILTIN_PRESETS.has(preset)
+}
+
 export function isCustomAgentPreset(
   preset: string | null | undefined,
   catalog: RuntimeAdminSnapshot | undefined,
@@ -224,11 +267,18 @@ export function resolveDefaultBasePreset(
   catalog: RuntimeAdminSnapshot | undefined,
   adminDefaultPreset?: string,
 ): string {
+  const usable = (candidate: string | undefined): candidate is string =>
+    Boolean(
+      candidate &&
+        candidate !== FUSION_PRESET &&
+        !isCustomAgentPreset(candidate, catalog) &&
+        isSandboxCompatibleWithFusion(candidate, catalog),
+    )
   const extended = catalog as (RuntimeAdminSnapshot & { defaultPreset?: string }) | undefined
-  if (extended?.defaultPreset && extended.defaultPreset !== FUSION_PRESET) return extended.defaultPreset
-  const flagged = extended?.presets?.find((entry) => entry.isDefault && entry.id !== FUSION_PRESET)?.id
+  if (usable(extended?.defaultPreset)) return extended.defaultPreset
+  const flagged = extended?.presets?.find((entry) => entry.isDefault && usable(entry.id))?.id
   if (flagged) return flagged
-  return adminDefaultPreset && adminDefaultPreset !== FUSION_PRESET ? adminDefaultPreset : 'standard'
+  return usable(adminDefaultPreset) ? adminDefaultPreset : 'standard'
 }
 
 export function targetFromSelector(selector: string, defaultThinking: ThinkingLevel | null = null): Target {
@@ -389,7 +439,10 @@ export function canSwitchLiveSession(
   if (typeof session.setPreset !== 'function' || typeof session.setModel !== 'function') return false
   const row = context.sessionRows.find((entry) => entry.sessionId === session.id)
   if (row?.parent !== undefined && row.forkAt === undefined) return false
-  return !isCustomAgentPreset(row?.preset, context.runtimeCatalog)
+  return (
+    !isCustomAgentPreset(row?.preset, context.runtimeCatalog) &&
+    isSandboxCompatibleWithFusion(row?.preset, context.runtimeCatalog)
+  )
 }
 
 export async function previewFusion(choices: FusionChoices, signal: AbortSignal): Promise<FusionPreview> {

@@ -6,6 +6,11 @@ import { rememberWebComposer } from '../composer-memory.js'
 import { fusionText } from '../fusion-locale.js'
 import type { ModelPickerOption } from '../model-picker/types.js'
 import {
+  type FusionComposerContext as Context,
+  chooseLiveThinking,
+  createLiveThinkingCoalescer,
+} from './fusion-live-thinking.js'
+import {
   activateFusionOnLiveSession,
   applyRoleChoice,
   applyThinkingChoice,
@@ -17,11 +22,13 @@ import {
   type FusionModel,
   type FusionPair,
   type FusionPreview,
+  type FusionView,
   fallbackSingleModel,
   fusionAvailableInCatalog,
   hasCustomChoices,
   isInsufficientFusionModels,
   isTurnBusy,
+  type LockedPair,
   leaveFusionOnLiveSession,
   liveRollbackChoices,
   type PendingForkStage,
@@ -42,68 +49,20 @@ import {
   writeFusionMemory,
 } from './fusion-selection.js'
 
-export { ensureRuntimeCatalog, WEB_FUSION_MEMORY_KEY }
+export { ensureRuntimeCatalog, type FusionView, WEB_FUSION_MEMORY_KEY }
 
-type Context = Pick<
-  AppSessionContext,
-  | 'connected'
-  | 'configured'
-  | 'current'
-  | 'draftBundles'
-  | 'draftPreset'
-  | 'draftingNew'
-  | 'pendingSessionKey'
-  | 'runtimeCatalog'
-  | 'runtimeModels'
-  | 'sessionRows'
-  | 'sessionPending'
-  | 'sessionBinding'
-  | 'submissions'
-  | 'syncDraftPermission'
-> & {
-  draftLoop?: AppSessionContext['draftLoop']
-  draftLoopEdited?: boolean
-  draftSessionRequest?: AppSessionContext['draftSessionRequest']
-  initialModelPending?: AppSessionContext['initialModelPending']
-  knownSessionModel?: AppSessionContext['knownSessionModel']
-  live?: AppSessionContext['live']
-  modelChangePending?: boolean
-  modelDefaults?: AppSessionContext['modelDefaults']
-  modelSelectionSeq?: number
-  newSessionCatalog?: AppSessionContext['newSessionCatalog']
-  projection?: AppSessionContext['projection']
-  readOnly?: AppSessionContext['readOnly']
-  showError?: AppSessionContext['showError']
-  t?: AppSessionContext['t']
-}
-type LockedPair = { planner: string; worker: string }
 type LiveSessionState = {
   id: string
   preset?: string | undefined
   pair?: FusionPair | undefined
   loading: boolean
 }
-export type FusionView =
-  | { kind: 'locked'; pair?: LockedPair; loading: boolean }
-  | {
-      kind: 'draft'
-      live?: boolean
-      active: boolean
-      loading: boolean
-      insufficientModels?: boolean
-      choices: FusionChoices
-      models: readonly FusionModel[]
-      pair?: FusionPair
-      toggle(): void | Promise<boolean>
-      choose(role: 'planner' | 'worker', value: string): void | Promise<boolean>
-      chooseThinking?(role: 'planner' | 'worker', value: string): void | Promise<boolean>
-      retry(): void
-    }
 
 /** Per workbench. A preview belongs to one draft and catalog; a confirmed pair belongs to one session. */
 export class FusionComposer {
   private readonly persist: boolean
   private readonly basePresetBySession = new Map<string, string>()
+  private readonly liveThinking = createLiveThinkingCoalescer()
   private key: string | undefined
   private previous:
     | {
@@ -158,6 +117,7 @@ export class FusionComposer {
     this.session = undefined
     this.liveSession = undefined
     this.livePendingToken = 0
+    this.liveThinking.clear()
     this.pendingForkId = undefined
     this.pendingForkStage = undefined
     this.fallbackThinkingKey = undefined
@@ -239,6 +199,7 @@ export class FusionComposer {
     changed: () => void,
     work: (stillCurrent: () => boolean) => Promise<boolean>,
   ): Promise<boolean> {
+    if (this.liveThinking.busy) await this.liveThinking.wait()
     if (
       context.draftingNew ||
       context.sessionPending ||
@@ -613,17 +574,26 @@ export class FusionComposer {
         }
         return this.updateLivePair(context, session, next, fallbackThinkingKey, changed)
       },
-      chooseThinking: (role, value) => {
-        if (loading) return Promise.resolve(false)
-        const { next, same } = applyThinkingChoice(this.choices, role, value)
-        if (same) return Promise.resolve(true)
-        if (!isFusion) {
-          return this.preview?.selection
-            ? this.enableLive(context, session, next, changed)
-            : Promise.resolve(false)
-        }
-        return this.updateLivePair(context, session, next, undefined, changed)
-      },
+      chooseThinking: (role, value) =>
+        chooseLiveThinking({
+          coalescer: this.liveThinking,
+          context,
+          session,
+          isFusion,
+          loading,
+          hasPreviewSelection: Boolean(this.preview?.selection),
+          currentChoices: this.choices,
+          currentPair: this.liveSession?.id === session.id ? this.liveSession.pair : undefined,
+          livePendingToken: () => this.livePendingToken,
+          role,
+          value,
+          enableLive: (next) => this.enableLive(context, session, next, changed),
+          setOptimisticChoices: (choices) => {
+            this.choices = choices
+          },
+          commitLive: (pair, choices, seq) => this.commitLiveFusion(context, session.id, pair, choices, seq),
+          changed,
+        }),
       retry: () => {
         if (loading) return
         if (isFusion) this.hydrateLiveFusion(context, session, changed)
@@ -641,6 +611,7 @@ export class FusionComposer {
     }
     this.liveSession = undefined
     this.livePendingToken = 0
+    this.liveThinking.clear()
     if (!context.sessionPending) this.session = undefined
     const key = context.pendingSessionKey
     if (this.key !== key) {

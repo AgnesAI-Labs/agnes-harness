@@ -49,7 +49,7 @@ node agnes.mjs -p --prompt "--help 也是提示词的一部分"
 
 至少接入两个不同的、支持工具调用的对话模型。同一模型的多条路由只算一个。聚合服务只计入账号所选模型及 `extraCandidateModels` 明确列出的模型。Auto 参考内置离线榜单和已知价格或模型档位，不提供实时报价。
 
-在终端用 `/fusion status` 查看状态，用 `/fusion on [auto|路由/模型 路由/模型]` 或 `/fusion off` 为当前会话与后续新会话切换 Fusion（也可通过 `/preset fusion-x` / `/preset standard` 切换）。用 `/fusion models auto` 自动选模，或用 `/fusion models 路由/模型 路由/模型` 指定 Planner 和 Worker（Planner 在前）。在 Web 输入区打开模型菜单，点 **Fusion** 即使用推荐组合。点击右侧箭头，在原菜单中分别为 Planner 和 Worker 选择自动或指定模型。选择普通模型即可退出 Fusion。
+在终端用 `/fusion status` 查看状态，用 `/fusion on [auto|路由/模型 路由/模型]` 或 `/fusion off` 为当前会话与后续新会话切换 Fusion（也可通过 `/preset fusion-x` / `/preset standard` 切换）。用 `/fusion models auto` 自动选模，或用 `/fusion models 路由/模型 路由/模型` 指定 Planner 和 Worker（Planner 在前）。在 Web 输入区打开模型菜单，点 **Fusion** 即可启用并在原菜单内直接展开 Planner 与 Worker 配置，分别为两个角色选择自动或指定模型，并通过分段思考强度滑轨调整推理档位（也可先点击右侧箭头预览并配置角色后再启用）。选择普通模型即可退出 Fusion。
 
 ## 交互式终端
 

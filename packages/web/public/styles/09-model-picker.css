@@ -30,7 +30,7 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
-  .fusion-row[data-disabled="true"] > .agnes-ui-button {
+  .fusion-row[data-disabled="true"] .agnes-ui-button {
     cursor: not-allowed;
   }
   .fusion-mark,
@@ -53,7 +53,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .fusion-row > .agnes-ui-button {
+  .fusion-row > .agh-tooltip-anchor {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+  .fusion-row .agnes-ui-button {
     min-height: 2.75rem;
     height: auto;
     min-width: 0;
@@ -88,7 +93,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .fusion-row > .agnes-ui-button:focus-visible {
+  .fusion-row :is(.agnes-ui-button, .agh-tooltip-anchor):focus-visible {
     outline: var(--focus-outline);
     outline-offset: -2px;
   }
@@ -169,6 +174,19 @@
     min-width: 0;
     margin-top: var(--s2);
   }
+  @media (max-width: 420px) {
+    #fusion-models .fusion-role {
+      padding-inline: var(--s8);
+    }
+    #fusion-models .fusion-role :is(.fusion-select, .fusion-thinking-block) {
+      grid-column: 1 / -1;
+    }
+    #fusion-models .agh-stepped-slider-label {
+      min-width: 0;
+      padding-inline: 1px;
+      font-size: 0.625rem;
+    }
+  }
   .fusion-thinking-head {
     display: flex;
     align-items: baseline;
@@ -222,11 +240,14 @@
   }
   @container (max-width: 30rem) {
     .model-field:has(#model[data-fusion]) {
-      flex: 1 0 4.5rem;
+      flex: 1 1 0%;
+      min-width: 0;
     }
     .composer-controls #model[data-fusion] {
-      max-width: 100%;
+      min-width: 0;
+      max-width: min(12rem, 36cqw);
       flex: 0 1 auto;
+      justify-content: flex-start;
       padding-inline: var(--s4);
       gap: var(--s4);
     }

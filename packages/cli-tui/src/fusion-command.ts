@@ -10,8 +10,10 @@ import {
   isFusionActive,
   previewFusionSelection,
   readFusionPreference,
+  rememberFusionBaseModel,
   rememberFusionBasePreset,
   resolveFusionBasePreset,
+  restoreFusionBaseModel,
   rollbackChoicesFromCurrent,
   rollbackFailedFusionEntry,
   rollbackStagedFusion,
@@ -139,7 +141,10 @@ async function enable(app: TuiApp, args: readonly string[]): Promise<SlashResult
   const current = await fusionCurrent(app).catch(() => undefined)
   const active = current?.active === true
   const rollbackChoices = rollbackChoicesFromCurrent(app, current)
-  if (!active) rememberFusionBasePreset(app, app.session.id, current?.preset)
+  if (!active) {
+    rememberFusionBasePreset(app, app.session.id, current?.preset)
+    rememberFusionBaseModel(app, app.session.id, current)
+  }
   const staged = await stageFusionSelection(app, app.session.id, input, { activateNow: true })
   if (!active) {
     try {
@@ -187,6 +192,7 @@ async function disable(app: TuiApp): Promise<SlashResult> {
     const targetPreset = resolveFusionBasePreset(app, app.session.id)
     await app.session.setPreset(targetPreset)
     await clearFusionSelection(app, app.session.id).catch(() => undefined)
+    await restoreFusionBaseModel(app, app.session)
     rememberFusionBasePreset(app, app.session.id, targetPreset)
     app.statusBar?.setPreset(targetPreset)
   }
