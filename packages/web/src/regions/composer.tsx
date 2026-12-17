@@ -118,7 +118,7 @@ export function ComposerDshFrame({
             plan: outlet('conversation.input.plan'),
             right: outlet('conversation.input.right'),
             beforeSend:
-              controls?.voice && voiceComposer ? (
+              controls?.voice && voiceComposer && !selectedRemoteOrigin() ? (
                 <VoiceComposerButtons voice={controls.voice} composer={voiceComposer} />
               ) : undefined,
           }}
