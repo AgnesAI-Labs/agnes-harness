@@ -8,6 +8,7 @@ import { expect, root as it, test } from './fixtures.js'
 import { describingFirst, prompt, toolResult } from './sdk.js'
 import {
   addExternalTool,
+  approveFixtureEcho,
   chooseWorkspace,
   closeSettings,
   expand,
@@ -333,6 +334,11 @@ test('v3 MCP two-step local wizard saves a stdio fixture only after consent', as
   await page.reload()
   await expect(page.locator('.plugins-page-resources')).toContainText('REG5 stdio')
   await expect(page.getByRole('switch', { name: 'Disable REG5 stdio', exact: true })).toBeChecked()
+  await page
+    .getByRole('button', { name: /REG5 stdio/ })
+    .first()
+    .click()
+  await approveFixtureEcho(page)
   const probe = await client.session.new({
     sessionKey: crypto.randomUUID(),
     cwd: runtime.workspace,

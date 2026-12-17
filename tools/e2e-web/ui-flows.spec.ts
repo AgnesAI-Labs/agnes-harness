@@ -8,6 +8,7 @@ import { accessible, screen, settled, translated } from './quality.js'
 import type { Runtime } from './runtime.js'
 import { install, toolResult } from './sdk.js'
 import {
+  approveFixtureEcho,
   backgroundJobs,
   chooseWorkspace,
   closeSettings,
@@ -265,16 +266,7 @@ test('UI MCP stdio and skills slash reach the real host', async ({ page, runtime
       .getByRole('button', { name: /E2E stdio/ })
       .first()
       .click()
-    await page.getByRole('button', { name: 'View tool catalog' }).click()
-    await expect(page.getByText('Pending review', { exact: true })).toBeVisible()
-    await page.getByRole('button', { name: 'View echo details' }).click()
-    await page.getByRole('radio', { name: 'Approve' }).check()
-    await page
-      .getByRole('textbox', { name: 'Review evidence' })
-      .fill('Verified the fixture only echoes text.')
-    await page.getByRole('checkbox', { name: 'Verified read-only' }).check()
-    await page.getByRole('button', { name: 'Save reviews (1)' }).click()
-    await expect(page.getByText('Reviewed', { exact: true })).toBeVisible()
+    await approveFixtureEcho(page)
     await closeSettings(page)
     await turn(page, 'Invoke the configured MCP stdio fixture')
     const session = await current(page, runtime)

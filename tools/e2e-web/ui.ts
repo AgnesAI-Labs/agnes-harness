@@ -199,6 +199,17 @@ export async function addExternalTool(page: Page, type: 'service' | 'preset' = '
   await page.getByTestId(type === 'preset' ? 'mcp-add-preset-action' : 'mcp-add-service-action').click()
 }
 
+export async function approveFixtureEcho(page: Page) {
+  await page.getByRole('button', { name: 'View tool catalog' }).click()
+  await expect(page.getByText('Pending review', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'View echo details' }).click()
+  await page.getByRole('radio', { name: 'Approve' }).check()
+  await page.getByRole('textbox', { name: 'Review evidence' }).fill('Verified the fixture only echoes text.')
+  await page.getByRole('checkbox', { name: 'Verified read-only' }).check()
+  await page.getByRole('button', { name: 'Save reviews (1)' }).click()
+  await expect(page.getByText('Reviewed', { exact: true })).toBeVisible()
+}
+
 /** Open a recorded Demo conversation without coupling its browser test to onboarding controls. */
 export async function openDemoSession(page: Page, runtime: Runtime, message: string) {
   await preferences(page)
