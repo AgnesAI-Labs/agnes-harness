@@ -641,17 +641,39 @@ describe('PiAdapter', () => {
   )
 
   it.each([
-    ['https://api.openai.com/v1', 'o3-mini', 'max_completion_tokens'],
-    ['https://api.openai.com/v1', 'gpt-6.2-astra', 'max_completion_tokens'],
-    ['https://api.openai.com/v1', 'gpt-4o', 'max_tokens'],
-    ['https://api.openai.com.example/v1', 'gpt-5', 'max_tokens'],
-  ])('chooses the cap field for route %s and %s', async (baseUrl, id, field) => {
-    const wire = fakeStream([[{ type: 'done', reason: 'stop', message: assistant() }]])
-    const model = fakeModel({ id, route: 'gw', baseUrl: 'https://catalogue.invalid/v1' })
-    const adapter = bound({ manualRoutes: [{ ...route, baseUrl, models: [model] }], streamImpl: wire.impl })
-    await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: id }), opts()))
-    expect(wire.seen[0]?.model.compat).toMatchObject({ maxTokensField: field })
-  })
+    ['https://api.openai.com/v1', 'o3-mini', undefined, 'max_completion_tokens', undefined],
+    ['https://api.openai.com/v1', 'gpt-6.2-astra', undefined, 'max_completion_tokens', undefined],
+    ['https://api.openai.com/v1', 'gpt-4o', undefined, 'max_tokens', undefined],
+    ['https://api.openai.com.example/v1', 'gpt-5', undefined, 'max_tokens', undefined],
+    ['https://inference.baseten.co/v1', 'deepseek-v4.1-flash-1017', undefined, 'max_tokens', 'enabled'],
+    ['https://baseten.co/v1', 'deepseek-v4.1-flash-1017', undefined, 'max_tokens', 'enabled'],
+    ['http://inference.baseten.co/v1', 'deepseek-v4.1-flash-1017', undefined, 'max_tokens', undefined],
+    ['https://baseten.co.example/v1', 'deepseek-v4.1-flash-1017', undefined, 'max_tokens', undefined],
+    [
+      'https://inference.baseten.co/v1',
+      'deepseek-v4.1-flash-1017',
+      { promptCacheKeyMode: 'disabled' },
+      'max_tokens',
+      'disabled',
+    ],
+  ])(
+    'chooses wire compat fields for route %s and %s',
+    async (baseUrl, id, compat, field, promptCacheKeyMode) => {
+      const wire = fakeStream([[{ type: 'done', reason: 'stop', message: assistant() }]])
+      const model = fakeModel({
+        id,
+        route: 'gw',
+        baseUrl: 'https://catalogue.invalid/v1',
+        ...(compat ? { compat } : {}),
+      })
+      const adapter = bound({ manualRoutes: [{ ...route, baseUrl, models: [model] }], streamImpl: wire.impl })
+      await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: id }), opts()))
+      expect(wire.seen[0]?.model.compat).toMatchObject({ maxTokensField: field })
+      expect((wire.seen[0]?.model.compat as Record<string, unknown> | undefined)?.promptCacheKeyMode).toBe(
+        promptCacheKeyMode,
+      )
+    },
+  )
 
   it.each([
     ['anthropic/claude-opus-5-5', 'max', undefined, undefined],

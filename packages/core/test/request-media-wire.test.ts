@@ -23,6 +23,7 @@ import {
   remintRequestWithMaxTokens,
 } from '../src/request/derive.js'
 import { createEnvelopeCache } from '../src/request/envelope-cache.js'
+import { inlineImageMediaSurface, markUserImageNode } from '../src/request/inline-images.js'
 import { sanitizeToolRows } from '../src/request/legacy-image-surface.js'
 import { mintFrom } from '../src/request/mint.js'
 import { toProviderRequest } from '../src/request/to-provider.js'
@@ -728,5 +729,105 @@ describe('request media derive and provider wire', () => {
     expect(
       toProviderRequest(userImage, { sessionKey: 's', derivedHash: '0'.repeat(64) }).messages[0]?.content,
     ).toEqual([{ type: 'image', data: 'AAAA', mimeType: 'image/png' }])
+  })
+
+  it('keeps consecutive tool:read image nodes in fixed epochs to preserve request prefixes', async () => {
+    const readNode = (seq: number, images = 1): Event => ({
+      ...(fixture({ sourceTool: 'read', origin: 'tool:read' }).ledger[1] as Event),
+      seq,
+      data: {
+        toolUseId: `call-${seq}`,
+        content: Array.from({ length: images }, (_, i) => ({
+          type: 'resource_link',
+          uri: `artifact://${String(seq * 10 + i).padStart(64, '0')}`,
+          name: 'image',
+        })),
+        isError: false,
+        enforcement: { level: 'full', scope: [] },
+        authz: { decisionId: 'n/a' },
+      },
+    })
+    const otherTool = (seq: number): Event => ({
+      ...(fixture({ sourceTool: 'computer_use', origin: 'tool:computer_use' }).ledger[1] as Event),
+      seq,
+    })
+    const img = {
+      type: 'image' as const,
+      mimeType: 'image/png' as const,
+      data: Buffer.from(png).toString('base64'),
+    }
+    const userUpload = (seq: number, images = 1): Event => ({
+      ...(fixture().ledger[1] as Event),
+      type: 'user/message',
+      origin: 'user',
+      trust: 'trusted',
+      seq,
+      data: { content: Array.from({ length: images }, () => img) },
+    })
+    const textFollowUp = (seq: number): Event => ({
+      ...(fixture().ledger[1] as Event),
+      type: 'user/message',
+      origin: 'user',
+      trust: 'trusted',
+      seq,
+      data: { content: [{ type: 'text', text: 'follow-up' }] },
+    })
+    const assistant = (seq: number): Event => ({
+      ...(fixture().ledger[1] as Event),
+      type: 'assistant/message',
+      origin: 'model',
+      trust: 'trusted',
+      seq,
+      data: { content: [{ type: 'text', text: 'ok' }], stopReason: 'end_turn' },
+    })
+    const seqs = (rows: Event[], maxToolImages = 4, maxMultiReadImages = maxToolImages) =>
+      inlineImageMediaSurface(computeSurface(rows, {}), undefined, maxToolImages, maxMultiReadImages)
+        .filter((n) => n.kind === 'tool_result')
+        .map((n) => n.seq)
+    // Consecutive single-image reads accumulate up to the 3-node window without mutating earlier messages.
+    expect(seqs([readNode(1)])).toEqual([1])
+    expect(seqs([readNode(1), readNode(2)])).toEqual([1, 2])
+    expect(seqs([readNode(1), readNode(2), readNode(3)])).toEqual([1, 2, 3])
+    // The 4th read flushes the completed epoch as a whole and starts a fresh append-only epoch.
+    expect(seqs([readNode(1), readNode(2), readNode(3), readNode(4)])).toEqual([4])
+    expect(seqs([readNode(1), readNode(2), readNode(3), readNode(4), readNode(5)])).toEqual([4, 5])
+    // Multi-image read nodes flush whole when adding the next node would exceed maxToolImages.
+    expect(seqs([readNode(1, 3), readNode(2, 3)], 4)).toEqual([2])
+    // Zero tool budget keeps no tool:read image nodes.
+    expect(seqs([readNode(1)], 0)).toEqual([])
+    // An intervening non-read screenshot seals older tool:read nodes so a later read never revives them.
+    expect(seqs([readNode(1), otherTool(2), readNode(3)])).toEqual([3])
+    // Earlier tool:read nodes before a historical user upload stay excluded on later text-only turns.
+    expect(
+      seqs([readNode(1), readNode(2), userUpload(3), readNode(4), assistant(5), textFollowUp(6)]),
+    ).toEqual([4])
+    expect(seqs([readNode(1), userUpload(2), assistant(3), textFollowUp(4)])).toEqual([])
+    // Preserving retained user image headroom keeps flushed epochs from resurrecting on a text-only turn.
+    expect(
+      seqs([userUpload(1, 6), readNode(2), readNode(3), readNode(4), assistant(5), textFollowUp(6)], 4, 2),
+    ).toEqual([4])
+    // A sanitized legacy inline non-read tool node still seals older reads on pass 2 and is not unwrapped.
+    const legacyOther: Event = {
+      ...otherTool(2),
+      data: { ...(otherTool(2).data as object), content: [img] },
+    }
+    const { session } = await openSession({ key: 'session-a', provider: fakeProvider([]) })
+    const rawSurface = computeSurface([readNode(1), legacyOther, readNode(3), readNode(4), readNode(5)], {})
+    const sanitized = await sanitizeToolRows(session, rawSurface, imageModel, 4, () =>
+      inlineImageMediaSurface(rawSurface, undefined, 4),
+    )
+    const pass2 = inlineImageMediaSurface(sanitized, undefined, 4)
+    expect(pass2.filter((n) => n.kind === 'tool_result').map((n) => n.seq)).toEqual([3, 4, 5])
+    expect(pass2.some((n) => n.seq === 2)).toBe(false)
+    // A historical user upload projected to text placeholders still seals earlier tool:read nodes on pass 2.
+    const omittedUpload = computeSurface(
+      [readNode(1), textFollowUp(2), readNode(3), assistant(4), textFollowUp(5)],
+      {},
+    ).map((n) => (n.seq === 2 ? markUserImageNode(n) : n))
+    expect(
+      inlineImageMediaSurface(omittedUpload, undefined, 4)
+        .filter((n) => n.kind === 'tool_result')
+        .map((n) => n.seq),
+    ).toEqual([3])
   })
 })

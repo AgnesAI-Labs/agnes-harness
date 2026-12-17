@@ -130,7 +130,15 @@ describe('resolving a recipe under a chosen permission', () => {
           ...(standard.model as object),
           prompt_sections: ['persona', 'environment', 'tools-direct', 'shell-foreground', 'coding-doctrine'],
         },
-        tools: { ...(standard.tools as object), core: tools, allow: tools },
+        tools: {
+          ...(standard.tools as object),
+          core: tools,
+          allow: tools,
+          timeouts: {
+            ...((standard.tools as { timeouts?: Record<string, number> }).timeouts ?? {}),
+            shell: 1800000,
+          },
+        },
       })
       const fields = ['standard', 'ptc', 'channel', 'minimal'].map((name) => {
         const doc = resolvePreset(name, docs, { permission }).doc as Record<string, Record<string, unknown>>

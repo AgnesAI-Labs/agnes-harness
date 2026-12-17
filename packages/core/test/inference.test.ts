@@ -273,6 +273,69 @@ describe('Inference segment', () => {
     expect(headers.at(-1)?.data).toMatchObject({ media: { route: 'native-image' } })
   })
 
+  it('sizes an image request for a thinking model and safe wire compat through the host fallback instead of ending the turn', async () => {
+    const provider = fakeProvider([toolTurn('computer_use', {}), textTurn('done')])
+    const thinking: ModelRecord = {
+      ...primaryModel(['text', 'image']),
+      reasoning: true,
+      thinkingLevelMap: { low: 'low', high: 'high', max: 'max' },
+      compat: { promptCacheKeyMode: 'enabled' },
+    }
+    Object.assign(provider, { models: () => [thinking] })
+    const asked: number[] = []
+    const preset = presetDefaults()
+    const { session } = await openSession({
+      provider,
+      preset: {
+        ...preset,
+        model: { ...preset.model, thinking: { ...preset.model.thinking, primary: 'max' } },
+      },
+      registry: mediaRegistry(),
+      requestMedia: mediaRuntime,
+      imageInputTokenFallback: ({ imageCount }) => {
+        asked.push(imageCount)
+        return { tokens: 128, imageCount }
+      },
+      hostToolDispatch: {
+        dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }),
+      },
+    })
+    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'capture' }], actor })
+    await session.acceptInput()
+    expect(await session.runInference()).toEqual({ phase: 'tools' })
+    expect(await session.runToolsPhase()).toEqual({ phase: 'checkpoint' })
+    expect(await session.runInference()).toEqual({ phase: 'checkpoint' })
+    expect(asked).toEqual([1])
+    expect(provider.requests[1]?.sampling?.thinking).toBe('max')
+    expect(
+      provider.requests[1]?.messages.some((message) => message.content.some((b) => b.type === 'image')),
+    ).toBe(true)
+    // Unsafe compat values, Object.prototype keys, non-plain compat prototypes, and non-plain thinking maps fail closed.
+    for (const bad of [
+      { compat: { promptCacheKeyMode: 'bogus' } },
+      { compat: { toString: 'x' } },
+      { compat: Object.assign(Object.create({ chatTemplateKwargs: { a: 'b' } }), {}) },
+      { thinkingLevelMap: Object.assign(Object.create({ extra: 'x' }), { max: 'max' }) },
+    ]) {
+      const refusedProvider = fakeProvider([toolTurn('computer_use', {}), textTurn('done')])
+      Object.assign(refusedProvider, { models: () => [{ ...thinking, ...bad }] })
+      const refused = await openSession({
+        provider: refusedProvider,
+        registry: mediaRegistry(),
+        requestMedia: mediaRuntime,
+        imageInputTokenFallback: ({ imageCount }) => ({ tokens: 128, imageCount }),
+        hostToolDispatch: {
+          dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }),
+        },
+      })
+      await refused.session.enqueue('next-turn', { content: [{ type: 'text', text: 'capture' }], actor })
+      await refused.session.acceptInput()
+      expect(await refused.session.runInference()).toEqual({ phase: 'tools' })
+      expect(await refused.session.runToolsPhase()).toEqual({ phase: 'checkpoint' })
+      expect(await refused.session.runInference()).toEqual({ phase: 'terminal', reason: 'budget' })
+    }
+  })
+
   it('writes no request-media-window diagnostic when only plain messages fall outside the scan', async () => {
     const provider = fakeProvider([textTurn('one'), textTurn('two'), textTurn('three'), textTurn('four')])
     const { session, log } = await openSession({

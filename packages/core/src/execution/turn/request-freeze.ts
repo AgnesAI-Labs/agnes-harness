@@ -167,10 +167,21 @@ export async function freezeRequestMedia(
         .map((node) => originalToolNode(node).event)
       let truncation: RequestMediaScanTruncation | undefined
       try {
+        const { userImageBudget, multiReadRemaining } = toolImageBudget(
+          surface,
+          requiredImageSeqs,
+          inlineImageModel,
+        )
+        const maxToolImages = Math.min(
+          userImageBudget.remaining,
+          mediaLimits.maxSelectedImages,
+          Math.floor(mediaLimits.maxSelectedBlocks / 2),
+        )
+        const maxMultiReadImages = Math.min(maxToolImages, multiReadRemaining)
         requestMedia = await prepareRequestMediaFromSurface({
           sessionKey: s.key,
-          surface: inlineImageMediaSurface(surface, requiredImageSeqs),
-          ...toolImageBudget(surface, requiredImageSeqs, inlineImageModel),
+          surface: inlineImageMediaSurface(surface, requiredImageSeqs, maxToolImages, maxMultiReadImages),
+          userImageBudget,
           lookupToolCalls: async (seqs) => {
             const rows = await Promise.all(
               seqs.map((seq) =>

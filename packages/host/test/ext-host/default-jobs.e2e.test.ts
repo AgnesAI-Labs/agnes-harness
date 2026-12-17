@@ -284,3 +284,62 @@ it.skipIf(process.platform === 'win32')(
     }
   },
 )
+
+it.skipIf(process.platform === 'win32')(
+  'assembled minimal-code host keeps a listed unattended service alive across session and host close',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agnes-kept-host-'))
+    const provider = new ScriptedProvider({
+      scripts: [
+        call('shell', {
+          command: 'nohup sleep 300 >/dev/null 2>&1 & echo $! > kept.pid',
+        }),
+        say('Service started.'),
+        say('Leaving the required service running.'),
+      ],
+      onExhausted: 'error',
+    })
+    const { host } = await createTestHost({
+      dataDir: root,
+      provider,
+      disableSessionTitle: true,
+      allowed: ['standard', 'minimal-code'],
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../../base', import.meta.url)) },
+      packages: {
+        '@agnes/base': { presets: basePresets },
+        '@agnes/code': { presets, runtimes, operations },
+      },
+      sandboxSeam: createSandboxSeam(),
+    })
+    let pid = 0
+    try {
+      const session = await host.createSession({
+        cwd: root,
+        preset: 'minimal-code',
+        permission: 'full-access',
+      })
+      await session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'Start the service and leave it running.' }],
+        actor: { ...session.d.actor, attrs: { ...session.d.actor.attrs, interaction: 'unattended' } },
+        kind: 'prompt',
+      })
+      const result = await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(result.reason).toBe('completed')
+      await expect.poll(() => readFileSync(join(root, 'kept.pid'), 'utf8')).toMatch(/^\d+\n$/)
+      pid = Number(readFileSync(join(root, 'kept.pid'), 'utf8'))
+      // Parallel shutdown hooks across tools-core, jobs, and jobs-web must release the kept service, not kill it.
+      await session.close()
+      await host.close()
+      expect(() => process.kill(pid, 0)).not.toThrow()
+    } finally {
+      if (pid > 0)
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch {
+          /* already exited */
+        }
+      await host.close().catch(() => undefined)
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)

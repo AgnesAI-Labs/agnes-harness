@@ -310,6 +310,11 @@ describe('the request goes to the endpoint the route declared', () => {
       const compatible = JSON.parse(hits[0]?.body ?? '{}')
       expect(compatible).not.toHaveProperty('prompt_cache_key')
       expect(compatible).not.toHaveProperty('prompt_cache_retention')
+      const explicit = await run('openai-completions', 'BOUND-KEY', declaredUrl(), {
+        model: { compat: { promptCacheKeyMode: 'enabled' } },
+      })
+      expect(hits[1], JSON.stringify(explicit)).toMatchObject({ where: 'DECLARED', kind: 'request' })
+      expect(JSON.parse(hits[1]?.body ?? '{}')).toMatchObject({ prompt_cache_key: expect.any(String) })
     } finally {
       setEnv('PI_CACHE_RETENTION', previous)
     }

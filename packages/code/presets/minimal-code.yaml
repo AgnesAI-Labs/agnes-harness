@@ -6,3 +6,6 @@ model:
 tools:
   core: [read, write, edit, shell, job_output, job_list, job_kill]
   allow: [read, write, edit, shell, job_output, job_list, job_kill]
+  # Allow explicit long foreground compute (e.g. compiling + sampling) without raising the 120s default.
+  timeouts:
+    shell: 1800000

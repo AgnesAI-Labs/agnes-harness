@@ -25,7 +25,7 @@ import { attachmentIdentity, attachmentIndex } from './attachment-index.js'
 import { attachmentOperation } from './attachment-operation.js'
 
 import { pixelOnlyPng, renderImage } from './image-rendition.js'
-import { inlineImageMediaSurface } from './inline-images.js'
+import { inlineImageMediaSurface, markUserImageNode } from './inline-images.js'
 import { sanitizeToolRows } from './legacy-image-surface.js'
 
 const isUserImage = (block: ContentBlock) =>
@@ -164,34 +164,49 @@ export async function attachmentSurface(
   if (freshCount && !policy.maxBytes) throw new AttachmentError('ATTACHMENT_BYTES')
   if (fresh.some((n) => counts(n) > perMessage) || freshCount > cap)
     throw new AttachmentError('ATTACHMENT_COUNT')
+  if (nodes.length) {
+    const inlineNodes = nodes.filter((n) =>
+      (n.event.data as { content: ContentBlock[] }).content.some((b) => b.type === 'image'),
+    )
+    if (inlineNodes.length > 3 && realHistory) cut = Math.max(cut, inlineNodes[inlineNodes.length - 4]!.seq)
+    const candidates = nodes.filter((n) => n.seq > cut || isCurrent(n.seq))
+    let count = candidates.reduce((n, row) => n + counts(row), 0)
+    const step = Math.max(1, Math.ceil(cap / 2))
+    const roundedCap = Math.max(0, cap - Math.max(0, Math.ceil((count - cap) / step) * step - (count - cap)))
+    let prefixCount = 0
+    for (const node of candidates) {
+      if (isCurrent(node.seq)) continue
+      prefixCount += counts(node)
+      if (count > roundedCap || counts(node) > perMessage) {
+        cut = node.seq
+        count -= prefixCount
+        prefixCount = 0
+      }
+    }
+  }
+  const retainedUserImages = nodes.reduce(
+    (n, row) => n + (row.seq > cut || isCurrent(row.seq) ? counts(row) : 0),
+    0,
+  )
+  const mediaLimits = session.d.requestMedia?.mediaLimits
+  const maxToolImages = mediaLimits
+    ? Math.min(
+        Math.max(0, cap - freshCount),
+        mediaLimits.maxSelectedImages,
+        Math.floor(mediaLimits.maxSelectedBlocks / 2),
+      )
+    : Math.max(0, cap - freshCount)
+  const maxMultiReadImages = Math.min(maxToolImages, Math.max(0, cap - retainedUserImages))
   surface = await sanitizeToolRows(
     session,
     surface,
     model,
     cap - freshCount,
     session.d.requestMedia && cap && choice?.history !== 'summary'
-      ? () => inlineImageMediaSurface(anchored.surface, required)
+      ? () => inlineImageMediaSurface(anchored.surface, required, maxToolImages, maxMultiReadImages)
       : undefined,
   )
   if (!nodes.length) return { surface: [...surface], imageIndices, requiredImageSeqs: required }
-  const inlineNodes = nodes.filter((n) =>
-    (n.event.data as { content: ContentBlock[] }).content.some((b) => b.type === 'image'),
-  )
-  if (inlineNodes.length > 3 && realHistory) cut = Math.max(cut, inlineNodes[inlineNodes.length - 4]!.seq)
-  const candidates = nodes.filter((n) => n.seq > cut || isCurrent(n.seq))
-  let count = candidates.reduce((n, row) => n + counts(row), 0)
-  const step = Math.max(1, Math.ceil(cap / 2))
-  const roundedCap = Math.max(0, cap - Math.max(0, Math.ceil((count - cap) / step) * step - (count - cap)))
-  let prefixCount = 0
-  for (const node of candidates) {
-    if (isCurrent(node.seq)) continue
-    prefixCount += counts(node)
-    if (count > roundedCap || counts(node) > perMessage) {
-      cut = node.seq
-      count -= prefixCount
-      prefixCount = 0
-    }
-  }
   let bytesUsed = 0,
     pixelsUsed = 0
   const hydrated = new Map<SurfaceNode, ContentBlock[]>()
@@ -318,7 +333,8 @@ export async function attachmentSurface(
     const data = node.event.data as { content?: ContentBlock[] }
     let index = 0
     const content = node.seq > cut || isCurrent(node.seq) ? hydrated.get(node) : undefined
-    return {
+    const hadImages = counts(node) > 0
+    const next: SurfaceNode = {
       ...node,
       event: {
         ...node.event,
@@ -337,6 +353,7 @@ export async function attachmentSurface(
         },
       },
     }
+    return hadImages ? markUserImageNode(next) : next
   })
   for (const seq of imageIndices.keys()) if (seq <= cut && !isCurrent(seq)) imageIndices.delete(seq)
   return {

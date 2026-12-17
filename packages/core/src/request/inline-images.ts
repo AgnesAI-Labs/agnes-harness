@@ -1,6 +1,7 @@
 import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { type ModelRecord, modelImageInputError, storedAttachment } from '@agnes/protocol'
+import { REQUEST_MEDIA_NODE_WINDOW } from '../orchestrator/request-media.js'
 import { filterLedgerMedia, type LedgerPreparedRequestMedia } from '../orchestrator/request-media-surface.js'
 import { legacyImageLabel, legacyReferenceSlots, originalToolNode } from './legacy-image-surface.js'
 import type { RequestBody, RequestMessage } from './mint.js'
@@ -27,38 +28,91 @@ function imageNote(ref: string, included: boolean, canRead: boolean): { type: 't
 }
 const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length
 
-/** A fresh upload or explicit reload must not be crowded out by older tool screenshots. */
+const isToolImageBlock = (block: { type: string; name?: string; mimeType?: string }) =>
+  block.type === 'image' ||
+  (block.type === 'resource_link' && (block.name === 'image' || block.mimeType?.startsWith('image/')))
+
+const toolImageCount = (node: SurfaceNode): number =>
+  (
+    (originalToolNode(node).event.data as { content?: { type: string; name?: string; mimeType?: string }[] })
+      .content ?? []
+  ).filter(isToolImageBlock).length
+
+const userImageCount = (node: SurfaceNode): number =>
+  ((node.event.data as { content?: import('@agnes/protocol').ContentBlock[] }).content ?? []).filter(
+    (b) => b.type === 'image' || (storedAttachment(b) && !!b.attachment.image),
+  ).length
+
+const projectedUserImages = new WeakSet<SurfaceNode>()
+
+/** Remember a projected user node whose original message carried images, even once omitted to text. */
+export function markUserImageNode(node: SurfaceNode): SurfaceNode {
+  projectedUserImages.add(node)
+  return node
+}
+
+const hasUserImageOrigin = (node: SurfaceNode): boolean =>
+  node.kind === 'user' && (userImageCount(node) > 0 || projectedUserImages.has(node))
+
+/**
+ * A fresh upload or explicit reload must not be crowded out by older tool screenshots.
+ * Consecutive `tool:read` image results stay together in fixed epochs (up to
+ * `REQUEST_MEDIA_NODE_WINDOW` nodes and `maxMultiReadImages` images) so successive `read` calls
+ * keep earlier message prefixes intact for prompt caching and side-by-side inspection, flushing
+ * whole epochs once the budget fills instead of mutating history on every read.
+ */
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
   requiredImageSeqs?: ReadonlySet<number>,
+  maxToolImages = Infinity,
+  maxMultiReadImages = maxToolImages,
 ): readonly SurfaceNode[] {
   const lastAssistant = surface.findLastIndex((n) => n.kind === 'assistant' || n.kind === 'summary')
+  const userImageNodes = surface.filter(hasUserImageOrigin)
   const fresh = surface.filter(
-    (node, index) => node.kind === 'user' && (requiredImageSeqs?.has(node.seq) || index > lastAssistant),
+    (node, index) =>
+      node.kind === 'user' &&
+      (requiredImageSeqs?.has(node.seq) || index > lastAssistant) &&
+      userImageCount(node) > 0,
   )
-  const uploads = fresh.flatMap((node) =>
-    ((node.event.data as { content?: import('@agnes/protocol').ContentBlock[] }).content ?? [])
-      .filter((b) => b.type === 'image' || (storedAttachment(b) && !!b.attachment.image))
-      .map(() => node.seq),
-  )
-  const newestUpload = uploads.at(-1) ?? -Infinity
-  const imageNodes = surface.filter(
-    (n) =>
-      n.kind === 'tool_result' &&
-      (n.event.data as { content?: { type: string; name?: string; mimeType?: string }[] }).content?.some(
-        (b) =>
-          b.type === 'image' ||
-          (b.type === 'resource_link' && (b.name === 'image' || b.mimeType?.startsWith('image/'))),
-      ),
-  )
+  const newestUpload = fresh.at(-1)?.seq ?? -Infinity
+  const lastUserImageSeq = userImageNodes.at(-1)?.seq ?? -Infinity
+  const imageNodes = surface.filter((n) => n.kind === 'tool_result' && toolImageCount(n) > 0)
   const imageSet = new Set(imageNodes)
+  const originOf = (n: SurfaceNode) => originalToolNode(n).event.origin
   const latest = imageNodes.at(-1)
+  let keptReadNodes: Set<SurfaceNode> | undefined
+  if (latest && originOf(latest) === 'tool:read') {
+    if (maxToolImages <= 0) {
+      keptReadNodes = new Set()
+    } else {
+      const lastOtherSeq = imageNodes.findLast((n) => originOf(n) !== 'tool:read')?.seq ?? -Infinity
+      const floor = Math.max(newestUpload, lastUserImageSeq, lastOtherSeq)
+      const eligibleReads = imageNodes.filter((n) => n.seq > floor && originOf(n) === 'tool:read')
+      const multiCap = Math.min(maxToolImages, maxMultiReadImages)
+      let epoch: SurfaceNode[] = []
+      let epochImages = 0
+      for (const node of eligibleReads) {
+        const count = toolImageCount(node)
+        if (
+          epoch.length > 0 &&
+          (epoch.length >= REQUEST_MEDIA_NODE_WINDOW || epochImages + count > multiCap)
+        ) {
+          epoch = []
+          epochImages = 0
+        }
+        epoch.push(node)
+        epochImages += count
+      }
+      keptReadNodes = new Set(epoch)
+    }
+  }
   return surface
     .filter((n) => {
       if (!imageSet.has(n)) return true
       if (n.seq < newestUpload) return false
-      if (latest?.event.origin === 'tool:read') return n === latest
-      return n.event.origin !== 'tool:read'
+      if (keptReadNodes) return keptReadNodes.has(n)
+      return originOf(n) !== 'tool:read'
     })
     .map(originalToolNode)
 }
@@ -68,6 +122,7 @@ export function toolImageBudget(
   required: ReadonlySet<number> | undefined,
   model: ModelRecord | undefined,
 ) {
+  const cap = model?.inputLimits?.images?.maxPerRequest ?? 8
   const count = surface.reduce(
     (n, node) =>
       n +
@@ -78,12 +133,17 @@ export function toolImageBudget(
         : 0),
     0,
   )
+  const retainedUserImages = surface.reduce(
+    (n, node) => n + (node.kind === 'user' ? userImageCount(node) : 0),
+    0,
+  )
   return {
     userImageBudget: {
       ...legacyReferenceSlots(surface),
-      remaining: Math.max(0, (model?.inputLimits?.images?.maxPerRequest ?? 8) - count),
+      remaining: Math.max(0, cap - count),
       perMessage: model?.inputLimits?.images?.maxPerMessage ?? Infinity,
     },
+    multiReadRemaining: Math.max(0, cap - retainedUserImages),
   }
 }
 

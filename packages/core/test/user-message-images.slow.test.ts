@@ -563,11 +563,11 @@ it.each([
       {
         read: async (path) => {
           reads.push(path)
-          return bytes
+          return path.endsWith('2.png') ? Buffer.from(png, 'base64') : bytes
         },
         write: async () => undefined,
         list: async () => [],
-        stat: async () => ({ kind: 'file', size: bytes.length, mtimeMs: 0 }),
+        stat: async () => ({ kind: 'file' as const, size: bytes.length, mtimeMs: 0 }),
       },
       testFsPolicy('/w'),
     )
@@ -658,6 +658,26 @@ it.each([
     await session.run({ until: 'turn-end', signal: new AbortController().signal })
     expect(reads).toEqual(['/w/picture.png'])
     expect((await log.scan({ type: 'tool/result', limit: 10 })).at(-1)?.data).toMatchObject({ isError: true })
+    if (vision) {
+      const firstToolRequest = provider.requests[1]
+      const firstToolMsgIndex = firstToolRequest?.messages.findIndex(
+        (message) =>
+          message.role === 'tool_result' && message.content.some((block) => block.type === 'image'),
+      )
+      scripts.push(toolTurn('read', { path: 'picture2.png' }), textTurn('compared two workspace images'))
+      await session.enqueue('next-turn', { content: [{ type: 'text', text: 'Inspect picture2.png' }], actor })
+      expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      const secondToolRequest = provider.requests.at(-1)
+      const toolImages = secondToolRequest?.messages
+        .filter((message) => message.role === 'tool_result')
+        .flatMap((message) => message.content.filter((block) => block.type === 'image'))
+      expect(toolImages).toHaveLength(2)
+      expect(secondToolRequest?.messages[firstToolMsgIndex!]).toEqual(
+        firstToolRequest?.messages[firstToolMsgIndex!],
+      )
+    }
     await session.close()
   },
 )

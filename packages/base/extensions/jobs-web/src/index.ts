@@ -9,8 +9,10 @@ export function createJobsWebExtension(jobs: ShellJobs) {
     apply(plugin: Context) {
       const disposers = createJobsServices(jobs).map((service) => plugin.services.register(service))
       disposers.push(
-        plugin.hooks.register('shutdown', async (_payload, ctx) => {
-          await jobs.closeSession(ctx.session.key, ctx.session.lane)
+        plugin.hooks.register('shutdown', async (payload, ctx) => {
+          await jobs.closeSession(ctx.session.key, ctx.session.lane, {
+            releaseKept: payload.reason === 'close',
+          })
         }),
       )
       return async () => {

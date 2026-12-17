@@ -4,6 +4,12 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ## Unreleased
 
+- `SandboxProcess` may implement `release()`: the Host lets go of a still-running process tree
+  without stopping it, so it outlives the Host. Its later output is read by a detached drain and
+  dropped, so a write does not fail once the Host is gone, and `exited` settles with
+  `released: true` and a null `code`. The Host's local POSIX process port implements it; PTYs,
+  Windows and providers without it are unchanged. The official jobs extension uses it at session
+  close for the jobs an unattended turn listed as left running.
 - A command provider that reports execution supplies `exitCode`, `signal`, `timedOut` and
   `providerExecuted: true` together. Tools without an execution receipt omit all four keys.
   Use `ToolResult & { ... }` when adding plugin-specific fields to the result union.
