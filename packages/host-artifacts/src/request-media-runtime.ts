@@ -103,12 +103,10 @@ export function composeProductionRequestMedia(
 }
 
 function decodedImage(data: string): Buffer | undefined {
-  if (
-    data.length === 0 ||
-    data.length % 4 !== 0 ||
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data)
-  )
-    return undefined
+  if (data.length === 0 || data.length % 4 !== 0) return undefined
+  // The round trip is the whole check: re-encoding yields canonical padded base64, so any other
+  // character, padding or trailing bits makes it differ. A regular expression over the string
+  // overflows the stack on images of a few megabytes.
   const bytes = Buffer.from(data, 'base64')
   return bytes.toString('base64') === data ? bytes : undefined
 }

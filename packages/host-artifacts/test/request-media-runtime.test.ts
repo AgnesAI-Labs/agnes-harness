@@ -153,6 +153,41 @@ describe('production image token fallback', () => {
     expect(result).toEqual({ tokens: JSON.stringify(wire).length, imageCount: 1 })
   })
 
+  it('bounds a wire whose persisted image is several megabytes', async () => {
+    const fallback = createProductionImageInputTokenFallback()
+    const big = Buffer.alloc(4 * 1024 * 1024, 7)
+    const bigSha = createHash('sha256').update(big).digest('hex')
+    const bigWire = structuredClone(wire) as { messages: Array<{ content: Array<Record<string, unknown>> }> }
+    bigWire.messages[0]!.content[1] = { type: 'image', data: big.toString('base64'), mimeType: 'image/png' }
+    const entry = media.manifest[0] as (typeof media.manifest)[number]
+    const bigMedia: typeof media = {
+      ...media,
+      manifest: [{ ...entry, sha256: bigSha, artifactUri: `artifact://${bigSha}` }],
+    }
+
+    await expect(
+      fallback({
+        wire: bigWire as never,
+        media: bigMedia,
+        imageCount: 1,
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toEqual({ tokens: JSON.stringify(bigWire).length, imageCount: 1 })
+  })
+
+  it('fails closed when a persisted image is not canonical base64', async () => {
+    const fallback = createProductionImageInputTokenFallback()
+    for (const bad of [`${data.slice(0, -4)}\n${data.slice(-4)}`, data.replace(/.$/, '-'), `${data}A`, '']) {
+      const badWire = structuredClone(wire) as {
+        messages: Array<{ content: Array<Record<string, unknown>> }>
+      }
+      badWire.messages[0]!.content[1] = { type: 'image', data: bad, mimeType: 'image/png' }
+      await expect(
+        fallback({ wire: badWire as never, media, imageCount: 1, signal: new AbortController().signal }),
+      ).resolves.toBeNull()
+    }
+  })
+
   it('fails closed when persisted bytes, image count, or cancellation do not match', async () => {
     const fallback = createProductionImageInputTokenFallback()
     const signal = new AbortController()
