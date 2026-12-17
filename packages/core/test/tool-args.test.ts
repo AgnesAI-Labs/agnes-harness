@@ -4,7 +4,7 @@ import type { ToolResult as LedgerToolResult } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
-import { normalizeEvalArgAliases } from '../src/step/eval-arg-aliases.js'
+import { normalizeEvalArgAliases, normalizeMinimalHarnessArgAliases } from '../src/step/eval-arg-aliases.js'
 import { noopHooks } from '../src/step/session.js'
 import { toolArgumentError } from '../src/step/tool-args.js'
 import { fakeProvider, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
@@ -328,6 +328,45 @@ describe('tool argument boundary', () => {
     expect(out.results[0]?.code).toBe(code)
     expect(out.reached.includes('execute')).toBe(code === undefined)
   })
+  // minimal-harness bench build: the tools also answer to argument names other harnesses use. The
+  // names that carry a command or a path are mapped before the call is checked, so the command
+  // checks and the path checks read them under the declared argument.
+  it('maps the minimal-harness aliases onto the declared names, the declared name winning', () => {
+    expect(normalizeMinimalHarnessArgAliases('shell', { cmd: 'ls' })).toEqual({ command: 'ls' })
+    expect(normalizeMinimalHarnessArgAliases('shell', { command: 'a', cmd: 'b' })).toEqual({ command: 'a' })
+    for (const tool of ['read', 'edit', 'write'])
+      expect(normalizeMinimalHarnessArgAliases(tool, { file_path: 'f', content: 'x' })).toEqual({
+        path: 'f',
+        content: 'x',
+      })
+    const other = { cmd: 'ls' }
+    expect(normalizeMinimalHarnessArgAliases('stop', other)).toBe(other)
+    expect(normalizeMinimalHarnessArgAliases('shell', 'raw')).toBe('raw')
+  })
+  it.each([
+    [['minimal-harness'] as EvalTweak[], undefined],
+    [[] as EvalTweak[], 'TOOL_ARGS_INVALID'],
+  ])(
+    'checks and records a shell call sent with cmd as command when eval_tweaks is %j',
+    async (evalTweaks, code) => {
+      const schema = Type.Object({ command: Type.String() }, { additionalProperties: false })
+      const out = await check(
+        {},
+        schema,
+        [toolTurn('shell', { cmd: 'ls -la' }), textTurn('done')],
+        undefined,
+        undefined,
+        false,
+        { name: 'shell', evalTweaks },
+      )
+      expect(out.results[0]?.code).toBe(code)
+      expect(out.reached.includes('execute')).toBe(code === undefined)
+      const call = (await out.log.scan({ type: 'tool/call', toSeq: out.log.lastSeq }))[0]?.data as {
+        args: unknown
+      }
+      expect(call.args).toEqual(code === undefined ? { command: 'ls -la' } : { cmd: 'ls -la' })
+    },
+  )
   it('allows five invalid calls before disabling a tool when arg-aliases is on', async () => {
     const out = await check(
       {},
