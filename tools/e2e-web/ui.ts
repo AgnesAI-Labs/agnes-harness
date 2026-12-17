@@ -5,6 +5,15 @@ import { accessible, settled, translated } from './quality.js'
 import type { Runtime } from './runtime.js'
 import { prompt } from './sdk.js'
 
+export async function selectAccountModel(page: Page, model: string) {
+  const manager = page.locator('#config-account-model-manager')
+  await manager.getByTestId('compatible-fetch-models').click()
+  const picker = page.locator('.agnes-ui-dialog[role=dialog]')
+  await picker.locator(`input[value="${model}"]`).check()
+  await picker.getByRole('button', { name: /^(Update list|更新列表)$/ }).click()
+  await expect(manager.locator(`[data-model-id="${model}"]`)).toBeVisible()
+}
+
 /** Select the interactive tab, whose localized label may span several lines on a phone. */
 export function pluginTab(page: Page, name: 'permissions' | 'versions' | 'config' | 'details' | 'docs') {
   return page.getByRole('tab').filter({ has: page.getByTestId(`plugin-${name}-tab`) })

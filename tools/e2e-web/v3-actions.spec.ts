@@ -19,6 +19,7 @@ import {
   preferences,
   scheduledTaskForSession,
   section,
+  selectAccountModel,
   selectValue,
   send,
   settings,
@@ -90,6 +91,7 @@ test('v3 account dialog automatically tests a scripted provider before saving', 
     await dialog.locator('#config-api-key').fill(provider.apiKey)
     await expect(dialog.locator('#config-state')).toContainText(/Connection successful|Connected/)
     await expect(dialog.locator('#config-model-fields')).toBeVisible()
+    await selectAccountModel(page, 'deepseek-flash')
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).toBeHidden()
     expect((await client.config.get()).accounts).toEqual(

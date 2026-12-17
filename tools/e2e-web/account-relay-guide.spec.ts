@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import { expect, test } from './fixtures.js'
-import { chooseWorkspace, preferences, settings } from './ui.js'
+import { chooseWorkspace, preferences, selectAccountModel, settings } from './ui.js'
 
 async function startMockGateway(): Promise<{
   url: string
@@ -130,7 +130,12 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
 
     // Filling a trailing-dot reserved .invalid. URL keeps Save disabled; filling a valid new URL must NOT auto-probe.
     const saveButton = page.locator('#config-save')
-    await page.getByTestId('compatible-quick-model-deepseek-chat').click()
+    const addManualModel = async () => {
+      await page.getByTestId('account-add-model').click()
+      await page.getByRole('textbox', { name: '模型 ID', exact: true }).fill('deepseek-chat')
+      await page.getByRole('button', { name: '添加到列表', exact: true }).click()
+    }
+    await addManualModel()
     await expect(saveButton).toBeDisabled()
     await baseUrl.fill('https://local.endpoint.invalid./v1')
     await expect(saveButton).toBeDisabled()
@@ -152,24 +157,24 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await expect(baseUrl).toHaveValue('')
     await expect(page.locator('#config-state')).toContainText('已保留')
 
-    // Valid reachable mock gateway probes models only on explicit Test, skips deepseek-embed, auto-picks deepseek-chat.
+    // Only an explicit fetch may contact the new gateway.
     await baseUrl.fill(gateway.url)
     await page.waitForTimeout(1150)
     expect(gateway.hits()).toBe(0)
     await expect(page.locator('#config-state')).toContainText('已保留')
-    await page.locator('#config-test').click()
+    await selectAccountModel(page, 'deepseek-chat')
     await expect(page.locator('#config-model')).toHaveValue('deepseek-chat')
     expect(gateway.hits()).toBeGreaterThanOrEqual(1)
 
-    // After explicit Test on Endpoint X, editing Base URL to a DIFFERENT origin Endpoint Y must NOT auto-probe.
+    // Selecting a model on one endpoint must not authorize probes of a different endpoint.
     await baseUrl.fill(gateway.altUrl)
     await baseUrl.blur()
     await page.waitForTimeout(1250)
     expect(gateway.altHits()).toBe(0)
     await expect(page.locator('#config-state')).toContainText('已保留')
 
-    // Explicit Test on Endpoint Y authorizes Endpoint Y and unlocks Save.
-    await page.locator('#config-test').click()
+    // Fetch and select a model on the new endpoint before saving.
+    await selectAccountModel(page, 'deepseek-chat')
     await expect(page.locator('#config-model')).toHaveValue('deepseek-chat')
     expect(gateway.altHits()).toBeGreaterThanOrEqual(1)
     await expect(saveButton).toBeEnabled()
@@ -187,7 +192,7 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await page.locator('.account-key-field .account-input button').click()
     await expect(keyInput).toHaveAttribute('type', 'text')
     await baseUrl.fill('http://127.0.0.1:9/v1')
-    await page.getByTestId('compatible-quick-model-deepseek-chat').click()
+    await addManualModel()
     await expect(saveButton).toBeEnabled()
     await saveButton.click()
     await expect(page.locator('#config-accounts')).toBeVisible()

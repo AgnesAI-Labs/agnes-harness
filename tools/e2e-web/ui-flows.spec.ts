@@ -20,6 +20,7 @@ import {
   pluginTab,
   preferences,
   section,
+  selectAccountModel,
   selectValue,
   send,
   settings,
@@ -173,6 +174,7 @@ test('UI first run, Agent selection, demo read/cancel, account save and restart 
       await dialog.getByTestId(`account-network-${key}-custom`).blur()
     }
     await expect(dialog.locator('#config-state')).toContainText('Connected.')
+    await selectAccountModel(page, model)
     await accessible(page, info, 'account-connected')
     await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()

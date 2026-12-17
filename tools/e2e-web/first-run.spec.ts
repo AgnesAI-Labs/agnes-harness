@@ -3,8 +3,8 @@ import { join } from 'node:path'
 import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { firstRunSnapshots } from './first-run-snapshots.js'
 import { expect, test } from './fixtures.js'
-import { accessible, screen, translated } from './quality.js'
-import { closeSettings, expand, fullAccess, preferences, settings } from './ui.js'
+import { accessible, screen, settled, translated } from './quality.js'
+import { closeSettings, expand, fullAccess, preferences, selectAccountModel, settings } from './ui.js'
 
 // The behavioral gate uses the same real flows without the decorative replay/pixel matrix.
 const behaviorOnly = process.env.AGH_BEHAVIOR_ONLY === '1'
@@ -111,6 +111,7 @@ for (const locale of ['en', 'zh-CN']) {
         // With the draft's catalogs read, the single-Loop agent chip offers only 「More」.
         await expect(page.getByTestId('composer-agent')).toHaveAttribute('aria-label', name('More', '更多'))
         await composer.fill('Complete my first task')
+        await expect(page.locator('#send')).toBeEnabled()
         await composer.press('Enter')
         await expect(page.getByTestId('conversation-turn')).toContainText('FIRST_TASK_COMPLETED')
         await expect(page.getByTestId('conversation-turn')).toHaveAttribute('data-status', 'completed')
@@ -132,9 +133,11 @@ for (const locale of ['en', 'zh-CN']) {
         await account.locator('#config-account-name').fill('Second account')
         await account.locator('#config-base-url').fill(provider.baseUrl)
         await account.getByRole('textbox', { name: 'API Key', exact: true }).fill(provider.apiKey)
+        await selectAccountModel(page, model)
         await account.locator('#config-save').click()
         await expect(account).toBeHidden()
         await expect(page.locator('.config-account')).toHaveCount(2)
+        await settled(page)
         await page
           .getByRole('button', {
             name: name('Actions for Second account', 'Second account 的操作'),
