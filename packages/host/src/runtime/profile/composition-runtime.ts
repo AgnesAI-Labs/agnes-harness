@@ -26,7 +26,7 @@ import {
 } from '@agnes/package-manager'
 import type { PluginRow, RuntimeTarget } from '@agnes/plugin-runtime/host'
 import { createRuntimeGenerationHost, type PluginGenerationStatus } from '../generation/host.js'
-import { generationPackages, selectGenerationSources } from '../generation/packages.js'
+import { selectGenerationSources } from '../generation/packages.js'
 import { projectGenerationStatus } from '../generation/runtime-descriptor.js'
 import { translateSessionFailure } from '../generation/seam-pins.js'
 import { liveResourceRow, pluginWorkspaceLayers, targetRows } from '../generation/target-code.js'
@@ -59,9 +59,11 @@ import { compositionPresets } from './composition-presets.js'
 import { publishToCompositions } from './composition-publication.js'
 import {
   type CompositionContainer as Container,
+  deploymentForOpenedBinding,
   effectiveCompositionTarget,
   profileForComposition,
   projectCompositionRows,
+  refreshOpenedBindingProfile,
   retainedBundlePackage,
 } from './composition-selection.js'
 import { mergeCompositionStatuses } from './composition-status.js'
@@ -207,8 +209,9 @@ export async function createCompositionHost(
       const pinned = generations.session(binding.sessionKey)
       attemptedGeneration = pinned?.generationId
       const skills = currentSkills
+      const refreshedProfile = refreshOpenedBindingProfile(binding, modelProfile)
       const targetPackages = (
-        binding.legacy ? binding.profile : profileForComposition(binding.profile, binding.tree)
+        binding.legacy ? refreshedProfile : profileForComposition(refreshedProfile, binding.tree)
       ).packages
       // A newly opened composition must not import boot-time pins retired by a later update.
       // Existing sessions bootstrap from their own durable code snapshot instead.
@@ -232,12 +235,7 @@ export async function createCompositionHost(
           options.agnesVersion ?? '0.0.0',
           options.runtimePluginSources,
         )
-      const deployment = {
-        ...binding.profile,
-        ...(sources ? { packages: generationPackages(binding.profile, sources) } : {}),
-        provider: modelProfile.provider,
-        adapters: { ...binding.profile.adapters, secrets: modelProfile.adapters.secrets },
-      }
+      const deployment = deploymentForOpenedBinding(refreshedProfile, modelProfile, sources)
       const host = await createRuntimeGenerationHost(
         binding.legacy ? deployment : profileForComposition(deployment, binding.tree),
         {
@@ -373,6 +371,7 @@ export async function createCompositionHost(
     { ...options, runtimePluginSources: async () => options.runtimePluginSnapshots ?? [] },
     undefined,
   )
+  modelProfile = applyBundleCatalogRefresh(modelProfile, bootProfile)
   let displayedBundles: ResolvedProfile['bundleCatalog'] = bootProfile.bundleCatalog
   const initialTree = resolveComposition(
     { ...profile, bundleCatalog: bootProfile.bundleCatalog },
@@ -698,8 +697,7 @@ export async function createCompositionHost(
         })
         if (publication.ok) {
           latestTarget = target
-          displayedBundles = nextCatalog.bundleCatalog
-          for (const { host } of containers.values()) host.refreshBundleCatalog?.(nextCatalog)
+          overrides.refreshBundleCatalog!(nextCatalog)
           latestRows = undefined
           await publishAdapters()
         }
@@ -803,10 +801,7 @@ export async function createCompositionHost(
             container.draining = inactive
             return report
           })
-          if (publication.ok) {
-            displayedBundles = nextCatalog.bundleCatalog
-            for (const { host } of containers.values()) host.refreshBundleCatalog?.(nextCatalog)
-          }
+          if (publication.ok) overrides.refreshBundleCatalog!(nextCatalog)
           return convergence()
         }),
     },

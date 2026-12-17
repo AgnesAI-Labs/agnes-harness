@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { applyBundleCatalogRefresh, type BundleCatalogRefresh } from '@agnes/host-common/profile/composition'
 import type { ResolvedPackage, ResolvedProfile } from '@agnes/host-common/profile/types'
 import { RuntimePluginCatalogue } from '@agnes/host-providers/runtime-plugin-catalogue'
 import {
@@ -26,7 +27,15 @@ type Scope = Readonly<{
  * updated after the container was built is checked as a fresh container would check it, and a
  * generation retired from the container no longer grants.
  */
-export function generationGrants(profile: ResolvedProfile, live: Served) {
+export function generationGrants(
+  profile: ResolvedProfile,
+  live: Served,
+  options: Readonly<{
+    runtimePluginSources?: unknown
+    runtimePluginSnapshots?: unknown
+    runtimePluginCatalogue?: unknown
+  }> = {},
+) {
   const verified = new WeakMap<GrantSources, readonly ResolvedPackage[]>()
   const mounting = new Map<Host, GrantSources>()
   const packagesOf = (generation: GrantSources): readonly ResolvedPackage[] => {
@@ -86,6 +95,9 @@ export function generationGrants(profile: ResolvedProfile, live: Served) {
         mounting.delete(host)
       }
     },
+    refreshBundles(prev: ResolvedProfile, next: BundleCatalogRefresh): ResolvedProfile {
+      return refreshGenerationBundles(prev, next, live.values(), options)
+    },
   }
 }
 
@@ -129,6 +141,30 @@ export function generationPackages(profile: ResolvedProfile, sources: readonly R
     })
   }
   return packages
+}
+
+/** Scope a live bundle catalog refresh to each generation's own active runtime plugin snapshots. */
+export function refreshGenerationBundles(
+  prev: ResolvedProfile,
+  next: BundleCatalogRefresh,
+  generations: Iterable<Readonly<{ snapshot: PluginGenerationSnapshot; host: Host }>>,
+  options: Readonly<{
+    runtimePluginSources?: unknown
+    runtimePluginSnapshots?: unknown
+    runtimePluginCatalogue?: unknown
+  }>,
+): ResolvedProfile {
+  const profile = applyBundleCatalogRefresh(prev, next)
+  const scoped = Boolean(
+    options.runtimePluginSources || options.runtimePluginSnapshots || options.runtimePluginCatalogue,
+  )
+  for (const g of generations)
+    g.host.refreshBundleCatalog?.(
+      scoped || g.snapshot.sources.length
+        ? { ...next, packages: generationPackages(profile, g.snapshot.sources) }
+        : next,
+    )
+  return profile
 }
 
 function isPresetOnlySource(source: Readonly<RuntimePluginSnapshot>): boolean {

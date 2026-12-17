@@ -325,19 +325,21 @@ export async function runAgnesd(args: RunAgnesdArgs = {}, deps: RunAgnesdDeps = 
     }
     const loadProfile = daemonProfileLoader(scope, deps.resolveProfile ?? resolveDaemonProfile)
     const loaded = await bootVerification.bind(loadProfile)()
-    const { profile, configuration } = loaded
+    let { profile } = loaded
+    const { configuration } = loaded
     const reloadProfile = async (adminBundles?: readonly string[]): Promise<ResolvedProfile> => {
       return (await loadProfile({ configuration, ...(adminBundles !== undefined ? { adminBundles } : {}) }))
         .profile
     }
     const { config, localWeb, remoteAuth } = resolveLaunchConfig(args, deps, scope, profile, platform)
-    const { packageRuntime, packageAdmin } = await preparePackageRuntime(
+    const { packageRuntime, packageAdmin, lockChanged } = await preparePackageRuntime(
       scope,
       profile,
       platform,
       bootVerification,
       deps,
     )
+    if (!deps.packageAdmin && lockChanged) profile = await bootVerification.bind(reloadProfile)()
     const { record: audit, close: flushAudit } = openDaemonLogs(scope.dataDir)
     const lifetime = new AssemblyLifetime()
     lifetime.own({ dispose: flushAudit })

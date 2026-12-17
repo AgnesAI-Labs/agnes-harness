@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -20,6 +20,7 @@ import {
 } from '@agnes/host-common/profile/composition'
 import { resolveProfile } from '@agnes/host-common/profile/resolve'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
+import { CompositionSessionStore } from '@agnes/host-providers/profile/composition-state'
 import { buildCompleteRuntimeTarget } from '@agnes/host-providers/runtime-target-builder'
 import { hashDirectory, type RuntimePluginSnapshot } from '@agnes/package-manager'
 import { createPluginRow } from '@agnes/plugin-runtime/host'
@@ -48,6 +49,7 @@ import {
   pluginHost,
   pluginRow,
   pluginSource,
+  pluginSourceWith,
   scratch,
   targetOf,
 } from '../assemble/plugin-extension-fixture.js'
@@ -929,4 +931,156 @@ it('separates switchableBundlePresets from bundlePresets, blocks collisions/hija
   expect(cleared.switchableBundlePresets).toBeUndefined()
   expect(cleared.bundleCatalog).toBeUndefined()
   expect(cleared.presets.allowed).toEqual(['standard', 'minimal', 'safe'])
+
+  const scopedBefore = profileForComposition(baseline, resolveComposition(baseline))
+  expect(scopedBefore.compositionToolScope?.bundlePackages).toEqual([])
+  const scopedRefreshed = applyBundleCatalogRefresh(scopedBefore, {
+    packages: branchB.packages,
+    presets: branchB.presets,
+    bundleCatalog: switchableCatalog,
+    switchableBundlePresets: branchB.switchableBundlePresets,
+  })
+  expect(scopedRefreshed.compositionToolScope?.bundlePackages).toEqual(['@agnes/code', 'acme/research'])
+})
+
+it('isolates newly backfilled bundle tools on historical standard sessions while enabling preset hot-switch after generation migration', async () => {
+  const preVendor = '@acme/pre-upgrade'
+  const preSnap = `sha256-${'1'.repeat(64)}`
+  const preSource = pluginSourceWith(
+    [{ exportName: 'plugin', rowId: 'ext:acme/pre-upgrade', body: "ctx.tools.register(tool('pre_tool'))" }],
+    { vendor: preVendor, snapshotId: preSnap },
+  )
+  const preManifestPath = join(preSource.snapshot.directory, 'package.json')
+  const preManifest = JSON.parse(readFileSync(preManifestPath, 'utf8'))
+  preManifest.agnes.bundles = { helper: { profile: { tools: ['pre_tool'] } } }
+  writeFileSync(preManifestPath, JSON.stringify(preManifest))
+  const preReady: RuntimePluginSnapshot = {
+    ...preSource,
+    enabled: true,
+    snapshot: {
+      ...preSource.snapshot,
+      treeIntegrity: hashDirectory(preSource.snapshot.directory, { exclude: [] }),
+    },
+  }
+  const preRow = pluginRow('ext:acme/pre-upgrade', 'plugin', false, {
+    vendor: preVendor,
+    snapshotId: preSnap,
+  })
+
+  const backfilledVendor = '@acme/backfilled-switch'
+  const backfilledSnap = `sha256-${'2'.repeat(64)}`
+  const rawBackfilled = pluginSourceWith(
+    [
+      {
+        exportName: 'plugin',
+        rowId: 'ext:acme/backfilled-switch',
+        body: "ctx.tools.register(tool('backfilled_switch_tool'))",
+      },
+    ],
+    { vendor: backfilledVendor, snapshotId: backfilledSnap },
+  )
+  const backfilledBundleId = `${backfilledVendor}#switch-mode`
+  const switchableBundles = {
+    'switch-mode': {
+      profile: { toolPolicy: { eager: true } },
+      presets: {
+        'switch-mode': { name: 'switch-mode', extends: 'standard', bundles: [backfilledBundleId] },
+      },
+    },
+  }
+  const backfilledManifestPath = join(rawBackfilled.snapshot.directory, 'package.json')
+  const backfilledManifest = JSON.parse(readFileSync(backfilledManifestPath, 'utf8'))
+  backfilledManifest.agnes.bundles = switchableBundles
+  writeFileSync(backfilledManifestPath, JSON.stringify(backfilledManifest))
+  const backfilledReady: RuntimePluginSnapshot = {
+    ...rawBackfilled,
+    enabled: true,
+    snapshot: {
+      ...rawBackfilled.snapshot,
+      treeIntegrity: hashDirectory(rawBackfilled.snapshot.directory, { exclude: [] }),
+    },
+  }
+  const backfilledRow = pluginRow('ext:acme/backfilled-switch', 'plugin', false, {
+    vendor: backfilledVendor,
+    snapshotId: backfilledSnap,
+  })
+
+  const dataDir = scratch()
+  const loader = {
+    import: async (file: string) => (await import(pathToFileURL(file).href)) as Record<string, unknown>,
+  }
+  const host1 = (
+    await pluginHost([preReady], {
+      dataDir,
+      disableSessionTitle: true,
+      extensionLoader: loader,
+      profileInputs: { bundleCatalog: parsePackageBundles(preVendor, preManifest.agnes.bundles) },
+      runtimePluginSources: async () => [preReady],
+    })
+  ).host
+  const sessionKey = 'historical-pre-upgrade-standard'
+  try {
+    expect((await host1.applyRuntimeTarget(targetOf([preRow]))).ok).toBe(true)
+    const historical1 = await host1.createSession({ key: sessionKey, cwd: dataDir })
+    expect(historical1.preset.name).toBe('standard')
+    const saved = new CompositionSessionStore(join(dataDir, 'profiles', 'local-dev')).read(sessionKey)
+    expect(saved?.tree.toolScope?.bundlePackages).toEqual([preVendor])
+    expect(saved?.profile.switchableBundlePresets).toBeUndefined()
+    await historical1.close()
+  } finally {
+    await host1.close()
+  }
+
+  const upgradedCatalog = {
+    ...parsePackageBundles(preVendor, preManifest.agnes.bundles),
+    ...parsePackageBundles(backfilledVendor, switchableBundles),
+  }
+  const host2 = (
+    await pluginHost([preReady, backfilledReady], {
+      dataDir,
+      disableSessionTitle: true,
+      extensionLoader: loader,
+      profileInputs: { bundleCatalog: upgradedCatalog },
+      runtimePluginSources: async () => [preReady, backfilledReady],
+    })
+  ).host
+  try {
+    expect((await host2.applyRuntimeTarget(targetOf([preRow, backfilledRow]))).ok).toBe(true)
+
+    // Before session generation migration: historical session stays on pre-upgrade generation and fails closed on switch-mode.
+    const unmigrated = await host2.createSession({ key: sessionKey, cwd: dataDir })
+    expect(unmigrated.preset.name).toBe('standard')
+    expect(unmigrated.currentTools().resolve('backfilled_switch_tool')).toBeUndefined()
+    await expect(host2.setSessionPreset(sessionKey, 'switch-mode')).rejects.toMatchObject({
+      code: 'E_PRESET_UNSUPPORTED',
+      detail: { reason: 'preset-bundle-unavailable' },
+    })
+    await unmigrated.close()
+
+    // Migrate historical session to the upgraded plugin generation mounting backfilledReady.
+    const migrated = await host2.migrateSessionGeneration!(sessionKey)
+    expect(migrated.changed).toBe(true)
+
+    const reopened = await host2.createSession({ key: sessionKey, cwd: dataDir })
+    expect(reopened.preset.name).toBe('standard')
+    expect(reopened.currentTools().resolve('backfilled_switch_tool')).toBeUndefined()
+    expect(
+      host2.sessionCapabilities!(sessionKey).tools.find((tool) => tool.id === 'backfilled_switch_tool'),
+    ).toMatchObject({
+      enabled: false,
+      reasons: expect.arrayContaining([expect.objectContaining({ rule: 'bundle-ownership' })]),
+    })
+
+    // Switch historical session into the newly backfilled switchable bundle preset and back out to standard.
+    await host2.setSessionPreset(sessionKey, 'switch-mode')
+    expect(reopened.preset.name).toBe('switch-mode')
+    expect(reopened.currentTools().resolve('backfilled_switch_tool')).toBeDefined()
+
+    await host2.setSessionPreset(sessionKey, 'standard')
+    expect(reopened.preset.name).toBe('standard')
+    expect(reopened.currentTools().resolve('backfilled_switch_tool')).toBeUndefined()
+    await reopened.close()
+  } finally {
+    await host2.close()
+  }
 })
