@@ -813,16 +813,13 @@ export async function approveAndExecute(
         continue
       }
       if (recorded) {
-        return {
-          result: await refuse(
-            s,
-            call.toolUseId,
-            'APPROVAL_REJECTED',
-            `approval ${recorded.verdict}`,
-            decisionId,
-            settled(),
-          ),
-        }
+        const refusal = approvalRefusal(
+          recorded.verdict,
+          'user-rejected',
+          s.preset.approval.timeoutMs,
+          recorded.userWords,
+        )
+        return { result: await refuse(s, call.toolUseId, refusal.code, refusal.text, decisionId, settled()) }
       }
       if (!onceOnly && s.sessionAllows.has(grantKey)) continue
       const shellCommand = prefixCommand({

@@ -106,10 +106,14 @@ it('shows the reason and retries the read after a failed load', async () => {
 it('disables the restore action when the official interface is already in use', async () => {
   renderRegion(document.body, <Recovery />)
   await vi.waitFor(() =>
-    expect(button('Restore official interface')?.title).toBe('The official interface is already in use.'),
+    expect(document.querySelector('.agnes-settings-tag')?.textContent).toBe('Official interface'),
   )
-  expect(button('Restore official interface')?.disabled).toBe(true)
-  expect(document.querySelector('.agnes-settings-tag')?.textContent).toBe('Official interface')
+  const restore = button('Restore official interface')
+  expect(restore?.disabled).toBe(true)
+  expect(restore?.closest('[title]')).toBeNull()
+  expect(restore?.closest('[role="group"]')?.getAttribute('aria-label')).toBe(
+    'The official interface is already in use.',
+  )
 })
 
 it('restores the official interface and keeps the result on the page', async () => {
