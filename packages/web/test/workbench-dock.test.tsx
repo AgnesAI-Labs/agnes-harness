@@ -5,6 +5,7 @@ import { renderRegion, unmountRegion } from '@agnes/web-ui'
 import { flushSync } from 'react-dom'
 import { expect, it, vi } from 'vitest'
 import { readWebStyleSource } from '../../../tools/web-style-source.mjs'
+import * as frameContext from '../src/backends/frame-context.js'
 import { registerJobsClientContribution } from '../src/client-modules/jobs.js'
 import { pluginUiEntries } from '../src/declarative-ui/entries.js'
 import { registerSessionApprovalPanel } from '../src/workbench/approval-panel.js'
@@ -196,6 +197,55 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
     for (const remove of plugins) remove()
     document.body.replaceChildren()
     localStorage.clear()
+  }
+})
+
+it('skips the saved browser panel in the cloud and keeps it available locally', () => {
+  localStorage.clear()
+  localStorage.setItem('agnes.workbench.selection.v1', JSON.stringify({ right: 'browser' }))
+  document.body.innerHTML =
+    '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside></div>'
+  const host = document.getElementById('controls')!
+  const dock = document.getElementById('workbench-right')!
+  const frame = vi.spyOn(frameContext, 'backendFrame').mockReturnValue({
+    parentOrigin: location.origin,
+    remote: 'https://cloud.test',
+  })
+  const browser = vi.fn(() => <p>Browser content</p>)
+  const removeBrowser = workbenchPanels.register({
+    id: 'browser',
+    edge: 'right',
+    order: 65,
+    titleKey: 'Browser',
+    component: browser,
+  })
+  const removeFiles = workbenchPanels.register({
+    id: 'files',
+    edge: 'right',
+    order: 1,
+    titleKey: 'Files',
+    component: () => <p>File content</p>,
+  })
+  const render = () => renderRegion(host, <Dock context={{ t: (key) => key, data: 'session' }} />)
+  try {
+    render()
+    flushSync(() => host.querySelector<HTMLButtonElement>('[data-edge="right"]')!.click())
+    expect(dock.textContent).toContain('File content')
+    expect(document.getElementById('workbench-tab-browser')).toBeNull()
+    expect(workbenchNavigation.open('browser')).toBe(false)
+    expect(browser).not.toHaveBeenCalled()
+
+    frame.mockReturnValue(undefined)
+    render()
+    expect(document.getElementById('workbench-tab-browser')).not.toBeNull()
+    expect(dock.textContent).toContain('Browser content')
+  } finally {
+    unmountRegion(host)
+    frame.mockRestore()
+    removeBrowser()
+    removeFiles()
+    localStorage.clear()
+    document.body.replaceChildren()
   }
 })
 

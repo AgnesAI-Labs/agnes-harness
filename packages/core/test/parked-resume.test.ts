@@ -433,6 +433,7 @@ describe('single-tool parked continuation', () => {
     const result = (await h.log.scan({ type: 'tool/result', toSeq: h.log.lastSeq }))[0]
     expect(result?.data).toMatchObject({ code: 'AUTHZ_DENIED', isError: true })
     expect(JSON.stringify(h.provider.requests[1]?.messages)).toContain('revoked')
+    expect((await h.session.projectUI()).opState).toBeNull()
   })
 
   it.each([
