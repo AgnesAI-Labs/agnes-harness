@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises'
 import { expect, test } from './fixtures.js'
-import { accessible, screen, translated } from './quality.js'
+import { accessible, screen, settled, translated } from './quality.js'
 import {
   advanced,
   chooseWorkspace,
@@ -35,6 +35,7 @@ for (const locale of ['en', 'zh-CN'])
       await expect(currentGroup).toHaveAttribute('data-settings-group', 'general')
       await expect(currentGroup).toContainText(locale === 'en' ? 'General' : '通用')
       await expect(memorySection.getByTestId('settings-refresh')).toHaveCount(0)
+      await settled(page)
       await selectValue(page, 'memory-workspace', cwd)
       await expect(page.getByTestId('memory-panel')).toHaveAttribute('aria-busy', 'false')
       await expect(page.getByTestId('memory-mode-off')).toBeChecked()

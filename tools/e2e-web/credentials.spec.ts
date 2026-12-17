@@ -1,6 +1,6 @@
 import type { ConsoleMessage, Request } from '@playwright/test'
 import { expect, root as test } from './fixtures.js'
-import { expand, preferences } from './ui.js'
+import { expand, openMenu, preferences } from './ui.js'
 
 // Draft values must not enter Playwright's network trace or failure screenshots.
 test.use({ trace: 'off', screenshot: 'off' })
@@ -66,8 +66,9 @@ test('credentials create inline, replace in place, rename and protect referenced
     await openMcp()
     const createMcp = workbench.getByTestId('mcp-actions')
     await expect(createMcp).toBeEnabled({ timeout: 30_000 })
-    await createMcp.click()
-    await workbench.getByTestId('mcp-add-service-action').click()
+    const addService = workbench.getByTestId('mcp-add-service-action')
+    await openMenu(workbench, createMcp, addService)
+    await addService.click()
     await workbench.locator('#mcp-method-remote').click()
     await expand(workbench.locator('#mcp-advanced'))
     await workbench.locator('#mcp-name').fill('Credential flow service')
