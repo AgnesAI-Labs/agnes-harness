@@ -5,6 +5,7 @@ import { type LspSessions, standaloneLsp } from '../../lsp/src/registry.js'
 import { type FileChangeRecorder, fileChangeReceipt } from './file-change.js'
 import { withStaleWriteHint } from './guards/feedback.js'
 import { forgetShellActivity } from './guards/observed.js'
+import { createMinFileTools } from './min/index.js'
 import { createEditTool, editTool } from './tools/edit.js'
 import { memoryDeleteTool } from './tools/memory-delete.js'
 import { memoryRecallTool } from './tools/memory-recall.js'
@@ -40,6 +41,8 @@ export function createToolsCoreExtension(
   const presetTools = preset.tools as { eval_tweaks?: readonly string[]; timeout_ms?: number } | undefined
   const tweak = (name: string) => presetTools?.eval_tweaks?.includes(name) === true
   const noChunkAdvice = tweak('no-write-chunk-advice')
+  // `minimal-harness`: the reference harness's tools replace the standard ones of the same names.
+  const minimal = tweak('minimal-harness')
   const shellTweaks = {
     noRetryHint: tweak('no-retry-hint'),
     shortText: tweak('short-shell-text'),
@@ -53,9 +56,13 @@ export function createToolsCoreExtension(
         if (receipt) await plugin.eventLog.append('file-change', receipt)
       }
       const tools = [
-        readTool,
-        withStaleWriteHint(createWriteTool(record, lsp, noChunkAdvice)),
-        createEditTool(record, lsp, logicalChanges, noChunkAdvice),
+        ...(minimal
+          ? createMinFileTools(record)
+          : [
+              readTool,
+              withStaleWriteHint(createWriteTool(record, lsp, noChunkAdvice)),
+              createEditTool(record, lsp, logicalChanges, noChunkAdvice),
+            ]),
         createShellTool(jobs, observationMs, shellTweaks),
         todoTool,
         updatePlanTool,

@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "type": "object",
+  "properties": {
+    "path": {
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "File to write. Missing parent directories are created.",
+      "type": "string"
+    },
+    "content": {
+      "description": "The complete content of the file.",
+      "type": "string"
+    }
+  },
+  "required": ["path", "content"]
+}
