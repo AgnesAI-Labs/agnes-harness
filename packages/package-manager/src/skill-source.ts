@@ -8,6 +8,8 @@ import {
   type SkillImportResult,
 } from '@agnes/protocol'
 import { isMap, parseDocument } from 'yaml'
+import { containedEntry } from './entry-path.js'
+import { PackageError } from './errors.js'
 
 const refused = (code: string): never => {
   throw Object.assign(new Error(code), { code })
@@ -15,8 +17,9 @@ const refused = (code: string): never => {
 const MAX_SKILL_MARKDOWN_BYTES = 256 * 1024
 type SkillDocumentIssue = { reason: string; diagnostic?: SkillImportResult['diagnostic'] }
 
-function skillDocumentIssue(directory: string): SkillDocumentIssue | undefined {
-  const path = join(directory, 'SKILL.md')
+function readSkillDocument(
+  path: string,
+): SkillDocumentIssue | { header: Record<string, unknown>; body: string } {
   const stat = lstatSync(path)
   const file = 'SKILL.md'
   if (stat.size > MAX_SKILL_MARKDOWN_BYTES)
@@ -50,8 +53,29 @@ function skillDocumentIssue(directory: string): SkillDocumentIssue | undefined {
       reason: 'SKILL_DESCRIPTION_TOO_LONG',
       diagnostic: { file, field: 'description', actual: description.length, limit },
     }
-  return undefined
+  return { header: value, body: source.slice(header[0].length) }
 }
+
+export type BundleMainSkill = Readonly<{ name: string; description: string; body: string }>
+
+/** Read only declared instructions from a verified package, never open its directory to file tools. */
+export function readBundleMainSkill(root: string, name: string): BundleMainSkill {
+  const file = `skills/${name}/SKILL.md`
+  const doc = readSkillDocument(containedEntry(root, file, 'file', 'package.json'))
+  if (
+    'reason' in doc ||
+    doc.header.name !== name ||
+    typeof doc.header.description !== 'string' ||
+    !doc.header.description.trim() ||
+    Object.keys(doc.header).some((key) => key !== 'name' && key !== 'description') ||
+    !doc.body.trim()
+  )
+    throw new PackageError('E_EXT_LOAD', `Invalid main-session Skill: ${file}`, {
+      detail: { file, reason: 'bundle-skill' },
+    })
+  return Object.freeze({ name, description: doc.header.description, body: doc.body })
+}
+
 const json = (directory: string, file: string): Record<string, unknown> | undefined => {
   try {
     const path = join(directory, file)
@@ -89,9 +113,9 @@ export function selectSkillSource(
   if (entries.some((entry) => entry.name === 'cordis.patch.yml') || (pkg && Object.hasOwn(pkg, 'dsh')))
     return { candidates: [], reason: 'SKILL_FOREIGN_RUNTIME_UNSUPPORTED' }
   if (entries.some((entry) => entry.name === 'SKILL.md' && entry.isFile())) {
-    const issue = skillDocumentIssue(selected)
-    return issue
-      ? { candidates: [], ...issue }
+    const doc = readSkillDocument(join(selected, 'SKILL.md'))
+    return 'reason' in doc
+      ? { candidates: [], ...doc }
       : { directory: resolve(selected), candidates: [subdirectory ?? ''] }
   }
   const candidates: string[] = []

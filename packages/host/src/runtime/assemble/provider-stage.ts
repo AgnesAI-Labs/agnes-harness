@@ -92,6 +92,7 @@ export async function assembleProvider(
     contractStore,
     preconfiguredRoutes,
     uncredentialedRoutes,
+    sessionModelCatalog,
     dispose: disposeProvider,
   } = routes || initialModelAdapters.hasContributedRoutes()
     ? await buildProvider(ctx.profile, routes, {
@@ -192,6 +193,7 @@ export async function assembleProvider(
     provider = built.provider
     preconfiguredRoutes = built.preconfiguredRoutes
     uncredentialedRoutes = built.uncredentialedRoutes
+    sessionModelCatalog = built.sessionModelCatalog
     routes = nextRoutes
     providerFingerprint = built.provider.registry?.fingerprint() ?? null
     ctx.profile = next
@@ -231,6 +233,7 @@ export async function assembleProvider(
     models,
     view,
     applyModelProfile,
+    sessionModelCatalog: () => sessionModelCatalog(),
     get provider() {
       return provider
     },

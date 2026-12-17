@@ -91,7 +91,10 @@ export function createCapabilities(
     // An open session's own tools are listed as Core offers them: without the refinement tools of a
     // session opened while task experience was off. With no session open (an agent launch review),
     // as a session opening now would get them. Tools handed in (composition) are taken as they are.
-    const own = () => runtimeTarget.rawSessionRuntime(sessionKey).tools
+    const own = () => {
+      const tools = runtimeTarget.rawSessionRuntime(sessionKey).tools
+      return skillState.scopeTools?.(sessionKey, tools) ?? tools
+    }
     const tools =
       given ?? (session ? sessionVisibleTools(session, own()) : newSessionVisibleTools(kernel.o, own()))
     // Preview admission uses the same primary-model gate as a live session. Unknown or

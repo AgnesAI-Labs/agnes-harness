@@ -1,5 +1,6 @@
 import { LOCALES, type Locale, type LocaleKey } from './locale.js'
 import { CONTROL_DICT, type ControlKey } from './locale-control.js'
+import { FUSION_DICT, type FusionKey } from './locale-fusion.js'
 import { IMPORT_DICT, type ImportKey } from './locale-import.js'
 import { KEYS_DICT, type KeysKey } from './locale-keys.js'
 import { TERMINAL_DICT, type TerminalKey } from './locale-terminal.js'
@@ -261,7 +262,15 @@ export const EXTENDED_KEYS = [
 ] as const
 
 type BaseKey = (typeof EXTENDED_KEYS)[number]
-export type ExtendedKey = BaseKey | ControlKey | TerminalKey | ToolsKey | KeysKey | UndoKey | ImportKey
+export type ExtendedKey =
+  | BaseKey
+  | ControlKey
+  | TerminalKey
+  | ToolsKey
+  | KeysKey
+  | UndoKey
+  | ImportKey
+  | FusionKey
 
 const BASE: Record<Locale, Record<BaseKey, string>> = {
   en: {
@@ -766,6 +775,7 @@ const DICT: Record<Locale, Record<ExtendedKey, string>> = {
     ...KEYS_DICT.en,
     ...UNDO_DICT.en,
     ...IMPORT_DICT.en,
+    ...FUSION_DICT.en,
   },
   'zh-CN': {
     ...BASE['zh-CN'],
@@ -775,6 +785,7 @@ const DICT: Record<Locale, Record<ExtendedKey, string>> = {
     ...KEYS_DICT['zh-CN'],
     ...UNDO_DICT['zh-CN'],
     ...IMPORT_DICT['zh-CN'],
+    ...FUSION_DICT['zh-CN'],
   },
 }
 

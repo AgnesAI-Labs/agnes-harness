@@ -113,6 +113,11 @@ export function createRowServiceHost(
           const owner = pluginRowSource(origin.rowId)
           const description = describePackage(origin.packageId, origin.snapshotId, origin.exportName)
           const version = description?.version ?? '0.0.0'
+          const hostGrants = def.scope === 'profile' ? profileRuntime?.hostGrants : undefined
+          const sessionModelGrant =
+            hostGrants && hostGrants(origin).sessionModelControl === true
+              ? () => hostGrants(origin).sessionModelControl === true
+              : undefined
           return fiber.effect(() => {
             const ac = new AbortController()
             const release = registerService(`${owner}/${def.name}`, () => {
@@ -126,6 +131,7 @@ export function createRowServiceHost(
                 ...(description?.declaredCapabilities
                   ? { declaredCapabilities: description.declaredCapabilities }
                   : {}),
+                ...(sessionModelGrant ? { sessionModelGrant } : {}),
                 version,
                 signal: ac.signal,
                 assertAlive: alive,

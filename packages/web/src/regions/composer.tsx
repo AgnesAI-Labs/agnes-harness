@@ -20,6 +20,8 @@ import {
 } from '@agnes/web-units/shell'
 import { type ReactElement, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
+import type { FusionView } from '../app/fusion-composer.js'
+import { LockedFusionPicker } from '../fusion-picker.js'
 import { loadHeadsUp } from '../heads-up.js'
 import { HeadsUpNote } from '../heads-up-view.js'
 import { ModelPickerControl } from '../model-picker.js'
@@ -140,19 +142,20 @@ export function mountComposerRegion(
     ...COMPOSER_DEPENDENCIES,
     ModelPicker: function ComposerModelPicker(props) {
       useSyncExternalStore(locale.subscribe, locale.getSnapshot)
+      const { fusion, ...state } = props.state as typeof props.state & { fusion?: FusionView }
+      if (fusion?.kind === 'locked') return <LockedFusionPicker view={fusion} models={state.options} />
+      const renderDefault = () => (
+        <ModelPickerControl {...props} state={state} fusion={fusion} t={(key, vars) => locale.t(key, vars)} />
+      )
       return (
         <SlotOutlet
           name="conversation.input.model.catalog"
           props={{
             owner: { draft: !registry.sessionId, remote: Boolean(selectedRemoteOrigin()) },
-            value: props.state,
-            actions: {
-              select: props.onSelect,
-              setCatalog: props.onCatalogChange,
-              renderDefault: () => <ModelPickerControl {...props} t={(key, vars) => locale.t(key, vars)} />,
-            },
+            value: state,
+            actions: { select: props.onSelect, setCatalog: props.onCatalogChange, renderDefault },
           }}
-          fallback={<ModelPickerControl {...props} t={(key, vars) => locale.t(key, vars)} />}
+          fallback={renderDefault()}
         />
       )
     },

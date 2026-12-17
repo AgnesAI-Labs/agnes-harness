@@ -135,6 +135,7 @@
         "packages/code",
         "packages/core",
         "packages/extension-api",
+        "packages/fusion-x",
         "packages/host",
         "packages/host-computer-use",
         "packages/host-extensions",

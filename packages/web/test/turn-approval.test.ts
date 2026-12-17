@@ -7,11 +7,13 @@ import { createLiveProjection } from '@agnes/web-conversation/live-projection'
 import { enT, zhT } from '@agnes/web-foundation/testkit/locale'
 import { unmountApplication } from '@agnes/web-ui'
 import { afterEach, expect, it, vi } from 'vitest'
+import { FusionComposer } from '../src/app/fusion-composer.js'
 import { approvalExpiry } from '../src/app/pending-approval.js'
 import { SessionActivityView } from '../src/app/session-activity.js'
 import { SessionBindingOwner } from '../src/app/session-owner.js'
 import { SubmissionOwner } from '../src/app/submission-owner.js'
 import { createTurnController } from '../src/app/turn-controller.js'
+import { rememberWebComposer, selectionFromMemory, setLocalComposerModels } from '../src/composer-memory.js'
 import { mountApprovalRegion } from '../src/regions/approval.js'
 
 const ref = { sessionId: 's', id: 'pending', revision: 1 }
@@ -81,6 +83,7 @@ async function harness() {
   const context = {
     sessionBinding: binding,
     submissions: new SubmissionOwner(binding),
+    fusion: new FusionComposer(),
     sessionActivity: new SessionActivityView(),
     projection: timeline(),
     current: { id: 's' },
@@ -116,6 +119,40 @@ async function harness() {
   const controller = createTurnController(context)
   return { context, controller, list, decide, showError, binding }
 }
+
+it.each(['fusion-x', 'standard'])(
+  'restores %s before the controls mount without leaking Fusion models',
+  async (preset) => {
+    const { context, controller } = await harness()
+    const original = { route: 'first', id: 'ordinary' }
+    const replayed = { route: 'other', id: 'replayed' }
+    const models = [original, replayed]
+    setLocalComposerModels(models)
+    try {
+      rememberWebComposer({ model: original })
+      context.sessionRows = [{ sessionId: 's', preset, generation: 1, lastSeq: 1, createdAt: '' }]
+      context.modelSelectionSeq = 0
+      context.sessionPending = true
+      context.projection = {
+        ...timeline(),
+        opState: null,
+        usage: {
+          totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+          reasoningComplete: true,
+          billingComplete: true,
+          context: { tokens: 128, window: 8192, autoCompact: true, source: 'estimated' },
+          model: { ...replayed, thinking: 'off', maxTokens: 1024 },
+        },
+      }
+      controller.render()
+      expect(context.knownSessionModel).toMatchObject(replayed)
+      expect(selectionFromMemory(models, null).model).toEqual(preset === 'fusion-x' ? original : replayed)
+    } finally {
+      setLocalComposerModels([])
+      localStorage.clear()
+    }
+  },
+)
 
 it.each(['preview', 'pending', 'full-access', 'full-plan', 'legacy-yolo'])(
   'keeps %s approval display from authorizing an answer',

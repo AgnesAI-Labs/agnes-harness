@@ -22,6 +22,8 @@ For a local server that supports OpenAI `/chat/completions`, you can also use **
 
 When you re-enter the same API key for a saved compatible account, fetch the model list to restore your selections. Manually added models stay selected even when the server omits them. To remove one, deselect it and confirm the removal.
 
+If **Fetch models** returns both `reasoning: true` and a `reasoning_levels` list for a chat model, the account offers only the recognized levels in that list. A level you select is sent as `reasoning_effort`. Typing a model ID does not declare reasoning support. Saving checks the list again: a removed level is no longer available, and an unsupported level cannot be saved as a new default. If the model list is unreachable, you can still save a manually entered model, but previously verified levels are kept only on the same saved connection.
+
 ## Profile route
 
 Add a route to the existing profile's provider configuration. Preserve its provider package and other routes as needed. The plugin package must also be present in the profile's package tree.

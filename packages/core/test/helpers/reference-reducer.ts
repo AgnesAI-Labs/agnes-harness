@@ -42,6 +42,7 @@ import { type DecisionSnapshot, isEventType, normalize, type SessionStart } from
 export type LedgerState = {
   lastSeq: Seq
   session: SessionStart | null
+  humanFork: boolean
   registers: {
     decisionStates: Map<string, RegisterCell<DecisionSnapshot>>
     planItems: Map<string, RegisterCell<PlanItems>>
@@ -202,6 +203,7 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
   switch (e.type) {
     case 'session/start': {
       s.completedTurns.clear()
+      s.humanFork = false
       const start = d as unknown as SessionStart
       if (start.parent) {
         s.registers.budgetState.clear()
@@ -395,6 +397,7 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
       break
   }
   if (e.origin === 'system' && e.trust === 'trusted') {
+    if (e.type === 'x/core/human-fork') s.humanFork = true
     if (e.type === 'x/core/tool-reminder') s.pendingReminder.set(lane, e.seq)
     if (
       e.type === 'x/core/reminder-delivered' &&
@@ -438,6 +441,7 @@ export function initialState(): LedgerState {
   return {
     lastSeq: 0,
     session: null,
+    humanFork: false,
     registers: {
       decisionStates: new Map(),
       planItems: new Map(),
