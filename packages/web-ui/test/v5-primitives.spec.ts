@@ -405,6 +405,7 @@ test('narrow Tabs auto-reveal controlled/resized active tabs, preserve manual sc
   await expect
     .poll(() => measureActiveVisibleX('controlled-tabs'), { message: 'controlled jump back to Overview' })
     .toMatchObject({ key: 'overview', visible: true })
+  await settled(page)
 
   // 3. P2-A manual horizontal scroll preservation: manually scrolling + ordinary re-render does not snap back; clicking visible Docs works.
   await page.evaluate(() => {
