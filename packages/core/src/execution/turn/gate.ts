@@ -5,7 +5,7 @@ import type { VerifierVerdict } from '@agnes/core-effects/effects/seams'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { BudgetState, Inbox, PlanItems, RepairDecision } from '@agnes/core-ledger/reduce/shapes'
 import { minimumContextBudget } from '@agnes/protocol'
-import { HARNESS_TURN_RESUME, HARNESS_TURN_WAIT } from '@agnes/protocol/minimal-harness'
+import { HARNESS_TURN_RESUME, HARNESS_TURN_TASKS, HARNESS_TURN_WAIT } from '@agnes/protocol/minimal-harness'
 import { waitForChildHandoff } from '../../child/passive-handoff.js'
 import { compactionGate, installedCompaction } from '../../loop/background-compaction.js'
 import { bindStrictPrimaryWire } from '../../loop/background-primary-wire.js'
@@ -16,6 +16,8 @@ import {
   stopCompactionBudget,
   thresholdCheckpoint,
 } from '../../loop/background-threshold.js'
+import { sanitize } from '../../request/envelope.js'
+import { escapeHarness, HARNESS_TASK_OPEN } from '../../request/minimal-harness.js'
 import { primaryOutputLimit } from '../../request/model-limits.js'
 import { primaryRecount } from '../../request/projected-primary.js'
 import { matchesCalibration } from '../../step/calibrate.js'
@@ -428,8 +430,28 @@ async function builtinStopGate(s: SessionImpl, _resume: GateResume): Promise<Ste
     }
   }
   if (hook.action === 'continue') {
+    // Bench switch: a list of tasks still running quotes their commands, so it goes out as a task
+    // message whose text is untrusted content. The tag is the row's first block, the list its data.
+    const tasks =
+      s.preset.tools.evalTweaks.includes('minimal-harness') && hook.note.startsWith(`${HARNESS_TURN_TASKS}\n`)
+        ? hook.note.slice(HARNESS_TURN_TASKS.length + 1)
+        : undefined
     await s.transition(
-      [s.ev('user/message', { content: [{ type: 'text', text: hook.note }], kind: 'runtime_context' })],
+      [
+        tasks === undefined
+          ? s.ev('user/message', { content: [{ type: 'text', text: hook.note }], kind: 'runtime_context' })
+          : s.ev(
+              'user/message',
+              {
+                content: [
+                  { type: 'text', text: `${HARNESS_TASK_OPEN}>` },
+                  { type: 'text', text: sanitize(escapeHarness(tasks)) },
+                ],
+                kind: 'runtime_context',
+              },
+              { trust: 'untrusted' },
+            ),
+      ],
       withPhase(op, { kind: 'checkpoint', continuation: 'need_assistant', triggerSeq: op.meta.triggerSeq }),
     )
     return { phase: 'checkpoint' }

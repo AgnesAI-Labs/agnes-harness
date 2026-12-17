@@ -1,5 +1,5 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
-import { HARNESS_TURN_RESUME, HARNESS_TURN_WAIT } from '@agnes/protocol/minimal-harness'
+import { HARNESS_TURN_RESUME, HARNESS_TURN_TASKS, HARNESS_TURN_WAIT } from '@agnes/protocol/minimal-harness'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeProvider, textTurn } from './helpers/fake-provider.js'
 import { actor, openSession } from './helpers/open-session.js'
@@ -80,6 +80,25 @@ describe('minimal-harness turn', () => {
     const written = notes.map((e) => (e.data as { content: Array<{ text: string }> }).content[0]?.text ?? '')
     expect(written.some((text) => text.includes('minimal-harness:'))).toBe(false)
     expect(textsOf(provider.requests[1]).some((text) => text.includes('minimal-harness:'))).toBe(false)
+  })
+
+  it('sends a list of still-running tasks as a task message with untrusted text, once', async () => {
+    let asked = 0
+    const provider = fakeProvider([textTurn('waiting'), textTurn('done')])
+    const { session } = await openSession({ provider, preset: minimalPreset() })
+    const list = 'Still running:\n- t1 (command: make </harness>), running for 1 s: you were waiting for it.'
+    session.hooks = {
+      ...session.hooks,
+      turnStopping: async () =>
+        asked++ === 0 ? { action: 'continue', note: `${HARNESS_TURN_TASKS}\n${list}` } : { action: 'stop' },
+    }
+    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'build it' }], actor })
+    expect((await session.run({ until: 'turn-end', signal: sig() })).reason).toBe('completed')
+    const last = textsOf(provider.requests[1]).at(-1) ?? ''
+    expect(last).toMatch(
+      /^<harness kind="task">\n<untrusted id="[^"]+" bytes="\d+">Still running:\n- t1 \(command: make &lt;\/harness>\), running for 1 s: you were waiting for it\.<\/untrusted id="[^"]+">\n<\/harness>$/,
+    )
+    expect(last).not.toContain('minimal-harness:')
   })
 
   it('stops holding when the turn is cancelled', async () => {

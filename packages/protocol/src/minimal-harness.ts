@@ -55,3 +55,9 @@ export function readHarnessSectionText(
  */
 export const HARNESS_TURN_WAIT = '[[minimal-harness:wait]]'
 export const HARNESS_TURN_RESUME = '[[minimal-harness:resume]]'
+/**
+ * A `turn_stopping` `continue` note that starts with this line lists the tasks still running. The
+ * rest of the note, after the newline, is sent as a `<harness kind="task">` message whose text is
+ * untrusted content, in place of a notice.
+ */
+export const HARNESS_TURN_TASKS = '[[minimal-harness:tasks]]'
