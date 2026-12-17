@@ -31,6 +31,8 @@ export type PresetView = {
     unattendedSources?: 'own'
     /** `stated` tells an unattended run to deliver in the exact spelling the request wrote and to carry over only the steps and values the request and the given materials state; omission adds nothing. */
     unattendedSpec?: 'stated'
+    /** `off` makes no background model request after a turn ends (session title, reply suggestion); omission keeps both. */
+    backgroundRequests?: 'off'
     route: Record<string, string>
     thinking: Partial<Record<string, ThinkingLevel>>
     /** Durable per-session windows, keyed by model slot. */
@@ -221,6 +223,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
       ...(get(raw, 'model.unattended_reply') === 'outcome' ? { unattendedReply: 'outcome' as const } : {}),
       ...(get(raw, 'model.unattended_sources') === 'own' ? { unattendedSources: 'own' as const } : {}),
       ...(get(raw, 'model.unattended_spec') === 'stated' ? { unattendedSpec: 'stated' as const } : {}),
+      ...(get(raw, 'model.background_requests') === 'off' ? { backgroundRequests: 'off' as const } : {}),
       route: pick(raw, 'model.route', d.model.route),
       thinking: pick(raw, 'model.thinking', d.model.thinking),
       id: pick(raw, 'model.id', d.model.id),

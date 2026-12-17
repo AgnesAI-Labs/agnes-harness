@@ -144,6 +144,10 @@
               "enum": ["stated"],
               "description": "Add a closing paragraph to the unattended note: use the exact spelling the request wrote for a name, a path, a command, a line of syntax or a format, carry over the steps and values the request and the given materials state and add none they leave out, and where a needed detail is stated nowhere, take the simplest reading and name it as an assumption in the final reply. Omission leaves the note as it is."
             },
+            "background_requests": {
+              "enum": ["off"],
+              "description": "`off` makes no background model request after a turn ends: neither the session title request nor the reply suggestion request. Nothing either of them returns is ever sent to the model, so the turn's own requests are the same. Omission keeps both."
+            },
             "untrusted_envelope": {
               "const": false,
               "description": "Send tool output and other outside text without the untrusted envelope, under a short rule in its place. Which results are untrusted, and what that does to later tool calls, is unchanged. Omission keeps the envelope."
