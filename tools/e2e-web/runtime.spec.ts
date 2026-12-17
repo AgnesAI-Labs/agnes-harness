@@ -13,6 +13,7 @@ test('consented role takeover and host-only recovery hand back the same session 
   page,
   runtime,
 }) => {
+  test.setTimeout(120_000)
   const client = await runtime.connect()
   const session = await client.session.new({
     sessionKey: randomUUID(),

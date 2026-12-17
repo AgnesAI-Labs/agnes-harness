@@ -49,7 +49,8 @@ import {
 } from './inference.js'
 import { surfaceProducers } from './message-producers.js'
 import { progressCheckNote } from './progress-check.js'
-import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
+import { freezeRequestModel } from './request-freeze.js'
+import { prepareTurnMedia } from './request-media.js'
 import { selectRequestTools } from './request-tools.js'
 import type { Issued, Planning } from './structured-compaction.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
@@ -311,21 +312,23 @@ export async function freezePrimary(
     surface.some((n) => n.kind === 'tool_result' && hasMediaReference(n))
   )
     return budgetError('auxiliary vision requires separate admission')
+  const attempt = ctx.state.phase.kind === 'inference' ? ctx.state.phase.gen.attempt : 0
   const media = runtime
-    ? await freezeRequestMedia(
+    ? await prepareTurnMedia(
         view,
-        withoutAuxiliary(runtime),
         ctx.state,
         t,
-        op.step + 1,
-        ctx.state.phase.kind === 'inference' ? ctx.state.phase.gen.attempt : 0,
-        surface,
-        modelInput,
-        inlineImageModel,
-        requiredImageSeqs,
+        {
+          step: op.step + 1,
+          attempt,
+          surface,
+          modelInput,
+          inlineImageModel,
+          requiredImageSeqs,
+        },
+        withoutAuxiliary(runtime),
       )
     : undefined
-  if (media && 'phase' in media) return budgetError('request media unavailable')
   const trigger = p.history.rows.get(op.meta.triggerSeq)?.event.data as { content?: unknown } | undefined
   const language = promptLanguage(messageText(trigger?.content))
   const time = turnTimeNote(s, t, language)
@@ -346,6 +349,8 @@ export async function freezePrimary(
     envelopeNonceFor: (seq) => s.envelopeNonceFor(seq),
     inlineImages: {
       model: inlineImageModel,
+      fitOptionalToolImages: attempt === 0,
+      frozenInline: attempt > 0 && t.lastHeader?.inlineToolImages !== undefined,
       selectedImageIndices: imageIndices,
       ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
       canRead: !!runtime && offered.some((d) => d.name === 'read'),

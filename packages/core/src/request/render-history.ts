@@ -13,9 +13,11 @@ import { type ContextHistory, denied } from './context-history.js'
 import { sanitize, wrapNoteData, wrapUntrusted } from './envelope.js'
 import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
-import { inheritRenderedImage } from './legacy-image-surface.js'
+import type { ToolImageTexts } from './inline-images.js'
+import { inheritRenderedImage, originalToolNode, projectToolImageOmissions } from './legacy-image-surface.js'
 import type { RequestMessage } from './mint.js'
 import { historyEvidence, structuredBlocks } from './structured-history.js'
+import { classifyToolImageRef, isToolImageLink } from './tool-image-policy.js'
 
 type Block = Record<string, unknown>
 export const blocksOf = (v: unknown): Block[] => (Array.isArray(v) ? (v as Block[]) : [])
@@ -64,10 +66,7 @@ export function validatePreparedMedia(
     const data = node?.event.data as { content?: unknown } | undefined
     const blocks = Array.isArray(data?.content) ? data.content : []
     const block = blocks[image.blockIndex] as Record<string, unknown> | undefined
-    const imageResource =
-      block?.type === 'resource_link' &&
-      (block.name === 'image' ||
-        (typeof block.mimeType === 'string' && block.mimeType.toLowerCase().startsWith('image/')))
+    const imageResource = block && classifyToolImageRef(block)
     const sourceMatches = node?.event.origin === 'system' || node?.event.origin === `tool:${image.sourceTool}`
     if (
       matches.length !== 1 ||
@@ -75,7 +74,7 @@ export function validatePreparedMedia(
       !imageResource ||
       block?.uri !== image.artifactUri ||
       !sourceMatches ||
-      sha256Hex(canonicalJson(node.event)) !== image.sourceEventDigest
+      sha256Hex(canonicalJson(originalToolNode(node).event)) !== image.sourceEventDigest
     )
       throw new CoreError('E_ENVELOPE', 'selected request media lacks one exact tool-result message', {
         nodeSeq: image.nodeSeq,
@@ -90,6 +89,8 @@ export function toMessage(
   envelopeCache: EnvelopeCache,
   ownSignature = false,
   history?: ContextHistory,
+  media?: LedgerPreparedRequestMedia,
+  toolTexts?: ToolImageTexts,
 ): RequestMessage {
   const d = node.event.data as Record<string, unknown>
   const untrusted = node.event.trust === 'untrusted' || historyEvidence(node.event)
@@ -164,6 +165,12 @@ export function toMessage(
   let msg: RequestMessage
   if (node.kind === 'tool_result') {
     const blocks = blocksOf(d.content)
+    // A retry starts with a smaller manifest. The file notice depends only on immutable links.
+    const notice =
+      media && blocks.some(isToolImageLink)
+        ? '\n[File references may omit pixels. Do not infer unseen image details.]'
+        : ''
+    const text = wrap(textOf(blocks) + notice)
     const content: RequestMessage['content'] = [
       {
         type: 'tool_result',
@@ -172,7 +179,7 @@ export function toMessage(
         // text is scrubbed for. It sits in the same block as the envelope but outside it, where a
         // forged closer carrying the real id would be a delimiter in the trusted frame.
         toolUseId: sanitize(String(d.toolUseId)),
-        text: wrap(textOf(blocks)),
+        text,
         isError: d.isError === true,
         ...processReceipt(d),
       },
@@ -185,6 +192,19 @@ export function toMessage(
     // interpolate somewhere.
     for (const b of blocks) if (b.type === 'image') content.push(inheritRenderedImage(b, imageBlock(b)))
     msg = { role: 'tool', seq: node.seq, content }
+    const result = content[0]
+    if (toolTexts && result?.type === 'tool_result' && content.length > 1) {
+      // Keep omissions at their source positions and recompute the untrusted envelope's byte count.
+      const images = content.slice(1)
+      toolTexts.set(msg, {
+        result,
+        render(selected) {
+          if (images.every((image) => selected.has(image))) return text
+          const source = textOf(projectToolImageOmissions(blocks, images, selected)) + notice
+          return untrusted ? wrapUntrusted(node, nonce, source, 0) : sanitize(source)
+        },
+      })
+    }
   } else if (node.kind === 'user') {
     const content: RequestMessage['content'] = []
     let fileIndex = 0

@@ -26,6 +26,7 @@ import { canSubmitComposer } from '@agnes/web-conversation/presentation'
 import type { AppSessionContext } from '../app.js'
 import { showCommandFeedback } from './command-feedback.js'
 import { isRefineCommand, runRefineCommand } from './refine-command.js'
+import { parseSideQuestion } from './side-question.js'
 
 export function createSubmissionController(
   context: Pick<
@@ -554,7 +555,10 @@ export function createSubmissionController(
           // already accepted. That is not a failed send, so the sent text must not come back as a draft.
           if (composer && !context.intentionalClose && !unresolvedSubmission(error)) {
             const laterDraft = context.composerRuntime.getDraft()
-            if (composer.draft) {
+            if (parseSideQuestion(laterDraft) !== undefined) {
+              // Keep the failed main prompt retrievable without appending a private question to it.
+              sessionStorage.setItem(context.composerDraftKey, composer.draft)
+            } else if (composer.draft) {
               const restoredDraft = laterDraft ? `${composer.draft}\n${laterDraft}` : composer.draft
               context.composerRuntime.setDraft(restoredDraft)
               sessionStorage.setItem(context.composerDraftKey, restoredDraft)

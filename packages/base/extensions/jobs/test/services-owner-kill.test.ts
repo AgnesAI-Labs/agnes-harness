@@ -39,10 +39,16 @@ it('lets the session stop its own agent jobs but keeps every other agent-job con
   if (!control) throw new Error('jobs.control service missing')
   try {
     const agent = await jobs.openTerminal(tool, 'bash')
-    const human = (await control.handler({ operation: 'open' }, ctx)) as { id: string }
+    const human = (await control.handler(
+      { operation: 'open' },
+      {
+        ...ctx,
+        platform: { ...ctx.platform, shell: 'powershell' },
+      },
+    )) as { id: string }
     expect(jobs.list(tool)).toMatchObject([
       { id: agent.id, owner: 'agent', status: 'running' },
-      { id: human.id, owner: 'human', status: 'running' },
+      { id: human.id, owner: 'human', status: 'running', shell: 'pwsh' },
     ])
 
     // Another session's service context does not see this session's jobs at all.

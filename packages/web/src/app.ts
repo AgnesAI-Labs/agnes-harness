@@ -842,7 +842,8 @@ const clientModules = await startClientModules({
     initialDraft: savedComposerDraft.text,
     initialDraftReferences: savedComposerDraft.references,
     onAttachmentsChange: renderControls,
-    prepareUploadSession: prepareAttachmentSession,
+    prepareUploadSession: submissionController.prepareAttachmentSession,
+    draftUploads: { current: null },
     onCancel: handleComposerCancel,
     onChildControl: commandController.handleChildControl,
     onPauseResume: commandController.handlePauseResume,
@@ -856,10 +857,11 @@ const clientModules = await startClientModules({
     onModelSettingsChange: selectModelSettings,
     onPermissionSelect: selectPermission,
     onSubmit: submitComposer,
+    onSideQuestionClose: composerController.closeSideQuestion,
     onSendNow: (itemId) => handleQueuedAction(itemId, 'sendNow'),
     onPromoteQueued: (itemId) => handleQueuedAction(itemId, 'promote'),
     onRemoveQueued: (itemId) => handleQueuedAction(itemId, 'removeQueued'),
-    onWorkspace: handleComposerWorkspace,
+    onWorkspace: composerController.handleComposerWorkspace,
     onWorkspaceSelect: (workspace) => workspaceController.select(workspace),
     onWorkspaceRemove: (workspace) => run(() => workspaceController.remove(workspace)),
   },
@@ -1705,9 +1707,6 @@ function forkSidebar(id: string, title: string): Promise<void> {
   homeNavigation.close()
   return sessionController.forkSidebar(id, title)
 }
-function prepareAttachmentSession(): Promise<string> {
-  return submissionController.prepareAttachmentSession()
-}
 
 function forkTurn(turn: UITurn): Promise<void> {
   return sessionController.forkTurn(turn)
@@ -2106,9 +2105,6 @@ onPageHide(
 )
 onPageHide(composerCommands.subscribe(() => queueMicrotask(renderControls)))
 
-function handleComposerWorkspace(): void {
-  composerController.handleComposerWorkspace()
-}
 function handleComposerCancel(): void {
   commandController.handleComposerCancel()
 }
@@ -2131,7 +2127,7 @@ function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Ses
 }
 
 function submitComposer(options?: { steer?: boolean }): void {
-  submissionController.submitComposer(options)
+  if (!composerController.submitSideQuestion()) submissionController.submitComposer(options)
 }
 const diagnostics = createDiagnosticsDialog({
   call: (method, params) => client.call(method, params),

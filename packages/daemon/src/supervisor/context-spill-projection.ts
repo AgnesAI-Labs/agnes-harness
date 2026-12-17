@@ -119,15 +119,16 @@ export function connectContextProjection(
     },
   }
   stores.artifactRead = rpc
-  const workerRead: TrustedSessionArtifactRead = async (raw, signal) => {
+  const workerRead: TrustedSessionArtifactRead = async (raw, signal, imageMaxBytes) => {
     const r = snapshotWorkerArtifactRequest(raw)
     if (!r || signal?.aborted) return
     const permitted = () =>
       !signal?.aborted && stores.sessionOwnership.resolve(r.sessionId)?.principalId === r.ownerId
     if (!permitted()) return
-    const published = await legacy.workerRead(r, signal).catch(() => undefined)
+    const published = await legacy.workerRead(r, signal, imageMaxBytes).catch(() => undefined)
     if (!permitted()) return
-    if (published && 'ok' in published && published.ok) return published
+    // Only the original image reader can honor a render permit. Context spills are text or JSON.
+    if (imageMaxBytes !== undefined || (published && 'ok' in published && published.ok)) return published
     const found = await lookup(r.sessionId, r.laneId, r.sha256, r.ownerId, signal)
     if ('code' in found) {
       if (found.code === 'UNAVAILABLE') throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' })

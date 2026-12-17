@@ -6,6 +6,8 @@ export {
   projectFactChain,
   projectTreeSpend,
   REQUEST_MEDIA_ARTIFACT_RECLAIMED,
+  REQUEST_MEDIA_ARTIFACT_TOO_LARGE,
+  requestMediaOriginIsValid,
   SCAN_PAGE_MAX,
   type ScanRead,
   scanAll,
@@ -29,6 +31,7 @@ export {
 export {
   composeProductionRequestMedia,
   createProductionImageInputTokenFallback,
+  createToolMediaRuntime,
   type ProductionRequestMediaConfiguration,
 } from '@agnes/host-artifacts/request-media-runtime'
 export {

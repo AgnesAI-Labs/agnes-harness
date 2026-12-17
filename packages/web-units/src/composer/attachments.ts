@@ -6,7 +6,15 @@ import {
   USER_MESSAGE_ATTACHMENT_LIMITS,
   validateUserAttachments,
 } from '@agnes/protocol-validation'
-import { type ClipboardEvent, type DragEvent, useCallback, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  useCallback,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { attachmentErrorMessage } from '../composer-errors.js'
 import { useComposerUploads } from '../composer-uploads.js'
 import type { ComposerAttachmentBlock, ComposerImageBlock, ComposerProps, ComposerView } from './contracts.js'
@@ -27,9 +35,12 @@ export function useComposerAttachments({
   view,
   dependencies,
   prepareUploadSession,
+  draftUploads,
   onAttachmentsChange,
   onError,
-}: ComposerOptions<'dependencies' | 'prepareUploadSession' | 'onAttachmentsChange' | 'onError'> & {
+}: ComposerOptions<
+  'dependencies' | 'prepareUploadSession' | 'draftUploads' | 'onAttachmentsChange' | 'onError'
+> & {
   view: ComposerView
 }) {
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
@@ -150,18 +161,27 @@ export function useComposerAttachments({
     // Prepare the draft's session before reading a mixed file/image batch: opening it clears the
     // composer generation. The host carries the typed text into the new session; this restores the
     // existing inline cards with fresh preview URLs after the clear.
-    if (prepareUploadSession && !view.hasSession && files.length > 0) {
+    if (prepareUploadSession && (view.workspace.visible ?? !view.hasSession) && files.length > 0) {
       const saved = attachmentsRef.current.map(
         ({ id: _id, size: _size, pixels: _pixels, previewUrl: _preview, ...block }) => block,
       )
       try {
         await prepareUploadSession()
-        if (saved.length) restoreAttachmentBlocks(saved)
       } catch (error) {
         onError(error)
         return
       }
+      const receive = draftUploads ? draftUploads.current : acceptFiles
+      return receive?.(files, saved)
     }
+    return acceptFiles(files)
+  }
+
+  const acceptFiles = async (
+    files: readonly File[],
+    saved: readonly ComposerAttachmentBlock[] = [],
+  ): Promise<void> => {
+    if (saved.length) restoreAttachmentBlocks(saved)
     const t = dependencies.translate
     const tooLargeMessage = t('composer.image.tooLarge')
     const accepted: File[] = []
@@ -317,6 +337,8 @@ export function useComposerAttachments({
       })()
     }
   }
+
+  useImperativeHandle(draftUploads, () => acceptFiles)
 
   const removeImage = (id: string): void => {
     const removed = attachmentsRef.current.find((attachment) => attachment.id === id)

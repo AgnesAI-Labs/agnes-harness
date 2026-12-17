@@ -94,6 +94,7 @@ export type AuxiliaryVisionAssemblyInput = Readonly<{
 }>
 
 type ResolvedImageTarget = Readonly<{
+  model: ModelRecord
   target: AuxiliaryVisionTarget
   parserVersion: string
 }>
@@ -191,6 +192,7 @@ function resolveImageTarget(session: SessionImpl): ResolvedImageTarget | undefin
   if (!contract) return undefined
   if (contract.contract_id !== selected.contract_id) return undefined
   return Object.freeze({
+    model: selected,
     target: Object.freeze({
       id: selected.id,
       route,
@@ -207,7 +209,11 @@ export function auxiliaryVisionAvailableForSession(
   session: SessionImpl,
   productionAdmission?: AuxiliaryVisionProductionAdmission,
 ): boolean {
-  return hasProductionAdmission(productionAdmission) && resolveImageTarget(session) !== undefined
+  return auxiliaryVisionModel(session, productionAdmission) !== undefined
+}
+
+export function auxiliaryVisionModel(session: SessionImpl, admission?: AuxiliaryVisionProductionAdmission) {
+  return hasProductionAdmission(admission) ? resolveImageTarget(session)?.model : undefined
 }
 
 function fallback(

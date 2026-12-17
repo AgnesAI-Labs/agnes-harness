@@ -2205,6 +2205,8 @@ export type _agnes_v1_session_deliverablesParams = D2cf97d701449_SessionDelivera
 export type _agnes_v1_session_deliverablesResult = D2cf97d701449_SessionDeliverablesResult
 export type _agnes_v1_session_forkParams = D2cf97d701449_SessionForkParams
 export type _agnes_v1_session_forkResult = D2cf97d701449_SessionIdParams
+export type _agnes_session_btwParams = D2cf97d701449_SessionBtwParams
+export type _agnes_session_btwResult = D2cf97d701449_SessionBtwResult
 export type _agnes_v1_session_btwParams = D2cf97d701449_SessionBtwParams
 export type _agnes_v1_session_btwResult = D2cf97d701449_SessionBtwResult
 export type _agnes_v1_session_refineParams = D2cf97d701449_SessionRefineParams
@@ -2602,6 +2604,7 @@ export interface AppServerMethods {
   "_agnes/v1/session.readToolDetail": {params:_agnes_v1_session_readToolDetailParams; result:_agnes_v1_session_readToolDetailResult; direction:"c2s"; kind:"request"}
   "_agnes/v1/session.deliverables": {params:_agnes_v1_session_deliverablesParams; result:_agnes_v1_session_deliverablesResult; direction:"c2s"; kind:"request"}
   "_agnes/v1/session.fork": {params:_agnes_v1_session_forkParams; result:_agnes_v1_session_forkResult; direction:"c2s"; kind:"request"}
+  "_agnes/session/btw": {params:_agnes_session_btwParams; result:_agnes_session_btwResult; direction:"c2s"; kind:"request"}
   "_agnes/v1/session.btw": {params:_agnes_v1_session_btwParams; result:_agnes_v1_session_btwResult; direction:"c2s"; kind:"request"}
   "_agnes/v1/session.refine": {params:_agnes_v1_session_refineParams; result:_agnes_v1_session_refineResult; direction:"c2s"; kind:"request"}
   "_agnes/v1/session.refine.save": {params:_agnes_v1_session_refine_saveParams; result:_agnes_v1_session_refine_saveResult; direction:"c2s"; kind:"request"}

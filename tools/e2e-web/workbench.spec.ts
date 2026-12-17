@@ -293,11 +293,50 @@ test('session terminal survives UI detachment, follows agent output and honors p
   await expect(page.getByTestId('conversation-turn').last()).toHaveAttribute('data-status', 'completed', {
     timeout: 30_000,
   })
-  await turn(page, 'call shell {"command":"printf AGENT_BEGIN; sleep 3; printf AGENT_END","background":true}')
+  const confirmKill = () =>
+    page
+      .getByRole('dialog', { name: 'Kill process', exact: true })
+      .getByRole('button', { name: 'Kill process', exact: true })
+      .click()
+  const windows = process.platform === 'win32' // guards-allow-platform: this fixture uses the local OS shell.
+  if (!windows)
+    await turn(
+      page,
+      'call shell {"command":"printf AGENT_BEGIN; sleep 3; printf AGENT_END","background":true}',
+    )
   const client = await runtime.connect(),
     id = new URL(page.url()).searchParams.get('session')
   if (!id) throw new Error('session required')
   const session = await client.session.load(id, { cwd: runtime.workspace })
+  if (windows) {
+    await page.getByTestId('workbench-right-toggle').click()
+    await workbenchTab(page, 'terminal')
+    const panel = page.getByTestId('terminal-panel')
+    await panel.getByTestId('terminal-new').click()
+    const tab = panel.getByTestId('terminal-tab')
+    await expect(tab).toContainText('PowerShell', { timeout: 30_000 })
+    const job = (await session.jobsRead()).jobs.find((row) => row.owner === 'human')
+    if (!job) throw new Error('missing Windows terminal')
+    const stdout = async () => stripVTControlCharacters((await session.jobsRead(job.id)).job?.stdout ?? '')
+    const input = panel.getByTestId('workbench-terminal-output').locator('textarea')
+    await expect.poll(stdout, { timeout: 30_000 }).toContain('PS ')
+    await input.pressSequentially("$value = 137; Write-Output ('OK-' + ($value * 3))")
+    await input.press('Enter')
+    await expect.poll(stdout).toContain('OK-411')
+    await page.getByTestId('workbench-right-toggle').click()
+    await page.reload()
+    await page.getByTestId('workbench-right-toggle').click()
+    await expect(tab).toHaveCount(1)
+    await input.pressSequentially("Write-Output ('SAME-' + ($value + 1))")
+    await input.press('Enter')
+    await expect.poll(stdout).toContain('SAME-138')
+    await panel.getByTestId('terminal-tab-close').click()
+    await confirmKill()
+    await expect
+      .poll(async () => (await session.jobsRead(job.id)).job?.status, { timeout: 30_000 })
+      .toBe('killed')
+    return
+  }
   const agent = (await session.jobsRead()).jobs.find((job) => job.owner === 'agent')
   if (!agent) throw new Error('agent job required')
   // The session owner may stop an agent job; sending input or signals remains refused.
@@ -477,10 +516,7 @@ test('session terminal survives UI detachment, follows agent output and honors p
     await sandboxed.jobsControl({ operation: 'kill', jobId: workspace.output.id })
   }
   await panel.getByTestId('terminal-tab-close').first().click()
-  await page
-    .getByRole('dialog', { name: 'Kill process', exact: true })
-    .getByRole('button', { name: 'Kill process', exact: true })
-    .click()
+  await confirmKill()
   await expect
     .poll(async () => (await session.jobsRead(human.id)).job?.status, { timeout: 30_000 })
     .toBe('killed')
@@ -495,10 +531,7 @@ test('session terminal survives UI detachment, follows agent output and honors p
   )
   if (!remaining) throw new Error('Remaining live terminal required')
   await page.getByTestId('terminal-kill').click()
-  await page
-    .getByRole('dialog', { name: 'Kill process', exact: true })
-    .getByRole('button', { name: 'Kill process', exact: true })
-    .click()
+  await confirmKill()
   await expect
     .poll(async () => (await session.jobsRead(remaining.id)).job?.status, { timeout: 30_000 })
     .toBe('killed')

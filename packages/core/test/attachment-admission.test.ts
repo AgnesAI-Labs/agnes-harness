@@ -657,6 +657,25 @@ it('scales verified inline originals before checking model delivery dimensions',
   ).toBe(true)
   expect(read).not.toHaveBeenCalled()
   expect(JSON.stringify(f.provider.requests)).not.toContain(original.data)
+  const input = { bytes: Buffer.from(original.data, 'base64'), mimeType: original.mimeType }
+  const policy = { maxWidth: 2048, maxHeight: 2048, maxPixels: 2048 ** 2, maxBytes: 4096, jpegQuality: 85 }
+  f.attachments.imageVersion = async (_scope, artifact) => ({
+    id: 'copy',
+    artifact,
+    width: 1500,
+    height: 1500,
+  })
+  await expect(renderImage(session, input, policy, session.ac.signal)).resolves.toMatchObject({
+    width: 1500,
+    height: 1500,
+  })
+  await expect(
+    renderImage(session, input, { ...policy, maxPixels: 1456 ** 2 }, session.ac.signal),
+  ).rejects.toMatchObject({ code: 'ATTACHMENT_DATA' })
+  f.attachments.imageVersion = async (_scope, artifact) => ({ id: 'copy', artifact, width: 16, height: 16 })
+  await expect(renderImage(session, input, policy, session.ac.signal)).rejects.toMatchObject({
+    code: 'ATTACHMENT_DATA',
+  })
 })
 
 it('honours a replacement history and its target even while the ledger owns a required image', async () => {

@@ -11,6 +11,7 @@
 #include <node_api.h>
 #include <uv.h>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -959,6 +960,8 @@ static napi_value initialize(napi_env env, napi_value exports) {
     {"connectVerifiedPipe", nullptr, guarded<connectVerifiedPipe>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"reservePipeName", nullptr, guarded<reservePipeName>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"spawnInherited", nullptr, guarded<spawnInherited>, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"spawnRestrictedPty", nullptr, guarded<spawnRestrictedPty>, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"spawnSuspendedPty", nullptr, guarded<spawnSuspendedPty>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"spawnRestricted", nullptr, guarded<spawnRestricted>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"spawnSuspended", nullptr, guarded<spawnSuspended>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"environmentNamesEqual", nullptr, guarded<environmentNamesEqual>, nullptr, nullptr, nullptr, napi_default, nullptr},

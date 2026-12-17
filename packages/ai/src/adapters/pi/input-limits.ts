@@ -1,4 +1,16 @@
-import type { ModelInputLimits } from '@agnes/protocol'
+import {
+  type ModelInputLimits,
+  type ModelRecord,
+  modelImageInputError,
+  type RequestBody,
+} from '@agnes/protocol'
+import { isHighResolutionToolImage } from '@agnes/protocol/input-author'
+
+export function requestImageError(model: ModelRecord, messages: RequestBody['messages']) {
+  return modelImageInputError(model, messages, 'delivery', (message, block) =>
+    isHighResolutionToolImage(messages[message]?.content[block]),
+  )
+}
 
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value)

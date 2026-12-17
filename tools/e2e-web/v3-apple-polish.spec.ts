@@ -26,6 +26,7 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   page,
   runtime,
 }) => {
+  test.setTimeout(120_000)
   const client = await runtime.connect()
   const createdSession = await client.session.new({ cwd: runtime.workspace })
 

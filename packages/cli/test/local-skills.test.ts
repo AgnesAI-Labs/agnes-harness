@@ -152,6 +152,7 @@ async function boot() {
     logged,
     start,
     offered,
+    lastRequest: () => provider.calls.at(-1),
     offeredIn,
     decisionsFile,
     saveDecisions,
@@ -189,21 +190,32 @@ describe('a host embedded in the CLI offers the disk Skills a daemon worker woul
     }
   })
 
-  it('keeps each session on the list it started with; a new session scans, refreshSkills rebuilds every view', async () => {
+  it('refreshes existing views with a live skill note and offers a full initial catalog to new sessions', async () => {
     const t = await boot()
     const b = await t.start()
     try {
       const first = await b.client.session.new({ cwd: t.workspace, sessionKey: 'local-skills-first' })
       await turn(first)
+      const original = t.lastRequest()?.system
       expect(t.offered()).toEqual(['plugin-skill'])
       skill(t.workspaceSkills, 'saved-later')
       expect(await t.offeredIn(b, 'local-skills-second')).toEqual(['plugin-skill', 'saved-later'])
       // The second session's scan does not change the first session's list.
       await turn(first)
       expect(t.offered()).toEqual(['plugin-skill'])
+      expect(JSON.stringify(t.lastRequest()?.messages)).not.toContain('saved-later')
       b.refreshSkills?.()
       await turn(first)
-      expect(t.offered()).toEqual(['plugin-skill', 'saved-later'])
+      expect(t.lastRequest()?.system).toBe(original)
+      expect(t.offered()).toEqual(['plugin-skill'])
+      const refreshed = JSON.stringify(t.lastRequest()?.messages)
+      expect(refreshed).toContain('core:skills-delta')
+      expect(refreshed).toContain('saved-later')
+      await turn(first)
+      expect(t.lastRequest()?.system).toBe(original)
+      expect(JSON.stringify(t.lastRequest()?.messages).match(/core:skills-delta/g)).toHaveLength(1)
+      expect(await t.offeredIn(b, 'local-skills-third')).toEqual(['plugin-skill', 'saved-later'])
+      expect(JSON.stringify(t.lastRequest()?.messages)).not.toContain('core:skills-delta')
     } finally {
       await b.close()
     }

@@ -16,6 +16,7 @@ import { NoticeSink } from '../src/local/notice.js'
 import { CompositeTargetStore } from '../src/storage/composite-target-store.js'
 import { type DaemonConfig, DEFAULT_LIMITS } from '../src/supervisor/config.js'
 import { encodeFrame } from '../src/supervisor/framing.js'
+import { mediaCredentialDeleted } from '../src/supervisor/media-credentials.js'
 import { CompositeRuntimeDelivery } from '../src/supervisor/publication/composite-runtime-delivery.js'
 import { listenUnix } from '../src/supervisor/socket.js'
 import { WorkerPool } from '../src/supervisor/worker-pool.js'
@@ -252,6 +253,44 @@ describe('WorkerPool', () => {
     )
     expect(pool.businessWorker()).toBeUndefined()
     expect(pool.activationLinks()).toEqual([])
+    slots.clear()
+    const emit = vi.fn()
+    const audit = vi.fn()
+    const deleted = mediaCredentialDeleted(pool, { emit }, audit)
+    await deleted('fixture-1')
+    expect(emit).toHaveBeenCalledWith('credential_deleted', { detail: { id: 'fixture-1' } })
+    expect(pool.businessWorker()).toBeUndefined()
+    const received: unknown[] = []
+    const replacement = {
+      alive: true,
+      command: async (method: string, params: unknown) => {
+        received.push({ method, params })
+        return { ok: true }
+      },
+    }
+    const link = {
+      alive: true,
+      command: async () => {
+        slots.set('@shared', { link: replacement, resourceControl: false })
+        throw new Error('worker replaced during refresh')
+      },
+    }
+    slots.set('@shared', { link, resourceControl: false })
+    await deleted('fixture-2')
+    expect(emit).toHaveBeenCalledWith('credential_deleted', { detail: { id: 'fixture-2' } })
+    expect(received).toEqual([{ method: 'configuration.refreshMedia', params: {} }])
+    expect(audit).not.toHaveBeenCalled()
+    const unavailable = {
+      alive: true,
+      command: async () => {
+        throw new Error('refresh refused')
+      },
+    }
+    slots.set('@shared', { link: unavailable, resourceControl: false })
+    await deleted('fixture-3')
+    expect(emit).toHaveBeenCalledWith('credential_deleted', { detail: { id: 'fixture-3' } })
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ level: 'warn' }))
+    expect(JSON.stringify(audit.mock.calls)).not.toContain('fixture-3')
     slots.clear()
   })
 

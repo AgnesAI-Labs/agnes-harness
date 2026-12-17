@@ -33,3 +33,14 @@ export function inheritDelegatedModelMessages(source: readonly object[], target:
     if (copy && delegatedModelMessages.has(message)) delegatedModelMessages.add(copy)
   })
 }
+
+// Like message provenance, this is never serialized. A copy or replacement loses the grant.
+const highResolutionToolImages = new WeakSet<object>()
+
+export function markHighResolutionToolImage(block: object) {
+  highResolutionToolImages.add(Object.freeze(block))
+}
+
+export function isHighResolutionToolImage(block: object | undefined) {
+  return !!block && highResolutionToolImages.has(block)
+}

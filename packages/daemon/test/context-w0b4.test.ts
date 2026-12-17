@@ -172,6 +172,14 @@ it('reads an independently registered public copy while identical private bytes 
       body: new Uint8Array(bytes.subarray(0, 4)),
     })
     expect(await worker('main')).toMatchObject({ ok: true, body: new Uint8Array(bytes) })
+    // A negotiated image read cannot return the text artifact or its private spill.
+    await expect(
+      state.projectedArtifactRead.workerRead(
+        { sessionId: key, laneId: 'main', ownerId: principalId, sha256: artifact.sha256 },
+        undefined,
+        bytes.length,
+      ),
+    ).resolves.toBeUndefined()
     expect(await read('private')).toMatchObject({ ok: false, code: 'artifact_unavailable' })
     await expect.poll(() => read('private')).toMatchObject({ ok: false, code: 'artifact_forbidden' })
     expect(await worker('private')).toBeUndefined()

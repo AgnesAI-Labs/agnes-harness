@@ -486,6 +486,7 @@ export interface SessionDeps
   }) => Promise<{ tokens: number; imageCount: number } | null> | { tokens: number; imageCount: number } | null
   /** Trusted Core media composition. Omission preserves the legacy text-placeholder path. */
   requestMedia?: Readonly<{
+    toolImages?: import('../request/tool-image-policy.js').ToolImagePolicy
     readArtifact: RequestMediaArtifactReader
     surfaceLimits: RequestMediaSurfaceLimits
     mediaLimits: RequestMediaLimits

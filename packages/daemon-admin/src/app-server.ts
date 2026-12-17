@@ -64,7 +64,7 @@ type AdminOptions = {
   >
   triggerSession?(input: TriggerSessionInput): Promise<void>
   credentialConfigurations?(): Promise<CredentialConfiguration[]>
-  onCredentialDeleted?(id: string): void
+  onCredentialDeleted?(id: string): void | Promise<void>
   plan?(input: AdminPlanParams): Promise<{ active: boolean; text: string }>
   historyAuditView?(caller: CallContext): Promise<(HistoryView & { close?(): void }) | undefined>
   workspaces(): Promise<{ items: { path: string; available: boolean }[] }>

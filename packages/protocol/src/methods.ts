@@ -175,6 +175,7 @@ export type MethodName =
   | '_agnes/v1/session.readToolDetail'
   | '_agnes/v1/session.deliverables'
   | '_agnes/v1/session.fork'
+  | '_agnes/session/btw'
   | '_agnes/v1/session.btw'
   | '_agnes/v1/session.refine'
   | '_agnes/v1/session.refine.rollback'
@@ -464,6 +465,7 @@ export const METHODS: Record<MethodName, MethodSpec> = {
     params: A.SessionForkParams,
     result: A.SessionIdParams,
   },
+  '_agnes/session/btw': clientRequest(A.SessionBtwParams, A.SessionBtwResult),
   '_agnes/v1/session.btw': clientRequest(A.SessionBtwParams, A.SessionBtwResult),
   '_agnes/v1/session.refine': clientRequest(A.SessionRefineParams, A.SessionRefineResult),
   '_agnes/v1/session.refine.save': clientRequest(A.SessionRefineSaveParams, A.SessionRefineSaveResult),

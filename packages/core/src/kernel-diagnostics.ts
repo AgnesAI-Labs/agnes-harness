@@ -1,7 +1,7 @@
 /**
  * The closed set of `x/core/*` diagnostic names. These include
  * `registers-rebuilt` by the materialization check on open, `contribute-conflict`,
- * `context-breakdown`, `model-retry` and `request-media-window` by the inference segment, plus
+ * `context-breakdown`, `model-retry`, `request-media-window` and `request-media-images` by inference, plus
  * `manual-compaction` by the explicit session operation. A name missing from here stops `diag`
  * compiling at its call site, which is the point of closing the set rather than accepting any string.
  */
@@ -30,6 +30,7 @@ export const CORE_DIAG_NAMES = [
   'context-breakdown',
   'turn-wait',
   'request-media-window',
+  'request-media-images',
   'model-retry',
   'tool-source-pending',
   'memory-external-change',

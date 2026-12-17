@@ -17,7 +17,6 @@ import {
 import {
   type ConfigurationService,
   cacheDir,
-  composeProductionRequestMedia,
   compositionPreset,
   compositionSurfaceAllowed,
   createConfigurationService,
@@ -27,6 +26,7 @@ import {
   createLocalArtifactReadStore,
   createPlatform,
   createSqliteStorage,
+  createToolMediaRuntime,
   DEFAULT_COMPUTER_USE,
   dataDir,
   type ExtensionIsolationOptions,
@@ -483,15 +483,15 @@ export async function bootLocal(p: ParsedArgs, deps: LocalBootDeps): Promise<Boo
     throw asBootError('session ownership', e)
   }
   const computerUse = profile.computerUse ?? DEFAULT_COMPUTER_USE
-  const dimension = computerUse.capture.maxImageDimension
   const imageBytes = computerUse.capture.maxBytesPerImage
   const artifacts = createLocalArtifactReadStore({
     dataDir: profile.dataDir,
     maxArtifactBytes: Math.max(32 * 1024 * 1024, imageBytes),
   })
   let mediaHost: Host | undefined
-  const requestMedia = composeProductionRequestMedia({
-    readArtifact: async ({ sessionKey, lane, nodeSeq, sha256, signal }) => {
+  const requestMedia = createToolMediaRuntime(
+    computerUse,
+    async ({ sessionKey, lane, nodeSeq, sha256, signal, maxBytes }) => {
       try {
         const ownerKey = sessionKey.includes('/') ? sessionKey.slice(0, sessionKey.indexOf('/')) : sessionKey
         const before = sessionOwnership.resolve(ownerKey)
@@ -519,38 +519,27 @@ export async function bootLocal(p: ParsedArgs, deps: LocalBootDeps): Promise<Boo
           )
         })
         if (!authorized || signal.aborted) return undefined
-        return await readScreenshotBytes(artifacts, sha256, signal, () => {
-          const after = sessionOwnership.resolve(ownerKey)
-          return (
-            !!after?.active &&
-            after.principalId === before.principalId &&
-            mediaHost?.kernel.get(sessionKey) === session &&
-            !signal.aborted
-          )
-        })
+        return await readScreenshotBytes(
+          artifacts,
+          sha256,
+          signal,
+          () => {
+            const after = sessionOwnership.resolve(ownerKey)
+            return (
+              !!after?.active &&
+              after.principalId === before.principalId &&
+              mediaHost?.kernel.get(sessionKey) === session &&
+              !signal.aborted
+            )
+          },
+          maxBytes,
+        )
       } catch {
         return undefined
       }
     },
-    surfaceLimits: {
-      maxLedgerEvents: 10_000,
-      maxSurfaceNodes: 2_048,
-      maxContentBlocks: 4_096,
-      maxManifestEntries: computerUse.retention.maxRecentPerSession,
-      maxCandidateBytes: computerUse.retention.maxRecentPerSession * imageBytes,
-      maxCandidatePixels: computerUse.retention.maxRecentPerSession * dimension * dimension,
-    },
-    mediaLimits: {
-      maxManifestEntries: computerUse.retention.maxRecentPerSession,
-      maxSelectedImages: computerUse.capture.maxImagesPerModelRequest,
-      maxSelectedBlocks: computerUse.capture.maxImagesPerModelRequest * 2,
-      maxBytesPerImage: imageBytes,
-      maxDimensionPerImage: dimension,
-      maxPixelsPerImage: dimension * dimension,
-      maxSelectedBytes: computerUse.capture.maxImagesPerModelRequest * imageBytes,
-      maxSelectedPixels: computerUse.capture.maxImagesPerModelRequest * dimension * dimension,
-    },
-  })
+    'cli',
+  )
   let host: Host
   try {
     const skillDeps = {

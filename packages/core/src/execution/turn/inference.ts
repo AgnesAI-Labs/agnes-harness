@@ -14,6 +14,7 @@ import { attachmentSurface } from '../../request/attachment-surface.js'
 import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { bindPreparedWire, rememberHistory } from '../../request/context-send.js'
+import { verifyInlineRetry } from '../../request/inline-tool-image-snapshot.js'
 import { watchPrefix } from '../../request/prefix-commit.js'
 import { finishAborted } from '../../step/control.js'
 import { PublishedStreams } from '../../step/preview.js'
@@ -29,12 +30,13 @@ import {
   publicationCheck,
 } from './action-evidence.js'
 import { currentPlanNote } from './plan.js'
-import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
+import { freezeRequestModel } from './request-freeze.js'
+import { prepareTurnMedia } from './request-media.js'
 import { bindCallRows } from './request-offer.js'
 import { requestEvidenceRevision } from './tool-gate-contract.js'
 
 export { estimateTokens } from '../model-tokens.js'
-export { mediaLedgerForHeader } from './request-freeze.js'
+export { mediaLedgerForHeader } from './request-media.js'
 
 import {
   fitImplicitOutput,
@@ -50,8 +52,7 @@ export { wireInputUpperBound } from './implicit-output.js'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
-import { scanAll } from '@agnes/core-ledger/log/scan-pages'
-import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
+import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
 import type { InferenceEvent, ModelRecord, RequestBody as WireBody } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
@@ -119,7 +120,11 @@ import {
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
 import { currentCatalogSnapshot } from './mcp-catalog.js'
-import { surfaceProducers } from './message-producers.js'
+import { historyFacts } from './message-producers.js'
+
+export { surfaceToolCalls } from './message-producers.js'
+
+import { preparePrefix } from '../../request/prefix-window.js'
 import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
@@ -419,79 +424,13 @@ export function resolveModel(s: SessionImpl, slot: string): { route: string; mod
   return { route, model: id ?? route }
 }
 
-/**
- * The tool uses the conversation already contains, each attributed to the assistant message that
- * asked for it. Read from the ledger rather than from folded state, because the fold keeps a call's
- * name but not its arguments, and it is the arguments the model has to see beside its own request.
- */
-export async function surfaceToolCalls(
-  s: SessionImpl,
-  surface = s.surface(),
-  through = s.lastSeq,
-): Promise<NonNullable<DeriveInput['toolCalls']>> {
-  const onSurface = surface.filter((n) => n.kind === 'assistant').map((n) => n.seq)
-  const first = onSurface[0]
-  if (first === undefined) return []
-  const visible = new Set(onSurface)
-  // Ownership is read off the ledger, not off the surface. A call belongs to the assistant message
-  // written in the same settlement transaction, and that is a fact about the rows; inferring it as
-  // "the newest *surviving* assistant before this row" re-attributes a call to the previous
-  // survivor the moment a summary masks a message in the middle. That is exactly the mis-attachment
-  // the derive side drops calls to avoid, so it is settled here rather than left to hold by luck.
-  const rows = await scanAll((q) => s.d.log.scan(q), {
-    fromSeq: first,
-    toSeq: through,
-    type: ['assistant/message', 'tool/call'],
-    lane: s.lane,
-  })
-  const out: Array<{
-    assistantSeq: Seq
-    toolUseId: string
-    name: string
-    args: unknown
-    ordinal: number
-  }> = []
-  // One ascending pass: the owner of a call is the newest assistant message before it.
-  let owner: Seq | undefined
-  for (const row of rows) {
-    if (row.type === 'assistant/message') {
-      owner = row.seq
-      continue
-    }
-    // A call whose own assistant message is no longer on the surface has no landing site: it is
-    // dropped with the message rather than moved onto one that did not ask for it.
-    if (owner === undefined || !visible.has(owner)) continue
-    // A nested call (a tool's own `ctx.tools.invoke`) was never asked for by the model.
-    if (isNestedCall(row.data)) continue
-    const d = row.data as { toolUseId?: unknown; name?: unknown; args?: unknown; ordinal?: unknown }
-    out.push({
-      assistantSeq: owner,
-      toolUseId: String(d.toolUseId),
-      name: String(d.name),
-      args: d.args,
-      // The turn-wide ordinal the id was minted from, carried rather than recomputed downstream:
-      // an array index disagrees with it the moment one turn has two assistant messages with calls.
-      ordinal: Number(d.ordinal ?? 0),
-    })
-  }
-  return out
-}
-
-/**
- * What the ledger says about the history a request renders, beyond the rows themselves: which
- * assistant message asked for each tool use, and which model produced each signed message.
- */
-async function historyFacts(
-  s: SessionImpl,
-  surface: readonly SurfaceNode[],
-): Promise<Pick<DeriveInput, 'toolCalls' | 'producers'>> {
-  return { toolCalls: await surfaceToolCalls(s), producers: await surfaceProducers(s, surface) }
-}
-
 /** The options of the primary turn's own request, told apart from a loop's by identity. */
 const PRIMARY: import('@agnes/extension-api').LoopRequestOptions = Object.freeze({})
 
-export type PreparedInferenceRequest = DeriveOutput & { stamp: ExperienceStamp | undefined }
+export type PreparedInferenceRequest = DeriveOutput & {
+  stamp: ExperienceStamp | undefined
+  sentPrefix: ReturnType<typeof preparePrefix>
+}
 
 function activeRequestTools(s: SessionImpl, computerUseAllowed: boolean, tools?: readonly string[]) {
   const selected = selectRequestTools(s, computerUseAllowed, tools)
@@ -551,6 +490,7 @@ export async function prepareInferenceRequest(
     memoryRevision,
   } = await assembleRequestPrefix(s, ctx, op.meta.triggerSeq, history)
   const identity = s.d.log.contextIdentity
+  const sentPrefix = preparePrefix(s, model, merged, options)
   // A loop's own message list is not the ledger surface, so a row written for it would never be read.
   // With a context-history cut the note stays in the request batch instead.
   if (!options.messages && !history) await appendHookData(s, untrustedContext)
@@ -572,23 +512,19 @@ export async function prepareInferenceRequest(
   const offeredDefs = assembly
     ? assembly.plan.offered.map((name) => ctx.snapshot.byName.get(name)!)
     : disclosed
-  const mediaRuntime = s.d.requestMedia
-  const frozen = mediaRuntime
-    ? await freezeRequestMedia(
-        s,
-        mediaRuntime,
-        op,
-        t,
-        step,
-        attempt,
-        surface,
-        modelInput,
-        inlineImageModel,
-        requiredImageSeqs,
-      )
-    : { requestMedia: undefined, auxiliaryVision: undefined }
-  if ('phase' in frozen) return frozen
-  const { requestMedia, auxiliaryVision } = frozen
+  const preparedMedia = await prepareTurnMedia(s, op, t, {
+    step,
+    attempt,
+    surface,
+    requiredImageSeqs,
+    inlineImageModel,
+    modelInput,
+  }).catch((error: unknown) => {
+    if (!s.ac.signal.aborted) throw error
+    return undefined
+  })
+  if (!preparedMedia) return finishAborted(s)
+  const { requestMedia, auxiliaryVision } = preparedMedia
   await s.ensureEnvelopeEpochs()
   // Measured now, as late as assembly allows, so the figure is as fresh as the request.
   const language = await turnLanguage(s, t, op.meta.triggerSeq)
@@ -622,6 +558,7 @@ export async function prepareInferenceRequest(
       model: inlineImageModel,
       persistOmissions: options.messages === undefined,
       fitOptionalToolImages: attempt === 0,
+      frozenInline: attempt > 0 && t.lastHeader?.inlineToolImages !== undefined,
       selectedImageIndices: imageIndices,
       ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
       canRead: Boolean(s.d.requestMedia && offeredDefs.some((tool) => tool.name === 'read')),
@@ -681,7 +618,8 @@ export async function prepareInferenceRequest(
       ? (options.sampling?.maxTokens ?? s.preset.model.maxTokens)
       : out.request.maxTokens,
   )
-  const prepared = attachAssembly({ ...out, stamp }, assembly)
+  if (attempt > 0 && s.d.requestMedia && t.lastHeader) verifyInlineRetry(t.lastHeader, out.header)
+  const prepared = attachAssembly({ ...out, stamp, sentPrefix }, assembly)
   prepareAction(s, history, prepared, op.meta.triggerSeq)
   return rememberHistory(
     prepareToolAvailability(prepared, {
@@ -1190,6 +1128,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   try {
     for await (const ev of execution.stream()) {
       if (ev.type === 'sent') {
+        preparedOutput.sentPrefix?.(out.request)
         t.lastPrefix = mintedPrefix
         sentWritten = true
       } else if (ev.type === 'text_delta') {

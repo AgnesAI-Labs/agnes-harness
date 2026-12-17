@@ -9,7 +9,7 @@ import type {
 } from '@agnes/protocol'
 import type { SessionControlledChild } from '@agnes/protocol/gen/agnes-v1'
 import type { FileMention, SessionAuxiliarySnapshot } from '@agnes/web-ui'
-import type { ComponentType, ReactNode } from 'react'
+import type { ComponentType, ReactNode, RefObject } from 'react'
 import { composerLocaleCatalog } from '../locales/composer.js'
 import type { Translate } from '../locales/index.js'
 import type { ComposerReferences } from '../reference-picker.js'
@@ -149,7 +149,7 @@ export interface ComposerView {
   input: {
     disabled: boolean
     placeholder: string
-    commands?: readonly ('plan' | 'goal' | 'refine' | 'skill invoke')[]
+    commands?: readonly ('plan' | 'goal' | 'refine' | 'skill invoke' | 'btw')[]
     exampleHint?: boolean
     hintScope?: import('./hint.js').HintScope
   }
@@ -177,6 +177,13 @@ export interface ComposerView {
     error?: string
   }
   sending: boolean
+  /** A temporary answer outside the conversation and the turn queue. */
+  side?: {
+    busy: boolean
+    question?: string
+    answer?: { text: string; model?: string }
+    error?: string
+  }
   send: { disabled: boolean; label: string; mode: 'idle' | 'busy' | 'pending'; title: string }
   stopping: boolean
   usage: UsageView | undefined
@@ -234,6 +241,10 @@ export interface ComposerRegionOptions {
   onCancel(): void
   onAttachmentsChange?(): void
   prepareUploadSession?(): Promise<string>
+  /** The active composer receives draft files after session preparation, even across a remount. */
+  draftUploads?: RefObject<
+    (files: readonly File[], saved: readonly ComposerAttachmentBlock[]) => Promise<void>
+  >
   onDraftChange(value: string): void
   onError(error: unknown): void
   onAuxiliaryRead?(): Promise<SessionAuxiliarySnapshot>
@@ -242,6 +253,7 @@ export interface ComposerRegionOptions {
   onModelCatalogChange?(models: readonly ModelPickerOption[] | undefined): void
   onModelSettingsChange?(settings: ModelSettings): Promise<boolean>
   onPermissionSelect(mode: PermissionMode): Promise<boolean>
+  onSideQuestionClose?(): void
   /** `steer` is true for the guidance shortcut (⌘/Ctrl+Enter): while the agent runs it joins at the next step. */
   onSubmit(options?: { steer?: boolean }): void
   onChildControl?(

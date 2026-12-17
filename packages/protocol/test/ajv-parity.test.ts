@@ -449,6 +449,7 @@ const SESSION_DEFS: Record<string, TSchema> = {
   RequestMediaManifestEntry: SessionGen.RequestMediaManifestEntry,
   RequestMediaManifest: SessionGen.RequestMediaManifest,
   RequestMediaHeader: SessionGen.RequestMediaHeader,
+  InlineToolImageSnapshot: SessionGen.InlineToolImageSnapshot,
   RequestHeader: SessionGen.RequestHeader,
   RequestSent: SessionGen.RequestSent,
   OpState: SessionGen.OpState,
@@ -1196,6 +1197,14 @@ const requestMediaHeaderOk = requestMediaDataOf('request-media-header-ok') as Js
 const requestMediaOk = requestMediaHeaderOk.media as Json
 const requestMediaManifestOk = requestMediaOk.manifest as unknown[]
 const requestMediaManifestEntryOk = requestMediaManifestOk[1] as Json
+const inlineToolImageOk = {
+  nodeSeq: 9,
+  blockIndex: 1,
+  deliverySha256: 'a'.repeat(64),
+  mime: 'image/png',
+  width: 16,
+  height: 16,
+}
 const requestSentOk = requestMediaDataOf('request-sent-ok') as Json
 const opStateOk = dataOf('i1-op-state-ok') as Json
 const opStateOkBatch = (opStateOk.phase as Json).batch as Json
@@ -1707,8 +1716,22 @@ const SESSION_SAMPLES: Record<string, Sample> = {
     ],
     note: 'one optional closed header makes version, order, pre-routed capability path and manifest all-or-none',
   },
+  InlineToolImageSnapshot: {
+    valid: inlineToolImageOk,
+    invalid: [
+      { ...inlineToolImageOk, nodeSeq: 0 },
+      { ...inlineToolImageOk, blockIndex: -1 },
+      { ...inlineToolImageOk, blockIndex: Number.MAX_SAFE_INTEGER + 1 },
+      { ...inlineToolImageOk, deliverySha256: 'short' },
+      { ...inlineToolImageOk, mime: 'image/svg+xml' },
+      { ...inlineToolImageOk, width: 0 },
+      { ...inlineToolImageOk, height: 0 },
+      { ...inlineToolImageOk, data: 'forbidden' },
+    ],
+    note: 'a frozen inline position carries verified delivery metadata only',
+  },
   RequestHeader: {
-    valid: requestMediaHeaderOk,
+    valid: { ...requestMediaHeaderOk, inlineToolImages: [inlineToolImageOk] },
     invalid: [
       dataOf('i1-request-header-missing-envelopenonce'),
       { ...requestHeaderOk, envelopeNonce: rep(65) }, // boundary: maxLength:64
@@ -11010,6 +11033,7 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
   '_agnes/v1/session.preview': { fileId: AGNES_ID, params: 'SessionPreviewParams' },
   '_agnes/v1/daemon.notice': { fileId: AGNES_ID, params: 'DaemonNotice' },
   '_agnes/v1/session.fork': { fileId: AGNES_ID, params: 'SessionForkParams', result: 'SessionIdParams' },
+  '_agnes/session/btw': { fileId: AGNES_ID, params: 'SessionBtwParams', result: 'SessionBtwResult' },
   '_agnes/v1/session.btw': { fileId: AGNES_ID, params: 'SessionBtwParams', result: 'SessionBtwResult' },
   '_agnes/v1/session.refine': {
     fileId: AGNES_ID,
@@ -12213,6 +12237,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.preview': AGNES_SAMPLES.SessionPreviewParams as Sample,
   '_agnes/v1/daemon.notice': AGNES_SAMPLES.DaemonNotice as Sample,
   '_agnes/v1/session.fork': AGNES_SAMPLES.SessionForkParams as Sample,
+  '_agnes/session/btw': AGNES_SAMPLES.SessionBtwParams as Sample,
   '_agnes/v1/session.btw': AGNES_SAMPLES.SessionBtwParams as Sample,
   '_agnes/v1/session.refine': AGNES_SAMPLES.SessionRefineParams as Sample,
   '_agnes/v1/session.refine.rollback': AGNES_SAMPLES.SessionRefineRollbackParams as Sample,
@@ -13032,6 +13057,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.readToolDetail': AGNES_SAMPLES.SessionReadToolDetailResult as Sample,
   '_agnes/v1/session.deliverables': AGNES_SAMPLES.SessionDeliverablesResult as Sample,
   '_agnes/v1/session.fork': AGNES_SAMPLES.SessionIdParams as Sample,
+  '_agnes/session/btw': AGNES_SAMPLES.SessionBtwResult as Sample,
   '_agnes/v1/session.btw': AGNES_SAMPLES.SessionBtwResult as Sample,
   '_agnes/v1/session.refine': AGNES_SAMPLES.SessionRefineResult as Sample,
   '_agnes/v1/session.refine.rollback': AGNES_SAMPLES.SessionRefineRollbackResult as Sample,

@@ -1310,6 +1310,43 @@ describe('a host assembled from a profile naming @agnes/base', () => {
     }
   })
 
+  it('keeps unconfigured media tools out of discovery even without a published session scope', async () => {
+    const dataDir = scratch()
+    const provider = new ScriptedProvider({
+      models: [fakeModel({ route: 'gw', id: 'm1' })],
+      scripts: [
+        callTool('tool_search', { query: 'generate_image' }),
+        callTool('tool_describe', { name: 'generate_video' }),
+        say('Done'),
+      ],
+    })
+    const { host } = await createTestHost({
+      dataDir,
+      packageDirs: { '@agnes/base': baseDir },
+      currentRuntime: { current: () => undefined },
+      provider,
+      disableSessionTitle: true,
+    })
+    try {
+      const session = await host.createSession({ cwd: dataDir })
+      await session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'Find the tools' }],
+        actor: session.d.actor,
+      })
+      await session.run({ until: 'idle', signal: new AbortController().signal })
+      const results = provider.calls.at(-1)?.messages.filter((message) => message.role === 'tool_result')
+      expect(results).toHaveLength(2)
+      expect(JSON.stringify(results?.[0])).not.toContain('generate_image')
+      expect(JSON.stringify(results?.[1])).toContain('unknown tool: generate_video')
+      for (const request of provider.calls) {
+        expect(request.tools.map((tool) => tool.name)).not.toContain('generate_image')
+        expect(request.tools.map((tool) => tool.name)).not.toContain('generate_video')
+      }
+    } finally {
+      await host.close()
+    }
+  })
+
   it('disposes them on close, leaving the registry empty', async () => {
     const { host } = await createTestHost({
       dataDir: scratch(),

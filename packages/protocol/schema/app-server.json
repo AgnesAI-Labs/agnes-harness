@@ -5469,12 +5469,12 @@
     },
     "windowsConPtyUnavailable": {
       "en": {
-        "reason": "This Windows backend does not provide an interactive terminal.",
-        "action": "Use the session's shell tool for commands, or choose a sandbox provider that supports ConPTY."
+        "reason": "This Windows backend could not start a ConPTY terminal.",
+        "action": "Check that Windows supports ConPTY and the AGH native module and process broker are up to date. You can still use the session's shell tool for commands."
       },
       "zh-CN": {
-        "reason": "当前 Windows 执行后端不支持交互式终端。",
-        "action": "可使用会话的 shell 工具运行命令，或选择支持 ConPTY 的沙箱提供方。"
+        "reason": "当前 Windows 执行后端无法启动 ConPTY 终端。",
+        "action": "请检查 Windows 是否支持 ConPTY，并确认 AGH 原生模块和进程代理已同步更新。也可使用会话的 shell 工具运行命令。"
       }
     },
     "windowsAclAccessDenied": {

@@ -22,6 +22,7 @@ import { managedSessionPorts, managedWorkspaceRoot } from './managed-session-por
 import { createManagedSessions } from './managed-sessions.js'
 import { managedWorkspaceGrants } from './managed-workspace-grants.js'
 import { mcpOAuthServerLookup } from './mcp-oauth-server.js'
+import { mediaCredentialDeleted } from './media-credentials.js'
 import { newSessionActorResolver } from './new-session-actor.js'
 import { webhookSessions, webhookTriggerActor } from './webhook-sessions.js'
 
@@ -281,7 +282,7 @@ export function openClientServices(
       workspaceCatalog,
     ),
     triggerSession: triggerSessions.create,
-    onCredentialDeleted: (id) => notices.emit('credential_deleted', { detail: { id } }),
+    onCredentialDeleted: mediaCredentialDeleted(pool, notices, o.audit),
     credentialConfigurations: async () => {
       if (!runtimeStore) throw new Error('credential reference inspection unavailable')
       return runtimeStore.credentialConfigurations()

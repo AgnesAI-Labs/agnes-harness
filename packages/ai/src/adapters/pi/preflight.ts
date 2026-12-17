@@ -1,8 +1,8 @@
 import type { ModelRecord, RequestBody } from '@agnes/protocol'
-import { modelImageInputError } from '@agnes/protocol'
 import type { WireEvent } from '../../adapter.js'
 import { isChatModelId } from '../../chat-model.js'
 import type { ManualRoute } from './index.js'
+import { requestImageError } from './input-limits.js'
 import { AMBIENT_CREDENTIAL_APIS } from './wire.js'
 
 /** What a request must satisfy before its first attempt. Returns the refusal, or the route and model it runs on. */
@@ -60,7 +60,7 @@ export function preflight(
       retryable: false,
     }
   }
-  const imageError = modelImageInputError(record, req.messages)
+  const imageError = requestImageError(record, req.messages)
   if (imageError)
     return { type: 'error', reason: 'error', code: 'FORMAT', message: imageError, retryable: false }
   return { decl, record }

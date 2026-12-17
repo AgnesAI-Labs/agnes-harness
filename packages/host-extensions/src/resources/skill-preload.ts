@@ -65,6 +65,7 @@ export function createSkillPromptPreloader(
   input: SkillRuntimeInput | (() => SkillRuntimeInput | undefined),
   workspaceInvocationFor: WorkspaceInvocationResolver,
   publication?: PublicationDispatch,
+  used?: (resourceId: string) => Promise<void>,
 ): (input: { sessionKey: string; prompt: string }) => Promise<RuntimePromptPreload | undefined> {
   return ({ sessionKey, prompt }) => {
     // Resolve and enter the session's workspace before touching resource state. Missing sessions
@@ -102,6 +103,7 @@ export function createSkillPromptPreloader(
         const directory = result.directory && result.directory.length > 0 ? result.directory : '-'
         const body = `resourceId: ${skill.resourceId}\nrevision: ${revision}\ndirectory: ${directory}\n\n${result.content}`
         if (encoder.encode(body).byteLength > MAX_SKILL_BYTES) return refused()
+        await used?.(skill.resourceId).catch(() => undefined)
         return {
           key: `${skill.resourceId}@${revision}`,
           note:

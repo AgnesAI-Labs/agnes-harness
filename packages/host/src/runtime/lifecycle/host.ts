@@ -187,6 +187,10 @@ export interface Host extends HostManagement {
     credential: unknown,
     signal?: AbortSignal,
   ): ReturnType<Assembled['authorizeServiceControl']>
+  /** Deployment-wide invalidation after a durable credential deletion. */
+  refreshMediaCredentials?(): Promise<void>
+  /** Rediscover chat model contributions from the active deployment without applying saved settings. */
+  refreshModelCatalog?(): Promise<void | HostPublicationReport>
   applyModelProfile(next: ResolvedProfile): Promise<void | HostPublicationReport>
   readonly profile: ResolvedProfile
   readonly kernel: Kernel

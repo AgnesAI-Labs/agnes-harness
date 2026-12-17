@@ -41,6 +41,33 @@ const frame = (id: number, method: string): string =>
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20))
 
 describe('JSONL ACP mode', () => {
+  it('keeps ACP input flowing during an aside, without dropping its reply on EOF', async () => {
+    const gate = gatedEndpoint(['_agnes/session/btw'])
+    const stdin = new PassThrough(),
+      stdout = new PassThrough()
+    const result = collect(stdout)
+    const done = pump({ endpoint: gate.endpoint, stdin, stdout, stderr: new PassThrough() })
+    stdin.end(
+      frame(1, '_agnes/session/btw') +
+        frame(2, '_agnes/v1/session.btw') +
+        '{"jsonrpc":"2.0","method":"session/cancel","params":{}}\n',
+    )
+    await settle()
+    try {
+      expect(gate.started).toEqual(['_agnes/session/btw', '_agnes/v1/session.btw', 'session/cancel'])
+      expect(gate.closed()).toBe(false)
+    } finally {
+      gate.release('_agnes/session/btw')
+      await done
+    }
+    expect(
+      result
+        .text()
+        .trim()
+        .split('\n')
+        .map((row) => JSON.parse(row).id),
+    ).toEqual([2, 1])
+  })
   it('frames split chunks, CRLF, and the byte ceiling', () => {
     const split = splitLines()
     expect(split(Buffer.from('{"a":1}\n{"b"'))).toEqual(['{"a":1}'])

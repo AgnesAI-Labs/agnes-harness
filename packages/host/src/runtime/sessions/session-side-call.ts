@@ -39,6 +39,8 @@ export type SideCall = {
   withoutTurn?: 'refuse' | 'unbudgeted'
   /** The row's tokens when no usage event arrived. */
   estimatedTokens(text: string): CostLedger['tokens']
+  /** Recheck private context after asynchronous holds, before billing can start. */
+  beforeDispatch?(): void
   /** The provider call itself; it reports a failure in the result instead of throwing. */
   run(signal: AbortSignal): Promise<SideCallRun>
 }
@@ -90,6 +92,7 @@ export async function accountedSideCall(
     }
     if (signal.aborted) throw stopped()
 
+    call.beforeDispatch?.()
     // From here the provider may bill whatever happens next, so a failure is still accounted.
     let result: SideCallRun
     try {

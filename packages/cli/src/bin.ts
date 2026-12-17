@@ -334,8 +334,8 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
       return ExitCode.OK
     }
     if (p.command === 'stats') {
-      const { statsDeviation } = await import('./commands/stats.js')
-      io.stdout.write(`${await statsDeviation(p, deps)}\n`)
+      const { statsCommand } = await import('./commands/stats.js')
+      io.stdout.write(`${await statsCommand(p, deps)}\n`)
       return ExitCode.OK
     }
     if (p.command === 'config') return await (await branches()).runConfigBranch(p, branchContext)

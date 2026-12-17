@@ -102,6 +102,12 @@ A failed turn shows a localized explanation and any safe HTTP status/request ID.
 
 Type `/` at the start of an empty draft to see the commands available in the composer. Use ↑ or ↓ to select a command, Tab or Enter to complete it, or Esc to close the menu. `/plan` asks for a plan before changing files. `/goal` sets or manages a long-running goal when the goal plugin is active in an open session. `/refine` reviews an open top-level conversation for lessons. After completing `/refine`, send it as is or add a focus or a save option.
 
+### Ask a side question
+
+In an existing session, type `/btw What did the last check verify?` and press Enter. During a running turn the guidance shortcut also asks on the side. The current task continues. The model sees completed conversation history only and cannot execute tools. Ask one text-only question at a time per session, up to 4,000 characters.
+
+The answer appears above the composer. Close the card or switch sessions to discard it. The question and answer stay out of conversation history and saved drafts. Usage is recorded as a `side-call`. Closing a card still leaves any usage already incurred billable.
+
 ### Continue a conversation in WeChat
 
 Install and enable a WeChat channel plugin that supports QR session binding. Go to **Plugins → Channels → WeChat** and select **Bind WeChat**. Approve the request in AGH, then scan the QR code with your phone and confirm in WeChat. When binding finishes, select **Enter conversation** on the bot's card to open its new conversation. The first message you send in WeChat appears in that conversation, even if you have yet to open it in AGH.
@@ -191,6 +197,8 @@ Edit an account in **Settings → Models & accounts**. The connection section sh
 3. For reasoning models, choose the default effort and expand **Reasoning levels** to review the API values. For manual models, turn on **Supports reasoning** before entering the values documented by your provider. Only declare image or video generation if the service supports it.
 4. Choose the account's default model separately and save the account. Reassign a default or auxiliary model before removing it, even when changing the API key. Confirm removals before saving.
 
+Image and video generation tools appear independently when a matching model is selected, including automatic selection. After a configuration change takes effect, open conversations use the updated tool list on their next turn. Image input alone does not enable image generation. If Settings shows “Saved but not active”, choose **Retry activation** without switching models. Restart the service if the change still does not take effect.
+
 After a successful fetch, **Not in the latest list** shows selected models missing from the results. They stay checked. Select all and Deselect all apply only to the matching models above that group. To remove a missing model, uncheck it individually, choose **Update list**, confirm the removal and save the account. OpenAI-compatible accounts can keep using manually added IDs if the provider accepts them.
 
 If you re-enter the saved API key, use **Fetch models**. After the service verifies the same account, address and key, the editor restores the draft and checks your previous choices. Changing the address or key starts a separate draft.
@@ -247,9 +255,11 @@ Implementation: [Web entry](../../packages/web/src/serve-entry.ts), [application
 
 ## Terminal and background jobs
 
-The built-in Windows backend runs shell commands through pipes. To open an interactive terminal on Windows, use a sandbox provider that supports ConPTY. The Workbench keeps a terminal startup error and its diagnostic ID visible across job refreshes. For Windows write-restriction failures, run `agh doctor windows-acl --cwd "<workspace>"` to inspect the grant. With the [bundled desktop CLI](install.md#desktop-app-on-windows-macos-and-linux), set `AGH_HOME` to its `harness` data directory and use `--profile local-dev`.
+The local Windows terminal uses ConPTY and defaults to **PowerShell**. It uses the Host's selection of PowerShell 7 or Windows PowerShell 5.1 according to `AGNES_POWERSHELL`. Ordinary shell commands still use pipes. Interactive terminals require Windows with ConPTY and matching AGH native and broker components. The built-in read-only preset denies interactive terminals.
 
-Open a session and select **Terminal** in the workbench. The guide card starts a terminal with your last-used shell (zsh on macOS, pwsh on Windows, bash otherwise). Its chevron lets you choose another shell. With tabs open, **+** starts the remembered shell; right-click, long-press, or press Shift+F10 on **+** to choose a shell or attach an Agent job.
+The Workbench keeps a terminal startup error and its diagnostic ID visible across job refreshes. For Windows write-restriction failures, run `agh doctor windows-acl --cwd "<workspace>"` to inspect the grant. With the [bundled desktop CLI](install.md#desktop-app-on-windows-macos-and-linux), set `AGH_HOME` to its `harness` data directory and use `--profile local-dev`.
+
+Open a session and select **Terminal** in the workbench. The guide card starts a terminal with your last-used shell (zsh on macOS, PowerShell on Windows, bash otherwise). Its chevron lets you choose another shell. With tabs open, **+** starts the remembered shell. Right-click, long-press, or press Shift+F10 on **+** to choose a shell or attach an Agent job.
 
 The xterm.js screen follows the app theme, preserves ANSI/OSC colors and fits the PTY when the panel resizes. Focus it to type, paste (up to 64 KiB of UTF-8 per paste), use arrow keys or Ctrl+C. Refresh reconnects to the same PTY. Double-click a human terminal's tab name, or choose **Rename** from its menu, to rename it; Enter or blur saves and Escape cancels. Names are stored in this browser per session.
 
@@ -263,7 +273,7 @@ The background jobs settings page selects sessions by title, workspace and relat
 
 The shared terminal and background-job views use the session's pinned service binding for `jobs.read` and `jobs.control`. A replacement provider can serve that contract after the official provider is disabled in the session composition, or contribute its own client UI. Multiple providers for the same contract are refused. The platform still enforces process policy, session ownership, service grants and durable control receipts. Background-job management is also available under **Settings → Advanced & diagnostics → Jobs**.
 
-The `agnes/jobs-web` extension needs `services` in its capability ceiling. New templates include it; older configurations can add it explicitly. Without that grant, shell/job tools still work but Web control is unavailable. Jobs survive page refreshes and turns, but are not recovered after a Host restart. Local PTYs support macOS/Linux; missing shells or providers without interactive execution report an error.
+The `agnes/jobs-web` extension needs `services` in its capability ceiling. New templates include it. Older configurations can add it explicitly. Without that grant, shell/job tools still work but Web control is unavailable. Jobs survive page refreshes and turns, but are not recovered after a Host restart. Local PTYs support macOS, Linux and Windows with ConPTY. A missing shell or provider without interactive execution reports an error.
 
 A saved web-search service can be ready without being the default. The search settings page offers **Use as the default provider** on ready services and explains why testing is unavailable until a default is selected. The configuration drawer exposes both the enabled and default controls; failed saves leave the previous search state in place.
 

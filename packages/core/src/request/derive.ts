@@ -23,8 +23,9 @@ import {
 } from './envelope.js'
 import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
-import { type InlineImagePolicy, selectRequestImages } from './inline-images.js'
-import { inheritRenderedMessages } from './legacy-image-surface.js'
+import { type InlineImagePolicy, selectRequestImages, type ToolImageTexts } from './inline-images.js'
+import { inlineToolImageSnapshot } from './inline-tool-image-snapshot.js'
+import { hasLegacyToolImages, inheritRenderedMessages } from './legacy-image-surface.js'
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
 import {
@@ -555,6 +556,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   }
   // A summary renders as an assistant message, and a replace may now end just before an assistant, so
   // a fixed user line keeps two assistant messages from meeting. Written by core, never from input.
+  const toolTexts: ToolImageTexts = new Map()
   const messages = closeToolResultMessages(
     input.surface,
     (node) =>
@@ -564,6 +566,8 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
         input.envelopeCache,
         own(node.seq),
         input.history,
+        input.media,
+        toolTexts,
       ),
     input.toolCalls,
   )
@@ -600,7 +604,13 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
       throw new CoreError('E_ENVELOPE', 'auxiliary vision text has no matching tool-result message')
     const id = `${input.nonce}-aux-${projection.bindingHash.slice(0, 16)}`
     const body = sanitize(projection.text)
-    block.text += `\n<untrusted id="${id}" bytes="${utf8(body).length}">${body}</untrusted id="${id}">`
+    const suffix = `\n<untrusted id="${id}" bytes="${utf8(body).length}">${body}</untrusted id="${id}">`
+    block.text += suffix
+    const caption = toolTexts.get(message)
+    if (caption) {
+      const render = caption.render
+      caption.render = (selected) => render(selected) + suffix
+    }
     auxiliaryVisionBindingHash = projection.bindingHash
   }
   // Attached after the messages are built, so a call whose assistant message is masked by a
@@ -889,7 +899,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     ...(requestOnly.length ? { requestOnlyMessages: requestOnly.length } : {}),
     ...(input.model.thinking === undefined ? {} : { samplingParams: { thinking: input.model.thinking } }),
   }
-  const { media, omittedThrough } = selectRequestImages(body, input.inlineImages, input.media)
+  const { media, omittedThrough } = selectRequestImages(body, input.inlineImages, input.media, toolTexts)
   const request = mintFrom(body)
   inheritDelegatedModelMessages(body.messages, request.messages)
   inheritRenderedMessages(body.messages, request.messages)
@@ -917,6 +927,9 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     model: model.model,
     envelopeNonce: input.nonce,
     ...(media === undefined ? {} : { media: media.header }),
+    ...(media && hasLegacyToolImages(input.surface)
+      ? { inlineToolImages: inlineToolImageSnapshot(request.messages, media.sessionKey) }
+      : {}),
     ...(omittedThrough === undefined ? {} : { attachmentImagesOmittedThrough: omittedThrough }),
   }
   if (
@@ -971,6 +984,7 @@ export function headerEquals(a: RequestHeaderData, b: RequestHeaderData): boolea
     a.model === b.model &&
     a.contract_id === b.contract_id &&
     a.parser_version === b.parser_version &&
+    canonicalJson(a.inlineToolImages ?? null) === canonicalJson(b.inlineToolImages ?? null) &&
     canonicalJson(a.media ?? null) === canonicalJson(b.media ?? null)
   )
 }

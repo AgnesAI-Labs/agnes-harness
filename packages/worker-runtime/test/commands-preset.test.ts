@@ -402,12 +402,9 @@ it('leaves the models of a payload-only adapter out of the session catalog', asy
 it('refreshes runtime model contributions before validating a newly selected model, and refuses unknown models', async () => {
   let models: Array<{ route: string; id: string }> = []
   const session = { key: 'cloud', setModel: vi.fn(async () => 23) } as unknown as HostSession
-  const profile = { hash: 'unchanged' }
   const host = {
-    profile,
     provider: { models: () => models },
-    applyModelProfile: async (next: unknown) => {
-      expect(next).toBe(profile)
+    refreshModelCatalog: async () => {
       models = [{ route: 'cloud-primary', id: 'cloud-a' }]
     },
     validateModelSwitch: (selection: { route: string; model: string }) => {

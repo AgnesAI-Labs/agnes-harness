@@ -496,9 +496,9 @@ export async function chooseWorkspace(page: Page, runtime: Pick<Runtime, 'worksp
   await expect
     .poll(async () => (await skip.isVisible()) || (await workspace.isVisible()) || (await chip.isVisible()))
     .toBe(true)
-  // The chip opens the workspace switcher; adding a workspace opens the full dialog.
+  // Skipping setup can select the workspace while the chip is becoming enabled.
+  if (!(await workspace.isVisible())) await expect(chip).toBeEnabled({ timeout: 30_000 })
   if (!(await workspace.isVisible()) && (await chip.getAttribute('title')) !== workspacePath) {
-    await expect(chip).toBeEnabled({ timeout: 30_000 })
     choosingFromPicker = true
     await chip.click()
     await expect(picker).toBeVisible()

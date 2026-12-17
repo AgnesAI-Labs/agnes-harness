@@ -187,6 +187,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         binding.output.stamp,
         admitted.inputTokens,
       )) {
+        if (event.type === 'sent') binding.output.sentPrefix?.(admitted.output.request)
         if (event.type === 'sent' && publication.headerSeq) invocations.sent(request, publication.headerSeq)
         if (event.type === 'toolcall_end')
           await invocations.sealSelection(event.call, binding.invocationId, publication.headerSeq)

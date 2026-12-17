@@ -2425,6 +2425,16 @@
         "$ref": "#/$defs/_agnes_v1_session_forkResult"
       }
     },
+    "_agnes/session/btw": {
+      "kind": "request",
+      "direction": "c2s",
+      "params": {
+        "$ref": "#/$defs/_agnes_session_btwParams"
+      },
+      "result": {
+        "$ref": "#/$defs/_agnes_session_btwResult"
+      }
+    },
     "_agnes/v1/session.btw": {
       "kind": "request",
       "direction": "c2s",
@@ -57395,6 +57405,12 @@
     },
     "_agnes_v1_session_forkResult": {
       "$ref": "#/$defs/D2cf97d701449_SessionIdParams"
+    },
+    "_agnes_session_btwParams": {
+      "$ref": "#/$defs/D2cf97d701449_SessionBtwParams"
+    },
+    "_agnes_session_btwResult": {
+      "$ref": "#/$defs/D2cf97d701449_SessionBtwResult"
     },
     "_agnes_v1_session_btwParams": {
       "$ref": "#/$defs/D2cf97d701449_SessionBtwParams"

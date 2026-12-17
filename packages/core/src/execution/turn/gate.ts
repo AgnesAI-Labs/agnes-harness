@@ -15,6 +15,7 @@ import {
   stopCompactionBudget,
   thresholdCheckpoint,
 } from '../../loop/background-threshold.js'
+import { catalogReference } from '../../request/frozen-catalog.js'
 import { primaryRecount } from '../../request/projected-primary.js'
 import { matchesCalibration, quoteBudget } from '../../step/calibrate.js'
 import { finishAborted } from '../../step/control.js'
@@ -124,6 +125,15 @@ export function contextWindowFor(s: SessionImpl, route: string, model: string, s
   const window =
     selected.route === route && selected.model === model ? s.preset.model.contextWindow?.[slot] : undefined
   return window ?? modelCapacityFor(s, route, model)
+}
+
+/** Host-only allocation reference and effective context budget for primary requests. */
+export function skillCatalogWindow(s: SessionImpl) {
+  const target = resolveModel(s, 'primary')
+  return {
+    contextWindow: contextWindowFor(s, target.route, target.model),
+    reference: catalogReference(s, target),
+  }
 }
 
 /** What the fixed instructions and tool schemas cost every request, estimated the way budgets judge it. */

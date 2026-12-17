@@ -131,6 +131,8 @@ export type KernelOptions = {
   refinement?: RefinementDeps
   /** Host-owned lookup of the generation currently published for an open session. */
   currentRuntime?: CurrentRuntimeLookup
+  /** Host visibility rules for the assembly registry when no runtime scope is published. */
+  fallbackToolView?: (tools: ToolRegistry) => ToolRegistry
   /** Host-owned overlay apply. Core setPreset calls this and never talks to Cordis. */
   sessionOverlay?: import('./runtime/overlay.js').SessionOverlayPort
   compaction?: CompactionPort
@@ -234,12 +236,7 @@ export type SessionOptions = {
   skipSessionStartHooks?: boolean
   /** Written into a new session's session/start; an importer's record of where the ledger came from. */
   imported?: SessionStart['imported']
-  delegation?: {
-    kind: 'fork' | 'spawn'
-    creationId: string
-    rootTaskId: string
-    generationDepth: number
-  }
+  delegation?: NonNullable<SessionStart['delegation']>
 }
 
 const NO_LOG: Logger = {
@@ -680,6 +677,7 @@ export class Kernel {
         reopened: !forked && Boolean(tracker.state.session),
         scan: (q) => log.scan(q),
       })
+      const fallback = this.o.fallbackToolView?.(this.tools) ?? this.tools
       const sessionTools = sessionToolView(so.toolFilter, refinement.hiddenTools)
       const workspaceRoot = workspaceIdentity?.canonicalRoot ?? so.cwd
       memory = this.o.memoryFor?.({ key, workspaceRoot, child })
@@ -727,7 +725,7 @@ export class Kernel {
         loopEvents: this.loopEvents,
         loopResume: !forked && !log.created && Boolean(tracker.state.session),
         ...(this.o.withModelSnapshot ? { withModelSnapshot: this.o.withModelSnapshot } : {}),
-        registry: sessionTools ? sessionTools(this.tools) : this.tools,
+        registry: sessionTools?.(fallback) ?? fallback,
         resources: this.resources,
         ...(this.o.currentRuntime
           ? {
@@ -785,8 +783,7 @@ export class Kernel {
         ...(this.o.compaction ? { compaction: this.o.compaction } : {}),
         ...(this.o.runtimePromptPreloader ? { runtimePromptPreloader: this.o.runtimePromptPreloader } : {}),
         ...refinement.deps,
-        ...(this.o.quiet ? { quiet: this.o.quiet } : {}),
-        ...(this.o.quiet ? { quietGroup } : {}),
+        ...(this.o.quiet ? { quiet: this.o.quiet, quietGroup } : {}),
         agnesVersion: this.o.agnesVersion ?? '0.0.0',
       })
       bindRefinement(session, refinement)

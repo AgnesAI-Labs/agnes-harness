@@ -746,6 +746,19 @@
         "manifest": { "$ref": "#/$defs/RequestMediaManifest" }
       }
     },
+    "InlineToolImageSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodeSeq", "blockIndex", "deliverySha256", "mime", "width", "height"],
+      "properties": {
+        "nodeSeq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "blockIndex": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "deliverySha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "mime": { "enum": ["image/png", "image/jpeg"] },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      }
+    },
     "RequestHeader": {
       "type": "object",
       "additionalProperties": false,
@@ -759,6 +772,7 @@
         "envelopeNonce"
       ],
       "properties": {
+        "inlineToolImages": { "type": "array", "items": { "$ref": "#/$defs/InlineToolImageSnapshot" } },
         "attachmentImagesOmittedThrough": { "type": "integer", "minimum": 0 },
         "derived_hash": { "type": "string", "maxLength": 128 },
         "sent_hash": { "type": "string", "maxLength": 128 },

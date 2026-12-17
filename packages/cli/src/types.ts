@@ -104,6 +104,7 @@ export type ParsedArgs = {
   out?: string
   from?: 'claude-code' | 'codex' | 'pi' | 'auto'
   key?: string
+  since?: string
   resolved: boolean
   /** `sessions list --archived`: only archived sessions. */
   archived: boolean

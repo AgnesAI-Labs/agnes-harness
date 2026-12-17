@@ -44,6 +44,7 @@ import {
   type HostFacadeOverrides,
 } from '../lifecycle/host-routing.js'
 import { sessionHostRoutes } from '../lifecycle/session-host-routes.js'
+import { createMediaPublication } from '../media/media-tools.js'
 import { sessionKey } from '../sessions/session.js'
 import {
   activeAgentPackages,
@@ -77,6 +78,7 @@ export async function createCompositionHost(
   hostOptions: HostOptions,
   factory: Factory,
 ): Promise<Host> {
+  const media = createMediaPublication(hostOptions, profile.name)
   const resolution = createResolutionSources(hostOptions.runtimePluginSources)
   const options: HostOptions = resolution.read
     ? { ...hostOptions, runtimePluginSources: resolution.read }
@@ -236,6 +238,7 @@ export async function createCompositionHost(
         binding.legacy ? deployment : profileForComposition(deployment, binding.tree),
         {
           ...options,
+          mediaPublication: media,
           assemblyCause: {
             reason,
             composition: binding.tree.hash,
@@ -713,6 +716,20 @@ export async function createCompositionHost(
       if (!result) throw new Error('E_COMPOSITION_RESOURCE: Live resource consumer has no status')
       return result
     },
+    refreshMediaCredentials: () =>
+      calls.enqueue(async () => {
+        try {
+          await media.refreshCredentials()
+        } finally {
+          liveStatus.markAll()
+        }
+      }),
+    refreshModelCatalog: () =>
+      calls.enqueue(async () => {
+        const report = await broadcast('models', async ({ host }) => host.refreshModelCatalog?.())
+        if (report.ok) await publishAdapters()
+        return report
+      }),
     applyModelProfile: (next) =>
       calls.enqueue(async () => {
         const deployment = modelProfileDeployment(next)
@@ -722,6 +739,7 @@ export async function createCompositionHost(
           )
         )
           throw new HostError('E_SEAM_IMMUTABLE', 'non-model configuration requires restart')
+        const publishMedia = await media.prepare()
         modelProfile = next
         const report = await broadcast('models', (container) =>
           container.host.applyModelProfile(
@@ -735,7 +753,11 @@ export async function createCompositionHost(
             ),
           ),
         )
-        if (report.ok) await publishAdapters()
+        if (report.ok) {
+          publishMedia()
+          liveStatus.markAll()
+          await publishAdapters()
+        }
         return report
       }),
     extensionRows: {

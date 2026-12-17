@@ -27,6 +27,7 @@ import { webView } from '../view.js'
 import { renderWorkbench, unmountWorkbenchSoon } from '../workbench/dock.js'
 import { currentChats } from '../workspace-picker.js'
 import { isolationNoteKey } from './isolation-note.js'
+import { createSideQuestions, parseSideQuestion } from './side-question.js'
 
 /** Ends the progress of the session being opened, while one is. */
 let endSessionRead: (() => void) | undefined
@@ -48,6 +49,7 @@ export function composerSlashCommands({
   if (sessionId && composerCommands.get('goal')) commands.push('goal')
   if (sessions.some((row) => row.sessionId === sessionId && row.parent === undefined)) commands.push('refine')
   if (skills) commands.push('skill invoke')
+  if (sessionId) commands.push('btw')
   return commands
 }
 
@@ -89,6 +91,7 @@ export function createComposerController(
     AppSessionContext,
     | 'submissions'
     | 'beginNewDraft'
+    | 'client'
     | 'clientModules'
     | 'composerDraftKey'
     | 'composerRuntime'
@@ -145,6 +148,7 @@ export function createComposerController(
   >,
   runtimePlatform?: () => string | undefined,
 ) {
+  const side = createSideQuestions(context, renderControls)
   function renderControls(): void {
     const remoteOrigin = selectedRemoteOrigin()
     const workbench: WorkbenchContext = {
@@ -462,10 +466,10 @@ export function createComposerController(
                 const pending = context.sessionControls?.value.pending.find(
                   (candidate) => candidate.itemId === item.itemId,
                 )
-                // The first prompt reaches the inbox before turn/start and may precede its controls.
+                // An idle session's prompt reaches the inbox before turn/start and may precede its controls.
                 if (
-                  initialSubmissionPending &&
-                  !lastTurn &&
+                  context.submissions.sending &&
+                  !busy &&
                   index === 0 &&
                   (!pending || pending.kind === 'prompt')
                 )
@@ -549,6 +553,24 @@ export function createComposerController(
         t: context.t,
       }),
     }
+    const sideView = side.read()
+    if (sideView) composerView.side = sideView
+    if (parseSideQuestion(context.composerRuntime.getDraft()) !== undefined) {
+      const label = context.t('composer.side.send')
+      composerView.send = {
+        disabled:
+          inputDisabled ||
+          !context.configured ||
+          !context.selectedModelAvailable() ||
+          !!sideView?.busy ||
+          context.sessionPending ||
+          context.permissionChangePending ||
+          permissionUnknown,
+        label,
+        title: label,
+        mode: action.mode,
+      }
+    }
     if (context.draftingNew && !context.draftLoopAvailable()) composerView.send.disabled = true
     // A level the deployment refuses, or one an older Host cannot apply to the recipe, is not sent.
     if (context.draftingNew && !context.draftSessionRequest()) composerView.send.disabled = true
@@ -619,12 +641,19 @@ export function createComposerController(
 
   function handleComposerDraftChange(value: string): void {
     try {
-      sessionStorage.setItem(context.composerDraftKey, value)
+      if (parseSideQuestion(value) === undefined) sessionStorage.setItem(context.composerDraftKey, value)
+      else sessionStorage.removeItem(context.composerDraftKey)
     } catch {
       // The current draft stays in the composer and is retained in memory on a switch.
     }
     renderControls()
   }
 
-  return { renderControls, handleComposerWorkspace, handleComposerDraftChange }
+  return {
+    renderControls,
+    handleComposerWorkspace,
+    handleComposerDraftChange,
+    submitSideQuestion: side.submit,
+    closeSideQuestion: side.close,
+  }
 }

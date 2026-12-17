@@ -1,5 +1,6 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import {
+  deliveryDigest,
   type RequestMediaHeader,
   type RequestMediaManifestEntry,
   validateRequestMedia,
@@ -354,7 +355,7 @@ function buildSelected(
     const verified = verifiedImages.get(bytes)
     verifiedImages.delete(bytes)
     const reuse =
-      verified?.sha256 === (entry.deliverySha256 ?? entry.sha256) &&
+      verified?.sha256 === deliveryDigest(entry) &&
       verified.byteLength === bytes.length &&
       verified.mime === entry.mime
     let image: Readonly<{ bytes: Uint8Array; mime: ImageMime; width: number; height: number; pixels: number }>
@@ -392,7 +393,7 @@ function buildSelected(
       (image.width > limits.maxDimensionPerImage || image.height > limits.maxDimensionPerImage)
     )
       fail('DIMENSION_LIMIT', 'selected image exceeds dimension limit')
-    if (!reuse && sha256Hex(image.bytes) !== (entry.deliverySha256 ?? entry.sha256))
+    if (!reuse && sha256Hex(image.bytes) !== deliveryDigest(entry))
       fail('DIGEST_MISMATCH', 'selected artifact bytes do not match the persisted digest')
     if (image.mime !== entry.mime || image.width !== entry.width || image.height !== entry.height)
       fail('METADATA_MISMATCH', 'selected artifact MIME or dimensions do not match the manifest')

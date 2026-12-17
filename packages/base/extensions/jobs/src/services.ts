@@ -117,7 +117,7 @@ export function createJobsServices(jobs: ShellJobs): ServiceDef[] {
         const scope = owner(ctx)
         if (input.operation === 'open') {
           if (!ctx.sandbox?.openProcess) return { openRefused: 'sandbox-unavailable' }
-          const shell = input.shell ?? 'bash'
+          const shell = input.shell ?? (ctx.platform.shell === 'powershell' ? 'pwsh' : 'bash')
           if (shell !== 'bash' && shell !== 'zsh' && shell !== 'pwsh') throw new Error('invalid shell')
           try {
             const job = await jobs.openTerminal(
