@@ -602,7 +602,7 @@ describe('model picker', () => {
   it('explains why the trigger is locked while a reply is running', () => {
     const { trigger } = mountPicker({ disabled: true, disabledReason: '回复结束后可以切换模型' })
     expect(trigger.disabled).toBe(true)
-    expect(trigger.title).toBe('回复结束后可以切换模型')
+    expect(trigger.closest('[title]')).toBeNull()
     expect(trigger.closest('.agh-tooltip-anchor')?.getAttribute('aria-label')).toBe('回复结束后可以切换模型')
   })
 
