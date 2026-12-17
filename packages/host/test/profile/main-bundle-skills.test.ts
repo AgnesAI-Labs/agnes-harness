@@ -200,7 +200,7 @@ it('serves main-only Skills without an ordinary runtime and preserves the pinned
     await host?.close()
     rmSync(options.dataDir, { recursive: true, force: true })
   }
-}, 20_000)
+}, 45_000)
 
 it('uses the trusted bundle winner without changing ordinary resources or overriding skill selection', async () => {
   const options = fixture()

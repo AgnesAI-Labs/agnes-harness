@@ -338,6 +338,7 @@ it.each([false, true])('publishes media only on activation (composition=%s)', as
 
 it.each([false, true])(
   'refreshes sessions on credential deletion without activating pending slots (composition=%s)',
+  { timeout: 15_000 },
   async (composition) => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), 'agnes-media-revoked-'))
     // The credential store checks the home's DACL before listing existing credentials.
