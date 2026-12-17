@@ -140,7 +140,7 @@ export async function sidebar(page: Page) {
   const settings = page.locator('#settings')
   const toggle = page.locator('#sidebar-toggle[aria-expanded="false"]')
   await expect.poll(async () => (await settings.isVisible()) || (await toggle.isVisible())).toBe(true)
-  if (!(await settings.isVisible())) await toggle.click()
+  if (await toggle.isVisible()) await toggle.click()
   await expect(settings).toBeVisible()
 }
 
