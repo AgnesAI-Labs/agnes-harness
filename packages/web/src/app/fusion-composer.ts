@@ -24,6 +24,7 @@ import {
   isTurnBusy,
   leaveFusionOnLiveSession,
   liveRollbackChoices,
+  type PendingForkStage,
   pairRollbackChoices,
   plannerModel,
   previewFusion,
@@ -31,10 +32,13 @@ import {
   readLiveFusionHydration,
   readLockedFusionPair,
   resolveDefaultBasePreset,
+  settleForkedFusionStage,
+  stageForkedFusion,
   stageFusion,
   updateFusionOnLiveSession,
   updateSessionRowPreset,
   WEB_FUSION_MEMORY_KEY,
+  withConfirmedPair,
   writeFusionMemory,
 } from './fusion-selection.js'
 
@@ -115,6 +119,7 @@ export class FusionComposer {
   private restoreActive = false
   private previewSettled = false
   private pendingForkId: string | undefined
+  private pendingForkStage: PendingForkStage | undefined
   private preview: FusionPreview | undefined
   private model: AppSessionContext['knownSessionModel']
   private models: Context['runtimeModels'] | undefined
@@ -154,6 +159,7 @@ export class FusionComposer {
     this.liveSession = undefined
     this.livePendingToken = 0
     this.pendingForkId = undefined
+    this.pendingForkStage = undefined
     this.fallbackThinkingKey = undefined
     this.basePresetBySession.clear()
   }
@@ -165,11 +171,10 @@ export class FusionComposer {
 
   created(id: string, pair: FusionPair) {
     this.pendingForkId = undefined
+    this.pendingForkStage = undefined
     this.liveSession = { id, preset: FUSION_PRESET, pair, loading: false }
     this.model = plannerModel(pair)
-    this.preview = this.preview
-      ? { ...this.preview, selection: pair }
-      : { models: [pair.planner, pair.worker], distinctCanonicalCount: 2, selection: pair }
+    this.preview = withConfirmedPair(this.preview, pair)
     this.session = {
       id,
       loading: false,
@@ -183,6 +188,7 @@ export class FusionComposer {
     if (!this.isLocked(parentId, rows)) return
     if (this.liveSession?.id === parentId && this.liveSession.pair) {
       const { pair } = this.liveSession
+      this.pendingForkStage = stageForkedFusion(childId, pair, this.choices)
       this.liveSession = { id: childId, preset: FUSION_PRESET, pair, loading: false }
       this.session = {
         id: childId,
@@ -390,9 +396,7 @@ export class FusionComposer {
     this.choices = choices
     this.active = true
     this.model = plannerModel(pair)
-    this.preview = this.preview
-      ? { ...this.preview, selection: pair }
-      : { models: [pair.planner, pair.worker], distinctCanonicalCount: 2, selection: pair }
+    this.preview = withConfirmedPair(this.preview, pair)
     context.knownSessionModel = this.model
     if (effectiveFromSeq !== undefined) context.modelSelectionSeq = effectiveFromSeq
     context.initialModelPending = undefined
@@ -494,8 +498,23 @@ export class FusionComposer {
   }
 
   private syncLiveSession(context: Context, session: Session, isFusion: boolean, changed: () => void): void {
+    if (isFusion && this.pendingForkStage?.id === session.id) {
+      const pending = this.pendingForkStage
+      this.pendingForkStage = undefined
+      settleForkedFusionStage(
+        session,
+        pending,
+        () => this.liveSession?.id === session.id && context.current === session,
+        (pair, choices, seq) => {
+          this.commitLiveFusion(context, session.id, pair, choices, seq)
+          changed()
+        },
+        () => this.hydrateLiveFusion(context, session, changed),
+      )
+    }
     const row = context.sessionRows.find((entry) => entry.sessionId === session.id)
     if (this.liveSession?.id !== session.id) {
+      this.pendingForkStage = undefined
       this.livePendingToken = 0
       this.request?.abort()
       this.request = undefined
@@ -628,6 +647,7 @@ export class FusionComposer {
       this.key = key
       this.session = undefined
       this.pendingForkId = undefined
+      this.pendingForkStage = undefined
       this.previous = undefined
       const saved = readFusionMemory(this.persist)
       this.choices = saved?.choices ? { ...saved.choices } : {}

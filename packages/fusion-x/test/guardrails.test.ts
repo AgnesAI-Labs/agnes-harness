@@ -96,6 +96,96 @@ describe('Fusion role and model guards', () => {
     ])
   })
 
+  it('promotes or resets role cleanly when human-forking across standard <-> fusion-x hot-switch boundaries', async () => {
+    // (a) standard Turn 1 (selection === null) -> hot-switch fusion-x -> human-fork Turn 1 => role: 'main', isChild: false
+    const intoFusion = harness()
+    intoFusion.append('session/start', { preset: 'standard' })
+    intoFusion.append('user/message', {
+      kind: 'prompt',
+      content: [{ type: 'image', mimeType: 'image/png', data: 'img' }],
+    })
+    intoFusion.append('turn/end', { turn: 1 })
+    expect(intoFusion.state()).toMatchObject({
+      role: 'none',
+      isChild: false,
+      selection: null,
+      sessionHasImages: true,
+    })
+
+    intoFusion.append('session/start', { preset: 'fusion-x', parent: { key: 'parent-std', boundarySeq: 3 } })
+    // Even if a hook inspected state before human-fork, it must not permanently poison childSessions.
+    expect(await intoFusion.context()).toMatchObject({ sections: [{ id: 'fusion-x:worker' }] })
+    intoFusion.append('x/core/human-fork', {}, { origin: 'system', trust: 'trusted' })
+    expect(intoFusion.state()).toMatchObject({
+      role: 'main',
+      isChild: false,
+      selection: null,
+      sessionHasImages: true,
+    })
+    await intoFusion.hook('session_start', { ...newSession, reason: 'resume' })
+    expect(intoFusion.state()).toMatchObject({ role: 'main', isChild: false, selection })
+    expect(await intoFusion.context()).toMatchObject({ sections: [{ id: 'fusion-x:protocol' }] })
+    expect(await intoFusion.call('subagent_fork', {})).toMatchObject({ allow: false })
+    expect(intoFusion.allowlists).toEqual([[selection.planner.selector, selection.worker.selector]])
+
+    // (b) fusion-x Turn 1 -> hot-switch standard -> human-fork Turn 1 => role: 'none', isChild: false, clean non-Fusion state
+    const intoStandard = harness({ thresholds: { phaseDownshiftSteps: 1, preDeliveryMinSteps: 2 } })
+    await intoStandard.start()
+    intoStandard.append('user/message', {
+      kind: 'prompt',
+      content: [{ type: 'image', mimeType: 'image/png', data: 'img' }],
+    })
+    await intoStandard.tier('planner', 'xhigh')
+    const spawnArgs = { model: selection.worker.selector, isolation: 'shared' }
+    expect(await intoStandard.call('subagent_spawn', spawnArgs)).toEqual({ allow: true })
+    intoStandard.deliver()
+    intoStandard.assistant()
+    await intoStandard.result('subagent_spawn', ok, spawnArgs)
+    intoStandard.closeStep()
+    await intoStandard.mechanicalStep()
+    intoStandard.deliver()
+    await intoStandard.mechanicalStep()
+    await intoStandard.tier('planner', 'low')
+    expect(await intoStandard.hook('turn_stopping', completed)).toEqual({
+      action: 'continue',
+      note: DELIVERY_NOTE,
+    })
+    expect(intoStandard.state()).toMatchObject({
+      role: 'main',
+      fileModified: true,
+      modifiedStepCount: 2,
+      subagentSpawnCount: 1,
+      deliveryChecked: true,
+      highSpawnNotified: true,
+      sessionHasImages: true,
+    })
+
+    intoStandard.append('session/start', {
+      preset: 'standard',
+      parent: { key: 'parent-fusion', boundarySeq: 20 },
+    })
+    intoStandard.append('x/core/human-fork', {}, { origin: 'system', trust: 'trusted' })
+    expect(intoStandard.state()).toMatchObject({
+      role: 'none',
+      isChild: false,
+      selection: null,
+      selectionError: null,
+      currentTier: 'planner',
+      thinking: null,
+      visibleNudges: [],
+      downshiftCount: 0,
+      highSpawnNotified: false,
+      activeNudge: null,
+      deliveryChecked: false,
+      fileModified: false,
+      modifiedStepCount: 0,
+      subagentSpawnCount: 0,
+      sessionHasImages: true,
+    })
+    expect(await intoStandard.context()).toEqual({})
+    expect(await intoStandard.call('subagent_fork', {})).toEqual({ allow: true })
+  })
+
   it('locks staged selection, self-heals the allowlist, and rejects fork and incompatible spawn thinking', async () => {
     const session = harness()
     await session.start()
@@ -1279,21 +1369,34 @@ describe('Fusion mid-session re-entry, image tracking and live staging', () => {
     expect(await h.beforeStep()).toEqual({})
   })
 
-  it('clears visibleNudges, downshiftCount, and highSpawnNotified across a Fusion -> standard -> Fusion roundtrip', async () => {
-    const session = harness({ thresholds: { phaseDownshiftSteps: 1 } })
+  it('clears visibleNudges, delivery/spawn counters, and highSpawnNotified across a Fusion -> standard -> Fusion roundtrip', async () => {
+    const session = harness({ thresholds: { phaseDownshiftSteps: 1, preDeliveryMinSteps: 3 } })
     await session.start()
     await session.tier('planner', 'xhigh')
     const spawnArgs = { model: selection.worker.selector, isolation: 'shared' }
     expect(await session.call('subagent_spawn', spawnArgs)).toEqual({ allow: true })
     session.deliver()
+    session.assistant()
+    await session.result('subagent_spawn', ok, spawnArgs)
+    session.closeStep()
     await session.mechanicalStep()
     session.deliver()
     await session.mechanicalStep()
     session.deliver()
+    await session.mechanicalStep()
+    await session.tier('planner', 'low')
+    expect(await session.hook('turn_stopping', completed)).toEqual({
+      action: 'continue',
+      note: DELIVERY_NOTE,
+    })
     expect(session.state()).toMatchObject({
       role: 'main',
       downshiftCount: 2,
       highSpawnNotified: true,
+      fileModified: true,
+      modifiedStepCount: 3,
+      subagentSpawnCount: 1,
+      deliveryChecked: true,
     })
     expect(session.state().visibleNudges).toHaveLength(3)
     expect((await session.context()).sections?.map(({ id }) => id)).toEqual([
@@ -1311,6 +1414,10 @@ describe('Fusion mid-session re-entry, image tracking and live staging', () => {
       visibleNudges: [],
       downshiftCount: 0,
       highSpawnNotified: false,
+      deliveryChecked: false,
+      fileModified: false,
+      modifiedStepCount: 0,
+      subagentSpawnCount: 0,
     })
     const idleSwitch = {
       seq: 999,
@@ -1336,6 +1443,13 @@ describe('Fusion mid-session re-entry, image tracking and live staging', () => {
     ).toBe(reentered)
     expect(await session.beforeStep()).toEqual({})
     expect((await session.context()).sections?.map(({ id }) => id)).toEqual(['fusion-x:protocol'])
+
+    // Pure read-only turn after re-entering Fusion with lowered thinking must NOT trigger DELIVERY_NOTE.
+    await session.tier('planner', 'low')
+    session.assistant()
+    await session.result('read', ok)
+    session.closeStep()
+    expect(await session.hook('turn_stopping', completed)).toEqual({ action: 'stop' })
 
     const beforeRoundtripWork = session.nudges().length
     await session.tier('planner', 'xhigh')

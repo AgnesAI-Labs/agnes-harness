@@ -13,10 +13,12 @@ import {
   rememberFusionBasePreset,
   resolveFusionBasePreset,
   rollbackChoicesFromCurrent,
+  rollbackFailedFusionEntry,
   rollbackStagedFusion,
   setFusionChoices,
   setFusionEnabled,
   stageFusionSelection,
+  syncFusionPrimaryModel,
 } from './fusion-session.js'
 import { tt } from './locale-extended.js'
 
@@ -157,9 +159,11 @@ async function enable(app: TuiApp, args: readonly string[]): Promise<SlashResult
       thinking: planner.defaultThinking,
     })
   } catch (error) {
-    await rollbackStagedFusion(app, app.session.id, rollbackChoices)
+    if (active) await rollbackStagedFusion(app, app.session.id, rollbackChoices)
+    else await rollbackFailedFusionEntry(app, app.session.id)
     throw error
   }
+  syncFusionPrimaryModel(app, planner)
   if (active) app.statusBar?.setPreset(FUSION_PRESET)
   if (choice !== 'current') setFusionChoices(app, choice)
   setFusionEnabled(app, true)
@@ -220,6 +224,7 @@ async function models(app: TuiApp, args: readonly string[]): Promise<SlashResult
       await rollbackStagedFusion(app, app.session.id, rollbackChoices)
       throw error
     }
+    syncFusionPrimaryModel(app, planner)
     rendered = {
       ...preview,
       resolvedSelection: staged.resolvedSelection,

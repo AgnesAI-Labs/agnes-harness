@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { TuiApp } from '../src/app.js'
 import { runSlash } from '../src/commands.js'
 import { FUSION_EXTENSION, type FusionPreview, type FusionSelection } from '../src/fusion-session.js'
+import { ModelChooser } from '../src/model-chooser.js'
 
 type CallParams = {
   service?: string
@@ -88,7 +89,20 @@ function makeHarness(
     events.push('session:new')
     return created
   })
-  const client = { call, session: { new: newSession } }
+  const apis = vi.fn(async () => ({
+    profile: {
+      models: [
+        {
+          route: 'anthropic',
+          id: 'claude-opus-4-6',
+          reasoning: true,
+          thinkingLevels: ['low', 'medium', 'high'],
+        },
+        { route: 'openai', id: 'gpt-5-mini', reasoning: true, thinkingLevels: ['low', 'medium'] },
+      ],
+    },
+  }))
+  const client = { call, apis, session: { new: newSession } }
   const activeState = { preset: input.active === true ? 'fusion-x' : (input.preset ?? 'standard') }
   const childModels = [
     { id: resolved.planner.selector, enabled: true, reasons: [] },
@@ -112,6 +126,7 @@ function makeHarness(
     setPreset: vi.fn((name: string) => {
       events.push(`statusBar:setPreset:${name}`)
     }),
+    setNotice: vi.fn(),
   }
   const session = { id: 'cur', client, capabilities, setPreset, setModel }
   const app = {
@@ -119,11 +134,19 @@ function makeHarness(
     locale: input.locale ?? 'en',
     profile: 'default',
     refuseSwitch: () => false,
+    showError: vi.fn(),
+    renderer: { requestRender: vi.fn() },
     o: {},
     session,
     statusBar,
-    currentPrimaryModel: () => undefined,
+    currentPrimaryModel: (): { route: string; id: string; thinking: string } | undefined =>
+      app.models.current,
   } as unknown as TuiApp
+  ;(app as { models: ModelChooser }).models = new ModelChooser(
+    app,
+    () => false,
+    () => false,
+  )
   return {
     app,
     call,
@@ -323,16 +346,63 @@ describe('/fusion command', () => {
       },
     })
 
-    // Entering Fusion when setPreset succeeds and setModel throws updates statusBar and clears staged state.
+    // Syncs app.models.current on /fusion on and /fusion models so Shift+Tab cycles Planner thinking instead of a stale pre-switch model.
+    const shiftTabHarness = makeHarness()
+    shiftTabHarness.app.models.current = { route: 'openai', id: 'gpt-5-mini', thinking: 'medium' }
+    await runSlash(shiftTabHarness.app, '/fusion on')
+    expect(shiftTabHarness.app.models.current).toEqual({
+      route: 'anthropic',
+      id: 'claude-opus-4-6',
+      thinking: 'high',
+    })
+    shiftTabHarness.setModel.mockClear()
+    shiftTabHarness.app.models.cycleThinking()
+    await vi.waitFor(() =>
+      expect(shiftTabHarness.setModel).toHaveBeenCalledWith(
+        expect.objectContaining({ slot: 'primary', route: 'anthropic', model: 'claude-opus-4-6' }),
+      ),
+    )
+    shiftTabHarness.app.models.current = { route: 'openai', id: 'gpt-5-mini', thinking: 'medium' }
+    await runSlash(shiftTabHarness.app, '/fusion models auto')
+    expect(shiftTabHarness.app.models.current).toEqual({
+      route: 'anthropic',
+      id: 'claude-opus-4-6',
+      thinking: 'high',
+    })
+
+    // Entering Fusion when setPreset succeeds and setModel throws rolls back setPreset(basePreset) before clearing staged state.
     const enteringFail = makeHarness({ preset: 'code' })
     enteringFail.setModel.mockRejectedValueOnce(new Error('initial planner rejected'))
     await expect(runSlash(enteringFail.app, '/fusion on')).rejects.toThrow('initial planner rejected')
+    expect(enteringFail.activeState.preset).toBe('code')
     expect(enteringFail.events).toEqual([
       'service:fusion.previewSelection',
       'service:fusion.stageSelection',
       'session:setPreset:fusion-x',
       'statusBar:setPreset:fusion-x',
+      'session:setPreset:code',
+      'statusBar:setPreset:code',
       'service:fusion.stageSelection:clear',
+    ])
+
+    // If rolling back setPreset(basePreset) also fails, keep statusBar on fusion-x and keep staged selection for before_step self-heal.
+    const unrecoverableRollback = makeHarness({ preset: 'code' })
+    unrecoverableRollback.setModel.mockRejectedValueOnce(new Error('initial planner rejected'))
+    unrecoverableRollback.setPreset.mockImplementation(async (name: string) => {
+      unrecoverableRollback.events.push(`session:setPreset:${name}`)
+      if (name !== 'fusion-x') throw new Error('rollback preset rejected')
+      unrecoverableRollback.activeState.preset = name
+      return { effectiveFromSeq: 5 }
+    })
+    await expect(runSlash(unrecoverableRollback.app, '/fusion on')).rejects.toThrow(
+      'initial planner rejected',
+    )
+    expect(unrecoverableRollback.events).toEqual([
+      'service:fusion.previewSelection',
+      'service:fusion.stageSelection',
+      'session:setPreset:fusion-x',
+      'statusBar:setPreset:fusion-x',
+      'session:setPreset:code',
     ])
   })
 
@@ -422,15 +492,42 @@ describe('/fusion command', () => {
       input: { sessionKey: 'cur', clear: true },
     })
 
-    // Entering /preset fusion-x when setModel fails updates statusBar and clears staged state.
+    // Entering /preset fusion-x syncs app.models.current; when setModel fails, rolls back setPreset(basePreset) before clearing staged state.
+    h.app.models.current = { route: 'openai', id: 'gpt-5-mini', thinking: '' }
+    await runSlash(h.app, '/preset fusion-x')
+    expect(h.app.models.current).toEqual({
+      route: 'anthropic',
+      id: 'claude-opus-4-6',
+      thinking: 'high',
+    })
+
     const modelFail = makeHarness()
     modelFail.setModel.mockRejectedValueOnce(new Error('switch planner failed'))
     await expect(runSlash(modelFail.app, '/preset fusion-x')).rejects.toThrow('switch planner failed')
+    expect(modelFail.activeState.preset).toBe('standard')
     expect(modelFail.events).toEqual([
       'service:fusion.stageSelection',
       'session:setPreset:fusion-x',
       'statusBar:setPreset:fusion-x',
+      'session:setPreset:standard',
+      'statusBar:setPreset:standard',
       'service:fusion.stageSelection:clear',
+    ])
+
+    const stickyStageFail = makeHarness({ preset: 'code' })
+    stickyStageFail.setModel.mockRejectedValueOnce(new Error('switch planner failed'))
+    stickyStageFail.setPreset.mockImplementation(async (name: string) => {
+      stickyStageFail.events.push(`session:setPreset:${name}`)
+      if (name !== 'fusion-x') throw new Error('rollback preset failed')
+      stickyStageFail.activeState.preset = name
+      return { effectiveFromSeq: 5 }
+    })
+    await expect(runSlash(stickyStageFail.app, '/preset fusion-x')).rejects.toThrow('switch planner failed')
+    expect(stickyStageFail.events).toEqual([
+      'service:fusion.stageSelection',
+      'session:setPreset:fusion-x',
+      'statusBar:setPreset:fusion-x',
+      'session:setPreset:code',
     ])
   })
 

@@ -131,6 +131,12 @@ function selection(value: unknown, choices: FusionChoices): FusionPair | undefin
   return { planner, worker, mode: { planner: mode.planner, worker: mode.worker } }
 }
 
+export function withConfirmedPair(preview: FusionPreview | undefined, pair: FusionPair): FusionPreview {
+  return preview
+    ? { ...preview, selection: pair }
+    : { models: [pair.planner, pair.worker], distinctCanonicalCount: 2, selection: pair }
+}
+
 export function plannerModel({ planner }: FusionPair): KnownSessionModel {
   return {
     route: planner.route,
@@ -232,13 +238,22 @@ export function targetFromSelector(selector: string, defaultThinking: ThinkingLe
   return { selector, canonicalId: model, route, model, defaultThinking }
 }
 
+function rollbackThinking(target: Target, fallbackChoice: string | undefined): string | undefined {
+  if (target.defaultThinking) return target.defaultThinking
+  if (fallbackChoice?.trim().toLowerCase() === 'default' || (target.supportedThinking?.length ?? 0) > 0)
+    return 'default'
+  return undefined
+}
+
 export function pairRollbackChoices(pair: FusionPair | undefined, fallback: FusionChoices): FusionChoices {
   if (!pair) return fallback
+  const plannerThinking = rollbackThinking(pair.planner, fallback.plannerThinking)
+  const workerThinking = rollbackThinking(pair.worker, fallback.workerThinking)
   return {
     planner: pair.planner.selector,
     worker: pair.worker.selector,
-    ...(pair.planner.defaultThinking ? { plannerThinking: pair.planner.defaultThinking } : {}),
-    ...(pair.worker.defaultThinking ? { workerThinking: pair.worker.defaultThinking } : {}),
+    ...(plannerThinking ? { plannerThinking } : {}),
+    ...(workerThinking ? { workerThinking } : {}),
   }
 }
 
@@ -509,6 +524,56 @@ export async function updateFusionOnLiveSession(
   return { pair, choices: effectiveChoices, effectiveFromSeq: applied.effectiveFromSeq }
 }
 
+export type PendingForkStage = {
+  readonly id: string
+  readonly choices: FusionChoices
+  readonly staged: Promise<FusionPair>
+}
+
+export function stageForkedFusion(
+  childId: string,
+  pair: FusionPair,
+  choices: FusionChoices,
+): PendingForkStage {
+  const staged = stageFusion(childId, pairRollbackChoices(pair, choices), { activateNow: true })
+  staged.catch(() => undefined)
+  return { id: childId, choices: { ...choices }, staged }
+}
+
+export async function applyForkedFusionStage(
+  session: Session,
+  pending: PendingForkStage,
+  stillCurrent: () => boolean,
+): Promise<{ pair: FusionPair; choices: FusionChoices; effectiveFromSeq: number } | undefined> {
+  const pair = await pending.staged
+  if (!stillCurrent()) return undefined
+  const applied = await session.setModel({
+    slot: 'primary',
+    route: pair.planner.route,
+    model: pair.planner.model,
+    thinking: pair.planner.defaultThinking,
+  })
+  if (!stillCurrent()) return undefined
+  return { pair, choices: pending.choices, effectiveFromSeq: applied.effectiveFromSeq }
+}
+
+export function settleForkedFusionStage(
+  session: Session,
+  pending: PendingForkStage,
+  stillCurrent: () => boolean,
+  onApplied: (pair: FusionPair, choices: FusionChoices, effectiveFromSeq: number) => void,
+  onFailed: () => void,
+): void {
+  void applyForkedFusionStage(session, pending, stillCurrent).then(
+    (applied) => {
+      if (applied) onApplied(applied.pair, applied.choices, applied.effectiveFromSeq)
+    },
+    () => {
+      if (stillCurrent()) onFailed()
+    },
+  )
+}
+
 export async function leaveFusionOnLiveSession(
   session: Session,
   targetPreset: string,
@@ -519,17 +584,24 @@ export async function leaveFusionOnLiveSession(
 ): Promise<{ effectiveFromSeq: number } | undefined> {
   let presetSwitched = false
   try {
-    await clearFusion(session.id)
+    await session.setPreset(targetPreset)
+    presetSwitched = true
+    await clearFusion(session.id).catch(() => undefined)
     if (!stillCurrent()) return undefined
+    let applied: Awaited<ReturnType<Session['setModel']>>
     try {
-      await session.setPreset(targetPreset)
-      presetSwitched = true
+      applied = await session.setModel({ slot: 'primary', route: option.route, model: option.id })
     } catch (error) {
-      void stageFusion(session.id, rollback, { activateNow: true }).catch(() => undefined)
+      const rolledBack = await session.setPreset(FUSION_PRESET).then(
+        () => true,
+        () => false,
+      )
+      if (rolledBack) {
+        presetSwitched = false
+        await stageFusion(session.id, rollback, { activateNow: true }).catch(() => undefined)
+      }
       throw error
     }
-    if (!stillCurrent()) return undefined
-    const applied = await session.setModel({ slot: 'primary', route: option.route, model: option.id })
     if (!stillCurrent()) return undefined
     return { effectiveFromSeq: applied.effectiveFromSeq }
   } catch (error) {

@@ -1,6 +1,6 @@
 {
   "name": "@agnes/fusion-x",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "description": "Fusion pairs a Planner and a Worker for one session.",
   "type": "module",
   "license": "Apache-2.0",
