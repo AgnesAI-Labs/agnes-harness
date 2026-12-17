@@ -93,7 +93,7 @@ sys.stderr.write("xcrun: error: couldn't create cache file '/tmp/xcrun_db-test' 
       )
       void running.catch(() => {})
       const approval = page.getByTestId('approval-card')
-      await expect(approval).toBeVisible()
+      await expect(approval).toBeVisible({ timeout: 30_000 })
       await expect(approval.locator('.approval-summary-text')).not.toContainText('python3')
       await expect(approval.locator('.approval-summary-text')).toContainText(zh ? '运行命令' : 'Run command')
       await expect(

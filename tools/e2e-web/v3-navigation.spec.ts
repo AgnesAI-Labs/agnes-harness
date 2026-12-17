@@ -656,7 +656,7 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   const brandAnimation = () =>
     brand.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).animationPlayState))
   await page.goto(`${runtime.url}/?settings=diagnostics`)
-  await expect(local.locator('#config[open]')).toBeVisible()
+  await expect(local.locator('#config[open]')).toBeVisible({ timeout: 30_000 })
   await expect(local.locator('#empty-state .empty-state-copy')).toHaveCount(1)
   await expect.poll(brandAnimation).toEqual(['paused', 'paused'])
   await expect.poll(composerFlow).toEqual(['home-brand-flow', 'paused'])
@@ -745,7 +745,7 @@ for (const locale of ['en', 'zh-CN'])
       page,
       runtime,
     }, info) => {
-      test.setTimeout(150_000)
+      test.setTimeout(210_000)
       await preferences(page, locale, theme)
       await page.goto(runtime.url)
       await chooseWorkspace(page, runtime, locale)

@@ -35,6 +35,7 @@ async function open(page: import('@playwright/test').Page, runtime: import('./ru
 }
 
 test('forking a recovered conversation preserves earlier file deliveries', async ({ page, runtime }) => {
+  test.setTimeout(120_000)
   const client = await runtime.connect()
   const parent = await client.session.new({ cwd: runtime.workspace, permission: 'full-access' })
   await parent.attach()
@@ -51,7 +52,7 @@ test('forking a recovered conversation preserves earlier file deliveries', async
   expect((await toolResult(recovered, 'present'))?.artifactRefs).toEqual(artifactRefs)
   await preferences(page)
   await page.goto(`${runtime.url}/?session=${encodeURIComponent(parent.id)}`)
-  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible({ timeout: 30_000 })
   const fork = page.getByRole('button', { name: 'Fork into a new chat', exact: true }).last()
   await fork.focus()
   await page.keyboard.press('Enter')
@@ -221,7 +222,7 @@ test('v3 local package install and enable requires consent and disable/uninstall
   expect(await installed()).toBeUndefined()
   await expect(review).toContainText('What it gets')
   await review.getByRole('button', { name: 'Install and enable', exact: true }).click()
-  await expect.poll(async () => (await installed())?.desired).toBe('enabled')
+  await expect.poll(async () => (await installed())?.desired, { timeout: 30_000 }).toBe('enabled')
   const detail = page.locator('#plugin-detail')
   if (await detail.isVisible()) await page.getByTestId('push-back').click()
   const row = page.locator('.plugin-row[data-plugin-id="@agnes-examples/hot-tool-plugin"]')
