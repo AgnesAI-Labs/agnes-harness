@@ -9,6 +9,7 @@ import { type PackageOperationReceipt, publicErrorContract } from '@agnes/protoc
 import { createClient, memoryJournal, unixTransport } from '@agnes/sdk'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { workerStderrEvidence } from '../../daemon/src/supervisor/runtime-log.js'
+import { sourceTranspileCache } from '../../daemon/test/source-transpile-cache.js'
 import { answersFor, PICK_LS, PICK_RESPOND } from './helpers/fake-jev.js'
 import { marketEndpoint } from './helpers/market-endpoint.js'
 import { rpcDiagnostics } from './helpers/rpc-diagnostics.js'
@@ -110,6 +111,7 @@ describe('the Jev loop installed from the Market into a real daemon', () => {
       join(root, 'profiles', PROFILE, 'profile.yaml'),
       JSON.stringify({
         name: PROFILE,
+        cacheDir: sourceTranspileCache(),
         computerUse: { enabled: false },
         // The first request that needs the shared worker boots it, and assembling its Host takes
         // about 15 s on an idle machine; the 30 s default fails on a loaded or swapping one.
