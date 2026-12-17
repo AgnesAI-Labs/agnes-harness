@@ -1,7 +1,7 @@
 import { type Enforcement, type OpContext, readPreset } from '@agnes/core'
 import { actor, fakeProvider, openSession, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it } from 'vitest'
-import { platformText, sandboxText } from '../src/extensions/code-mode/prompts.js'
+import { harnessFacts, platformText, sandboxText } from '../src/extensions/code-mode/prompts.js'
 import { createPromptOperation, loadPreset, loadPrompt, operations, PROMPT_SECTIONS } from '../src/index.js'
 
 const platform = {
@@ -464,6 +464,11 @@ describe('the prompt operation under the minimal-harness switch', () => {
     expect(platformText('linux', 'x64', '6.8.0')).toBe('Linux 6.8.0, x64')
     expect(platformText('darwin', 'arm64', '27.2.0')).toBe('macOS (Darwin 27.2.0), arm64')
     expect(platformText('freebsd', 'x64')).toBe('freebsd, x64')
+  })
+  it('adds the release the platform adapter reports to the platform line', () => {
+    const withRelease = { adapters: { platform: { ...platform, release: () => '27.2.0' } } }
+    expect(harnessFacts(ctxFor({}), withRelease).platform).toBe('macOS (Darwin 27.2.0), arm64')
+    expect(harnessFacts(ctxFor({}), deps).platform).toBe('macOS (Darwin), arm64')
   })
   it('states what confines the session in one line', () => {
     const enforced = { level: 'full', scope: ['file', 'network'] }

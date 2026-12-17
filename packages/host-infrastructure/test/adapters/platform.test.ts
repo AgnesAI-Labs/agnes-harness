@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { release as osRelease, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { CAPABILITY_IDS, createPlatform } from '../../src/adapters/platform.js'
@@ -188,5 +188,13 @@ describe('platform backends', () => {
     } finally {
       kill.mockRestore()
     }
+  })
+})
+
+describe('platform release', () => {
+  it('reports the operating system release beside the snapshot, which stays as it was', () => {
+    const backend = createPosixPlatform()
+    expect(backend.release?.()).toBe(osRelease())
+    expect(Object.keys(backend.snapshot()).sort()).toEqual(['arch', 'capabilities', 'os'])
   })
 })

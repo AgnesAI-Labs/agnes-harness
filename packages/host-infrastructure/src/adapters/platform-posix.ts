@@ -1,4 +1,5 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
+import { release } from 'node:os'
 import { join } from 'node:path'
 import type { Enforcement, PlatformSeam } from '@agnes/core'
 import type { PlatformSnapshot } from '@agnes/host-common/profile/types'
@@ -31,6 +32,8 @@ export type PlatformBackend = Omit<PlatformSeam, 'capability'> & {
   readonly os: 'darwin' | 'linux' | 'win32'
   capability(id: string): CapabilityLevel
   snapshot(): PlatformSnapshot
+  /** The operating system release, e.g. `6.8.0-45-generic`. Kept out of the snapshot, which is hashed. */
+  release?(): string
   probe(opts?: { root?: string }): Promise<void>
   /** Records the sandbox seam's actual full-boundary probe, never an executable-presence guess. */
   recordSandboxBackend(report: SandboxBackendReport): void
@@ -115,6 +118,7 @@ export function createPosixPlatform(): PlatformBackend {
       arch: process.arch,
       capabilities: Object.fromEntries(CAPABILITY_IDS.map((id) => [id, caps[id].level])),
     }),
+    release: () => release(),
     sandboxProbed: () => sandboxProbed,
     recordSandboxBackend(report) {
       sandboxProbed = true

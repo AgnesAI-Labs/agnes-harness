@@ -25,6 +25,8 @@ export type PromptDeps = {
     platform: {
       shell(): string
       snapshot(): { os: string; arch: string }
+      /** The operating system release, when the adapter reports one. */
+      release?(): string
       capability(id: string): { level: string }
     }
   }
@@ -117,15 +119,11 @@ export function sandboxText(input: {
 
 /** The session facts this package knows: where it works, on what system, under what confinement. */
 export function harnessFacts(ctx: OpContext, deps: PromptDeps): Record<string, string> {
-  const { os, arch, release } = deps.adapters.platform.snapshot() as {
-    os: string
-    arch: string
-    release?: string
-  }
+  const { os, arch } = deps.adapters.platform.snapshot()
   const policy = ctx.preset.approval.policy
   return {
     workspace: ctx.session.d.cwd,
-    platform: platformText(os, arch, release),
+    platform: platformText(os, arch, deps.adapters.platform.release?.()),
     sandbox: sandboxText({
       // The session's own sandbox answer, read now: one Host serves sessions under different boundaries.
       enforcement: ctx.session.d.runtime.enforcement(),

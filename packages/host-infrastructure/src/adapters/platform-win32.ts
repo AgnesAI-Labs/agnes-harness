@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { release } from 'node:os'
 import { assertCapabilityId, CAPABILITY_IDS, type PlatformBackend, unprobed } from './platform-posix.js'
 
 export function createWin32Platform(): PlatformBackend {
@@ -25,6 +26,7 @@ export function createWin32Platform(): PlatformBackend {
       arch: process.arch,
       capabilities: Object.fromEntries(CAPABILITY_IDS.map((id) => [id, caps[id].level])),
     }),
+    release: () => release(),
     sandboxProbed: () => sandboxProbed,
     recordSandboxBackend() {
       sandboxProbed = true
