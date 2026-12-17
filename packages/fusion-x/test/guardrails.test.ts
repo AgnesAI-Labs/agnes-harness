@@ -823,4 +823,54 @@ describe('B1–B6 guardrails', () => {
     expect(await session.call('edit', {})).toEqual({ allow: true })
     expect(session.nudges()).toEqual([])
   })
+
+  it('preserves boundary-point Planner tier across human-fork when parent later switched to Worker', async () => {
+    const session = harness()
+    await session.start()
+    expect(session.state()).toMatchObject({
+      role: 'main',
+      currentTier: 'planner',
+      thinking: 'high',
+      pendingForkSync: false,
+    })
+
+    // Parent session later switched to Worker after the fork boundary, so forkInto stamps a
+    // `reason: 'fork-origin'` model-switch carrying Worker onto the forked child ledger.
+    const workerSnapshot = {
+      route: selection.worker.route,
+      model: selection.worker.model,
+      ...(selection.worker.defaultThinking ? { thinking: selection.worker.defaultThinking } : {}),
+    }
+    session.setCurrent(workerSnapshot)
+    session.append('session/start', {
+      preset: 'fusion-x',
+      fork: { parentSessionKey: 'parent-session', boundarySeq: 2 },
+    })
+    session.append('x/core/human-fork', { parentSessionKey: 'parent-session', boundarySeq: 2 })
+    session.append('x/core/model-switch', {
+      slot: 'primary',
+      from: { route: selection.planner.route, model: selection.planner.model, thinking: 'high' },
+      to: workerSnapshot,
+      reason: 'fork-origin',
+    })
+    expect(session.state()).toMatchObject({
+      role: 'main',
+      currentTier: 'planner',
+      thinking: 'high',
+      pendingForkSync: true,
+    })
+
+    await session.hook('session_start', { reason: 'new', preset: 'fusion-x', cwd: '/fixture' })
+    expect(session.model.current()).toEqual({
+      route: selection.planner.route,
+      model: selection.planner.model,
+      thinking: 'high',
+    })
+    expect(session.state()).toMatchObject({
+      role: 'main',
+      currentTier: 'planner',
+      thinking: 'high',
+      pendingForkSync: false,
+    })
+  })
 })

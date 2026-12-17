@@ -1110,7 +1110,7 @@ function syncDraftPermission(): void {
 }
 async function refreshSessionCatalog(): Promise<void> {
   // Only the new-session composer consumes these admin catalogs.
-  if (!draftingNew || homeNavigation.getSnapshot() || !pageVisible()) return
+  if (!draftingNew || firstRun.active || homeNavigation.getSnapshot() || !pageVisible()) return
   const generation = ++sessionCatalogGeneration
   loopCatalogPending = !newSessionCatalog
   renderControls()

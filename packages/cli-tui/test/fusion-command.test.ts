@@ -95,7 +95,9 @@ function makeHarness(input: { locale?: string; active?: boolean; preview?: Fusio
     childModels: activeState.active ? childModels : [],
   }))
   const setModel = vi.fn(async () => ({ effectiveFromSeq: 7 }))
-  const session = { id: 'cur', client, capabilities, setModel }
+  const setPreset = vi.fn(async () => ({ effectiveFromSeq: 8 }))
+  const statusBar = { setPreset: vi.fn() }
+  const session = { id: 'cur', client, capabilities, setModel, setPreset }
   const app = {
     cwd: '/w/a',
     locale: input.locale ?? 'en',
@@ -103,9 +105,23 @@ function makeHarness(input: { locale?: string; active?: boolean; preview?: Fusio
     refuseSwitch: () => false,
     o: {},
     session,
+    statusBar,
     currentPrimaryModel: () => undefined,
   } as unknown as TuiApp
-  return { app, call, newSession, created, events, capabilities, activeState, resolved, preview, setModel }
+  return {
+    app,
+    call,
+    newSession,
+    created,
+    events,
+    capabilities,
+    activeState,
+    resolved,
+    preview,
+    setModel,
+    setPreset,
+    statusBar,
+  }
 }
 
 const stageCalls = (call: ReturnType<typeof vi.fn>) =>
@@ -209,9 +225,12 @@ describe('/fusion command', () => {
     expect(status.text).toContain(
       'Current session: Fusion (Planner anthropic/claude-opus-4-6 · Worker openai/gpt-5-mini)',
     )
-    for (const line of ['/fusion models auto', '/fusion on']) {
+    for (const line of ['/fusion models auto', '/fusion on', '/preset standard']) {
       expect((await runSlash(h.app, line)).text).toContain('selection is locked')
     }
+    expect(h.setPreset).not.toHaveBeenCalled()
+    expect((await runSlash(h.app, '/preset fusion-x')).text).toBe('preset fusion-x from seq 8')
+    expect(h.setPreset).toHaveBeenCalledWith('fusion-x')
     expect((await runSlash(h.app, '/fusion models')).text).toContain('Preview: Planner')
     expect(h.events.filter((event) => event === 'service:fusion.stageSelection')).toEqual([])
   })

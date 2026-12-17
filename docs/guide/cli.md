@@ -51,7 +51,7 @@ The main session can read the `subagent-coordination` Skill when planning comple
 
 Connect at least two distinct tool-capable chat models. Multiple routes to the same model count once. Aggregators count only the account model and explicitly configured `extraCandidateModels`. Auto uses a bundled ranking snapshot and available price or tier information, not a live price quote.
 
-In the terminal, use `/fusion status`, `/fusion on` or `/fusion off` for future conversations. Choose `/fusion models auto` or `/fusion models ROUTE/MODEL ROUTE/MODEL` (Planner first), then `/new`. In the Web composer, open the model menu and select **Fusion** to accept the proposed pair. Use the arrow on the Fusion row to choose Auto or a model for each role in the same menu. Select an ordinary model to leave Fusion before sending. The pair is locked when the session starts. Start a new session to change it.
+In the terminal, use `/fusion status`, `/fusion on` or `/fusion off` for future conversations. Choose `/fusion models auto` or `/fusion models ROUTE/MODEL ROUTE/MODEL` (Planner first), then `/new`. In the Web composer, open the model menu and select **Fusion** to enable the proposed pair and immediately open inline Planner and Worker configuration, where you can choose Auto or a specific model and adjust each role's stepped Thinking effort slider. Select an ordinary model to leave Fusion before sending. The pair is locked when the session starts. Start a new session to change it.
 
 <a id="交互式终端"></a>
 

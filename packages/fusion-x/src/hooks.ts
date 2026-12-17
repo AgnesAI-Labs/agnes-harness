@@ -165,7 +165,7 @@ class FusionHooks {
       this.rememberRole(ctx.session.key, 'none')
       return
     }
-    return this.initialize(ctx, payload.reason)
+    return this.initialize(ctx)
   }
 
   private async resyncPrimaryOnResume(ctx: HookContext, state: FusionState): Promise<void> {
@@ -173,7 +173,12 @@ class FusionHooks {
     if (!model || !state.selection || state.selectionError) return
     const target = state.selection[state.currentTier]
     const current = model.current()
-    if (matchesTarget(current, target) && (current.thinking ?? null) === state.thinking) return
+    if (
+      !state.pendingForkSync &&
+      matchesTarget(current, target) &&
+      (current.thinking ?? null) === state.thinking
+    )
+      return
     try {
       await model.setPrimary({
         route: target.route,
@@ -186,14 +191,11 @@ class FusionHooks {
     }
   }
 
-  private async initialize(
-    ctx: HookContext,
-    reason?: HookPayloadMap['session_start']['reason'],
-  ): Promise<void> {
+  private async initialize(ctx: HookContext): Promise<void> {
     const key = ctx.session.key
     const { value } = await readState(ctx)
     if (value.role !== 'main' || value.selection || value.selectionError) {
-      if (reason === 'resume' && value.role === 'main' && value.selection && !value.selectionError)
+      if (value.role === 'main' && value.selection && !value.selectionError)
         await this.resyncPrimaryOnResume(ctx, value)
       this.recoverRole(key, value)
       return

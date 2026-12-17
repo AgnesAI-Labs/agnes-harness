@@ -143,7 +143,7 @@ function ModelPanel({
   const [failure, setFailure] = useState<'select' | 'settings'>()
   const request = useRef(0)
   const busy = state.pending || selecting
-  const labels = fusionText()
+  const labels = fusionText(useDocumentLanguage())
   const auxiliaryAvailable = state.auxiliaryAvailable && onAuxiliaryRead && onAuxiliarySelect
   useEffect(() => {
     if (!state.auxiliaryAvailable || !onAuxiliaryRead || !onAuxiliarySelect) return

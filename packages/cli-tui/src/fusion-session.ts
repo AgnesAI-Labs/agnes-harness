@@ -281,6 +281,15 @@ export async function checkFusionPrimaryMutation(
   }
 }
 
+export async function checkFusionPresetMutation(app: TuiApp, preset: string): Promise<boolean> {
+  if (preset === FUSION_PRESET) return true
+  try {
+    return !(await cachedFusionCurrent(app)).active
+  } catch {
+    return true
+  }
+}
+
 /**
  * Creates a session. When Fusion is enabled for new sessions, the selection is staged against the exact
  * session key before `session/new`, and only that session receives the fusion-x preset and bundle.

@@ -235,6 +235,7 @@ it('shows Fusion with the resolved roles and a compact read-only trigger', async
   )
   await click('#model')
   expect(document.querySelector('.fusion-row')?.getAttribute('data-disabled')).toBe('true')
+  expect(document.querySelector('.fusion-row')?.getAttribute('title')).toBeNull()
   expect(document.querySelector('.fusion-row-pair')?.textContent).toBe('Requires at least 2 distinct models')
   expect(document.querySelector<HTMLButtonElement>('[data-testid="fusion-toggle"]')?.disabled).toBe(true)
   expect(document.querySelector<HTMLButtonElement>('[data-testid="fusion-configure"]')?.disabled).toBe(true)

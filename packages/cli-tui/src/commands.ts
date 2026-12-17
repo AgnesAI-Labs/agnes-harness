@@ -22,7 +22,12 @@ import { deliverablesSlash } from './deliverable-files.js'
 import { exportSlash } from './export-command.js'
 import { listExternalSessions } from './external-sessions.js'
 import { fusionSlash } from './fusion-command.js'
-import { checkFusionPrimaryMutation, createTuiSession, inheritCreatedSession } from './fusion-session.js'
+import {
+  checkFusionPresetMutation,
+  checkFusionPrimaryMutation,
+  createTuiSession,
+  inheritCreatedSession,
+} from './fusion-session.js'
 import { grantsSlash } from './grant-commands.js'
 import { handoffSlash } from './handoff-command.js'
 import { headsUpSlash } from './heads-up.js'
@@ -553,6 +558,7 @@ export async function runSlash(app: TuiApp, line: string): Promise<SlashResult> 
     case '/preset': {
       const name = args[0]
       if (!name) return { text: 'usage: /preset <name>' }
+      if (!(await checkFusionPresetMutation(app, name))) return { text: tt('fusion.locked', locale) }
       const r = await s.setPreset(name)
       app.statusBar.setPreset(name)
       return { text: `preset ${name} from seq ${r.effectiveFromSeq}` }

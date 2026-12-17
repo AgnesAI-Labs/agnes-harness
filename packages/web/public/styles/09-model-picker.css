@@ -214,6 +214,20 @@
     font-size: var(--font-size-xs);
     color: var(--agnes-status-danger-text);
   }
+  #fusion-models .agh-stepped-slider-label {
+    flex: none;
+    min-width: 0;
+    min-height: 0;
+  }
+  @media (max-width: 420px) {
+    #fusion-models .fusion-role :is(.fusion-select, .fusion-thinking-block) {
+      grid-column: 1 / -1;
+    }
+    #fusion-models .agh-stepped-slider-label {
+      padding-inline: 1px;
+      font-size: 0.625rem;
+    }
+  }
   @container (max-width: 34rem) {
     .model-field:has(#model[data-fusion]) {
       flex: 1 1 0%;
