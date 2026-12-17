@@ -44,7 +44,7 @@ import type { RefinementHost } from './refinement.js'
 import type { RuntimeTargetHost } from './runtime-target.js'
 import type { SeamSet } from './seam-set.js'
 import { createSessionRuntimePorts } from './session-runtime-lookup.js'
-import type { SkillState } from './skills.js'
+import { compositionManagedProfile, type SkillState } from './skills.js'
 
 /** Hook leases an extension host registers once it exists; the kernel asks them per hook source. */
 export type ExtensionLeases = { current?: (source: string) => LeaseView | undefined }
@@ -270,16 +270,18 @@ export async function createKernel(
     { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
   )
   rollback.push('observability-lease', () => observabilityLease.revoke('host closed'))
-  const compositionLease = leaseFor(
-    {
-      id: 'agnes/composition',
-      version: '0.1.0',
-      apiRange: '^5.0.0',
-      entry: './composition',
-      capabilities: { hooks: ['tool_call'] },
-    },
-    { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
-  )
+  const compositionLease = compositionManagedProfile(ctx)
+    ? leaseFor(
+        {
+          id: 'agnes/composition',
+          version: '0.1.0',
+          apiRange: '^5.0.0',
+          entry: './composition',
+          capabilities: { hooks: ['tool_call'] },
+        },
+        { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
+      )
+    : undefined
   const sessionChannelLease = createSessionChannelLease()
   const extensionSessions = new ExtensionSessions<HookPort>()
   // One owner lookup per profile: hooks read it once as the session opens, tools on every call.
