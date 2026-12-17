@@ -120,6 +120,38 @@ it('appends to every fresh run session and refuses to run when the daemon did no
   expect(detach).toHaveBeenCalledTimes(1)
 })
 
+it('carries the fusion-x session bundle into every headless run session', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agh-fusion-run-'))
+  dirs.push(dir)
+  await writeFile(join(dir, 'in.txt'), 'go')
+  const createSession = vi.fn(async () => ({ id: 'sess' }))
+  vi.mocked(runHeadless).mockImplementation(async (client) => {
+    await client.createSession({ cwd: dir })
+    return { sessionId: 'sess', reason: 'completed', lastSeq: 1, eventsComplete: true }
+  })
+
+  expect(
+    await runCommand(
+      ['--bundle', 'pkg#demo', '--input', join(dir, 'in.txt'), '--json', '--preset', 'fusion-x'],
+      {
+        cwd: dir,
+        stdin: Readable.from([]),
+        stdout: new Writable({ write: (_c, _e, next) => next() }),
+        boot: async () =>
+          ({
+            client: { workspace: { add: async () => ({}) }, createSession },
+            close: async () => {},
+          }) as unknown as Booted,
+        signals: new PassThrough(),
+      },
+    ),
+  ).toBe(0)
+  expect(createSession).toHaveBeenCalledWith({
+    cwd: dir,
+    bundles: ['@agnes/fusion-x#fusion-x'],
+  })
+})
+
 it('loads Host bundle documents and applies a transient selection without mutating stored inputs', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agh-bundle-'))
   dirs.push(dir)

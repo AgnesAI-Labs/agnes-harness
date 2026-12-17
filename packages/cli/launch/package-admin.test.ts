@@ -622,6 +622,32 @@ it('relays only a same-origin typed browser service request and strips page-supp
       service: 'panel.search',
       input: { text: 'hello', nested: { keep: 1 } },
     })
+    const select = (body: unknown, from = origin) =>
+      fetch(`${origin}/api/fusion/selection`, {
+        method: 'POST',
+        headers: { Origin: from, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const preview = { service: 'fusion.previewSelection', input: {} }
+    const stage = { service: 'fusion.stageSelection', input: { sessionKey: 'draft' }, operationId: 'stage' }
+    mocks.request.mockClear()
+    expect((await select(stage, 'https://untrusted.invalid')).status).toBe(403)
+    for (const body of [
+      { ...stage, extension: 'other/owner' },
+      { ...stage, service: 'unrelated.effect' },
+      { ...stage, sessionReads: ['other'] },
+      { ...stage, operationId: undefined },
+      { ...preview, operationId: 'extra' },
+    ])
+      expect((await select(body)).status).toBe(400)
+    expect(mocks.request).not.toHaveBeenCalled()
+    for (const body of [preview, stage]) {
+      expect((await select(body)).status).toBe(200)
+      expect(mocks.request).toHaveBeenLastCalledWith('_agnes/v1/extension.callScoped', {
+        ...body,
+        extension: 'plugin/6917775c7c7e027e',
+      })
+    }
     const profileCall = { rowId: 'web:acme/panel', service: 'panel.report', input: {} }
     const sendChannel = (body: unknown, from = origin) =>
       fetch(`${origin}/api/channels`, {

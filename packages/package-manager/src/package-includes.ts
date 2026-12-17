@@ -24,6 +24,11 @@ export function summarizePackageIncludes(input: {
   const count = (kind: PackageContributionSummary['kind']) =>
     contributions.filter((item) => item.kind === kind).length
   const resources = new Set(input.plugins.flatMap((plugin) => plugin.capabilities?.resources ?? []))
+  const bundles =
+    input.bundles && typeof input.bundles === 'object' && !Array.isArray(input.bundles)
+      ? Object.values(input.bundles)
+      : []
+  const scopedSkills = new Set(bundles.flatMap((b) => (Array.isArray(b?.mainSkills) ? b.mainSkills : [])))
   const found = {
     tools: new Set(
       input.plugins.flatMap((plugin) => {
@@ -31,13 +36,10 @@ export function summarizePackageIncludes(input: {
         return (tools?.names ?? []).map((name) => `${tools?.prefix ?? ''}${name}`)
       }),
     ).size,
-    skills: count('skill'),
+    skills: count('skill') + scopedSkills.size,
     // No package data names an MCP connection yet; the kind comes from agnes.provides or resources.
     mcp: 0,
-    bundles:
-      input.bundles && typeof input.bundles === 'object' && !Array.isArray(input.bundles)
-        ? Object.keys(input.bundles).length
-        : 0,
+    bundles: bundles.length,
     ui: count('client') + count('surface'),
   }
   const proven: Record<AgnesPluginProvide, boolean> = {

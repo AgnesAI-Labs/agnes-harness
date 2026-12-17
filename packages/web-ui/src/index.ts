@@ -301,6 +301,11 @@ export {
   type StateTone,
 } from './ui/state-lights.js'
 export { StatusDot, type StatusDotProps, type StatusDotTone } from './ui/status-dot.js'
+export {
+  SteppedSlider,
+  type SteppedSliderOption,
+  type SteppedSliderProps,
+} from './ui/stepped-slider.js'
 export { Switch, type SwitchProps } from './ui/switch.js'
 export { useTabIndicator } from './ui/tab-indicator.js'
 export { Table, type TableProps } from './ui/table.js'

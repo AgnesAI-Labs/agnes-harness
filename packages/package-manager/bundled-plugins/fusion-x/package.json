@@ -1,0 +1,288 @@
+{
+  "name": "@agnes/fusion-x",
+  "version": "0.1.16",
+  "description": "Fusion pairs a Planner and a Worker for one session.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "README.md",
+    "LICENSE",
+    "skills"
+  ],
+  "engines": {
+    "node": ">=24.10"
+  },
+  "agnes": {
+    "provides": [
+      "bundle",
+      "tool",
+      "service",
+      "skills"
+    ],
+    "bundles": {
+      "fusion-x": {
+        "launch": {
+          "title": {
+            "en": "Fusion",
+            "zh-CN": "Fusion"
+          },
+          "description": {
+            "en": "Plan and review with one model, delegate bounded work to another.",
+            "zh-CN": "由规划模型决策和复核，将边界明确的任务交给执行模型。"
+          },
+          "preset": "fusion-x"
+        },
+        "profile": {
+          "toolPolicy": {
+            "eager": true
+          }
+        },
+        "presets": {
+          "fusion-x": {
+            "name": "fusion-x",
+            "extends": "standard",
+            "subagent": {
+              "max_depth": 1,
+              "max_fan_out": 8
+            }
+          }
+        },
+        "mainSkills": [
+          "subagent-coordination"
+        ]
+      }
+    },
+    "plugins": [
+      {
+        "id": "ext:agnes.fusion-x/main",
+        "export": "fusionXPlugin",
+        "runtime": "in-process",
+        "apiRange": "^5.23.0",
+        "inject": [
+          "tools",
+          "hooks",
+          "projections",
+          "services",
+          "eventLog",
+          "childAgents",
+          "self"
+        ],
+        "configSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "defaultPlanner": {
+              "type": "string",
+              "default": "auto"
+            },
+            "defaultWorker": {
+              "type": "string",
+              "default": "auto"
+            },
+            "extraCandidateModels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "thresholds": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "phaseDownshiftSteps": {
+                  "type": "integer",
+                  "minimum": 3,
+                  "default": 8
+                },
+                "failEscalateStreak": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "default": 4
+                },
+                "workerCadenceSteps": {
+                  "type": "integer",
+                  "minimum": 5,
+                  "default": 25
+                },
+                "preDeliveryMinSteps": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "default": 3
+                }
+              }
+            },
+            "features": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "phaseNudge": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "restoreForJudgment": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "autoRestoreOnImage": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "failEscalate": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "autoReturn": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "workerCadence": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "preDeliveryCheck": {
+                  "type": "boolean",
+                  "default": true
+                }
+              }
+            }
+          }
+        },
+        "capabilities": {
+          "events": true,
+          "store": true,
+          "hooks": [
+            "session_start",
+            "before_step",
+            "context",
+            "tool_call",
+            "tool_result",
+            "turn_stopping",
+            "compact"
+          ],
+          "projections": [
+            {
+              "name": "fusion",
+              "maxStateBytes": 65536,
+              "inputEventTypes": [
+                "session/start",
+                "user/message",
+                "assistant/message",
+                "turn/start",
+                "turn/end",
+                "step/end",
+                "tool/call",
+                "tool/result",
+                "x/core/model-switch",
+                "x/core/human-fork",
+                "x/core/compaction-begin",
+                "x/core/compaction-end",
+                "x/plugin/6917775c7c7e027e/selection",
+                "x/plugin/6917775c7c7e027e/thinking",
+                "x/plugin/6917775c7c7e027e/tier-switch",
+                "x/plugin/6917775c7c7e027e/nudge",
+                "x/plugin/6917775c7c7e027e/delivery-check"
+              ]
+            }
+          ],
+          "tools": {
+            "prefix": "fusion_",
+            "names": [
+              "fusion_set_thinking",
+              "fusion_switch_tier"
+            ]
+          },
+          "services": [
+            {
+              "name": "fusion.previewSelection",
+              "scope": "profile",
+              "kind": "query",
+              "timeoutMs": 5000,
+              "maxResultBytes": 32768,
+              "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "planner": {
+                    "type": "string"
+                  },
+                  "worker": {
+                    "type": "string"
+                  },
+                  "plannerThinking": {
+                    "type": "string"
+                  },
+                  "workerThinking": {
+                    "type": "string"
+                  }
+                }
+              },
+              "outputSchema": {
+                "type": "object"
+              }
+            },
+            {
+              "name": "fusion.stageSelection",
+              "scope": "profile",
+              "kind": "effect",
+              "timeoutMs": 5000,
+              "maxResultBytes": 8192,
+              "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "sessionKey"
+                ],
+                "properties": {
+                  "sessionKey": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "planner": {
+                    "type": "string"
+                  },
+                  "worker": {
+                    "type": "string"
+                  },
+                  "plannerThinking": {
+                    "type": "string"
+                  },
+                  "workerThinking": {
+                    "type": "string"
+                  }
+                }
+              },
+              "outputSchema": {
+                "type": "object"
+              },
+              "effectPolicy": {
+                "isDestructive": false,
+                "isOpenWorld": false,
+                "replay": "idempotent",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "metadata": {
+      "displayName": "Fusion",
+      "summary": "Two-model session orchestration: a locked planner and worker per session, with tier switching, thinking control and delivery guardrails.",
+      "description": "Installed and enabled by default as a plugin with profile services, but never activated globally: a session opts in through the @agnes/fusion-x#fusion-x bundle. A staged selection (fusion.stageSelection, 60-second one-time staging) locks the planner and worker models for that session; fusion_set_thinking and fusion_switch_tier then steer effort and tier inside it, with a frozen prompt protocol section, an on-demand subagent-coordination main skill read through skill_read, and step-count guardrail nudges. Candidates come from the profile configured routes plus an offline benchmark snapshot; the plugin makes no network calls of its own.",
+      "locales": {
+        "zh-CN": {
+          "displayName": "Fusion",
+          "summary": "双模型会话编排：为会话锁定 planner 与 worker，支持档位切换、思考档控制与交付护栏。",
+          "description": "默认仅安装并启用插件与 profile 服务，绝不全局激活：会话通过 @agnes/fusion-x#fusion-x bundle 显式启用。经 fusion.stageSelection 暂存的选择（60 秒一次性暂存）为该会话锁定 planner 与 worker 模型；随后 fusion_set_thinking 与 fusion_switch_tier 在会话内调节推理投入与档位，并注入冻结提示协议分节、经 skill_read 按需读取的 subagent-coordination 主技能与按步数护栏提醒。候选模型来自 profile 已配置路由与离线榜单快照；插件自身不发起网络调用。"
+        }
+      }
+    },
+    "hostProvidedExternals": {
+      "@agnes/extension-api": "^5.23.0"
+    }
+  }
+}

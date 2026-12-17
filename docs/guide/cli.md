@@ -43,6 +43,16 @@ A mistyped name is answered with the closest known one, and nothing is run on it
 
 Ordinary automatic connections reuse a ready daemon after checking the canonical home/profile/data path, owner identity, private socket permissions, protocol and CLI version, and authenticated readiness. They do not prepare local plugin snapshots or verify installed packages again; the daemon still authorizes RPCs and verifies code before execution. Missing or unhealthy daemons use full startup preparation. A version mismatch requires stopping and restarting the daemon with the current CLI. Doctor, recovery, embedded execution and Web launchers retain their preparation paths.
 
+## Fusion: two models for one task
+
+Start a new session with `node agnes.mjs --preset fusion-x -p "Review the changes and run the affected tests"`. This adds `--bundle @agnes/fusion-x#fusion-x` for that session only. The Planner handles decisions and review; the Worker handles bounded tasks in the same workspace. Both models may receive task content and incur charges. Child tasks share files, so give parallel tasks separate files to edit.
+
+The main session can read the `subagent-coordination` Skill when planning complex work. Fusion does not require delegation for every task. If you restrict tools, allow `skill_read` so the model can load the instructions.
+
+Connect at least two distinct tool-capable chat models. Multiple routes to the same model count once. Aggregators count only the account model and explicitly configured `extraCandidateModels`. Auto uses a bundled ranking snapshot and available price or tier information, not a live price quote.
+
+In the terminal, use `/fusion status`, `/fusion on` or `/fusion off` for future conversations. Choose `/fusion models auto` or `/fusion models ROUTE/MODEL ROUTE/MODEL` (Planner first), then `/new`. In the Web composer, open the model menu and select **Fusion** to accept the proposed pair. Use the arrow on the Fusion row to choose Auto or a model for each role in the same menu. Select an ordinary model to leave Fusion before sending. The pair is locked when the session starts. Start a new session to change it.
+
 <a id="交互式终端"></a>
 
 `AGH_TIMING=1 node agnes.mjs -p "hello"` adds `agh-timing PHASE MILLISECONDS` startup marks to stderr. Times are measured from the launcher/process origin, not per-phase durations. Stdout keeps its selected text/JSON format; without `AGH_TIMING=1` no marks are written.

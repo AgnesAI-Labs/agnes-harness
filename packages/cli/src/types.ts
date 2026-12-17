@@ -66,6 +66,8 @@ export type ParsedArgs = {
   version: boolean
   profile?: string
   preset?: string
+  /** `--bundle <package#id>` (repeatable): session-scoped composition, sent only with session/new. */
+  bundles?: string[]
   /** A permission level, or `default` for the deployment default; travels with `preset` on session/new. */
   permission?: 'read-only' | 'workspace-write' | 'full-access' | 'default'
   agent?: string

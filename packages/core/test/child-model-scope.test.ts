@@ -1,3 +1,4 @@
+import { setChildAgentAllowlist } from '@agnes/core-child-control/child/allowlist'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ModelRecord } from '@agnes/protocol'
@@ -152,6 +153,99 @@ describe('models a child agent can choose', () => {
       expect((await start(parent, 'twin-1')).key).toBeDefined()
     } finally {
       await kernel.close()
+    }
+  })
+
+  it.each([false, true])(
+    'uses the correct wire target when a qualified selector also exists as a bare id (restricted=%s)',
+    async (restricted) => {
+      const { kernel, parent, provider } = await parentSession()
+      const id = 'publisher/chat-2'
+      const selector = `direct/${id}`
+      const direct = record('direct', id)
+      const relay = record('relay', selector)
+      try {
+        provider.models = () => [chat, direct, relay]
+        if (restricted) {
+          setChildAgentAllowlist(parent.key, { models: [selector] }, { session: parent, owner: 'fixture' })
+          expect(parent.d.children.models?.()).toEqual([{ id, route: direct.route, selector }])
+        }
+        const child = await start(parent, selector)
+        await child.run('task')
+        const [sent] = await kernel.o.storage.scan(child.key, {
+          type: 'request/sent',
+          order: 'desc',
+          limit: 1,
+        })
+        expect(sent?.data).toMatchObject({
+          model: restricted ? { route: direct.route, id } : { route: relay.route, id: selector },
+        })
+        if (restricted) {
+          setChildModelScope(provider, (model) => (model.route === 'direct' ? 'no-credential' : true))
+          await expect(start(parent, selector)).rejects.toMatchObject({
+            code: 'E_MODEL_UNKNOWN',
+            detail: { route: direct.route, reason: 'no-credential' },
+          })
+          provider.models = () => [chat, relay]
+          await expect(start(parent, selector)).rejects.toMatchObject({ code: 'E_MODEL_UNKNOWN' })
+        }
+      } finally {
+        await kernel.close()
+      }
+    },
+  )
+
+  it('keeps deployment bare slash-containing model ids and narrows bare deployment rules to qualified plugin routes', async () => {
+    const { kernel, parent, provider } = await parentSession()
+    const openrouter = record('openrouter', 'anthropic/claude-sonnet-4')
+    try {
+      provider.models = () => [chat, openrouter]
+      setChildAgentAllowlist(parent.key, { models: ['anthropic/claude-sonnet-4'] })
+      expect(parent.d.children.models?.()).toEqual([
+        {
+          id: 'anthropic/claude-sonnet-4',
+          route: 'openrouter',
+          selector: 'openrouter/anthropic/claude-sonnet-4',
+        },
+      ])
+      const bareChild = await start(parent, 'anthropic/claude-sonnet-4')
+      await bareChild.run('task')
+      const [bareSent] = await kernel.o.storage.scan(bareChild.key, {
+        type: 'request/sent',
+        order: 'desc',
+        limit: 1,
+      })
+      expect(bareSent?.data).toMatchObject({
+        model: { route: 'openrouter', id: 'anthropic/claude-sonnet-4' },
+      })
+    } finally {
+      setChildAgentAllowlist(parent.key, undefined)
+      await kernel.close()
+    }
+
+    const narrowed = await parentSession()
+    try {
+      narrowed.provider.models = () => [chat, openrouter]
+      setChildAgentAllowlist(narrowed.parent.key, { models: ['chat-1'] })
+      setChildAgentAllowlist(
+        narrowed.parent.key,
+        { models: ['gw/chat-1'] },
+        { session: narrowed.parent, owner: 'plugin' },
+      )
+      expect(narrowed.parent.d.children.models?.()).toEqual([
+        { id: 'chat-1', route: 'gw', selector: 'gw/chat-1' },
+      ])
+      const narrowedChild = await start(narrowed.parent, 'gw/chat-1')
+      await narrowedChild.run('task')
+      const [narrowedSent] = await narrowed.kernel.o.storage.scan(narrowedChild.key, {
+        type: 'request/sent',
+        order: 'desc',
+        limit: 1,
+      })
+      expect(narrowedSent?.data).toMatchObject({ model: { route: 'gw', id: 'chat-1' } })
+    } finally {
+      setChildAgentAllowlist(narrowed.parent.key, undefined)
+      await narrowed.kernel.close()
     }
   })
 

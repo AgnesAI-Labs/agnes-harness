@@ -67,6 +67,8 @@ export type EffectTree = EffectNode[]
 export type LedgerState = {
   lastSeq: Seq
   session: SessionStart | null
+  /** True only when the latest `session/start` was followed by a system-trusted `x/core/human-fork`. */
+  humanFork: boolean
   registers: {
     decisionStates: ReadonlyMap<string, RegisterCell<DecisionSnapshot>>
     planItems: ReadonlyMap<string, RegisterCell<PlanItems>>
@@ -127,6 +129,7 @@ export function initialState(): LedgerState {
   return {
     lastSeq: 0,
     session: null,
+    humanFork: false,
     registers: {
       decisionStates: new Map(),
       planItems: new Map(),

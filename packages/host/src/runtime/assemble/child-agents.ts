@@ -1,5 +1,11 @@
 import { type Context, Service } from '@agnes/cordis'
-import { bindChildAgentSession, CoreError, childAgentAllowlist, setChildAgentAllowlist } from '@agnes/core'
+import {
+  bindChildAgentSession,
+  CoreError,
+  childAgentAllowlist,
+  type SessionImpl,
+  setChildAgentAllowlist,
+} from '@agnes/core'
 import type {
   ChildAgentAllowlist,
   ChildAgentCatalogEntry,
@@ -29,6 +35,18 @@ declare module '@agnes/cordis' {
   }
 }
 
+type LiveChildAuthority = Readonly<{
+  session(key: string): SessionImpl | undefined
+  admission():
+    | Readonly<{
+        session: SessionImpl
+        owner?: string
+        active: boolean
+        signal: AbortSignal
+      }>
+    | undefined
+}>
+
 export class ChildAgentRegistry extends Service implements ChildAgentService {
   private readonly registry: ProviderRegistry<ChildAgentProvider>
   private readonly records = new WeakMap<
@@ -47,6 +65,7 @@ export class ChildAgentRegistry extends Service implements ChildAgentService {
     private readonly origins?: RowOriginLookup,
     private readonly selection?: ProviderSelection,
     private readonly launch: NonNullable<ChildAgentProviderStartOptions['launch']> = {},
+    private readonly authority?: LiveChildAuthority,
   ) {
     super(ctx, 'childAgents')
     this.registry = installProviderRegistry(ctx, childAgentKind, (owner, source, provider) =>
@@ -109,11 +128,21 @@ export class ChildAgentRegistry extends Service implements ChildAgentService {
   }
 
   setSessionAllowlist(sessionKey: string, allowlist: ChildAgentAllowlist | undefined): void {
-    setChildAgentAllowlist(sessionKey, allowlist)
+    const call = this.authority?.admission()
+    // Assembly-time configuration uses the legacy named layer; callbacks own only their live session.
+    if (!call) {
+      setChildAgentAllowlist(sessionKey, allowlist)
+      return
+    }
+    if (!call.owner || !call.active || call.signal.aborted || call.session.key !== sessionKey)
+      throw new CoreError('E_CLOSED', 'child allowlist requires the active session invocation')
+    setChildAgentAllowlist(sessionKey, allowlist, { session: call.session, owner: call.owner })
   }
 
   allowlist(sessionKey: string): ChildAgentAllowlist | undefined {
-    return childAgentAllowlist(sessionKey)
+    const call = this.authority?.admission()
+    const session = call?.session.key === sessionKey ? call.session : this.authority?.session(sessionKey)
+    return childAgentAllowlist(sessionKey, session)
   }
 
   forSession(parent: ChildAgentParentScope): ChildAgentSessionService {
@@ -154,8 +183,9 @@ export class ChildAgentRegistry extends Service implements ChildAgentService {
         'child agent start requires a session and a signal',
       )
     options.signal.throwIfAborted()
+    const allowlist = this.allowlist(options.sessionKey)
     const refusal = resolveSessionCapabilities({
-      ...(this.allowlist(options.sessionKey) ? { childAllowlist: this.allowlist(options.sessionKey)! } : {}),
+      ...(allowlist ? { childAllowlist: allowlist } : {}),
       childRequest: { providerId, ...(options.model ? { model: options.model } : {}) },
     }).childRefusal
     if (refusal) throw new CoreError(refusal.code, refusal.message, refusal.detail)
@@ -298,8 +328,9 @@ export function installChildAgents(
   origins?: RowOriginLookup,
   selection?: ProviderSelection,
   launch?: ChildAgentProviderStartOptions['launch'],
+  authority?: LiveChildAuthority,
 ): ChildAgentRegistry {
-  return new ChildAgentRegistry(root, origins, selection, launch)
+  return new ChildAgentRegistry(root, origins, selection, launch, authority)
 }
 
 export function childAgentCatalog(root: Context): readonly ChildAgentCatalogEntry[] {

@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import { expect, test } from './fixtures.js'
-import { chooseWorkspace, preferences, settings } from './ui.js'
+import { chooseWorkspace, preferences, selectValue, settings } from './ui.js'
 
 async function startMockGateway(): Promise<{
   url: string
@@ -22,7 +22,13 @@ async function startMockGateway(): Promise<{
           data: [
             { id: 'gpt-4o', object: 'model' },
             { id: 'deepseek-embed', object: 'model' },
-            { id: 'deepseek-chat', object: 'model' },
+            {
+              id: 'deepseek-chat',
+              object: 'model',
+              ...(req.url === '/a/v1/models'
+                ? { reasoning: true, reasoning_levels: ['low', 'high', 'max'] }
+                : {}),
+            },
           ],
         }),
       )
@@ -160,6 +166,7 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await page.locator('#config-test').click()
     await expect(page.locator('#config-model')).toHaveValue('deepseek-chat')
     expect(gateway.hits()).toBeGreaterThanOrEqual(1)
+    await expect(page.locator('#config-thinking option[value="low"]')).toHaveCount(0)
 
     // After explicit Test on Endpoint X, editing Base URL to a DIFFERENT origin Endpoint Y must NOT auto-probe.
     await baseUrl.fill(gateway.altUrl)
@@ -172,6 +179,8 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await page.locator('#config-test').click()
     await expect(page.locator('#config-model')).toHaveValue('deepseek-chat')
     expect(gateway.altHits()).toBeGreaterThanOrEqual(1)
+    await expect(page.locator('#config-thinking option[value="medium"]')).toHaveCount(0)
+    await selectValue(page, 'config-thinking', 'low')
     await expect(saveButton).toBeEnabled()
     await saveButton.click()
     const summary = page.getByTestId('accounts-primary-summary')
@@ -232,6 +241,11 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
       await freshRow.locator('.config-account-select').click()
       const client = await runtime.connect()
       const snap = await client.config.get()
+      const verified = snap.accounts?.find((row) => row.baseUrl === gateway.altUrl)
+      expect(verified?.models.find((model) => model.id === 'deepseek-chat')).toMatchObject({
+        thinkingLevelMap: { low: 'low', high: 'high', max: 'max' },
+        defaultSettings: { thinking: 'low' },
+      })
       const targetAcct = snap.accounts?.find((row) => row.baseUrl.includes('127.0.0.1:9'))
       expect(targetAcct).toBeDefined()
       await client.config.save({

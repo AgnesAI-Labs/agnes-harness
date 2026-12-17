@@ -12,6 +12,8 @@ import { invalidManifestField } from './authoring-diagnostics.js'
 import { PackageError } from './errors.js'
 
 export type PackageBundleDocument = {
+  /** Names of instruction-only skills under skills/<name>/SKILL.md, scoped to main sessions. */
+  mainSkills?: string[]
   extends?: string[]
   profile?: CompositionPatch
   presets?: Record<string, PresetDoc>
@@ -46,10 +48,20 @@ export function parsePackageBundleContract(packageId: string, input: unknown): P
     if (
       !ID.test(name) ||
       !map(raw) ||
-      Object.keys(raw).some((k) => !['extends', 'profile', 'presets', 'launch'].includes(k))
+      Object.keys(raw).some((k) => !['extends', 'profile', 'presets', 'launch', 'mainSkills'].includes(k))
     )
       fail(`invalid bundle ${name}`)
     const doc = raw as Record<string, unknown>
+    if (
+      doc.mainSkills !== undefined &&
+      (!Array.isArray(doc.mainSkills) ||
+        doc.mainSkills.length > 64 ||
+        new Set(doc.mainSkills).size !== doc.mainSkills.length ||
+        doc.mainSkills.some(
+          (id) => typeof id !== 'string' || id.length > 128 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id),
+        ))
+    )
+      fail(`invalid mainSkills in ${name}: use unique kebab-case Skill names`)
     if (
       doc.extends !== undefined &&
       (!Array.isArray(doc.extends) ||
