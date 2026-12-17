@@ -33,6 +33,12 @@ describe('merged preset production validation', () => {
     expect(
       resolve({ name: 'custom', tools: { eval_tweaks: ['no-write-chunk-advice'] } }).view.tools.evalTweaks,
     ).toEqual(['no-write-chunk-advice'])
+    expect(
+      resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harness'] } }).view.tools.evalTweaks,
+    ).toEqual(['minimal-harness'])
+    expect(() => resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harnes'] } })).toThrow(
+      /E_PRESET_UNSUPPORTED/,
+    )
     expect(() => resolve({ name: 'custom', tools: { eval_tweaks: ['no-such-tweak'] } })).toThrow(
       /E_PRESET_UNSUPPORTED/,
     )

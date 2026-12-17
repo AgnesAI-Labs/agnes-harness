@@ -18,6 +18,10 @@ the bench branch only and is not part of a release.
 - `fh-std-dc`, `fh-std-w`, `fh-std-m`: Group A ablation arms on `fh-std`. `dc` adds the existing
   `delivery-check` prompt section, `w` drops the 8 KiB chunking advice from the write and edit
   descriptions (`no-write-chunk-advice`), and `m` does both.
+- `fh-mh`: `fh-std` with the `minimal-harness` switch: the minimal system prompt alone as the
+  system message, session state sent as `<harness kind="context">` messages ahead of the request
+  and only when it changes, and five tools (`edit`, `read`, `shell`, `stop`, `write`) with
+  background task results delivered when they end. No subagent tool.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

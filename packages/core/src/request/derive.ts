@@ -94,6 +94,8 @@ export type DeriveInput = {
   /** Revision of the Core-owned memory contribution assembled for this exact prefix. */
   memoryRevision?: string
   kind: 'turn' | 'summary'
+  /** Bench switch `minimal-harness`: assemble the request the minimal-harness way. */
+  minimalHarness?: boolean
   /** Core's current model snapshot governs inline history; originals stay on the ledger. */
   inlineImages?: InlineImagePolicy
   merged: Merged
@@ -538,9 +540,11 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
   //
   // The rule section is exempt because it quotes the delimiter it defines; scrubbing it would eat
   // its own example. Prepending it is also the order clamp — see UNTRUSTED_RULE_SECTION.
+  // Bench switch `minimal-harness`: a turn request's system message is the composed prompt alone.
+  // A summary request keeps the rule section; compaction is outside what the switch changes.
+  const bare = input.minimalHarness === true && input.kind === 'turn'
   const sections = [
-    UNTRUSTED_RULE_SECTION,
-    toolGuidance(input),
+    ...(bare ? [] : [UNTRUSTED_RULE_SECTION, toolGuidance(input)]),
     ...composeSystemPrompt(
       input.systemPrompt,
       input.merged.sections

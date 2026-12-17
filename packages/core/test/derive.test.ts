@@ -1310,31 +1310,35 @@ describe('deriveRequest', () => {
       'plugin:guidance',
       'late',
     ])
-    const replacement = deriveRequest({
-      ...input,
-      systemPrompt: {
-        config: { fullOverride: 'deployment replacement' },
-        provider: {
-          id: 'replacement',
-          version: '1.0.0',
-          defaults: () => [],
-          compose: (config) => [
-            {
-              id: 'deployment:full-override',
-              order: 100,
-              source: 'profile:system-prompt',
-              text: config.fullOverride!,
-            },
-          ],
-        },
+    const replacementPrompt: NonNullable<DeriveInput['systemPrompt']> = {
+      config: { fullOverride: 'deployment replacement' },
+      provider: {
+        id: 'replacement',
+        version: '1.0.0',
+        defaults: () => [],
+        compose: (config) => [
+          {
+            id: 'deployment:full-override',
+            order: 100,
+            source: 'profile:system-prompt',
+            text: config.fullOverride!,
+          },
+        ],
       },
-    })
+    }
+    const replacement = deriveRequest({ ...input, systemPrompt: replacementPrompt })
     expect(replacement.request.sections.map((section) => section.id)).toEqual([
       'core:untrusted-envelope',
       'core:tool-recovery',
       'deployment:full-override',
     ])
     expect(replacement.request.sections.at(-1)?.text).toBe('deployment replacement')
+    // Bench switch: the system message is the replacement alone, with no envelope rule and no
+    // tool-recovery section ahead of it. A summary request keeps both.
+    const minimal = deriveRequest({ ...input, systemPrompt: replacementPrompt, minimalHarness: true })
+    expect(minimal.request.sections.map((section) => section.id)).toEqual(['deployment:full-override'])
+    expect(minimal.request.sections[0]?.text).toBe('deployment replacement')
+    expect(minimal.header.prompt_prefix_hash).toBe(sha256Hex('turn\ndeployment replacement'))
     expect(out.header.prompt_prefix_hash).not.toBe(
       deriveRequest({ ...base(), surface: [], ...NO_RC }).header.prompt_prefix_hash,
     )

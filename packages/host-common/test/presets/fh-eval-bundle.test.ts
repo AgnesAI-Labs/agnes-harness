@@ -1,0 +1,36 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { resolvePreset } from '../../src/presets/resolve.js'
+import type { PresetDoc } from '../../src/presets/types.js'
+
+const bundle = JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../../../bench/fh-eval/package.json', import.meta.url)), 'utf8'),
+) as { agnes: { bundles: { fh: { presets: Record<string, PresetDoc> } } } }
+const presets = bundle.agnes.bundles.fh.presets
+// Stands in for the shipped `standard` preset: only what resolution needs from the parent chain.
+const standard: PresetDoc = {
+  name: 'standard',
+  model: { route: { primary: { route: 'gw', model: 'm' }, fast: 'fast' } },
+}
+
+describe('fh-eval bundle: fh-mh', () => {
+  it('turns on the minimal-harness switch with the five minimal tools', () => {
+    const { view } = resolvePreset('fh-mh', { standard, ...presets })
+    expect(view.tools.evalTweaks).toEqual(['minimal-harness'])
+    expect(view.tools.allow).toEqual(['edit', 'read', 'shell', 'stop', 'write'])
+  })
+  it('replaces the system prompt with the minimal prompt, byte for byte', () => {
+    const { view } = resolvePreset('fh-mh', { standard, ...presets })
+    const text = view.model.systemPrompt?.fullOverride ?? ''
+    expect(Buffer.byteLength(text, 'utf8')).toBe(3694)
+    expect(createHash('sha256').update(text, 'utf8').digest('hex')).toBe(
+      '741aad0c0a15dc1c6c49c846191faab60a0cea73c8ea2f6dbbd047da92a9bbe0',
+    )
+    expect(text.endsWith('\n')).toBe(false)
+  })
+  it('leaves fh-std without the switch', () => {
+    expect(resolvePreset('fh-std', { standard, ...presets }).view.tools.evalTweaks).toEqual([])
+  })
+})

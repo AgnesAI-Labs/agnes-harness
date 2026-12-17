@@ -615,6 +615,7 @@ export async function prepareInferenceRequest(
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
+    ...(s.preset.tools.evalTweaks.includes('minimal-harness') ? { minimalHarness: true } : {}),
     inlineImages: {
       model: inlineImageModel,
       persistOmissions: options.messages === undefined,
