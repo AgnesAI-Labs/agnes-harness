@@ -228,14 +228,14 @@ function RoleSelect({
   const thinkingSteps = useMemo<readonly SteppedSliderOption<string>[]>(() => {
     if (!supported.length) return []
     return [
-      { value: 'auto', label: text.thinkingTicks.auto, valueText: autoSummary },
+      { value: 'auto', label: text.auto, valueText: autoSummary },
       ...supported.map((level) => ({
         value: level,
-        label: text.thinkingTicks[level],
+        label: text[`thinkingTicks.${level}`],
         valueText: thinkingLevelLabel(level, t),
       })),
     ]
-  }, [autoSummary, supported, t, text.thinkingTicks])
+  }, [autoSummary, supported, t, text])
   const options = useMemo(() => {
     const other: FusionRole = role === 'planner' ? 'worker' : 'planner'
     // Auto Worker follows a new Planner; a pinned Worker must stay distinct.
