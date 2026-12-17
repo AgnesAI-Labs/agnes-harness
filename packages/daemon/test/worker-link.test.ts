@@ -405,13 +405,15 @@ describe('installation errors across worker frames', () => {
   })
 })
 
-describe('managed-session refusals across worker frames', () => {
+describe('managed-session and bound-wake refusals across worker frames', () => {
   it.each([
     [
+      'managed-session' as const,
       rpcError('CAPABILITY_DENIED', { reason: 'WORKSPACE_NOT_AUTHORIZED', path: '/private/root' }),
       { code: -32006, data: { code: 'CAPABILITY_DENIED', reason: 'WORKSPACE_NOT_AUTHORIZED' } },
     ],
     [
+      'managed-session' as const,
       rpcError('CAPABILITY_DENIED', {
         reason: 'FULL_ACCESS_UNAVAILABLE',
         missing: 'os-boundary',
@@ -423,10 +425,23 @@ describe('managed-session refusals across worker frames', () => {
       },
     ],
     [
+      'managed-session' as const,
       rpcError('CAPABILITY_DENIED', { reason: 'private detail', missing: 'private detail' }),
       { code: -32006, data: { code: 'CAPABILITY_DENIED' } },
     ],
-  ])('keeps the refusal reason for the plugin and nothing else', async (failure, expected) => {
+    [
+      'bound-wake' as const,
+      rpcError('INVALID_PARAMS', {
+        code: 'UNDECLARED_CUSTOM_COMPONENT',
+        reason: 'private detail about undeclared custom component',
+      }),
+      {
+        code: -32602,
+        message: 'INVALID_PARAMS',
+        data: { code: 'UNDECLARED_CUSTOM_COMPONENT' },
+      },
+    ],
+  ])('keeps the refusal reason for the plugin and nothing else (%s)', async (method, failure, expected) => {
     const socket = new FakeSocket()
     const link = new WorkerLink(socket as unknown as Socket, {
       onEvent() {},
@@ -435,9 +450,7 @@ describe('managed-session refusals across worker frames', () => {
       },
     })
     const channel = new SharedSessionChannel((frame) => socket.emit('data', encodeFrame(frame)))
-    const pending = channel.run('@profile', () =>
-      channel.request('managed-session', {}, new AbortController().signal),
-    )
+    const pending = channel.run('@profile', () => channel.request(method, {}, new AbortController().signal))
     const rejected = expect(pending).rejects.toMatchObject(expected)
     await vi.waitFor(() => expect(socket.writes.length).toBe(1))
     const bytes = socket.writes[0]
