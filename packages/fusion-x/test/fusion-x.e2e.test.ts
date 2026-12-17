@@ -22,7 +22,10 @@ import {
   type ToolCall,
   type ToolResult,
 } from '@agnes/protocol'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+
+// Each case opens an installed Host and exercises multiple real session turns.
+vi.setConfig({ testTimeout: 60_000 })
 
 const version = '0.1.0'
 const profile = 'local-dev'

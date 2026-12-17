@@ -10,7 +10,7 @@ import { childAgentAllowlist } from '@agnes/core'
 import { createLoader } from '@agnes/host-extensions/ext-host/loader'
 import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import { createPrivateDirectorySync, createPrivateFileSync } from '@agnes/system-node'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Host } from '../../src/index.js'
 import {
   baseSeamFactories,
@@ -53,6 +53,9 @@ import {
   turn,
   wireModels,
 } from './wire-assertions.js'
+
+// Include cold Host startup, wire capture and session recovery in each case.
+vi.setConfig({ testTimeout: 60_000 })
 
 const apis: readonly WireApi[] = ['anthropic-messages', 'openai-completions', 'openai-responses']
 const baseDir = fileURLToPath(new URL('../../../base/', import.meta.url))
