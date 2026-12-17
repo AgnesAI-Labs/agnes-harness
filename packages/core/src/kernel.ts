@@ -1,3 +1,4 @@
+import { bindChildAllowlist } from '@agnes/core-child-control/child/allowlist'
 import { hasChildControl } from '@agnes/core-child-control/child/store'
 import { isActiveChildState } from '@agnes/core-child-control/child/types'
 import { authEpoch } from '@agnes/core-common/context-pipeline'
@@ -433,6 +434,7 @@ export class Kernel {
   }
 
   private async bindSessionScope(session: SessionImpl, options: SessionOptions): Promise<void> {
+    bindChildAllowlist(session, options.delegation)
     if (options.toolFilter) bindChildSessionToolFilter(session, options.toolFilter)
     const parentKey = options.parent?.key ?? session.d.log.parent?.key
     if (parentKey) await session.inheritAutomaticPermissions(this.sessions.get(parentKey))
@@ -496,6 +498,7 @@ export class Kernel {
           field: 'outwardCommandRules',
         })
       if (so.parent) await existing.inheritAutomaticPermissions(this.sessions.get(so.parent.key))
+      bindChildAllowlist(existing, so.delegation)
       return existing
     }
     const logger = this.o.logger ?? NO_LOG

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { setChildModelScope } from '../src/child/model-scope.js'
 import { Kernel } from '../src/kernel.js'
 import { resolvedModelRecord } from '../src/step/model-tools.js'
+import { noopHooks } from '../src/step/session.js'
 import { defaultLoops } from '../testkit/loops.js'
 import { fakeProvider, textTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
@@ -170,7 +171,16 @@ describe('models a child agent can choose', () => {
           setChildAgentAllowlist(parent.key, { models: [selector] }, { session: parent, owner: 'fixture' })
           expect(parent.d.children.models?.()).toEqual([{ id, route: direct.route, selector }])
         }
+        let startupModels: string[] | undefined
+        kernel.o.hooksFactory = (session) => ({
+          ...noopHooks,
+          async sessionStart() {
+            startupModels = (await session.d.children.models?.())?.map((model) => model.selector)
+          },
+        })
         const child = await start(parent, selector)
+        if (restricted) expect(startupModels).toEqual([selector])
+        else expect(startupModels).toContain(`relay/${selector}`)
         await child.run('task')
         const [sent] = await kernel.o.storage.scan(child.key, {
           type: 'request/sent',

@@ -1,4 +1,4 @@
-import { withInheritedChildAllowlist } from '@agnes/core-child-control/child/allowlist'
+import { captureChildAllowlist } from '@agnes/core-child-control/child/allowlist'
 import { requireChildControl } from '@agnes/core-child-control/child/store'
 import { CoreError } from '@agnes/core-common/types'
 import type { ChildWorkspaceLifecycle } from '@agnes/core-effects/workspace/runtime'
@@ -129,16 +129,17 @@ export async function openDelegatedSession(
         }
       : {}),
     ...(parent.d.childWorkspaceRuntime ? { childWorkspaceRuntime: parent.d.childWorkspaceRuntime } : {}),
-    delegation: delegation ?? {
-      kind: record.kind,
-      creationId: record.creationId,
-      rootTaskId: record.rootTaskId,
-      generationDepth: record.generationDepth,
-    },
+    delegation: captureChildAllowlist(
+      parent,
+      delegation ?? {
+        kind: record.kind,
+        creationId: record.creationId,
+        rootTaskId: record.rootTaskId,
+        generationDepth: record.generationDepth,
+      },
+    ),
   }
-  const child = await withInheritedChildAllowlist(parent, record.childKey, () =>
-    open(record.childKey, options),
-  )
+  const child = await open(record.childKey, options)
   // A role opens in its own Host/Kernel, so only here can it bind to the live parent. Bind a declaring
   // role alone: its core tool gates then follow the parent's current full-access choice; the parent's
   // switch, stop or close bumps this child's epoch and so revokes any unconsumed automatic answer.

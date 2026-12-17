@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { CoreError } from '@agnes/core-common/types'
 import type { ChildAgentAllowlist, ChildAgentAllowlistConfig } from '@agnes/extension-api'
 
@@ -15,12 +14,7 @@ type LivePolicy = {
 
 const sessions = new Map<string, ChildAgentAllowlist>()
 const liveSessions = new Map<string, Map<LiveSession, LivePolicy>>()
-const openings = new AsyncLocalStorage<{
-  key: string
-  policy: ChildAgentAllowlist
-  exactModels: boolean
-  active: boolean
-}>()
+const openings = new WeakMap<object, Pick<LivePolicy, 'inherited' | 'inheritedExactModels'>>()
 let fallback: ChildAgentAllowlist | undefined
 
 function livePolicy(session: LiveSession): LivePolicy {
@@ -126,12 +120,9 @@ export function childAgentAllowlist(
   // restrictions when more than one Host has opened the same default key.
   const owner = session ?? (entries?.size === 1 ? entries.keys().next().value : undefined)
   const entry = owner && !owner.closingOrClosed ? entries?.get(owner) : undefined
-  const opening = openings.getStore()
-  const inherited =
-    entry?.inherited ?? (opening?.active && opening.key === sessionKey ? opening.policy : undefined)
   // The captured parent policy already includes its deployment default or named override. Only a
   // policy explicitly named for the child can narrow that inheritance further.
-  let allowlist = narrow(sessions.get(sessionKey), inherited) ?? fallback
+  let allowlist = narrow(sessions.get(sessionKey), entry?.inherited) ?? fallback
   if (entry?.owners) for (const policy of entry.owners.values()) allowlist = narrow(allowlist, policy)
   return allowlist
 }
@@ -140,37 +131,29 @@ export function isExactChildModelPolicy(sessionKey: string, session?: LiveSessio
   const entries = liveSessions.get(sessionKey)
   const owner = session ?? (entries?.size === 1 ? entries.keys().next().value : undefined)
   const entry = owner && !owner.closingOrClosed ? entries?.get(owner) : undefined
-  const opening = openings.getStore()
-  const inheritedExact =
-    entry?.inheritedExactModels ??
-    (opening?.active && opening.key === sessionKey ? opening.exactModels : false)
   const ownExact = entry?.owners ? [...entry.owners.values()].some((p) => p.models !== undefined) : false
-  return Boolean(inheritedExact || ownExact)
+  return Boolean(entry?.inheritedExactModels || ownExact)
 }
 
-/** A child captures its parent's restrictions, including while its startup hooks are running. */
-export function withInheritedChildAllowlist<T extends LiveSession>(
-  parent: LiveSession,
-  childKey: string,
-  open: () => Promise<T>,
-): Promise<T> {
+/** The role Host forwards the delegation object unchanged. Keep live policy off the ledger. */
+export function captureChildAllowlist<T extends object>(parent: LiveSession, delegation: T): T {
   const policy = childAgentAllowlist(parent.key, parent)
-  if (!policy) return open()
-  const exactModels = isExactChildModelPolicy(parent.key, parent)
-  const opening = { key: childKey, policy, exactModels, active: true }
-  return openings.run(opening, async () => {
-    try {
-      const child = await open()
-      if (!child.closingOrClosed) {
-        const binding = livePolicy(child)
-        binding.inherited = policy
-        binding.inheritedExactModels = exactModels
-      }
-      return child
-    } finally {
-      opening.active = false
-    }
+  if (!policy) return delegation
+  const opening = { ...delegation }
+  openings.set(opening, {
+    inherited: policy,
+    inheritedExactModels: isExactChildModelPolicy(parent.key, parent),
   })
+  return opening
+}
+
+export function bindChildAllowlist(child: LiveSession, delegation?: object): void {
+  if (!delegation) return
+  const policy = openings.get(delegation)
+  if (policy) {
+    Object.assign(livePolicy(child), policy)
+    openings.delete(delegation)
+  }
 }
 
 export function resetChildAgentAllowlists(): void {
