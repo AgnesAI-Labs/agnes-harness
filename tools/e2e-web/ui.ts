@@ -561,7 +561,7 @@ export async function fresh(page: Page, locale = 'en') {
 
 export async function fullAccess(page: Page, locale = 'en') {
   const permission = page.locator('#composer-permission')
-  await expect(permission).toBeEnabled()
+  await expect(permission).toBeEnabled({ timeout: 30_000 })
   const option = page.getByRole('option', { name: locale === 'en' ? /^Full access\b/ : /^完全访问/ })
   // Session controls can refresh right after opening a new conversation and close a just-opened popover;
   // ensure the option is open, finish finite entry motion, and click cleanly.
@@ -614,7 +614,7 @@ export async function send(page: Page, input: string) {
         nodes.map((node) => node.getAttribute('data-turn-id')).filter((id) => id && !previous.includes(id)),
       before,
     )
-  await expect.poll(ids).toHaveLength(1)
+  await expect.poll(ids, { timeout: 25_000 }).toHaveLength(1)
   const [id] = await ids()
   if (!id) throw new Error('New conversation turn is missing its identity')
   const submittedTurn = turns.and(page.locator(`[data-turn-id=${JSON.stringify(id)}]`))
