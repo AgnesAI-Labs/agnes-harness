@@ -46,6 +46,7 @@ import { bindDeferredInvocations } from './deferred-invocations.js'
 import { attachIntelligentUiTrace } from './intelligent-ui-trace.js'
 import { releaseAcquiredSession, retirePermissionInput } from './permission-resume.js'
 import { replaySwitchesOnOpen, validateModelSwitch } from './session-switch.js'
+import { readPackageUiComponentDeclarations } from './ui-component-declarations.js'
 
 /**
  * What opening a session reported putting right. Taken from the method rather than pinned by name,
@@ -545,7 +546,14 @@ export async function createSession(
 
   // 5 open: core takes the writer lease and writes session/start. `writerRunId` is required and
   // nothing upstream mints it, so it is minted here when the caller did not bring one.
+  const profileDir = a.intelligentUi?.profileDir
   const session = await a.kernel.session(key, {
+    ...(profileDir
+      ? {
+          uiComponentDeclarations: (packageId) =>
+            readPackageUiComponentDeclarations(profileDir, key, packageId),
+        }
+      : {}),
     ...(opts.inputAdmission ? { inputAdmission: opts.inputAdmission } : {}),
     ...(opts.resumePermission ? { scopedPermission: true } : {}),
     ...(opts.roleDelegation

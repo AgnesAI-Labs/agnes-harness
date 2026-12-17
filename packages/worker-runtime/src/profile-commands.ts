@@ -11,7 +11,7 @@ import {
 import {
   type Actor,
   type NavigationCardPayload,
-  parseNavigationCardPayload,
+  parseNavigationCardProjection,
   parseSessionEnvironment,
   rpcError,
   sha256Hex,
@@ -27,7 +27,7 @@ function parseBoundNavigationCard(
   if (proto !== Object.prototype && proto !== null) return undefined
   const record = raw as { packageId?: unknown; card?: unknown }
   if (!isValidNavigationCardPackageId(record.packageId)) return undefined
-  const parsed = parseNavigationCardPayload(record.card)
+  const parsed = parseNavigationCardProjection(record.card)
   return parsed.ok ? { packageId: record.packageId, card: parsed.value } : undefined
 }
 

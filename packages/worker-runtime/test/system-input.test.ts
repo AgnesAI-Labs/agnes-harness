@@ -356,10 +356,38 @@ it('exposes supportsNavigationCard on profileWakeProducer and forwards or omits 
 
 it('plumbs trusted navigationCard through deliverSystemInput to completed turns and drops malformed cards', async () => {
   const { session } = await openSession({
-    provider: fakeProvider([textTurn('First wake done'), textTurn('Second wake done')]),
+    provider: fakeProvider([
+      textTurn('First wake done'),
+      textTurn('Second wake done'),
+      textTurn('Third wake done'),
+    ]),
   })
   const host = { profile: { hash: 'profile' }, sessionGeneration: () => 'gen-one' } as unknown as Host
   const card = sampleNavigationCard('bound-card')
+  const customCard: NavigationCardPayload = {
+    surface: {
+      id: 'bound-custom-card',
+      revision: 1,
+      title: 'Custom Report',
+      placement: { inline: true, workbench: false, preferred: 'inline' },
+      components: [
+        {
+          id: 'custom',
+          kind: '@acme/reports/status-card@1',
+          dataKey: 'card',
+          fallback: 'Ready',
+          actionIds: [],
+        },
+      ],
+      data: { card: { status: 'Ready' } },
+      actions: [],
+    },
+    navigation: {
+      label: 'Open Custom Report',
+      pageId: 'reports.detail',
+      selection: { reportId: 'bound-custom-card' },
+    },
+  }
   const deliver = (params: Record<string, unknown>) =>
     handleCommand(
       session as HostSession,
@@ -379,6 +407,13 @@ it('plumbs trusted navigationCard through deliverSystemInput to completed turns 
       commandId: 'wake:with-card',
       system: { source: 'plugin/report', type: 'report.done', data: null, summary: 'Report finished' },
       navigationCard: { packageId: '@acme/reports', card },
+    })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    await deliver({
+      ...base,
+      commandId: 'wake:with-custom-card',
+      system: { source: 'plugin/report', type: 'report.done', data: null, summary: 'Custom report finished' },
+      navigationCard: { packageId: '@acme/reports', card: customCard },
     })
     await session.run({ until: 'turn-end', signal: new AbortController().signal })
     await deliver({
@@ -403,6 +438,12 @@ it('plumbs trusted navigationCard through deliverSystemInput to completed turns 
             source: { kind: 'wake', commandId: 'wake:with-card', messageId: expect.any(String) },
             surface: card.surface,
             navigation: card.navigation,
+          },
+          {
+            packageId: '@acme/reports',
+            source: { kind: 'wake', commandId: 'wake:with-custom-card', messageId: expect.any(String) },
+            surface: customCard.surface,
+            navigation: customCard.navigation,
           },
         ],
       },

@@ -1,7 +1,14 @@
 import { createHash } from 'node:crypto'
 import type { PluginWakeBinding } from '@agnes/host-extensions/profile/wakes'
 import type { BoundWakeEnqueueParams, BoundWakeReceipt, NavigationCardPayload } from '@agnes/protocol'
-import { inspectJsonData, jcs, parseNavigationCardPayload, rpcError, validateAgainst } from '@agnes/protocol'
+import {
+  inspectJsonData,
+  jcs,
+  parseNavigationCardPayload,
+  parseNavigationCardProjection,
+  rpcError,
+  validateAgainst,
+} from '@agnes/protocol'
 import { BoundWakeEnqueueParams as EnqueueSchema } from '@agnes/protocol/gen/extension-service'
 import type { JobRow, JobsRepo } from './repo.js'
 
@@ -15,6 +22,12 @@ export class BoundWakeService {
       profileHash: string
       clock(): number
       resolve(bindingId: string, credential: unknown): Promise<BoundWakeTarget>
+      uiComponentDeclarations?: (
+        sessionId: string,
+        packageId: string,
+      ) =>
+        | Promise<readonly import('@agnes/protocol/gen/extension-manifest').UiComponentDeclaration[]>
+        | readonly import('@agnes/protocol/gen/extension-manifest').UiComponentDeclaration[]
       enqueueHandoff?(
         binding: PluginWakeBinding,
         wakeId: string,
@@ -27,13 +40,22 @@ export class BoundWakeService {
     const checked = inspectJsonData(raw, 65536)
     if (!checked.ok || !validateAgainst(EnqueueSchema, checked.value).ok) throw rpcError('INVALID_PARAMS')
     const input = JSON.parse(jcs(checked.value)) as BoundWakeEnqueueParams
+    const { binding, active } = await this.deps.resolve(input.target.bindingId, credential)
     let navigationCard: NavigationCardPayload | undefined
     if (input.navigationCard !== undefined) {
-      const parsed = parseNavigationCardPayload(input.navigationCard)
-      if (!parsed.ok) throw rpcError('INVALID_PARAMS', { reason: parsed.reason })
+      const declarations =
+        binding.producerPackageId && this.deps.uiComponentDeclarations
+          ? await this.deps.uiComponentDeclarations(binding.sessionId, binding.producerPackageId)
+          : []
+      const parsed = parseNavigationCardPayload(input.navigationCard, { declarations })
+      if (!parsed.ok) {
+        throw rpcError('INVALID_PARAMS', {
+          reason: parsed.reason,
+          ...(parsed.code ? { code: parsed.code } : {}),
+        })
+      }
       navigationCard = parsed.value
     }
-    const { binding, active } = await this.deps.resolve(input.target.bindingId, credential)
     const wakeId = `wake:${createHash('sha256')
       .update(jcs({ owner: binding.producerOwner, bindingId: binding.bindingId, key: input.idempotencyKey }))
       .digest('hex')}`
@@ -118,7 +140,7 @@ export async function deliverBoundWake(
   if (binding.sessionId !== job.sessionKey) return { reason: 'refused', code: 'TARGET_CHANGED' }
   signal.throwIfAborted()
   const parsedCard =
-    payload.navigationCard === undefined ? undefined : parseNavigationCardPayload(payload.navigationCard)
+    payload.navigationCard === undefined ? undefined : parseNavigationCardProjection(payload.navigationCard)
   const navigationCard = parsedCard?.ok ? parsedCard.value : undefined
   try {
     // Delivery always falls back to next-turn. A notification never becomes a user approval.

@@ -366,6 +366,53 @@ describe('client module immutable snapshots', () => {
       registry.close()
     }
   })
+
+  it('never exposes current-installation session intelligentComponents rows to an unpinned legacy session', async () => {
+    const f = fixture()
+    const row = await archivedFixture(f, [
+      {
+        id: 'profile-ui',
+        entry: './dist/index.js',
+        lifetime: 'profile',
+        presentationRoles: ['navigation'],
+        homeEntries: [{ id: 'alpha', placement: 'primary' }],
+      },
+      {
+        id: 'session-components',
+        entry: './dist/index.js',
+        lifetime: 'session',
+        intelligentComponents: [
+          {
+            kind: '@acme/panel/diff@1',
+            propsSchema: { type: 'object' },
+            maxPropsBytes: 256,
+            fallback: 'Use the preset table.',
+            accessibility: { label: 'Differences', keyboard: true },
+          },
+        ],
+      },
+    ])
+    const current = inventory(row)
+    const registry = createClientModuleRegistry({ snapshotDirectory: () => f.snapshots })
+    try {
+      const base = {
+        profile: 'local-dev',
+        profileDirectory: f.root,
+        inventory: current,
+        actual: async () => undefined,
+        refreshInventory: async () => current,
+      }
+      const profileWide = await registry.list(base)
+      expect(profileWide.rows?.some((item) => item.intelligentComponents?.length)).toBe(true)
+
+      const unpinned = await registry.list({ ...base, sessionId: 'unpinned-legacy-session' })
+      expect(unpinned.rows?.map((item) => item.binding?.lifetime)).toEqual(['profile'])
+      expect(unpinned.rows?.some((item) => item.intelligentComponents?.length)).toBe(false)
+      expect(unpinned.modules.every((mod) => mod.rowId === unpinned.rows?.[0]?.rowId)).toBe(true)
+    } finally {
+      registry.close()
+    }
+  })
   it('uses current profile entries beside historical session renderers and revokes only the global entry', async () => {
     const f = fixture()
     const row = await archivedFixture(f, [

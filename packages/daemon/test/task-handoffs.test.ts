@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fakeProvider, openSession } from '@agnes/core/testkit'
@@ -19,13 +19,18 @@ import {
 } from '@agnes/host'
 import {
   capabilityHash,
+  clientModuleRowIdForContribution,
   emptyLock,
+  hashDirectory,
   type LockEntry,
   lockPath,
+  RuntimeGenerationSnapshotStore,
+  type RuntimePluginSnapshot,
   readPackageUiEpoch,
   withLock,
   writeLock,
 } from '@agnes/package-manager'
+import { buildRuntimeTarget, createPluginRow } from '@agnes/plugin-runtime/host'
 import { type NavigationCardPayload, rpcError } from '@agnes/protocol'
 import { handleCommand } from '@agnes/worker-runtime'
 import { expect, it } from 'vitest'
@@ -762,4 +767,175 @@ it('attributes wake navigationCard from locked handoff proof or producerPackageI
       await input.session.close()
     }
   })
+})
+
+it('wires session-pinned package UI component declarations into BoundWakeService enqueue', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agh-wake-custom-'))
+  const storage = createSqliteStorage({ file: join(dir, 'jobs.sqlite') })
+  const tables = adaptHostTables(storage.tables('@agnes/daemon'))
+  const repo = new JobsRepo(tables.table('jobs'), () => 42)
+  try {
+    const profileDir = join(dir, 'profiles', profile)
+    const pkgDir = join(dir, 'pkg-tasks')
+    await mkdir(join(pkgDir, 'dist'), { recursive: true })
+    await mkdir(profileDir, { recursive: true })
+    await writeFile(join(pkgDir, 'package.json'), JSON.stringify({ name: '@sample/tasks', version: '1.0.0' }))
+    await writeFile(join(pkgDir, 'dist', 'index.js'), 'export default {}\n')
+    const source: RuntimePluginSnapshot = {
+      generation: 1,
+      trusted: true,
+      snapshot: {
+        snapshotId: integrity,
+        integrity,
+        profile,
+        packageId: '@sample/tasks',
+        version: '1.0.0',
+        treeIntegrity: hashDirectory(pkgDir, { exclude: [] }),
+        capabilityHash: capabilityHash({ dependencies: {} }),
+        directory: pkgDir,
+        contributions: [
+          {
+            kind: 'client',
+            id: 'panel',
+            client: {
+              id: 'panel',
+              entry: './dist/index.js',
+              intelligentComponents: [
+                {
+                  kind: '@sample/tasks/task-card@1',
+                  propsSchema: {
+                    type: 'object',
+                    properties: { status: { type: 'string' } },
+                    required: ['status'],
+                    additionalProperties: false,
+                  },
+                  maxPropsBytes: 512,
+                  fallback: 'Task summary',
+                  accessibility: { label: 'Task card', keyboard: true },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    }
+    const rowId = clientModuleRowIdForContribution('@sample/tasks', 'panel', 1, 'panel')
+    const store = new RuntimeGenerationSnapshotStore(profileDir)
+    const gen = store.create(
+      buildRuntimeTarget({
+        rows: [
+          createPluginRow({
+            id: rowId,
+            plugin: `@sample/tasks@${integrity}/client`,
+            snapshotDigest: integrity,
+            exportName: 'client',
+            entryRevision: integrity,
+            extrasRevision: 'none',
+            mountRevision: 'v1',
+            runtime: 'in-process',
+            disabled: false,
+          }),
+        ],
+        resources: { mcp: [], skills: {} },
+        resourceRevision: '1'.repeat(64),
+        compositeRevision: '2'.repeat(64),
+      }),
+      [source],
+      'test',
+    )
+    store.pin('sess-pinned', gen.id, [])
+
+    const bindingFor = (sessionId: string) => ({
+      bindingId: `b-${sessionId}`,
+      sessionId,
+      profileId: profile,
+      activationId: 'active',
+      producerOwner: 'plugin/0123456789abcdef',
+      producerIntegrity: integrity,
+      producerPackageId: '@sample/tasks',
+      laneId: 'main',
+      generationId: gen.id,
+      actorId: 'local',
+    })
+    const services = createSupervisorProfileServices({
+      profile,
+      profileHash: profile,
+      clock: () => 42,
+      repo,
+      runtime: {
+        profileDirectory: async () => profileDir,
+        manager: {
+          inventory: async () => ({
+            packages: [{ id: '@sample/tasks', enabled: true, trusted: true, blockers: [], entry: lockEntry }],
+          }),
+        },
+      },
+      ownership: { resolve: () => ({ principalId: 'local' }) },
+      workspaces: { restoreBinding: async () => ({ workspaceId: 'ws-1', canonicalRoot: '/project' }) },
+      registry: {
+        open: async () => {
+          throw new Error('unused')
+        },
+      },
+      pool: {
+        acquireSharedWorker: async () => ({
+          command: async (_method: string, params: { bindingId: string }) =>
+            params.bindingId === 'b-sess-pinned' ? bindingFor('sess-pinned') : bindingFor('sess-unpinned'),
+        }),
+      },
+    } as unknown as Parameters<typeof createSupervisorProfileServices>[0])
+
+    const customCard: NavigationCardPayload = {
+      surface: {
+        id: 'task-custom-1',
+        revision: 1,
+        title: 'Task Update',
+        placement: { inline: true, workbench: false, preferred: 'inline' },
+        components: [
+          {
+            id: 'task',
+            kind: '@sample/tasks/task-card@1',
+            dataKey: 'task',
+            fallback: 'Task summary',
+            actionIds: [],
+          },
+        ],
+        data: { task: { status: 'done' } },
+        actions: [],
+      },
+      navigation: { label: 'Open Task', pageId: 'tasks.detail', selection: { taskId: '1' } },
+    }
+    const receipt = await services.ownedWake({
+      owner: 'plugin/0123456789abcdef',
+      integrity,
+      action: 'enqueue',
+      input: {
+        target: { bindingId: 'b-sess-pinned' },
+        idempotencyKey: 'wake-custom-pinned',
+        event: { name: 'tasks.done', summary: 'Done' },
+        navigationCard: customCard,
+      },
+    })
+    expect(receipt).toMatchObject({ state: 'queued' })
+
+    await expect(
+      services.ownedWake({
+        owner: 'plugin/0123456789abcdef',
+        integrity,
+        action: 'enqueue',
+        input: {
+          target: { bindingId: 'b-sess-unpinned' },
+          idempotencyKey: 'wake-custom-unpinned',
+          event: { name: 'tasks.done', summary: 'Done' },
+          navigationCard: customCard,
+        },
+      }),
+    ).rejects.toMatchObject({
+      message: 'INVALID_PARAMS',
+      data: { code: 'UNDECLARED_CUSTOM_COMPONENT' },
+    })
+  } finally {
+    await storage.close()
+    await rm(dir, { recursive: true, force: true })
+  }
 })

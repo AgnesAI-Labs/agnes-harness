@@ -95,6 +95,7 @@ import {
   modulesForContributionRows,
   reconcileContributionActivations,
   rosterRevision,
+  stripUnpinnedSessionUiRows,
   withRosterRows,
 } from './contribution-roster.js'
 import type { PackageActivationObservation } from './handler.js'
@@ -1470,7 +1471,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         }
         const visible = filterRoster(current, options.composition?.(input.profile))
         recordRoster(input, current, prepared.resourcesChanged)
-        if (!pin || !input.sessionId) return visible
+        if (!input.sessionId) return visible
+        if (!pin) return stripUnpinnedSessionUiRows(visible)
         const historical = historicalRead.value
         const selection = new CompositionSessionStore(input.profileDirectory).read(input.sessionId)?.tree
           .selection

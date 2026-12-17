@@ -88,7 +88,8 @@ export async function contributionProjection(
     }
   }
   return {
-    ...(!additivePages && (!pages || (row.entry.metadata?.pageEntry !== undefined && pages.has(row.entry.metadata.pageEntry)))
+    ...(!additivePages &&
+    (!pages || (row.entry.metadata?.pageEntry !== undefined && pages.has(row.entry.metadata.pageEntry)))
       ? {
           ...(row.entry.metadata?.exampleOf ? { exampleOf: row.entry.metadata.exampleOf } : {}),
           ...(row.entry.metadata?.pageEntry ? { pageEntry: row.entry.metadata.pageEntry } : {}),
@@ -260,11 +261,25 @@ export function withRosterRows(
   return { ...selected, revision: rosterRevision(selected) }
 }
 
+/** An unpinned legacy session must never inherit current-installation session custom UI rows. */
+export function stripUnpinnedSessionUiRows(
+  roster: ClientModuleListAdditiveResult,
+): ClientModuleListAdditiveResult {
+  const rows = roster.rows.filter(
+    (row) => row.rendererDataUrl === undefined && !row.intelligentComponents?.length,
+  )
+  if (rows.length === roster.rows.length) return roster
+  const statuses = roster.statuses.filter((status) => rows.some((row) => row.packageId === status.packageId))
+  return withRosterRows({ ...roster, statuses }, rows)
+}
+
 export function combineContributionRosters(
   current: ClientModuleListAdditiveResult,
   selected: ClientModuleListAdditiveResult,
 ): ClientModuleListAdditiveResult {
-  const profileRows = current.rows.filter((row) => row.binding?.lifetime === 'profile' && !row.rendererDataUrl)
+  const profileRows = current.rows.filter(
+    (row) => row.binding?.lifetime === 'profile' && !row.rendererDataUrl,
+  )
   const historicalRows = selected.rows
     .filter((row) => historicalContribution(row) && !profileRows.some((active) => active.rowId === row.rowId))
     .map((row) => {

@@ -1,5 +1,5 @@
 import {
-  parseNavigationCardPayload,
+  parseNavigationCardProjection,
   type SessionDeliverablesParams,
   type SessionDeliverablesResult,
   type SessionNavigationCardsParams,
@@ -144,7 +144,7 @@ export function checkNavigationCardsPage(
       (item.completedSeq === prevCompletedSeq && item.seq <= prevSeq)
     )
       throw new ProtocolViolation('invalid navigation cards response: item order')
-    if (!parseNavigationCardPayload({ surface: item.surface, navigation: item.navigation }).ok)
+    if (!parseNavigationCardProjection({ surface: item.surface, navigation: item.navigation }).ok)
       throw new ProtocolViolation('invalid navigation cards response: card payload')
     prevCompletedSeq = item.completedSeq
     prevSeq = item.seq

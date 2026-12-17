@@ -9,7 +9,7 @@ import {
 import {
   type Actor,
   type NavigationCardPayload,
-  parseNavigationCardPayload,
+  parseNavigationCardProjection,
   rpcError,
   type SystemInput,
 } from '@agnes/protocol'
@@ -71,7 +71,7 @@ export async function deliverHandoffInput(
       raw.packageId !== proof.packageId
     )
       throw rpcError('CAPABILITY_DENIED')
-    const parsed = parseNavigationCardPayload((raw as { card?: unknown }).card)
+    const parsed = parseNavigationCardProjection((raw as { card?: unknown }).card)
     if (parsed.ok) navigationCard = { packageId: proof.packageId, card: parsed.value }
   }
   return withLock(directory, async () => {

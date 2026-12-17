@@ -50,6 +50,37 @@ function validCard(id: string, title = `Card ${id}`, status = 'ready'): Navigati
   }
 }
 
+function validCustomCard(
+  id: string,
+  title = `Custom ${id}`,
+  kind = '@acme/board/status-card@1',
+): NavigationCardPayload {
+  return {
+    surface: {
+      id,
+      revision: 1,
+      title,
+      placement: { inline: true, workbench: false, preferred: 'inline' },
+      components: [
+        {
+          id: 'custom',
+          kind,
+          dataKey: 'card',
+          fallback: 'Custom summary',
+          actionIds: [],
+        },
+      ],
+      data: { card: { status: 'ready' } },
+      actions: [],
+    },
+    navigation: {
+      label: `Open ${id}`,
+      pageId: 'acme.board',
+      selection: { cardId: id },
+    },
+  }
+}
+
 function makeRow(seq: number, type: string, data: unknown, extra: Partial<Event> = {}): Event {
   return {
     seq,
@@ -604,5 +635,170 @@ describe('NavigationCardMarkerIndex & inboxNavigationCardOf', () => {
     index.observe([clearRow])
     await expect(index.get('item-1')).resolves.toBeUndefined()
     expect(calls).toBe(callsBeforeObserve)
+  })
+
+  it('projects and replays read-only custom navigation cards across dedupe, completed-only turns, forks, and restarts', async () => {
+    const customParent = validCustomCard('custom-shared', 'Parent custom')
+    const customDup = validCustomCard('custom-shared', 'Duplicate custom')
+    const customChild = validCustomCard('custom-child', 'Child custom')
+    const nativeCard = validCard('native-1', 'Native detail')
+
+    const storage = new MemoryStorage()
+    const clock = () => 1_757_203_200_000
+    const ids = defaultIds(clock)
+    const parent = await SessionLogImpl.open({
+      storage,
+      key: 'custom-parent',
+      writerRunId: 'w-parent',
+      ttlMs: 60_000,
+      ids,
+      clock,
+      timers: noTimers,
+    })
+    await parent.append([
+      {
+        type: 'session/start',
+        origin: 'system',
+        trust: 'trusted',
+        actor,
+        lane: 'main',
+        data: { key: 'custom-parent', agnesVersion: '0.1.0', preset: 'standard', resolvedProfileHash: null },
+      },
+      inboxNavigationCardEvent(
+        actor,
+        'wake-item-1',
+        { packageId: '@acme/board', commandId: 'cmd-custom', card: customParent },
+        'main',
+      ),
+      {
+        type: 'turn/start',
+        origin: 'system',
+        trust: 'trusted',
+        actor,
+        lane: 'main',
+        data: { turn: 1, trigger: 'prompt' },
+      },
+      turnNavigationCardEvent(actor, 'main', {
+        packageId: '@acme/board',
+        source: { kind: 'tool', toolUseId: 'call-1', callSeq: 2 },
+        card: customParent,
+      }),
+      turnNavigationCardEvent(actor, 'main', {
+        packageId: '@acme/board',
+        source: { kind: 'tool', toolUseId: 'call-2', callSeq: 3 },
+        card: customDup,
+      }),
+      turnNavigationCardEvent(actor, 'main', {
+        packageId: '@acme/board',
+        source: { kind: 'tool', toolUseId: 'call-3', callSeq: 4 },
+        card: nativeCard,
+      }),
+    ])
+    // In-progress turn hides cards until completed turn/end.
+    expect(
+      await projectNavigationCards((q) => parent.scan(q), {
+        lane: 'main',
+        afterSeq: 0,
+        toSeq: parent.lastSeq,
+      }),
+    ).toEqual([])
+    await parent.append([
+      {
+        type: 'turn/end',
+        origin: 'system',
+        trust: 'trusted',
+        actor,
+        lane: 'main',
+        data: { reason: 'completed', lastAssistantSeq: null },
+      },
+    ])
+
+    const child = await parent.forkInto(parent.lastSeq, 'custom-child', {
+      actor,
+      agnesVersion: '0.1.0',
+      preset: 'standard',
+      resolvedProfileHash: null,
+      writerRunId: 'w-child',
+      lane: 'main',
+    })
+    await child.append([
+      {
+        type: 'turn/start',
+        origin: 'system',
+        trust: 'trusted',
+        actor,
+        lane: 'main',
+        data: { turn: 2, trigger: 'prompt' },
+      },
+      turnNavigationCardEvent(actor, 'main', {
+        packageId: '@acme/board',
+        source: { kind: 'tool', toolUseId: 'call-child-dup', callSeq: 8 },
+        card: customDup,
+      }),
+      turnNavigationCardEvent(actor, 'main', {
+        packageId: '@acme/board',
+        source: { kind: 'tool', toolUseId: 'call-child-new', callSeq: 9 },
+        card: customChild,
+      }),
+      {
+        type: 'turn/end',
+        origin: 'system',
+        trust: 'trusted',
+        actor,
+        lane: 'main',
+        data: { reason: 'completed', lastAssistantSeq: null },
+      },
+    ])
+    await child.close()
+    await parent.close()
+
+    // Restart replay from storage.
+    const reopenedParent = await SessionLogImpl.open({
+      storage,
+      key: 'custom-parent',
+      writerRunId: 'w-parent-2',
+      ttlMs: 60_000,
+      ids,
+      clock,
+      timers: noTimers,
+    })
+    const reopenedChild = await SessionLogImpl.open({
+      storage,
+      key: 'custom-child',
+      writerRunId: 'w-child-2',
+      ttlMs: 60_000,
+      ids,
+      clock,
+      timers: noTimers,
+    })
+    try {
+      expect(await reopenedParent.navigationCards.get('wake-item-1')).toEqual({
+        packageId: '@acme/board',
+        commandId: 'cmd-custom',
+        card: customParent,
+      })
+      const parentProjected = await projectNavigationCards((q) => reopenedParent.scan(q), {
+        lane: 'main',
+        afterSeq: 0,
+        toSeq: reopenedParent.lastSeq,
+      })
+      expect(parentProjected.map((c) => [c.surface.id, c.surface.title])).toEqual([
+        ['custom-shared', 'Parent custom'],
+        ['native-1', 'Native detail'],
+      ])
+      const childProjected = await projectNavigationCards((q) => reopenedChild.scan(q), {
+        lane: 'main',
+        afterSeq: 0,
+        toSeq: reopenedChild.lastSeq,
+      })
+      expect(childProjected.map((c) => [c.surface.id, c.surface.title])).toEqual([
+        ['custom-shared', 'Parent custom'],
+        ['native-1', 'Native detail'],
+        ['custom-child', 'Child custom'],
+      ])
+    } finally {
+      await reopenedChild.close()
+      await reopenedParent.close()
+    }
   })
 })

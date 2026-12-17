@@ -439,7 +439,7 @@ export type TurnEndReason =
 export type TurnOutcome = { reason: TurnEndReason; lastSeq: Seq; error?: RunError }
 
 export interface SessionDeps
-  extends Pick<SessionOptions, 'outwardCommandRules' | 'scopedPermission'>,
+  extends Pick<SessionOptions, 'outwardCommandRules' | 'scopedPermission' | 'uiComponentDeclarations'>,
     SessionMemoryDeps {
   roleDelegation?: RoleDelegation
   childRoles?: ChildRolePort

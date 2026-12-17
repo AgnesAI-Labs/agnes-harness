@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PluginWakeBinding } from '@agnes/host-extensions/profile/wakes'
 import { type NavigationCardPayload, rpcError } from '@agnes/protocol'
+import type { UiComponentDeclaration } from '@agnes/protocol/gen/extension-manifest'
 import { describe, expect, it } from 'vitest'
 import { BoundWakeService, deliverBoundWake } from '../src/jobs/bound-wakes.js'
 import { JobsRepo } from '../src/jobs/repo.js'
@@ -278,6 +279,179 @@ describe('durable bound notifications', () => {
         }),
       ).toEqual({ reason: 'delivered', seq: 13 })
       expect(damagedDeliveredCard).toBeUndefined()
+    } finally {
+      await tables.close()
+    }
+  })
+
+  it('authorizes custom navigation cards against session-pinned package declarations without poisoning wakeId retries', async () => {
+    const tables = sqliteTables()
+    const repo = new JobsRepo(tables.table('jobs'), () => 1000)
+    const packageBinding: PluginWakeBinding = {
+      ...binding,
+      producerPackageId: '@acme/reports',
+    }
+    const reportDecl: UiComponentDeclaration = {
+      kind: '@acme/reports/status-card@1',
+      propsSchema: {
+        type: 'object',
+        properties: { status: { type: 'string' } },
+        required: ['status'],
+        additionalProperties: false,
+      },
+      maxPropsBytes: 512,
+      fallback: 'Report status',
+      accessibility: { label: 'Report status', keyboard: true },
+    }
+    const customCard = (
+      id: string,
+      overrides: {
+        kind?: string
+        props?: Record<string, unknown>
+        fallback?: string
+        actionIds?: string[]
+      } = {},
+    ): NavigationCardPayload => ({
+      surface: {
+        id,
+        revision: 1,
+        title: 'Custom Report',
+        placement: { inline: true, workbench: false, preferred: 'inline' },
+        components: [
+          {
+            id: 'custom',
+            kind: overrides.kind ?? '@acme/reports/status-card@1',
+            dataKey: 'card',
+            fallback: overrides.fallback ?? 'Report status',
+            actionIds: overrides.actionIds ?? [],
+          },
+        ],
+        data: { card: (overrides.props ?? { status: 'Ready' }) as never },
+        actions: [],
+      },
+      navigation: {
+        label: 'Open Custom Report',
+        pageId: 'reports.detail',
+        selection: { reportId: id },
+      },
+    })
+
+    let sessionDeclarations: readonly UiComponentDeclaration[] = [reportDecl]
+    const lookedUp: Array<{ sessionId: string; packageId: string }> = []
+    const service = new BoundWakeService({
+      repo,
+      profileHash: 'profile',
+      clock: () => 1000,
+      resolve: async (bindingId, credential) => {
+        if (credential !== 'producer' || bindingId !== packageBinding.bindingId)
+          throw rpcError('CAPABILITY_DENIED')
+        return { binding: packageBinding, active: true }
+      },
+      uiComponentDeclarations: async (sessionId, packageId) => {
+        lookedUp.push({ sessionId, packageId })
+        return sessionDeclarations
+      },
+    })
+
+    try {
+      // Resolves binding BEFORE validating card: unauthorized caller gets CAPABILITY_DENIED.
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'unauth-invalid',
+            navigationCard: customCard('unauth', { actionIds: ['submit'] }),
+          },
+          'wrong-credential',
+        ),
+      ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      expect(lookedUp).toEqual([])
+
+      // Valid custom card authorized for the session's producerPackageId succeeds and delivers.
+      const acceptedCard = customCard('custom-ok')
+      const receipt = await service.enqueue(
+        { ...input, idempotencyKey: 'custom-ok-key', navigationCard: acceptedCard },
+        'producer',
+      )
+      expect(receipt.state).toBe('queued')
+      expect(lookedUp).toEqual([{ sessionId: 'original', packageId: '@acme/reports' }])
+      const storedJob = repo.get(receipt.wakeId)
+      if (!storedJob) throw new Error('missing custom wake job')
+      let deliveredCard: NavigationCardPayload | undefined
+      expect(
+        await deliverBoundWake(storedJob, new AbortController().signal, {
+          requireTarget: async () => packageBinding,
+          deliver: async (_target, _cmd, _event, _signal, navCard) => {
+            deliveredCard = navCard
+            return 21
+          },
+        }),
+      ).toEqual({ reason: 'delivered', seq: 21 })
+      expect(deliveredCard).toEqual(acceptedCard)
+
+      // Old session without declaration fails with UNDECLARED_CUSTOM_COMPONENT and leaves idempotencyKey free for immediate fallback retry.
+      sessionDeclarations = []
+      await expect(
+        service.enqueue(
+          { ...input, idempotencyKey: 'fallback-retry-key', navigationCard: acceptedCard },
+          'producer',
+        ),
+      ).rejects.toMatchObject({
+        message: 'INVALID_PARAMS',
+        data: { code: 'UNDECLARED_CUSTOM_COMPONENT' },
+      })
+      const nativeFallback = sampleNavigationCard('fallback-native')
+      const retried = await service.enqueue(
+        { ...input, idempotencyKey: 'fallback-retry-key', navigationCard: nativeFallback },
+        'producer',
+      )
+      expect(retried.state).toBe('queued')
+
+      // Cross-package kind, tampered fallback, bad schema, and non-empty actionIds are rejected.
+      sessionDeclarations = [reportDecl]
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'cross-pkg-key',
+            navigationCard: customCard('cross', { kind: '@other/reports/status-card@1' }),
+          },
+          'producer',
+        ),
+      ).rejects.toMatchObject({ data: { code: 'UNDECLARED_CUSTOM_COMPONENT' } })
+
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'tampered-fallback-key',
+            navigationCard: customCard('tampered', { fallback: 'Tampered fallback' }),
+          },
+          'producer',
+        ),
+      ).rejects.toMatchObject({ data: { code: 'INVALID_PARAMS' } })
+
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'bad-props-key',
+            navigationCard: customCard('bad-props', { props: { status: 123 } }),
+          },
+          'producer',
+        ),
+      ).rejects.toMatchObject({ data: { code: 'INVALID_PARAMS' } })
+
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'action-ids-key',
+            navigationCard: customCard('with-actions', { actionIds: ['click'] }),
+          },
+          'producer',
+        ),
+      ).rejects.toMatchObject({ data: { code: 'INVALID_PARAMS' } })
     } finally {
       await tables.close()
     }

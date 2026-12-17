@@ -7,7 +7,7 @@ import {
   isValidNavigationCardPackageId,
 } from '@agnes/core-ledger/log/navigation-card'
 import { SCAN_PAGE_MAX } from '@agnes/core-ledger/log/storage'
-import { type Actor, parseNavigationCardPayload } from '@agnes/protocol'
+import { type Actor, parseNavigationCardProjection } from '@agnes/protocol'
 import {
   budgetOverrideEvent,
   type EnqueueMsg,
@@ -178,7 +178,7 @@ function validInboxNavigationCard(
 ): InboxNavigationCard | undefined {
   const nav = msg.navigationCard
   if (!nav || !isValidNavigationCardPackageId(nav.packageId)) return undefined
-  const parsed = parseNavigationCardPayload(nav.card)
+  const parsed = parseNavigationCardProjection(nav.card)
   if (!parsed.ok) return undefined
   const commandId =
     typeof msg.commandId === 'string' && msg.commandId.length >= 1 && msg.commandId.length <= 256

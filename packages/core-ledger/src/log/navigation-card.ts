@@ -3,7 +3,7 @@ import {
   type Actor,
   type NavigationCardPayload,
   type NavigationCardSource,
-  parseNavigationCardPayload,
+  parseNavigationCardProjection,
 } from '@agnes/protocol'
 import { scanPages } from './scan-pages.js'
 import type { ScanQuery } from './storage.js'
@@ -131,7 +131,7 @@ export function inboxNavigationCardOf(event: MarkerRow): InboxNavigationCardPars
     isValidNavigationCardPackageId(data.packageId) &&
     nonEmptyId(data.commandId)
   ) {
-    const parsed = parseNavigationCardPayload(data.card)
+    const parsed = parseNavigationCardProjection(data.card)
     if (parsed.ok) {
       return {
         kind: 'set',
@@ -156,7 +156,7 @@ export function turnNavigationCardOf(event: MarkerRow): TurnNavigationCard | und
   if (!isValidNavigationCardPackageId(data.packageId)) return undefined
   const source = parseNavigationCardSource(data.source)
   if (!source) return undefined
-  const parsed = parseNavigationCardPayload(data.card)
+  const parsed = parseNavigationCardProjection(data.card)
   if (!parsed.ok) return undefined
   return {
     packageId: data.packageId,

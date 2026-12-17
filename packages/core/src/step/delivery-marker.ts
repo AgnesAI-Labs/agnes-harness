@@ -7,7 +7,7 @@ import {
   turnNavigationCardEvent,
 } from '@agnes/core-ledger/log/navigation-card'
 import type { InboxItem } from '@agnes/core-ledger/reduce/shapes'
-import { type InputDeliverer, parseNavigationCardPayload } from '@agnes/protocol'
+import { type InputDeliverer, parseNavigationCardProjection } from '@agnes/protocol'
 import { inputMessageEvents } from './inbox.js'
 import type { SessionImpl } from './session.js'
 
@@ -77,7 +77,7 @@ export async function claimedInputWithNavigationCard(
   const pendingCard = await s.d.log.navigationCards.get(item.itemId)
   if (!pendingCard || !isValidNavigationCardPackageId(pendingCard.packageId))
     return { preTurn, postTurnStart: [] }
-  const parsed = parseNavigationCardPayload(pendingCard.card)
+  const parsed = parseNavigationCardProjection(pendingCard.card)
   if (!parsed.ok) return { preTurn, postTurnStart: [] }
   const messageIndex = preTurn.findIndex((row) => row.type === 'user/message')
   if (messageIndex === -1) return { preTurn, postTurnStart: [] }

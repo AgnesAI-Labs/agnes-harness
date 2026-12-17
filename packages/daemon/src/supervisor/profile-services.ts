@@ -10,7 +10,7 @@ import type { JobsRepo } from '@agnes/daemon-foundation/jobs/repo'
 import type { SessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
 import type { WorkspaceCatalog } from '@agnes/daemon-foundation/storage/workspaces'
 import type { ManagedSessions } from '@agnes/extension-api'
-import { pluginRowSource } from '@agnes/host'
+import { pluginRowSource, readPackageUiComponentDeclarations } from '@agnes/host'
 import {
   isRuntimePackageEligible,
   type PackageManager,
@@ -308,6 +308,11 @@ export function createSupervisorProfileServices(input: SupervisorProfileServices
         repo: input.repo,
         profileHash: input.profileHash,
         clock: input.clock,
+        uiComponentDeclarations: async (sessionId, packageId) => {
+          if (!input.runtime) return []
+          const directory = await input.runtime.profileDirectory(input.profile)
+          return readPackageUiComponentDeclarations(directory, sessionId, packageId)
+        },
         resolve: async (bindingId, credential) => {
           const producer =
             credential && typeof credential === 'object' ? internalProducers.get(credential) : undefined

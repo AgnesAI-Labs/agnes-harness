@@ -676,3 +676,8 @@ export {
   voiceTranscribe,
 } from './runtime/sessions/session-voice.js'
 export { enqueueSystemInput, HANDOFF_SESSION_PREFIX } from './runtime/sessions/system-input.js'
+export {
+  type OwnedUiComponentDeclaration,
+  readOwnedUiComponentDeclarations,
+  readPackageUiComponentDeclarations,
+} from './runtime/sessions/ui-component-declarations.js'

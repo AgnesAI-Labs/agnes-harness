@@ -210,6 +210,7 @@ export type KernelOptions = {
 export type { RuntimePromptPreload } from './runtime/current.js'
 export type SessionOptions = {
   scopedPermission?: boolean
+  uiComponentDeclarations?: import('./execution/turn/navigation-card.js').UiComponentDeclarationsLookup
   /** Trusted Host input gate, evaluated under the Core inbox writer lock. */
   inputAdmission?: SessionDeps['inputAdmission']
   roleDelegation?: RoleDelegation
@@ -271,12 +272,8 @@ export type SessionOptions = {
   }
 }
 
-const NO_LOG: Logger = {
-  debug: () => undefined,
-  info: () => undefined,
-  warn: () => undefined,
-  error: () => undefined,
-}
+const noop = () => undefined
+const NO_LOG: Logger = { debug: noop, info: noop, warn: noop, error: noop }
 // A far-future, unbounded grant. The `lease` field on HookContext exists for turn-scoped events
 // (tool_call, before_step, ...) where an extension's remaining execution budget is meaningful; the
 // three lifecycle events dispatched below (session_start / resources_discover / shutdown) share the
@@ -698,6 +695,7 @@ export class Kernel {
       const workspaceRoot = workspaceIdentity?.canonicalRoot ?? so.cwd
       memory = this.o.memoryFor?.({ key, workspaceRoot, child })
       session = new SessionImpl({
+        ...(so.uiComponentDeclarations ? { uiComponentDeclarations: so.uiComponentDeclarations } : {}),
         ...(so.inputAdmission ? { inputAdmission: so.inputAdmission } : {}),
         ...(this.o.commandPathScopeFor
           ? {
@@ -797,8 +795,7 @@ export class Kernel {
         ...(this.o.compaction ? { compaction: this.o.compaction } : {}),
         ...(this.o.runtimePromptPreloader ? { runtimePromptPreloader: this.o.runtimePromptPreloader } : {}),
         ...refinement.deps,
-        ...(this.o.quiet ? { quiet: this.o.quiet } : {}),
-        ...(this.o.quiet ? { quietGroup } : {}),
+        ...(this.o.quiet ? { quiet: this.o.quiet, quietGroup } : {}),
         agnesVersion: this.o.agnesVersion ?? '0.0.0',
       })
       bindRefinement(session, refinement)

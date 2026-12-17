@@ -238,6 +238,33 @@ describe('Session.navigationCards', () => {
     await client.close()
   })
 
+  it('accepts valid read-only custom navigation cards via structural projection', async () => {
+    const custom = cardItem(3, 6, 'custom-a', {
+      surface: {
+        id: 'custom-a',
+        revision: 1,
+        title: 'Custom Card',
+        placement: { inline: true, workbench: false, preferred: 'inline' as const },
+        components: [
+          {
+            id: 'custom',
+            kind: '@acme/reports/status-card@1',
+            dataKey: 'card',
+            fallback: 'Ready',
+            actionIds: [],
+          },
+        ],
+        data: { card: { status: 'Ready' } },
+        actions: [],
+      },
+    })
+    const page = { sessionId: 's', upto: 6, items: [custom] }
+    const { client } = navigationCards(() => page)
+    const session = await client.session.attach('s')
+    await expect(session.navigationCards({ afterSeq: 2, limit: 3 })).resolves.toEqual(page)
+    await client.close()
+  })
+
   it.each([
     ['another session', { sessionId: 'other', upto: 9, items: [] }],
     ['upto before the cut', { sessionId: 's', upto: 1, items: [] }],
@@ -284,6 +311,34 @@ describe('Session.navigationCards', () => {
         items: [
           cardItem(3, 6, 'bad-secret', {
             navigation: { label: 'Open', pageId: 'reports.detail', selection: { token: 'secret' } },
+          }),
+        ],
+      },
+    ],
+    [
+      'custom component with non-empty actionIds',
+      {
+        sessionId: 's',
+        upto: 9,
+        items: [
+          cardItem(3, 6, 'bad-custom-actions', {
+            surface: {
+              id: 'bad-custom-actions',
+              revision: 1,
+              title: 'Interactive Custom',
+              placement: { inline: true, workbench: false, preferred: 'inline' as const },
+              components: [
+                {
+                  id: 'custom',
+                  kind: '@acme/reports/status-card@1',
+                  dataKey: 'card',
+                  fallback: 'Ready',
+                  actionIds: ['approve'],
+                },
+              ],
+              data: { card: { status: 'Ready' } },
+              actions: [],
+            },
           }),
         ],
       },

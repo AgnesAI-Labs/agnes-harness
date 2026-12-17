@@ -4,10 +4,17 @@ import {
   turnNavigationCardEvent,
 } from '@agnes/core-ledger/log/navigation-card'
 import type { ToolResult } from '@agnes/extension-api'
-import { type NavigationCardParseResult, parseNavigationCardPayload } from '@agnes/protocol'
+import {
+  type NavigationCardParseResult,
+  parseNavigationCardPayload,
+  parseNavigationCardProjection,
+} from '@agnes/protocol'
+import type { UiComponentDeclaration } from '@agnes/protocol/gen/extension-manifest'
 import type { RegisteredTool } from '../../registry/tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import type { PlannedCall } from './tools.js'
+
+export type UiComponentDeclarationsLookup = (packageId: string) => readonly UiComponentDeclaration[]
 
 const MCP_OWNER_PATTERN = /^agnes\/mcp-[a-z0-9-]+-[a-f0-9]{8}$/
 
@@ -37,7 +44,7 @@ export function snapshotToolNavigationCard(result: ToolResult): ToolNavigationCa
       }
     }
     if (descriptor.value === undefined) return { present: false }
-    const parsed = parseNavigationCardPayload(descriptor.value)
+    const parsed = parseNavigationCardProjection(descriptor.value)
     return {
       present: true,
       parsed: parsed.ok ? { ok: true, value: structuredClone(parsed.value) } : parsed,
@@ -72,11 +79,22 @@ export function toolNavigationCardRows(
     })
     return []
   }
+  const declarations = session.d.uiComponentDeclarations?.(def.packageIdentity) ?? []
+  const authorized = parseNavigationCardPayload(snapshot.parsed.value, { declarations })
+  if (!authorized.ok) {
+    session.d.logger.debug('ignored invalid tool navigation card', {
+      tool: call.name,
+      toolUseId: call.toolUseId,
+      packageId: def.packageIdentity,
+      reason: authorized.reason,
+    })
+    return []
+  }
   return [
     turnNavigationCardEvent(session.d.actor, session.lane, {
       packageId: def.packageIdentity,
       source: { kind: 'tool', toolUseId: call.toolUseId, callSeq: call.argsSeq },
-      card: snapshot.parsed.value,
+      card: authorized.value,
     }),
   ]
 }
