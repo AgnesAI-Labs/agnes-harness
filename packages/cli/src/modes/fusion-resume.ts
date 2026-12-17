@@ -1,6 +1,5 @@
 import { CommandError } from '../errors.js'
-import { FUSION_X_PRESET } from '../new-session-args.js'
-import type { Booted, ModelSel } from '../types.js'
+import { type Booted, FUSION_X_PRESET, type ModelSel } from '../types.js'
 
 /**
  * Fusion pins both primary-role choices when the session starts. A resumed session does not carry

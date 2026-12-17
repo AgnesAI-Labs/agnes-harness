@@ -194,6 +194,36 @@ describe('Fusion role and model guards', () => {
       reason: expect.stringContaining('does not match'),
     })
   })
+
+  it('resyncs the primary model and thinking to the ledger-projected active tier on resume', async () => {
+    const session = harness()
+    await session.start()
+    await session.tier('worker', 'low')
+    expect(session.state()).toMatchObject({ currentTier: 'worker', thinking: 'low' })
+    session.switched.length = 0
+
+    // Core reopens session.preset.model from session/start before session_start(resume) runs.
+    session.setCurrent({
+      route: selection.planner.route,
+      model: selection.planner.model,
+      thinking: 'high',
+    })
+    session.reload()
+    await session.hook('session_start', { ...newSession, reason: 'resume' })
+    expect(session.switched).toEqual([
+      { route: selection.worker.route, model: selection.worker.model, thinking: 'low' },
+    ])
+    expect(session.model.current()).toEqual({
+      route: selection.worker.route,
+      model: selection.worker.model,
+      thinking: 'low',
+    })
+    expect(await session.beforeStep()).toEqual({})
+
+    // A second resume when current already matches the projected active tier writes nothing.
+    await session.hook('session_start', { ...newSession, reason: 'resume' })
+    expect(session.switched).toHaveLength(1)
+  })
 })
 
 describe('Fusion sticky evidence and step accounting', () => {

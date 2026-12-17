@@ -165,13 +165,36 @@ class FusionHooks {
       this.rememberRole(ctx.session.key, 'none')
       return
     }
-    return this.initialize(ctx)
+    return this.initialize(ctx, payload.reason)
   }
 
-  private async initialize(ctx: HookContext): Promise<void> {
+  private async resyncPrimaryOnResume(ctx: HookContext, state: FusionState): Promise<void> {
+    const model = ctx.sessionModel
+    if (!model || !state.selection || state.selectionError) return
+    const target = state.selection[state.currentTier]
+    const current = model.current()
+    if (matchesTarget(current, target) && (current.thinking ?? null) === state.thinking) return
+    try {
+      await model.setPrimary({
+        route: target.route,
+        model: target.model,
+        thinking: state.thinking,
+      })
+    } catch {
+      // Keep historical sessions readable when a locked provider route was later removed;
+      // beforeStep and provider dispatch still fail closed before inference runs.
+    }
+  }
+
+  private async initialize(
+    ctx: HookContext,
+    reason?: HookPayloadMap['session_start']['reason'],
+  ): Promise<void> {
     const key = ctx.session.key
     const { value } = await readState(ctx)
     if (value.role !== 'main' || value.selection || value.selectionError) {
+      if (reason === 'resume' && value.role === 'main' && value.selection && !value.selectionError)
+        await this.resyncPrimaryOnResume(ctx, value)
       this.recoverRole(key, value)
       return
     }

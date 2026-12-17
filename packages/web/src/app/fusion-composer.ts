@@ -117,6 +117,7 @@ export class FusionComposer {
   private fallbackThinkingKey: 'plannerThinking' | 'workerThinking' | undefined
   private restoreActive = false
   private previewSettled = false
+  private pendingCreatedKey: string | undefined
   private pendingForkId: string | undefined
   private preview: FusionPreview | undefined
   private model: AppSessionContext['knownSessionModel']
@@ -166,6 +167,7 @@ export class FusionComposer {
     this.request?.abort()
     this.request = undefined
     this.session = undefined
+    this.pendingCreatedKey = undefined
     this.pendingForkId = undefined
     this.fallbackThinkingKey = undefined
   }
@@ -177,6 +179,7 @@ export class FusionComposer {
 
   created(id: string, pair: FusionPair) {
     this.pendingForkId = undefined
+    this.pendingCreatedKey = this.key
     this.session = {
       id,
       loading: false,
@@ -266,6 +269,7 @@ export class FusionComposer {
   view(context: Context, changed: () => void): FusionView | undefined {
     this.active = context.draftingNew && context.draftPreset === FUSION_PRESET
     if (!context.draftingNew) {
+      this.pendingCreatedKey = undefined
       this.request?.abort()
       this.request = undefined
       this.models = undefined
@@ -273,10 +277,10 @@ export class FusionComposer {
       this.choicesFromMemory = false
       return this.lockedView(context, changed)
     }
-    if (!context.sessionPending) this.session = undefined
     const key = context.pendingSessionKey
     if (this.key !== key) {
       this.key = key
+      this.pendingCreatedKey = undefined
       this.session = undefined
       this.pendingForkId = undefined
       this.previous = undefined
@@ -289,6 +293,8 @@ export class FusionComposer {
       this.preview = undefined
       this.models = undefined
     }
+    if (!context.sessionPending && this.pendingCreatedKey !== key) this.session = undefined
+    if (this.session && this.pendingCreatedKey === key) return { kind: 'locked', ...this.session }
     if (this.restoreActive && !canAutoRestore(context)) {
       this.restoreActive = false
     }

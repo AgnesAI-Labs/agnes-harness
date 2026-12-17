@@ -542,4 +542,63 @@ describe('Fusion composer', () => {
       plannerThinking: 'xhigh',
     })
   })
+
+  it('preserves the confirmed locked pair across every phase of open() without flashing single-model UI', async () => {
+    const { context, binding, controller, enable, view, render } = fixture()
+    const createdSession = {
+      id: 'opened',
+      capabilities: vi.fn(async () => ({
+        preset: 'fusion-x',
+        childModels: [
+          { id: 'other/beta', enabled: true },
+          { id: 'main/alpha', enabled: true },
+        ],
+      })),
+    } as unknown as Session
+    context.client.session.new = vi.fn(async () => createdSession) as never
+    const expectedLocked = {
+      kind: 'locked',
+      loading: false,
+      pair: { planner: 'other/beta', worker: 'main/alpha' },
+    }
+    context.open = vi.fn(async (id: string) => {
+      // Phase 0: selectComposerDraft runs before sessionPending = true or draftingNew = false.
+      render()
+      expect(view()).toMatchObject(expectedLocked)
+      expect(context.fusion.locked).toBe(true)
+      expect(context.fusion.isLocked(id, context.sessionRows)).toBe(true)
+
+      // Phase 1: sessionPending = true, targetId = id, current = undefined, draftingNew = false.
+      context.sessionPending = true
+      const { binding: epoch } = binding.begin(id)
+      context.draftingNew = false
+      render()
+      expect(context.current).toBeUndefined()
+      expect(view()).toMatchObject(expectedLocked)
+      expect(context.fusion.isLocked(id, context.sessionRows)).toBe(true)
+
+      // Phase 2: session attached before context.list() populates sessionRows.
+      binding.attach(epoch, { session: createdSession })
+      expect(context.sessionRows).toEqual([])
+      context.sessionPending = false
+      render()
+      expect(view()).toMatchObject(expectedLocked)
+      expect(context.fusion.isLocked(id, context.sessionRows)).toBe(true)
+      expect(createdSession.capabilities).not.toHaveBeenCalled()
+    })
+
+    await enable()
+    await expect(controller.prepareAttachmentSession()).resolves.toBe('opened')
+    expect(view()).toMatchObject(expectedLocked)
+
+    // Forking the newly created Fusion session before sessionRows updates also preserves the locked pair.
+    context.fusion.forked('opened', 'forked-child', context.sessionRows)
+    const { binding: forkEpoch } = binding.begin('forked-child')
+    binding.attach(forkEpoch, {
+      session: { id: 'forked-child', capabilities: vi.fn() } as unknown as Session,
+    })
+    render()
+    expect(view()).toMatchObject(expectedLocked)
+    expect(context.fusion.isLocked('forked-child', context.sessionRows)).toBe(true)
+  })
 })

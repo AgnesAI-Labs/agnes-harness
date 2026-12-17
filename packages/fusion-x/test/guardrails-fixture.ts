@@ -213,6 +213,9 @@ export function harness(config: FusionConfig = {}, consume: ConsumeStagedSelecti
     plan,
     assistant,
     model,
+    setCurrent(snapshot: PrimaryModelSnapshot) {
+      current = snapshot
+    },
     switched,
     allowlists,
     state: () => state,
