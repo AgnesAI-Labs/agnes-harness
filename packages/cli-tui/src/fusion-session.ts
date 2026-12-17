@@ -281,13 +281,17 @@ export async function checkFusionPrimaryMutation(
   }
 }
 
-export async function checkFusionPresetMutation(app: TuiApp, preset: string): Promise<boolean> {
-  if (preset === FUSION_PRESET) return true
+export type FusionPresetMutation = 'allow' | 'noop' | 'refuse'
+
+export async function checkFusionPresetMutation(app: TuiApp, preset: string): Promise<FusionPresetMutation> {
+  let active: boolean
   try {
-    return !(await cachedFusionCurrent(app)).active
+    active = (await cachedFusionCurrent(app)).active
   } catch {
-    return true
+    return 'allow'
   }
+  if (active) return preset === FUSION_PRESET ? 'noop' : 'refuse'
+  return preset === FUSION_PRESET ? 'refuse' : 'allow'
 }
 
 /**

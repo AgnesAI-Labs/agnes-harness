@@ -72,6 +72,34 @@ export function assertSandboxUnchanged(
     )
 }
 
+export function resolveSessionPresetSwitch(
+  profile: ResolvedProfile,
+  a: Assembled,
+  name: string,
+  session?: Pick<HostSession, 'preset'>,
+): ResolvedPreset {
+  const resolved = validatePresetSwitch(profile, a, name, session?.preset.permission)
+  if (!session) return resolved
+  assertSandboxUnchanged(a, session.preset, resolved, name)
+  if (a.immutablePresets.has(session.preset.name) && session.preset.name === resolved.view.name)
+    return { ...resolved, view: { ...resolved.view, model: structuredClone(session.preset.model) } }
+  return resolved
+}
+
+export async function applySessionPresetSwitch(
+  a: Pick<Assembled, 'immutablePresets'>,
+  session: Pick<HostSession, 'preset' | 'lastSeq' | 'setPreset'>,
+  resolved: ResolvedPreset,
+): Promise<number> {
+  if (
+    a.immutablePresets.has(session.preset.name) &&
+    session.preset.name === resolved.view.name &&
+    session.preset.permission === resolved.view.permission
+  )
+    return session.lastSeq
+  return session.setPreset(resolved.view)
+}
+
 /**
  * `sel.route` must satisfy both: it is one of the routes this deployment declared in its resolved
  * profile, and the sealed provider publishes that exact route/model pair.  The initial preset only

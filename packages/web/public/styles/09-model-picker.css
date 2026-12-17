@@ -30,7 +30,13 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
-  .fusion-row[data-disabled="true"] > .agnes-ui-button {
+  .fusion-row > .agh-tooltip-anchor {
+    display: flex;
+    min-width: 0;
+    width: 100%;
+  }
+  .fusion-row[data-disabled="true"] > .agnes-ui-button,
+  .fusion-row[data-disabled="true"] > .agh-tooltip-anchor > .agnes-ui-button {
     cursor: not-allowed;
   }
   .fusion-mark,
@@ -53,7 +59,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .fusion-row > .agnes-ui-button {
+  .fusion-row > .agnes-ui-button,
+  .fusion-row > .agh-tooltip-anchor > .agnes-ui-button {
     min-height: 2.75rem;
     height: auto;
     min-width: 0;
@@ -88,7 +95,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .fusion-row > .agnes-ui-button:focus-visible {
+  .fusion-row > .agnes-ui-button:focus-visible,
+  .fusion-row > .agh-tooltip-anchor > .agnes-ui-button:focus-visible {
     outline: var(--focus-outline);
     outline-offset: -2px;
   }

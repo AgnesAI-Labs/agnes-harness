@@ -1258,4 +1258,87 @@ describe('Host.validatePresetSwitch / Host.validateModelSwitch', () => {
       await host.close()
     }
   })
+
+  it('preserves pinned model slots and thinking on idempotent immutable bundle launch preset switches', async () => {
+    const dataDir = scratch()
+    const m1: ModelRecord = {
+      ...modelRecord('gw', 'm1'),
+      reasoning: true,
+      thinkingLevelMap: { low: 'low', high: 'high' },
+    }
+    const m2: ModelRecord = {
+      ...modelRecord('alt', 'm2'),
+      reasoning: true,
+      thinkingLevelMap: { low: 'low', high: 'high' },
+    }
+    const { host } = await createTestHost({
+      dataDir,
+      disableSessionTitle: true,
+      provider: new ScriptedProvider({ models: [m1, m2], scripts: [] }),
+      profileInputs: {
+        bundleCatalog: parsePackageBundles('@fixture/mode', {
+          mode: {
+            launch: { title: { en: 'Mode' }, description: { en: 'Mode' }, preset: 'locked-mode' },
+            presets: { 'locked-mode': { name: 'locked-mode', extends: 'standard' } },
+          },
+        }),
+        user: {
+          name: 'local-dev',
+          composition: {},
+          provider: {
+            package: '@agnes/ai',
+            routes: [
+              { route: 'gw', api: 'openai-completions', baseUrl: 'https://example.invalid/v1', models: [m1] },
+              {
+                route: 'alt',
+                api: 'openai-completions',
+                baseUrl: 'https://alt.example.invalid/v1',
+                models: [m2],
+              },
+            ],
+          },
+        },
+      },
+    })
+    try {
+      const session = await host.createSession({
+        cwd: dataDir,
+        key: 'locked-session',
+        preset: 'locked-mode',
+        bundles: ['@fixture/mode#mode'],
+      })
+      await session.setModel({ slot: 'primary', route: 'alt', model: 'm2', thinking: 'high' })
+      const seqBefore = session.lastSeq
+
+      const effectiveFromSeq = await host.setSessionPreset(session.key, 'locked-mode')
+      expect(effectiveFromSeq).toBe(seqBefore)
+      expect(session.lastSeq).toBe(seqBefore)
+      expect(await session.scan({ type: 'x/core/preset-switch', limit: 10 })).toEqual([])
+      expect(session.preset.model.route.primary).toBe('alt')
+      expect(session.preset.model.id.primary).toBe('m2')
+      expect(session.preset.model.thinking.primary).toBe('high')
+
+      const validated = host.validatePresetSwitch('locked-mode', session.key)
+      expect(validated.view.name).toBe('locked-mode')
+      expect(validated.view.model.route.primary).toBe('alt')
+      expect(validated.view.model.id.primary).toBe('m2')
+      expect(validated.view.model.thinking.primary).toBe('high')
+
+      await session.setPreset(validated.view)
+      expect(session.preset.model.route.primary).toBe('alt')
+      expect(session.preset.model.id.primary).toBe('m2')
+      expect(session.preset.model.thinking.primary).toBe('high')
+
+      await expect(host.setSessionPreset(session.key, 'standard')).rejects.toMatchObject({
+        code: 'E_PRESET_UNSUPPORTED',
+        detail: { reason: 'bundle-preset-immutable', current: 'locked-mode', source: 'standard' },
+      })
+      expect(() => host.validatePresetSwitch('standard', session.key)).toThrow(
+        /switching into or out of locked-mode requires a new session/,
+      )
+      await session.close()
+    } finally {
+      await host.close()
+    }
+  })
 })

@@ -229,10 +229,17 @@ describe('/fusion command', () => {
       expect((await runSlash(h.app, line)).text).toContain('selection is locked')
     }
     expect(h.setPreset).not.toHaveBeenCalled()
-    expect((await runSlash(h.app, '/preset fusion-x')).text).toBe('preset fusion-x from seq 8')
-    expect(h.setPreset).toHaveBeenCalledWith('fusion-x')
+    expect((await runSlash(h.app, '/preset fusion-x')).text).toBe('preset fusion-x')
+    expect(h.setPreset).not.toHaveBeenCalled()
+    expect(h.statusBar.setPreset).toHaveBeenCalledWith('fusion-x')
     expect((await runSlash(h.app, '/fusion models')).text).toContain('Preview: Planner')
     expect(h.events.filter((event) => event === 'service:fusion.stageSelection')).toEqual([])
+
+    const plain = makeHarness({ active: false })
+    expect((await runSlash(plain.app, '/preset fusion-x')).text).toContain('selection is locked')
+    expect(plain.setPreset).not.toHaveBeenCalled()
+    expect((await runSlash(plain.app, '/preset minimal')).text).toBe('preset minimal from seq 8')
+    expect(plain.setPreset).toHaveBeenCalledWith('minimal')
   })
 
   it('lets an active fusion session turn off only the next-session preference', async () => {
