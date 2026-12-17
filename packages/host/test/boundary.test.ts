@@ -151,6 +151,8 @@ describe('host boundaries', () => {
       // isConfigPath folds only to widen a protective match (it can take always-allow away, never
       // admit a path); the fence's own decisions still match the path as given.
       { file: 'host-infrastructure/adapters/fs.ts', expression: ".normalize('NFKC')" },
+      // Main-bundle Skills compare names to suppress ambiguous or shadowed entries.
+      { file: 'host/runtime/profile/main-bundle-skills.ts', expression: ".normalize('NFKC')" },
     ])
     for (const f of files) expect(read(f), f).not.toMatch(/\bdecodeURI(?:Component)?\s*\(/)
   })
@@ -164,6 +166,10 @@ describe('host boundaries', () => {
       'normalized(prompt)',
     ])
     const forbidden = /\.normalize\(\s*['"]NFK?[CD]['"]/
+    const bundle = read(join(src, 'runtime', 'profile', 'main-bundle-skills.ts'))
+    expect(bundle).toContain("name.normalize('NFKC')")
+    for (const [, argument] of bundle.matchAll(/\bnameKey\(([^)]*)\)/g))
+      expect(['candidate.skill.name', 'skill.name']).toContain(argument)
     expect(pathGuardInput(file, skillNormalizer)).not.toMatch(forbidden)
     expect(pathGuardInput(join(src, 'adapters', 'fs.ts'), skillNormalizer)).toMatch(forbidden)
     expect(pathGuardInput(file, `${skillNormalizer}\npath.normalize('NFKC')`)).toMatch(forbidden)
