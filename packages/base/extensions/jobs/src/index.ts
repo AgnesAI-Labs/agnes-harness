@@ -9,6 +9,7 @@ import {
 } from '../../tools-core/src/guards/output.js'
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
 import { applyMinJobs } from './min/index.js'
+import { minTasksFor } from './min/tasks.js'
 import { createPtyTools } from './pty-tools.js'
 import { type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
 import { captured, capturedStream, commandOutput } from './shell.js'
@@ -259,11 +260,17 @@ export function jobHooks(jobs: ShellJobs) {
   }
 }
 
-export function createJobsExtension(jobs: ShellJobs, preset: Record<string, unknown> = {}) {
+export function createJobsExtension(
+  jobs: ShellJobs,
+  preset: Record<string, unknown> = {},
+  taskLogRoot?: string,
+) {
   const tweaks = (preset.tools as { eval_tweaks?: readonly string[] } | undefined)?.eval_tweaks
   const compactList = tweaks?.includes('compact-job-list') === true
   // `minimal-harness`: the reference harness's `stop` and task reports replace the job tools.
   const minimal = tweaks?.includes('minimal-harness') === true
+  // The host names where task output files live, so they sit with the session's other data.
+  if (minimal && taskLogRoot) minTasksFor(jobs).logRoot = taskLogRoot
   return defineAgnesPlugin({
     inject: ['tools', 'hooks'],
     apply(plugin: Context) {

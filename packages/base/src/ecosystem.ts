@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 import type { ExtensionFactory } from '@agnes/extension-api/host'
 import { gitWorktreeKind } from '@agnes/git-worktree-contract'
 import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
@@ -206,7 +206,11 @@ const bundled = {
   'agnes/jobs-web': (init: SeamInitContext): BundledPlugin =>
     createJobsWebExtension(shellJobsFor(init.signal)),
   'agnes/jobs': (init: SeamInitContext): BundledPlugin =>
-    createJobsExtension(shellJobsFor(init.signal), init.profile.preset),
+    createJobsExtension(
+      shellJobsFor(init.signal),
+      init.profile.preset,
+      join(init.profile.dataDir, 'tmp', 'sessions'),
+    ),
   'agnes/tools-search': (): BundledPlugin => toolsSearchExtension,
   'agnes/tools-web': (init: SeamInitContext): BundledPlugin =>
     createToolsWebExtension(init.searchProvider ?? officialSearchProvider(init)),
