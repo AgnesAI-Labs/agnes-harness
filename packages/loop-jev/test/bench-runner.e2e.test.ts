@@ -507,6 +507,7 @@ describe('bench runner', () => {
     expect(readdirSync(join(home, 'profiles', 'local-dev'))).not.toContain('profile.yaml')
   }, 300_000)
 
+  // This case runs two 240s children (both lanes, then the pilot) and four separate rescore commands.
   it('reports each turn of a multi-turn session with its own requests, steps, cost and wall time', async (ctx) => {
     // Turn n makes n model requests on the default lane: n - 1 `ls` calls, then the answer.
     const chat = await startChat('deepseek-flash', (turn) => turn - 1)
@@ -616,7 +617,7 @@ describe('bench runner', () => {
     expect(same.status).toBe(2)
     expect(same.stderr).toContain('must be a new directory')
     expect(runSync(['--rescore', dir, '--out', again]).stderr).toContain('already holds a report')
-  }, 300_000)
+  }, 600_000)
 
   it('names what is missing or ambiguous in the saved accounts', async () => {
     const plan = (home: string, ...extra: string[]) =>
