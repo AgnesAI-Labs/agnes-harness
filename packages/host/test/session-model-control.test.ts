@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ScriptedProvider } from '@agnes/ai/testkit'
@@ -20,6 +20,7 @@ import { pluginRowSource } from '@agnes/host-extensions/ext-host/row-extension-h
 import { hashDirectory, parseSource, type RuntimePluginSnapshot } from '@agnes/package-manager'
 import { createPluginRow } from '@agnes/plugin-runtime/host'
 import type { ModelRecord, RouteDecl, ServiceCapability } from '@agnes/protocol'
+import { createPrivateDirectorySync, createPrivateFileSync } from '@agnes/system-node'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createTestHost, type TestHostOptions } from '../testkit/index.js'
 import { packageDirs, scratch, targetOf } from './assemble/plugin-extension-fixture.js'
@@ -461,8 +462,14 @@ it('projects only usable conversation models from the actual provider into scope
   vi.stubEnv('AGNES_SECRET_ANTHROPIC_DEFAULT', undefined)
   const dataDir = scratch()
   const secrets = join(dataDir, 'keys')
-  mkdirSync(join(secrets, 'openrouter'), { recursive: true, mode: 0o700 })
-  writeFileSync(join(secrets, 'openrouter', 'account-fixture-r1'), 'fixture-key', { mode: 0o600 })
+  createPrivateDirectorySync(secrets)
+  createPrivateDirectorySync(join(secrets, 'openrouter'))
+  const file = createPrivateFileSync(join(secrets, 'openrouter', 'account-fixture-r1'))
+  try {
+    writeFileSync(file, 'fixture-key')
+  } finally {
+    closeSync(file)
+  }
   const credentialRef = 'secret://openrouter/account-fixture-r1'
   const protectedHeader = 'fixture-private-header'
   const routes: RouteDecl[] = [
