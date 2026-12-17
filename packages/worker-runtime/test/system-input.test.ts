@@ -305,6 +305,7 @@ it('exposes supportsNavigationCard on profileWakeProducer and forwards or omits 
   } as unknown as SharedSessionChannel
   const wakes = profileWakeProducer(channel)('plugin/tasks', 'sha256-test')
   expect(wakes.supportsNavigationCard).toBe(true)
+  expect(wakes.supportsCustomNavigationCard).toBe(true)
   expect(Object.isFrozen(wakes)).toBe(true)
   const card = sampleNavigationCard('producer-card')
   await wakes.enqueue({

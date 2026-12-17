@@ -1,7 +1,8 @@
+import type { UiComponentDeclaration } from '../gen/ts/extension-manifest.js'
 import { type UiSurface, UiSurface as UiSurfaceSchema } from '../gen/ts/intelligent-ui.js'
 import type { NavigationCardPayload, NavigationCardTarget } from '../gen/ts/navigation-card.js'
 import type { JsonValue } from '../gen/ts/session-v1.js'
-import { validIntelligentSurface } from './ui-surface-validation.js'
+import { validIntelligentSurface, validIntelligentSurfaceProjection } from './ui-surface-validation.js'
 import { validateAgainst } from './validate.js'
 
 export const NAVIGATION_CARD_LIMITS = {
@@ -15,9 +16,13 @@ export const NAVIGATION_CARD_LIMITS = {
 
 export const NAVIGATION_CARD_PAGE_ID_PATTERN = /^[a-z][a-z0-9.-]{0,127}$/
 
+export interface NavigationCardParseOptions {
+  readonly declarations?: readonly UiComponentDeclaration[]
+}
+
 export type NavigationCardParseResult =
   | { ok: true; value: NavigationCardPayload }
-  | { ok: false; reason: string }
+  | { ok: false; reason: string; code?: 'UNDECLARED_CUSTOM_COMPONENT' }
 
 const encoder = new TextEncoder()
 const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -28,8 +33,8 @@ const SELECTION_CREDENTIAL_KEY_PATTERN =
   /^(?:token|access_?token|refresh_?token|id_?token|secret|password|passwd|api_?key|authorization|cookie|credential|private_?key|signature|sig|x-amz-signature)$/i
 const SELECTION_URI_SCHEME_PATTERN = /^(?:https?|wss?|javascript|data|blob|file):/i
 
-function fail(reason: string): NavigationCardParseResult {
-  return { ok: false, reason }
+function fail(reason: string, code?: 'UNDECLARED_CUSTOM_COMPONENT'): NavigationCardParseResult {
+  return code ? { ok: false, reason, code } : { ok: false, reason }
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -281,8 +286,7 @@ function validateNavigationTarget(
   return { ok: true, value: { label, pageId, selection: raw.selection as JsonValue } }
 }
 
-/** Pure fail-closed parser for read-only inline detail-card navigation card payloads. */
-export function parseNavigationCardPayload(raw: unknown): NavigationCardParseResult {
+function parseNavigationCardCommon(raw: unknown): NavigationCardParseResult {
   if (!isPlainObject(raw)) return fail('navigation card payload must be a plain object')
   const rootErr = inspectOwnPlainObject(raw)
   if (rootErr) return fail(rootErr)
@@ -298,9 +302,6 @@ export function parseNavigationCardPayload(raw: unknown): NavigationCardParseRes
 
   const schemaCheck = validateAgainst<UiSurface>(UiSurfaceSchema, rawSurface)
   if (!schemaCheck.ok) return fail('surface does not satisfy UiSurface schema')
-  if (!validIntelligentSurface(schemaCheck.value, [])) {
-    return fail('surface does not satisfy intelligent UI surface validation')
-  }
   const surface = schemaCheck.value
 
   if (surface.revision !== 1) return fail('surface.revision must be 1')
@@ -314,8 +315,12 @@ export function parseNavigationCardPayload(raw: unknown): NavigationCardParseRes
   if (!component || surface.components.length !== 1) {
     return fail('surface.components must contain exactly one component')
   }
-  if ('fallback' in component || component.kind !== 'detail-card') {
-    return fail('surface component must be a built-in detail-card')
+  if ('fallback' in component) {
+    if (component.actionIds.length !== 0) {
+      return fail('custom navigation card component must not declare actionIds')
+    }
+  } else if (component.kind !== 'detail-card') {
+    return fail('surface component must be a built-in detail-card or read-only custom component')
   }
   if (surface.actions.length !== 0) return fail('surface.actions must be empty')
 
@@ -330,13 +335,22 @@ export function parseNavigationCardPayload(raw: unknown): NavigationCardParseRes
   const surfaceStrings: string[] = [surface.title]
   if (surface.summary !== undefined) surfaceStrings.push(surface.summary)
   if (surface.titleKey !== undefined) surfaceStrings.push(surface.titleKey)
-  if (component.title !== undefined) surfaceStrings.push(component.title)
-  for (const field of component.fields) {
-    surfaceStrings.push(field.label, field.key)
+  if ('fallback' in component) {
+    if (component.title !== undefined) surfaceStrings.push(component.title)
+    surfaceStrings.push(component.fallback)
+  } else if (component.kind === 'detail-card') {
+    if (component.title !== undefined) surfaceStrings.push(component.title)
+    for (const field of component.fields) {
+      surfaceStrings.push(field.label, field.key)
+    }
   }
   for (const text of surfaceStrings) {
     const textErr = unsafeSurfaceTextReason(text)
     if (textErr) return fail(textErr)
+  }
+
+  if (!validIntelligentSurfaceProjection(surface)) {
+    return fail('surface does not satisfy intelligent UI surface projection validation')
   }
 
   const navigation = validateNavigationTarget(raw.navigation)
@@ -349,4 +363,40 @@ export function parseNavigationCardPayload(raw: unknown): NavigationCardParseRes
       navigation: navigation.value,
     },
   }
+}
+
+/** Pure fail-closed parser for read/replay/browser projection of navigation card payloads. */
+export function parseNavigationCardProjection(raw: unknown): NavigationCardParseResult {
+  return parseNavigationCardCommon(raw)
+}
+
+/** Pure fail-closed parser for write-ingress read-only inline navigation card payloads. */
+export function parseNavigationCardPayload(
+  raw: unknown,
+  options?: NavigationCardParseOptions,
+): NavigationCardParseResult {
+  const projected = parseNavigationCardCommon(raw)
+  if (!projected.ok) return projected
+
+  const { surface } = projected.value
+  const component = surface.components[0]
+  if (!component) return fail('surface.components must contain exactly one component')
+  const declarations = options?.declarations ?? []
+
+  if ('fallback' in component) {
+    const matching = declarations.filter((item) => item.kind === component.kind)
+    if (matching.length !== 1) {
+      return fail(
+        'custom component kind is not uniquely declared for this session package',
+        'UNDECLARED_CUSTOM_COMPONENT',
+      )
+    }
+    if (!validIntelligentSurface(surface, declarations)) {
+      return fail('surface does not satisfy declared custom component validation')
+    }
+  } else if (!validIntelligentSurface(surface, [])) {
+    return fail('surface does not satisfy intelligent UI surface validation')
+  }
+
+  return projected
 }

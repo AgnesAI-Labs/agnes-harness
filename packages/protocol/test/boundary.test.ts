@@ -194,6 +194,7 @@ describe('protocol src boundary', () => {
         'parseLoopSelection',
         'parseLoopSpecifier',
         'parseNavigationCardPayload',
+        'parseNavigationCardProjection',
         'pluginFailureHelp',
         'decodeAttachmentData',
         'decodeOriginalImage',

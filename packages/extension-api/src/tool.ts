@@ -151,8 +151,8 @@ export interface ToolResult {
   isError?: boolean
   /**
    * For the UI and slots only; never enters the model's view.
-   * Tools may attach a read-only inline detail-card navigation card under
-   * `details.navigationCard` matching `NavigationCardPayload`.
+   * Tools may attach a read-only inline navigation card (built-in `detail-card` or a declared
+   * read-only custom component) under `details.navigationCard` matching `NavigationCardPayload`.
    */
   details?: JsonValue
   terminate?: boolean // end the turn after this call

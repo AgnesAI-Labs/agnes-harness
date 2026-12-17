@@ -55,6 +55,15 @@ system-input wake path, without owner-identity input or additional approval auth
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.32.0
+
+- Extended read-only inline navigation cards to accept declared read-only custom Intelligent UI
+  components (with empty `actionIds` and `actions`, literal static data, and exact manifest
+  `fallback`/`propsSchema`/`maxPropsBytes` validation) alongside native `detail-card`.
+- Added optional `supportsCustomNavigationCard?: true` capability probe to `BoundWakes`.
+- Added fail-closed `UNDECLARED_CUSTOM_COMPONENT` validation signal so undeclared custom
+  navigation cards downgrade safely without dropping wake delivery.
+
 ## 5.31.0
 
 - Re-exported `NavigationCardPayload` and `NavigationCardTarget` from `@agnes/protocol` for read-only

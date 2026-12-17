@@ -54,6 +54,7 @@ export interface BoundWakeReceipt {
 /** Owner comes from the authenticated producer connection, never from this input. */
 export interface BoundWakes {
   readonly supportsNavigationCard?: true
+  readonly supportsCustomNavigationCard?: true
   enqueue(input: BoundWakeInput): Promise<BoundWakeReceipt>
   read(wakeId: string): Promise<BoundWakeReceipt>
 }

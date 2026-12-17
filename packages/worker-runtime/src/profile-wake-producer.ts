@@ -8,6 +8,7 @@ export function profileWakeProducer(channel: SharedSessionChannel): NonNullable<
   return (owner, integrity) => {
     const port: Port = {
       supportsNavigationCard: true,
+      supportsCustomNavigationCard: true,
       enqueue: async (input) => {
         const payload =
           Object.hasOwn(input, 'navigationCard') && input.navigationCard === undefined

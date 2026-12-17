@@ -5,6 +5,8 @@ import {
   NAVIGATION_CARD_LIMITS,
   NAVIGATION_CARD_PAGE_ID_PATTERN,
   parseNavigationCardPayload,
+  parseNavigationCardProjection,
+  type UiComponentDeclaration,
   validateAgainst,
 } from '../src/index.js'
 
@@ -51,6 +53,57 @@ function validPayload(overrides: Record<string, unknown> = {}): Record<string, u
     },
     ...overrides,
   }
+}
+
+function validCustomDeclaration(overrides: Partial<UiComponentDeclaration> = {}): UiComponentDeclaration {
+  return {
+    kind: '@fixture/studio-nav-cards/task-card@1',
+    propsSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['status', 'name'],
+      properties: {
+        status: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+      },
+    },
+    maxPropsBytes: 1024,
+    fallback: 'Task summary fallback',
+    accessibility: { label: 'Task card', keyboard: true },
+    ...overrides,
+  }
+}
+
+function validCustomSurface(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'task-card',
+    revision: 1,
+    title: 'Task card',
+    summary: 'Custom read-only task summary',
+    placement: { inline: true, workbench: false, preferred: 'inline' },
+    components: [
+      {
+        id: 'task',
+        kind: '@fixture/studio-nav-cards/task-card@1',
+        title: 'Task status',
+        dataKey: 'task',
+        fallback: 'Task summary fallback',
+        actionIds: [],
+      },
+    ],
+    data: {
+      task: {
+        status: 'ready',
+        name: 'Build release',
+      },
+    },
+    actions: [],
+    ...overrides,
+  }
+}
+
+function validCustomPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return validPayload({ surface: validCustomSurface(), ...overrides })
 }
 
 function nestObject(depth: number, leaf: unknown = 'ok'): Record<string, unknown> {
@@ -191,7 +244,11 @@ describe('parseNavigationCardPayload', () => {
         },
       ],
     })
-    expect(parseNavigationCardPayload(validPayload({ surface: customSurface })).ok).toBe(false)
+    const undeclared = parseNavigationCardPayload(validPayload({ surface: customSurface }))
+    expect(undeclared.ok).toBe(false)
+    if (!undeclared.ok) {
+      expect(undeclared.code).toBe('UNDECLARED_CUSTOM_COMPONENT')
+    }
 
     const withAction = validSurface({
       actions: [{ id: 'act', label: 'Run', tool: 'run', argsTemplate: {}, paramsSchema: true }],
@@ -506,5 +563,277 @@ describe('parseNavigationCardPayload', () => {
         },
       }).ok,
     ).toBe(true)
+  })
+
+  it('validates declared read-only custom components and fails closed without a unique matching declaration', () => {
+    const decl = validCustomDeclaration()
+    const payload = validCustomPayload()
+
+    const defaultMissing = parseNavigationCardPayload(payload)
+    expect(defaultMissing.ok).toBe(false)
+    if (!defaultMissing.ok) {
+      expect(defaultMissing.code).toBe('UNDECLARED_CUSTOM_COMPONENT')
+    }
+
+    const accepted = parseNavigationCardPayload(payload, { declarations: [decl] })
+    expect(accepted.ok).toBe(true)
+    if (accepted.ok) {
+      expect(accepted.value.surface.components[0]).toMatchObject({
+        kind: '@fixture/studio-nav-cards/task-card@1',
+        fallback: 'Task summary fallback',
+        actionIds: [],
+      })
+    }
+
+    const duplicateDecl = parseNavigationCardPayload(payload, { declarations: [decl, { ...decl }] })
+    expect(duplicateDecl.ok).toBe(false)
+    if (!duplicateDecl.ok) {
+      expect(duplicateDecl.code).toBe('UNDECLARED_CUSTOM_COMPONENT')
+    }
+
+    const unknownKind = parseNavigationCardPayload(payload, {
+      declarations: [validCustomDeclaration({ kind: '@fixture/studio-nav-cards/other-card@1' })],
+    })
+    expect(unknownKind.ok).toBe(false)
+    if (!unknownKind.ok) {
+      expect(unknownKind.code).toBe('UNDECLARED_CUSTOM_COMPONENT')
+    }
+
+    const tamperedFallback = parseNavigationCardPayload(
+      validCustomPayload({
+        surface: validCustomSurface({
+          components: [
+            {
+              id: 'task',
+              kind: '@fixture/studio-nav-cards/task-card@1',
+              dataKey: 'task',
+              fallback: 'Different fallback',
+              actionIds: [],
+            },
+          ],
+        }),
+      }),
+      { declarations: [decl] },
+    )
+    expect(tamperedFallback.ok).toBe(false)
+    if (!tamperedFallback.ok) {
+      expect(tamperedFallback.code).toBeUndefined()
+    }
+
+    const badPropsSchema = parseNavigationCardPayload(
+      validCustomPayload({
+        surface: validCustomSurface({ data: { task: { status: 'ready', extra: true } } }),
+      }),
+      { declarations: [decl] },
+    )
+    expect(badPropsSchema.ok).toBe(false)
+    if (!badPropsSchema.ok) {
+      expect(badPropsSchema.code).toBeUndefined()
+    }
+
+    const propsTooLarge = parseNavigationCardPayload(
+      validCustomPayload({
+        surface: validCustomSurface({ data: { task: { status: 'ready', name: 'x'.repeat(1100) } } }),
+      }),
+      { declarations: [decl] },
+    )
+    expect(propsTooLarge.ok).toBe(false)
+    if (!propsTooLarge.ok) {
+      expect(propsTooLarge.code).toBeUndefined()
+    }
+
+    const nonEmptyActionIds = parseNavigationCardPayload(
+      validCustomPayload({
+        surface: validCustomSurface({
+          components: [
+            {
+              id: 'task',
+              kind: '@fixture/studio-nav-cards/task-card@1',
+              dataKey: 'task',
+              fallback: 'Task summary fallback',
+              actionIds: ['act'],
+            },
+          ],
+        }),
+      }),
+    )
+    expect(nonEmptyActionIds.ok).toBe(false)
+    if (!nonEmptyActionIds.ok) {
+      expect(nonEmptyActionIds.code).toBeUndefined()
+    }
+
+    const nonEmptyActions = parseNavigationCardPayload(
+      validCustomPayload({
+        surface: validCustomSurface({
+          actions: [{ id: 'act', label: 'Run', tool: 'run', argsTemplate: {}, paramsSchema: true }],
+        }),
+      }),
+    )
+    expect(nonEmptyActions.ok).toBe(false)
+    if (!nonEmptyActions.ok) {
+      expect(nonEmptyActions.code).toBeUndefined()
+    }
+
+    const dynamicSource = parseNavigationCardPayload(
+      validCustomPayload({
+        surface: validCustomSurface({
+          data: { task: { $source: 'acme/data', params: {} } },
+        }),
+      }),
+      { declarations: [decl] },
+    )
+    expect(dynamicSource.ok).toBe(false)
+    if (!dynamicSource.ok) {
+      expect(dynamicSource.code).toBeUndefined()
+    }
+
+    const dangerousFallback = parseNavigationCardPayload(
+      validCustomPayload({
+        surface: validCustomSurface({
+          components: [
+            {
+              id: 'task',
+              kind: '@fixture/studio-nav-cards/task-card@1',
+              dataKey: 'task',
+              fallback: 'javascript:alert(1)',
+              actionIds: [],
+            },
+          ],
+        }),
+      }),
+      { declarations: [validCustomDeclaration({ fallback: 'javascript:alert(1)' })] },
+    )
+    expect(dangerousFallback.ok).toBe(false)
+    if (!dangerousFallback.ok) {
+      expect(dangerousFallback.code).toBeUndefined()
+    }
+
+    const dangerousData = parseNavigationCardPayload(
+      validCustomPayload({
+        surface: validCustomSurface({
+          data: { task: { status: 'ready', name: 'data:text/html,<script>alert(1)</script>' } },
+        }),
+      }),
+      { declarations: [decl] },
+    )
+    expect(dangerousData.ok).toBe(false)
+    if (!dangerousData.ok) {
+      expect(dangerousData.code).toBeUndefined()
+    }
+  })
+})
+
+describe('parseNavigationCardProjection', () => {
+  it('accepts valid native detail-card and custom component cards without manifest declarations', () => {
+    const detail = parseNavigationCardProjection(validPayload())
+    expect(detail.ok).toBe(true)
+
+    const custom = parseNavigationCardProjection(validCustomPayload())
+    expect(custom.ok).toBe(true)
+    if (custom.ok) {
+      expect(custom.value.surface.components[0]).toMatchObject({
+        kind: '@fixture/studio-nav-cards/task-card@1',
+        fallback: 'Task summary fallback',
+      })
+    }
+  })
+
+  it('rejects structural, safety, and navigation violations on custom components', () => {
+    const badCases: Array<[string, Record<string, unknown>]> = [
+      [
+        'non-empty actionIds',
+        validCustomPayload({
+          surface: validCustomSurface({
+            components: [
+              {
+                id: 'task',
+                kind: '@fixture/studio-nav-cards/task-card@1',
+                dataKey: 'task',
+                fallback: 'Task summary fallback',
+                actionIds: ['act'],
+              },
+            ],
+          }),
+        }),
+      ],
+      [
+        'non-empty surface actions',
+        validCustomPayload({
+          surface: validCustomSurface({
+            actions: [{ id: 'act', label: 'Run', tool: 'run', argsTemplate: {}, paramsSchema: true }],
+          }),
+        }),
+      ],
+      ['wrong revision', validCustomPayload({ surface: validCustomSurface({ revision: 2 }) })],
+      [
+        'wrong placement',
+        validCustomPayload({
+          surface: validCustomSurface({ placement: { inline: true, workbench: true } }),
+        }),
+      ],
+      [
+        'multiple components',
+        validCustomPayload({
+          surface: validCustomSurface({
+            components: [
+              {
+                id: 'c1',
+                kind: '@fixture/studio-nav-cards/task-card@1',
+                dataKey: 'task',
+                fallback: 'Fallback 1',
+                actionIds: [],
+              },
+              {
+                id: 'c2',
+                kind: '@fixture/studio-nav-cards/task-card@1',
+                dataKey: 'task',
+                fallback: 'Fallback 2',
+                actionIds: [],
+              },
+            ],
+          }),
+        }),
+      ],
+      [
+        'dynamic $source binding',
+        validCustomPayload({
+          surface: validCustomSurface({ data: { task: { $source: 'acme/data', params: {} } } }),
+        }),
+      ],
+      [
+        'dangerous URI in fallback',
+        validCustomPayload({
+          surface: validCustomSurface({
+            components: [
+              {
+                id: 'task',
+                kind: '@fixture/studio-nav-cards/task-card@1',
+                dataKey: 'task',
+                fallback: 'javascript:alert(1)',
+                actionIds: [],
+              },
+            ],
+          }),
+        }),
+      ],
+      [
+        'dangerous URI in data',
+        validCustomPayload({
+          surface: validCustomSurface({
+            data: { task: { status: 'file:///etc/passwd', name: 'Task' } },
+          }),
+        }),
+      ],
+      [
+        'bad navigation target',
+        validCustomPayload({
+          navigation: { label: 'Open', pageId: 'Invalid_Page' },
+        }),
+      ],
+    ]
+
+    for (const [label, payload] of badCases) {
+      expect(parseNavigationCardProjection(payload).ok, label).toBe(false)
+    }
   })
 })
