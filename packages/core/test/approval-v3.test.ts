@@ -367,6 +367,10 @@ describe('v3 approval modes and grants', () => {
       expect(values.every((value) => value.consumption === null)).toBe(true)
       expect(executions).toBe(0)
       const pending = values[1]!
+      expect((await opened.session.projectUI()).opState?.parked?.decisionRef).toEqual({
+        ...pending.handle,
+        revision: pending.revision,
+      })
       await opened.session.decisions.answer(
         {
           handle: pending.handle,
