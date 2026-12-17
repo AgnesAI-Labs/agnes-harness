@@ -58,6 +58,7 @@ import { createCompositionLiveStatus } from './composition-live-status.js'
 import { compositionPresets } from './composition-presets.js'
 import { publishToCompositions } from './composition-publication.js'
 import {
+  assertCompositionMigrationCompatible,
   type CompositionContainer as Container,
   deploymentForOpenedBinding,
   effectiveCompositionTarget,
@@ -628,7 +629,7 @@ export async function createCompositionHost(
           return initial.host.migrateSessionGeneration(key, context)
         }
         const container = await open(binding, 'migration')
-        if (container.draining) throw new Error('E_GENERATION_LOOP_INCOMPATIBLE: session bundle is disabled')
+        assertCompositionMigrationCompatible(binding, modelProfile, container.draining)
         if (!container.host.migrateSessionGeneration) throw new Error('E_GENERATION_MIGRATION_UNAVAILABLE')
         const result = await container.host.migrateSessionGeneration(key, context)
         liveStatus.markDirty([key])

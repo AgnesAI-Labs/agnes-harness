@@ -1375,10 +1375,78 @@ describe('setModel end to end through a real assembly', () => {
       expect(child2.preset.name).toBe('dynamic-mode')
       expect(child2.preset.model.id.primary).toBe(b.model)
 
+      // Direction 3 (single switch): standard -> Turn 1 -> switch once to dynamic-mode (+ model B) -> fork Turn 1
+      const singleP1 = await first.host.createSession({ cwd: dataDir, key: 'fork-single-p1' })
+      await singleP1.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'turn in standard before single switch' }],
+        actor: singleP1.d.actor,
+        kind: 'prompt',
+      })
+      await singleP1.run({ until: 'turn-end', signal: new AbortController().signal })
+      const [singleTurn1] = await singleP1.scan({ type: 'turn/end', order: 'desc', limit: 1 })
+      if (!singleTurn1) throw new Error('missing singleTurn1')
+      await first.host.setSessionPreset(singleP1.key, 'dynamic-mode')
+      await singleP1.setModel({ slot: 'primary', route: b.route, model: b.model })
+      const singleC1 = await first.host.createSession({
+        cwd: dataDir,
+        key: 'fork-single-c1',
+        parent: { key: singleP1.key, boundarySeq: singleTurn1.seq },
+      })
+      expect(singleC1.preset.name).toBe('dynamic-mode')
+      expect(singleC1.preset.model.id.primary).toBe(b.model)
+      await singleC1.close()
+      // Idempotent fork reopen after parent switches back must still align to child startRow.data.preset.
+      await first.host.setSessionPreset(singleP1.key, 'standard')
+      await singleP1.setModel({ slot: 'primary', route: a.route, model: a.model })
+      const retriedC1 = await first.host.createSession({
+        cwd: dataDir,
+        key: 'fork-single-c1',
+        parent: { key: singleP1.key, boundarySeq: singleTurn1.seq },
+      })
+      expect(retriedC1.preset.name).toBe('dynamic-mode')
+      expect(retriedC1.preset.model.id.primary).toBe(b.model)
+      expect(first.host.sessionCapabilities!('fork-single-c1').preset).toBe('dynamic-mode')
+
+      // Direction 4 (single switch): dynamic-mode (+ model B) -> Turn 1 -> switch once to standard (+ model A) -> fork Turn 1
+      const singleP2 = await first.host.createSession({
+        cwd: dataDir,
+        key: 'fork-single-p2',
+        preset: 'dynamic-mode',
+      })
+      await singleP2.setModel({ slot: 'primary', route: b.route, model: b.model })
+      await singleP2.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'turn in dynamic-mode before single switch' }],
+        actor: singleP2.d.actor,
+        kind: 'prompt',
+      })
+      await singleP2.run({ until: 'turn-end', signal: new AbortController().signal })
+      const [singleTurn2] = await singleP2.scan({ type: 'turn/end', order: 'desc', limit: 1 })
+      if (!singleTurn2) throw new Error('missing singleTurn2')
+      await first.host.setSessionPreset(singleP2.key, 'standard')
+      await singleP2.setModel({ slot: 'primary', route: a.route, model: a.model })
+      const singleC2 = await first.host.createSession({
+        cwd: dataDir,
+        key: 'fork-single-c2',
+        parent: { key: singleP2.key, boundarySeq: singleTurn2.seq },
+      })
+      expect(singleC2.preset.name).toBe('standard')
+      expect(singleC2.preset.model.id.primary).toBe(a.model)
+      await singleC2.close()
+      await first.host.setSessionPreset(singleP2.key, 'dynamic-mode')
+      await singleP2.setModel({ slot: 'primary', route: b.route, model: b.model })
+      const retriedC2 = await first.host.createSession({
+        cwd: dataDir,
+        key: 'fork-single-c2',
+        parent: { key: singleP2.key, boundarySeq: singleTurn2.seq },
+      })
+      expect(retriedC2.preset.name).toBe('standard')
+      expect(retriedC2.preset.model.id.primary).toBe(a.model)
+      expect(first.host.sessionCapabilities!('fork-single-c2').preset).toBe('standard')
+
       await first.host.close()
       firstOpen = false
 
-      // Cold reopen both forked children on a fresh Host: neither replays pre-fork switches.
+      // Cold reopen all forked children on a fresh Host: double-switch and single-switch forks stay aligned.
       second = await createTestHost(options())
       const reopened1 = await second.host.createSession({ cwd: dataDir, key: 'fork-clamp-c1' })
       expect(reopened1.preset.name).toBe('standard')
@@ -1387,6 +1455,16 @@ describe('setModel end to end through a real assembly', () => {
       const reopened2 = await second.host.createSession({ cwd: dataDir, key: 'fork-clamp-c2' })
       expect(reopened2.preset.name).toBe('dynamic-mode')
       expect(reopened2.preset.model.id.primary).toBe(b.model)
+
+      const reopenedSingle1 = await second.host.createSession({ cwd: dataDir, key: 'fork-single-c1' })
+      expect(reopenedSingle1.preset.name).toBe('dynamic-mode')
+      expect(reopenedSingle1.preset.model.id.primary).toBe(b.model)
+      expect(second.host.sessionCapabilities!('fork-single-c1').preset).toBe('dynamic-mode')
+
+      const reopenedSingle2 = await second.host.createSession({ cwd: dataDir, key: 'fork-single-c2' })
+      expect(reopenedSingle2.preset.name).toBe('standard')
+      expect(reopenedSingle2.preset.model.id.primary).toBe(a.model)
+      expect(second.host.sessionCapabilities!('fork-single-c2').preset).toBe('standard')
     } finally {
       if (firstOpen) await first.host.close()
       if (second) await second.host.close()

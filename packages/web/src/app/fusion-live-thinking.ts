@@ -101,8 +101,8 @@ export function createLiveThinkingCoalescer(): LiveThinkingCoalescer {
         drain: Promise.resolve(false),
       }
       state.drain = (async () => {
+        let lastResult: { pair: FusionPair; choices: FusionChoices; effectiveFromSeq: number } | undefined
         try {
-          let lastResult: { pair: FusionPair; choices: FusionChoices; effectiveFromSeq: number } | undefined
           for (;;) {
             const target = state.latest
             const result = await updateFusionOnLiveSession(
@@ -115,10 +115,16 @@ export function createLiveThinkingCoalescer(): LiveThinkingCoalescer {
             if (!isCurrentState(state)) return false
             if (!result) {
               active = undefined
-              if (input.stillCurrent()) input.onRevert(state.revertChoices)
+              if (input.stillCurrent()) {
+                if (lastResult)
+                  input.onCommit(lastResult.pair, lastResult.choices, lastResult.effectiveFromSeq)
+                input.onRevert(state.revertChoices)
+              }
               return false
             }
             lastResult = result
+            state.rollback = liveRollbackChoices(result.pair, result.choices)
+            state.revertChoices = { ...result.choices }
             if (state.latest === target) break
           }
           active = undefined
@@ -127,7 +133,10 @@ export function createLiveThinkingCoalescer(): LiveThinkingCoalescer {
           return Boolean(lastResult)
         } catch (error) {
           if (isCurrentState(state)) active = undefined
-          if (input.stillCurrent()) input.onRevert(state.revertChoices, error)
+          if (input.stillCurrent()) {
+            if (lastResult) input.onCommit(lastResult.pair, lastResult.choices, lastResult.effectiveFromSeq)
+            input.onRevert(state.revertChoices, error)
+          }
           return false
         }
       })()

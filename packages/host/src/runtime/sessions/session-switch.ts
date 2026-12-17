@@ -189,13 +189,31 @@ export async function replaySwitchesOnOpen(
       : undefined
   const lastPreset = lastPresetRow?.data as { to: string } | undefined
   const lastPresetSeq = lastPresetRow?.seq
+  const startData = startRow?.data as { preset?: unknown; modelSettings?: unknown } | undefined
+  const startPreset = startData?.preset
+  const targetPreset =
+    lastPreset?.to ??
+    (typeof startPreset === 'string' && startPreset !== session.preset.name ? startPreset : undefined)
   const latestPerSlot = await latestModelSwitchPerSlot(session, afterStartSeq)
   // Finish scanning before updating the recovered view.
   // Names can agree while session/start has restored older model settings. A later preset always
   // supersedes that initial snapshot, even after switching away and back to the original name.
-  if (lastPreset) {
-    const resolved = validatePresetSwitch(profile, a, lastPreset.to, session.preset.permission)
-    applyPresetInMemory(session, resolved.view)
+  if (targetPreset) {
+    const resolved = validatePresetSwitch(profile, a, targetPreset, session.preset.permission)
+    const view =
+      !lastPreset && Array.isArray(startData?.modelSettings) && startData.modelSettings.length > 0
+        ? {
+            ...resolved.view,
+            model: {
+              ...resolved.view.model,
+              route: { ...session.preset.model.route },
+              id: { ...session.preset.model.id },
+              thinking: { ...session.preset.model.thinking },
+              contextWindow: { ...session.preset.model.contextWindow },
+            },
+          }
+        : resolved.view
+    applyPresetInMemory(session, view)
   }
   // Latest switch per slot across the whole ledger, not a 200-row window: a busy slot must not
   // push a quiet slot's last switch out of the restore set. Model rows at or before the last

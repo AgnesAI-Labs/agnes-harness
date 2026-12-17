@@ -1,5 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import type { StorageAdapter } from '@agnes/core'
+import { HostError } from '@agnes/host-common/errors'
+import { allowedPermissions, presetNameAllowed } from '@agnes/host-common/presets/admission'
+import { isPermission } from '@agnes/host-common/presets/permission'
 import {
   applyBundleCatalogRefresh,
   type BundleCatalog,
@@ -19,7 +23,9 @@ import {
   sameGenerationSourceIdentity,
   verifiedDirectoryDigest,
 } from '@agnes/package-manager'
+import { publicErrorCode } from '@agnes/protocol'
 import type { Host } from '../lifecycle/host.js'
+import { generationError } from './failure.js'
 
 type Served = ReadonlyMap<string, Readonly<{ snapshot: PluginGenerationSnapshot; host: Host }>>
 type GrantSources = Pick<PluginGenerationSnapshot, 'sources'>
@@ -382,4 +388,55 @@ export function selectGenerationSources(
       left.snapshot.packageId.localeCompare(right.snapshot.packageId),
     ),
   )
+}
+
+/** Verify the session's effective ledger preset remains valid on the migration target generation. */
+export async function assertMigrationPresetCompatible(
+  storage: StorageAdapter,
+  sessionKey: string,
+  targetHost: Pick<Host, 'profile' | 'validatePresetSwitch'>,
+): Promise<void> {
+  const [startRow] = await storage.scan(sessionKey, { type: 'session/start', order: 'desc', limit: 1 })
+  const afterStartSeq = startRow?.seq
+  const presetRows = await storage.scan(sessionKey, {
+    type: 'x/core/preset-switch',
+    order: 'desc',
+    limit: 1,
+    ...(afterStartSeq === undefined ? {} : { fromSeq: afterStartSeq + 1 }),
+  })
+  const lastPresetRow =
+    presetRows[0] && (afterStartSeq === undefined || presetRows[0].seq > afterStartSeq)
+      ? presetRows[0]
+      : undefined
+  const lastPreset = (lastPresetRow?.data as { to?: unknown } | undefined)?.to
+  const startData = startRow?.data as { preset?: unknown; permission?: unknown } | undefined
+  const startPreset = startData?.preset
+  const effectivePreset =
+    typeof lastPreset === 'string' ? lastPreset : typeof startPreset === 'string' ? startPreset : undefined
+  if (!effectivePreset) return
+  try {
+    targetHost.validatePresetSwitch(effectivePreset)
+  } catch (cause) {
+    if (cause instanceof HostError && cause.code === 'E_PRESET_UNSUPPORTED') {
+      const detail = cause.detail as { capability?: unknown; reason?: unknown } | undefined
+      const recorded = startData?.permission ?? targetHost.profile.permissions?.default
+      if (
+        detail?.capability === 'preset' &&
+        detail.reason === undefined &&
+        presetNameAllowed(targetHost.profile, effectivePreset) &&
+        isPermission(recorded) &&
+        allowedPermissions(targetHost.profile).includes(recorded)
+      ) {
+        return
+      }
+    }
+    if (publicErrorCode(cause)?.startsWith('E_PRESET_')) {
+      throw generationError(
+        'E_GENERATION_INCOMPATIBLE',
+        `target generation does not support session preset ${effectivePreset}`,
+        { cause },
+      )
+    }
+    throw cause
+  }
 }

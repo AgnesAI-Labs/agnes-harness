@@ -1372,5 +1372,30 @@ describe('Fusion composer', () => {
     await expect(Promise.all([p1, p2, p3])).resolves.toEqual([true, true, true])
     expect(stagedLevels).toEqual(['low', 'high'])
     expect(draftView().choices.plannerThinking).toBe('high')
+
+    // Mid-drag partial commit: Tick 1 ('low') commits on backend, coalesced Tick 2 ('medium') fails in setModel.
+    // Rollback and UI revert must advance to Tick 1 ('low'), never stale Tick 0 ('high').
+    releaseFirstStage = undefined
+    stagedLevels.length = 0
+    ;(liveSession.setModel as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ effectiveFromSeq: 55 })
+      .mockRejectedValueOnce(new Error('mid-drag setModel failed'))
+    const tick1 = draftView().chooseThinking?.('planner', 'low')
+    const tick2 = draftView().chooseThinking?.('planner', 'medium')
+    expect(draftView().choices.plannerThinking).toBe('medium')
+    await vi.waitFor(() => expect(releaseFirstStage).toBeTypeOf('function'))
+    ;(releaseFirstStage as (() => void) | undefined)?.()
+    await expect(Promise.all([tick1, tick2])).resolves.toEqual([false, false])
+    // Calls: Tick 1 ('low'), Tick 2 ('medium'), and rollback restage ('low').
+    expect(stagedLevels).toEqual(['low', 'medium', 'low'])
+    expect(context.showError).toHaveBeenCalled()
+    expect(draftView().choices.plannerThinking).toBe('low')
+    expect(draftView().pair?.planner.defaultThinking).toBe('low')
+    expect(context.knownSessionModel).toMatchObject({
+      route: planner.route,
+      id: planner.model,
+      settings: { thinking: 'low' },
+    })
+    expect(context.modelSelectionSeq).toBe(55)
   })
 })
