@@ -1,7 +1,6 @@
 import { resolve as resolvePath } from 'node:path'
 import { providerRestartRequired } from '@agnes/extension-api'
 import { HostError } from '@agnes/host-common/errors'
-import { applyBundleCatalogRefresh } from '@agnes/host-common/profile/composition'
 import { modelProfileDeployment } from '@agnes/host-common/profile/model-compatibility'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { composeExtensionRowTarget } from '@agnes/host-extensions/assemble/ext-rows'
@@ -115,7 +114,7 @@ export async function createRuntimeGenerationHost(
     options.onGenerationBasePackages?.(ids)
   }
   // Optional host grants follow the generations each container serves, including in-place ones.
-  const grants = generationGrants(profile, live)
+  const grants = generationGrants(profile, live, options)
   const failures = new Map<string, GenerationFailure>()
   const failedSnapshots = new Map<string, PluginGenerationSnapshot>()
   const pendingRestart = new Set<string>()
@@ -1109,8 +1108,7 @@ export async function createRuntimeGenerationHost(
     refreshModelCatalog: () => updateModels(),
     applyModelProfile: updateModels,
     refreshBundleCatalog: (next) => {
-      profile = applyBundleCatalogRefresh(profile, next)
-      for (const g of live.values()) g.host.refreshBundleCatalog?.(next)
+      profile = grants.refreshBundles(profile, next)
     },
     applyRuntimeTarget: (target) => enqueue(() => publishTarget(target)),
     refreshSkillRow: (fresh) =>

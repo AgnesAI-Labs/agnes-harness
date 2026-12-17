@@ -55,11 +55,12 @@ export async function preparePackageRuntime(
       return references.read()(input)
     }),
   })
+  let lockChanged = false
   try {
     const initializePolicy = () => snapshotPolicy(profileDir, profile, '0.0.0')
     const bootDefaultHelpers = bootVerification.bind(initializeDefaultHelpers)
     if (deps.packageAdmin) await initializePolicy()
-    else await bootDefaultHelpers({ profileDir, manager: packageManager, initializePolicy })
+    else lockChanged = await bootDefaultHelpers({ profileDir, manager: packageManager, initializePolicy })
   } catch (error) {
     // Helper inventory can encounter the same damaged lock before policy initialization.
     // Keep the recovery-only admin surface available; never replace or trust the damaged state.
@@ -83,6 +84,7 @@ export async function preparePackageRuntime(
         })
       : undefined
   return {
+    lockChanged,
     packageAdmin: deps.packageAdmin ?? (embedded ? { service: embedded.service } : undefined),
     packageRuntime: {
       manager: packageManager,

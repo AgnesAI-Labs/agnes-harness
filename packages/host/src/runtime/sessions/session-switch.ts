@@ -1,6 +1,7 @@
 import { HostError } from '@agnes/host-common/errors'
 import type { Permission } from '@agnes/host-common/presets/permission'
 import { type ResolvedPreset, resolvePreset } from '@agnes/host-common/presets/resolve'
+import { isSessionSwitchableBundle } from '@agnes/host-common/profile/composition'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { normalizeSandboxStaticConfig, sandboxStaticConfigHash } from '@agnes/host-common/workspace-policy'
 import { payloadOnlyRoutes } from '@agnes/host-infrastructure/admin-session-selection'
@@ -32,6 +33,26 @@ export function validatePresetSwitch(
     ...(carry ? { carry } : {}),
   })
   checkPresetHardRequirements(profile, a, resolved, name)
+  if (Object.hasOwn(profile.switchableBundlePresets ?? {}, name)) {
+    const catalog = profile.bundleCatalog ?? {}
+    const bundles = Array.isArray(resolved.doc.bundles) ? resolved.doc.bundles : []
+    if (
+      !bundles.length ||
+      !bundles.every(
+        (id) =>
+          typeof id === 'string' &&
+          (profile.bundles?.includes(id) ||
+            profile.adminBundles?.includes(id) ||
+            profile.sessionComposition?.bundles?.includes(id) ||
+            (!!catalog[id] && isSessionSwitchableBundle(catalog[id], catalog, profile.packages))),
+      )
+    )
+      throw new HostError(
+        'E_PRESET_UNSUPPORTED',
+        `preset ${name} requires a bundle package that is not active in this session generation`,
+        { detail: { source: name, capability: 'bundle', reason: 'preset-bundle-unavailable' } },
+      )
+  }
   return resolved
 }
 

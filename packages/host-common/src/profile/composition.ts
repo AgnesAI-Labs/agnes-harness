@@ -516,7 +516,7 @@ export type BundleCatalogRefresh = Pick<ResolvedProfile, 'packages' | 'presets'>
 }
 
 export function applyBundleCatalogRefresh<P extends ResolvedProfile>(prev: P, next: BundleCatalogRefresh): P {
-  const { bundleCatalog: _bc, switchableBundlePresets: _sp, ...rest } = prev
+  const { bundleCatalog: _bc, switchableBundlePresets: _sp, compositionToolScope, ...rest } = prev
   const old = new Set(Object.keys(prev.switchableBundlePresets ?? {})),
     own = prev.bundlePresets ?? {}
   const base = (prev.presets?.allowed ?? []).filter((n) => !old.has(n) || Object.hasOwn(own, n))
@@ -529,8 +529,16 @@ export function applyBundleCatalogRefresh<P extends ResolvedProfile>(prev: P, ne
     allowed = [...new Set([...base, ...keys])]
   const presets =
     prev.presets || keys.length ? { ...(prev.presets ?? { default: 'standard' }), allowed } : undefined
+  const scopePackages = Object.values(next.bundleCatalog ?? {}).map((e) => e.sourcePackage)
+  const nextScope: ResolvedProfile['compositionToolScope'] = compositionToolScope
+    ? {
+        ...compositionToolScope,
+        bundlePackages: [...new Set([...compositionToolScope.bundlePackages, ...scopePackages])].sort(),
+      }
+    : undefined
   return {
     ...rest,
+    ...(nextScope ? { compositionToolScope: nextScope } : {}),
     ...(next.packages !== undefined || prev.packages !== undefined ? { packages: next.packages } : {}),
     ...(presets ? { presets } : {}),
     ...(next.bundleCatalog !== undefined ? { bundleCatalog: next.bundleCatalog } : {}),
