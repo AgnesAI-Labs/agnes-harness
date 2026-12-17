@@ -282,7 +282,9 @@ it('disable mid-turn stops the push, the job and the queue; enable reconciles by
   await second.lifecycle.ticketEnded('T-1')
   expect(await listed(), 'the ended ticket keeps its workspace').toContain(ticketDir)
   const resumed = await client().session.open(worker.id)
-  await resumed.followUp(tool('RESUME', { command: 'pwd' }), { commandId: 'superagent:m-reply' })
+  // An enqueued follow-up can clear opState while the daemon still holds the workspace busy.
+  const reply = await resumed.prompt(tool('RESUME', { command: 'pwd' }))
+  expect(reply.reason).toBe('completed')
   const answered = await until('the resumed worker turn', () =>
     daemon
       .modelRequests()
