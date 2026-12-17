@@ -138,7 +138,7 @@ export async function expandActivityGroups(turn: import('@playwright/test').Loca
 export async function sidebar(page: Page) {
   // A session URL can render before the navigation presentation has attached.
   const settings = page.locator('#settings')
-  const toggle = page.locator('#sidebar-toggle')
+  const toggle = page.locator('#sidebar-toggle[aria-expanded="false"]')
   await expect.poll(async () => (await settings.isVisible()) || (await toggle.isVisible())).toBe(true)
   if (!(await settings.isVisible())) await toggle.click()
   await expect(settings).toBeVisible()
