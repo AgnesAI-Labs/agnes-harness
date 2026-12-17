@@ -11,6 +11,7 @@ import {
   thinkingBelow,
 } from './guardrails.js'
 import type {
+  FusionRole,
   FusionRoleTarget,
   FusionSelection,
   FusionState,
@@ -47,6 +48,7 @@ const emptyStep = (): FusionState['step'] => ({
 function init(): FusionState {
   return {
     role: 'none',
+    isChild: false,
     selection: null,
     selectionError: null,
     currentTier: 'planner',
@@ -107,6 +109,10 @@ function modelChanged(state: FusionState, tier: Tier, thinking: ThinkingLevel | 
   }
 }
 
+function sameJson(left: FusionState, right: FusionState): boolean {
+  return JSON.stringify(left) === JSON.stringify(right)
+}
+
 function startSession(state: FusionState, row: ProjectionEvent): FusionState {
   const data = row.data as {
     preset?: string
@@ -115,13 +121,103 @@ function startSession(state: FusionState, row: ProjectionEvent): FusionState {
     fork?: unknown
     modelSettings?: { slot: string; settings: { thinking?: ThinkingLevel } }[]
   }
-  const role =
-    data.preset !== 'fusion-x' ? 'none' : data.delegation || data.parent || data.fork ? 'child' : 'main'
+  const isChild = Boolean(data.delegation || data.parent || data.fork)
+  const role: FusionRole = data.preset !== 'fusion-x' ? 'none' : isChild ? 'child' : 'main'
   const thinking =
     role === 'main'
       ? (data.modelSettings?.find((model) => model.slot === 'primary')?.settings.thinking ?? null)
       : state.thinking
-  return role === state.role && thinking === state.thinking ? state : { ...state, role, thinking }
+  return role === state.role && isChild === state.isChild && thinking === state.thinking
+    ? state
+    : { ...state, role, isChild, thinking }
+}
+
+function humanForked(state: FusionState, row: ProjectionEvent): FusionState {
+  if (row.origin !== 'system' || row.trust !== 'trusted' || !state.isChild) return state
+  const role =
+    state.role === 'child' && (state.selection !== null || state.selectionError !== null)
+      ? 'main'
+      : state.role
+  return { ...state, isChild: false, role }
+}
+
+function presetSwitched(state: FusionState, row: ProjectionEvent): FusionState {
+  if (row.origin !== 'system' || row.trust !== 'trusted' || state.isChild) return state
+  const { to } = row.data as { from?: string; to?: string }
+  if (typeof to !== 'string') return state
+  const nextRole: FusionRole | null = to === 'fusion-x' ? 'main' : state.role === 'main' ? 'none' : null
+  if (nextRole === null) return state
+  const next: FusionState = {
+    ...state,
+    role: nextRole,
+    ...(nextRole === 'none' ? { selection: null, selectionError: null } : {}),
+    step: emptyStep(),
+    stepTier: null,
+    execution: null,
+    mechanicalStepStreak: 0,
+    workerStepCount: 0,
+    failStreak: 0,
+    failureNotified: false,
+    cadenceNotified: false,
+    restoreNotified: false,
+    loweredForExecution: false,
+    deliveryChecked: false,
+    activeNudge: null,
+  }
+  return sameJson(state, next) ? state : next
+}
+
+function trackIdleImages(state: FusionState, row: ProjectionEvent): FusionState {
+  if (state.isChild) return state
+  if (row.type === 'user/message') {
+    if (state.sessionHasImages) return state
+    const { content } = row.data as { content: ContentBlock[] }
+    if (!hasImage(content)) return state
+    return { ...state, sessionHasImages: true, pendingToolCalls: {}, pendingToolOrder: [] }
+  }
+  if (row.type === 'tool/call') {
+    if (state.sessionHasImages) return state
+    const { name, args } = row.data as { name: string; args: unknown }
+    return isImagePathRead(name, args) ? toolCalled(state, row) : state
+  }
+  if (row.type === 'tool/result') {
+    const data = row.data as { toolUseId: string; content: ContentBlock[]; isError: boolean }
+    const call = Object.hasOwn(state.pendingToolCalls, data.toolUseId)
+      ? state.pendingToolCalls[data.toolUseId]
+      : undefined
+    const found =
+      !state.sessionHasImages && (hasImage(data.content) || (call?.readImagePath === true && !data.isError))
+    if (!found && !call) return state
+    if (found) return { ...state, sessionHasImages: true, pendingToolCalls: {}, pendingToolOrder: [] }
+    const pendingToolCalls = { ...state.pendingToolCalls }
+    delete pendingToolCalls[data.toolUseId]
+    return {
+      ...state,
+      pendingToolCalls,
+      pendingToolOrder: state.pendingToolOrder.filter((id) => id !== data.toolUseId),
+    }
+  }
+  return state
+}
+
+function selectionApplied(state: FusionState, row: ProjectionEvent): FusionState {
+  const data = row.data as FusionSelection | { error: string }
+  if ('error' in data)
+    return state.selectionError === data.error ? state : { ...state, selectionError: data.error }
+  const next: FusionState = {
+    ...state,
+    selection: data,
+    selectionError: null,
+    currentTier: 'planner',
+    thinking: data.planner.defaultThinking,
+    stepTier: null,
+    workerStepCount: 0,
+    cadenceNotified: false,
+    restoreNotified: false,
+    loweredForExecution: false,
+    activeNudge: null,
+  }
+  return sameJson(state, next) ? state : next
 }
 
 // A checklist revision is evidence of a transition, not proof the plan is sound.
@@ -373,17 +469,9 @@ function nudgeRaised(state: FusionState, row: ProjectionEvent): FusionState {
 
 function apply(state: Readonly<FusionState>, row: ProjectionEvent): FusionState {
   if (row.type === 'session/start') return startSession(state, row)
-  if (row.type === 'x/core/human-fork') {
-    if (
-      row.origin === 'system' &&
-      row.trust === 'trusted' &&
-      state.role === 'child' &&
-      (state.selection !== null || state.selectionError !== null)
-    )
-      return { ...state, role: 'main' }
-    return state
-  }
-  if (state.role !== 'main') return state
+  if (row.type === 'x/core/human-fork') return humanForked(state, row)
+  if (row.type === 'x/core/preset-switch') return presetSwitched(state, row)
+  if (state.role !== 'main') return trackIdleImages(state, row)
   switch (row.type) {
     case 'user/message':
       return userMessage(state, row)
@@ -429,12 +517,8 @@ function apply(state: Readonly<FusionState>, row: ProjectionEvent): FusionState 
     }
     case 'x/core/compaction-end':
       return finishCompaction(state, state.pendingCompactionRangeStart, state.pendingCompactionRangeEnd)
-    case `${PLUGIN_EVENT_PREFIX}selection`: {
-      const data = row.data as FusionSelection | { error: string }
-      if ('error' in data)
-        return state.selectionError === data.error ? state : { ...state, selectionError: data.error }
-      return state.selection ? state : { ...state, selection: data, selectionError: null }
-    }
+    case `${PLUGIN_EVENT_PREFIX}selection`:
+      return selectionApplied(state, row)
     case `${PLUGIN_EVENT_PREFIX}thinking`: {
       const { tier, from, to } = row.data as {
         tier: Tier
@@ -465,7 +549,7 @@ function apply(state: Readonly<FusionState>, row: ProjectionEvent): FusionState 
 
 export const fusionProjection: PluginProjectionDef<FusionState> = {
   name: 'fusion',
-  stateVersion: 2,
+  stateVersion: 3,
   maxStateBytes: 65536,
   inputEventTypes: [
     'session/start',
@@ -477,6 +561,7 @@ export const fusionProjection: PluginProjectionDef<FusionState> = {
     'tool/call',
     'tool/result',
     'x/core/model-switch',
+    'x/core/preset-switch',
     'x/core/human-fork',
     'x/core/compaction-begin',
     'x/core/compaction-end',

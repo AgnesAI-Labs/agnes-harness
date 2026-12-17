@@ -157,14 +157,14 @@ describe('Fusion composer', () => {
     draftView().choose('worker', worker.selector)
     await vi.waitFor(() => expect(draftView().loading).toBe(false))
     expect(context.draftPreset).toBe('fusion-x')
-    expect(context.draftBundles).toEqual([bundle])
+    expect(context.draftBundles).toEqual([])
     expect(body(call.mock.lastCall?.[1]).input).toEqual({ worker: worker.selector })
   })
 
   it('restores the ordinary draft recipe and bundles when switched off', async () => {
     const { context, enable, draftView } = fixture()
     await enable()
-    expect(context.draftBundles).toEqual([bundle])
+    expect(context.draftBundles).toEqual([])
     expect(context.draftPreset).toBe('fusion-x')
     draftView().toggle()
     expect(context.draftBundles).toEqual(['other#task'])
@@ -191,7 +191,6 @@ describe('Fusion composer', () => {
     expect(create).toHaveBeenCalledWith({
       cwd: '/work',
       sessionKey: 'real-draft-key',
-      bundles: [bundle],
       preset: 'fusion-x',
       permission: 'read-only',
     })
@@ -338,7 +337,7 @@ describe('Fusion composer', () => {
     first.context.draftBundles = []
     first.render()
     await vi.waitFor(() => expect(first.context.draftPreset).toBe('fusion-x'))
-    expect(first.context.draftBundles).toEqual([bundle])
+    expect(first.context.draftBundles).toEqual([])
     expect(body(first.call.mock.lastCall?.[1]).input).toEqual({ worker: worker.selector })
 
     // When a saved manual choice is no longer eligible, it falls back cleanly to Auto.
@@ -541,5 +540,259 @@ describe('Fusion composer', () => {
       planner: planner.selector,
       plannerThinking: 'xhigh',
     })
+  })
+
+  it('supports live single -> Fusion -> hot-update pair/thinking -> single switching and restores base preset', async () => {
+    const { context, binding, render, view, draftView, call } = fixture()
+    const setPreset = vi.fn(async (_preset: string) => ({ effectiveFromSeq: 11 }))
+    const setModel = vi.fn(async (_sel: unknown) => ({ effectiveFromSeq: 12 }))
+    const session = {
+      id: 'live-1',
+      setPreset,
+      setModel,
+      capabilities: vi.fn(async () => ({ preset: 'minimal', childModels: [] })),
+    } as unknown as Session
+    binding.attach(binding.capture(), { session })
+    context.draftingNew = false
+    context.runtimeCatalog = {
+      providers: [],
+      presets: [
+        { id: 'standard', isDefault: true },
+        { id: 'minimal', isDefault: false },
+        { id: 'fusion-x', isDefault: false },
+      ],
+      localPluginFolders: { home: '/p', workspace: '/w' },
+    }
+    context.sessionRows = [
+      { sessionId: 'live-1', preset: 'minimal', createdAt: '', generation: 1, lastSeq: 1 },
+    ]
+    call.mockImplementation(async (_, init) => {
+      const params = body(init)
+      if (params.service === 'fusion.previewSelection') return Response.json({ output: preview })
+      if (params.input?.clear) {
+        return Response.json({
+          operationId: params.operationId,
+          state: 'completed',
+          output: { staged: false, cleared: true },
+        })
+      }
+      const nextPlanner =
+        params.input?.planner === worker.selector
+          ? { ...worker, defaultThinking: params.input.plannerThinking ?? null }
+          : { ...planner, defaultThinking: params.input?.plannerThinking ?? planner.defaultThinking }
+      const nextWorker = params.input?.planner === worker.selector ? planner : worker
+      return Response.json({
+        operationId: params.operationId,
+        state: 'completed',
+        output: {
+          staged: true,
+          resolvedSelection: {
+            ...pair,
+            planner: nextPlanner,
+            worker: nextWorker,
+            mode: {
+              planner: params.input?.planner ? 'manual' : 'auto',
+              worker: params.input?.worker ? 'manual' : 'auto',
+            },
+          },
+        },
+      })
+    })
+
+    render()
+    await vi.waitFor(() => expect(view()).toMatchObject({ kind: 'draft', live: true, active: false }))
+
+    // 1. Live single-model -> Fusion
+    await expect(draftView().toggle()).resolves.toBe(true)
+    expect(body(call.mock.lastCall?.[1])).toEqual({
+      service: 'fusion.stageSelection',
+      operationId: expect.any(String),
+      input: { sessionKey: 'live-1', activateNow: true },
+    })
+    expect(setPreset).toHaveBeenCalledWith('fusion-x')
+    expect(setModel).toHaveBeenCalledWith({
+      slot: 'primary',
+      route: 'main',
+      model: 'alpha',
+      thinking: 'high',
+    })
+    expect(context.sessionRows[0]?.preset).toBe('fusion-x')
+    expect(context.knownSessionModel).toEqual({
+      route: 'main',
+      id: 'alpha',
+      settings: { thinking: 'high' },
+    })
+    expect(draftView().active).toBe(true)
+
+    // 2. Live Fusion -> hot-update thinking & planner
+    await expect(draftView().chooseThinking?.('planner', 'xhigh')).resolves.toBe(true)
+    expect(body(call.mock.lastCall?.[1]).input).toEqual({
+      sessionKey: 'live-1',
+      plannerThinking: 'xhigh',
+      activateNow: true,
+    })
+    expect(setModel).toHaveBeenLastCalledWith({
+      slot: 'primary',
+      route: 'main',
+      model: 'alpha',
+      thinking: 'xhigh',
+    })
+
+    await expect(draftView().choose('planner', worker.selector)).resolves.toBe(true)
+    expect(body(call.mock.lastCall?.[1]).input).toEqual({
+      sessionKey: 'live-1',
+      planner: worker.selector,
+      activateNow: true,
+    })
+    expect(setModel).toHaveBeenLastCalledWith({
+      slot: 'primary',
+      route: 'other',
+      model: 'beta',
+      thinking: null,
+    })
+
+    // 3. Live Fusion -> single model (restores remembered 'minimal' base preset)
+    await expect(
+      context.fusion.exitForModel(context, { route: 'main', id: 'alpha' }, undefined, render),
+    ).resolves.toBe('handled')
+    expect(body(call.mock.lastCall?.[1])).toEqual({
+      service: 'fusion.stageSelection',
+      operationId: expect.any(String),
+      input: { sessionKey: 'live-1', clear: true },
+    })
+    expect(setPreset).toHaveBeenLastCalledWith('minimal')
+    expect(setModel).toHaveBeenLastCalledWith({ slot: 'primary', route: 'main', model: 'alpha' })
+    expect(context.sessionRows[0]?.preset).toBe('minimal')
+    expect(context.fusion.active).toBe(false)
+    expect(context.knownSessionModel).toEqual({ route: 'main', id: 'alpha', settings: {} })
+  })
+
+  it('falls back to runtime default preset when exiting a session originally created in Fusion', async () => {
+    const { context, binding, render, call } = fixture()
+    const setPreset = vi.fn(async () => ({ effectiveFromSeq: 21 }))
+    const setModel = vi.fn(async () => ({ effectiveFromSeq: 22 }))
+    const session = {
+      id: 'born-fusion',
+      setPreset,
+      setModel,
+      capabilities: vi.fn(async () => ({
+        preset: 'fusion-x',
+        childModels: [
+          { id: planner.selector, enabled: true },
+          { id: worker.selector, enabled: true },
+        ],
+      })),
+    } as unknown as Session
+    binding.attach(binding.capture(), { session })
+    context.draftingNew = false
+    context.runtimeCatalog = {
+      providers: [],
+      presets: [
+        { id: 'ptc', isDefault: true },
+        { id: 'fusion-x', isDefault: false },
+      ],
+      localPluginFolders: { home: '/p', workspace: '/w' },
+    }
+    context.sessionRows = [
+      { sessionId: 'born-fusion', preset: 'fusion-x', createdAt: '', generation: 1, lastSeq: 1 },
+    ]
+    call.mockImplementation(async (_, init) => {
+      const params = body(init)
+      if (params.service === 'fusion.previewSelection') return Response.json({ output: preview })
+      return Response.json({
+        operationId: params.operationId,
+        state: 'completed',
+        output: { staged: false, cleared: true },
+      })
+    })
+    render()
+    await vi.waitFor(() => expect(context.fusion.active).toBe(true))
+    await expect(context.fusion.leaveLive(context, { route: 'other', id: 'beta' }, render)).resolves.toBe(
+      true,
+    )
+    expect(setPreset).toHaveBeenCalledWith('ptc')
+    expect(setModel).toHaveBeenCalledWith({ slot: 'primary', route: 'other', model: 'beta' })
+    expect(context.sessionRows[0]?.preset).toBe('ptc')
+  })
+
+  it('keeps local state intact on live switch errors and blocks custom-agent, child, and busy sessions', async () => {
+    const { context, binding, render, view, draftView, call } = fixture()
+    const setPreset = vi.fn(async () => {
+      throw new Error('preset rejected')
+    })
+    const setModel = vi.fn(async () => ({ effectiveFromSeq: 30 }))
+    const session = {
+      id: 'live-err',
+      setPreset,
+      setModel,
+      capabilities: vi.fn(async () => ({ preset: 'standard', childModels: [] })),
+    } as unknown as Session
+    binding.attach(binding.capture(), { session })
+    context.draftingNew = false
+    context.runtimeCatalog = {
+      providers: [],
+      presets: [
+        { id: 'standard', isDefault: true },
+        { id: 'fusion-x', isDefault: false },
+      ],
+      localPluginFolders: { home: '/p', workspace: '/w' },
+    }
+    context.sessionRows = [
+      { sessionId: 'live-err', preset: 'standard', createdAt: '', generation: 1, lastSeq: 1 },
+    ]
+    call.mockImplementation(async (_, init) => {
+      const params = body(init)
+      if (params.service === 'fusion.previewSelection') return Response.json({ output: preview })
+      if (params.input?.clear)
+        return Response.json({
+          operationId: params.operationId,
+          state: 'completed',
+          output: { staged: false, cleared: true },
+        })
+      return Response.json({
+        operationId: params.operationId,
+        state: 'completed',
+        output: { staged: true, resolvedSelection: pair },
+      })
+    })
+
+    render()
+    await vi.waitFor(() => expect(view()).toMatchObject({ kind: 'draft', live: true, active: false }))
+
+    // setPreset throws -> rollback clearFusion issued, local UI state remains single-model.
+    await expect(draftView().toggle()).resolves.toBe(false)
+    expect(context.showError).toHaveBeenCalled()
+    expect(context.sessionRows[0]?.preset).toBe('standard')
+    expect(context.fusion.active).toBe(false)
+    expect(setModel).not.toHaveBeenCalled()
+    await vi.waitFor(() =>
+      expect(call.mock.calls.some(([, init]) => body(init).input?.clear === true)).toBe(true),
+    )
+
+    // Busy turn blocks live switching.
+    context.projection = { opState: 'running' } as never
+    await expect(draftView().toggle()).resolves.toBe(false)
+    context.projection = undefined
+
+    // Custom agent preset hides Fusion switcher.
+    context.sessionRows = [
+      { sessionId: 'live-err', preset: 'acme/agent#custom', createdAt: '', generation: 1, lastSeq: 1 },
+    ]
+    render()
+    expect(view()).toBeUndefined()
+
+    // Child subagent session hides Fusion switcher.
+    context.sessionRows = [
+      {
+        sessionId: 'live-err',
+        preset: 'standard',
+        parent: 'parent-1',
+        createdAt: '',
+        generation: 1,
+        lastSeq: 1,
+      },
+    ]
+    render()
+    expect(view()).toBeUndefined()
   })
 })

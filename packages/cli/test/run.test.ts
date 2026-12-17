@@ -120,7 +120,7 @@ it('appends to every fresh run session and refuses to run when the daemon did no
   expect(detach).toHaveBeenCalledTimes(1)
 })
 
-it('carries the fusion-x session bundle into every headless run session', async () => {
+it('passes preset fusion-x into headless run sessions without auto-appending a bundle', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agh-fusion-run-'))
   dirs.push(dir)
   await writeFile(join(dir, 'in.txt'), 'go')
@@ -146,10 +146,8 @@ it('carries the fusion-x session bundle into every headless run session', async 
       },
     ),
   ).toBe(0)
-  expect(createSession).toHaveBeenCalledWith({
-    cwd: dir,
-    bundles: ['@agnes/fusion-x#fusion-x'],
-  })
+  expect(vi.mocked(runHeadless).mock.calls[0]?.[1]).toMatchObject({ preset: 'fusion-x' })
+  expect(createSession).toHaveBeenCalledWith({ cwd: dir })
 })
 
 it('loads Host bundle documents and applies a transient selection without mutating stored inputs', async () => {

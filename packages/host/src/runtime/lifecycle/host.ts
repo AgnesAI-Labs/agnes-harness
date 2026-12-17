@@ -192,6 +192,10 @@ export interface Host extends HostManagement {
   /** Rediscover chat model contributions from the active deployment without applying saved settings. */
   refreshModelCatalog?(): Promise<void | HostPublicationReport>
   applyModelProfile(next: ResolvedProfile): Promise<void | HostPublicationReport>
+  /** Refreshes live switchable bundle presets and catalog after a hot plugin publication. */
+  refreshBundleCatalog?(
+    next: Pick<ResolvedProfile, 'packages' | 'presets' | 'bundlePresets' | 'bundleCatalog'>,
+  ): void
   readonly profile: ResolvedProfile
   readonly kernel: Kernel
   /** cli reads it for `agnes models` and for --probe. */
@@ -416,6 +420,17 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
       })
       modelApplication = operation.catch(() => undefined)
       return operation
+    },
+    refreshBundleCatalog(next) {
+      if (closed) return
+      profile = {
+        ...profile,
+        packages: next.packages,
+        presets: next.presets,
+        ...(next.bundlePresets ? { bundlePresets: next.bundlePresets } : {}),
+        ...(next.bundleCatalog ? { bundleCatalog: next.bundleCatalog } : {}),
+      }
+      a.refreshBundleCatalog(next)
     },
     kernel: a.kernel,
     readSessionRows: (sessionKey, { fromSeq, toSeq, limit }) =>

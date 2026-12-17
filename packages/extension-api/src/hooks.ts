@@ -158,7 +158,7 @@ export interface HookReturnMap {
 
 export interface HookContext {
   readonly sessionModel?: SessionModelControlPort
-  /** Own profile store, only for granted session_start handlers that declare storage. */
+  /** Own profile store, only for granted session_start and before_step handlers that declare storage. */
   readonly store?: OwnedStore
   /** Session-scoped permission to disclose MCP catalog metadata to this model request. */
   readonly canDescribeMcp?: (serverId: string, publicToolName?: string) => boolean

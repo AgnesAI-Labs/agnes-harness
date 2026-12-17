@@ -1324,10 +1324,31 @@ describe('runPrint in text mode', () => {
     expect(params._meta['ai.agnes.harness']).toHaveProperty('permission', 'default')
   })
 
-  it('--preset fusion-x adds its session bundle on session/new', async () => {
+  it('--preset fusion-x passes the preset on session/new without auto-appending a bundle', async () => {
     const ep = scriptedEndpoint()
     expect(await runPrint(await booted(ep), parseArgs(['-p', 'q', '--preset', 'fusion-x']), io())).toBe(0)
-    expect(ep.calls.find((c) => c.method === 'session/new')?.params).toMatchObject({
+    const params = ep.calls.find((c) => c.method === 'session/new')?.params as {
+      _meta: Record<string, Record<string, unknown>>
+    }
+    expect(params).toMatchObject({
+      _meta: {
+        'ai.agnes.harness': {
+          preset: 'fusion-x',
+        },
+      },
+    })
+    expect(params._meta['ai.agnes.harness']).not.toHaveProperty('bundles')
+    expect(ep.calls.map((c) => c.method)).not.toContain('_agnes/v1/session.setModel')
+
+    const explicit = scriptedEndpoint()
+    expect(
+      await runPrint(
+        await booted(explicit),
+        parseArgs(['-p', 'q', '--bundle', '@agnes/fusion-x#fusion-x']),
+        io(),
+      ),
+    ).toBe(0)
+    expect(explicit.calls.find((c) => c.method === 'session/new')?.params).toMatchObject({
       _meta: {
         'ai.agnes.harness': {
           preset: 'fusion-x',
@@ -1335,7 +1356,6 @@ describe('runPrint in text mode', () => {
         },
       },
     })
-    expect(ep.calls.map((c) => c.method)).not.toContain('_agnes/v1/session.setModel')
   })
 
   it('--permission on a new session travels with --preset on session/new', async () => {

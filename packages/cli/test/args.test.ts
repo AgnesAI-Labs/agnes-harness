@@ -59,16 +59,17 @@ describe('parseArgs: the common forms', () => {
     expect(p.command).toBeUndefined()
   })
 
-  it('collects session bundles, with the fusion-x preset adding its bundle once', () => {
+  it('collects session bundles without auto-appending fusion-x for --preset fusion-x', () => {
     const fusion = '@agnes/fusion-x#fusion-x'
     expect(parseArgs([]).bundles).toBeUndefined()
     expect(parseArgs(['--preset', 'standard']).bundles).toBeUndefined()
-    expect(parseArgs(['--preset', 'fusion-x']).bundles).toEqual([fusion])
+    expect(parseArgs(['--preset', 'fusion-x'])).toMatchObject({ preset: 'fusion-x' })
+    expect(parseArgs(['--preset', 'fusion-x']).bundles).toBeUndefined()
     expect(parseArgs(['--bundle', fusion])).toMatchObject({ preset: 'fusion-x', bundles: [fusion] })
-    expect(parseArgs(['--bundle', '@acme/kit#review', '--preset', 'fusion-x']).bundles).toEqual([
-      '@acme/kit#review',
-      fusion,
-    ])
+    expect(parseArgs(['--bundle', '@acme/kit#review', '--preset', 'fusion-x'])).toMatchObject({
+      preset: 'fusion-x',
+      bundles: ['@acme/kit#review'],
+    })
     expect(
       parseArgs(['--bundle', fusion, '--bundle', '@acme/kit#review', '--preset', 'fusion-x']).bundles,
     ).toEqual([fusion, '@acme/kit#review'])

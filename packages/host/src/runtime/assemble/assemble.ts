@@ -287,6 +287,7 @@ function publish(
     sessionCapabilities: c.capabilities.sessionCapabilities,
     captureSessionCapabilities: c.capabilities.captureSessionCapabilities,
     applyModelProfile: c.providerStage.applyModelProfile,
+    refreshBundleCatalog: f.presets.refreshBundleCatalog,
     presets: f.presets.presets,
     ...(ctx.deps.retainedModelBootstrap ? { retainedModelBootstrap: true } : {}),
     runtimes: c.runtimes,
@@ -309,11 +310,10 @@ function publish(
     ordinaryReconciliation: t.runtimeTarget.ordinaryReconciliation,
     ordinaryConvergence: () => {
       const report = publisher.current().value.current?.report
-      if (!report) {
+      if (!report)
         throw new HostError('E_EXT_LOAD', 'runtime target publisher produced no report', {
           detail: { reason: 'runtime-target-unpublished' },
         })
-      }
       return report
     },
     publicationDispatch: ctx.gates.publicationDispatch,

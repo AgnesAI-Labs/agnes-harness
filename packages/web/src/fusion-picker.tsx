@@ -10,7 +10,7 @@ import {
   type Translate,
   useDocumentLanguage,
 } from '@agnes/web-ui'
-import { type KeyboardEvent, type Ref, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, type Ref, useEffect, useMemo, useRef, useState } from 'react'
 import type { FusionView } from './app/fusion-composer.js'
 import type { FusionModel } from './app/fusion-selection.js'
 import { type FusionText, fusionText } from './fusion-locale.js'
@@ -29,6 +29,29 @@ const THINKING_RANK: Record<ThinkingLevel, number> = {
   high: 4,
   xhigh: 5,
   max: 6,
+}
+const THINKING_TICK_KEY = {
+  off: 'thinkingTickOff',
+  minimal: 'thinkingTickMinimal',
+  low: 'thinkingTickLow',
+  medium: 'thinkingTickMedium',
+  high: 'thinkingTickHigh',
+  xhigh: 'thinkingTickXhigh',
+  max: 'thinkingTickMax',
+} as const satisfies Record<ThinkingLevel, keyof FusionText>
+
+function afterToggle(
+  result: void | boolean | Promise<boolean>,
+  onSuccess: () => void,
+  isMounted?: () => boolean,
+): void {
+  if (result instanceof Promise) {
+    void result.then((ok) => {
+      if (ok && (!isMounted || isMounted())) onSuccess()
+    })
+    return
+  }
+  if (result !== false) onSuccess()
 }
 
 function recommendedRoleThinking(
@@ -228,14 +251,14 @@ function RoleSelect({
   const thinkingSteps = useMemo<readonly SteppedSliderOption<string>[]>(() => {
     if (!supported.length) return []
     return [
-      { value: 'auto', label: text.thinkingTicks.auto, valueText: autoSummary },
+      { value: 'auto', label: text.thinkingTickAuto, valueText: autoSummary },
       ...supported.map((level) => ({
         value: level,
-        label: text.thinkingTicks[level],
+        label: text[THINKING_TICK_KEY[level]],
         valueText: thinkingLevelLabel(level, t),
       })),
     ]
-  }, [autoSummary, supported, t, text.thinkingTicks])
+  }, [autoSummary, supported, t, text])
   const options = useMemo(() => {
     const other: FusionRole = role === 'planner' ? 'worker' : 'planner'
     // Auto Worker follows a new Planner; a pinned Worker must stay distinct.
@@ -272,7 +295,7 @@ function RoleSelect({
         className="fusion-select"
         variant="filled"
         showSearch={{ optionFilterProp: ['label', 'value'] }}
-        disabled={disabled || !models.length}
+        disabled={disabled || !models.length || (view.live === true && loading)}
         readOnly={loading}
         loading={loading}
         popupRender={(menu) => (
@@ -289,7 +312,7 @@ function RoleSelect({
         options={options}
         onSelect={(choice) => {
           lastSupported.current = []
-          view.choose(role, choice)
+          void view.choose(role, choice)
         }}
       />
       <div className="fusion-thinking-block">
@@ -307,10 +330,10 @@ function RoleSelect({
           ariaLabel={`${text[role]} · ${text.thinking}`}
           testId={`fusion-${role}-thinking`}
           className="fusion-thinking-slider"
-          disabled={disabled || !supported.length}
+          disabled={disabled || !supported.length || (view.live === true && loading)}
           value={supported.length ? thinkingValue : 'auto'}
           options={thinkingSteps}
-          onChange={(level) => view.chooseThinking?.(role, level)}
+          onChange={(level) => void view.chooseThinking?.(role, level)}
         />
       </div>
     </div>
@@ -334,6 +357,13 @@ export function FusionDetails({
 }) {
   const text = fusionText(useDocumentLanguage())
   const names = useMemo(() => choiceNames(models, view.models), [models, view.models])
+  const mounted = useRef(true)
+  useEffect(
+    () => () => {
+      mounted.current = false
+    },
+    [],
+  )
   return (
     <section
       id="fusion-models"
@@ -351,11 +381,8 @@ export function FusionDetails({
               size="small"
               htmlType="button"
               data-testid="fusion-leave"
-              disabled={disabled}
-              onClick={() => {
-                view.toggle()
-                back()
-              }}
+              disabled={disabled || (view.live === true && view.loading)}
+              onClick={() => afterToggle(view.toggle(), back, () => mounted.current)}
             >
               {text.leave}
             </Button>
@@ -367,7 +394,14 @@ export function FusionDetails({
             data-testid={view.active ? 'fusion-done' : 'fusion-enable'}
             disabled={disabled || view.loading}
             onClick={() => {
-              if (!view.active) view.toggle()
+              if (!view.active) {
+                afterToggle(
+                  view.toggle(),
+                  () => close(true),
+                  () => mounted.current,
+                )
+                return
+              }
               close(true)
             }}
           >
@@ -384,10 +418,7 @@ export function FusionDetails({
             htmlType="button"
             size="small"
             disabled={disabled}
-            onClick={() => {
-              view.toggle()
-              back()
-            }}
+            onClick={() => afterToggle(view.toggle(), back, () => mounted.current)}
           >
             {text.leave}
           </Button>
@@ -415,8 +446,15 @@ export function FusionPicker({
   const text = fusionText(useDocumentLanguage())
   const summary = fusionPairSummary(view, models, text)
   const unavailable = !view.active && !view.pair
-  const rowDisabled = disabled || unavailable
+  const rowDisabled = disabled || unavailable || (view.live === true && view.loading)
   const subtitle = summary ?? (view.insufficientModels ? text.insufficientModels : text.summary)
+  const mounted = useRef(true)
+  useEffect(
+    () => () => {
+      mounted.current = false
+    },
+    [],
+  )
   const keys = (event: KeyboardEvent) => {
     if (rowDisabled || event.nativeEvent.isComposing) return
     if (event.key === 'ArrowRight') configure()
@@ -444,8 +482,11 @@ export function FusionPicker({
         disabled={rowDisabled}
         onKeyDown={keys}
         onClick={() => {
-          if (!view.active) view.toggle()
-          configure()
+          if (view.active) {
+            configure()
+            return
+          }
+          afterToggle(view.toggle(), configure, () => mounted.current)
         }}
       >
         <Icon name="route" size={16} className="fusion-mark" />

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { closeSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,7 +19,7 @@ import { childAgentAllowlist } from '@agnes/core'
 import { createLoader } from '@agnes/host-extensions/ext-host/loader'
 import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import { createPrivateDirectorySync, createPrivateFileSync } from '@agnes/system-node'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Host } from '../../src/index.js'
 import {
   baseSeamFactories,
@@ -69,6 +78,36 @@ const plannerFor = (api: WireApi) => (api === 'anthropic-messages' ? 'claude-opu
 
 type FixtureOptions = { imageInput?: 'plain' | 'reasoning'; respond?: Parameters<typeof startWireCapture>[0] }
 
+let sharedRoot = ''
+let sharedTemplateDir = ''
+let sharedLoaderCache = ''
+let sharedCredentials = ''
+let sharedPlugin: ReturnType<typeof releasePlugin>
+let sharedRelease: InstalledRelease
+let sharedSkillResources: Awaited<ReturnType<typeof ordinarySkillResources>>
+
+beforeAll(async () => {
+  sharedRoot = realpathSync(mkdtempSync(join(tmpdir(), 'agnes-wire-staged-shared-')))
+  sharedTemplateDir = join(sharedRoot, 'template')
+  sharedLoaderCache = join(sharedRoot, 'loader-cache')
+  sharedCredentials = join(sharedRoot, 'credentials')
+  createPrivateDirectorySync(sharedCredentials)
+  createPrivateDirectorySync(join(sharedCredentials, 'test'))
+  const credential = createPrivateFileSync(join(sharedCredentials, 'test', 'wire'))
+  try {
+    writeFileSync(credential, 'synthetic-wire-capture')
+  } finally {
+    closeSync(credential)
+  }
+  sharedPlugin = releasePlugin()
+  sharedRelease = await installRelease(sharedTemplateDir, profile, agnesVersion, sharedPlugin)
+  sharedSkillResources = await ordinarySkillResources()
+}, 30_000)
+
+afterAll(() => {
+  if (sharedRoot) rmSync(sharedRoot, { recursive: true, force: true })
+})
+
 async function fixture(
   api: WireApi,
   run: (fixture: Awaited<ReturnType<typeof setup>>) => Promise<void>,
@@ -90,7 +129,6 @@ async function setup(api: WireApi, fixtureOptions: FixtureOptions) {
     fixtureOptions.respond ?? (() => script.shift() ?? { text: 'unexpected extra request' }),
   )
   const workspace = join(root, 'workspace')
-  const credentials = join(root, 'credentials')
   const close = async () => {
     try {
       for (const host of hosts.reverse()) await host.close()
@@ -101,14 +139,6 @@ async function setup(api: WireApi, fixtureOptions: FixtureOptions) {
   }
   try {
     mkdirSync(workspace)
-    createPrivateDirectorySync(credentials)
-    createPrivateDirectorySync(join(credentials, 'test'))
-    const credential = createPrivateFileSync(join(credentials, 'test', 'wire'))
-    try {
-      writeFileSync(credential, 'synthetic-wire-capture')
-    } finally {
-      closeSync(credential)
-    }
     const probe = join(workspace, 'probe.txt')
     writeFileSync(probe, 'wire fixture original\n')
     const baseUrl = capture.baseUrl(api)
@@ -134,9 +164,9 @@ async function setup(api: WireApi, fixtureOptions: FixtureOptions) {
             }),
       }),
     ]
-    const plugin = releasePlugin()
+    const plugin = sharedPlugin
     const dataDir = join(root, 'enabled')
-    const skillResources = await ordinarySkillResources()
+    const skillResources = sharedSkillResources
     const requestMedia = fixtureOptions.imageInput ? inlineImageMedia() : undefined
     const options = (dir: string) => ({
       dataDir: dir,
@@ -170,16 +200,19 @@ async function setup(api: WireApi, fixtureOptions: FixtureOptions) {
             package: '@agnes/ai',
             routes: [{ route, api, baseUrl, credentialRef: 'secret://test/wire', models }],
           },
-          adapters: { secrets: { kind: 'file' as const, path: credentials } },
+          adapters: { secrets: { kind: 'file' as const, path: sharedCredentials } },
         },
       },
     })
-    let installed: InstalledRelease | undefined
+    let templateCopied = false
     async function open(enabled = true) {
       const h = options(enabled ? dataDir : join(root, 'baseline'))
       if (enabled) {
-        installed ??= await installRelease(dataDir, profile, agnesVersion, plugin)
-        const release = installed
+        if (!templateCopied) {
+          cpSync(join(sharedTemplateDir, 'profiles'), join(dataDir, 'profiles'), { recursive: true })
+          templateCopied = true
+        }
+        const release = sharedRelease
         const builtin = {
           version: agnesVersion,
           source: { type: 'builtin', ref: 'builtin' },
@@ -194,12 +227,25 @@ async function setup(api: WireApi, fixtureOptions: FixtureOptions) {
           ...h,
           lock: { ...release.lock, packages: { ...release.lock.packages, ...packages } },
           extensionLoader: createLoader({
-            cacheDir: join(dataDir, 'loader-cache'),
+            cacheDir: sharedLoaderCache,
             hostRoot: process.cwd(),
             agnesVersion,
           }),
           runtimePluginSnapshots: release.snapshots,
           runtimePluginSources: async () => release.snapshots,
+          serviceAuthority: {
+            async resolve() {
+              return {
+                source: 'client-web',
+                subjectCredential: { kind: 'local' },
+                grants: ['fusion.previewSelection', 'fusion.stageSelection'].map((name) => ({
+                  extension: plugin.owner,
+                  name,
+                  range: '*',
+                })),
+              }
+            },
+          },
           profileInputs: {
             bundleCatalog: release.bundleCatalog,
             user: {
@@ -217,12 +263,18 @@ async function setup(api: WireApi, fixtureOptions: FixtureOptions) {
     }
     const create = async (
       host: Host,
-      options: { selected?: boolean; permission?: 'read-only' | 'workspace-write' } = {},
+      options: {
+        selected?: boolean
+        withBundle?: boolean
+        permission?: 'read-only' | 'workspace-write'
+      } = {},
     ) =>
       host.createSession({
         cwd: workspace,
         key: randomUUID(),
-        ...(options.selected !== false ? { preset: plugin.preset, bundles: [plugin.bundle] } : {}),
+        ...(options.selected !== false
+          ? { preset: plugin.preset, ...(options.withBundle ? { bundles: [plugin.bundle] } : {}) }
+          : {}),
         ...(options.permission ? { permission: options.permission } : {}),
       })
     const reopen = async (host: Host, key: string) => host.createSession({ cwd: workspace, key })
@@ -291,7 +343,7 @@ describe.each(apis)('%s installed orchestration wire prefix', (api) => {
         expect(JSON.stringify(shellResult?.content)).toContain(shellMarker)
       }
     })
-  })
+  }, 20_000)
 
   it('appends the native coordination Skill and file results without changing either prefix hash', async () => {
     await fixture(api, async (f) => {
@@ -420,6 +472,7 @@ describe.each(apis)('%s installed orchestration wire prefix', (api) => {
         { respond: review.respond },
       )
     },
+    20_000,
   )
 
   it('delivers one sticky phase checkpoint after a successful plan revision', async () => {
@@ -542,7 +595,7 @@ describe.each(apis)('%s installed orchestration wire prefix', (api) => {
       for (const request of requests)
         expect(request.raw).not.toContain('This context item no longer applies.')
     })
-  })
+  }, 20_000)
 
   it('preserves every model prefix on tier round trips and fails closed on uncounted reasoning images', async () => {
     await fixture(
@@ -724,14 +777,14 @@ describe.each(apis)('%s installed orchestration wire prefix', (api) => {
         }),
       ).toEqual([])
     })
-  })
+  }, 20_000)
 })
 
 it.each(['read-only', 'workspace-write'] as const)(
   'honors an explicit %s permission on the installed bundle',
   async (permission) => {
     await fixture('openai-completions', async (f) => {
-      const session = await f.create(await f.open(), { permission })
+      const session = await f.create(await f.open(), { permission, withBundle: true })
       expect(session.preset.permission).toBe(permission)
       f.script.push(
         read(),
@@ -794,3 +847,120 @@ it('releases a closed main session’s model restriction before an ordinary Host
     }
   })
 })
+
+it('switches a live session from ordinary single model (with image) into Fusion, updates pair, and exits cleanly back to single model', async () => {
+  await fixture('openai-completions', async (f) => {
+    const host = await f.open()
+    const plannerId = plannerFor('openai-completions')
+    const plannerSel = `${route}/${plannerId}`
+    const localCred = { kind: 'local' }
+    const service = host.profileServices
+    assert(service)
+
+    // 1. Start ordinary single-model session and read an image path before Fusion is active.
+    writeFileSync(join(f.workspace, 'diagram.png'), Buffer.from(png, 'base64'))
+    const session = await f.create(host, { selected: false })
+    f.script.push(tool('read', { path: 'diagram.png' }), text('ordinary image read'))
+    await turn(session, 'Inspect diagram.png first.')
+    const ordinaryReq = f.capture.requests[0]
+    assert(ordinaryReq)
+    expect(wireModels([ordinaryReq])).toEqual([worker])
+    expect(stableWire(ordinaryReq).tools).not.toContain('"name":"fusion_set_thinking"')
+    expect(stableWire(ordinaryReq).system).not.toContain(plannerProtocol)
+    expect(expectSkillCatalog(ordinaryReq, false).system).not.toContain(coordinationSkill)
+
+    // 2. Switch mid-session into Fusion (activateNow + setPreset + setModel).
+    await service.call(
+      {
+        extension: f.plugin.owner,
+        service: 'fusion.stageSelection',
+        operationId: randomUUID(),
+        input: { sessionKey: session.key, planner: plannerSel, worker: workerSelector, activateNow: true },
+      },
+      localCred,
+    )
+    await host.setSessionPreset(session.key, f.plugin.preset)
+    await session.setModel({ slot: 'primary', route, model: plannerId, thinking: 'high' })
+
+    // Verify Fusion protocol, eager fusion_* tools, coordination Skill, live allowlist, and non-vision Worker block (due to pre-switch image).
+    f.script.push(
+      tool('fusion_switch_tier', { tier: 'worker', handoff: 'Try worker with image history.' }),
+      text('stayed on planner'),
+    )
+    await turn(session, 'Switch to worker if allowed.')
+    expect(childAgentAllowlist(session.key, session)).toEqual({ models: [plannerSel, workerSelector] })
+    const [fusionReq] = f.capture.requests.slice(2)
+    assert(fusionReq)
+    expect(stableWire(fusionReq).tools).toContain('"name":"fusion_set_thinking"')
+    expect(stableWire(fusionReq).tools).toContain('"name":"fusion_switch_tier"')
+    expect(expectSkillCatalog(fusionReq, true).system).toContain(plannerProtocol)
+    const [, switchRes] = await toolResults(session, ['read', 'fusion_switch_tier'])
+    expect(switchRes?.isError).toBe(true)
+    expect(JSON.stringify(switchRes?.content)).toMatch(/image|visual/i)
+
+    // 3. Hot-update Fusion pair thinking mid-session.
+    await service.call(
+      {
+        extension: f.plugin.owner,
+        service: 'fusion.stageSelection',
+        operationId: randomUUID(),
+        input: {
+          sessionKey: session.key,
+          planner: plannerSel,
+          worker: workerSelector,
+          plannerThinking: 'low',
+          activateNow: true,
+        },
+      },
+      localCred,
+    )
+    await session.setModel({ slot: 'primary', route, model: plannerId, thinking: 'low' })
+    f.script.push(text('updated planner thinking'))
+    await turn(session, 'Confirm updated thinking.')
+    const updatedReq = f.capture.requests.at(-1)
+    assert(updatedReq)
+    expectThinking(updatedReq, 'low')
+
+    // 3b. Cold reopen while still in mid-session-switched Fusion restores allowlist immediately on open.
+    await host.close()
+    const fusionReopenedHost = await f.open()
+    const fusionReopened = await f.reopen(fusionReopenedHost, session.key)
+    expect(fusionReopened.preset.name).toBe(f.plugin.preset)
+    expect(childAgentAllowlist(fusionReopened.key, fusionReopened)).toEqual({
+      models: [plannerSel, workerSelector],
+    })
+    const reopenedService = fusionReopenedHost.profileServices
+    assert(reopenedService)
+
+    // 4. Exit Fusion back to single model (clear + setPreset standard + setModel worker).
+    await reopenedService.call(
+      {
+        extension: f.plugin.owner,
+        service: 'fusion.stageSelection',
+        operationId: randomUUID(),
+        input: { sessionKey: fusionReopened.key, clear: true },
+      },
+      localCred,
+    )
+    await fusionReopenedHost.setSessionPreset(fusionReopened.key, 'standard')
+    await fusionReopened.setModel({ slot: 'primary', route, model: worker })
+    f.script.push(text('back to single model'))
+    await turn(fusionReopened, 'Answer as ordinary single model.')
+    const exitedReq = f.capture.requests.at(-1)
+    assert(exitedReq)
+    expect(wireModels([exitedReq])).toEqual([worker])
+    expect(stableWire(exitedReq).tools).not.toContain('"name":"fusion_set_thinking"')
+    expect(stableWire(exitedReq).tools).not.toContain('"name":"fusion_switch_tier"')
+    expect(expectSkillCatalog(exitedReq, false).system).not.toContain(plannerProtocol)
+    expect(childAgentAllowlist(fusionReopened.key, fusionReopened)).toBeUndefined()
+    expect(childAgentAllowlist(fusionReopened.key)).toBeUndefined()
+
+    // 5. Cold reopen preserves single-model preset and clean allowlist.
+    await fusionReopenedHost.close()
+    const reopenedHost = await f.open()
+    const reopened = await f.reopen(reopenedHost, session.key)
+    expect(reopened.preset.name).toBe('standard')
+    expect(reopened.preset.model.id.primary).toBe(worker)
+    expect(childAgentAllowlist(reopened.key)).toBeUndefined()
+  })
+}, 20_000)

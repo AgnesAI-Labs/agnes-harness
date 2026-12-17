@@ -2,13 +2,19 @@ import type { TuiApp } from './app.js'
 import type { SlashResult } from './commands.js'
 import { escapeControl } from './component.js'
 import {
+  clearFusionSelection,
+  FUSION_PRESET,
   type FusionPreview,
   fusionChoiceInput,
   fusionCurrent,
+  isFusionActive,
   previewFusionSelection,
   readFusionPreference,
+  rememberFusionBasePreset,
+  resolveFusionBasePreset,
   setFusionChoices,
   setFusionEnabled,
+  stageFusionSelection,
 } from './fusion-session.js'
 import { tt } from './locale-extended.js'
 
@@ -100,20 +106,10 @@ async function status(app: TuiApp): Promise<SlashResult> {
   }
 }
 
-async function locked(app: TuiApp): Promise<boolean> {
-  return (await fusionCurrent(app)).active
-}
-
-async function enable(app: TuiApp): Promise<SlashResult> {
-  if (await locked(app)) return { text: tt('fusion.locked', app.locale) }
-  const preference = readFusionPreference(app)
-  const preview = await previewFusionSelection(app, fusionChoiceInput(preference))
-  if (!preview.resolvedSelection) return refusal('unavailable', preview, app.locale)
-  setFusionEnabled(app, true)
-  return {
-    text: [tt('fusion.enabled', app.locale), ...renderFusionPreview(preview, app.locale)].join('\n'),
-    presentation: 'transcript',
-  }
+function choiceToInput(app: TuiApp, choice: ChoiceUpdate): { planner?: string; worker?: string } {
+  if (choice === 'current') return fusionChoiceInput(readFusionPreference(app))
+  if (choice === null) return { planner: 'auto', worker: 'auto' }
+  return { planner: choice.planner, worker: choice.worker }
 }
 
 function parseModelArgs(args: readonly string[], locale: string): ParsedModelArgs {
@@ -128,37 +124,105 @@ function parseModelArgs(args: readonly string[], locale: string): ParsedModelArg
   return { choice: { planner, worker } }
 }
 
-async function models(app: TuiApp, args: readonly string[]): Promise<SlashResult> {
+async function enable(app: TuiApp, args: readonly string[]): Promise<SlashResult> {
   const parsed = parseModelArgs(args, app.locale)
   if ('error' in parsed) return parsed.error
   const choice = parsed.choice
-  if (choice !== 'current' && (await locked(app))) return { text: tt('fusion.locked', app.locale) }
-  const preference = readFusionPreference(app)
-  const input =
-    choice === 'current'
-      ? fusionChoiceInput(preference)
-      : choice === null
-        ? { planner: 'auto', worker: 'auto' }
-        : { planner: choice.planner, worker: choice.worker }
+  const input = choiceToInput(app, choice)
   const preview = await previewFusionSelection(app, input)
-  if (!preview.resolvedSelection) return refusal('invalid', preview, app.locale)
+  if (!preview.resolvedSelection)
+    return refusal(choice === 'current' ? 'unavailable' : 'invalid', preview, app.locale)
+  const current = await fusionCurrent(app).catch(() => undefined)
+  const active = current?.active === true
+  if (!active) rememberFusionBasePreset(app, app.session.id, current?.preset)
+  const staged = await stageFusionSelection(app, app.session.id, input, { activateNow: true })
+  if (!active) {
+    try {
+      await app.session.setPreset(FUSION_PRESET)
+    } catch (error) {
+      void clearFusionSelection(app, app.session.id).catch(() => undefined)
+      throw error
+    }
+  }
+  const planner = staged.resolvedSelection.planner
+  await app.session.setModel({
+    slot: 'primary',
+    route: planner.route,
+    model: planner.model,
+    thinking: planner.defaultThinking,
+  })
+  app.statusBar?.setPreset(FUSION_PRESET)
   if (choice !== 'current') setFusionChoices(app, choice)
-  const heading = choice === 'current' ? nextLine(app) : tt('fusion.modelsSaved', app.locale)
+  setFusionEnabled(app, true)
+  const rendered: FusionPreview = {
+    ...preview,
+    resolvedSelection: staged.resolvedSelection,
+    rationale: staged.resolvedSelection.rationale,
+  }
   return {
-    text: [heading, ...renderFusionPreview(preview, app.locale)].join('\n'),
+    text: [
+      tt(active ? 'fusion.updated' : 'fusion.enabled', app.locale),
+      ...renderFusionPreview(rendered, app.locale),
+    ].join('\n'),
     presentation: 'transcript',
   }
 }
 
-/** `/fusion` configures only future sessions; a session's staged Planner/Worker pair is immutable. */
+async function disable(app: TuiApp): Promise<SlashResult> {
+  const active = await isFusionActive(app)
+  if (active) {
+    const targetPreset = resolveFusionBasePreset(app, app.session.id)
+    await clearFusionSelection(app, app.session.id)
+    await app.session.setPreset(targetPreset)
+    app.statusBar?.setPreset(targetPreset)
+  }
+  setFusionEnabled(app, false)
+  return { text: tt(active ? 'fusion.disabledLive' : 'fusion.disabled', app.locale) }
+}
+
+async function models(app: TuiApp, args: readonly string[]): Promise<SlashResult> {
+  const parsed = parseModelArgs(args, app.locale)
+  if ('error' in parsed) return parsed.error
+  const choice = parsed.choice
+  const input = choiceToInput(app, choice)
+  const preview = await previewFusionSelection(app, input)
+  if (!preview.resolvedSelection) return refusal('invalid', preview, app.locale)
+  if (choice === 'current')
+    return {
+      text: [nextLine(app), ...renderFusionPreview(preview, app.locale)].join('\n'),
+      presentation: 'transcript',
+    }
+  const active = await isFusionActive(app)
+  let rendered = preview
+  if (active) {
+    const staged = await stageFusionSelection(app, app.session.id, input, { activateNow: true })
+    const planner = staged.resolvedSelection.planner
+    await app.session.setModel({
+      slot: 'primary',
+      route: planner.route,
+      model: planner.model,
+      thinking: planner.defaultThinking,
+    })
+    rendered = {
+      ...preview,
+      resolvedSelection: staged.resolvedSelection,
+      rationale: staged.resolvedSelection.rationale,
+    }
+  }
+  setFusionChoices(app, choice)
+  const heading = tt(active ? 'fusion.modelsUpdated' : 'fusion.modelsSaved', app.locale)
+  return {
+    text: [heading, ...renderFusionPreview(rendered, app.locale)].join('\n'),
+    presentation: 'transcript',
+  }
+}
+
+/** `/fusion` configures future sessions and switches or hot-updates the active session live. */
 export async function fusionSlash(app: TuiApp, args: readonly string[]): Promise<SlashResult> {
   const [action = 'status', ...rest] = args
   if (action === 'status' && rest.length === 0) return status(app)
-  if (action === 'on' && rest.length === 0) return enable(app)
-  if (action === 'off' && rest.length === 0) {
-    setFusionEnabled(app, false)
-    return { text: tt('fusion.disabled', app.locale) }
-  }
+  if (action === 'on') return enable(app, rest)
+  if (action === 'off' && rest.length === 0) return disable(app)
   if (action === 'models') return models(app, rest)
   return usage(app.locale)
 }

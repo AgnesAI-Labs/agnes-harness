@@ -566,7 +566,7 @@ describe('registerServices', () => {
     expect(backing.transactions).toBeGreaterThan(0)
   })
 
-  it('expires staged selections after sixty seconds and cleans all expired rows in the same transaction', async () => {
+  it('expires staged selections after twenty-four hours and cleans all expired rows in the same transaction', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_000_000)
     const harness = pluginHarness()
@@ -582,7 +582,7 @@ describe('registerServices', () => {
     )
     expect(backing.values.size).toBe(2)
 
-    vi.setSystemTime(1_000_000 + 60_001)
+    vi.setSystemTime(1_000_000 + 24 * 60 * 60 * 1000 + 1)
     expect(consume(manualInput.sessionKey, store)).toBeUndefined()
     expect(backing.values.size).toBe(0)
   })

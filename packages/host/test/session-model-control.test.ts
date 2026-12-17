@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ScriptedProvider } from '@agnes/ai/testkit'
@@ -20,6 +20,7 @@ import { pluginRowSource } from '@agnes/host-extensions/ext-host/row-extension-h
 import { hashDirectory, parseSource, type RuntimePluginSnapshot } from '@agnes/package-manager'
 import { createPluginRow } from '@agnes/plugin-runtime/host'
 import type { ModelRecord, RouteDecl, ServiceCapability } from '@agnes/protocol'
+import { createPrivateDirectorySync, createPrivateFileSync } from '@agnes/system-node'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createTestHost, type TestHostOptions } from '../testkit/index.js'
 import { packageDirs, scratch, targetOf } from './assemble/plugin-extension-fixture.js'
@@ -276,6 +277,7 @@ it('changes the live primary only at the four admitted boundaries, rejects child
   const snapshots: PrimaryModelSnapshot[] = []
   let startup: SessionModelControlPort | undefined
   let store: OwnedStore | undefined
+  let beforeStepStore: OwnedStore | undefined
   let profilePort: SessionModelControlPort | undefined
   const f = await hostWithRows(
     { dataDir, provider, profileInputs: profile() },
@@ -315,7 +317,8 @@ it('changes the live primary only at the four admitted boundaries, rejects child
       })
       hooks.register('before_step', async (_payload, context) => {
         if (observed.has('escaped')) return {}
-        observed.set('hookStore', context.store)
+        beforeStepStore = required(context.store)
+        observed.set('beforeStepStore', beforeStepStore.get('stage/root') ?? null)
         const models = required(context.sessionModel)
         observed.set('escaped', await refusal(() => required(startup).setPrimary(select)))
         observed.set(
@@ -330,6 +333,7 @@ it('changes the live primary only at the four admitted boundaries, rejects child
         return {}
       })
       hooks.register('context', async (_payload, context) => {
+        observed.set('hookStore', context.store)
         await readOnly('context', context)
         return {}
       })
@@ -419,6 +423,8 @@ it('changes the live primary only at the four admitted boundaries, rejects child
     expect(observed.get('escaped')).toBe('E_LEASE_EXPIRED')
     expect(observed.get('foreign route')).toBe('E_MODEL_UNSUPPORTED')
     expect(observed.get('unsupported thinking')).toBe('E_MODEL_UNSUPPORTED')
+    expect(observed.get('beforeStepStore')).toBeNull()
+    expect(() => required(beforeStepStore).get('stage/root')).toThrow('session model invocation expired')
     expect(observed.get('hookStore')).toBeUndefined()
     const switches = await root.scan({ type: 'x/core/model-switch', toSeq: root.lastSeq })
     expect(switches.map(({ data }) => data)).toEqual(
@@ -461,8 +467,14 @@ it('projects only usable conversation models from the actual provider into scope
   vi.stubEnv('AGNES_SECRET_ANTHROPIC_DEFAULT', undefined)
   const dataDir = scratch()
   const secrets = join(dataDir, 'keys')
-  mkdirSync(join(secrets, 'openrouter'), { recursive: true, mode: 0o700 })
-  writeFileSync(join(secrets, 'openrouter', 'account-fixture-r1'), 'fixture-key', { mode: 0o600 })
+  createPrivateDirectorySync(secrets)
+  createPrivateDirectorySync(join(secrets, 'openrouter'))
+  const secretFd = createPrivateFileSync(join(secrets, 'openrouter', 'account-fixture-r1'))
+  try {
+    writeFileSync(secretFd, 'fixture-key')
+  } finally {
+    closeSync(secretFd)
+  }
   const credentialRef = 'secret://openrouter/account-fixture-r1'
   const protectedHeader = 'fixture-private-header'
   const routes: RouteDecl[] = [

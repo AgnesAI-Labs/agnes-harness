@@ -348,6 +348,7 @@ async function openRuntimeActivation(
     runtimeWork,
     runtimeTargetProbe,
     pool,
+    hostFacade,
     registry,
     lister,
     packageRuntime,
@@ -514,7 +515,21 @@ async function openRuntimeActivation(
         },
         configurationOnly: (id) =>
           isConfigurationOnlyPackage(latestInventory.packages.find((row) => row.id === id)),
-        deliver: (artifact) => deliverDesiredToWorkers(pool, artifact),
+        deliver: async (artifact) => {
+          const delivered = await deliverDesiredToWorkers(pool, artifact)
+          if (o.reloadProfile) {
+            const fresh = await o.reloadProfile().catch(() => undefined)
+            if (fresh) {
+              hostFacade.update({
+                ...hostFacade.host.profile,
+                presets: fresh.presets,
+                ...(fresh.bundlePresets ? { bundlePresets: fresh.bundlePresets } : {}),
+                ...(fresh.bundleCatalog ? { bundleCatalog: fresh.bundleCatalog } : {}),
+              })
+            }
+          }
+          return delivered
+        },
       })
     : undefined
   const compositePins = runtimeStore

@@ -17,6 +17,7 @@ import { bindSkillRuntimeToWorkspace } from '@agnes/host-extensions/resources/sk
 import { sandboxProviderCatalog } from '@agnes/host-providers/adapters/sandbox-providers'
 import { compactionEngineCatalog } from '@agnes/host-providers/assemble/compaction-engines'
 import { modelAdapterCatalog } from '@agnes/host-providers/assemble/model-adapters'
+import { profileForPresetSwitch } from '../profile/composition-visibility.js'
 import {
   capabilityClientCatalog,
   capabilityToolCatalog,
@@ -63,9 +64,19 @@ export function createCapabilities(
 ) {
   const { deps } = ctx
   const { pkgs, presets, bootRows, providerStage, runtimeTarget, skillState, discoveredResources } = input
-  const compositionForPreset = (name?: string, session?: CompositionPatch): ResolvedComposition =>
-    resolveComposition(ctx.profile, {
-      ...(name ? { preset: resolvePreset(name, presets.presets, { limits: ctx.profile.limits }).doc } : {}),
+  const compositionForPreset = (name?: string, session?: CompositionPatch): ResolvedComposition => {
+    const presetDoc = name
+      ? resolvePreset(name, presets.presets, { limits: ctx.profile.limits }).doc
+      : undefined
+    const baseProfile = profileForPresetSwitch(
+      ctx.profile,
+      deps.runtimePluginSnapshots ?? deps.runtimePluginCatalogue ?? [],
+      deps.compositionPin,
+      name,
+      presetDoc,
+    )
+    return resolveComposition(baseProfile, {
+      ...(presetDoc ? { preset: presetDoc } : {}),
       ...(session ? { session } : {}),
       rows: bootRows.builtOrdinary.rows.map((row) => ({
         id: row.id,
@@ -85,6 +96,7 @@ export function createCapabilities(
         ],
       },
     })
+  }
   const sessionCapabilities: SessionCapabilitiesFn = (sessionKey, given, call) => {
     const kernel = ctx.live.kernel.get()
     const session = call?.session ?? kernel.get(sessionKey)
@@ -120,14 +132,15 @@ export function createCapabilities(
       ...(session && session.toolFilter !== NO_TOOL_FILTER ? { toolFilter: session.toolFilter } : {}),
       adapterCatalog: modelAdapterCatalog(runtimeTarget.pluginTree.root),
       composition:
-        deps.compositionPin ??
-        (ctx.profile.composition
-          ? compositionForPreset(session?.preset.name)
-          : resolveComposition(ctx.profile, {
-              preset: resolvePreset(session?.preset.name ?? ctx.profile.presets.default, presets.presets, {
-                limits: ctx.profile.limits,
-              }).doc,
-            })),
+        deps.compositionPin && (!session || session.preset.name === deps.compositionPin.preset)
+          ? deps.compositionPin
+          : ctx.profile.composition
+            ? compositionForPreset(session?.preset.name)
+            : resolveComposition(ctx.profile, {
+                preset: resolvePreset(session?.preset.name ?? ctx.profile.presets.default, presets.presets, {
+                  limits: ctx.profile.limits,
+                }).doc,
+              }),
       ...(session
         ? {
             presetView: session.preset,

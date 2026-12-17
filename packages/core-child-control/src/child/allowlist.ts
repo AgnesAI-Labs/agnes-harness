@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { CoreError } from '@agnes/core-common/types'
 import type { ChildAgentAllowlist, ChildAgentAllowlistConfig } from '@agnes/extension-api'
 
@@ -13,14 +12,14 @@ type LivePolicy = {
   owners?: Map<string, ChildAgentAllowlist>
 }
 
-const sessions = new Map<string, ChildAgentAllowlist>()
-const liveSessions = new Map<string, Map<LiveSession, LivePolicy>>()
-const openings = new AsyncLocalStorage<{
-  key: string
+type OpeningPolicy = {
   policy: ChildAgentAllowlist
   exactModels: boolean
-  active: boolean
-}>()
+}
+
+const sessions = new Map<string, ChildAgentAllowlist>()
+const liveSessions = new Map<string, Map<LiveSession, LivePolicy>>()
+const openingPolicies = new Map<string, OpeningPolicy[]>()
 let fallback: ChildAgentAllowlist | undefined
 
 function livePolicy(session: LiveSession): LivePolicy {
@@ -126,9 +125,8 @@ export function childAgentAllowlist(
   // restrictions when more than one Host has opened the same default key.
   const owner = session ?? (entries?.size === 1 ? entries.keys().next().value : undefined)
   const entry = owner && !owner.closingOrClosed ? entries?.get(owner) : undefined
-  const opening = openings.getStore()
-  const inherited =
-    entry?.inherited ?? (opening?.active && opening.key === sessionKey ? opening.policy : undefined)
+  const opening = openingPolicies.get(sessionKey)?.at(-1)
+  const inherited = entry?.inherited ?? opening?.policy
   // The captured parent policy already includes its deployment default or named override. Only a
   // policy explicitly named for the child can narrow that inheritance further.
   let allowlist = narrow(sessions.get(sessionKey), inherited) ?? fallback
@@ -140,10 +138,8 @@ export function isExactChildModelPolicy(sessionKey: string, session?: LiveSessio
   const entries = liveSessions.get(sessionKey)
   const owner = session ?? (entries?.size === 1 ? entries.keys().next().value : undefined)
   const entry = owner && !owner.closingOrClosed ? entries?.get(owner) : undefined
-  const opening = openings.getStore()
-  const inheritedExact =
-    entry?.inheritedExactModels ??
-    (opening?.active && opening.key === sessionKey ? opening.exactModels : false)
+  const opening = openingPolicies.get(sessionKey)?.at(-1)
+  const inheritedExact = entry?.inheritedExactModels ?? opening?.exactModels ?? false
   const ownExact = entry?.owners ? [...entry.owners.values()].some((p) => p.models !== undefined) : false
   return Boolean(inheritedExact || ownExact)
 }
@@ -157,8 +153,14 @@ export function withInheritedChildAllowlist<T extends LiveSession>(
   const policy = childAgentAllowlist(parent.key, parent)
   if (!policy) return open()
   const exactModels = isExactChildModelPolicy(parent.key, parent)
-  const opening = { key: childKey, policy, exactModels, active: true }
-  return openings.run(opening, async () => {
+  const opening: OpeningPolicy = { policy, exactModels }
+  let stack = openingPolicies.get(childKey)
+  if (!stack) {
+    stack = []
+    openingPolicies.set(childKey, stack)
+  }
+  stack.push(opening)
+  return (async () => {
     try {
       const child = await open()
       if (!child.closingOrClosed) {
@@ -168,14 +170,20 @@ export function withInheritedChildAllowlist<T extends LiveSession>(
       }
       return child
     } finally {
-      opening.active = false
+      const current = openingPolicies.get(childKey)
+      if (current) {
+        const idx = current.lastIndexOf(opening)
+        if (idx >= 0) current.splice(idx, 1)
+        if (current.length === 0) openingPolicies.delete(childKey)
+      }
     }
-  })
+  })()
 }
 
 export function resetChildAgentAllowlists(): void {
   sessions.clear()
   liveSessions.clear()
+  openingPolicies.clear()
   fallback = undefined
 }
 

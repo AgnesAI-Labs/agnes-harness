@@ -34,6 +34,9 @@
           "fusion-x": {
             "name": "fusion-x",
             "extends": "standard",
+            "bundles": [
+              "@agnes/fusion-x#fusion-x"
+            ],
             "subagent": {
               "max_depth": 1,
               "max_fan_out": 8
@@ -167,6 +170,7 @@
                 "tool/call",
                 "tool/result",
                 "x/core/model-switch",
+                "x/core/preset-switch",
                 "x/core/human-fork",
                 "x/core/compaction-begin",
                 "x/core/compaction-end",
@@ -242,6 +246,12 @@
                   },
                   "workerThinking": {
                     "type": "string"
+                  },
+                  "activateNow": {
+                    "type": "boolean"
+                  },
+                  "clear": {
+                    "type": "boolean"
                   }
                 }
               },

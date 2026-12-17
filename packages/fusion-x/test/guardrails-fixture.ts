@@ -153,9 +153,9 @@ export function harness(config: FusionConfig = {}, consume: ConsumeStagedSelecti
       },
     },
     childAgents: {
-      setSessionAllowlist(key: string, list: { models?: readonly string[] }) {
+      setSessionAllowlist(key: string, list: { models?: readonly string[] } | undefined) {
         if (key !== ctx.session.key) throw new Error('allowlist applied to the wrong session')
-        allowlists.push(list.models)
+        allowlists.push(list?.models)
       },
     },
   } as unknown as FusionPlugin

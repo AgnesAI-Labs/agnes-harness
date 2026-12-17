@@ -225,7 +225,7 @@ describe('runTui model selection', () => {
     })
   })
 
-  it('passes the fusion-x session bundle through the terminal session request', async () => {
+  it('passes preset fusion-x through the terminal session request without auto-appending a bundle', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agnes-tui-fusion-'))
     const composerSelectionPath = join(dir, 'composer-selection.json')
     writeFileSync(
@@ -273,14 +273,17 @@ describe('runTui model selection', () => {
         }),
       ).resolves.toBe(143)
 
-      expect(endpoint.calls.find((entry) => entry.method === 'session/new')?.params).toMatchObject({
+      const params = endpoint.calls.find((entry) => entry.method === 'session/new')?.params as {
+        _meta: Record<string, Record<string, unknown>>
+      }
+      expect(params).toMatchObject({
         _meta: {
           'ai.agnes.harness': {
             preset: 'fusion-x',
-            bundles: ['@agnes/fusion-x#fusion-x'],
           },
         },
       })
+      expect(params._meta['ai.agnes.harness']).not.toHaveProperty('bundles')
       expect(endpoint.calls.map((entry) => entry.method)).not.toContain('_agnes/v1/session.setModel')
     } finally {
       rmSync(dir, { recursive: true, force: true })

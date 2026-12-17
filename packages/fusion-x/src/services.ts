@@ -17,7 +17,8 @@ import type {
 } from './types.js'
 
 const PREVIEW_MAX_RESULT_BYTES = 32768
-const STAGED_TTL_MS = 60_000
+const STAGED_TTL_MS = 24 * 60 * 60 * 1000
+const MAX_STAGED_KEYS = 128
 const STAGE_PREFIX = 'fusion-stage:'
 const MODELS_TRUNCATED_WARNING = 'models_truncated_to_fit_32768_byte_service_result'
 const THINKING_LEVELS: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
@@ -57,6 +58,8 @@ const stageCapability = {
       worker: { type: 'string' },
       plannerThinking: { type: 'string' },
       workerThinking: { type: 'string' },
+      activateNow: { type: 'boolean' },
+      clear: { type: 'boolean' },
     },
   },
   outputSchema: { type: 'object' },
@@ -76,7 +79,11 @@ type SelectionInput = {
   workerThinking?: string
 }
 type SelectionInputKey = keyof SelectionInput
-type StageInput = SelectionInput & { sessionKey: string }
+type StageInput = SelectionInput & {
+  sessionKey: string
+  activateNow?: boolean
+  clear?: boolean
+}
 type StagedSelectionRecord = {
   schemaVersion: 1
   sessionKey: string
@@ -95,6 +102,15 @@ function objectInput(input: JsonValue): Record<string, JsonValue> {
 function optionalString(record: Record<string, JsonValue>, key: SelectionInputKey): string | undefined {
   const value = record[key]
   if (value !== undefined && typeof value !== 'string') throw new Error(`${key} must be a string`)
+  return value
+}
+
+function optionalBoolean(
+  record: Record<string, JsonValue>,
+  key: 'activateNow' | 'clear',
+): boolean | undefined {
+  const value = record[key]
+  if (value !== undefined && typeof value !== 'boolean') throw new Error(`${key} must be a boolean`)
   return value
 }
 
@@ -117,7 +133,14 @@ function stageInput(input: JsonValue): StageInput {
   const sessionKey = record.sessionKey
   if (typeof sessionKey !== 'string' || sessionKey.length === 0)
     throw new Error('sessionKey must be a nonempty string')
-  return { ...selectionInput(input), sessionKey }
+  const activateNow = optionalBoolean(record, 'activateNow')
+  const clear = optionalBoolean(record, 'clear')
+  return {
+    ...selectionInput(input),
+    sessionKey,
+    ...(activateNow === undefined ? {} : { activateNow }),
+    ...(clear === undefined ? {} : { clear }),
+  }
 }
 
 function catalog(ctx: ServiceContext): readonly AvailableSessionModel[] {
@@ -255,7 +278,8 @@ function validStagedRecord(value: JsonValue | undefined): value is StagedSelecti
   )
 }
 
-function cleanupExpired(store: OwnedStore, now: number): void {
+function pruneStagedStore(store: OwnedStore, now: number, incomingKey?: string): void {
+  const live: { key: string; createdAt: number }[] = []
   let cursor: string | undefined
   do {
     const page = store.scan({
@@ -266,10 +290,28 @@ function cleanupExpired(store: OwnedStore, now: number): void {
     for (const row of page.rows) {
       if (isObjectValue(row.value) && typeof row.value.expiresAt === 'number' && row.value.expiresAt <= now) {
         store.delete(row.key)
+      } else if (incomingKey !== undefined && row.key !== incomingKey) {
+        const createdAt =
+          isObjectValue(row.value) && typeof row.value.createdAt === 'number' ? row.value.createdAt : 0
+        live.push({ key: row.key, createdAt })
       }
     }
     cursor = page.nextCursor
   } while (cursor !== undefined)
+  if (incomingKey === undefined || live.length < MAX_STAGED_KEYS) return
+  live.sort((left, right) => left.createdAt - right.createdAt || left.key.localeCompare(right.key))
+  const excess = live.length - (MAX_STAGED_KEYS - 1)
+  for (let i = 0; i < excess; i++) {
+    const entry = live[i]
+    if (entry) store.delete(entry.key)
+  }
+}
+
+export function peekStagedSelection(sessionKey: string, store?: OwnedStore): FusionSelection | undefined {
+  if (!store || !sessionKey) return undefined
+  const raw = store.get(stageKey(sessionKey))
+  if (raw === undefined || !validStagedRecord(raw) || raw.sessionKey !== sessionKey) return undefined
+  return raw.expiresAt <= Date.now() ? undefined : raw.selection
 }
 
 function consumeStagedSelection(sessionKey: string, store?: OwnedStore): FusionSelection | undefined {
@@ -277,7 +319,7 @@ function consumeStagedSelection(sessionKey: string, store?: OwnedStore): FusionS
   if (!sessionKey) throw new Error('sessionKey must be a nonempty string')
   return store.transaction(() => {
     const now = Date.now()
-    cleanupExpired(store, now)
+    pruneStagedStore(store, now)
     const key = stageKey(sessionKey)
     const raw = store.get(key)
     if (raw === undefined) return undefined
@@ -302,6 +344,15 @@ export function registerServices(plugin: FusionPlugin, config: FusionConfig): Co
     ...stageCapability,
     async prepare(input, ctx) {
       const staged = stageInput(input)
+      if (staged.clear === true) {
+        return {
+          input,
+          presentation: {
+            action: 'Clear Fusion model selection',
+            sessionKey: staged.sessionKey,
+          },
+        }
+      }
       const selection = resolveSelection(staged, ctx, config)
       return {
         input,
@@ -318,6 +369,14 @@ export function registerServices(plugin: FusionPlugin, config: FusionConfig): Co
       if (!ctx.admission?.operationId) throw new Error('fusion stage operation id is unavailable')
       const store = ctx.store
       if (!store) throw new Error('fusion staged-selection store is unavailable')
+      const key = stageKey(staged.sessionKey)
+      if (staged.clear === true) {
+        store.transaction(() => {
+          pruneStagedStore(store, Date.now())
+          store.delete(key)
+        })
+        return { staged: false, cleared: true }
+      }
       const selection = resolveSelection(staged, ctx, config)
       const now = Date.now()
       const record: StagedSelectionRecord = {
@@ -329,8 +388,8 @@ export function registerServices(plugin: FusionPlugin, config: FusionConfig): Co
         operationId: ctx.admission.operationId,
       }
       store.transaction(() => {
-        cleanupExpired(store, now)
-        store.set(stageKey(staged.sessionKey), record)
+        pruneStagedStore(store, now, key)
+        store.set(key, record)
       })
       return { staged: true, resolvedSelection: selection }
     },

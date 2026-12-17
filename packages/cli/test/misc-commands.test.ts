@@ -249,8 +249,8 @@ describe('stats cache', () => {
 })
 
 describe('tools inspection', () => {
-  it('carries the fusion-x session bundle into a fresh inspection session', async () => {
-    const newSession = vi.fn(async () => ({
+  it('passes preset fusion-x into a fresh inspection session without auto-appending a bundle', async () => {
+    const newSession = vi.fn(async (_input?: Record<string, unknown>) => ({
       id: 's',
       tools: async () => ({ sessionId: 's', tools: [], resources: [] }),
     }))
@@ -263,7 +263,13 @@ describe('tools inspection', () => {
     } as unknown as Booted
 
     expect(await toolsCommand(boot, parseArgs(['tools', '--preset', 'fusion-x']), '/w')).toContain('Tools:')
-    expect(newSession).toHaveBeenCalledWith(
+    expect(newSession).toHaveBeenCalledWith(expect.objectContaining({ preset: 'fusion-x' }))
+    expect(newSession.mock.calls[0]?.[0]).not.toHaveProperty('bundles')
+
+    expect(
+      await toolsCommand(boot, parseArgs(['tools', '--bundle', '@agnes/fusion-x#fusion-x']), '/w'),
+    ).toContain('Tools:')
+    expect(newSession).toHaveBeenLastCalledWith(
       expect.objectContaining({
         preset: 'fusion-x',
         bundles: ['@agnes/fusion-x#fusion-x'],

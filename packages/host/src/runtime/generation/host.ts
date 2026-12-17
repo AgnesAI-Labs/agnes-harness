@@ -1112,6 +1112,7 @@ export async function createRuntimeGenerationHost(
     ...(media ? { refreshMediaCredentials: () => enqueue(media.refreshCredentials) } : {}),
     refreshModelCatalog: () => updateModels(),
     applyModelProfile: updateModels,
+    refreshBundleCatalog: (next) => void [...live.values()].map((g) => g.host.refreshBundleCatalog?.(next)),
     applyRuntimeTarget: (target) => enqueue(() => publishTarget(target)),
     refreshSkillRow: (fresh) =>
       enqueue(async () => {

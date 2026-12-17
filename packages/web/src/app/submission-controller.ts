@@ -190,8 +190,8 @@ export function createSubmissionController(
       const request = newSessionOptions()
       const fusion = request.preset === FUSION_PRESET
       if (
-        fusion !== context.draftBundles.includes(FUSION_BUNDLE) ||
-        (fusion && context.draftBundles.length !== 1)
+        (!fusion && context.draftBundles.includes(FUSION_BUNDLE)) ||
+        (fusion && context.draftBundles.length > 0)
       )
         throw new Error(context.settingsText('bundleUnavailable'))
       const connection = context.permissionConnectionEpoch

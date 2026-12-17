@@ -695,6 +695,7 @@ export async function createCompositionHost(
         if (publication.ok) {
           latestTarget = target
           displayedBundles = nextCatalog.bundleCatalog
+          for (const { host } of containers.values()) host.refreshBundleCatalog?.(nextCatalog)
           latestRows = undefined
           await publishAdapters()
         }
@@ -731,6 +732,17 @@ export async function createCompositionHost(
         if (report.ok) await publishAdapters()
         return report
       }),
+    refreshBundleCatalog: (next) => {
+      modelProfile = {
+        ...modelProfile,
+        packages: next.packages,
+        presets: next.presets,
+        ...(next.bundlePresets ? { bundlePresets: next.bundlePresets } : {}),
+        ...(next.bundleCatalog ? { bundleCatalog: next.bundleCatalog } : {}),
+      }
+      if (next.bundleCatalog) displayedBundles = next.bundleCatalog
+      for (const { host } of containers.values()) host.refreshBundleCatalog?.(next)
+    },
     applyModelProfile: (next) =>
       calls.enqueue(async () => {
         const deployment = modelProfileDeployment(next)
@@ -793,7 +805,10 @@ export async function createCompositionHost(
             container.draining = inactive
             return report
           })
-          if (publication.ok) displayedBundles = nextCatalog.bundleCatalog
+          if (publication.ok) {
+            displayedBundles = nextCatalog.bundleCatalog
+            for (const { host } of containers.values()) host.refreshBundleCatalog?.(nextCatalog)
+          }
           return convergence()
         }),
     },

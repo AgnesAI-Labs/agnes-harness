@@ -143,7 +143,7 @@ function ModelPanel({
   const [failure, setFailure] = useState<'select' | 'settings'>()
   const request = useRef(0)
   const busy = state.pending || selecting
-  const labels = fusionText()
+  const labels = fusionText(useDocumentLanguage())
   const auxiliaryAvailable = state.auxiliaryAvailable && onAuxiliaryRead && onAuxiliarySelect
   useEffect(() => {
     if (!state.auxiliaryAvailable || !onAuxiliaryRead || !onAuxiliarySelect) return
@@ -262,8 +262,11 @@ function ModelPanel({
       if (!busy) close(true)
       return
     }
-    void run('select', () => {
-      if (fusion?.active) fusion.toggle()
+    void run('select', async () => {
+      if (fusion?.active && !fusion.live) {
+        const result = await fusion.toggle()
+        if (result === false) return false
+      }
       return onSelect(option)
     })
   }
