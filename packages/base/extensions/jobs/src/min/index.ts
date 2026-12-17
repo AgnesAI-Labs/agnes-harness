@@ -112,6 +112,8 @@ export type TaskReport = {
   exit: number | 'unknown'
   signal?: string
   seconds: number
+  /** When it started, in epoch milliseconds; see `HarnessTaskHeader.started`. */
+  started: number
   /** What the task was, the end of its output and the file with all of it. */
   text: string
 }
@@ -124,6 +126,7 @@ export function taskReport(job: TaskView, tailBytes = TASK_TAIL_BYTES): TaskRepo
     exit: exitCode ?? 'unknown',
     ...(signal ? { signal } : {}),
     seconds: ranSeconds(job),
+    started: job.startedAt,
     text: `${describeTask(job)}\n${taskTail(job, tailBytes)}`,
   }
 }

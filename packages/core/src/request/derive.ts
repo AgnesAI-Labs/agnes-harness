@@ -695,12 +695,12 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
     }
     // A background task's report is written once: while the visible conversation lacks it.
     for (const task of harness.tasks) {
-      if (taskVisible(input.surface, task.id)) continue
+      if (taskVisible(input.surface, task.id, task.started)) continue
       // The body is defused before it is written, so the envelope around it counts the bytes that
       // are sent and the committed row renders to the same text.
       const report = noteEvent(
         sanitize(task.open),
-        task.body ? sanitize(escapeHarness(task.body)) : undefined,
+        task.body ? escapeHarness(sanitize(task.body)) : undefined,
       )
       notes.push(report)
       messages.push(toMessage(pendingUserNode(report), input.nonce, input.envelopeCache))

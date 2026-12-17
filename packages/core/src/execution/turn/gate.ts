@@ -445,7 +445,7 @@ async function builtinStopGate(s: SessionImpl, _resume: GateResume): Promise<Ste
               {
                 content: [
                   { type: 'text', text: `${HARNESS_TASK_OPEN}>` },
-                  { type: 'text', text: sanitize(escapeHarness(tasks)) },
+                  { type: 'text', text: escapeHarness(sanitize(tasks)) },
                 ],
                 kind: 'runtime_context',
               },

@@ -26,6 +26,12 @@ export type HarnessTaskHeader = {
   exit?: number | string
   signal?: string
   seconds?: number
+  /**
+   * When the task started, in epoch milliseconds. It is not sent to the model: it tells this
+   * task's report from an older one with the same id, written before a reopened session numbered
+   * its tasks from t1 again.
+   */
+  started?: number
 }
 
 /** `<header JSON>\n<body>`, the text of a `harness-file:` or `harness-task:` section. */

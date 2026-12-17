@@ -101,6 +101,7 @@ describe('minimal-harness context hook', () => {
       await h.background('make check')
       await h.background('serve')
       const log = (id: string) => h.tasks.findTask(h.tool, id)?.logPath
+      const started = (id: string) => h.tasks.findTask(h.tool, id)?.startedAt
       // Nothing is reported while the tasks run.
       expect(await h.context()).toEqual({ refreshOnRequest: true, sections: [SHELL] })
       h.procs[0]!.emit('compiling\n')
@@ -112,7 +113,7 @@ describe('minimal-harness context hook', () => {
       const first = {
         id: 'harness-task:t1',
         order: 0,
-        content: `{"id":"t1","status":"exited","exit":0,"seconds":3}\ncommand: make world\ncompiling\nwarning: unused\nbuilt\n[full output: ${log('t1')}]`,
+        content: `{"id":"t1","status":"exited","exit":0,"seconds":3,"started":${started('t1')}}\ncommand: make world\ncompiling\nwarning: unused\nbuilt\n[full output: ${log('t1')}]`,
         delivery: 'live-note',
       }
       expect(await h.context()).toEqual({ refreshOnRequest: true, sections: [SHELL, first] })
@@ -132,7 +133,7 @@ describe('minimal-harness context hook', () => {
       const second = {
         id: 'harness-task:t2',
         order: 0,
-        content: `{"id":"t2","status":"exited","exit":2,"seconds":5}\ncommand: make check\n1 test failed\n[full output: ${log('t2')}]`,
+        content: `{"id":"t2","status":"exited","exit":2,"seconds":5,"started":${started('t2')}}\ncommand: make check\n1 test failed\n[full output: ${log('t2')}]`,
         delivery: 'live-note',
       }
       expect(await h.context()).toEqual({ refreshOnRequest: true, sections: [SHELL, first, second] })
@@ -154,7 +155,13 @@ describe('minimal-harness context hook', () => {
       const report = (await h.context())?.sections?.[1]
       expect(report).toMatchObject({ id: 'harness-task:t1', order: 0, delivery: 'live-note' })
       expect(readHarnessSectionText(report?.content ?? '')).toEqual({
-        header: { id: 't1', status: 'exited', exit: 0, seconds: 3 } satisfies HarnessTaskHeader,
+        header: {
+          id: 't1',
+          status: 'exited',
+          exit: 0,
+          seconds: 3,
+          started: h.tasks.findTask(h.tool, 't1')?.startedAt as number,
+        } satisfies HarnessTaskHeader,
         body: `command: sleep 3; echo done\ndone\n[full output: ${h.tasks.findTask(h.tool, 't1')?.logPath}]`,
       })
       // The Host reports a process a signal ended with no code of its own.
@@ -167,6 +174,7 @@ describe('minimal-harness context hook', () => {
         exit: 137,
         signal: 'SIGKILL',
         seconds: 0,
+        started: h.tasks.findTask(h.tool, 't2')?.startedAt,
       })
       // A process the Host lost track of ended with a status nobody knows.
       await h.background('lost')
@@ -177,6 +185,7 @@ describe('minimal-harness context hook', () => {
         status: 'exited',
         exit: 'unknown',
         seconds: 0,
+        started: h.tasks.findTask(h.tool, 't3')?.startedAt,
       })
     } finally {
       await h.tasks.dispose()

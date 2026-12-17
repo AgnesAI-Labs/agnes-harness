@@ -189,7 +189,13 @@ describe.skipIf(process.platform === 'win32')('minimal-harness shell commands as
       const report = (await sections()).find((section) => section.id === 'harness-task:t1')
       expect(report).toMatchObject({ order: 0, delivery: 'live-note' })
       const read = readHarnessSectionText(report?.content ?? '')
-      expect(read?.header).toEqual({ id: 't1', status: 'exited', exit: 0, seconds: expect.any(Number) })
+      expect(read?.header).toEqual({
+        id: 't1',
+        status: 'exited',
+        exit: 0,
+        seconds: expect.any(Number),
+        started: expect.any(Number),
+      })
       expect(read?.body).toBe(`command: sleep 3; echo done\ndone\n[full output: ${log}]`)
       // The log is a plain file with everything the command printed.
       expect(readFileSync(log, 'utf8')).toBe('done\n')

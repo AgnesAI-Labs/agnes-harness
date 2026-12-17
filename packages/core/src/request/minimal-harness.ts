@@ -88,10 +88,11 @@ const unattribute = (value: string) =>
     .replace(/&amp;/g, '&')
 
 function render(entry: ContextEntry): string {
-  if (!isFile(entry.name)) return sanitize(escapeHarness(`${entry.name}: ${entry.text}`))
+  // Cleaned first: removing an invisible character can bring a tag together.
+  if (!isFile(entry.name)) return escapeHarness(sanitize(`${entry.name}: ${entry.text}`))
   const path = attribute(entry.name.slice(FILE.length))
   const truncated = entry.truncated ? ' truncated="true"' : ''
-  return sanitize(`<file path="${path}"${truncated}>\n${fileBody(entry.text)}\n</file>`)
+  return sanitize(`<file path="${path}"${truncated}>\n${fileBody(sanitize(entry.text))}\n</file>`)
 }
 
 /** The first text of a note row the harness wrote, or undefined for any other node. */
@@ -206,7 +207,7 @@ export function dateEntry(now: number): ContextEntry {
   return { name: 'date', text: `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}` }
 }
 
-export type HarnessTask = { id: string; open: string; body: string }
+export type HarnessTask = { id: string; open: string; body: string; started?: number }
 
 /** The opening tag of a task report, with its attributes in a fixed order. */
 function taskOpen(header: Record<string, unknown>): string {
@@ -248,8 +249,14 @@ export function harnessSections(sections: readonly PromptSection[]): {
     } else if (section.id.startsWith(HARNESS_TASK_SECTION)) {
       const parsed = readHarnessSectionText(section.text)
       const id = parsed?.header.id
+      const started = parsed?.header.started
       if (parsed && typeof id === 'string' && id)
-        tasks.push({ id, open: taskOpen(parsed.header), body: parsed.body })
+        tasks.push({
+          id,
+          open: taskOpen(parsed.header),
+          body: parsed.body,
+          ...(typeof started === 'number' ? { started } : {}),
+        })
     } else if (!REPLACED_NOTES.has(section.id) && !section.id.startsWith(REPLACED_NOTE_FAMILY)) {
       rest.push(section)
     }
@@ -257,12 +264,17 @@ export function harnessSections(sections: readonly PromptSection[]): {
   return { entries, tasks, rest }
 }
 
-/** Whether the visible conversation already carries the report on this task. */
-export function taskVisible(surface: readonly SurfaceNode[], id: string): boolean {
+/**
+ * Whether the visible conversation already carries the report on this task. A session reopened in
+ * a new process numbers its tasks from t1 again, so a report written before the task started is
+ * about an older task with the same id.
+ */
+export function taskVisible(surface: readonly SurfaceNode[], id: string, started?: number): boolean {
   const start = `${taskOpen({ id }).slice(0, -1)}`
   return surface.some((node) => {
     const text = noteText(node, false)
-    return text?.startsWith(start) === true && /[ >]/.test(text.charAt(start.length))
+    if (text?.startsWith(start) !== true || !/[ >]/.test(text.charAt(start.length))) return false
+    return started === undefined || !(Date.parse((node as { event: { ts: string } }).event.ts) < started)
   })
 }
 
