@@ -13,8 +13,10 @@
 # on stays normal.
 # Benchmark runs of this preset are given the task's own time limit (`agh -p --timeout`), so the model
 # is told the limit at the start, reminded at 50%, 75% and 90% of it, and no command wait outlasts it.
+# Benchmark runs of this preset leave the reasoning effort to the endpoint's default (`thinking=off`
+# in the runner sends no `reasoning_effort`; the model still reasons).
 # The line below is read by the benchmark runner, not by the preset loader.
-# bench-run: time_limit=task
+# bench-run: time_limit=task thinking=off
 name: lean
 extends: standard
 model:
