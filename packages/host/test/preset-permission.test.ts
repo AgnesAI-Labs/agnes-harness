@@ -128,7 +128,13 @@ describe('resolving a recipe under a chosen permission', () => {
         name: 'minimal-code',
         model: {
           ...(standard.model as object),
-          prompt_sections: ['persona', 'environment', 'tools-direct', 'shell-foreground', 'coding-doctrine'],
+          prompt_sections: [
+            'minimal-persona',
+            'minimal-environment',
+            'tools-direct',
+            'shell-foreground',
+            'minimal-doctrine',
+          ],
         },
         tools: {
           ...(standard.tools as object),

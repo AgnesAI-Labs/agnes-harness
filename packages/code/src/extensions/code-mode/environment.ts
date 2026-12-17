@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { availableParallelism, totalmem } from 'node:os'
 import { applyVars, loadPrompt } from '../../prompts/sections.js'
 
 /**
@@ -11,8 +13,54 @@ export type EnvironmentFacts = {
   shell: string
 }
 
-export function renderEnvironment(facts: EnvironmentFacts): string {
-  return applyVars(loadPrompt('environment'), facts)
+export function renderEnvironment(facts: EnvironmentFacts, template = 'environment'): string {
+  return applyVars(loadPrompt(template), facts)
+}
+
+function readCgroupText(file: string): string | undefined {
+  try {
+    return readFileSync(`/sys/fs/cgroup/${file}`, 'utf8').trim()
+  } catch {
+    return undefined
+  }
+}
+
+function formatMemoryBytes(bytes: number): string {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${Number(value.toFixed(2))} ${units[unit]}`
+}
+
+/**
+ * Reports effective container/host CPU parallelism and memory ceiling so models size builds,
+ * workers and buffers appropriately. Reads Linux cgroup v2/v1 CPU quotas and Node's
+ * `process.constrainedMemory()` using the platform adapter's OS snapshot.
+ */
+export function executionResourcesFact(os: string): string {
+  const hostCpus = availableParallelism()
+  let cpus = hostCpus
+  if (os === 'linux') {
+    const max = readCgroupText('cpu.max')
+    const raw =
+      max === undefined
+        ? [readCgroupText('cpu/cpu.cfs_quota_us'), readCgroupText('cpu/cpu.cfs_period_us')]
+        : max.split(/\s+/)
+    const quota = Number(raw[0])
+    const period = Number(raw[1])
+    if (quota > 0 && period > 0) cpus = Math.min(hostCpus, Math.ceil(quota / period))
+  }
+  const total = totalmem()
+  const constrained = typeof process.constrainedMemory === 'function' ? process.constrainedMemory() : 0
+  const memory =
+    constrained > 0 && constrained <= total
+      ? `${formatMemoryBytes(constrained)} RAM limit`
+      : `${formatMemoryBytes(total)} RAM`
+  return `${cpus} ${cpus === 1 ? 'CPU' : 'CPUs'}, ${memory}`
 }
 
 /**
@@ -36,6 +84,8 @@ export type RuntimeSnapshotFacts = {
   cwd: string
   /** Sorted canonical extra directories the session may use; absent when it has none. */
   extraDirectories?: string[]
+  /** Effective CPU parallelism and memory limit/capacity for sizing commands and builds. */
+  executionResources?: string
   /**
    * What the session's commands can actually reach, where that is worth stating: the Windows
    * boundary, or full access with nothing confining the commands. Absent otherwise.

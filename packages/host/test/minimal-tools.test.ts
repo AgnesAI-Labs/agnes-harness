@@ -155,9 +155,9 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       expect(request.tools.map((tool) => tool.name).sort()).toEqual(expected)
       const shell = request.tools.find((tool) => tool.name === 'shell')
       for (const name of ['job_list', 'job_output', 'job_kill']) expect(shell?.description).toContain(name)
-      expect(request.system).toContain('Read the file before editing it.')
-      expect(request.system).toContain('Copy required names and syntax verbatim')
-      expect(request.system).toContain('Test the smallest complete solution first')
+      expect(request.system).toContain('Read a file before editing it.')
+      expect(request.system).toContain('Strict spec fidelity:')
+      expect(request.system).toContain('Test the smallest working slice first')
       expect(request.system).not.toContain('For a deliverable, identify the explicit constraints')
       expect(
         request.system.match(/tool_search|tool_describe|session_search|skill_read|available_deferred_tools/g),
@@ -192,7 +192,7 @@ it('limits minimal-code at discovery, dispatch and every model request without g
         else expect(shell).not.toContain(name)
       }
       if (allow !== expected) expect(shell).toContain('timeoutToBackground:false')
-      expect(request.system).toContain('Check the exit status of every shell result')
+      expect(request.system).toContain('Check every shell exit status')
       expect(request.system).not.toContain('For a deliverable, identify the explicit constraints')
       expect(request.system).not.toMatch(
         /session_(?:event|search|ref|recall)|skill_read|tool_search|tool_describe/,

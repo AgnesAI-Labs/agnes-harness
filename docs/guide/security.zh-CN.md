@@ -104,7 +104,7 @@ node agnes.mjs --new --preset minimal-code --tools shell
 
 按会话中实际可用的后台工具操作。调用 `job_list` 时无需参数，传入任务 ID 可用 `job_output` 读输出或用 `job_kill` 停止不再需要的任务。没有后台控制工具时，优先用 `timeoutToBackground: false` 在前台执行。如果允许超时转后台，原命令可能仍在运行，重试前先核实状态。
 
-`minimal-code` 保留标准编码规则。有可用工具时，默认提示要求模型先验证最小的完整方案，在实现与自测中原样保留指定名称、语法和标点，明确要求都满足后再结束。额外的 `delivery-check` 提示默认关闭。若希望模型对照明确要求检查最终产物，可在自定义预设的 `model.prompt_sections` 原有列表末尾追加 `delivery-check`。该提示仅在有可用工具时出现，不授予任何权限。
+`minimal-code` 使用专用的精简提示分段（`minimal-persona`、`minimal-environment`、`tools-direct`、`shell-foreground`、`minimal-doctrine`），并在运行时上下文中报告有效 CPU 与内存限制。有可用工具时，默认提示要求模型保持精简、严格忠于需求与工作区代码、独立完成实现、分离常驻服务，并在所有明确要求满足后立即结束。额外的 `delivery-check` 提示默认关闭。若希望模型对照明确要求检查最终产物，可在自定义预设的 `model.prompt_sections` 原有列表末尾追加 `delivery-check`。该提示仅在有可用工具时出现，不授予任何权限。
 
 配方与权限各自授权：收窄 `presets` 不改变 `permissions`；没有配置权限块时，内置默认值是 `workspace-write`。省略权限、`--permission default` 与 `permission: 'default'` 均跟随部署默认值，包括明确指定配方的请求。
 

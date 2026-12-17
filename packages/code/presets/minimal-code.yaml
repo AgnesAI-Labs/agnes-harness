@@ -2,7 +2,7 @@
 name: minimal-code
 extends: standard
 model:
-  prompt_sections: [persona, environment, tools-direct, shell-foreground, coding-doctrine]
+  prompt_sections: [minimal-persona, minimal-environment, tools-direct, shell-foreground, minimal-doctrine]
 tools:
   core: [read, write, edit, shell, job_output, job_list, job_kill]
   allow: [read, write, edit, shell, job_output, job_list, job_kill]

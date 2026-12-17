@@ -45,6 +45,8 @@ export function validateSections(specs: ReadonlyArray<PromptSectionSpec>): Reado
  */
 export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSections([
   { id: 'persona', order: 1, source: 'file', owner: 'code' },
+  { id: 'minimal-persona', order: 2, source: 'dynamic', owner: 'code' },
+  { id: 'minimal-environment', order: 109, source: 'dynamic', owner: 'code' },
   { id: 'environment', order: 110, source: 'dynamic', owner: 'code' },
   { id: 'workflow:receipts', order: 113, source: 'dynamic', owner: 'base' },
   { id: 'tools-available', order: 115, source: 'dynamic', owner: 'code' },
@@ -57,6 +59,7 @@ export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSection
   { id: 'agents-md', order: 120, source: 'dynamic', owner: 'base' },
   { id: 'tools-direct', order: 124, source: 'dynamic', owner: 'code' },
   { id: 'shell-foreground', order: 125, source: 'dynamic', owner: 'code' },
+  { id: 'minimal-doctrine', order: 129, source: 'dynamic', owner: 'code' },
   { id: 'coding-doctrine', order: 130, source: 'file', owner: 'code' },
   { id: 'delivery-check', order: 132, source: 'dynamic', owner: 'code' },
   { id: 'code-doctrine', order: 140, source: 'file', owner: 'code' },

@@ -48,6 +48,8 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   // scans envelope.ts to notice.
   { id: 'core:untrusted-envelope', order: 0, owner: 'core' },
   { id: 'persona', order: 1, owner: 'code' },
+  { id: 'minimal-persona', order: 2, owner: 'code' },
+  { id: 'minimal-environment', order: 109, owner: 'code' },
   { id: 'environment', order: 110, owner: 'code' },
   // packages/core/src/execution/turn/inference.ts: the note that Computer Use is not offered to
   // the selected model.
@@ -73,6 +75,7 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'knowledge:index', order: 123, owner: 'knowledge' },
   { id: 'tools-direct', order: 124, owner: 'code' },
   { id: 'shell-foreground', order: 125, owner: 'code' },
+  { id: 'minimal-doctrine', order: 129, owner: 'code' },
   { id: 'memory:index', order: 131, owner: 'core' },
   { id: 'coding-doctrine', order: 130, owner: 'code' },
   { id: 'delivery-check', order: 132, owner: 'code' },

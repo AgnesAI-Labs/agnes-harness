@@ -3,6 +3,7 @@ import { loadPrompt, renderPersona, sectionOrder } from '../../prompts/sections.
 import {
   commandIsolationFact,
   type EnvironmentFacts,
+  executionResourcesFact,
   type RuntimeSnapshotFacts,
   renderEnvironment,
   renderTools,
@@ -63,11 +64,12 @@ export function runtimeSnapshotFacts(ctx: OpContext, deps: PromptDeps): RuntimeS
   const extras = ctx.session.d.extraDirectories
   // The session's own sandbox answer, read now: one Host serves sessions under different boundaries.
   const policy = ctx.preset.approval.policy
+  const os = platform.snapshot().os
   const commandIsolation = commandIsolationFact({
     enforcement: ctx.session.d.runtime.enforcement(),
     access:
       policy === 'read-only' ? 'read-only' : policy === 'full-access' ? 'full-access' : 'workspace-write',
-    os: platform.snapshot().os,
+    os,
   })
   return {
     // Use the session clock so replay and a fixed-clock test retain their original UTC date.
@@ -82,6 +84,7 @@ export function runtimeSnapshotFacts(ctx: OpContext, deps: PromptDeps): RuntimeS
     cwd: ctx.session.d.cwd,
     // Paths only, never contents; omitted when empty so sessions without extras stay byte-identical.
     ...(extras?.length ? { extraDirectories: [...extras].sort() } : {}),
+    executionResources: executionResourcesFact(os),
     ...(commandIsolation ? { commandIsolation } : {}),
   }
 }
@@ -113,11 +116,17 @@ export function createPromptOperation(deps: PromptDeps): Operation {
     contribute(ctx: OpContext) {
       const declared = ctx.preset.model?.promptSections
       if (declared?.length === 0) return { promptSections: [] }
+      const useMinimalPersona = declared?.includes('minimal-persona') ?? false
+      const useMinimalEnvironment = declared?.includes('minimal-environment') ?? false
+      const useMinimalDoctrine = declared?.includes('minimal-doctrine') ?? false
+      const envTemplate = useMinimalEnvironment ? 'minimal-environment' : 'environment'
       const sections = [
-        section('persona', renderPersona()),
+        useMinimalPersona
+          ? section('minimal-persona', loadPrompt('minimal-persona'))
+          : section('persona', renderPersona()),
         section(
-          'environment',
-          renderEnvironment(environmentFacts(ctx, deps)) +
+          envTemplate,
+          renderEnvironment(environmentFacts(ctx, deps), envTemplate) +
             (deps.adapters.platform.shell() === 'powershell'
               ? '\n\n' + loadPrompt('environment-powershell')
               : ''),
@@ -127,18 +136,7 @@ export function createPromptOperation(deps: PromptDeps): Operation {
       const direct = declared?.includes('tools-direct')
       if (direct) {
         const guide = declared?.includes('tools-direct-short') ? 'tools-direct-short' : 'tools-direct'
-        let text = ctx.disclosed.length ? loadPrompt(guide) : renderTools([])
-        if (
-          ctx.preset.name === 'minimal-code' &&
-          ctx.disclosed.length &&
-          guide === 'tools-direct' &&
-          !declared?.includes('delivery-check')
-        ) {
-          const [availability, ...usage] = text.split('\n\n')
-          text = [availability, loadPrompt('minimal-check'), ...usage, loadPrompt('minimal-guidance')].join(
-            '\n\n',
-          )
-        }
+        const text = ctx.disclosed.length ? loadPrompt(guide) : renderTools([])
         sections.push(section('tools-direct', text))
         if (ctx.disclosed.includes('shell') && !ctx.disclosed.includes('job_kill'))
           sections.push(
@@ -150,18 +148,23 @@ export function createPromptOperation(deps: PromptDeps): Operation {
       } else sections.push(section('tools-available', renderTools(ctx.disclosed)))
       // The code preset offers run_code alone, and the general working rules are written for an
       // agent that edits and runs things directly.
-      if (ctx.preset.disclosure !== 'code' && (!direct || ctx.disclosed.length))
-        sections.push(
-          section(
-            'coding-doctrine',
-            ctx.preset.tools?.logicalChanges
-              ? loadPrompt('coding-doctrine').replace(
-                  '- Read the file before editing it.',
-                  '- Read the file before editing it.\n- Make one logical change at a time; it may span several edits or files. Verify the change as a unit before moving on. Prefer the smallest change that works. Independent reads, searches and checks can be issued together in one reply.',
-                )
-              : loadPrompt('coding-doctrine'),
-          ),
-        )
+      if (ctx.preset.disclosure !== 'code' && (!direct || ctx.disclosed.length)) {
+        if (useMinimalDoctrine) {
+          sections.push(section('minimal-doctrine', loadPrompt('minimal-doctrine')))
+        } else {
+          sections.push(
+            section(
+              'coding-doctrine',
+              ctx.preset.tools?.logicalChanges
+                ? loadPrompt('coding-doctrine').replace(
+                    '- Read the file before editing it.',
+                    '- Read the file before editing it.\n- Make one logical change at a time; it may span several edits or files. Verify the change as a unit before moving on. Prefer the smallest change that works. Independent reads, searches and checks can be issued together in one reply.',
+                  )
+                : loadPrompt('coding-doctrine'),
+            ),
+          )
+        }
+      }
       if (declared?.includes('delivery-check') && ctx.disclosed.length) {
         const text = loadPrompt('delivery-check')
         if (text) sections.push(section('delivery-check', text))

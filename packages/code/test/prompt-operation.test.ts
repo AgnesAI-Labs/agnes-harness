@@ -154,6 +154,7 @@ describe('the prompt operation', () => {
         cwd: '/other/place',
         date: '2027-01-02',
         sessionKey: 'agnes:local:demo:cli:workspace:abcd',
+        executionResources: expect.stringMatching(/^\d+ CPUs?, [\d.]+ [KMGTPE]?i?B RAM(?: limit)?$/),
       },
     })
   })
@@ -197,7 +198,7 @@ describe('the prompt operation', () => {
       expect(c?.runtimeContext).not.toHaveProperty('tools')
       expect(JSON.stringify(c?.runtimeContext)).not.toContain('tool_search')
     }
-    // A derived recipe keeps its selected sections. Renaming one does not grant it guidance.
+    // A derived recipe keeps its selected sections.
     const preset = readPreset(loadPreset('minimal-code'), 'derived')
     const direct = (disclosed: string[], recipe = preset) =>
       contribute({ ...ctxFor({ disclosed }), preset: recipe })
@@ -207,7 +208,10 @@ describe('the prompt operation', () => {
     expect(shell).not.toMatch(/tool_search|tool_describe|skill_read|session_search|job_kill/)
     expect(shell).not.toContain(loadPrompt('delivery-check'))
     expect(shell).toContain('Prefer foreground commands')
-    expect(shell).toContain(loadPrompt('coding-doctrine'))
+    expect(shell).toContain(loadPrompt('minimal-persona'))
+    expect(shell).toContain(loadPrompt('minimal-doctrine'))
+    expect(shell).not.toContain(loadPrompt('persona'))
+    expect(shell).not.toContain('Do not widen the search to parent directories')
     const withCheck = {
       ...preset,
       model: {
@@ -226,7 +230,7 @@ describe('the prompt operation', () => {
     )
     const empty = direct([])
     expect(text(empty)).toContain('You have no tools')
-    expect(text(empty)).not.toMatch(/original request|Check the exit status/)
+    expect(text(empty)).not.toMatch(/original request|Check every shell exit status/)
     expect(direct([], withCheck)).toEqual(empty)
     const short = {
       ...preset,
@@ -237,15 +241,7 @@ describe('the prompt operation', () => {
     }
     const shorter = loadPrompt('tools-direct-short')
     const minimal = readPreset(loadPreset('minimal-code'), 'minimal-code')
-    const exact = loadPrompt('minimal-guidance')
-    const early = loadPrompt('minimal-check')
-    const [availability, batching] = loadPrompt('tools-direct').split('\n\n')
-    const guided = [availability, early, batching, exact].join('\n\n')
-    expect(direct(['shell'], minimal)).toEqual(
-      defaults.map((s) => (s.id === 'tools-direct' ? { ...s, text: guided } : s)),
-    )
-    expect(shell).not.toContain(exact)
-    expect(shell).not.toContain(early)
+    expect(direct(['shell'], minimal)).toEqual(defaults)
     expect(direct([], minimal)).toEqual(empty)
     for (const custom of [short, withCheck])
       expect(direct(['shell'], { ...custom, name: minimal.name })).toEqual(direct(['shell'], custom))

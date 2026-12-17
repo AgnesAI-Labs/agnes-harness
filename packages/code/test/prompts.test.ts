@@ -21,6 +21,8 @@ describe('prompt section order table', () => {
   it('registers every section at its frozen order', () => {
     expect(PROMPT_SECTIONS.map((s) => [s.id, s.order])).toEqual([
       ['persona', 1],
+      ['minimal-persona', 2],
+      ['minimal-environment', 109],
       ['environment', 110],
       ['workflow:receipts', 113],
       ['tools-available', 115],
@@ -30,6 +32,7 @@ describe('prompt section order table', () => {
       ['agents-md', 120],
       ['tools-direct', 124],
       ['shell-foreground', 125],
+      ['minimal-doctrine', 129],
       ['coding-doctrine', 130],
       ['delivery-check', 132],
       ['code-doctrine', 140],
@@ -70,10 +73,13 @@ describe('prompt section order table', () => {
     ])
     expect(byOwner('code')).toEqual([
       'persona',
+      'minimal-persona',
+      'minimal-environment',
       'environment',
       'tools-available',
       'tools-direct',
       'shell-foreground',
+      'minimal-doctrine',
       'coding-doctrine',
       'delivery-check',
       'code-doctrine',
@@ -98,10 +104,11 @@ describe('prompt section order table', () => {
     'coding-doctrine.md': 'coding-doctrine',
     'environment.md': 'environment',
     'environment-powershell.md': 'environment',
+    'minimal-doctrine.md': 'minimal-doctrine',
+    'minimal-environment.md': 'minimal-environment',
+    'minimal-persona.md': 'minimal-persona',
     'persona.md': 'persona',
     'tools-direct.md': 'tools-direct',
-    'minimal-guidance.md': 'tools-direct',
-    'minimal-check.md': 'tools-direct',
     'tools-direct-short.md': 'tools-direct',
     'delivery-check.md': 'delivery-check',
   }
@@ -139,10 +146,26 @@ describe('prompt section order table', () => {
 // needle assertions below say what each prompt must *mean*; this table says what it must *be*, and
 // it is the only thing that notices an edit to a sentence no needle happens to quote.
 const PROMPT_TEXT: Record<string, string> = {
-  'minimal-check':
-    'Test the smallest complete solution first. Inspect only the output needed to decide. Stop once the current result satisfies all explicit requirements.',
-  'minimal-guidance':
-    'Copy required names and syntax verbatim, including punctuation, into both the implementation and its checks.',
+  'minimal-persona': [
+    'You are Agnes, an autonomous coding agent running in Agnes Harness.',
+    '',
+    'Be direct and concise in both replies and reasoning: drop filler, pleasantries, and narration between tool calls. State each fact once; preserve exact code, paths, identifiers, and error strings verbatim.',
+    '',
+    'Copy supplied inputs before any irreversible mutation (database WAL/journal writes, git history rewrites, overwriting the only copy). Never simulate results or claim unverified success; proceed autonomously unless genuinely blocked.',
+  ].join('\n'),
+  'minimal-environment': [
+    'Environment: Agnes Harness {{agnesVersion}}, {{platform}}, shell dialect: {{shell}}.',
+    'Session facts (UTC date, model, cwd, sandbox, resource limits) appear in the latest `[runtime context]` message.',
+  ].join('\n'),
+  'minimal-doctrine': [
+    '- Act once evidence warrants; let tool output test assumptions instead of re-deriving established facts or narrating discarded options. If inquiry stalls or local tweaks stop helping, widen the frame and test a competing hypothesis.',
+    '- Read a file before editing it. Check every shell exit status and investigate failures before moving on.',
+    '- Test the smallest working slice first; inspect only the output needed to decide.',
+    '- For any daemon or server that must remain running after exit, start it detached (via a background `shell` job or `setsid`) and verify its live endpoint independently before finishing; clean up temporary background jobs.',
+    '- Stop iterating and finish immediately once all explicit requirements are met and verified. Avoid speculative sweeps or unrequested extra checks.',
+    '- Strict spec fidelity: work strictly from the prompt and workspace files. Implement only operations and constants explicitly written in the request or workspace code; never invent unstated preprocessing, normalization, rescaling, offset/gain adjustments, or magic constants from weight statistics or sample output confidence, and never download external datasets to guess undocumented behavior (fetch external data only when explicitly requested).',
+    '- Self-contained engineering: solve algorithmic, debugging, and security tasks from first principles using workspace files and standard libraries. Never search or fetch external solutions, upstream patches, security advisories, or test suites from the internet, and never install external specialized solver binaries via package managers to solve or even double-check an algorithmic problem.',
+  ].join('\n'),
   'tools-direct-short':
     'Use only the tools offered here. Respect permissions and approvals. Report missing capabilities and continue independent work. Batch independent calls. If shell is available, combine steps that need no intermediate checks. Prefer foreground commands unless you can monitor and stop background work safely.',
   'delivery-check':
