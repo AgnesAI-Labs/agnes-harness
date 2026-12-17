@@ -280,7 +280,7 @@ it('dynamically exposes mainSkills after an in-place bundle catalog enable on a 
         script: [],
         disableSessionTitle: true,
         packageDirs: { '@agnes/base': fileURLToPath(new URL('../../../base', import.meta.url)) },
-        profileInputs: { bundleCatalog: {} },
+        profileInputs: { bundleCatalog: {}, user: { name: 'local-dev', composition: {} } },
       })
     ).host
     const session = await host.createSession({ key: 'inplace-root', cwd: dataDir })
