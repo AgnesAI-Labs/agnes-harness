@@ -1271,6 +1271,128 @@ describe('setModel end to end through a real assembly', () => {
     }
   })
 
+  it('clamps replaySwitchesOnOpen at the latest session/start when forking across hot-switched presets and models', async () => {
+    const dataDir = scratch()
+    const a = { route: 'route-a', model: 'model-a' }
+    const b = { route: 'route-b', model: 'model-b' }
+    const pkgId = '@agnes/code'
+    const bundleId = `${pkgId}#dynamic-mode`
+    const bundleCatalog = parsePackageBundles(pkgId, {
+      'dynamic-mode': {
+        profile: { toolPolicy: { eager: true } },
+        presets: {
+          'dynamic-mode': { name: 'dynamic-mode', extends: 'standard', bundles: [bundleId] },
+        },
+      },
+    })
+    const options = (): TestHostOptions => ({
+      dataDir,
+      disableSessionTitle: true,
+      presets: {
+        standard: {
+          name: 'standard',
+          extends: 'base',
+          disclosure: 'standard',
+          model: { route: { primary: a.route } },
+        },
+      },
+      profileInputs: {
+        bundleCatalog,
+        user: {
+          name: 'local-dev',
+          provider: {
+            package: '@agnes/ai',
+            routes: [
+              {
+                route: a.route,
+                api: 'openai-completions',
+                baseUrl: 'https://example.invalid/v1',
+                models: [modelRecord(a.route, a.model)],
+              },
+              {
+                route: b.route,
+                api: 'openai-completions',
+                baseUrl: 'https://example.invalid/v1',
+                models: [modelRecord(b.route, b.model)],
+              },
+            ],
+          },
+        },
+      },
+      provider: twoIndependentWireAdapters({ a, b }),
+    })
+    const first = await createTestHost(options())
+    let firstOpen = true
+    let second: TestHost | undefined
+    try {
+      // Direction 1: standard -> dynamic-mode (+ model B) -> Turn 1 -> switch back to standard (+ model A) -> fork Turn 1
+      const parent1 = await first.host.createSession({ cwd: dataDir, key: 'fork-clamp-p1' })
+      await first.host.setSessionPreset(parent1.key, 'dynamic-mode')
+      await parent1.setModel({ slot: 'primary', route: b.route, model: b.model })
+      await parent1.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'turn in dynamic-mode' }],
+        actor: parent1.d.actor,
+        kind: 'prompt',
+      })
+      await parent1.run({ until: 'turn-end', signal: new AbortController().signal })
+      const [turn1] = await parent1.scan({ type: 'turn/end', order: 'desc', limit: 1 })
+      if (!turn1) throw new Error('missing turn1')
+      await first.host.setSessionPreset(parent1.key, 'standard')
+      await parent1.setModel({ slot: 'primary', route: a.route, model: a.model })
+
+      const child1 = await first.host.createSession({
+        cwd: dataDir,
+        key: 'fork-clamp-c1',
+        parent: { key: parent1.key, boundarySeq: turn1.seq },
+      })
+      expect(child1.preset.name).toBe('standard')
+      expect(child1.preset.model.id.primary).toBe(a.model)
+
+      // Direction 2: dynamic-mode -> standard (+ model A) -> Turn 1 -> switch back to dynamic-mode (+ model B) -> fork Turn 1
+      const parent2 = await first.host.createSession({
+        cwd: dataDir,
+        key: 'fork-clamp-p2',
+        preset: 'dynamic-mode',
+      })
+      await first.host.setSessionPreset(parent2.key, 'standard')
+      await parent2.setModel({ slot: 'primary', route: a.route, model: a.model })
+      await parent2.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'turn in standard' }],
+        actor: parent2.d.actor,
+        kind: 'prompt',
+      })
+      await parent2.run({ until: 'turn-end', signal: new AbortController().signal })
+      const [turn2] = await parent2.scan({ type: 'turn/end', order: 'desc', limit: 1 })
+      if (!turn2) throw new Error('missing turn2')
+      await first.host.setSessionPreset(parent2.key, 'dynamic-mode')
+      await parent2.setModel({ slot: 'primary', route: b.route, model: b.model })
+
+      const child2 = await first.host.createSession({
+        cwd: dataDir,
+        key: 'fork-clamp-c2',
+        parent: { key: parent2.key, boundarySeq: turn2.seq },
+      })
+      expect(child2.preset.name).toBe('dynamic-mode')
+      expect(child2.preset.model.id.primary).toBe(b.model)
+
+      await first.host.close()
+      firstOpen = false
+
+      // Cold reopen both forked children on a fresh Host: neither replays pre-fork switches.
+      second = await createTestHost(options())
+      const reopened1 = await second.host.createSession({ cwd: dataDir, key: 'fork-clamp-c1' })
+      expect(reopened1.preset.name).toBe('standard')
+      expect(reopened1.preset.model.id.primary).toBe(a.model)
+
+      const reopened2 = await second.host.createSession({ cwd: dataDir, key: 'fork-clamp-c2' })
+      expect(reopened2.preset.name).toBe('dynamic-mode')
+      expect(reopened2.preset.model.id.primary).toBe(b.model)
+    } finally {
+      if (firstOpen) await first.host.close()
+      if (second) await second.host.close()
+    }
+  })
+
   it('switches one session to route B; only B gets the next request; the other session stays on A; cost/model on the ledger matches whichever adapter actually answered', async () => {
     const dataDir = scratch()
     const a = { route: 'route-a', model: 'model-a' }

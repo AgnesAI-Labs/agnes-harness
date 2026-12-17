@@ -53,7 +53,10 @@ export function validatePresetSwitch(
         { detail: { source: name, capability: 'bundle', reason: 'preset-bundle-unavailable' } },
       )
   }
-  return resolved
+  return {
+    ...resolved,
+    view: pinPresetRoutes(resolved.view, materializeRoutes(resolved.view, profile, a.modelAdapterCatalog())),
+  }
 }
 
 /**
@@ -172,20 +175,27 @@ export async function replaySwitchesOnOpen(
   profile: ResolvedProfile,
   a: Assembled,
 ): Promise<void> {
-  const presetRows = await session.scan({ type: 'x/core/preset-switch', order: 'desc', limit: 1 })
-  const lastPresetRow = presetRows[0]
+  const [startRow] = await session.scan({ type: 'session/start', order: 'desc', limit: 1 })
+  const afterStartSeq = startRow?.seq
+  const presetRows = await session.scan({
+    type: 'x/core/preset-switch',
+    order: 'desc',
+    limit: 1,
+    ...(afterStartSeq === undefined ? {} : { fromSeq: afterStartSeq + 1 }),
+  })
+  const lastPresetRow =
+    presetRows[0] && (afterStartSeq === undefined || presetRows[0].seq > afterStartSeq)
+      ? presetRows[0]
+      : undefined
   const lastPreset = lastPresetRow?.data as { to: string } | undefined
   const lastPresetSeq = lastPresetRow?.seq
-  const latestPerSlot = await latestModelSwitchPerSlot(session)
+  const latestPerSlot = await latestModelSwitchPerSlot(session, afterStartSeq)
   // Finish scanning before updating the recovered view.
   // Names can agree while session/start has restored older model settings. A later preset always
   // supersedes that initial snapshot, even after switching away and back to the original name.
   if (lastPreset) {
     const resolved = validatePresetSwitch(profile, a, lastPreset.to, session.preset.permission)
-    applyPresetInMemory(
-      session,
-      pinPresetRoutes(resolved.view, materializeRoutes(resolved.view, profile, a.modelAdapterCatalog())),
-    )
+    applyPresetInMemory(session, resolved.view)
   }
   // Latest switch per slot across the whole ledger, not a 200-row window: a busy slot must not
   // push a quiet slot's last switch out of the restore set. Model rows at or before the last
@@ -208,23 +218,28 @@ export async function replaySwitchesOnOpen(
 
 async function latestModelSwitchPerSlot(
   session: HostSession,
+  afterSeq?: number,
 ): Promise<Map<string, { seq: number; to: ModelTo }>> {
   const latestPerSlot = new Map<string, { seq: number; to: ModelTo }>()
+  const fromSeq = afterSeq !== undefined ? afterSeq + 1 : undefined
   let toSeq: number | undefined
   for (;;) {
+    if (fromSeq !== undefined && toSeq !== undefined && toSeq < fromSeq) break
     const page = await session.scan({
       type: 'x/core/model-switch',
       order: 'desc',
       limit: MODEL_SWITCH_PAGE,
+      ...(fromSeq === undefined ? {} : { fromSeq }),
       ...(toSeq === undefined ? {} : { toSeq }),
     })
     for (const row of page) {
+      if (afterSeq !== undefined && row.seq <= afterSeq) continue
       const d = row.data as { slot: string; to: ModelTo }
       if (!latestPerSlot.has(d.slot)) latestPerSlot.set(d.slot, { seq: row.seq, to: d.to })
     }
     if (page.length < MODEL_SWITCH_PAGE) break
     const oldest = page[page.length - 1]
-    if (!oldest || oldest.seq <= 1) break
+    if (!oldest || oldest.seq <= (fromSeq ?? 1)) break
     toSeq = oldest.seq - 1
   }
   return latestPerSlot

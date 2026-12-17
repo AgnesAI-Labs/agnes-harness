@@ -1,7 +1,8 @@
 import type { CurrentRuntimeLookup, HookPort, KernelOptions, SessionImpl, ToolRegistry } from '@agnes/core'
 import { isMcpServerRowId } from '@agnes/extension-api/mcp-naming'
-import { compositionTools } from '../profile/composition-visibility.js'
+import { createSessionCompositionTools } from '../profile/composition-visibility.js'
 import type { AssemblyContext } from './context.js'
+import type { PresetCatalog } from './presets.js'
 import type { RuntimeTargetHost } from './runtime-target.js'
 import type { SkillState } from './skills.js'
 
@@ -11,15 +12,14 @@ type SessionRuntimePorts = Required<Pick<KernelOptions, 'currentRuntime' | 'hook
 export function createSessionRuntimePorts(
   ctx: AssemblyContext,
   publisher: RuntimeTargetHost['publisher'],
+  presets: PresetCatalog['presets'],
   scopeSkills: SkillState['scopeTools'],
   hooksFactory: SessionRuntimePorts['hooksFactory'],
 ): SessionRuntimePorts {
   const runtime = sessionRuntimeLookup(ctx, publisher)
-  if (!ctx.profile.composition && !scopeSkills) return { currentRuntime: runtime, hooksFactory }
-
   const fallbackHooks = new WeakMap<SessionImpl, HookPort>()
   return {
-    currentRuntime: scopeFallbackSessionTools(runtime, ctx, scopeSkills, fallbackHooks),
+    currentRuntime: scopeFallbackSessionTools(runtime, ctx, presets, scopeSkills, fallbackHooks),
     hooksFactory(session, engine) {
       const hooks = hooksFactory(session, engine)
       fallbackHooks.set(session, hooks)
@@ -68,10 +68,21 @@ function sessionRuntimeLookup(
 function scopeFallbackSessionTools(
   runtime: CurrentRuntimeLookup,
   ctx: AssemblyContext,
+  presets: PresetCatalog['presets'],
   scopeSkills: SkillState['scopeTools'],
   fallbackHooks: WeakMap<SessionImpl, HookPort>,
 ): CurrentRuntimeLookup {
-  const composed = new WeakMap<SessionImpl, ToolRegistry>()
+  const composed = new WeakMap<
+    SessionImpl,
+    { catalog: AssemblyContext['profile']['bundleCatalog']; view: ToolRegistry }
+  >()
+  const wrapCompositionTools = createSessionCompositionTools(
+    () => ctx.profile,
+    presets,
+    ctx.deps.compositionPin,
+    (sessionKey) => ctx.live.kernel.peek()?.get(sessionKey)?.preset.name,
+    (sessionKey, tools) => ctx.live.sessionCapabilities.get()(sessionKey, tools),
+  )
   return {
     ...runtime,
     current(key) {
@@ -83,19 +94,15 @@ function scopeFallbackSessionTools(
       }
       const session = ctx.live.kernel.peek()?.get(key)
       if (!session?.d.resources) return undefined
-      let tools: ToolRegistry = session.d.registry
-      if (ctx.profile.composition) {
-        let view = composed.get(session)
-        if (!view) {
-          view = compositionTools(
-            session.d.registry,
-            ctx.profile.composition,
-            ctx.profile.compositionToolScope,
-          )
-          composed.set(session, view)
+      let cached = composed.get(session)
+      if (!cached || cached.catalog !== ctx.profile.bundleCatalog) {
+        cached = {
+          catalog: ctx.profile.bundleCatalog,
+          view: wrapCompositionTools(key, session.d.registry),
         }
-        tools = view
+        composed.set(session, cached)
       }
+      let tools: ToolRegistry = cached.view
       if (scopeSkills) tools = scopeSkills(key, tools)
       if (tools === session.d.registry) return undefined
       const hooks = fallbackHooks.get(session)

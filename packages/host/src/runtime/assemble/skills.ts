@@ -45,11 +45,22 @@ export function createSkillState(ctx: AssemblyContext, proc: ProcessServices): S
   const { deps, dataDir, workspaceInvocationFor } = ctx
   const { publicationDispatch } = ctx.gates
   const bundle = createMainBundleSkills(ctx)
-  const bundleOnly = bundle?.augment(undefined)
+  const bundleOnly = bundle.augment(undefined)
   const ordinaryOwners = compositionSkillOwners(
     deps.runtimePluginCatalogue ?? deps.runtimePluginSnapshots ?? [],
   )
-  const owners = bundle ? new Map([...ordinaryOwners, ...bundle.owners]) : ordinaryOwners
+  let cachedBundleOwners: ReadonlyMap<string, string> | undefined
+  let mergedOwners: ReadonlyMap<string, string> = ordinaryOwners
+  const resolveOwners = (): ReadonlyMap<string, string> => {
+    const nextBundleOwners = bundle.owners
+    if (cachedBundleOwners !== nextBundleOwners) {
+      cachedBundleOwners = nextBundleOwners
+      mergedOwners = nextBundleOwners.size
+        ? new Map([...ordinaryOwners, ...nextBundleOwners])
+        : ordinaryOwners
+    }
+    return mergedOwners
+  }
   const bind = (input: SkillRuntimeInput | undefined) => {
     if (!input) return bundleOnly
     const scoped = deps.skillContribution
@@ -61,7 +72,7 @@ export function createSkillState(ctx: AssemblyContext, proc: ProcessServices): S
     const ordinary = compositionSkills(scoped, ctx.profile.composition ?? {}, ordinaryOwners, (key) => {
       return key ? ctx.live.kernel.peek()?.get(key)?.roleAuthority?.resources : undefined
     })
-    return bundle ? bundle.augment(ordinary) : ordinary
+    return bundle.augment(ordinary)
   }
   const preload = bind(deps.skillResources)
   const usage = createSkillUsage(dataDir, ctx.clock)
@@ -71,13 +82,11 @@ export function createSkillState(ctx: AssemblyContext, proc: ProcessServices): S
   const state: SkillState = {
     usage,
     bind,
-    owners,
-    ...(bundle
-      ? {
-          hasMainBundleSkills: true,
-          scopeTools: (key, tools) => (state.active === bundleOnly ? bundle.scopeTools(key, tools) : tools),
-        }
-      : {}),
+    get owners() {
+      return resolveOwners()
+    },
+    hasMainBundleSkills: true,
+    scopeTools: (key, tools) => (state.active === bundleOnly ? bundle.scopeTools(key, tools) : tools),
     preload,
     active: preload,
     liveInput: Object.freeze({
@@ -107,13 +116,12 @@ export function createSkillState(ctx: AssemblyContext, proc: ProcessServices): S
         ).runInWorkspace(sessionKey, invoke)
       },
     }),
-    promptPreloader:
-      preloader && bundle
-        ? (input) =>
-            state.preload === bundleOnly && !bundle.readable(input.sessionKey)
-              ? Promise.resolve(undefined)
-              : preloader(input)
-        : preloader,
+    promptPreloader: preloader
+      ? (input) =>
+          state.preload === bundleOnly && !bundle.readable(input.sessionKey)
+            ? Promise.resolve(undefined)
+            : preloader(input)
+      : undefined,
   }
   const readContext = { homeDir: deps.homeDir ?? homedir(), agnesHome: dirname(dataDir), dataDir }
   proc.skillReadRoots.current = (sessionKey) => {

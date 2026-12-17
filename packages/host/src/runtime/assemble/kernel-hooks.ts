@@ -50,11 +50,14 @@ export async function startKernelHooks(
   const observability = observabilityFeed?.observability
   const observeSession = observabilityFeed?.observeSession ?? (() => () => undefined)
   if (observabilityFeed?.stop) rollback.push('observability-hooks', observabilityFeed.stop)
-  if (ctx.profile.composition) {
-    assertCompositionCompatible(compositionForPreset(), compositionForPreset(ctx.profile.presets.default))
+  if (compositionLease) {
+    if (ctx.profile.composition)
+      assertCompositionCompatible(compositionForPreset(), compositionForPreset(ctx.profile.presets.default))
     const stopPolicy = kernel.hooks.on(
       'tool_call',
       (payload, context) => {
+        if (!ctx.profile.composition && !Object.keys(ctx.profile.bundleCatalog ?? {}).length)
+          return { allow: true }
         const session = kernel.sessions.get(context.session.key)
         if (!session) return { allow: false, reason: 'Composition session is unavailable.' }
         const args =
