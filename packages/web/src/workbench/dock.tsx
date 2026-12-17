@@ -38,6 +38,7 @@ import {
   pluginUiLabels,
   pluginUiMenuItems,
 } from '../declarative-ui/presentation.js'
+import { selectedRemoteOrigin } from '../remote-frontend.js'
 import { useApplicationPanelFocus, useApplicationPanels } from './application-panels.js'
 import {
   BOTTOM_DEFAULT,
@@ -220,10 +221,14 @@ export function Dock({ context }: { context: UiExtensionContext }) {
   } = usePluginUiDock()
   const registryVersion = useSyncExternalStore(workbenchPanels.subscribe, workbenchPanels.getSnapshot)
   const applicationPanels = useApplicationPanels(context)
+  const remote = Boolean(selectedRemoteOrigin())
   const panels = useMemo(() => {
     void registryVersion
-    return [...workbenchPanels.entries(), ...applicationPanels].sort((a, b) => a.order - b.order)
-  }, [registryVersion, applicationPanels])
+    // Filter before selection and navigation so a saved browser tab cannot reopen in the cloud.
+    return [...workbenchPanels.entries(), ...applicationPanels]
+      .filter((panel) => !remote || panel.edge !== 'right' || panel.id !== 'browser')
+      .sort((a, b) => a.order - b.order)
+  }, [registryVersion, applicationPanels, remote])
   const getPanel = useCallback((id: string) => panels.find((panel) => panel.id === id), [panels])
   // A tab count changes without the dock's context changing (a poll, a session client update).
   const [, setCountVersion] = useState(0)

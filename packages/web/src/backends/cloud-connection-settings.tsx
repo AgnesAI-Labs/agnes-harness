@@ -53,6 +53,8 @@ export function CloudConnectionSettings({
     if (!selecting && (state.status !== 'connecting' || Boolean(state.error)))
       setCredentialRef(state.credentialRef ?? '')
   }, [selecting, state.credentialRef, state.status, state.error])
+  const connecting = state.status === 'connecting'
+  const credentialsEmpty = !state.credentialError && state.credentialOptions?.length === 0
   const hasValidCredential = Boolean(state.credentialOptions?.some((item) => item.id === credentialRef))
   const connect = () => {
     if (!hasValidCredential) {
@@ -74,7 +76,7 @@ export function CloudConnectionSettings({
           <SettingsSelect
             id="cloud-service-credential"
             value={credentialRef}
-            disabled={!state.credentialOptions || state.status === 'connecting'}
+            disabled={!state.credentialOptions || connecting}
             onFocus={() => onAction({ action: 'refresh-credentials' })}
             onChange={(event) => {
               setSelecting(true)
@@ -82,9 +84,7 @@ export function CloudConnectionSettings({
               setError('')
             }}
           >
-            <option value="">
-              {state.credentialOptions?.length ? t('keyRequired') : t('credentialsEmpty')}
-            </option>
+            <option value="">{credentialsEmpty ? t('credentialsEmpty') : t('keyRequired')}</option>
             {state.credentialOptions?.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.label}
@@ -117,12 +117,12 @@ export function CloudConnectionSettings({
       <SettingsToolbar>
         <Button
           appearance="primary"
-          loading={state.status === 'connecting'}
-          disabled={!state.credentialOptions?.length || state.status === 'connecting'}
-          disabledReason={t('credentialsEmpty')}
+          loading={connecting}
+          disabled={!state.credentialOptions?.length || connecting}
+          {...(credentialsEmpty && !connecting ? { disabledReason: t('credentialsEmpty') } : {})}
           onClick={connect}
         >
-          {t(state.status === 'connecting' ? 'statusConnecting' : 'saveConnect')}
+          {t(connecting ? 'statusConnecting' : 'saveConnect')}
         </Button>
         {state.origin && (
           <>

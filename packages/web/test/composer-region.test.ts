@@ -6,6 +6,7 @@ import { setDisclosureOpen } from '@agnes/web-ui'
 import type { ComposerView, ModelPickerProps } from '@agnes/web-units'
 import { act, createElement, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as frameContext from '../src/backends/frame-context.js'
 import { COMPOSER_SLOT } from '../src/region-slots.js'
 import { fakeVoice } from './helpers/fake-voice.js'
 import { mountRenderedIndex, resetWebDom } from './web-dom-fixture.js'
@@ -532,6 +533,30 @@ describe('rendered composer region', () => {
     expect(voice.toggleDictation).toHaveBeenCalledTimes(1)
     document.querySelector<HTMLButtonElement>('[data-testid="voice-wave"]')?.click()
     expect(voice.toggleConversation).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits dictation and voice chat in cloud drafts and sessions even with a ready voice port', async () => {
+    const frame = vi.spyOn(frameContext, 'backendFrame').mockReturnValue({
+      parentOrigin: location.origin,
+      remote: 'https://cloud.test',
+    })
+    const { voice } = fakeVoice()
+    runtime = await mountRenderedIndex({ voice })
+    for (const hasSession of [false, true]) {
+      runtime.composer?.render({ ...readyView, hasSession })
+      expect(document.querySelector('#send')).toBeTruthy()
+      expect(document.querySelector('[data-testid="voice-mic"]')).toBeNull()
+      expect(document.querySelector('[data-testid="voice-wave"]')).toBeNull()
+    }
+    expect(voice.bindComposer).not.toHaveBeenCalled()
+
+    await runtime.dispose()
+    resetWebDom()
+    frame.mockRestore()
+    runtime = await mountRenderedIndex({ voice: fakeVoice().voice })
+    runtime.composer?.render(readyView)
+    expect(document.querySelector('[data-testid="voice-mic"]')).toBeTruthy()
+    expect(document.querySelector('[data-testid="voice-wave"]')).toBeTruthy()
   })
 
   it('binds the composer so voice text lands in the draft and a session opens on demand', async () => {
