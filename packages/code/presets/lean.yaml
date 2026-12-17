@@ -11,6 +11,9 @@
 # `model.unattended_sources: own` tells an unattended run to reach the result from the request and
 # the given materials, not to obtain the answer itself from outside; installing what the work runs
 # on stays normal.
+# `model.unattended_spec: stated` tells an unattended run to deliver in the exact spelling the request
+# wrote, to carry over only the steps and values the request and the given materials state, and to
+# take the simplest reading of a detail stated nowhere and name it as an assumption.
 # Benchmark runs of this preset are given the task's own time limit (`agh -p --timeout`), so the model
 # is told the limit at the start, reminded at 50%, 75% and 90% of it, and no command wait outlasts it.
 # Benchmark runs of this preset leave the reasoning effort to the endpoint's default (`thinking=off`
@@ -27,6 +30,7 @@ model:
   image_history: keep
   unattended_reply: outcome
   unattended_sources: own
+  unattended_spec: stated
 tools:
   variant: lean
   allow: [read, write, edit, shell, agent, stop]

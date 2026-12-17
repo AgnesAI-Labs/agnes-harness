@@ -178,4 +178,48 @@ describe('unattended run policy', () => {
       expect(JSON.stringify(sent.messages)).toContain(escaped(ownSources))
     }
   })
+
+  const statedSpec =
+    'The result of an unattended run may be read by a program rather than a person, and a program compares it with what the request wrote. Where the request spells out a name, a path, a command, a line of syntax or a format, use that exact spelling in the result, also where you know an equivalent one: an equivalent is not a match. Where the request or the given materials state how something is done, carry over the steps and values they state, and do not add a step or value they leave out because it is the usual practice or because it makes a sample result look better. When a detail you need is stated nowhere, take the simplest reading and name it as an assumption in the final reply.'
+
+  it('keeps the note as it was without the spec key', () => {
+    expect(unattendedNote(undefined, false, true, false, false, false)).toBe(note)
+    expect(unattendedNote(undefined, false, true, true, true, false)).toBe(
+      unattendedNote(undefined, false, true, true, true),
+    )
+    expect(note).not.toContain('given materials state')
+  })
+
+  it.each([false, true])(
+    'ends the note with the spec paragraph when the preset opts in (own sources %s)',
+    (ownSources) => {
+      const body = (text: string) => text.slice(0, text.lastIndexOf('\n'))
+      const without = unattendedNote(undefined, false, true, ownSources, ownSources)
+      const withKey = unattendedNote(undefined, false, true, ownSources, ownSources, true)
+      expect(body(withKey)).toBe(`${body(without)}\n${statedSpec}`)
+      expect(withKey.slice(withKey.lastIndexOf('\n'))).toBe(without.slice(without.lastIndexOf('\n')))
+    },
+  )
+
+  it('sends the same request without the spec key, and with it differs in the note only', async () => {
+    const [off, again, on, all] = [
+      await request(),
+      await request(),
+      await request({ unattendedSpec: 'stated' }),
+      await request({ unattendedReply: 'outcome', unattendedSources: 'own', unattendedSpec: 'stated' }),
+    ]
+    expect(JSON.stringify(again)).toBe(JSON.stringify(off))
+    const plain = escaped(unattendedNote('English', false, false))
+    expect(JSON.stringify(off.messages)).toContain(plain)
+    expect(JSON.stringify(off)).not.toContain('given materials state')
+    for (const [sent, note] of [
+      [on, unattendedNote('English', false, false, false, false, true)],
+      [all, unattendedNote('English', false, false, true, true, true)],
+    ] as const) {
+      expect(sent.system).toEqual(off.system)
+      expect(sent.tools).toEqual(off.tools)
+      expect(JSON.stringify(sent.messages)).toBe(JSON.stringify(off.messages).replace(plain, escaped(note)))
+      expect(JSON.stringify(sent.messages)).toContain(escaped(statedSpec))
+    }
+  })
 })

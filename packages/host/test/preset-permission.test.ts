@@ -148,6 +148,7 @@ describe('resolving a recipe under a chosen permission', () => {
           image_history: 'keep',
           unattended_reply: 'outcome',
           unattended_sources: 'own',
+          unattended_spec: 'stated',
         },
         tools: {
           ...(standard.tools as object),
@@ -164,6 +165,8 @@ describe('resolving a recipe under a chosen permission', () => {
       expect(resolvePreset('standard', docs, { permission }).view.model.unattendedReply).toBeUndefined()
       expect(lean.view.model.unattendedSources).toBe('own')
       expect(resolvePreset('standard', docs, { permission }).view.model.unattendedSources).toBeUndefined()
+      expect(lean.view.model.unattendedSpec).toBe('stated')
+      expect(resolvePreset('standard', docs, { permission }).view.model.unattendedSpec).toBeUndefined()
       expect(resolvePreset('standard', docs, { permission }).view.model.context).toBeUndefined()
       expect(resolvePreset('standard', docs, { permission }).view.model.limitNote).toBeUndefined()
       const fields = ['standard', 'ptc', 'channel', 'minimal'].map((name) => {
