@@ -12,6 +12,8 @@ import {
   readFusionPreference,
   rememberFusionBasePreset,
   resolveFusionBasePreset,
+  rollbackChoicesFromCurrent,
+  rollbackStagedFusion,
   setFusionChoices,
   setFusionEnabled,
   stageFusionSelection,
@@ -134,24 +136,31 @@ async function enable(app: TuiApp, args: readonly string[]): Promise<SlashResult
     return refusal(choice === 'current' ? 'unavailable' : 'invalid', preview, app.locale)
   const current = await fusionCurrent(app).catch(() => undefined)
   const active = current?.active === true
+  const rollbackChoices = rollbackChoicesFromCurrent(app, current)
   if (!active) rememberFusionBasePreset(app, app.session.id, current?.preset)
   const staged = await stageFusionSelection(app, app.session.id, input, { activateNow: true })
   if (!active) {
     try {
       await app.session.setPreset(FUSION_PRESET)
     } catch (error) {
-      void clearFusionSelection(app, app.session.id).catch(() => undefined)
+      await clearFusionSelection(app, app.session.id).catch(() => undefined)
       throw error
     }
+    app.statusBar?.setPreset(FUSION_PRESET)
   }
   const planner = staged.resolvedSelection.planner
-  await app.session.setModel({
-    slot: 'primary',
-    route: planner.route,
-    model: planner.model,
-    thinking: planner.defaultThinking,
-  })
-  app.statusBar?.setPreset(FUSION_PRESET)
+  try {
+    await app.session.setModel({
+      slot: 'primary',
+      route: planner.route,
+      model: planner.model,
+      thinking: planner.defaultThinking,
+    })
+  } catch (error) {
+    await rollbackStagedFusion(app, app.session.id, rollbackChoices)
+    throw error
+  }
+  if (active) app.statusBar?.setPreset(FUSION_PRESET)
   if (choice !== 'current') setFusionChoices(app, choice)
   setFusionEnabled(app, true)
   const rendered: FusionPreview = {
@@ -172,8 +181,9 @@ async function disable(app: TuiApp): Promise<SlashResult> {
   const active = await isFusionActive(app)
   if (active) {
     const targetPreset = resolveFusionBasePreset(app, app.session.id)
-    await clearFusionSelection(app, app.session.id)
     await app.session.setPreset(targetPreset)
+    await clearFusionSelection(app, app.session.id).catch(() => undefined)
+    rememberFusionBasePreset(app, app.session.id, targetPreset)
     app.statusBar?.setPreset(targetPreset)
   }
   setFusionEnabled(app, false)
@@ -192,17 +202,24 @@ async function models(app: TuiApp, args: readonly string[]): Promise<SlashResult
       text: [nextLine(app), ...renderFusionPreview(preview, app.locale)].join('\n'),
       presentation: 'transcript',
     }
-  const active = await isFusionActive(app)
+  const current = await fusionCurrent(app).catch(() => undefined)
+  const active = current?.active === true
   let rendered = preview
   if (active) {
+    const rollbackChoices = rollbackChoicesFromCurrent(app, current)
     const staged = await stageFusionSelection(app, app.session.id, input, { activateNow: true })
     const planner = staged.resolvedSelection.planner
-    await app.session.setModel({
-      slot: 'primary',
-      route: planner.route,
-      model: planner.model,
-      thinking: planner.defaultThinking,
-    })
+    try {
+      await app.session.setModel({
+        slot: 'primary',
+        route: planner.route,
+        model: planner.model,
+        thinking: planner.defaultThinking,
+      })
+    } catch (error) {
+      await rollbackStagedFusion(app, app.session.id, rollbackChoices)
+      throw error
+    }
     rendered = {
       ...preview,
       resolvedSelection: staged.resolvedSelection,

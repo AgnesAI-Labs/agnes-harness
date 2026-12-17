@@ -289,7 +289,10 @@ export function profileForPresetSwitch(
     if (source.trusted && source.enabled !== false && !disabled.has(source.snapshot.packageId))
       enabled.add(source.snapshot.packageId)
   const catalog = profile.bundleCatalog ?? {}
-  for (const [name, doc] of Object.entries(profile.bundlePresets ?? {})) {
+  for (const [name, doc] of Object.entries({
+    ...profile.switchableBundlePresets,
+    ...profile.bundlePresets,
+  })) {
     if (!profile.presets.allowed.includes(name)) continue
     const bundles = Array.isArray(doc.bundles)
       ? doc.bundles.filter((id): id is string => typeof id === 'string')

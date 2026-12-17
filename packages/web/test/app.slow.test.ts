@@ -4131,6 +4131,22 @@ describe('web model confirmation', () => {
     expect(model.querySelector('[data-model-label]')?.textContent).toBe('选择模型')
     await vi.waitFor(() => expect(document.querySelector('[role="listbox"]')).toBeNull())
     expect(old.setModel).toHaveBeenCalledTimes(2)
+
+    // Starting a new draft while a live model switch is in flight must clear modelChangePending for the draft.
+    const nextResponse = deferred<{ effectiveFromSeq: number }>()
+    next.setModel.mockImplementationOnce(() => nextResponse.promise)
+    model.click()
+    await openModelList()
+    modelMenu().querySelectorAll<HTMLElement>('[role="option"]')[1]?.click()
+    await vi.waitFor(() => expect(next.setModel).toHaveBeenCalledTimes(1))
+    expect(model.disabled).toBe(true)
+    document.getElementById('new')?.click()
+    await vi.waitFor(() => expect(model.disabled).toBe(false))
+    document.querySelector<HTMLButtonElement>('#new-session .ant-modal-close')?.click()
+    model.click()
+    await openModelList()
+    modelMenu().querySelectorAll<HTMLElement>('[role="option"]')[1]?.click()
+    await vi.waitFor(() => expect(model.querySelector('[data-model-label]')?.textContent).toBe('model-b'))
   })
 })
 

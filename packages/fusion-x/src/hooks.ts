@@ -173,7 +173,7 @@ class FusionHooks {
 
   sessionStart(payload: HookPayloadMap['session_start'], ctx: HookContext): void | Promise<void> {
     if (payload.preset !== 'fusion-x' && payload.reason !== 'resume') return
-    return this.initialize(ctx)
+    return this.initialize(ctx, payload.reason)
   }
 
   private async recordSelectionError(key: string, error: unknown): Promise<void> {
@@ -186,6 +186,7 @@ class FusionHooks {
     ctx: HookContext,
     staged?: FusionSelection,
     alreadyConsumed = false,
+    forceSync = false,
   ): Promise<void> {
     const key = ctx.session.key
     try {
@@ -201,6 +202,7 @@ class FusionHooks {
       await this.plugin.eventLog.append('selection', selection)
       this.applyAllowlist(key, selection)
       if (
+        forceSync ||
         !matchesTarget(current, selection.planner) ||
         (current.thinking ?? null) !== selection.planner.defaultThinking
       )
@@ -210,7 +212,10 @@ class FusionHooks {
     }
   }
 
-  private async initialize(ctx: HookContext): Promise<void> {
+  private async initialize(
+    ctx: HookContext,
+    reason?: HookPayloadMap['session_start']['reason'],
+  ): Promise<void> {
     const key = ctx.session.key
     const { value } = await readState(ctx)
     if (value.role === 'child') {
@@ -234,7 +239,7 @@ class FusionHooks {
       if (value.selection && !value.selectionError) this.applyAllowlist(key, value.selection)
       return
     }
-    await this.lockSelection(ctx, staged, Boolean(ctx.store))
+    await this.lockSelection(ctx, staged, Boolean(ctx.store), reason === 'resume')
   }
 
   private async nudge(

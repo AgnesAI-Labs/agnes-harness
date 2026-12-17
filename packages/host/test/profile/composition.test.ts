@@ -5,10 +5,12 @@ import { pathToFileURL } from 'node:url'
 import { mcpStablePrefix } from '@agnes/extension-api/mcp-naming'
 import { agentSelection } from '@agnes/host-common/profile/agent'
 import {
+  applyBundleCatalogRefresh,
   assertCompositionCompatible,
   type CompositionCatalog,
   checkCompositionPatch,
   checkResolvedCompositionSelection,
+  collectSwitchableBundlePresets,
   compositionDump,
   expandBundles,
   parsePackageBundles,
@@ -845,4 +847,86 @@ it('retains enabled preset-only snapshot packages when opening a separate preset
   } finally {
     await f.host.close()
   }
+})
+
+it('separates switchableBundlePresets from bundlePresets, blocks collisions/hijacks, and cleans up empty catalog refreshes', async () => {
+  const switchableCatalog = {
+    ...parsePackageBundles('@agnes/code', {
+      fast: {
+        profile: { toolPolicy: { eager: true } },
+        presets: {
+          'fast-mode': { name: 'fast-mode', extends: 'standard', bundles: ['@agnes/code#fast'] },
+          standard: { name: 'standard', bundles: ['@agnes/code#fast'] },
+          'permission-read-only': { name: 'permission-read-only', bundles: ['@agnes/code#fast'] },
+          shared: { name: 'shared', extends: 'standard', bundles: ['@agnes/code#fast'] },
+          safe: { name: 'safe', extends: 'standard', bundles: ['@agnes/code#fast'] },
+        },
+      },
+      other: {
+        profile: { toolPolicy: { eager: true } },
+        presets: {
+          shared: { name: 'shared', extends: 'standard', bundles: ['@agnes/code#other'] },
+        },
+      },
+    }),
+    ...catalog,
+  }
+  const withSlashOverlay = {
+    ...switchableCatalog,
+    '@agnes/code#fast': {
+      ...switchableCatalog['@agnes/code#fast']!,
+      document: {
+        ...switchableCatalog['@agnes/code#fast']!.document,
+        presets: {
+          ...switchableCatalog['@agnes/code#fast']!.document.presets,
+          'permission/custom': { name: 'permission/custom', bundles: ['@agnes/code#fast'] },
+        },
+      },
+    },
+  }
+  const collected = collectSwitchableBundlePresets(
+    withSlashOverlay,
+    new Set(['@agnes/code', 'acme/research']),
+    { safe: { name: 'safe' } },
+    new Set(),
+    new Set(['standard', 'minimal']),
+  )
+  expect(Object.keys(collected)).toEqual(['fast-mode'])
+
+  const baseline = await resolveProfile({ builtin: 'local-dev' }, env)
+  const branchB = await resolveProfile(
+    { builtin: 'local-dev', bundleCatalog: switchableCatalog, adminBundles: [] },
+    env,
+  )
+  expect(branchB.composition).toBeUndefined()
+  expect(branchB.compositionSources).toBeUndefined()
+  expect(branchB.bundlePresets).toBeUndefined()
+  expect(branchB.adminBundles).toBeUndefined()
+  expect(branchB.bundleCatalog).toEqual(switchableCatalog)
+  expect(Object.keys(branchB.switchableBundlePresets ?? {})).toEqual(['fast-mode', 'safe'])
+  expect(branchB.presets.allowed).toEqual([...baseline.presets.allowed, 'fast-mode', 'safe'])
+
+  const specializedContainer = {
+    ...branchB,
+    bundlePresets: { safe: { name: 'safe', composition: { toolPolicy: { readOnly: true } } } },
+    presets: { default: 'safe', allowed: ['standard', 'minimal', 'safe', 'fast-mode'] },
+  }
+  const refreshedContainer = applyBundleCatalogRefresh(specializedContainer, {
+    packages: branchB.packages,
+    presets: { default: 'standard', allowed: ['standard', 'minimal', 'fast-mode', 'safe'] },
+    bundleCatalog: switchableCatalog,
+    switchableBundlePresets: branchB.switchableBundlePresets,
+  })
+  expect(refreshedContainer.bundlePresets).toEqual(specializedContainer.bundlePresets)
+  expect(Object.keys(refreshedContainer.switchableBundlePresets ?? {})).toEqual(['fast-mode'])
+  expect(refreshedContainer.presets.allowed).toEqual(['standard', 'minimal', 'safe', 'fast-mode'])
+
+  const cleared = applyBundleCatalogRefresh(refreshedContainer, {
+    packages: branchB.packages,
+    presets: { default: 'standard', allowed: ['standard', 'minimal'] },
+  })
+  expect(cleared.bundlePresets).toEqual(specializedContainer.bundlePresets)
+  expect(cleared.switchableBundlePresets).toBeUndefined()
+  expect(cleared.bundleCatalog).toBeUndefined()
+  expect(cleared.presets.allowed).toEqual(['standard', 'minimal', 'safe'])
 })

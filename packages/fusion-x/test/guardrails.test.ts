@@ -891,6 +891,7 @@ function liveSessionHarness() {
   const rows: EventEnvelope[] = []
   let state = fusionProjection.init()
   let current: PrimaryModelSnapshot = { route: 'openai', model: 'gpt-5-mini' }
+  const switched: { route: string; model: string; thinking?: ThinkingLevel | null }[] = []
   const allowlistCalls: (readonly string[] | undefined)[] = []
   const sessionKey = 'live-session'
   function append(type: string, data: JsonValue, extra: Partial<EventEnvelope> = {}) {
@@ -923,6 +924,7 @@ function liveSessionHarness() {
       }
       append('x/core/model-switch', { slot: 'primary', from: { ...current }, to: snapshot })
       current = snapshot
+      switched.push(input)
       return current
     },
   }
@@ -996,12 +998,18 @@ function liveSessionHarness() {
     stageService,
     serviceCtx,
     allowlistCalls,
+    switched,
+    rows,
     append,
     model,
+    setCurrent: (snapshot: PrimaryModelSnapshot) => {
+      current = snapshot
+    },
     state: () => state,
     beforeStep: () => invoke('before_step', stepPayload),
     context: () => invoke('context', contextPayload),
-    sessionStart: (preset: string) => invoke('session_start', { reason: 'new', preset, cwd: '/fixture' }),
+    sessionStart: (preset: string, reason: HookPayloadMap['session_start']['reason'] = 'new') =>
+      invoke('session_start', { reason, preset, cwd: '/fixture' }),
   }
 }
 
@@ -1219,5 +1227,121 @@ describe('Fusion mid-session re-entry, image tracking and live staging', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('forces setPrimary on resume when a staged selection matches pre-replay current', async () => {
+    const h = liveSessionHarness()
+    const plannerSnapshot: PrimaryModelSnapshot = {
+      route: 'anthropic',
+      model: 'claude-opus-4-6',
+      thinking: 'high',
+    }
+    h.setCurrent(plannerSnapshot)
+    h.append('session/start', {
+      preset: 'fusion-x',
+      modelSettings: [{ slot: 'primary', settings: { thinking: 'high' } }],
+    })
+    await h.stageService.handler(
+      {
+        sessionKey: h.sessionKey,
+        planner: 'anthropic/claude-opus-4-6',
+        worker: 'openai/gpt-5-mini',
+      },
+      h.serviceCtx('op-init'),
+    )
+    await h.sessionStart('fusion-x', 'new')
+    expect(h.switched).toEqual([])
+
+    // Switch to Worker in the ledger, then stage a hot-update keeping the same Planner before reopen.
+    await h.model.setPrimary({ route: 'openai', model: 'gpt-5-mini', thinking: 'medium' })
+    expect(h.state().currentTier).toBe('worker')
+    h.switched.length = 0
+
+    await h.stageService.handler(
+      {
+        sessionKey: h.sessionKey,
+        planner: 'anthropic/claude-opus-4-6',
+        worker: 'google/gemini-3-flash',
+        activateNow: true,
+      },
+      h.serviceCtx('op-resume'),
+    )
+
+    // Core reopens at the session/start snapshot before session_start(resume) and replaySwitchesOnOpen.
+    h.setCurrent(plannerSnapshot)
+    await h.sessionStart('fusion-x', 'resume')
+    expect(h.switched).toEqual([{ route: 'anthropic', model: 'claude-opus-4-6', thinking: 'high' }])
+
+    const latestSwitch = [...h.rows].reverse().find((row) => row.type === 'x/core/model-switch')
+    const replayed = (latestSwitch?.data as { to: PrimaryModelSnapshot } | undefined)?.to
+    expect(replayed).toEqual(plannerSnapshot)
+    if (replayed) h.setCurrent(replayed)
+    expect(await h.beforeStep()).toEqual({})
+  })
+
+  it('clears visibleNudges, downshiftCount, and highSpawnNotified across a Fusion -> standard -> Fusion roundtrip', async () => {
+    const session = harness({ thresholds: { phaseDownshiftSteps: 1 } })
+    await session.start()
+    await session.tier('planner', 'xhigh')
+    const spawnArgs = { model: selection.worker.selector, isolation: 'shared' }
+    expect(await session.call('subagent_spawn', spawnArgs)).toEqual({ allow: true })
+    session.deliver()
+    await session.mechanicalStep()
+    session.deliver()
+    await session.mechanicalStep()
+    session.deliver()
+    expect(session.state()).toMatchObject({
+      role: 'main',
+      downshiftCount: 2,
+      highSpawnNotified: true,
+    })
+    expect(session.state().visibleNudges).toHaveLength(3)
+    expect((await session.context()).sections?.map(({ id }) => id)).toEqual([
+      'fusion-x:protocol',
+      'fusion-x:nudge',
+    ])
+
+    session.append('x/core/preset-switch', { from: 'fusion-x', to: 'standard' })
+    const exited = session.state()
+    expect(exited).toMatchObject({
+      role: 'none',
+      selection: null,
+      selectionError: null,
+      activeNudge: null,
+      visibleNudges: [],
+      downshiftCount: 0,
+      highSpawnNotified: false,
+    })
+    const idleSwitch = {
+      seq: 999,
+      ts: '2026-12-17T00:00:00Z',
+      id: '01AAAAAAAAAAAAAAAAAAAAAAAA',
+      actor: { id: 'system', org: 'local', role: 'system', deptPath: [], attrs: {} },
+      origin: 'system',
+      trust: 'trusted',
+      type: 'x/core/preset-switch',
+      data: { from: 'standard', to: 'standard' },
+    } as EventEnvelope
+    expect(fusionProjection.apply(exited, idleSwitch)).toBe(exited)
+    expect(await session.context()).toEqual({})
+
+    session.append('x/core/preset-switch', { from: 'standard', to: 'fusion-x' })
+    const reentered = session.state()
+    expect(
+      fusionProjection.apply(reentered, {
+        ...idleSwitch,
+        seq: 1000,
+        data: { from: 'fusion-x', to: 'fusion-x' },
+      }),
+    ).toBe(reentered)
+    expect(await session.beforeStep()).toEqual({})
+    expect((await session.context()).sections?.map(({ id }) => id)).toEqual(['fusion-x:protocol'])
+
+    const beforeRoundtripWork = session.nudges().length
+    await session.tier('planner', 'xhigh')
+    expect(await session.call('subagent_spawn', spawnArgs)).toEqual({ allow: true })
+    session.deliver()
+    await session.mechanicalStep()
+    expect(session.nudges().slice(beforeRoundtripWork)).toEqual(['high-thinking-spawn', 'downshift'])
   })
 })

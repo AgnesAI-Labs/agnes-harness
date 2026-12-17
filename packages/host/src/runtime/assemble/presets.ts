@@ -3,6 +3,7 @@ import { mergeValue } from '@agnes/host-common/presets/merge'
 import { OVERLAY_PREFIX } from '@agnes/host-common/presets/permission'
 import { resolvePreset } from '@agnes/host-common/presets/resolve'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
+import { applyBundleCatalogRefresh, type BundleCatalogRefresh } from '@agnes/host-common/profile/composition'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import type { PackageModule } from '@agnes/host-extensions/assemble/packages'
 import { applyProviderPreset } from '@agnes/host-providers/assemble/provider-selection'
@@ -35,6 +36,8 @@ function collectPresets(
           : withConsent(name, document, profileConsent)
   for (const [name, doc] of Object.entries(profile.bundlePresets ?? {}))
     presets[name] = withConsent(name, mergeValue(presets[name], doc) as PresetDoc, profileConsent)
+  for (const [name, doc] of Object.entries(profile.switchableBundlePresets ?? {}))
+    if (!(name in presets)) presets[name] = withConsent(name, doc, profileConsent)
   return presets
 }
 
@@ -57,9 +60,7 @@ export type PresetCatalog = Readonly<{
   presets: Record<string, PresetDoc>
   defaultPreset: ReturnType<typeof resolvePreset>
   profileConsent: ReturnType<typeof readProfileTelemetryConsent>
-  refreshBundleCatalog(
-    next: Pick<ResolvedProfile, 'packages' | 'presets' | 'bundlePresets' | 'bundleCatalog'>,
-  ): void
+  refreshBundleCatalog(next: BundleCatalogRefresh): void
 }>
 
 /**
@@ -77,16 +78,8 @@ export function resolvePresetCatalog(ctx: AssemblyContext, pkgs: PackageSet): Pr
       ]),
     )
   const presets = build(ctx.profile)
-  const refreshBundleCatalog = (
-    nextCatalog: Pick<ResolvedProfile, 'packages' | 'presets' | 'bundlePresets' | 'bundleCatalog'>,
-  ) => {
-    ctx.profile = {
-      ...ctx.profile,
-      packages: nextCatalog.packages,
-      presets: nextCatalog.presets,
-      ...(nextCatalog.bundlePresets ? { bundlePresets: nextCatalog.bundlePresets } : {}),
-      ...(nextCatalog.bundleCatalog ? { bundleCatalog: nextCatalog.bundleCatalog } : {}),
-    }
+  const refreshBundleCatalog = (nextCatalog: BundleCatalogRefresh) => {
+    ctx.profile = applyBundleCatalogRefresh(ctx.profile, nextCatalog)
     const next = build(ctx.profile)
     for (const key of Object.keys(presets)) if (!(key in next)) delete presets[key]
     Object.assign(presets, next)

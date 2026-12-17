@@ -56,7 +56,10 @@ function enabledSwitchablePackages(ctx: AssemblyContext): ReadonlySet<string> {
     if (source.trusted && source.enabled !== false && !disabled.has(source.snapshot.packageId))
       enabled.add(source.snapshot.packageId)
   const catalog = profile.bundleCatalog ?? {}
-  for (const [name, doc] of Object.entries(profile.bundlePresets ?? {})) {
+  for (const [name, doc] of Object.entries({
+    ...profile.switchableBundlePresets,
+    ...profile.bundlePresets,
+  })) {
     if (!profile.presets.allowed.includes(name)) continue
     const bundles = Array.isArray(doc.bundles)
       ? doc.bundles.filter((id): id is string => typeof id === 'string')
@@ -129,8 +132,8 @@ function bundleCandidates(ctx: AssemblyContext): {
 }
 
 function presetBundleIds(profile: ResolvedProfile, presetName: string): readonly string[] {
-  const presets = profile.bundlePresets
-  if (!presets) return []
+  const presets = { ...profile.switchableBundlePresets, ...profile.bundlePresets }
+  if (!Object.keys(presets).length) return []
   const visited = new Set<string>()
   const bundles: string[] = []
   let current: string | undefined = presetName

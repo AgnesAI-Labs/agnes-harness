@@ -284,6 +284,28 @@ export function resolveFusionBasePreset(app: TuiApp, sessionId: string): string 
   return basePresets.get(app)?.get(sessionId) ?? 'standard'
 }
 
+export function rollbackChoicesFromCurrent(
+  app: TuiApp,
+  current: FusionCurrent | undefined,
+): FusionChoiceInput | undefined {
+  if (!current?.active) return undefined
+  const [planner, worker] = current.childModels
+  if (planner && worker) return { planner, worker }
+  const fallback = fusionChoiceInput(readFusionPreference(app))
+  return fallback.planner !== undefined || fallback.worker !== undefined ? fallback : undefined
+}
+
+export async function rollbackStagedFusion(
+  app: TuiApp,
+  sessionKey: string,
+  rollbackChoices: FusionChoiceInput | undefined,
+): Promise<void> {
+  await (rollbackChoices
+    ? stageFusionSelection(app, sessionKey, rollbackChoices, { activateNow: true })
+    : clearFusionSelection(app, sessionKey)
+  ).catch(() => undefined)
+}
+
 /** The session's own capability snapshot: childModels is the authoritative [planner, worker] allowlist. */
 export async function fusionCurrent(app: TuiApp): Promise<FusionCurrent> {
   return readFusionCurrent(app.session)
@@ -331,6 +353,7 @@ export async function switchSessionPreset(app: TuiApp, name: string): Promise<{ 
   const session = app.session
   if (name === FUSION_PRESET) {
     const current = await readFusionCurrent(session).catch(() => undefined)
+    const rollbackChoices = rollbackChoicesFromCurrent(app, current)
     if (current && !current.active) rememberFusionBasePreset(app, session.id, current.preset)
     const staged = await stageFusionSelection(app, session.id, fusionChoiceInput(readFusionPreference(app)), {
       activateNow: true,
@@ -339,22 +362,28 @@ export async function switchSessionPreset(app: TuiApp, name: string): Promise<{ 
     try {
       result = await session.setPreset(name)
     } catch (error) {
-      void clearFusionSelection(app, session.id).catch(() => undefined)
+      await rollbackStagedFusion(app, session.id, rollbackChoices)
       throw error
     }
-    const planner = staged.resolvedSelection.planner
-    await session.setModel({
-      slot: 'primary',
-      route: planner.route,
-      model: planner.model,
-      thinking: planner.defaultThinking,
-    })
     app.statusBar?.setPreset(name)
+    const planner = staged.resolvedSelection.planner
+    try {
+      await session.setModel({
+        slot: 'primary',
+        route: planner.route,
+        model: planner.model,
+        thinking: planner.defaultThinking,
+      })
+    } catch (error) {
+      await rollbackStagedFusion(app, session.id, rollbackChoices)
+      throw error
+    }
     return result
   }
-  if (await isFusionActive(app)) await clearFusionSelection(app, session.id)
-  rememberFusionBasePreset(app, session.id, name)
+  const active = await isFusionActive(app)
   const result = await session.setPreset(name)
+  if (active) await clearFusionSelection(app, session.id).catch(() => undefined)
+  rememberFusionBasePreset(app, session.id, name)
   app.statusBar?.setPreset(name)
   return result
 }

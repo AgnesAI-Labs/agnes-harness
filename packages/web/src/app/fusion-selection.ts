@@ -242,6 +242,25 @@ export function pairRollbackChoices(pair: FusionPair | undefined, fallback: Fusi
   }
 }
 
+export function liveRollbackChoices(
+  pair: FusionPair | undefined,
+  choices: FusionChoices,
+): FusionChoices | undefined {
+  if (pair) return pairRollbackChoices(pair, choices)
+  return hasCustomChoices(choices) ? { ...choices } : undefined
+}
+
+export function fallbackSingleModel(
+  activePair: FusionPair | undefined,
+  knownModel: { route: string; id: string } | undefined,
+  runtimeModels: readonly { route: string; id: string }[],
+): Pick<ModelPickerOption, 'route' | 'id'> | undefined {
+  if (activePair) return { route: activePair.planner.route, id: activePair.planner.model }
+  if (knownModel) return { route: knownModel.route, id: knownModel.id }
+  const first = runtimeModels[0]
+  return first ? { route: first.route, id: first.id } : undefined
+}
+
 export function applyRoleChoice(
   choices: FusionChoices,
   role: 'planner' | 'worker',
@@ -286,6 +305,36 @@ export function hasExplicitNewDraftUrlParams(): boolean {
   if (!search) return false
   const params = new URLSearchParams(search)
   return params.get('new') === '1' && (params.has('loop') || params.has('preset') || params.has('bundle'))
+}
+
+export function canAutoRestoreDraft(context: {
+  draftingNew: boolean
+  draftPreset: string | undefined
+  draftBundles: readonly string[]
+  draftLoopEdited?: boolean
+  draftSessionRequest?: (() => Record<string, unknown> | undefined) | undefined
+}): boolean {
+  if (!context.draftingNew) return false
+  if (context.draftPreset !== undefined || context.draftBundles.length > 0) return false
+  if (context.draftLoopEdited) return false
+  if (hasExplicitNewDraftUrlParams()) return false
+  const request = context.draftSessionRequest?.()
+  return !(request && 'agent' in request)
+}
+
+export async function readLockedFusionPair(
+  session: Session,
+): Promise<{ planner: string; worker: string } | undefined> {
+  const snapshot = await session.capabilities().catch(() => undefined)
+  const [planner, worker] = snapshot?.childModels ?? []
+  if (
+    snapshot?.preset === FUSION_PRESET &&
+    snapshot.childModels.length === 2 &&
+    planner?.enabled &&
+    worker?.enabled
+  )
+    return { planner: planner.id, worker: worker.id }
+  return undefined
 }
 
 export function updateSessionRowPreset<T extends { sessionId: string; preset?: string | null }>(
@@ -426,6 +475,7 @@ export async function updateFusionOnLiveSession(
   session: Session,
   nextChoices: FusionChoices,
   fallbackKey: 'plannerThinking' | 'workerThinking' | undefined,
+  rollbackChoices: FusionChoices | undefined,
   stillCurrent: () => boolean,
 ): Promise<{ pair: FusionPair; choices: FusionChoices; effectiveFromSeq: number } | undefined> {
   let effectiveChoices = nextChoices
@@ -440,12 +490,21 @@ export async function updateFusionOnLiveSession(
     pair = await stageFusion(session.id, effectiveChoices, { activateNow: true })
   }
   if (!stillCurrent()) return undefined
-  const applied = await session.setModel({
-    slot: 'primary',
-    route: pair.planner.route,
-    model: pair.planner.model,
-    thinking: pair.planner.defaultThinking,
-  })
+  let applied: Awaited<ReturnType<Session['setModel']>>
+  try {
+    applied = await session.setModel({
+      slot: 'primary',
+      route: pair.planner.route,
+      model: pair.planner.model,
+      thinking: pair.planner.defaultThinking,
+    })
+  } catch (error) {
+    await (rollbackChoices
+      ? stageFusion(session.id, rollbackChoices, { activateNow: true })
+      : clearFusion(session.id)
+    ).catch(() => undefined)
+    throw error
+  }
   if (!stillCurrent()) return undefined
   return { pair, choices: effectiveChoices, effectiveFromSeq: applied.effectiveFromSeq }
 }

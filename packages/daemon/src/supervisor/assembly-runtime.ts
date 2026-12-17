@@ -15,6 +15,7 @@ import { workspaceIdFor } from '@agnes/daemon-foundation/storage/workspaces'
 import type { PublishChildEngines } from '@agnes/daemon-rpc/local/methods/config'
 import { coordinateSurfacesOnBoot } from '@agnes/daemon-surfaces/surfaces/boot-coordination'
 import {
+  applyBundleCatalogRefresh,
   composeSecrets,
   compositionSurfaceAllowed,
   createSecretsEnv,
@@ -520,12 +521,7 @@ async function openRuntimeActivation(
           if (o.reloadProfile) {
             const fresh = await o.reloadProfile().catch(() => undefined)
             if (fresh) {
-              hostFacade.update({
-                ...hostFacade.host.profile,
-                presets: fresh.presets,
-                ...(fresh.bundlePresets ? { bundlePresets: fresh.bundlePresets } : {}),
-                ...(fresh.bundleCatalog ? { bundleCatalog: fresh.bundleCatalog } : {}),
-              })
+              hostFacade.update(applyBundleCatalogRefresh(hostFacade.host.profile, fresh))
             }
           }
           return delivered

@@ -36,7 +36,11 @@ export async function compositionPresets(
       presets[name] = doc
     }
   }
-  for (const [name, doc] of Object.entries(profile.bundlePresets ?? {}))
-    presets[name] = mergeValue(presets[name], doc) as PresetDoc
+  for (const [name, doc] of Object.entries({
+    ...profile.switchableBundlePresets,
+    ...profile.bundlePresets,
+  }))
+    if (Object.hasOwn(profile.bundlePresets ?? {}, name) || !(name in presets))
+      presets[name] = mergeValue(presets[name], doc) as PresetDoc
   return presets
 }
