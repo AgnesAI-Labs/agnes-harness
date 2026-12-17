@@ -1,11 +1,12 @@
 import type { Disposer, ToolDef } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
+import { minTasksFor } from '../../jobs/src/min/tasks.js'
 import { type ShellJobs, standaloneShellJobs } from '../../jobs/src/registry.js'
 import { type LspSessions, standaloneLsp } from '../../lsp/src/registry.js'
 import { type FileChangeRecorder, fileChangeReceipt } from './file-change.js'
 import { withStaleWriteHint } from './guards/feedback.js'
 import { forgetShellActivity } from './guards/observed.js'
-import { createMinFileTools } from './min/index.js'
+import { createMinTools } from './min/index.js'
 import { createEditTool, editTool } from './tools/edit.js'
 import { memoryDeleteTool } from './tools/memory-delete.js'
 import { memoryRecallTool } from './tools/memory-recall.js'
@@ -57,28 +58,30 @@ export function createToolsCoreExtension(
       }
       const tools = [
         ...(minimal
-          ? createMinFileTools(record)
+          ? createMinTools(record, jobs)
           : [
               readTool,
               withStaleWriteHint(createWriteTool(record, lsp, noChunkAdvice)),
               createEditTool(record, lsp, logicalChanges, noChunkAdvice),
+              createShellTool(jobs, observationMs, shellTweaks),
             ]),
-        createShellTool(jobs, observationMs, shellTweaks),
         todoTool,
         updatePlanTool,
         memoryRecallTool,
         memoryDeleteTool,
       ]
+      // Under `minimal-harness` the commands' output files and task numbers close with the registry.
+      const sessions = minimal ? minTasksFor(jobs) : jobs
       const disposers = tools.map((t) => plugin.tools.register(t))
       disposers.push(
         plugin.hooks.register('shutdown', async (_payload, ctx) => {
           forgetShellActivity(ctx.session.key)
-          await jobs.closeSession(ctx.session.key, ctx.session.lane)
+          await sessions.closeSession(ctx.session.key, ctx.session.lane)
         }),
       )
       const dispose: Disposer = async () => {
         for (const d of disposers) d()
-        await jobs.dispose()
+        await sessions.dispose()
       }
       return dispose
     },

@@ -105,3 +105,37 @@ export const EditParams = Type.Object(
   },
   { additionalProperties: false },
 )
+
+/** What the model is shown for `shell`. */
+export const ShellModelParams = Type.Object(
+  {
+    command: Type.String({ minLength: 1, description: 'The command line to run.' }),
+    timeout: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        description: 'Seconds to wait before the command moves to the background. Default 120, maximum 600.',
+      }),
+    ),
+    background: Type.Optional(
+      Type.Boolean({ description: 'Start in the background and return at once. For servers and watchers.' }),
+    ),
+  },
+  { additionalProperties: false },
+)
+
+const Count = Type.Union([Type.Integer({ minimum: 1 }), NumericText('^0*[1-9][0-9]*$')])
+const Flag = Type.Union([Type.Boolean(), Type.Literal('true'), Type.Literal('false')])
+
+// What `shell` executes against: a number or a boolean sent as a string is accepted and converted,
+// and `cmd`, `timeout_ms` and `run_in_background` stand in for the three names the model is shown.
+export const ShellParams = Type.Object(
+  {
+    command: Type.Optional(Type.String({ minLength: 1 })),
+    cmd: Type.Optional(Type.String({ minLength: 1 })),
+    timeout: Type.Optional(Count),
+    timeout_ms: Type.Optional(Count),
+    background: Type.Optional(Flag),
+    run_in_background: Type.Optional(Flag),
+  },
+  { additionalProperties: false },
+)

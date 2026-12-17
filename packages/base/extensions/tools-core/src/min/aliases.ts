@@ -1,6 +1,6 @@
 import type { ToolMeta, ToolResult } from '@agnes/extension-api'
 import type { Static } from '@sinclair/typebox'
-import type { EditParams } from './schemas.js'
+import type { EditParams, ShellParams } from './schemas.js'
 
 // Models trained on other harnesses send those harnesses' argument names. The execution schemas
 // accept them so the call is not refused before it runs, and each tool maps its input onto the
@@ -74,4 +74,39 @@ export function editArguments(input: Static<typeof EditParams>): EditArguments |
     return old_text === undefined || new_text === undefined ? [] : [{ old_text, new_text }]
   })
   return path === undefined || missing.length ? { missing } : { path, edits }
+}
+
+export type ShellArguments = { command: string; timeout?: number; background?: boolean }
+
+/** A `timeout` from here on is read as milliseconds: no call may wait this many seconds. */
+const MILLISECONDS_FROM = 1000
+
+/**
+ * The wait a call asks for, in seconds and never under one. `timeout` is in seconds, yet a model used
+ * to another harness sends milliseconds there, so a value of 1,000 or more is read as milliseconds;
+ * `timeout_ms` always is. The 600-second maximum is applied where the command is run, which also
+ * tells the model that it was.
+ */
+function timeoutSeconds(input: Static<typeof ShellParams>): number | undefined {
+  if (input.timeout !== undefined) {
+    const given = Number(input.timeout)
+    return Math.max(1, given >= MILLISECONDS_FROM ? given / 1000 : given)
+  }
+  return input.timeout_ms === undefined ? undefined : Math.max(1, Number(input.timeout_ms) / 1000)
+}
+
+/**
+ * `shell`'s arguments as `{ command, timeout, background }`, or the field a call leaves out. `cmd`
+ * stands in for `command`, `run_in_background` for `background` and `timeout_ms` for `timeout`.
+ */
+export function shellArguments(input: Static<typeof ShellParams>): ShellArguments | { missing: string[] } {
+  const command = input.command ?? input.cmd
+  if (command === undefined) return { missing: ['/command'] }
+  const timeout = timeoutSeconds(input)
+  const background = input.background ?? input.run_in_background
+  return {
+    command,
+    ...(timeout === undefined ? {} : { timeout }),
+    ...(background === undefined ? {} : { background: String(background) === 'true' }),
+  }
 }

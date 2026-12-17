@@ -136,7 +136,7 @@ export function cutHead(text: string, endBytes: number): string {
   return decoder.decode(bytes.subarray(0, end))
 }
 
-function cutTail(text: string, startBytes: number): string {
+export function cutTail(text: string, startBytes: number): string {
   const bytes = encoder.encode(text)
   if (startBytes <= 0) return decoder.decode(bytes)
   let start = Math.min(startBytes, bytes.length)

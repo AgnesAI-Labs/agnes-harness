@@ -21,6 +21,7 @@
               "job_list",
               "job_output",
               "job_kill",
+              "stop",
               "pty_open",
               "pty_read",
               "pty_send",

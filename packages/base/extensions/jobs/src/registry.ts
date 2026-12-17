@@ -57,7 +57,7 @@ export class ShellJobs {
   private readonly descendants = new Map<string, Map<string, Job>>()
   private readonly processes = new Map<string, SandboxProcess>()
   private readonly shells = new Map<string, PersistentShell>()
-  private readonly capacity = new JobCapacity(MAX_JOBS)
+  readonly capacity = new JobCapacity(MAX_JOBS)
   private readonly selecting = new Set<string>()
   private readonly preferred = new Map<string, string>()
   private readonly calls = new Map<string, string>()
@@ -85,7 +85,7 @@ export class ShellJobs {
     }
     return jobs
   }
-  private table(ctx: JobOwner): Map<string, Job> {
+  table(ctx: JobOwner): Map<string, Job> {
     return this.mapFor(this.sessions, ctx)
   }
   private createJob(
@@ -131,7 +131,7 @@ export class ShellJobs {
     }
     return job
   }
-  private add(ctx: JobOwner, view: ShellJobView, stop: () => Promise<void>, quiet = false): Job {
+  add(ctx: JobOwner, view: ShellJobView, stop: () => Promise<void>, quiet = false): Job {
     view.ownerSessionId = ctx.session.key
     const jobs = this.table(ctx)
     const evicted = this.capacity.evict(jobs)
@@ -191,7 +191,7 @@ export class ShellJobs {
     if (!job) throw new Error('JOB_NOT_FOUND: job is not owned by this session/lane')
     return job
   }
-  private async open(
+  async open(
     ctx: ProcessJobContext,
     argv: string[],
     cwd: string,
