@@ -11,6 +11,7 @@ import type {
 } from '@agnes/extension-api'
 import { unavailableProjections } from '@agnes/extension-api'
 import { canDescribeMcp } from '../execution/turn/mcp-catalog.js'
+import { bindDelivery } from '../loop/delivery.js'
 import { hookSideCallFactory } from '../loop/scoped-side-call.js'
 import { HookRegistry, type HookSnapshot } from '../registry/hooks.js'
 import type { ToolSource } from '../registry/tools.js'
@@ -20,8 +21,12 @@ import { authorHookReturn } from './returns.js'
 
 /** Host-private, non-wire capability read only by the bundled hooks runner adapter. */
 export const WORKSPACE_HOOK_SANDBOX: unique symbol = Symbol('agnes.workspace-hook-sandbox')
-/** Host-private sentinel for a pre-registered adapter with no participant this invocation. */
-export const HOOK_UNHANDLED: unique symbol = Symbol('agnes.hook-unhandled')
+/**
+ * Sentinel for a pre-registered adapter with no participant this invocation. A registry symbol:
+ * the source-mode package loader evaluates @agnes/base against its own copy of this module, and a
+ * module-local symbol from that copy would read as an invalid return. Returning it only opts out.
+ */
+export const HOOK_UNHANDLED: unique symbol = Symbol.for('agnes.hook-unhandled')
 
 // The engine fills platform itself (assembly-time facts handed in at construction), so a dispatch
 // caller never supplies it - one source, one snapshot, identical for every hook of the kernel.
@@ -133,6 +138,8 @@ export class HookEngine {
     readPayload: () => HookPayloadMap[E],
     context: DispatchContext,
     options: {
+      resultOwner?: object
+      checkDelivery?: () => void
       snapshot?: HookSnapshot
       accept?: (value: HookReturnMap[E], source: string, pluginRowId?: string) => void
       terminal?: (value: HookReturnMap[E]) => boolean
@@ -165,7 +172,7 @@ export class HookEngine {
               ? this.options.leaseFor(registration.meta.source)
               : legacyLease
             if (!lease) throw new CoreError('E_ENVELOPE', 'hook source lease unavailable')
-            const payload = payloadSnapshot(readPayload())
+            const payload = bindDelivery(payloadSnapshot(readPayload()), options.checkDelivery)
             if (registration.meta.sideCall && registration.meta.pluginRowId)
               sideCall = this.options.sideCallFor?.(registration.meta.pluginRowId)
             const handlerContext: HookContext = Object.freeze({
@@ -191,10 +198,12 @@ export class HookEngine {
             })
             const handler = registration.handler as HookHandler<E>
             const invoke = async () => {
+              options.checkDelivery?.()
               const value = await handler(payload, handlerContext)
+              signal.throwIfAborted()
               return value === (HOOK_UNHANDLED as unknown)
                 ? (value as never)
-                : authorHookReturn(event, value, this.options.toolResultMaxBytes)
+                : authorHookReturn(event, value, this.options.toolResultMaxBytes, options.resultOwner)
             }
             // Emit dispatches and timeout arbitration may stop awaiting a handler before its raw
             // promise settles. When a Host-fitted workspace sandbox is present, register that raw

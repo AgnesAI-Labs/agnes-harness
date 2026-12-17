@@ -6,6 +6,8 @@ import { ApiKeyProviderError } from './api-key-providers.js'
 const MAX_CATALOG_BYTES = 1024 * 1024
 const MAX_MODELS = 4096
 const MODEL_ID = /^[^\p{Cc}\p{Z}\s]{1,256}$/u
+const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+const THINKING_VALUE = /^[^\p{Cc}\p{Zl}\p{Zp}]{1,128}$/u
 
 /** Why a model listing failed; the endpoint's own text never becomes part of it. */
 export type ProviderCatalogueFailure = Readonly<{
@@ -13,7 +15,7 @@ export type ProviderCatalogueFailure = Readonly<{
   status?: number
 }>
 
-/** IDs and valid window and output limits from a bounded model-list request, or why there were none. */
+/** IDs and explicit model metadata from a bounded listing, or why it failed. */
 export type ProviderModels =
   | Readonly<{
       excludedModelIds?: readonly string[]
@@ -21,6 +23,7 @@ export type ProviderModels =
       contextWindows?: Readonly<Record<string, number>>
       maxTokens?: Readonly<Record<string, number>>
       inputs?: Readonly<Record<string, readonly ModelRecord['input'][number][]>>
+      thinkingLevelMaps?: Readonly<Record<string, Readonly<Record<string, string>>>>
     }>
   | Readonly<{ failure: ProviderCatalogueFailure }>
 
@@ -34,6 +37,29 @@ function object(value: unknown): value is Record<string, unknown> {
 
 const positiveSafeInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+
+/** A partial repair would change the set of supported levels. Accept one complete declaration only. */
+function modelThinkingMap(
+  item: Record<string, unknown>,
+  credential: string | undefined,
+): Readonly<Record<string, string>> | undefined {
+  if (item.reasoning === false || ('thinkingLevelMap' in item && 'thinking_level_map' in item)) return
+  const value = item.thinkingLevelMap ?? item.thinking_level_map
+  if (!object(value)) return
+  const map: Record<string, string> = {}
+  for (const [level, wire] of Object.entries(value)) {
+    if (
+      !THINKING_LEVELS.has(level) ||
+      typeof wire !== 'string' ||
+      !THINKING_VALUE.test(wire) ||
+      wire.trim() === '' ||
+      (credential !== undefined && wire.includes(credential))
+    )
+      return
+    map[level] = wire
+  }
+  return Object.keys(map).length ? Object.freeze(map) : undefined
+}
 
 /** Null is an explicit non-chat declaration. Undefined leaves the endpoint without modality evidence. */
 function modelInput(item: Record<string, unknown>): ModelRecord['input'] | null | undefined {
@@ -98,7 +124,7 @@ async function boundedJson(
 
 /**
  * Performs the provider-owned part of configuration testing. It requests a bounded model catalogue
- * and returns IDs and window/output limits, or the reason it could not; Host decides what those IDs may become. A
+ * and returns IDs and explicit metadata, or the reason it could not. Host decides what those IDs may become. A
  * missing credential sends no authentication header at all.
  * Authentication/access refusals with a supplied credential throw a fixed-message ApiKeyProviderError carrying only HTTP status.
  */
@@ -198,6 +224,8 @@ export async function fetchProviderModels(options: {
     const contexts: [string, number][] = []
     const outputs: [string, number][] = []
     const inputs: [string, readonly ModelRecord['input'][number][]][] = []
+    // Even an ID such as "constructor" must have no mapping unless the provider declared one.
+    const thinkingLevelMaps: Record<string, Readonly<Record<string, string>>> = Object.create(null)
     const seen = new Set<string>()
     for (const item of data) {
       if (!object(item)) return failed('invalid')
@@ -222,6 +250,8 @@ export async function fetchProviderModels(options: {
       }
       ids.push(id)
       if (input) inputs.push([id, input])
+      const thinkingMap = modelThinkingMap(item, credential)
+      if (thinkingMap) thinkingLevelMaps[id] = thinkingMap
       const contextWindow = [
         item.context_length,
         object(item.limit) ? item.limit.context : undefined,
@@ -237,6 +267,9 @@ export async function fetchProviderModels(options: {
       ...(contexts.length ? { contextWindows: Object.freeze(Object.fromEntries(contexts)) } : {}),
       ...(outputs.length ? { maxTokens: Object.freeze(Object.fromEntries(outputs)) } : {}),
       ...(inputs.length ? { inputs: Object.freeze(Object.fromEntries(inputs)) } : {}),
+      ...(Object.keys(thinkingLevelMaps).length
+        ? { thinkingLevelMaps: Object.freeze(thinkingLevelMaps) }
+        : {}),
     }
   }
   const probe = async () => {

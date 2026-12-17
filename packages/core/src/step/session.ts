@@ -1,6 +1,7 @@
+import { DEFAULT_CONTEXT_PIPELINE_PINS } from '@agnes/core-common/context-pipeline'
 import { LEGACY_LOOP } from '@agnes/core-common/loop/registry'
-import { sha256Hex } from '@agnes/core-common/request/hash'
-import { newOpState, type OpStateObj, opMark, withPhase } from '@agnes/core-common/step/op-state'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import { type OpStateObj, opMark, withPhase } from '@agnes/core-common/step/op-state'
 import type { PresetView } from '@agnes/core-common/step/preset'
 import {
   type Clock,
@@ -31,8 +32,9 @@ import {
 import { ToolPolicyRegistry, ToolRuntimeRegistry } from '@agnes/core-effects/effects/tool-providers'
 import { type CachedToolRuntime, sessionToolRuntime } from '@agnes/core-effects/effects/tool-runtime'
 import type { SeamRuntime } from '@agnes/core-effects/effects/wrap'
+import { bindSummaryRefSelections } from '@agnes/core-ledger'
 import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
-import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
+import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { AppendOptions, SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
 import { SCAN_PAGE_MAX, type ScanQuery } from '@agnes/core-ledger/log/storage'
 import {
@@ -63,7 +65,7 @@ import {
 import { fillInlineNodes, fillInlinePage } from '@agnes/core-ledger/project/ui-inline-slots'
 import { fillLiveSlots } from '@agnes/core-ledger/project/ui-live-slots'
 import { contextTokensAtCut, projectUsage } from '@agnes/core-ledger/project/usage'
-import type { Inbox, InboxItem } from '@agnes/core-ledger/reduce/shapes'
+import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { type EffectTree, effectTree, MAINTENANCE_LANE } from '@agnes/core-ledger/reduce/state'
 import { currentOp, type StateTracker } from '@agnes/core-ledger/reduce/tracker'
 import type {
@@ -72,7 +74,6 @@ import type {
   Logger,
   LoopContext,
   LoopDriver,
-  LoopEventRegistryPort,
   LoopFactory,
   LoopSelection,
   LoopStepOutcome,
@@ -86,7 +87,6 @@ import { ProviderError } from '@agnes/extension-api'
 import type {
   Actor,
   ApprovalMode,
-  ContentBlock,
   ExecutionDomain,
   InferenceEvent,
   ModelRecord,
@@ -99,13 +99,10 @@ import type {
   UITurn,
 } from '@agnes/protocol'
 import {
-  MAX_FRAME_BYTES,
   UI_HISTORY_DEFAULT_LIMIT,
   UI_OPENING_DEFAULT_MAX_NODES,
   UI_PROJECTION_DEFAULT_MAX_BYTES,
-  validateAgainst,
 } from '@agnes/protocol'
-import { SystemInput as SystemInputSchema } from '@agnes/protocol/gen/session-v1'
 import { bestEffort, quietly } from '../best-effort.js'
 import { forgetIdleChild, idleChildReady } from '../child/idle-retirement.js'
 import {
@@ -118,20 +115,26 @@ import {
 import { roleAuthority, rolePermissionContext } from '../child/role-authority.js'
 import { type ChildRolePort, type RoleDelegation, roleToolSnapshot } from '../child/roles.js'
 import { unbindChildFactory } from '../child/sessions.js'
+import { numberReceiptRefs } from '../execution/turn/context-receipt.js'
 import { runDeferred } from '../execution/turn/deferred.js'
 import type { SessionMemoryDeps } from '../execution/turn/memory-approval.js'
+import { recoverResultImages } from '../execution/turn/tool-artifacts.js'
 import { restoreToolDisclosure } from '../execution/turn/tool-disclosure.js'
 import type { CollectedToolResult, ToolGateInput } from '../execution/turn/tool-gate-contract.js'
 import { turnWaitEvent } from '../execution/turn-wait.js'
 // A type-only import, erased at compile time, so it is not a runtime cycle back to the kernel.
 import type { CoreDiagName, SessionOptions } from '../kernel.js'
 import { Listeners } from '../listeners.js'
+import { releaseAbandonedTakeover } from '../loop/background-takeover-hold.js'
 import { LoopChildren } from '../loop/children.js'
 import { SessionControls } from '../loop/controls.js'
-import { LoopEventRegistry } from '../loop/events.js'
+import { type CoreLoopEventRegistry, LoopEventRegistry } from '../loop/events.js'
+import { scheduleReceiptReplay } from '../loop/late-receipt.js'
 import { drivenOutcome, isAdmissionEnding, publicOutcome, shouldStopLoop } from '../loop/outcome.js'
+import { bindPrimaryResend } from '../loop/overflow-recovery.js'
 import { createLoopContext, disposeLoopContext } from '../loop/ports.js'
 import { settleSideCalls } from '../loop/side-call-receipts.js'
+import { recoverModelReservations } from '../loop/side-reservation.js'
 import { drainMaintenance } from '../maintenance/recovery.js'
 import type {
   AuxiliaryVisionAssemblyInput,
@@ -147,16 +150,15 @@ import type { RefinementTriggerSink } from '../refinement/triggers.js'
 import { ResourceRegistry } from '../registry/resources.js'
 import { ToolRegistryView } from '../registry/tool-allow.js'
 import type { RegistrySnapshot, ToolRegistry, ToolSource } from '../registry/tools.js'
-import { commitSessionAttachments, queuedInputSizeFloor } from '../request/attachment-admission.js'
-import type { PromptSection } from '../request/contribute.js'
-import { mergeContributions } from '../request/contribute.js'
+import type { ContextPorts } from '../request/context-history.js'
+import { contextProvider, invalidateContext } from '../request/context-send.js'
+import { mergeContributions, type PromptSection } from '../request/contribute.js'
 import type { ContractRef, DeriveOutput, RequestHeaderData } from '../request/derive.js'
 import { sanitize, UNTRUSTED_RULE_SECTION } from '../request/derive.js'
 import { createEnvelopeCache, type EnvelopeCache } from '../request/envelope-cache.js'
 import { type EnvelopeEpochs, nonceFor, recordHeader } from '../request/envelope-epochs.js'
 import type { RequestBody as MintedRequestBody } from '../request/mint.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from '../request/system-prompt.js'
-import { validateQueuedImages } from '../request/user-message-images.js'
 import type {
   CurrentRuntimeLookup,
   RuntimePromptPreload,
@@ -165,6 +167,7 @@ import type {
 import type { HumanAnswerCommand, HumanAnswerContext } from './approval-callback.js'
 import { restoreSessionGrants } from './approval-grants.js'
 import { runCompaction } from './compaction.js'
+import { SessionCompactionWriter } from './context-writer.js'
 import {
   type AbortResult,
   abortSession,
@@ -184,6 +187,7 @@ import { compactionSettingsFor, contextWindowFor } from './gate.js'
 import { createChildTraceCache, exportVerifiedRlaf } from './history.js'
 import { claimFrom, type EnqueueMsg, inboxEvent, inputTainted, TRIGGER } from './inbox.js'
 import { discloseTools, resolveModel, runInference } from './inference.js'
+import { enqueueInput, observeInputAdmission, removeQueuedInput } from './input-admission.js'
 import { LoopScope, stepWithinLoopDeadline } from './loop-deadline.js'
 import { resolvedModelInput, supportsComputerUse, toolNamesForModel, toolsForModel } from './model-tools.js'
 import type { OperationCommon } from './operation-common.js'
@@ -201,20 +205,14 @@ import {
   type RunFailureSink,
   stepFailure,
 } from './run-failure.js'
+import { openCompactionTurn } from './session-compaction.js'
 import {
   permissionOperator,
   SessionPermissionAuthority,
   setSessionYolo,
 } from './session-permission-authority.js'
 import { invalidatePermissionProjection } from './session-permission-projection.js'
-import {
-  applyTurnCaps,
-  inboxOverrideEvents,
-  inboxTurnCaps,
-  rehydrateTurnCaps,
-  turnOverrideEvents,
-  validateTurnOverrides,
-} from './step-cap.js'
+import { applyTurnCaps, inboxTurnCaps, rehydrateTurnCaps, turnOverrideEvents } from './step-cap.js'
 import * as turnClock from './time-limit.js'
 import { sessionToolCatalog } from './tool-catalog.js'
 import { filteredTools, NO_TOOL_FILTER, type SessionToolFilter, setToolFilter } from './tool-filter.js'
@@ -366,6 +364,11 @@ export type HookPort = {
   refreshContext?(
     sections: PromptSection[],
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }>
+  freezeContext?(): { context: HookPort['context']; check(): void }
+  /** Whether foreground assembly must capture context results before projection. */
+  hasContextHooks?(): boolean
+  /** Whether a request transform must run before the request can be counted. */
+  hasRequestTransform?(): boolean
   beforeRequest(out: DeriveOutput, slot: string, attempt: number): Promise<DeriveOutput>
   requestPatch?(payload: HookPayloadMap['before_request']): Promise<HookReturnMap['before_request']>
   beforeStep(p: {
@@ -380,6 +383,7 @@ export type HookPort = {
   ): Promise<HookReturnMap['approval_request'] & { rewrittenBy?: readonly string[] }>
   requestError?(p: HookPayloadMap['request_error']): Promise<void>
   formatDeviation?(p: HookPayloadMap['format_deviation']): Promise<void>
+  hasCompactionInterceptor?(): boolean
   beforeCompact?(p: HookPayloadMap['before_compact']): Promise<BeforeCompactHookSelection>
   compact?(p: HookPayloadMap['compact']): Promise<void>
   subagentStart?(p: HookPayloadMap['subagent_start']): Promise<void>
@@ -388,11 +392,17 @@ export type HookPort = {
 export type BeforeCompactHookSelection =
   | Readonly<{ kind: 'unhandled' }>
   | Readonly<{ kind: 'handled'; plan: HookReturnMap['before_compact'] }>
+export const identityRequest: HookPort['beforeRequest'] = async (out) => out
+export const identityContext: HookPort['context'] = async (sections) => ({
+  sections,
+  additionalContext: '',
+  untrustedContext: '',
+})
 export const noopHooks: HookPort = {
   toolCall: async () => ({ allow: true }),
   turnStopping: async () => ({ action: 'stop' }),
-  context: async (s) => ({ sections: s, additionalContext: '', untrustedContext: '' }),
-  beforeRequest: async (o) => o,
+  context: identityContext,
+  beforeRequest: identityRequest,
   beforeStep: async () => ({}),
 }
 
@@ -434,7 +444,8 @@ export type TurnEndReason =
 export type TurnOutcome = { reason: TurnEndReason; lastSeq: Seq; error?: RunError }
 
 export interface SessionDeps
-  extends Pick<SessionOptions, 'outwardCommandRules' | 'scopedPermission'>,
+  extends ContextPorts,
+    Pick<SessionOptions, 'outwardCommandRules' | 'scopedPermission'>,
     SessionMemoryDeps {
   roleDelegation?: RoleDelegation
   childRoles?: ChildRolePort
@@ -447,7 +458,7 @@ export interface SessionDeps
   loopChildren?: import('@agnes/extension-api').ChildAgentSessionService
   toolRuntimes?: ToolRuntimeRegistryPort
   toolPolicies?: ToolPolicyRegistryPort
-  loopEvents?: LoopEventRegistryPort
+  loopEvents?: CoreLoopEventRegistry
   log: SessionLogImpl
   tracker: StateTracker
   surface: SurfaceCache
@@ -475,6 +486,7 @@ export interface SessionDeps
   }) => Promise<{ tokens: number; imageCount: number } | null> | { tokens: number; imageCount: number } | null
   /** Trusted Core media composition. Omission preserves the legacy text-placeholder path. */
   requestMedia?: Readonly<{
+    toolImages?: import('../request/tool-image-policy.js').ToolImagePolicy
     readArtifact: RequestMediaArtifactReader
     surfaceLimits: RequestMediaSurfaceLimits
     mediaLimits: RequestMediaLimits
@@ -547,6 +559,8 @@ export interface SessionDeps
   /** Runs refinement plans and applies them between turns; omitted means refinement is unavailable. */
   refinement?: RefinementDeps
   agnesVersion?: string
+  /** Host-resolved session owner, asked per tool call; undefined when unknown (never empty). */
+  sessionPrincipal?: (sessionKey: string) => string | undefined
   /**
    * Shared across every session the owning Kernel assembles; `@agnes/core`'s own checks are always
    * registered against it (see `Kernel`'s constructor). Not read anywhere in this file yet: wiring
@@ -577,7 +591,19 @@ export type TurnMemory = {
   budgetAdmission?: { step: number; cap: number | null; creditsUsed: number }
   snapshot: RegistrySnapshot
   /** Context-hook output is frozen for identical assembly inputs within this turn. */
-  prefix?: { key: string; sections: PromptSection[]; additionalContext: string; untrustedContext: string }
+  prefix?: {
+    key: string
+    hooks: Pick<HookPort, 'context'>
+    sections: PromptSection[]
+    additionalContext: string
+    untrustedContext: string
+  }
+  /** Memory providers may acknowledge file changes when taking this snapshot. */
+  memoryPrompt?: {
+    provider: NonNullable<SessionMemoryDeps['memory']>
+    value: import('@agnes/extension-api').MemorySnapshot | undefined
+    diagnosedRevision?: string
+  }
   /** A null result means this turn already tried the Host-owned Skill preloader. */
   preload?: RuntimePromptPreload | null
   nonce: string
@@ -738,6 +764,26 @@ export class SessionImpl {
    */
   // A Stop received after run admission survives replacement of the old controller.
   private abortRevision = 0
+  private activeAborts = 0
+  get contextAbortRevision() {
+    return this.abortRevision
+  }
+  private revokeRunAuthority() {
+    this.abortRevision++
+    this.contextWriter.revoke()
+    this.listeners.cancelled.emit()
+  }
+  abortRun(reason?: unknown) {
+    this.revokeRunAuthority()
+    this.ac.abort(reason)
+  }
+  readonly admissionListeners = new Set<() => void>()
+  latestAdmissionSeq = 0
+  catchUpSummaryReceipts?: (requireRecovery?: boolean) => Promise<void>
+  admissionHistoryReady?: Promise<void>
+  restoringAdmissions = false
+  admittedInputStamp = 0
+  readonly contextWriter = new SessionCompactionWriter(this)
   ac = new AbortController()
   /** `close()` is final, so a closed session must not be handed a fresh signal by the next `run()`. */
   private closing = false
@@ -790,16 +836,35 @@ export class SessionImpl {
   }
 
   constructor(deps: SessionDeps) {
+    if (
+      deps.contextPipeline &&
+      canonicalJson(deps.contextPipeline) !==
+        canonicalJson(deps.log.contextIdentity?.metadata.contextPipeline ?? DEFAULT_CONTEXT_PIPELINE_PINS)
+    )
+      throw new CoreError('E_FORMAT', 'context pipeline differs from the ledger pins')
     const ceiling = deps.scopedPermission ? deps.preset.permission : undefined
     const authorization = new SessionPermissionAuthority(deps.actor, ceiling)
     this.authorization = authorization
     deps = {
       ...deps,
+      ...(deps.log.contextIdentity || deps.resolveAuthSnapshot
+        ? {
+            provider: contextProvider(
+              deps.provider,
+              this.envelopeCache,
+              () => bindPrimaryResend(this),
+              () => this.catchUpSummaryReceipts?.(),
+            ),
+          }
+        : {}),
       get actor() {
         return authorization.actor
       },
     }
     this.d = deps
+    if (deps.log.contextIdentity) this.onClosed(observeInputAdmission(this))
+    const detach = deps.onHistoryAuthorizationChanged?.(() => invalidateContext(this.envelopeCache))
+    if (detach) this.onClosed(detach)
     const session = this
     this.decisions = new DecisionCommands({
       key: deps.log.key,
@@ -990,7 +1055,7 @@ export class SessionImpl {
   }
 
   readonly inferenceFailureSettlements = new Map<string, InferenceFailureSettlement>()
-  readonly loopEvents: LoopEventRegistryPort
+  readonly loopEvents: CoreLoopEventRegistry
   private readonly toolRuntimes: ToolRuntimeRegistryPort
   private readonly toolPolicies: ToolPolicyRegistryPort
   private readonly runtimeInstances: CachedToolRuntime[] = []
@@ -1107,8 +1172,13 @@ export class SessionImpl {
         throw new Error('Session loop does not match its persisted identity')
       if (!this.initialModelSettingsRestored)
         this.restoreInitialModelSettings(this.state.session.modelSettings)
+      await recoverModelReservations(this)
+      scheduleReceiptReplay(this)
+      await recoverResultImages(this)
       await this.restoreYolo()
       await this.restoreGrants()
+      if (this.d.log.contextIdentity?.metadata.contextPipeline.summary === 'structured-async')
+        await releaseAbandonedTakeover(this)
       await this.initializeLoop(this.d.loopResume ?? true)
       return
     }
@@ -1167,6 +1237,7 @@ export class SessionImpl {
         },
       },
     ])
+    scheduleReceiptReplay(this)
     this.restoreInitialModelSettings(modelSettings)
     await this.initializeLoop()
   }
@@ -1280,7 +1351,13 @@ export class SessionImpl {
     next: OpStateObj | null | ((cur: OpStateObj | null, nextSeq: Seq) => OpStateObj | null),
     opts: Pick<
       AppendOptions,
-      'refineCaller' | 'beforeCommit' | 'commitCheck' | 'reminderSignal' | 'batchParents'
+      | 'refineCaller'
+      | 'beforeCommit'
+      | 'commitCheck'
+      | 'contextAuthority'
+      | 'beforeFullVerify'
+      | 'reminderSignal'
+      | 'batchParents'
     > = {},
   ): Promise<Seq[]> {
     const expected = this.opSeq()
@@ -1306,6 +1383,7 @@ export class SessionImpl {
   transitionChain(
     steps: ChainStep[],
     opts: {
+      contextAuthority?: object
       reminderSignal?: AbortSignal
       refineCaller?: boolean
       beforeCommit?: () => void | Promise<void>
@@ -1349,8 +1427,14 @@ export class SessionImpl {
       // The counter is a register cell committed with the batch. A commit with no row of its own
       // still writes one, so the head, the cell's seq and the CAS all move on together.
       if (rows.length === 0) rows.push(opMark(first, state, this.lane, this.d.actor))
-      if (state?.control.status === 'cancel_requested' && first?.control.status !== 'cancel_requested')
+      if (state?.control.status === 'cancel_requested' && first?.control.status !== 'cancel_requested') {
+        if (this.d.log.contextIdentity && !this.activeAborts) this.revokeRunAuthority()
         rows.push(...this.decisions.stoppedEvents())
+      }
+      if ('contextAuthority' in opts) {
+        numberReceiptRefs(this, rows)
+        bindSummaryRefSelections(rows)
+      }
       const r = await this.d.log.append(rows, {
         beforeFullVerify: 'refuse',
         expectedRegisterSeq: { register: 'op.state', key: this.lane, seq },
@@ -1420,6 +1504,7 @@ export class SessionImpl {
       return result.seqs
     }).catch((error: unknown) => finishStoppedAdmission(this, turnNumber, error))
     if (!seqs) return this.lastSeq
+    await releaseAbandonedTakeover(this)
     await notifyCommittedTurnHook(this, { turn: turnNumber, reason, endSeq: seqs[seqs.length - 1] as number })
     this.turnEndError = extra.error
     // Between turns: a proposed refinement is applied now, before any queued input opens a turn.
@@ -1439,123 +1524,17 @@ export class SessionImpl {
    * enqueues drop one item, and one landing mid-transition shifts the sequence numbers the turn's
    * anchor and its tool arguments are addressed by.
    */
-  async enqueue(
+  enqueue(
     target: 'next-turn' | 'next-step',
     msg: EnqueueMsg,
     options: { dedupeByCommandId?: boolean; skipIf?: () => boolean | Promise<boolean> } = {},
   ): Promise<Seq> {
-    let content: ContentBlock[]
-    const system = msg.system === undefined ? undefined : structuredClone(msg.system)
-    try {
-      content = structuredClone(msg.content)
-    } catch (error) {
-      return Promise.reject(error)
-    }
-    if (system !== undefined) {
-      if (msg.origin !== 'system' || !validateAgainst(SystemInputSchema, system).ok)
-        throw new CoreError('E_ENVELOPE', 'structured system input requires platform provenance')
-    }
-    if (target === 'next-step' || msg.kind === 'steer') await this.controls.require('steer', msg.actor)
-    return this.locked(async () => {
-      // Backend lifecycle checks must share the inbox writer lock with result collection.
-      if (this.closingOrClosed) throw new CoreError('E_CLOSED', 'session closed')
-      if (await options.skipIf?.()) return this.lastSeq
-      if (options.dedupeByCommandId) {
-        if (!msg.commandId) throw new CoreError('E_ENVELOPE', 'input deduplication requires commandId')
-        const rows = await scanAll((query) => this.scan(query), {
-          type: 'inbox',
-          lane: this.lane,
-          toSeq: this.lastSeq,
-        })
-        const original = rows.find(
-          (row) =>
-            row.origin === 'system' &&
-            row.trust === 'trusted' &&
-            (row.data as Inbox | null)?.items.some((item) => item.commandId === msg.commandId),
-        )
-        if (original) return original.seq
-      }
-      validateTurnOverrides(msg, target)
-      const cur = (this.latest('inbox') as Inbox | undefined) ?? { items: [] }
-      const oversized = () =>
-        new CoreError(
-          'E_ENVELOPE',
-          'Queued inputs are too large. Wait for a pending message to finish or remove one before sending more attachments.',
-        )
-      // String lengths are a conservative UTF-8/JSON lower bound. Refuse a known-oversized
-      // inbox before decoding large media or allocating its entire serialized frame.
-      if (queuedInputSizeFloor([...cur.items, { content }], MAX_FRAME_BYTES - 4096) > MAX_FRAME_BYTES - 4096)
-        throw oversized()
-      validateQueuedImages(this, content)
-      if (msg.ifEmpty && cur.items.length)
-        throw new CoreError('E_RELATION', 'continuation input competed with pending input')
-      // Completion and admission share this lock. A late steer has the same next-turn
-      // destination as one carried by endTurn; stopped or failed turns stay untouched.
-      const [end] =
-        target === 'next-step' && !this.op()
-          ? await this.scan({ type: 'turn/end', order: 'desc', limit: 1, lane: this.lane })
-          : []
-      const completed = (end?.data as { reason?: TurnEndReason } | undefined)?.reason === 'completed'
-      return commitSessionAttachments(this, content, msg.signal, async (content) => {
-        const item: InboxItem = {
-          itemId: this.d.ids.requestId(),
-          target: completed ? 'next-turn' : target,
-          content,
-          actor: msg.actor,
-          enqueuedAt: new Date(this.d.clock()).toISOString(),
-          ...(msg.commandId ? { commandId: msg.commandId } : {}),
-          ...(msg.admissionId ? { admissionId: msg.admissionId } : {}),
-          kind: msg.kind ?? (target === 'next-turn' ? 'prompt' : 'steer'),
-          ...(system ? { system } : {}),
-          ...(msg.titleLocale ? { titleLocale: msg.titleLocale } : {}),
-          trust: msg.origin === 'system' ? 'untrusted' : (msg.trust ?? 'trusted'),
-          ...(msg.origin ? { origin: msg.origin } : {}),
-        }
-        const nextInbox = inboxEvent(this.lane, this.d.actor, { items: [...cur.items, item] })
-        if (encoder.encode(JSON.stringify(nextInbox)).byteLength > MAX_FRAME_BYTES - 4096) throw oversized()
-        // Queuing input is the one write let through while the history is still being verified.
-        const r = await this.d.log.append(
-          [
-            nextInbox,
-            ...(item.kind === 'steer'
-              ? [this.controls.fact('steer', 'queued', msg.actor, { itemId: item.itemId })]
-              : []),
-            ...inboxOverrideEvents(this.d.actor, item.itemId, msg, this.d.clock()),
-          ],
-          { beforeFullVerify: 'allow' },
-        )
-        return r.firstSeq
-      })
-    })
+    return enqueueInput(this, target, msg, options)
   }
 
   /** Withdraw unclaimed input under the same lock as enqueue and delivery. */
   removeQueuedInput(itemId: string, by: Actor, admissionId: string): Promise<Seq> {
-    return this.locked(async () => {
-      const inbox = (this.latest('inbox') as Inbox | undefined) ?? { items: [] }
-      if (!inbox.items.some((item) => item.itemId === itemId)) {
-        await this.d.log.append([
-          this.controls.fact('steer', 'refused', by, {
-            itemId,
-            admissionId,
-            operation: 'withdraw',
-            reason: 'QUEUED_INPUT_GONE',
-          }),
-        ])
-        throw new CoreError('E_RELATION', 'queued input is no longer pending', { itemId })
-      }
-      const written = await this.d.log.append(
-        [
-          inboxEvent(this.lane, this.d.actor, {
-            items: inbox.items.filter((item) => item.itemId !== itemId),
-          }),
-          this.ev('x/core/queued-input-removed', { itemId, admissionId, by }, { ignorable: true }),
-          this.controls.fact('steer', 'withdrawn', by, { itemId, admissionId }),
-        ],
-        { beforeFullVerify: 'allow' },
-      )
-      return written.firstSeq
-    })
+    return removeQueuedInput(this, itemId, by, admissionId)
   }
 
   /** Atomically prioritize existing input and cancel the current turn; wait for its drain before resuming. */
@@ -1611,11 +1590,11 @@ export class SessionImpl {
           : {},
       )
       this.controls.interrupting = true
-      this.ac.abort()
+      this.abortRun()
       return written.firstSeq
     })
     try {
-      await this.abort(by)
+      await this.settleAbort(by)
       if (draining) await draining
       if (!this.op() && (await continueParked(this)) === 'opened') await this.abort(by)
       // A parked/recovered turn has no run promise; close its cancelled state before the new run.
@@ -1685,61 +1664,12 @@ export class SessionImpl {
    * CompactionRunner path used by requested Tool calls, threshold checks and overflow recovery.
    */
   async requestCompaction(input: { actor: Actor; admissionId: string; instructions?: string }): Promise<Seq> {
-    if (this.op()) throw new CoreError('E_RELATION', 'manual compaction requires an idle session')
+    if (this.op()) throw new CoreError('E_LANE_BUSY', 'manual compaction requires an idle session')
     if (!input.admissionId) throw new CoreError('E_ENVELOPE', 'manual compaction admissionId is required')
     if (input.instructions !== undefined && input.instructions.length > 4096)
       throw new CoreError('E_ENVELOPE', 'manual compaction instructions are too long')
     await this.restoreGrants()
-    const turn = this.lastTurnNumber() + 1
-    const command = input.instructions ? `/compact ${input.instructions}` : '/compact'
-    const seqs = await this.transition(
-      [
-        this.ev(
-          'user/message',
-          { content: [{ type: 'text', text: command }], kind: 'steer' },
-          { origin: 'principal', trust: 'trusted', actor: input.actor },
-        ),
-        await linkedTurnStart(this, { turn, trigger: 'steer' }),
-        this.ev(
-          'x/core/manual-compaction',
-          {
-            admissionId: input.admissionId,
-            ...(input.instructions ? { instructions: input.instructions } : {}),
-          },
-          { ignorable: true },
-        ),
-      ],
-      (_cur, nextSeq) => {
-        const checkpoint = {
-          kind: 'checkpoint' as const,
-          continuation: 'may_finish' as const,
-          triggerSeq: nextSeq,
-        }
-        return withPhase(
-          newOpState(
-            {
-              turn,
-              lane: this.lane,
-              acceptedAt: new Date(this.d.clock()).toISOString(),
-              triggerSeq: nextSeq,
-              presetName: this.preset.name,
-              profileHash: this.d.resolvedProfileHash,
-              depthLimit: this.preset.depthLimit,
-            },
-            nextSeq,
-          ),
-          {
-            kind: 'compaction',
-            reason: 'requested',
-            resumeAfter: checkpoint,
-            ...(input.instructions ? { plan: { customInstructions: input.instructions } } : {}),
-          },
-        )
-      },
-    )
-    this.hooks.resetTurn?.()
-    this.turn = this.freshTurn()
-    return seqs[2] as Seq
+    return openCompactionTurn(this, input)
   }
 
   /**
@@ -1814,7 +1744,11 @@ export class SessionImpl {
     context: ToolContext,
     started: { effectId: string; startSeq: Seq },
     builtin: () => Promise<ToolResult>,
-    dispatch: { executionDomain: ExecutionDomain; attempt: ExecuteAttempt },
+    dispatch: {
+      executionDomain: ExecutionDomain
+      attempt: ExecuteAttempt
+      authorize?: () => Promise<() => void>
+    },
   ): Promise<HostDispatchObservation> {
     // This method is the sole external tool-dispatch choke point. The caller can only reach it with
     // the sequence returned by the append that durably wrote effect/intent; authority itself stays
@@ -1824,6 +1758,26 @@ export class SessionImpl {
     const runtime = await this.toolRuntime()
     lifecycle.assertActive()
     this.loopScope.assertAlive()
+    const authorize = dispatch.authorize
+    let preInvokeDenied = false
+    let hostPort = this.d.hostToolDispatch
+    if (authorize) {
+      try {
+        const check = await authorize()
+        check()
+      } catch {
+        return {
+          phase: 'rejected_before_effect',
+          error: { code: 'E_ENVELOPE', message: 'Tool dispatch authorization changed' },
+        }
+      }
+      if (dispatch.executionDomain !== 'workspace') {
+        const send = this.d.dispatchContextTool
+        if (!send)
+          throw new CoreError('E_ENVELOPE', 'Host tool dispatch requires a physical authorization gate')
+        hostPort = { ...hostPort, dispatch: (input) => send(input, authorize, () => preInvokeDenied) }
+      }
+    }
     const binding = { ...started, owner: this.executePermitOwner, attempt: dispatch.attempt }
     const permit = this.executePermits.issue(binding)
     this.executePermits.consume(permit, binding)
@@ -1835,8 +1789,16 @@ export class SessionImpl {
       attempt: dispatch.attempt,
       runtime,
       concurrencySafe: this.turn?.snapshot.byName.get(name)?.meta.isConcurrencySafe === true,
-      ...(this.d.hostToolDispatch ? { hostPort: this.d.hostToolDispatch } : {}),
-      invoke: () => {
+      ...(hostPort ? { hostPort } : {}),
+      invoke: async () => {
+        if (authorize) {
+          try {
+            ;(await authorize())()
+          } catch (error) {
+            preInvokeDenied = true
+            throw error
+          }
+        }
         lifecycle.assertActive()
         if (!this.d.segments?.ToolExecution) return builtin()
         return runCoreReplacement(
@@ -1852,6 +1814,14 @@ export class SessionImpl {
 
   /** Caller guard: host-computer-use must prove its private port exists before effect/intent. */
   assertToolDispatchAvailable(executionDomain: ExecutionDomain): void {
+    if (
+      executionDomain === 'host-computer-use' &&
+      (this.d.log.contextIdentity || this.d.resolveAuthSnapshot)
+    ) {
+      if (!this.d.dispatchContextTool)
+        throw new CoreError('E_SEAM_MISSING', 'context-authorized Host tool dispatch port')
+      return
+    }
     assertToolDispatchAvailable(executionDomain, this.d.hostToolDispatch)
   }
 
@@ -2003,7 +1973,10 @@ export class SessionImpl {
     const ctx = this.loopContext
     if (!ctx) throw new CoreError('E_RELATION', 'Loop context is missing')
     renewChildLifecycle(this)
-    const checkpoint = ctx.checkpoints.read() ?? this.loopDriver.checkpoint()
+    const fallback =
+      this.d.log.contextIdentity?.metadata.contextPipeline.assembly === 'layered'
+        ? null
+        : (ctx.checkpoints.read() ?? this.loopDriver.checkpoint())
     await this.loopDriver.dispose()
     this.ac = new AbortController()
     disposeLoopContext(ctx)
@@ -2012,6 +1985,11 @@ export class SessionImpl {
     this.effectReceipts.reset()
     const fresh = await createLoopContext(this, true)
     this.loopContext = fresh
+    const checkpoint =
+      fresh.checkpoints.read() ??
+      fallback ??
+      (this.d.loopFactory.checkpointMode === 'ledger' ? this.d.loopFactory.codec.encode(null) : null)
+    if (!checkpoint) throw new CoreError('E_ENVELOPE', 'Pinned loop checkpoint is unavailable.')
     this.loopDriver = await this.d.loopFactory.resume(fresh, checkpoint, this.ac.signal)
   }
 
@@ -2030,10 +2008,15 @@ export class SessionImpl {
    * that a cancellation outlives the controller that delivered it.
    */
   abort(by: Actor = this.d.actor, expectedTurn?: number): Promise<AbortResult> {
-    this.listeners.cancelled.emit()
-    this.abortRevision++
+    this.revokeRunAuthority()
+    return this.settleAbort(by, expectedTurn)
+  }
+
+  private settleAbort(by: Actor, expectedTurn?: number): Promise<AbortResult> {
+    this.activeAborts++
     const controller = this.ac
     return abortSession(this, by, expectedTurn).finally(() => {
+      this.activeAborts--
       if (this.ac !== controller) return
       cancelSessionRuntimes(this, [
         () => this.loopDriver?.cancel(),
@@ -2242,19 +2225,7 @@ export class SessionImpl {
     return expired
   }
 
-  invokeTool(
-    name: string,
-    args: unknown,
-    o: {
-      signal?: AbortSignal
-      depth: number
-      parentEffectId?: string
-      invocationId?: string
-      nestedLease?: NestedToolLease
-      onPark?: (event: EventInput, toolUseId: string) => void
-      onAttachmentRead?: () => void
-    },
-  ): Promise<ToolResult> {
+  invokeTool(name: string, args: unknown, o: import('./reentry.js').InvokeOptions): Promise<ToolResult> {
     return invokeTool(this, name, args, o)
   }
 
@@ -2334,7 +2305,7 @@ export class SessionImpl {
     upto: Seq | undefined,
     opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>,
   ): Promise<CoreUITimeline> {
-    this.guardProjection()
+    await this.guardProjection()
     const head = this.lastSeq
     if (this.d.ui.complete && this.d.ui.upto === head && (upto === undefined || upto >= head)) {
       const usage = this.headProjectionUsage()
@@ -2356,7 +2327,7 @@ export class SessionImpl {
     )
       return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI projection patch bounds'))
     return this.exclusively<CoreUIProjectionUpdate>(async () => {
-      this.guardProjection()
+      await this.guardProjection()
       const filledPatch = async (
         patch: import('@agnes/core-ledger/project/ui').CoreUITimelinePatch,
       ): Promise<CoreUIProjectionUpdate> => {
@@ -2436,7 +2407,7 @@ export class SessionImpl {
     if (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || !Number.isSafeInteger(maxBytes) || maxBytes < 1)
       return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI opening bounds'))
     return this.exclusively(async () => {
-      this.guardProjection()
+      await this.guardProjection()
       const web = opts.surface === 'web'
       if (this.d.ui.complete && this.d.ui.upto === this.lastSeq) {
         const usage = this.headProjectionUsage()
@@ -2502,7 +2473,7 @@ export class SessionImpl {
     )
       return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI history bounds'))
     return this.exclusively(async () => {
-      this.guardProjection()
+      await this.guardProjection()
       const web = opts.surface === 'web'
       const live = () => this.d.ui.complete && cut === this.lastSeq && this.d.ui.upto === cut
       if (live()) {
@@ -2566,7 +2537,8 @@ export class SessionImpl {
     return new Map(keys.map((key, index) => [key, found[index]]))
   }
 
-  private guardProjection(): void {
+  private async guardProjection(): Promise<void> {
+    await this.catchUpSummaryReceipts?.()
     // A history that failed verification is refused as such, so a client can say why.
     this.d.log.sealCheck()
     if (this.closingOrClosed || this.d.log.isClosed) throw new CoreError('E_CLOSED', 'session closed')
@@ -2698,6 +2670,8 @@ export class SessionImpl {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise
     this.closing = true
+    invalidateContext(this.envelopeCache)
+    this.revokeRunAuthority()
     revokeChildLifecycle(this, 'closed')
     this.d.log.cancelHistoryVerification()
     const revocation = this.preparePermissionRevocation()
@@ -2706,7 +2680,6 @@ export class SessionImpl {
     this.decisions.detach()
     const draining = this.activeWork.size > 0
     unbindChildFactory(this.key)
-    this.listeners.cancelled.emit()
     this.executePermits.close()
     this.ac.abort()
     this.loopChildren?.cancel()

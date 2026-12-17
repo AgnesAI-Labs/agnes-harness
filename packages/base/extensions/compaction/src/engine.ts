@@ -1,5 +1,6 @@
 import type { CompactionEngine, CompactionPlan, HookPayloadMap } from '@agnes/extension-api'
 import { createCompactionThreshold } from '@agnes/extension-api'
+import { activeOpening, chooseCut, planningSurface } from './cut.js'
 import { buildCompactionPlan } from './plan.js'
 import { type CompactionQualityConfig, prepareCompaction, resolveCompactionQualityConfig } from './prepare.js'
 
@@ -28,10 +29,44 @@ export function createDefaultCompactionEngine(
         shouldCompact,
         async compact(input, ports) {
           const prepared = prepareCompaction(input, quality)
-          if (prepared) return prepared
+          if (prepared && (!input.contextPipeline || input.contextPipeline.summary === 'legacy'))
+            return prepared
           ports.signal.throwIfAborted()
-          const result = await plan(input.beforeCompact, { keepRecentTokens: input.budget.keepRecentTokens })
-          return result ? { kind: 'plan', plan: result } : null
+          const structured = !!input.contextPipeline && input.contextPipeline.summary !== 'legacy'
+          const payload = structured
+            ? { ...input.beforeCompact, structuredConversation: input.conversation }
+            : input.beforeCompact
+          const result = await plan(payload, { keepRecentTokens: input.budget.keepRecentTokens })
+          const defaultStructured = plan === buildCompactionPlan && structured
+          const opening = defaultStructured ? activeOpening(input.conversation) : undefined
+          const last =
+            defaultStructured && result && (payload.reason === 'threshold' || payload.reason === 'overflow')
+              ? chooseCut(
+                  planningSurface(input.beforeCompact.getSurface(), input.conversation, opening),
+                  0,
+                  true,
+                  opening,
+                )
+              : null
+          const offer =
+            last &&
+            result &&
+            last.summarizeRange[0] === result.summarizeRange[0] &&
+            last.keepFromSeq !== result.keepFromSeq
+              ? { completedThrough: last.summarizeRange[1] }
+              : {}
+          if (prepared) return { ...prepared, fallbackPlan: result, ...offer }
+          if (!result) return null
+          // Only this planner offers a shorter whole-turn prefix for a plain manual
+          // request. A lossless table or a later boundary still requires an automatic plan.
+          if (defaultStructured) {
+            if (payload.reason === 'requested' && !payload.customInstructions)
+              return { kind: 'plan', plan: result, preferCompleteCitations: true }
+            if (payload.reason === 'overflow') return { kind: 'plan', plan: result, ...offer }
+            if (payload.reason !== 'threshold') return { kind: 'plan', plan: result }
+            return { kind: 'plan', plan: result, tryRecords: true, ...offer }
+          }
+          return { kind: 'plan', plan: result }
         },
       }
     },

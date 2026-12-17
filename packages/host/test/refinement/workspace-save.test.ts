@@ -14,6 +14,7 @@ import {
   type RegistryRecords,
   type SaveReceipt,
 } from '@agnes/host-infrastructure/refinement-registry'
+import { SECRET_LIKE_PATTERN } from '@agnes/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { reconcileWorkspace, WORKSPACE_MEMORY_KEY } from '../../src/runtime/refinement/reconcile.js'
 import { registryView } from '../../src/runtime/refinement/registry-view.js'
@@ -1348,7 +1349,8 @@ describe('hand-written text and the rules', () => {
       fileURLToPath(new URL('../../../memory-file/src/content.ts', import.meta.url)),
       'utf8',
     )
-    expect(memoryModule).toContain(`/${SECRET_LIKE.source}/${SECRET_LIKE.flags}`)
+    expect(memoryModule).toContain("import { SECRET_LIKE_PATTERN } from '@agnes/protocol'")
+    expect(SECRET_LIKE).toBe(SECRET_LIKE_PATTERN)
   })
 
   it("a user's override that does not land keeps the revocation", async () => {

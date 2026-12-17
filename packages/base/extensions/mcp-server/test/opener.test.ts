@@ -31,6 +31,7 @@ describe('mcpServerConfigFromDefinition', () => {
       cmd: ['/usr/local/bin/gh-mcp', '--stdio'],
       defer: 'auto',
       discoveryGroup: 'MCP server GitHub',
+      toolReview: { source: expect.any(String), decisions: [] },
     })
     // The SecretRef in secretBinding.env never becomes a resolved value here.
     expect(cfg.env).toBeUndefined()
@@ -44,6 +45,7 @@ describe('mcpServerConfigFromDefinition', () => {
       url: 'https://mcp.example.com/mcp',
       defer: 'auto',
       discoveryGroup: 'MCP server Remote',
+      toolReview: { source: expect.any(String), decisions: [] },
     })
     expect(cfg.headers).toBeUndefined()
   })

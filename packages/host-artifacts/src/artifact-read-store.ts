@@ -6,7 +6,11 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { types as utilTypes } from 'node:util'
 import type { ArtifactRef } from '@agnes/protocol'
 import type { UiArtifactStatus } from '@agnes/protocol/gen/intelligent-ui'
-import { readComputerUseTombstone } from './computer-use-marker.js'
+import {
+  MAX_COMPUTER_USE_ARTIFACT_BYTES,
+  readComputerUseMarker,
+  readComputerUseTombstone,
+} from './computer-use-marker.js'
 
 const HASH = /^[0-9a-f]{64}$/u
 const MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}$/u
@@ -23,6 +27,8 @@ export type LocalArtifactReadStore = Readonly<{
     range: { start: number; endExclusive: number },
     signal: AbortSignal,
   ): Promise<Uint8Array>
+  /** Size preflight for already-authorized readers. Only get/inspect verify object bytes. */
+  stat(identity: Readonly<{ sha256: string; mime: string }>, signal: AbortSignal): Promise<ArtifactRef>
   inspect(identity: Readonly<{ sha256: string; mime: string }>, signal: AbortSignal): Promise<ArtifactRef>
 }>
 
@@ -98,7 +104,11 @@ export function createLocalArtifactReadStore(
     dataDir: string
     maxArtifactBytes: number
   }>,
-): LocalArtifactReadStore {
+): LocalArtifactReadStore &
+  Readonly<{
+    /** Check the CAS identity or retention tombstone of a registered local screenshot. */
+    verifyCapture(ref: ArtifactRef, marked: boolean, signal: AbortSignal): Promise<void>
+  }> {
   if (
     !input ||
     typeof input !== 'object' ||
@@ -129,7 +139,24 @@ export function createLocalArtifactReadStore(
     throw fixedFailure()
   const artifactRoot = resolve(rawDataDir, 'artifacts', 'sha256')
   const maxArtifactBytes = maximum as number
+  let captureStore: LocalArtifactReadStore | undefined
   return Object.freeze({
+    async verifyCapture(value, marked, signal) {
+      const ref = snapshotRef(value, Number.MAX_SAFE_INTEGER)
+      if (
+        !marked &&
+        (!ref?.mime.startsWith('image/') || !(await readComputerUseMarker(rawDataDir, ref.sha256)))
+      )
+        return
+      if (!ref || ref.size > MAX_COMPUTER_USE_ARTIFACT_BYTES) throw fixedFailure()
+      // Projection uses the capture writer's limit independently of a reader's response limit.
+      captureStore ??= createLocalArtifactReadStore({
+        dataDir: rawDataDir,
+        maxArtifactBytes: MAX_COMPUTER_USE_ARTIFACT_BYTES,
+      })
+      const stored = await captureStore.inspect({ sha256: ref.sha256, mime: ref.mime }, signal)
+      if (stored.size !== ref.size) throw fixedFailure()
+    },
     async status(value, signal) {
       const ref = snapshotRef(value, maxArtifactBytes)
       if (!ref || signal.aborted) return 'unavailable'
@@ -143,7 +170,7 @@ export function createLocalArtifactReadStore(
         return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'not_found' : 'unavailable'
       }
     },
-    async inspect(value: Readonly<{ sha256: string; mime: string }>, signal: AbortSignal) {
+    async stat(value: Readonly<{ sha256: string; mime: string }>, signal: AbortSignal) {
       try {
         if (
           !value ||
@@ -176,19 +203,22 @@ export function createLocalArtifactReadStore(
         const found = await missingOrReclaimed(path, rawDataDir, sha256)
         if (found.kind === 'reclaimed') return await reclaimed(found.size)
         const before = found.stat
-        if (!before.isFile() || before.size > maxArtifactBytes) throw fixedFailure()
-        const ref = Object.freeze({ sha256, size: before.size, mime })
-        try {
-          await this.get(ref, signal)
-        } catch (error) {
-          // A collector may reclaim the bytes after they were seen above.
-          if (error === ARTIFACT_RECLAIMED_FAILURE) return await reclaimed()
-          throw error
-        }
-        return ref
+        if (!before.isFile() || before.nlink !== 1 || before.size > maxArtifactBytes) throw fixedFailure()
+        if (signal.aborted) throw fixedFailure()
+        return Object.freeze({ sha256, size: before.size, mime })
       } catch {
         throw fixedFailure()
       }
+    },
+    async inspect(value, signal) {
+      const ref = await this.stat(value, signal)
+      try {
+        await this.get(ref, signal)
+      } catch (error) {
+        if (error !== ARTIFACT_RECLAIMED_FAILURE || signal.aborted) throw fixedFailure()
+        return this.stat({ sha256: ref.sha256, mime: ref.mime }, signal)
+      }
+      return ref
     },
     async readRange(value, range, signal) {
       const ref = snapshotRef(value, maxArtifactBytes)

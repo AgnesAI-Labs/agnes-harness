@@ -13,6 +13,7 @@ import {
   validatePluginMetadata,
 } from '@agnes/protocol'
 
+import { invalidManifestField } from './authoring-diagnostics.js'
 import { freezeData } from './integrity.js'
 import { assertCurrentPackageFormat } from './package-format.js'
 
@@ -319,7 +320,7 @@ export function parseAgnesPluginProvides(value: unknown): readonly AgnesPluginPr
     value.some((kind) => !AGNES_PLUGIN_PROVIDES.includes(kind)) ||
     new Set(value).size !== value.length
   )
-    throw new TypeError('invalid agnes.provides: expected unique supported plugin provides')
+    throw invalidManifestField('agnes.provides')
   return Object.freeze([...value]) as readonly AgnesPluginProvide[]
 }
 

@@ -5,6 +5,9 @@ import type { OutputPosition } from './output-cursor.js'
 
 type Stream = ProcessOutput['stream']
 
+/** What a preview shows where a stream's capture left out its middle. */
+export const OUTPUT_OMITTED = '\n[output omitted]\n'
+
 class StreamWindow {
   private ring = Buffer.alloc(0)
   private head = 0
@@ -123,7 +126,8 @@ export class OutputCapture {
     const result = { ...view }
     for (const stream of ['stdout', 'stderr'] as const) {
       const prefix = this.windows[stream].prefix
-      result[stream] = (prefix === undefined ? '' : prefix + '\n[output omitted]\n') + this.tail(view, stream)
+      result[stream] = (prefix === undefined ? '' : prefix + OUTPUT_OMITTED) + this.tail(view, stream)
+      if (prefix !== undefined) result.omittedAt = { ...result.omittedAt, [stream]: prefix.length }
     }
     return result
   }

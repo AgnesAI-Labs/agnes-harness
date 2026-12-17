@@ -313,6 +313,7 @@ const TEXT = {
     'The rules, the Policy on each Source and the accept mode of Eval make up the Policy version; any change makes a new version and notifies open Tickets. Each Ticket records the version it was accepted under.',
   ],
   syncNeedsSave: ['请先保存或放弃修改，再同步。', 'Save or discard your changes before syncing.'],
+  syncChanges: ['新增 {added} 人、移除 {removed} 人：{names}', 'Added {added}, removed {removed}: {names}'],
   acceptMode: ['接单模式', 'Accept mode'],
   'modeOption.off': [
     '只处理明确的请求，不评估其他触发',

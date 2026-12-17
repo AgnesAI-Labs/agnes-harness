@@ -962,7 +962,7 @@ describe('optional ModelExecution controls for calls outside the conversation', 
   })
 
   describe('adapter retries', () => {
-    it('hands the provider only the signal and tool names by default', async () => {
+    it('reports conversation retries without overriding the provider retry policy', async () => {
       for (const loopFactory of conversationLoops) {
         const seen: object[] = []
         await converse(
@@ -973,11 +973,17 @@ describe('optional ModelExecution controls for calls outside the conversation', 
               yield* answer(request, options)
             },
         )
-        expect(seen.map((options) => Object.keys(options).sort())).toEqual([['signal', 'toolNames']])
+        expect(seen).toStrictEqual([
+          {
+            signal: expect.any(AbortSignal),
+            toolNames: expect.any(Array),
+            reportRetry: expect.any(Function),
+          },
+        ])
       }
     })
 
-    it('asks the provider not to retry when the call says so', async () => {
+    it('omits progress for side calls and honors explicit retry opt-outs', async () => {
       const seen: object[] = []
       await aside(
         async function* (request, options) {
@@ -985,12 +991,17 @@ describe('optional ModelExecution controls for calls outside the conversation', 
           yield* answer(request, options)
         },
         async (begin) => {
-          const execution = await begin({ retry: false })
-          await drain(execution)
-          await settle(execution)
+          for (const controls of [{ retry: false }, { purpose: 'side-call' }] as const) {
+            const execution = await begin(controls)
+            await drain(execution)
+            await settle(execution)
+          }
         },
       )
-      expect(seen).toEqual([expect.objectContaining({ retry: false, toolNames: [] })])
+      expect(seen).toStrictEqual([
+        { signal: expect.any(AbortSignal), retry: false, toolNames: [] },
+        { signal: expect.any(AbortSignal), toolNames: [] },
+      ])
     })
   })
 

@@ -1,4 +1,4 @@
-import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import { canonicalJson, sha256Hex, utf8 } from '@agnes/core-common/request/hash'
 import type { ToolDef } from '@agnes/extension-api'
 import { sanitize, sanitizeJson } from './derive.js'
 import type { ToolSchema } from './mint.js'
@@ -63,6 +63,16 @@ export function modelToolSchema({ name, description, parameters, modelParameters
   return cached?.name === name && cached.description === description
     ? cached.schema
     : scrub({ name, description, parameters: modelParameters ?? parameters })
+}
+
+const encoded = new WeakMap<ToolSchema, Uint8Array>()
+export function modelSchemaBytes(def: ToolDef): Uint8Array {
+  const schema = modelToolSchema(def)
+  const cached = encoded.get(schema)
+  if (cached) return cached
+  const bytes = utf8(canonicalJson(schema).normalize('NFC'))
+  if (immutable.has(schema)) encoded.set(schema, bytes)
+  return bytes
 }
 
 // Retain only the last disclosure for each leading schema. A long-lived catalog must not

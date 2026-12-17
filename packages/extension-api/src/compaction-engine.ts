@@ -19,6 +19,7 @@ export type CompactionNode = Readonly<{
 }>
 
 export type CompactionInput = Readonly<{
+  contextPipeline?: import('./context-pipeline.js').ContextPipelinePins
   conversation: readonly CompactionNode[]
   system: string
   budget: CompactionBudget & { keepRecentTokens: number }

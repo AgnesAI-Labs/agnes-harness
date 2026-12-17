@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ModelAdapterAttemptObservation } from '@agnes/extension-api'
 import type { InferenceEvent, ModelRecord, RequestBody, ResponseMeta, RouteDecl } from '@agnes/protocol'
-import { modelImageInputError } from '@agnes/protocol'
 import { createDeploymentFetch, ensureDeploymentProxy } from '@agnes/system-node/deployment-network'
 import type {
   Api,
@@ -25,19 +24,30 @@ import {
 } from '../../retry.js'
 import { attemptTransport } from './attempt-fetch.js'
 import { accumulateUsage } from './attempt-usage.js'
-import { keepCacheBreakpointOnHistory } from './cache-breakpoint.js'
+import { keepCacheBreakpointOnHistory, physicalPrefixCapture } from './cache-breakpoint.js'
 import { classifyPiException, invalidBadRequest, statedRetryAfterMs } from './errors.js'
-import { providerPayloadImageError } from './input-limits.js'
-import { networkEvent, networkFailure, observable } from './network.js'
-import { probeInference } from './probe.js'
-import { probeModelsEndpoint } from './probe-models.js'
+import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
+import { piLocalBounds } from './local-bounds.js'
+import { piLocalCount, renderedContext } from './local-count.js'
+import { networkEvent, networkFailure } from './network.js'
+import { guardedApis, sendRefused } from './physical-send.js'
+import { preflight } from './preflight.js'
+import { privateOutputError, producerEvents } from './private-output.js'
+import { probeRoute } from './probe.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
 import { defaultOutputCap, toPiModel, wireCompat } from './request-output.js'
 import { requireAbsoluteHttpUrl } from './route-url.js'
-import { observeAttempt, StreamAttempt, StreamWatchdog } from './stream-watchdog.js'
-import { toContext } from './to-context.js'
-import { measuredWireTokens, translateEvent, withResponse } from './translate.js'
-import { AMBIENT_CREDENTIAL_APIS, compatiblePayload, geminiToolSignatures, streamOverApi } from './wire.js'
+import {
+  ABORTED,
+  abortableSleep,
+  abortPromise,
+  observeAttempt,
+  observeRetry,
+  StreamAttempt,
+  StreamWatchdog,
+} from './stream-watchdog.js'
+import { measuredWireTokens, PiTerminalEvidence, translateEvent, withResponse } from './translate.js'
+import { compatiblePayload, geminiToolSignatures, streamOverApi } from './wire.js'
 
 /**
  * DEPLOYMENT NOTES — read these before deploying a route table, and carry them into the delivery
@@ -136,6 +146,21 @@ const DEFAULT_MAX_RETRIES = 5
  * is reported, not retried.
  */
 export class PiAdapter extends WireAdapter {
+  readonly toolUpdate = 'schema-epoch' as const
+  override readonly physicalSendGate = true
+  override async count(route: string, req: RequestBody, { signal }: { signal: AbortSignal }) {
+    return piLocalCount(
+      this.streamImpl === streamOverApi ? this.manual.get(route) : undefined,
+      req,
+      signal,
+      this.providerId,
+    )
+  }
+  override localBounds(route: string, req: RequestBody) {
+    return this.streamImpl === streamOverApi
+      ? piLocalBounds(this.manual.get(route), req, this.providerId)
+      : undefined
+  }
   override readonly version = '0.0.0'
   readonly id: string
   private readonly streamLifetimeMs: number
@@ -186,20 +211,7 @@ export class PiAdapter extends WireAdapter {
     this.ledger =
       cfg.ledger ??
       (cfg.retryDirectory !== undefined ? fileRetryLedger(cfg.retryDirectory) : memoryRetryLedger())
-    this.sleep =
-      cfg.sleep ??
-      ((ms, signal) =>
-        new Promise((res) => {
-          const t = setTimeout(res, ms)
-          signal.addEventListener(
-            'abort',
-            () => {
-              clearTimeout(t)
-              res()
-            },
-            { once: true },
-          )
-        }))
+    this.sleep = cfg.sleep ?? abortableSleep
   }
 
   routes(): RouteDecl[] {
@@ -211,38 +223,7 @@ export class PiAdapter extends WireAdapter {
   }
 
   override async probe(route: string, signal: AbortSignal) {
-    const started = performance.now()
-    const ac = new AbortController()
-    const onAbort = () => ac.abort()
-    if (signal.aborted) ac.abort()
-    else signal.addEventListener('abort', onAbort, { once: true })
-    const timer = setTimeout(() => ac.abort(), 30_000)
-    try {
-      const decl = this.manual.get(route)
-      const models = [...this.models(route)]
-      const catalogue = await probeModelsEndpoint(
-        decl,
-        this.credentialFor(route),
-        decl?.keyless === true,
-        ac.signal,
-      )
-      // Codex has no compatible /models endpoint; its real inference checks remain authoritative.
-      const checks = decl?.api === 'openai-codex-responses' ? [] : [catalogue]
-      for (const model of models.length > 0 ? models : [undefined]) {
-        const result = await probeInference(this, route, model, ac.signal)
-        checks.push(...result.checks.filter((check) => check.name !== 'models_endpoint'))
-      }
-      return {
-        route,
-        checks,
-        ok: checks.every((check) => check.ok),
-        latencyMs: Math.max(0, Math.round(performance.now() - started)),
-      }
-    } finally {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-      ac.abort()
-    }
+    return probeRoute(this, route, signal, this.manual.get(route), this.credentialFor(route))
   }
 
   /** Overridden by a subclass that has request headers of its own to add. */
@@ -292,65 +273,17 @@ export class PiAdapter extends WireAdapter {
     req: RequestBody,
     opts: AdapterStreamOptions,
   ): AsyncIterable<WireEvent> {
-    const decl = this.manual.get(route)
-    const record = decl?.models.find((m) => m.id === req.model)
-    if (!decl || !record || !isChatModelId(req.model)) {
-      yield {
-        type: 'error',
-        reason: 'error',
-        code: 'NO_MODEL',
-        message: `route=${route} model=${req.model}`,
-        retryable: false,
-      }
+    const checked = preflight(
+      route,
+      req,
+      this.manual.get(route),
+      () => this.resolveCredential !== undefined || this.credentialFor(route) !== undefined,
+    )
+    if ('type' in checked) {
+      yield checked
       return
     }
-    // Fail closed on the absence of a credential, not on the absence of a declaration that one was
-    // wanted. A route that names no credentialRef and binds nothing is either genuinely keyless —
-    // in which case it says so — or a misconfiguration, and the second reading is the dangerous one.
-    const keyless = decl.keyless === true && decl.credentialRef === undefined
-    // On two apis "keyless" would mean the opposite of what it says — see AMBIENT_CREDENTIAL_APIS.
-    // The declaration is refused rather than honoured, because honouring it ships the host's own
-    // cloud identity to whatever endpoint the route named.
-    if (keyless && AMBIENT_CREDENTIAL_APIS.has(decl.api)) {
-      yield {
-        type: 'error',
-        reason: 'error',
-        code: 'AUTH',
-        message: `route=${route} api=${decl.api} keyless refused: this api authenticates from the host environment`,
-        retryable: false,
-      }
-      return
-    }
-    if (!keyless && !this.resolveCredential && this.credentialFor(route) === undefined) {
-      yield { type: 'error', reason: 'error', code: 'AUTH', message: `route=${route}`, retryable: false }
-      return
-    }
-    const thinking = req.sampling?.thinking
-    const thinkingLevelMap = record.thinkingLevelMap as Record<string, string> | undefined
-    const mappedThinking = thinking === undefined ? undefined : thinkingLevelMap?.[thinking]
-    if (
-      (thinking !== undefined &&
-        thinking !== 'off' &&
-        (!record.reasoning || !Object.hasOwn(thinkingLevelMap ?? {}, thinking) || !mappedThinking?.trim())) ||
-      (thinking === 'off' &&
-        record.reasoning &&
-        thinkingLevelMap !== undefined &&
-        (!Object.hasOwn(thinkingLevelMap, thinking) || !mappedThinking?.trim()))
-    ) {
-      yield {
-        type: 'error',
-        reason: 'error',
-        code: 'FORMAT',
-        message: `route=${route} model=${req.model} thinking=${thinking} unsupported`,
-        retryable: false,
-      }
-      return
-    }
-    const imageError = modelImageInputError(record, req.messages)
-    if (imageError) {
-      yield { type: 'error', reason: 'error', code: 'FORMAT', message: imageError, retryable: false }
-      return
-    }
+    const { decl, record } = checked
     let payloadError: string | undefined
     const checkPayloadBytes = (bytes: number): void => {
       if (record.inputLimits?.maxRequestBytes !== undefined && bytes > record.inputLimits.maxRequestBytes) {
@@ -364,11 +297,7 @@ export class PiAdapter extends WireAdapter {
     const dropThinking = record.thinkingReplay === 'drop'
     let context: Context
     try {
-      context = toContext(req, {
-        dropThinking,
-        provider: this.providerId ?? decl.route,
-        replaySignature: decl.api === 'openai-completions',
-      }).context
+      context = renderedContext(decl, record, req, this.providerId)
     } catch (error) {
       yield {
         type: 'error',
@@ -387,9 +316,21 @@ export class PiAdapter extends WireAdapter {
       transforms.push({ event: 'thinking_replay', ext: 'pi' })
     const compat = wireCompat(decl.api, decl.baseUrl, record)
     if (compat && Object.keys(compat).length > 0) transforms.push({ event: 'compat', ext: 'pi' })
-    // These APIs accept fetch and serialize their final request before calling it. Google rejects
-    // custom fetch and Bedrock uses Smithy; those remain unreported. Codex uses SSE so
+    // These APIs accept fetch and serialize their final request before calling it. Bedrock uses
+    // Smithy and cannot authorize its serialized requests here. Codex uses SSE so
     // its requests honor the same deployment proxy and account deadlines.
+    if (
+      ((opts.beforePhysicalSend || req.sampling?.maxTokens !== undefined) && !guardedApis.has(decl.api)) ||
+      (opts.beforePhysicalSend && this.streamImpl !== streamOverApi)
+    ) {
+      yield sendRefused
+      return
+    }
+    const prefix = physicalPrefixCapture(opts.observeTerminal, req, route)
+    const localLimit =
+      opts.beforePhysicalSend || decl.api === 'openai-codex-responses'
+        ? this.localBounds(route, req)?.requestBytes
+        : undefined
     // `wire` belongs to one attempt: an abandoned attempt's late response must not overwrite the
     // metadata of the attempt that replaced it.
     const isOpenAIStream = decl.api === 'openai-completions' || decl.api === 'openai-responses'
@@ -404,6 +345,10 @@ export class PiAdapter extends WireAdapter {
       ...networkTimeouts,
       streamIdleMs: idleMs,
       firstByteMs: Math.min(firstTokenMs ?? firstContentMs, firstContentMs),
+    })
+    let markDrained!: () => void
+    const drained = new Promise<void>((resolve) => {
+      markDrained = resolve
     })
     const watchdog = new StreamWatchdog(opts.signal, firstContentMs, this.streamLifetimeMs, firstTokenMs)
     const inner = watchdog.controller
@@ -429,14 +374,22 @@ export class PiAdapter extends WireAdapter {
         cooldownFailure = error instanceof Error ? error.message : 'commit failed'
       }
     }
-    const { missingUsage, finishing, failures, retryPolicies, badRequests, fetchBody } = attemptTransport(
-      opts,
-      transforms,
-      checkPayloadBytes,
-      network.fetch,
-      isOpenAIStream ? idleMs : undefined,
-      captureMinimum,
-    )
+    const { missingUsage, finishing, failures, retryPolicies, badRequests, physicalIds, refused, fetchBody } =
+      attemptTransport(
+        opts,
+        transforms,
+        (bytes) => {
+          checkPayloadBytes(bytes)
+          if (opts.beforePhysicalSend && localLimit !== undefined && bytes > localLimit) {
+            payloadError = 'Request exceeded its local transport bound'
+            throw new Error(payloadError)
+          }
+        },
+        network.fetch,
+        isOpenAIStream ? idleMs : undefined,
+        captureMinimum,
+        { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal },
+      )
     try {
       const pending = this.ledger.read(ledgerKey)
       const pendingFresh = pending !== undefined && retryAttemptFresh(pending, Date.now())
@@ -494,6 +447,10 @@ export class PiAdapter extends WireAdapter {
         } catch {
           /* Non-HTTP identifier. */
         }
+        const terminal =
+          opts.observeTerminal || decl.api.endsWith('responses')
+            ? new PiTerminalEvidence(decl.api, record.cost?.cacheWrite)
+            : undefined
         const observed: ModelAdapterAttemptObservation = {
           attemptId: randomUUID(),
           index: wireIndex++,
@@ -504,6 +461,7 @@ export class PiAdapter extends WireAdapter {
         if (opts.reportAttempt) await reportAttempt()
         let retryAfter: number | undefined
         let retryError: Extract<WireEvent, { type: 'error' }> | undefined
+        let retryDiagnostic: string | undefined
         let requestAuth: ModelAuth | undefined
         if (this.resolveCredential) {
           try {
@@ -552,9 +510,7 @@ export class PiAdapter extends WireAdapter {
         const defaultOutput = outputBudget(
           req,
           record.contextWindow,
-          req.sampling?.maxTokens ??
-            defaultOutputCap(decl.api, requestModel.baseUrl, record) ??
-            (buffered ? record.maxTokens : undefined),
+          req.sampling?.maxTokens ?? defaultOutputCap(decl.api, requestModel.baseUrl, record, buffered),
           record.maxTokens,
           opts.inputTokens,
         )
@@ -579,25 +535,35 @@ export class PiAdapter extends WireAdapter {
         const spentBeforeContent = () =>
           !emitted && opts.retry !== false && this.maxRetries > 0 && attempt > 0
         const mayRetry = opts.retry !== false && attempt < this.maxRetries
+        const observer = terminal?.streamObserver(
+          opts.observeTerminal ?? {},
+          attemptWatch.signal,
+          () => physicalIds.get(observed),
+          requestModel.provider,
+          route,
+        )
+        const producer = producerEvents(
+          decl.api,
+          opts,
+          inner,
+          toolSignatures
+            ? (chunk) => {
+                toolSignatures.observe(chunk)
+                observer?.(chunk)
+              }
+            : observer,
+        )
+        let delivered = false
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
             ...this.streamOptions(route, req, { ...opts, signal: attemptWatch.signal }),
-            ...(toolSignatures ? { onProviderStreamEvent: toolSignatures.observe } : {}),
+            ...producer.options,
             onPayload: (payload) => {
               compatiblePayload(decl.api, payload, req, dropThinking)
               keepCacheBreakpointOnHistory(decl.api, payload, req)
               payloadError = providerPayloadImageError(payload, record.inputLimits)
               if (payloadError) throw new Error(payloadError)
-              // SDK-backed transports expose their provider payload here. Binary fields (Bedrock)
-              // serialize as Base64, not JSON objects with numeric keys.
-              checkPayloadBytes(
-                Buffer.byteLength(
-                  JSON.stringify(payload, (_key, value) =>
-                    value instanceof Uint8Array ? Buffer.from(value).toString('base64') : value,
-                  ),
-                  'utf8',
-                ),
-              )
+              checkPayloadBytes(serializedPayloadBytes(payload))
             },
             // Raw pi streaming omits output caps; defaultOutputCap says which streams carry one.
             ...(defaultOutput !== undefined ? { maxTokens: defaultOutput } : {}),
@@ -606,7 +572,7 @@ export class PiAdapter extends WireAdapter {
             // constructs a client. Model headers alone cannot authenticate Kimi OAuth.
             ...(requestAuth?.headers === undefined ? {} : { headers: requestAuth.headers }),
             ...(decl.api === 'openai-codex-responses' ? { transport: 'sse' as const } : {}),
-            ...(observable.has(decl.api) ? { fetch: fetchBody(wire, observed, attempt, requestModel) } : {}),
+            ...(guardedApis.has(decl.api) ? { fetch: fetchBody(wire, observed, attempt, requestModel) } : {}),
             timeoutMs: networkTimeouts?.requestMs ?? 300_000,
             connectTimeoutMs: networkTimeouts?.connectMs ?? 10_000,
             streamIdleTimeoutMs: idleMs,
@@ -617,6 +583,14 @@ export class PiAdapter extends WireAdapter {
             // Racing rather than `for await`, because a hung stream never produces the next value
             // and a loop waiting on it could not notice its own deadline passing.
             const next = await attemptWatch.next(() => network.run(() => it.next()))
+            if (producer.exceeded()) {
+              yield privateOutputError
+              return
+            }
+            if (refused()) {
+              yield sendRefused
+              return
+            }
             if (payloadError) {
               yield {
                 type: 'error',
@@ -635,25 +609,40 @@ export class PiAdapter extends WireAdapter {
               }
               break
             }
-            if (next.value.type === 'error' || next.value.type === 'done') {
+            const event =
+              terminal?.normalize(next.value, attemptWatch.signal.aborted || failures.has(wire)) ?? next.value
+            if (event.type === 'done' && terminal) {
+              const evidence = {
+                ...terminal.finish(
+                  physicalIds.get(observed) ?? observed.attemptId,
+                  requestModel.provider,
+                  route,
+                  event.message.rawStopReason,
+                ),
+                physical: prefix?.attempts,
+              }
+              opts.observeTerminal?.(evidence)
+              delivered = true
+            }
+            if (event.type === 'error' || event.type === 'done') {
               const tokens = measuredWireTokens(
-                next.value.type === 'error' ? next.value.error.usage : next.value.message.usage,
+                event.type === 'error' ? event.error.usage : event.message.usage,
               )
               if (tokens) observed.providerActualTokens = tokens
             }
             if (
-              next.value.type === 'thinking_end' &&
+              event.type === 'thinking_end' &&
               provisional.some((w) => w.type === 'thinking_delta' && w.delta.trim())
             ) {
               emitted = true
               yield* provisional.splice(0)
             }
-            if (next.value.type === 'toolcall_start') {
+            if (event.type === 'toolcall_start') {
               emitted = true
               yield* provisional.splice(0)
             }
             for (const translated of translateEvent(
-              next.value,
+              event,
               requestModel,
               nextOrdinal,
               wire,
@@ -672,10 +661,10 @@ export class PiAdapter extends WireAdapter {
               if (
                 w.type === 'usage' &&
                 missingUsage.has(wire) &&
-                next.value.type === 'done' &&
+                event.type === 'done' &&
                 !observed.providerActualTokens
               )
-                w = estimatedUsage(w, req, next.value.message, opts.inputTokens)
+                w = estimatedUsage(w, req, event.message, opts.inputTokens)
               if (w.type === 'usage') {
                 yield w
                 continue
@@ -690,8 +679,8 @@ export class PiAdapter extends WireAdapter {
                 w.type === 'error' &&
                 w.retryable &&
                 w.retryAfterMs !== undefined &&
-                next.value.type === 'error' &&
-                statedRetryAfterMs(next.value.error.errorMessage ?? '') !== undefined &&
+                event.type === 'error' &&
+                statedRetryAfterMs(event.error.errorMessage ?? '') !== undefined &&
                 policy?.retryAt === undefined
               ) {
                 const retryAt = performance.now() + w.retryAfterMs
@@ -769,10 +758,11 @@ export class PiAdapter extends WireAdapter {
               ) {
                 retryAfter = w.retryAfterMs ?? nextRetryDelay(attempt + 1)
                 retryError = w
+                if (next.value.type === 'error') retryDiagnostic = next.value.error.errorMessage
                 // A zero-output EOF can use the transport budget. Bound repeated discarded generation
                 // separately, including output billed by the SDK without a corresponding delta.
                 const billedIncomplete =
-                  next.value.type === 'error' && next.value.error.usage?.output > 0 && w.code === 'TRANSPORT'
+                  event.type === 'error' && event.error.usage?.output > 0 && w.code === 'TRANSPORT'
                 if (billedIncomplete || provisional.length) emptyFailures++
                 if (emptyFailures >= 2) {
                   yield { ...w, retryable: false }
@@ -790,6 +780,14 @@ export class PiAdapter extends WireAdapter {
             if (retryAfter !== undefined) break
           }
         } catch (error) {
+          if (producer.exceeded()) {
+            yield privateOutputError
+            return
+          }
+          if (refused()) {
+            yield sendRefused
+            return
+          }
           if (payloadError) {
             yield { type: 'error', reason: 'error', code: 'FORMAT', message: payloadError, retryable: false }
             return
@@ -847,8 +845,9 @@ export class PiAdapter extends WireAdapter {
           attemptWatch.close(it)
           if (inner.signal.aborted) observed.status = opts.signal.aborted ? 'cancelled' : 'failed'
           else if (observed.status === 'sent') observed.status = 'failed'
-          observed.response = { ...wire }
+          observed.response = { ...wire, ...prefix?.report(physicalIds.get(observed)) }
           if (retryError) watchdog.pauseFirst()
+          if (!delivered) observer?.flush()
           if (opts.reportAttempt) await reportAttempt()
         }
         if (inner.signal.aborted) {
@@ -918,6 +917,7 @@ export class PiAdapter extends WireAdapter {
             }
             return
           }
+          observeRetry(opts, attempt, this.maxRetries, retryAfter, retryError, wire, retryDiagnostic)
         }
         watchdog.pauseFirst()
         preservePending = !!retryError
@@ -933,7 +933,7 @@ export class PiAdapter extends WireAdapter {
       }
     } finally {
       watchdog.close()
-      void network.close().catch(() => undefined)
+      void network.close().then(markDrained, () => undefined)
       if (!preservePending) this.forgetAttempt(ledgerKey)
     }
   }
@@ -949,14 +949,4 @@ export class PiAdapter extends WireAdapter {
       })
     }
   }
-}
-
-const ABORTED = Symbol('aborted')
-
-/** Resolves when the run is cancelled, whoever cancelled it, and never rejects. */
-function abortPromise(signal: AbortSignal): Promise<typeof ABORTED> {
-  return new Promise((resolve) => {
-    if (signal.aborted) resolve(ABORTED)
-    else signal.addEventListener('abort', () => resolve(ABORTED), { once: true })
-  })
 }

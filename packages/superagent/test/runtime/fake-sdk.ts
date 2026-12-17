@@ -11,6 +11,8 @@ export interface FakeSession {
   options?: NewSessionOptions
   calls: { method: string; args: unknown[] }[]
   running: boolean
+  /** Its turn waits on a decision: the daemon reports the op as parked, which reads as not running. */
+  parked?: boolean
   pending: { itemId: string; commandId?: string; preview: string }[]
   /** Messages taken into the session's history. */
   taken: { commandId?: string; text: string }[]
@@ -137,7 +139,19 @@ export function fakeClient(opts: { routes?: { route: string; models: string[]; e
         sessionId: id,
         upto: seq,
         generation: 1,
-        opState: session.running ? { turn: 1, step: 1, phase: 'model' } : null,
+        opState: session.parked
+          ? {
+              turn: 1,
+              step: 1,
+              phase: 'tool',
+              parked: {
+                decisionRef: { sessionId: id, id: 'decision-1', revision: 1 },
+                expiresAt: '2099-01-01T00:00:00.000Z',
+              },
+            }
+          : session.running
+            ? { turn: 1, step: 1, phase: 'model' }
+            : null,
         pendingInputs: session.pending.map(({ itemId, commandId, preview }) => ({
           itemId,
           preview,
@@ -167,6 +181,7 @@ export function fakeClient(opts: { routes?: { route: string; models: string[]; e
       followUp: submit('followUp'),
       cancel: record('cancel', () => {
         session.running = false
+        session.parked = false
       }),
       removeQueued: record('removeQueued', (itemId: unknown) => {
         session.pending = session.pending.filter((item) => item.itemId !== itemId)

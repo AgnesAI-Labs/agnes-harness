@@ -82,4 +82,9 @@ export const DDL = [
      root_task_id TEXT PRIMARY KEY, generation INTEGER NOT NULL)`,
   'CREATE TABLE IF NOT EXISTS child_admissions (child_key TEXT PRIMARY KEY REFERENCES child_tasks(child_key) ON DELETE CASCADE, parent_seq INTEGER NOT NULL)',
   VERIFIED_HEAD_DDL,
+  `CREATE TABLE IF NOT EXISTS ledger_context_sessions_v2 (
+    session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE, metadata TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS ledger_context_rows_v2 (
+    session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE, seq INTEGER NOT NULL,
+    fields TEXT NOT NULL, PRIMARY KEY(session_key, seq))`,
 ]

@@ -4,6 +4,7 @@ import { attachmentLink, userImagePolicy } from '@agnes/protocol'
 import type { Session } from '@agnes/sdk/browser'
 import { Composer, type ComposerDependencies, type ComposerHandle, type ComposerView } from '@agnes/web-units'
 import { act, createElement, createRef } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SessionBindingOwner } from '../src/app/session-owner.js'
@@ -196,21 +197,28 @@ it('keeps typed text when an upload opens the session and persists it under the 
   }
   const drafts = new ComposerDrafts(persistent, 'http://synthetic')
   let opened = false
-  await act(async () =>
+  const draftUploads = { current: null }
+  const render = () =>
     root.render(
       createElement(Composer, {
+        key: String(opened),
         ref: handle,
+        draftUploads,
         dependencies,
-        initialDraft: '',
-        initialView: draftView,
-        // 与 app.ts 的 selectComposerDraft 一致：新会话建立时把草稿迁移过去，再清掉旧的附件代次。
+        initialDraft: drafts.read(),
+        initialView: {
+          ...draftView,
+          hasSession: true,
+          workspace: { ...draftView.workspace, visible: !opened },
+        },
+        // 与 app.ts 的 selectComposerDraft 一致，新会话建立时把草稿迁移过去。
         prepareUploadSession: async () => {
           const id = 'opened-session'
           if (!opened) {
             opened = true
-            handle.current?.setDraft(drafts.select('profile', id, handle.current.getDraft(), { carry: true }))
-            handle.current?.clearImageBlocks()
-            handle.current?.render({ ...draftView, hasSession: true })
+            drafts.select('profile', id, handle.current?.getDraft() ?? '', { carry: true })
+            // 冷启动时刷新插件列表可能在会话创建完成前替换输入框。
+            flushSync(render)
           }
           return id
         },
@@ -222,8 +230,8 @@ it('keeps typed text when an upload opens the session and persists it under the 
         onSubmit() {},
         onWorkspace() {},
       }),
-    ),
-  )
+    )
+  await act(render)
 
   const input = host.querySelector('textarea')
   if (!input) throw new Error('missing composer input')
@@ -232,13 +240,18 @@ it('keeps typed text when an upload opens the session and persists it under the 
   await act(async () => input.dispatchEvent(new Event('input', { bubbles: true })))
   expect(handle.current?.getDraft()).toBe(text)
 
-  await act(async () => input.dispatchEvent(imagePasteEvent([pngFile()])))
-  await vi.waitFor(() => expect(handle.current?.getAttachmentBlocks()).toHaveLength(1))
+  const saved = { type: 'image', data: PNG_DATA, mimeType: 'image/png' } as const
+  await act(async () => handle.current?.restoreImageBlocks([saved]))
+  await act(async () => {
+    input.dispatchEvent(imagePasteEvent([pngFile()]))
+    await vi.waitFor(() => expect(handle.current?.getAttachmentBlocks()).toHaveLength(2))
+  })
 
   expect(opened).toBe(true)
   // 上传预建会话后文字仍在输入框里，附件也出现在同一条草稿上。
   expect(handle.current?.getDraft()).toBe(text)
-  expect(input.value).toBe(text)
+  expect(host.querySelector('textarea')?.value).toBe(text)
+  expect(handle.current?.getAttachmentBlocks()).toContainEqual(saved)
   expect(host.querySelector('[data-testid="attachment-ready"]')).not.toBeNull()
   // 刷新页面会新建实例，只能从新会话 key 的存储里读回文字。
   expect(new ComposerDrafts(persistent, 'http://synthetic').select('profile', 'opened-session', '')).toBe(

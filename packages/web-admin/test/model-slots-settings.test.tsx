@@ -15,7 +15,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { PluginAdminApi } from '../src/admin/plugins/api.js'
 import { AutoReviewPanel } from '../src/settings/auto-review.js'
 import { reviewCatalog } from '../src/settings/auto-review-locale.js'
-import { ModelSlotsPanel, modelSlotOptions, modelSlotsPanel } from '../src/settings/model-slots.js'
+import { type ModelSlotAccount, modelSlotOptions, modelSlotsPanel } from '../src/settings/model-slots.js'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let root: Root | undefined
@@ -77,6 +77,7 @@ async function mount(
   slots: Record<string, unknown> = {},
   optionsRead?: () => Promise<Response>,
   locale: 'en' | 'zh-CN' = 'en',
+  accounts: readonly ModelSlotAccount[] = [],
 ) {
   // Auxiliary models are an advanced fold: it exists only while advanced settings show.
   setAdvancedSettingsShown(true)
@@ -109,7 +110,7 @@ async function mount(
       createElement(
         UiLocaleProvider,
         { source },
-        modelSlotsPanel({ accounts: [] }, createCatalogTranslator(modelSettingsLocaleCatalog, locale)),
+        modelSlotsPanel({ accounts }, createCatalogTranslator(modelSettingsLocaleCatalog, locale)),
         createElement(SettingsSubpageFrame, { header: null }, createElement(AutoReviewPanel, { canSave })),
       ),
     ),
@@ -325,16 +326,7 @@ it('names each model by its account and display name, and picks through the them
   // Without a matching account the catalogue's own label is the fallback.
   expect(modelSlotOptions({ ...state, modelAdapters: adapters })[0]?.label).toBe('deepseek')
   state = { ...state, modelAdapters: adapters }
-  vi.spyOn(PluginAdminApi, 'context').mockResolvedValue({} as never)
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => new Response(JSON.stringify(state))),
-  )
-  const host = document.createElement('div')
-  document.body.append(host)
-  root = createRoot(host)
-  setAdvancedSettingsShown(true)
-  await act(async () => root?.render(createElement(ModelSlotsPanel, { t: en, accounts })))
+  const host = await mount(true, {}, undefined, 'en', accounts)
   const select = host.querySelector<HTMLSelectElement>('#model-slot-fast')!
   const labels = [...select.options].map((option) => option.textContent)
   expect(labels).toContain('DeepSeek · DeepSeek V4.1 Flash')
@@ -343,7 +335,15 @@ it('names each model by its account and display name, and picks through the them
   expect(select.hidden).toBe(true)
   const trigger = host.querySelector<HTMLButtonElement>('#model-slot-fast-trigger')!
   expect(trigger.getAttribute('role')).toBe('combobox')
-  await choose(host, 'fast', JSON.stringify([route, 'deepseek-v4-flash']))
+  await act(async () => trigger.click())
+  const option = document.querySelector<HTMLElement>(
+    '#model-slot-fast-listbox [role=option][title$="deepseek-v4-flash"]',
+  )
+  expect(option?.title).toBe('DeepSeek · DeepSeek V4.1 Flash\ndeepseek-v4-flash')
+  expect(option?.textContent).toContain('DeepSeek · DeepSeek V4.1 Flash')
+  await act(async () => option?.click())
+  expect(state.slots.fast).toEqual({ route, model: 'deepseek-v4-flash' })
+  expect(select.value).toBe(JSON.stringify([route, 'deepseek-v4-flash']))
   expect(trigger.textContent).toContain('DeepSeek · DeepSeek V4.1 Flash')
 })
 it('offers no model of a payload-only adapter for a chat slot, and keeps a mixed adapter selectable', async () => {

@@ -135,7 +135,7 @@ function createSessionViews(
     })
     return {
       ...runtime,
-      tools: sessionChannelHub.sessionTools(runtime.tools, sessionKey),
+      tools: sessionChannelHub.sessionTools(ctx.media.view(runtime.tools), sessionKey),
     }
   }
   const sessionRuntimeView = (

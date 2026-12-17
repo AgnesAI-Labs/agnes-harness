@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type {
   AuxiliaryModelSlots,
   ConfigModel,
@@ -35,6 +36,7 @@ type Listing =
   | Readonly<{
       excludedModelIds?: readonly string[]
       ids: readonly string[]
+      thinkingLevelMaps?: Readonly<Record<string, Readonly<Record<string, string>>>>
       contextWindows?: Readonly<Record<string, number>>
       maxTokens?: Readonly<Record<string, number>>
       inputs?: Readonly<Record<string, readonly ModelRecord['input'][number][]>>
@@ -92,8 +94,8 @@ function requireAddress(entry: CompatibleEntry, baseUrl: string): void {
 }
 
 /**
- * Declared models may specify input types and limits. Reasoning and audio capabilities remain
- * adapter-owned; missing limits take their defaults.
+ * Accept effort mappings from the editor. Older clients can echo a previously saved
+ * mapping on the same connection, but cannot create or change one.
  */
 function compatibleModels(
   entry: CompatibleEntry,
@@ -101,11 +103,13 @@ function compatibleModels(
   value: unknown,
   chatModelAllowed: (id: string) => boolean,
   knownModel: KnownModels,
-  selection?: Pick<ConfigSaveInput, 'model' | 'defaultSettings'>,
+  selection?: Pick<ConfigSaveInput, 'model' | 'defaultSettings' | 'modelSelection'>,
+  previous?: readonly ConfigModel[],
 ): ConfigModel[] {
   requireAddress(entry, baseUrl)
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MODELS)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  const efforts = new Map(previous?.map((m) => [m.id, m.thinkingEfforts]))
   const models = value.map((row) => {
     const candidate =
       row !== null &&
@@ -122,7 +126,9 @@ function compatibleModels(
       model === undefined ||
       model.reasoning !== undefined ||
       model.thinkingLevelMap !== undefined ||
-      model.thinkingEfforts !== undefined ||
+      (model.thinkingEfforts !== undefined &&
+        !selection?.modelSelection &&
+        !isDeepStrictEqual(model.thinkingEfforts, efforts.get(model.id))) ||
       model.audioRole !== undefined
     )
       throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -135,6 +141,13 @@ function compatibleModels(
       declaredModel.maxTokens === MAX_TOKENS
     )
       declaredModel.limitsUserOverride = true
+    if (
+      selection?.modelSelection &&
+      !model.maxTokens &&
+      declaredModel.contextWindow &&
+      declaredModel.maxTokens
+    )
+      declaredModel.maxTokens = Math.min(declaredModel.contextWindow, declaredModel.maxTokens)
     return { ...declaredModel, ...(legacy ? { inputUserOverride: true } : {}) }
   })
   if (new Set(models.map((model) => model.id)).size !== models.length)
@@ -150,49 +163,50 @@ function compatibleModels(
 async function testCompatibleAccount(
   args: {
     entry: CompatibleEntry
+    preview?: boolean
     baseUrl: string
     apiKey: string | undefined
-    row: Readonly<{ models: ConfigModel[]; credentialRef: string; baseUrl: string }> | undefined
+    saved?: readonly ConfigModel[] | undefined
   },
   deps: {
     chatModelAllowed: (id: string) => boolean
     knownModel: KnownModels
     catalogFacts?: (api: string, baseUrl: string) => Promise<ReadonlyMap<string, CatalogueFacts>>
     list: (api: string, baseUrl: string, credential: string | undefined) => Promise<Listing>
-    readCredential: (ref: string) => Promise<{ kind: string; provider: string; value?: string } | null>
   },
 ): Promise<ConfigTestResult> {
-  const { entry, row } = args
-  requireAddress(entry, args.baseUrl)
-  const stored = row ? await deps.readCredential(row.credentialRef) : null
-  const saved =
-    stored?.kind === 'api-key' && stored.provider === entry.id && stored.value !== KEYLESS_CREDENTIAL
-      ? stored.value
-      : undefined
-  const listing = await deps.list(entry.api, args.baseUrl, args.apiKey ?? saved)
+  const { entry, baseUrl, apiKey } = args
+  requireAddress(entry, baseUrl)
+  const listing = await deps.list(entry.api, baseUrl, apiKey)
   if ('failure' in listing) return { models: [], verified: false, catalogueError: listing.failure }
+  const savedModels = new Map(args.saved?.map((model) => [model.id, model]))
+  const ids = listing.ids.filter(deps.chatModelAllowed)
   const contexts = new Map(Object.entries(listing.contextWindows ?? {}))
   const outputs = new Map(Object.entries(listing.maxTokens ?? {}))
   const inputs = new Map(Object.entries(listing.inputs ?? {}))
   const catalog: ReadonlyMap<string, CatalogueFacts> =
     (await deps.catalogFacts?.(entry.api, args.baseUrl)) ?? new Map()
   return {
-    models: listing.ids.filter(deps.chatModelAllowed).map((id) => {
+    models: ids.map((id) => {
       // What the endpoint reports wins, then what the catalogues know about the same id.
       const contextWindow = contexts.get(id) ?? catalog.get(id)?.contextWindow
       const maxTokens = outputs.get(id) ?? catalog.get(id)?.maxTokens
-      const savedModel =
-        row?.baseUrl === args.baseUrl && (args.apiKey === undefined || args.apiKey === saved)
-          ? row.models.find((m) => m.id === id)
-          : undefined
+      const savedModel = savedModels.get(id)
       const input = savedModel?.inputUserOverride
         ? savedModel.input
         : (inputs.get(id) ?? catalog.get(id)?.input ?? deps.knownModel(id)?.input)
       const { input: _oldInput, ...base } = savedModel ?? declared(id, deps.knownModel)
+      const mapping =
+        listing.thinkingLevelMaps && Object.hasOwn(listing.thinkingLevelMaps, id)
+          ? listing.thinkingLevelMaps[id]
+          : undefined
       const ceiling = base.limitsUserOverride ? base : undefined
       return revalidateDefaults(
         {
           ...structuredClone(base),
+          ...(args.preview && mapping && base.thinkingEfforts === undefined
+            ? { reasoning: true, thinkingLevelMap: mapping }
+            : {}),
           ...(contextWindow === undefined
             ? {}
             : {
@@ -235,8 +249,8 @@ export async function reconcileDeclaredInputs(
 /**
  * A declared model as a chat record: declared input or text fallback, native tool calls. A model the known-model table
  * describes replays its reasoning signature and takes the table's limits unless the
- * person gave their own; any other model has the default capacity and drops reasoning. Reasoning
- * stays false for every record: a declared model has no thinking-level map, so with
+ * person gave their own; any other model has the default capacity and drops reasoning. Without an explicit mapping, reasoning
+ * stays false because with
  * `reasoning: true` pi-ai would send thinking as disabled on DeepSeek's API and switch the system
  * prompt to the `developer` role on unknown gateways. Replay needs neither.
  */
@@ -333,8 +347,9 @@ export function chatModelPolicy(chatModelAllowed: (id: string) => boolean, known
       entry: CompatibleEntry,
       baseUrl: string,
       value: unknown,
-      selection?: Pick<ConfigSaveInput, 'model' | 'defaultSettings'>,
-    ) => compatibleModels(entry, baseUrl, value, chatModelAllowed, knownModel, selection),
+      selection?: Pick<ConfigSaveInput, 'model' | 'defaultSettings' | 'modelSelection'>,
+      previous?: readonly ConfigModel[],
+    ) => compatibleModels(entry, baseUrl, value, chatModelAllowed, knownModel, selection, previous),
     testCompatibleAccount: (
       args: Parameters<typeof testCompatibleAccount>[0],
       deps: Omit<Parameters<typeof testCompatibleAccount>[1], 'chatModelAllowed' | 'knownModel'>,

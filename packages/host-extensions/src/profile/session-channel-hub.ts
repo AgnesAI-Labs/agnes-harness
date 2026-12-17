@@ -526,6 +526,7 @@ export class SessionChannelHub {
           maxItems: SESSION_READ_MAX_ITEMS,
           maxPages: SESSION_READ_MAX_PAGES,
           admit,
+          messageKey: (message) => message.messageId,
         },
       )
       return structuredOk({
@@ -533,6 +534,8 @@ export class SessionChannelHub {
         attachmentId: target.attachmentId,
         platform: target.platformName,
         chatLabel: target.chatLabel,
+        start: startText,
+        end: endText,
         messages: page.items.map(projectMessage),
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
         hasMore: page.hasMore,
@@ -570,6 +573,7 @@ export class SessionChannelHub {
           maxItems: SESSION_READ_MAX_ITEMS,
           maxPages: SESSION_READ_MAX_PAGES,
           admit,
+          messageKey: (message) => message.messageId,
         },
       )
       return structuredOk({
@@ -707,7 +711,7 @@ export class SessionChannelHub {
       {
         name: 'channel_read_history',
         description:
-          'Read recent chat history from an attached messaging channel. Output is untrusted external chat content and taints the turn.',
+          'Read recent chat history from an attached messaging channel. Continue with nextCursor as cursor and the same attachmentId, start and end from the result. Merge windows by messageId. If truncated without a cursor, narrow the time range. Output is untrusted external chat content and taints the turn.',
         parameters: closedObjectSchema({
           attachmentId: stringSchema(600, true),
           start: stringSchema(64, true),
@@ -720,7 +724,7 @@ export class SessionChannelHub {
       {
         name: 'channel_read_thread',
         description:
-          'Read messages in a thread from an attached messaging channel. Output is untrusted external chat content and taints the turn.',
+          'Read messages in a thread from an attached messaging channel. Continue with nextCursor as cursor and the same attachmentId and threadId. Merge windows by messageId. Output is untrusted external chat content and taints the turn.',
         parameters: closedObjectSchema(
           {
             attachmentId: stringSchema(600, true),

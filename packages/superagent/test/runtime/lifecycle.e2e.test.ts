@@ -53,6 +53,7 @@ function sdkAdapter(client: () => SdkClient): SessionAdapter {
       const { jobs } = await session.jobsRead()
       return {
         running: ui.opState != null,
+        parked: !!ui.opState?.parked,
         pending: (ui.pendingInputs ?? []).map((item) => ({
           itemId: item.itemId,
           ...(item.commandId ? { commandId: item.commandId } : {}),
@@ -208,6 +209,7 @@ it('disable mid-turn stops the push, the job and the queue; enable reconciles by
   expect(remote.authLog().some((line) => /POST \S*git-receive-pack/.test(line))).toBe(false)
   expect(await sessions.state(worker.id), 'no turn, nothing waiting, no job').toEqual({
     running: false,
+    parked: false,
     pending: [],
     jobs: 0,
   })

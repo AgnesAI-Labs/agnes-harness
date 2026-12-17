@@ -4,6 +4,11 @@ import { DEVIATION_STATS_SQL, type DeviationStat, REQUESTS_BY_MODEL_SQL } from '
 import { inDataDir } from '@agnes/host'
 import { UsageError } from '../errors.js'
 import type { BootDeps, ParsedArgs } from '../types.js'
+import { statsCache } from './stats-cache.js'
+
+export async function statsCommand(p: ParsedArgs, deps: BootDeps): Promise<string> {
+  return p.positional[0] === 'cache' ? statsCache(p, deps) : statsDeviation(p, deps)
+}
 
 type DeviationCount = {
   model: unknown

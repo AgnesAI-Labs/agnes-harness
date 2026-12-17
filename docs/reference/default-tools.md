@@ -53,11 +53,16 @@ Each `shell` call runs in a fresh shell by default: `cd`, exported variables and
 
 `pty_open` accepts `shell`, optional `cwd`, `columns` and `rows`; `pty_read` reads captured output with optional `waitMs`; `pty_send` sends exact `text`; `pty_signal` accepts `SIGINT`, `SIGTERM` or `SIGHUP`; `pty_resize` changes dimensions; `pty_list` lists terminals; `pty_close` kills and joins cleanup. Every operation uses the returned `jobId`. `job_*` also controls PTYs, persistent interpreters and child agents; child IDs use `child:<id>`. When a job ends, the model's next request carries a `Jobs completed: ID: STATUS (exit CODE)` live context note, once per job; a job whose end a tool result already showed (a foreground command, a `job_output` read of a finished job, `job_kill`) is left out. The Web jobs panel lists every completion.
 
-Local PTY is supported on macOS/Linux after building Host native helpers. Local Windows supports pipe execution; PTY needs a supporting provider. Each selected shell must be installed. Remote/provider execution must supply the optional public process port and never falls back to a local process.
+Local PTY is supported on macOS/Linux after building Host native helpers. The Windows local backend runs authorized PTYs through ConPTY. The `pwsh` choice uses the Host-selected PowerShell executable. The built-in read-only preset denies `pty_open`. Each selected shell must be installed. Remote/provider execution must supply the optional public process port and never falls back to a local process.
 
 File search limits process capture and accumulated match text to 4 MiB. A capture ceiling is reported as a partial search; spill artifacts contain all captured rows, not uncaptured data. File access remains checked through the public context and confined executor. Distributions copy the pinned platform executable and its license notices beside the runtime; a system `rg` install is unnecessary.
 
 Local artifact stores accept a configured read limit from zero through a 100 MiB hard cap. The daemon authorizes original downloads up to 100 MiB; the existing deliverable and tool-output read limits remain 32 MiB. Verified range reads hash the whole object in 64 KiB windows before releasing one bounded response. Ripgrep retains its independent captured-output ceiling. Computer Use images retain their separate 4 MiB cap, and RPC response chunks retain their own bounds.
+
+Automatic tool image feedback has a separate inspection budget of eight candidates, 40 MiB
+and 64 million pixels per request. Each original is limited to 20 MiB. The default delivery
+budget is four images, 16 MiB and 8,479,744 pixels in total. Model and screenshot limits
+can reduce these allowances. See [tool images in sessions](../guide/sessions.md).
 
 Questions, reminder/workflow tables and deliverable lists use the same Intelligent UI surface projection, rendered inline and in the workbench. They no longer fill dedicated `tool.card.inline` payload formats. Deliverables use the existing text preset; no special download control or component is added.
 

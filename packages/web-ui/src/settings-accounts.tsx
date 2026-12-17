@@ -1,6 +1,7 @@
 import type { ConfigAccount, ConfigAccountInput } from '@agnes/protocol'
 import type { ReactNode } from 'react'
 import { fallbackT, type Translate } from './locales/index.js'
+import { ModelFieldSelect } from './model-picker/field.js'
 import { SettingsGroup, SettingsState } from './settings-layout.js'
 import { Button } from './ui/button.js'
 import { Icon } from './ui/icon.js'
@@ -409,7 +410,7 @@ export function SettingsAccounts({
               </div>
               <div className="config-accounts-summary-controls">
                 {showPrimaryModelPicker && onSelectPrimaryModel && (
-                  <SettingsPickerSelect
+                  <ModelFieldSelect
                     id="accounts-primary-model-select"
                     data-testid="accounts-primary-model-select"
                     label={t('accounts.primaryModelAria')}
@@ -427,7 +428,7 @@ export function SettingsAccounts({
                         {entry.name || entry.id}
                       </option>
                     ))}
-                  </SettingsPickerSelect>
+                  </ModelFieldSelect>
                 )}
                 <Button
                   size="small"

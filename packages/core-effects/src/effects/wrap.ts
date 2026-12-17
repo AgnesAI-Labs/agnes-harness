@@ -431,6 +431,10 @@ export class SeamRuntime {
     return platformView(this.#seams.platform)
   }
 
+  resultImageStaging(session: string, lane: string) {
+    return this.#seams.artifacts.resultImages?.(session, lane)
+  }
+
   attachmentStore() {
     return this.#seams.artifacts.attachments
   }

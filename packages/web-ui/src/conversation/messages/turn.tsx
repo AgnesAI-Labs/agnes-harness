@@ -10,6 +10,7 @@ import { ActivityIcon, ActivityRow, type ActivityState } from './activity-row.js
 import type { AssistantNode, ConversationMessagesProps, ToolNode } from './context.js'
 import { markdownState } from './markdown-state.js'
 import { isEmptyStreamingAssistant, isSystemInput, Message } from './message.js'
+import { ModelRetryRow, type RetryGroup } from './model-retry.js'
 import { ProcessStep } from './process-step.js'
 import { Thinking } from './thinking.js'
 import { toolOutcome } from './tool-card.js'
@@ -29,6 +30,7 @@ type Group = { key: string; members: Step[] }
 type Step = { key: string; node: UINode; thought: boolean; group: Group }
 type Entry =
   | { type: 'group'; group: Group }
+  | { type: 'retry'; retry: RetryGroup }
   | { type: 'step'; step: Step }
   // Prose and cards stand on their own between groups; `quiet` keeps an empty node mounted unseen.
   | { type: 'narration' | 'final' | 'attention' | 'block'; node: UINode; quiet?: boolean }
@@ -175,7 +177,17 @@ function TurnView({
   const ordered = [...others].sort(
     (a, b) => Number(a.id === turn.finalAssistantId) - Number(b.id === turn.finalAssistantId),
   )
+  const retries = turn.modelRetries?.values()
+  let retry = retries?.next().value
+  const addRetriesBefore = (seq: number) => {
+    while (retry && retry.seq < seq) {
+      group = undefined
+      flow.push({ type: 'retry', retry })
+      retry = retries?.next().value
+    }
+  }
   for (const node of ordered) {
+    if (node.seq !== undefined) addRetriesBefore(node.seq)
     // The decision line points to the primary card; its waiting tool is the same pending action.
     if (processActive && node.kind === 'tool' && node.toolUseId === pendingApproval?.toolUseId) continue
     if (stepOf(node)) addStep(node, false)
@@ -194,9 +206,13 @@ function TurnView({
       flow.push({ type: 'block', node })
     }
   }
+  addRetriesBefore(Infinity)
   const processCount = flow.filter(
     (entry) =>
-      entry.type === 'step' || entry.type === 'block' || (entry.type === 'narration' && !entry.quiet),
+      entry.type === 'step' ||
+      entry.type === 'retry' ||
+      entry.type === 'block' ||
+      (entry.type === 'narration' && !entry.quiet),
   ).length
   const hasProcess = processCount > 0
   const settled = !processActive && Boolean(turn.finalAssistantId)
@@ -348,6 +364,18 @@ function TurnView({
       )}
       <div className="turn-node-flow">
         {flow.map((entry) => {
+          if (entry.type === 'retry')
+            return (
+              <ModelRetryRow
+                key={`retry:${entry.retry.effectId}`}
+                retry={entry.retry}
+                receiving={latestStreaming?.effectId === entry.retry.effectId}
+                now={now}
+                status={turn.status}
+                hidden={!processOpen}
+                t={t}
+              />
+            )
           if (entry.type === 'group')
             return (
               <div

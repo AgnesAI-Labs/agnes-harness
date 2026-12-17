@@ -919,6 +919,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "unattended": {
+          "type": "boolean",
+          "description": "Nobody attends this input, as session/prompt's unattended flag says per prompt. A turn this input opens offers no tool that waits on a person, and a decision nobody answers there is refused back to the model unless the preset parks for approval. A steer into a running turn leaves that turn as it is."
+        },
         "references": {
           "type": "array",
           "maxItems": 8,
@@ -5026,6 +5030,19 @@
             "usdMicrosDelta": {
               "type": "integer"
             },
+            "tokensDelta": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["input", "output", "cacheRead", "cacheWrite"],
+              "properties": {
+                "input": { "type": "integer" },
+                "output": { "type": "integer" },
+                "cacheRead": { "type": "integer" },
+                "cacheWrite": { "type": "integer" }
+              }
+            },
+            "fillsCredits": { "const": true },
+            "fillsBilling": { "const": true },
             "reason": {
               "type": "string",
               "maxLength": 512
@@ -5287,6 +5304,24 @@
         }
       }
     },
+    "ModelRetryAttempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempt", "maxRetries", "delayMs", "code"],
+      "properties": {
+        "attempt": { "type": "integer", "minimum": 1 },
+        "maxRetries": { "type": "integer", "minimum": 1 },
+        "delayMs": { "type": "integer", "minimum": 0 },
+        "code": { "$ref": "model.json#/$defs/AiErrorCode" },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "message": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Screened provider error JSON as received from the SDK, or a short rate limit notice."
+        },
+        "requestId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" }
+      }
+    },
     "UITurn": {
       "type": "object",
       "additionalProperties": false,
@@ -5355,6 +5390,26 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "modelRetries": {
+          "type": "array",
+          "description": "Retries grouped by inference effect in ledger order. retryAt is the last scheduled retry time in Unix milliseconds.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["seq", "effectId", "retryAt", "attempts"],
+            "properties": {
+              "seq": { "type": "integer", "minimum": 1 },
+              "effectId": { "type": "string" },
+              "retryAt": { "type": "number" },
+              "attempts": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "$ref": "#/$defs/ModelRetryAttempt" }
+              },
+              "outcome": { "enum": ["ok", "error", "aborted", "unknown"] }
+            }
           }
         },
         "argumentRecovery": {
@@ -7522,7 +7577,20 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "label", "api", "baseUrl"],
+      "not": {
+        "type": "object",
+        "required": ["explicitModelRemovals"],
+        "not": { "type": "object", "required": ["modelEditor"] }
+      },
       "properties": {
+        "explicitModelRemovals": {
+          "const": true,
+          "description": "Support for retained preview models and explicit removals. Returned only when requested alongside modelEditor."
+        },
+        "modelEditor": {
+          "const": true,
+          "description": "Negotiated support for preview-only discovery and explicit account model selection."
+        },
         "authType": { "enum": ["api-key", "oauth"] },
         "authMethods": {
           "type": "array",
@@ -7712,7 +7780,20 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["providerId"],
+      "not": {
+        "type": "object",
+        "required": ["includeRetainedModels"],
+        "not": { "type": "object", "required": ["previewOnly"] }
+      },
       "properties": {
+        "includeRetainedModels": {
+          "const": true,
+          "description": "Request retained selections in a preview after negotiating explicitModelRemovals."
+        },
+        "previewOnly": {
+          "const": true,
+          "description": "List candidates without publishing a change to an installed catalogue."
+        },
         "providerId": {
           "type": "string",
           "minLength": 1,
@@ -7746,7 +7827,59 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["providerId", "model"],
+      "not": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["removedModelIds"],
+            "not": { "type": "object", "required": ["modelSelection"] }
+          },
+          {
+            "type": "object",
+            "required": ["preserveModelSelection"],
+            "not": {
+              "type": "object",
+              "required": ["removedModelIds"],
+              "properties": { "removedModelIds": { "type": "array", "maxItems": 0 } }
+            }
+          }
+        ]
+      },
       "properties": {
+        "removedModelIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "maxItems": 4096,
+          "uniqueItems": true,
+          "description": "IDs explicitly deselected by the user. Requires modelSelection and negotiated explicitModelRemovals. An empty list requests no removals."
+        },
+        "preserveModelSelection": {
+          "const": true,
+          "description": "Keep selection membership unchanged while editing settings. Requires an empty removedModelIds list."
+        },
+        "modelLimitResets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "field"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "field": { "enum": ["contextWindow", "maxTokens"] }
+            }
+          },
+          "minItems": 1,
+          "maxItems": 8192,
+          "description": "Clear individual catalogue limits for selected models so the current provider value applies. Requires modelSelection."
+        },
+        "modelSelection": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "minItems": 1,
+          "maxItems": 4096,
+          "uniqueItems": true,
+          "description": "Explicit selected chat model IDs. When present, models supplies compatible declarations or catalogue preference patches. Omission preserves the legacy save contract."
+        },
         "networkTimeouts": {
           "type": "object",
           "additionalProperties": false,
@@ -7827,6 +7960,12 @@
       "additionalProperties": false,
       "required": ["models", "verified"],
       "properties": {
+        "retainedModels": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ConfigModel" },
+          "maxItems": 4096,
+          "description": "Only on requested previews. Previously selected models absent from the installed catalogue at preview time. Treat these as initially selected, even if they have already recovered and appear in models."
+        },
         "catalogueEffect": { "enum": ["new-sessions", "restart-required"] },
         "excludedModelIds": {
           "type": "array",
@@ -7854,6 +7993,22 @@
             "status": { "type": "integer", "minimum": 100, "maximum": 599 }
           }
         }
+      }
+    },
+    "ConfigProvidersParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "not": {
+        "type": "object",
+        "required": ["explicitModelRemovals"],
+        "not": { "type": "object", "required": ["modelEditor"] }
+      },
+      "properties": {
+        "explicitModelRemovals": {
+          "const": true,
+          "description": "Request explicit removal support alongside modelEditor. Use only when advertised by the provider."
+        },
+        "modelEditor": { "const": true }
       }
     },
     "ConfigProvidersResult": {

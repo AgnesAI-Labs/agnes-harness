@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
 import { scoreToolIndexRows, type ToolIndexReader } from '../../../src/mcp/index-table.js'
@@ -16,11 +17,42 @@ const READ_ONLY = {
 }
 const GENERIC_SKILL_TERMS = new Set('a an can find for help i list my please the you'.split(' '))
 
-const capUtf8 = (value: string, bytes: number): string => {
-  const encoded = new TextEncoder().encode(value)
-  return encoded.byteLength <= bytes
-    ? value
-    : new TextDecoder().decode(encoded.slice(0, bytes)).replace(/\ufffd$/, '')
+const fitsParameterBudget = (value: string) => new TextEncoder().encode(value).byteLength <= 8192
+
+// Only the root and direct field schemas can lose prose. A property named
+// "description" or the contents of a literal default or enum are data.
+function withoutDescriptions(raw: string) {
+  const schema = JSON.parse(raw)
+  if (schema?.type !== 'object') return
+  const fields = schema.properties
+  if (fields !== undefined && (!fields || typeof fields !== 'object' || Array.isArray(fields))) return
+  for (const node of [schema, ...Object.values(fields ?? {})])
+    if (typeof node?.description === 'string') delete node.description
+  return schema
+}
+
+function describeParameters(raw: string, model?: Record<string, unknown>) {
+  if (fitsParameterBudget(raw)) return `parameters: ${raw}`
+  const omitted = 'Parameter schema omitted due to size. Do not call based on this description.'
+  try {
+    const compact = withoutDescriptions(raw)
+    if (!compact) return omitted
+    const label = 'Descriptions shortened or omitted. Check field meanings before use.\nparameters: '
+    // A model projection can deliberately hide fields. It is a substitute
+    // here only when the remaining contract, including defaults, is identical.
+    const projected = model && JSON.stringify(model)
+    if (
+      projected &&
+      fitsParameterBudget(label + projected) &&
+      isDeepStrictEqual(withoutDescriptions(projected), compact)
+    )
+      return label + projected
+    const fallback = label + JSON.stringify(compact)
+    if (fitsParameterBudget(fallback)) return fallback
+  } catch {
+    // Index rows may contain non-JSON text. Never expose a sliced definition.
+  }
+  return omitted
 }
 
 const normalized = (value: string): string => value.trim().toLocaleLowerCase('en-US')
@@ -439,6 +471,8 @@ export const toolDescribeTool = (index: DiscoveryIndex) =>
         return textResult(`unknown tool: ${args.name}`, true)
       }
       if (visible) await ctx.tools.disclose?.(visible.name)
-      return textResult(`${row.name}: ${row.description}\nparameters: ${capUtf8(row.schema, 8192)}`)
+      return textResult(
+        `${row.name}: ${row.description}\n${describeParameters(row.schema, visible?.modelParameters)}`,
+      )
     },
   })

@@ -323,11 +323,11 @@ it.each([
       return result
     })
     expect(await run(session)).toMatchObject({ reason: 'completed' })
-    expect(snapshot).toBeTruthy()
+    if (!snapshot) throw new Error('invocation boundary was never recorded')
     const reopened = setup(
       [textTurn('cold final')],
       {},
-      { storage: MemoryStorage.fromEvents('cold', snapshot!, { opCells }) },
+      { storage: MemoryStorage.fromEvents('cold', snapshot, { opCells }) },
     )
     reopened.k.tools.add(tool, { source: 'test', trust: 'builtin' })
     const cold = await reopened.k.session('cold', options)
@@ -354,7 +354,11 @@ it.each([
         },
       })
       expect(reopened.provider.calls).toBe(0)
-      expect(await cold.scan({ type: 'tool/call', limit: 10 })).toEqual([])
+      // Tool admission is durable before the dispatch marker. Recovery cannot add a second call.
+      const admitted = snapshot.filter((row) => row.type === 'tool/call')
+      expect(admitted).toHaveLength(boundary === 'uncertain-tool' ? 1 : 0)
+      expect(await cold.scan({ type: 'tool/call', limit: 10 })).toEqual(admitted)
+      expect(executions).toBe(1)
       return
     }
     expect(await run(cold)).toMatchObject({ reason: 'completed' })

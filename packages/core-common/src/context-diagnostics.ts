@@ -18,6 +18,7 @@ export type RequestComposition = {
   largestToolResult: { bytes: number; tool: string } | null
 }
 export type ContextBreakdownDiag = {
+  diagnostics?: import('@agnes/protocol/gen/context-pipeline').ContextDiagnosticV1[]
   sections: ContextSectionSummary[]
   turn?: number
   step?: number

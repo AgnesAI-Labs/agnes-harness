@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import type {
+  PackageActivationRequest,
   PackageBlocker,
   PackageCatalogDescriptor,
   PackageCatalogPage,
@@ -18,6 +19,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CHANNELS_CHANGED, PLUGINS_INVALIDATED } from '../src/pages/channel-model.js'
 import type { PluginView } from '../src/pages/plugins/admin-view.js'
 import { catalogCategories, groupCatalog } from '../src/pages/plugins/catalog-order.js'
+import { inspectSuiteMember } from '../src/pages/plugins/channel-suite-model.js'
 import { MarketTab } from '../src/pages/plugins/market-tab.js'
 import {
   buildInstalledSkillLookup,
@@ -224,6 +226,14 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
         return nextOp('inspect', preview)
       }),
       install: vi.fn(async (_source: PackageSource, _expectedIntegrity: string) => nextOp('install')),
+      update: vi.fn(
+        async (
+          _id: string,
+          _source: PackageSource,
+          _expectedIntegrity: string,
+          _activation?: PackageActivationRequest,
+        ) => nextOp('update'),
+      ),
       trust: vi.fn(async (_id: string, _expectedIntegrity: string, _capabilityHash: string) =>
         nextOp('trust'),
       ),
@@ -259,6 +269,7 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       render: vi.fn(),
       can: () => true,
       canEffect: () => true,
+      reviewedUpdateActivation: () => undefined,
       inspecting: () => false,
       inspectFailure: () => undefined,
       primaryAction: () => ({ disabled: false, run: () => undefined }),
@@ -269,7 +280,7 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
     return { view, api, refresh, inspectView }
   }
 
-  it('surfaces a consolidated Channel Suite card for multiple channel packages and runs per-package review/install', async () => {
+  it.each([false, true])('updates suite members (stale=%s)', async (stale) => {
     const feishu = channelCatalogEntry('feishu', 'Feishu', '1')
     const dingtalk = channelCatalogEntry('dingtalk', 'DingTalk', '2')
     const wecom = channelCatalogEntry('wecom', 'WeCom', '3')
@@ -298,12 +309,34 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
     const wecomPreview = makePreview(wecom, 'c'.repeat(64), 'https://qyapi.weixin.qq.com')
     const { view, api, refresh } = createMarketHarness({
       catalog: [feishu, dingtalk, wecom, wechat, searchTool],
-      installed: [installedFeishu],
+      installed: [
+        installedFeishu,
+        {
+          ...installedFeishu,
+          id: dingtalk.id,
+          version: '0.9.0',
+          source: { type: 'npm', ref: `npm:${dingtalk.id}@0.9.0` },
+        },
+        {
+          ...installedFeishu,
+          id: wecom.id,
+          version: wecom.version,
+          source: { type: 'git', ref: `git:https://example.test/old-wecom.git#${'a'.repeat(40)}` },
+        },
+      ],
       previewsBySourceRef: {
         [dingtalk.source.ref]: dingtalkPreview,
         [wecom.source.ref]: wecomPreview,
       },
     })
+    const activation = {
+      expectedInstalledIntegrity: installedFeishu.integrity,
+      expectedActiveIntegrity: installedFeishu.integrity,
+      trust: { integrity: dingtalk.integrity, capabilityHash: 'b'.repeat(64) },
+    }
+    vi.spyOn(view, 'reviewedUpdateActivation').mockImplementation((current) =>
+      current.id === dingtalk.id ? activation : undefined,
+    )
 
     const invalidated = vi.fn()
     const channelsUpdated = vi.fn()
@@ -332,6 +365,8 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       )
       expect(feishuCheck?.checked).toBe(true)
       expect(feishuCheck?.disabled).toBe(true)
+      expect(dingtalkCheck?.disabled).toBe(false)
+      expect(wecomCheck?.disabled).toBe(false)
       expect(
         host
           .querySelector(`[data-testid="channel-suite-member"][data-package-id="${feishu.id}"]`)
@@ -361,6 +396,10 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
         '[data-testid="channel-suite-confirm-install"]',
       )
       expect(confirmButton?.disabled).toBe(false)
+      if (stale)
+        view.state.installed = view.state.installed.map((row) =>
+          row.id === dingtalk.id ? { ...row, version: '0.9.1', integrity: `sha256-${'f'.repeat(64)}` } : row,
+        )
       await act(async () => {
         confirmButton?.click()
       })
@@ -372,15 +411,18 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
             ?.getAttribute('data-status'),
         ).toBe('installed')
       })
-      expect(api.install).toHaveBeenCalledTimes(2)
-      expect(api.install).toHaveBeenNthCalledWith(1, dingtalk.source, dingtalk.integrity)
-      expect(api.install).toHaveBeenNthCalledWith(2, wecom.source, wecom.integrity)
-      expect(api.trust).toHaveBeenCalledTimes(2)
-      expect(api.trust).toHaveBeenNthCalledWith(1, dingtalk.id, dingtalk.integrity, 'b'.repeat(64))
-      expect(api.trust).toHaveBeenNthCalledWith(2, wecom.id, wecom.integrity, 'c'.repeat(64))
-      expect(api.enable).toHaveBeenCalledTimes(2)
-      expect(api.enable).toHaveBeenNthCalledWith(1, dingtalk.id)
-      expect(api.enable).toHaveBeenNthCalledWith(2, wecom.id)
+      expect(api.install).not.toHaveBeenCalled()
+      expect(api.update.mock.calls).toEqual([
+        ...(stale ? [] : [[dingtalk.id, dingtalk.source, dingtalk.integrity, activation]]),
+        [wecom.id, wecom.source, wecom.integrity, undefined],
+      ])
+      expect(api.trust.mock.calls).toEqual([[wecom.id, wecom.integrity, 'c'.repeat(64)]])
+      expect(api.enable.mock.calls).toEqual([[wecom.id]])
+      if (stale)
+        expect(
+          host.querySelector(`[data-testid="channel-suite-review-item"][data-package-id="${dingtalk.id}"]`)
+            ?.textContent,
+        ).toContain('market.channelSuite.error.stale')
       expect(refresh).toHaveBeenCalled()
       expect(invalidated).toHaveBeenCalled()
       expect(channelsUpdated).toHaveBeenCalled()
@@ -397,6 +439,32 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       await act(async () => root.unmount())
     }
   })
+
+  it.each(['version', 'source', 'integrity', 'git-ref'] as const)(
+    'binds suite review to the selected connector (%s)',
+    async (variant) => {
+      const entry = channelCatalogEntry('review', 'Review', '1')
+      const repository = 'git:https://example.test/channel.git'
+      const pinned: PackageSource = { type: 'git', ref: `${repository}#${'a'.repeat(40)}` }
+      const selected = variant === 'git-ref' ? { type: 'git' as const, ref: `${repository}#v1` } : pinned
+      const member = {
+        ...entry,
+        source: selected,
+        name: 'Review',
+        summary: '',
+        origin: 'official',
+        installed: false,
+      }
+      const preview = makePreview({ ...entry, source: pinned }, 'a'.repeat(64), 'https://example.test')
+      if (variant === 'version') preview.version = '2.0.0'
+      if (variant === 'source') preview.source = { ...pinned, ref: `${repository}#${'b'.repeat(40)}` }
+      if (variant === 'integrity') preview.integrity = `sha256-${'b'.repeat(64)}`
+      const { view } = createMarketHarness({ previewsBySourceRef: { [member.source.ref]: preview } })
+      if (!view.api) throw new Error('missing market API')
+      const review = await inspectSuiteMember(view.api, member, AbortSignal.timeout(1000), (key) => key)
+      expect(review.status).toBe(variant === 'git-ref' ? 'ready' : 'failed')
+    },
+  )
 
   it('isolates a single enterprise-policy-blocked platform while allowing the remaining 3 channel packages to install independently', async () => {
     const feishu = channelCatalogEntry('feishu', 'Feishu', '1')

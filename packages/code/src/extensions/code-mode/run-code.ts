@@ -48,6 +48,7 @@ function cellText(result: Awaited<ReturnType<CodeRuntime['run']>>): string {
 export function createRunCodeTool(deps: RunCodeDeps): ToolDef<typeof RunCodeParams> {
   return defineTool({
     name: 'run_code',
+    delegation: 'code-helpers',
     description: runCodeDescription(deps.language ?? 'python'),
     parameters: RunCodeParams,
     meta: {

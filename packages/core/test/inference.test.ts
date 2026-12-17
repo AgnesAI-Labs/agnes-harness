@@ -8,7 +8,7 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolDef } from '@agnes/extension-api'
 import type { InferenceEvent, ModelRecord, Provider, RequestBody } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
-import { describe, expect, it, vi } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 import { hookSurface } from '../src/execution/turn/compaction-summary.js'
 import { unattendedNote } from '../src/execution/turn/inference.js'
 import { mintAuxiliaryVisionProductionAdmission } from '../src/orchestrator/auxiliary-vision-assembly.js'
@@ -595,6 +595,9 @@ describe('Inference segment', () => {
       registry: mediaRegistry(auxiliaryMediaTool),
       requestMedia: {
         ...mediaRuntime,
+        readArtifact: () => {
+          throw new Error('text-only must not read artifacts')
+        },
         auxiliaryVision: {
           timeoutMs: { firstToken: 5_000, total: 30_000 },
           imageLimits: {
@@ -641,7 +644,10 @@ describe('Inference segment', () => {
       textTurn('done'),
     ])
     Object.assign(provider, {
-      models: () => [primaryModel(['text']), imageModel],
+      models: () => [
+        { ...primaryModel(['text']), inputLimits: { images: { resize: { maxBytes: 1 } } } },
+        imageModel,
+      ],
       count: async (request: RequestBody) => ({
         tokens: 64,
         source: 'provider' as const,
@@ -1478,6 +1484,52 @@ describe('Inference segment', () => {
     expect(seen).toEqual([{ code: 'RATE_LIMIT', message: 'slow', attempt: 0, retryable: true }])
   })
 
+  it('records adapter retries on the original inference for live and historical turn views', async () => {
+    const { session, provider } = await primed([textTurn('done')])
+    const infer = provider.infer
+    const message = JSON.stringify({
+      code: '',
+      message: 'Rate limit exceeded. '.repeat(10),
+      type: 'rate_limit',
+    })
+    provider.infer = async function* (req, options) {
+      for (const attempt of [1, 2]) {
+        options.reportRetry?.({
+          attempt,
+          maxRetries: 5,
+          delayMs: attempt * 500,
+          code: 'RATE_LIMIT',
+          status: 429,
+          message,
+          requestId: `req_test_${attempt}`,
+        })
+      }
+      yield* infer(req, options)
+    }
+    expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      'completed',
+    )
+    const [turn] = (await session.projectUI()).turns
+    assert.isDefined(turn)
+    expect(turn.usage.calls).toHaveLength(1)
+    expect(turn.modelRetries).toMatchObject([
+      {
+        effectId: turn.usage.calls[0]?.id,
+        outcome: 'ok',
+        attempts: [
+          { attempt: 1, status: 429, message, requestId: 'req_test_1' },
+          { attempt: 2, delayMs: 1000, requestId: 'req_test_2' },
+        ],
+      },
+    ])
+    const retry = turn.modelRetries?.[0]
+    assert.isDefined(retry)
+    const [scheduled] = (await session.projectUI(retry.seq)).turns
+    assert.isDefined(scheduled)
+    expect(scheduled.modelRetries?.[0]?.attempts).toHaveLength(1)
+    expect(scheduled.modelRetries?.[0]?.outcome).toBeUndefined()
+  })
+
   it('retryable error waits and then succeeds; a non-retryable one drains', async () => {
     let now = 1_757_203_200_000
     const scripts: Script[] = [
@@ -2269,6 +2321,12 @@ describe('the request precedes what it produced (C-24)', () => {
       ])
       const preset = presetDefaults()
       preset.treeBudgetCredits = 10
+      const { gatedFake, offlineBounds, offlinePricing } = await import('./helpers/fake-provider.js')
+      const { record: budgetModel } = await import('./helpers/side-call-session.js')
+      provider.models = () => [budgetModel()]
+      provider.localBounds = offlineBounds
+      provider.catalogPricing = offlinePricing(provider)
+      gatedFake(provider)
       const { session, log, storage } = await openSession({
         provider,
         preset,

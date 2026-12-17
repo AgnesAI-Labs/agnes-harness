@@ -191,13 +191,17 @@ async function checkMultiInstanceIsolation(
     await adapterA.connect({
       credentials: credsA,
       signal: abortA.signal,
-      onEvent: (event) => eventsA.push(event),
+      onEvent: (event) => {
+        eventsA.push(event)
+      },
       log: createLeakCheckingLogger(testCase, Object.values(credsA), leaks),
     })
     await adapterB.connect({
       credentials: credsB,
       signal: abortB.signal,
-      onEvent: (event) => eventsB.push(event),
+      onEvent: (event) => {
+        eventsB.push(event)
+      },
       log: createLeakCheckingLogger(testCase, Object.values(credsB), leaks),
     })
 
@@ -267,7 +271,9 @@ async function checkEpochFencing(
     await adapter1.connect({
       credentials: creds,
       signal: abort1.signal,
-      onEvent: (event) => epoch1Events.push(event),
+      onEvent: (event) => {
+        epoch1Events.push(event)
+      },
       log: createLeakCheckingLogger(testCase, Object.values(creds), leaks),
     })
     await gateway.emitMessage(
@@ -299,7 +305,9 @@ async function checkEpochFencing(
     await adapter2.connect({
       credentials: creds,
       signal: abort2.signal,
-      onEvent: (event) => epoch2Events.push(event),
+      onEvent: (event) => {
+        epoch2Events.push(event)
+      },
       log: createLeakCheckingLogger(testCase, Object.values(creds), leaks),
     })
     await gateway.emitMessage(
@@ -351,7 +359,9 @@ async function checkDuplicateEventId(
     await adapter.connect({
       credentials: creds,
       signal: new AbortController().signal,
-      onEvent: (event) => events.push(event),
+      onEvent: (event) => {
+        events.push(event)
+      },
       log: createLeakCheckingLogger(testCase, Object.values(creds), leaks),
     })
     const duplicate: ChannelConformanceInboundMessage = {

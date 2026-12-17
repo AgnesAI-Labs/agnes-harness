@@ -183,7 +183,7 @@ const READS_AND_ACTIONS: Readonly<Record<string, Handler>> = {
     host.settings.pause(z.object({ paused: z.boolean() }).parse(input).paused, 'panel'),
   'superagent.policy.history': (host) =>
     policyHistory(host.store, host.sources, policyVersion(host.store.settings())),
-  'superagent.policy.sync': async (host, input) => ({ policy: await host.settings.sync(text(input, 'id')) }),
+  'superagent.policy.sync': (host, input) => host.settings.sync(text(input, 'id')),
   'superagent.setup.check': (host) => {
     host.checkSetup()
     return { restarting: true }

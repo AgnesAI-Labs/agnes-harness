@@ -1,4 +1,16 @@
-import type { ModelInputLimits } from '@agnes/protocol'
+import {
+  type ModelInputLimits,
+  type ModelRecord,
+  modelImageInputError,
+  type RequestBody,
+} from '@agnes/protocol'
+import { isHighResolutionToolImage } from '@agnes/protocol/input-author'
+
+export function requestImageError(model: ModelRecord, messages: RequestBody['messages']) {
+  return modelImageInputError(model, messages, 'delivery', (message, block) =>
+    isHighResolutionToolImage(messages[message]?.content[block]),
+  )
+}
 
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -39,4 +51,14 @@ export function providerPayloadImageError(
   if (perRequest !== undefined && counts.reduce((sum, count) => sum + count, 0) > perRequest)
     return `The serialized provider request exceeds ${perRequest} images. Reduce images or start a new conversation.`
   return undefined
+}
+
+/** SDK payloads serialize binary Bedrock fields as Base64. */
+export function serializedPayloadBytes(payload: unknown) {
+  return Buffer.byteLength(
+    JSON.stringify(payload, (_key, value) =>
+      value instanceof Uint8Array ? Buffer.from(value).toString('base64') : value,
+    ),
+    'utf8',
+  )
 }

@@ -117,6 +117,7 @@ export async function assembleProvider(
     verifyRoutes(routes, provider.registry)
     providerFingerprint = provider.registry.fingerprint()
   }
+  await ctx.media.initialize()
   const models = modelRuntime({ provider, contractForModel, dispose: disposeProvider }, (error) => {
     say('provider.dispose_failed', { message: error instanceof Error ? error.message : String(error) })
   })
@@ -159,6 +160,7 @@ export async function assembleProvider(
           ? createSecretsEnv()
           : undefined
     if (!nextSecrets) throw new HostError('E_SEAM_INIT', 'unsupported model credential store')
+    const publishMedia = await ctx.media.prepare?.()
     const built =
       nextRoutes || modelAdapters.hasContributedRoutes()
         ? await buildProvider(next, nextRoutes, {
@@ -186,6 +188,7 @@ export async function assembleProvider(
     }
     // Publish atomically; old requests keep their image until counting/inference finishes.
     models.publish({ provider: built.provider, contractForModel: nextContracts, dispose: built.dispose })
+    publishMedia?.()
     provider = built.provider
     preconfiguredRoutes = built.preconfiguredRoutes
     uncredentialedRoutes = built.uncredentialedRoutes

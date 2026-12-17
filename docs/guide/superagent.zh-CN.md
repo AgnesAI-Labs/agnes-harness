@@ -289,7 +289,7 @@ Issue 标题或评论放进 `gh` 的命令行，就可能执行写那段文字�
 | 问题 | 处理 |
 | --- | --- |
 | `The GitHub Source names no repository.` | 打开 **设置 → 来源**，在 GitHub 卡片上填写仓库（`owner/name`）和智能体的 GitHub CLI 并保存；设置随即继续，无需重启 |
-| 面板说连不上 Superagent，调用返回 `CAPABILITY_DENIED` | 请从市场安装；本地路径安装没有特权授权。用文件夹路径安装得到的是 `local-source` 包，它永远拿不到 Superagent 运行所需的随包应用授权，这是有意的。先卸载它，再从 **插件 → 市场** 或用 `agh plugins add file:./bundled-plugins/superagent` 安装 |
+| `agh plugins add` 拒绝从文件夹路径安装 Superagent，或已装的副本显示阻断项 `bundled-origin-required` | Superagent 只能从 AGH 自带的副本运行；其它来源的副本拿不到它运行所需的随包应用授权，所以审查会拒绝。先卸载另一份，再从 **插件 → 市场** 或用 `agh plugins add file:./bundled-plugins/superagent` 安装 |
 | `agh package add @agnes/superagent` 被拒绝 | 包名不是来源。从市场安装，或用 `agh plugins add file:./bundled-plugins/superagent` |
 | 首次 `agh serve` 以 `E_HOME_VERSION` 拒绝 home | 全新的 `AGH_HOME` 在首次启动前被建了东西，比如日志文件。删掉它再启动，并把日志写到 home 之外 |
 | `git would sign in to github.com with …/.netrc, not with the agent's GitHub CLI` | 删掉该文件里 `machine github.com` 或 `default` 那一项，或换一个没有它的用户运行服务，再点 **Check again** |

@@ -11,12 +11,14 @@ import { skillRuntimeOwnerMatches } from '@agnes/resource-control-runtime'
 import { compositionSkillOwners, compositionSkills } from '../profile/composition-visibility.js'
 import type { AssemblyContext } from './context.js'
 import type { ProcessServices } from './process-services.js'
+import { createSkillUsage } from './skill-usage.js'
 
 /**
  * The Skill generation this assembly serves, which a Skills row refresh replaces. The two
  * mutable fields move together: `refreshSkillRow` swaps them and restores them on failure.
  */
 export type SkillState = {
+  readonly usage: ReturnType<typeof createSkillUsage>
   readonly bind: (input: SkillRuntimeInput | undefined) => SkillRuntimeInput | undefined
   readonly owners: ReturnType<typeof compositionSkillOwners>
   /** What prompts preload and the fence's read roots come from. */
@@ -50,7 +52,9 @@ export function createSkillState(ctx: AssemblyContext, proc: ProcessServices): S
     })
   }
   const preload = bind(deps.skillResources)
+  const usage = createSkillUsage(dataDir, ctx.clock)
   const state: SkillState = {
+    usage,
     bind,
     owners,
     preload,
@@ -83,7 +87,12 @@ export function createSkillState(ctx: AssemblyContext, proc: ProcessServices): S
       },
     }),
     promptPreloader: deps.skillResources
-      ? createSkillPromptPreloader(() => state.preload, workspaceInvocationFor, publicationDispatch)
+      ? createSkillPromptPreloader(
+          () => state.preload,
+          workspaceInvocationFor,
+          publicationDispatch,
+          usage.used,
+        )
       : undefined,
   }
   const readContext = { homeDir: deps.homeDir ?? homedir(), agnesHome: dirname(dataDir), dataDir }

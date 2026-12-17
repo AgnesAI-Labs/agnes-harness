@@ -187,6 +187,10 @@ export interface Host extends HostManagement {
     credential: unknown,
     signal?: AbortSignal,
   ): ReturnType<Assembled['authorizeServiceControl']>
+  /** Deployment-wide invalidation after a durable credential deletion. */
+  refreshMediaCredentials?(): Promise<void>
+  /** Rediscover chat model contributions from the active deployment without applying saved settings. */
+  refreshModelCatalog?(): Promise<void | HostPublicationReport>
   applyModelProfile(next: ResolvedProfile): Promise<void | HostPublicationReport>
   readonly profile: ResolvedProfile
   readonly kernel: Kernel
@@ -199,6 +203,8 @@ export interface Host extends HostManagement {
   /** A person's management of saved task experience paragraphs, on the memory session the editor uses. */
   readonly savedParagraphs: Assembled['savedParagraphs']
   readonly providers: Assembled['providers']
+  /** Per live container, the providers whose package a disable or remove would take from it. */
+  providerCatalogs?(): readonly ReturnType<Assembled['providers']['catalog']>[]
   /** The implementation each seam kind was bound to in this container. */
   seamBindings: Assembled['seamBindings']
   readonly runtimes: Assembled['runtimes']

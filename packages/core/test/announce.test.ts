@@ -13,8 +13,10 @@ import {
 import type { RequestBody } from '@agnes/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Kernel } from '../src/kernel.js'
+import { createLoopContext } from '../src/loop/ports.js'
 import type { SessionImpl } from '../src/step/session.js'
 import { defaultLoops } from '../testkit/loops.js'
+import { fixture as contextFixture } from './helpers/context-pipeline.js'
 import { answerToolDecision } from './helpers/decision.js'
 import { fakeProvider, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
@@ -181,7 +183,12 @@ describe('announced tool calls', () => {
     const announced = seen.filter(({ tx }) => types(tx).includes('assistant/message'))
     expect(announced).toHaveLength(1)
     const { tx, receipt } = announced[0]!
-    expect(types(tx)).toEqual(['assistant/message', 'tool/call', 'x/core/loop-effect'])
+    expect(types(tx)).toEqual([
+      'assistant/message',
+      'tool/call',
+      'x/core/loop-effect',
+      'x/core/loop-invocation',
+    ])
     const [assistant, call, link] = tx.events
     expect(assistant).toMatchObject({ origin: 'model', data: { content: [], stopReason: 'tool_use' } })
     expect(dataOf(assistant!)).not.toHaveProperty('requestSeq')
@@ -189,7 +196,7 @@ describe('announced tool calls', () => {
     const toolUseId = dataOf(call!).toolUseId as string
     expect(link?.data).toEqual({ invocationId: 'pass', toolUseId })
     const assistantSeq = receipt.firstSeq
-    expect(receipt.seqs).toEqual([assistantSeq, assistantSeq + 1, assistantSeq + 2])
+    expect(receipt.seqs).toEqual([assistantSeq, assistantSeq + 1, assistantSeq + 2, assistantSeq + 3])
     expect(tx.opState?.data).toMatchObject({
       latestAssistantSeq: assistantSeq,
       phase: {
@@ -322,6 +329,9 @@ describe('announced tool calls', () => {
       'x/core/loop-effect',
       'tool/call',
       'x/core/loop-effect',
+      'x/core/loop-invocation',
+      'x/core/loop-invocation',
+      'x/core/loop-invocation',
     ])
     const assistantSeq = receipt.firstSeq
     const calls = (await session.scan({ type: 'tool/call', limit: 20 })).map((row) => ({
@@ -366,6 +376,29 @@ describe('announced tool calls', () => {
     expect(messages.slice(-3).map((m) => (m.role === 'tool_result' ? m.toolUseId : m.role))).toEqual(
       calls.map((call) => call.toolUseId),
     )
+  })
+
+  it('links authored tool text to its legacy-layout v2 model header and keeps the read dependencies', async () => {
+    const { session, log } = await contextFixture([textTurn('ready')], {
+      assembly: 'legacy',
+      summary: 'legacy',
+    })
+    await enqueue(session, 'Read the directory.')
+    await session.acceptInput()
+    const ctx = await createLoopContext(session)
+    await ctx.model.complete(await ctx.prepareRequest(), signal())
+    await ctx.tools.execute({ name: 'read', args: {}, invocationId: 'mixed' }, signal(), {
+      announce: { content: [{ type: 'text', text: 'reading' }] },
+    })
+    const [header] = await log.scan({ type: 'request/header', limit: 1 })
+    expect((await log.scan({ type: 'assistant/message', limit: 1 }))[0]?.data).toMatchObject({
+      requestSeq: header!.seq,
+    })
+    expect((await log.scan({ type: 'x/core/loop-effect', order: 'desc', limit: 1 }))[0]?.data).toMatchObject({
+      invocationId: 'mixed',
+      readDeps: expect.any(Array),
+      authEpoch: expect.any(String),
+    })
   })
 
   it('keeps the model text of a call it dispatches and links the request that produced it', async () => {
@@ -1534,7 +1567,7 @@ describe('without announce', () => {
     // Ledger includes request composition, turn ancestry and the atomic turn wait summary.
     // Keep full byte equivalence across all omitted forms and input-ordered results.
     expect(sha256Hex(canonicalJson(omitted as never))).toBe(
-      '979a34f6203a058003abcf91e07fba79dd4fa4b3cc8eaa50e678d666512417b8',
+      'd27876c853f5bd84e35f4a3c2f018c2fe133c779e15679730dad5f0e6242e370',
     )
     expect(await ledger(undefined)).toEqual(omitted)
     expect(await ledger({})).toEqual(omitted)

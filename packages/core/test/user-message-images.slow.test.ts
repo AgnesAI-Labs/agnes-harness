@@ -515,9 +515,13 @@ it('runs a long image conversation and reloads originals through the existing to
   ).rejects.toThrow('cancelled')
 })
 
-it.each([true, false])(
-  'projects confined workspace images into the model request only when vision=%s',
-  async (vision) => {
+it.each([
+  [true, 'image'],
+  [true, 'ref'],
+  [false, 'image'],
+] as const)(
+  'projects confined workspace images into the model request when vision=%s and block=%s',
+  async (vision, form) => {
     const bytes = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAQAAAADsdIMmAAAACHRFWHRtYXJrZXIAME95DiIAAAALSURBVHicY2BABQAAEAABOb2PZQAAAABJRU5ErkJggg==',
       'base64',
@@ -546,7 +550,10 @@ it.each([true, false])(
           const { path } = args as { path: string }
           const pixels = await ctx.fs.read(path)
           if (!ctx.session.imageInput) throw new Error('Missing image preparation port')
-          return ctx.session.imageInput({ bytes: pixels, mimeType: 'image/png', name: path })
+          const result = await ctx.session.imageInput({ bytes: pixels, mimeType: 'image/png', name: path })
+          if (form === 'ref')
+            result.content = result.content.map((b) => (b.type === 'image' ? { type: 'ref', ref: b.ref } : b))
+          return result
         },
       },
       { source: 'test', trust: 'builtin' },

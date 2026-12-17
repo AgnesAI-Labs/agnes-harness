@@ -12,6 +12,7 @@ import type {
   AuxiliaryVisionEffectTerminal,
   AuxiliaryVisionFinishedEffect,
 } from './auxiliary-vision-executor.js'
+import type { SummaryEvidence } from './context-paid-attempt.js'
 import {
   amount,
   bounded,
@@ -97,6 +98,7 @@ const relation = (message: string, effectId?: unknown) =>
 
 /** Identity of one side call. Digests only: no request content is ever written to the ledger. */
 export type SideCallEffectBinding = Readonly<{
+  compaction?: import('./context-paid-attempt.js').PaidBinding
   effectId: string
   sessionKey: string
   lane: string
@@ -112,6 +114,7 @@ export type SideCallEffectBinding = Readonly<{
 
 /** What a side call records for audit beside its identity; it takes no part in identity checks. */
 export type SideCallEffectAudit = Readonly<{
+  requestHashVersion?: 2
   caller?: string
   source?: Readonly<{ turn: number; startSeq: number; endSeq: number; lastAssistantSeq: number }>
   label: string
@@ -146,7 +149,14 @@ function snapshotBinding(purpose: 'media', value: unknown): AuxiliaryVisionEffec
 function snapshotBinding(purpose: 'side-call', value: unknown): SideCallEffectBinding
 function snapshotBinding(purpose: LedgerPurpose, value: unknown) {
   const row: PurposeRow = PURPOSES[purpose]
-  const record = exactOwn(value, row.bindingKeys)
+  const record =
+    purpose === 'side-call'
+      ? ownData(value, row.bindingKeys, ['compaction'])
+      : exactOwn(value, row.bindingKeys)
+  const paid =
+    record?.compaction === undefined ? undefined : exactOwn(record.compaction, ['logicalId', 'segment'])
+  if (record?.compaction !== undefined && (!paid || !bounded(paid.logicalId, 128) || !count(paid.segment)))
+    row.terminal.invalid('invalid compaction effect binding')
   if (
     !record ||
     typeof record.effectId !== 'string' ||
@@ -162,11 +172,13 @@ function snapshotBinding(purpose: LedgerPurpose, value: unknown) {
     )
   )
     row.terminal.invalid(`${row.terminal.noun} binding is invalid`)
-  return Object.freeze(Object.fromEntries(row.bindingKeys.map((key) => [key, record[key]])))
+  const fields = Object.fromEntries(row.bindingKeys.map((key) => [key, record[key]]))
+  if (paid) fields.compaction = Object.freeze({ logicalId: paid.logicalId, segment: paid.segment })
+  return Object.freeze(fields)
 }
 
 function snapshotAudit(value: unknown): SideCallEffectAudit {
-  const record = ownData(value, AUDIT_KEYS, ['caller', 'source'])
+  const record = ownData(value, AUDIT_KEYS, ['caller', 'source', 'requestHashVersion'])
   const source =
     record?.source === undefined
       ? undefined
@@ -174,6 +186,7 @@ function snapshotAudit(value: unknown): SideCallEffectAudit {
   const adapter = record?.adapter === null ? null : exactOwn(record?.adapter, ['id', 'version'])
   if (
     !record ||
+    (record.requestHashVersion !== undefined && record.requestHashVersion !== 2) ||
     (record.source !== undefined &&
       (!source || Object.values(source).some((value) => !count(value) || value < 1))) ||
     (record.caller !== undefined && !bounded(record.caller, 256)) ||
@@ -197,6 +210,7 @@ function snapshotAudit(value: unknown): SideCallEffectAudit {
   )
     SIDE_CALL.terminal.invalid('side-call effect audit is invalid')
   return Object.freeze({
+    ...(record.requestHashVersion === 2 ? { requestHashVersion: 2 as const } : {}),
     ...(record.caller === undefined ? {} : { caller: record.caller as string }),
     ...(source
       ? {
@@ -628,7 +642,7 @@ export type SideCallEffectPort = Readonly<{
    * returns the intent sequence. Throws `E_ENVELOPE` for an invalid binding or audit and
    * `E_RELATION` when the effect id already has a record; nothing is written then.
    */
-  begin(binding: SideCallEffectBinding, audit: SideCallEffectAudit): Promise<Seq>
+  begin(binding: SideCallEffectBinding, audit: SideCallEffectAudit, check?: () => void): Promise<Seq>
   /** The terminal row for a validated terminal; it goes last in the settlement batch. */
   terminalRow(binding: SideCallEffectBinding, terminal: SideCallEffectTerminal): EventInput
   /**
@@ -638,9 +652,9 @@ export type SideCallEffectPort = Readonly<{
    * receipt and throws `E_CLOSED`, so cost and settlement alone are accepted then, once both rows
    * are checked to be this call's own.
    */
-  write(events: EventInput[]): Promise<readonly Seq[]>
+  write(events: EventInput[], evidence?: SummaryEvidence): Promise<readonly Seq[]>
   /** What the ledger holds for an invocation: absent, in flight, or finished with its result. */
-  status(invocationId: string): Promise<SideCallStatus>
+  status(invocationId: string, requestHash?: string): Promise<SideCallStatus>
 }>
 
 /**
@@ -726,7 +740,7 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
   }
 
   return Object.freeze({
-    async begin(value: SideCallEffectBinding, auditValue: SideCallEffectAudit) {
+    async begin(value: SideCallEffectBinding, auditValue: SideCallEffectAudit, check?: () => void) {
       const binding = snapshotBinding('side-call', value)
       const audit = snapshotAudit(auditValue)
       if (!belongs(session, binding)) fail('side-call effect does not belong to this session lane')
@@ -734,7 +748,10 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
       return session.locked(async () => {
         if (entries.has(binding.effectId))
           throw relation('side-call effect already has a durable record', binding.effectId)
-        const committed = await session.append(intentEvents(session, 'side-call', binding, audit))
+        const events = intentEvents(session, 'side-call', binding, audit)
+        const committed = check
+          ? await session.d.log.append(events, { commitCheck: check })
+          : await session.append(events)
         const intentSeq = committed.seqs[0]
         if (intentSeq === undefined) throw relation('side-call intent sequence is missing', binding.effectId)
         const durable = Object.freeze({ binding, audit, bindingHash: bindingHashOf(binding) })
@@ -748,7 +765,7 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
       const terminal = snapshotTerminal('side-call', terminalValue, binding.model, fail)
       return terminalEvent(session, 'side-call', binding, terminal)
     },
-    async write(events: EventInput[]) {
+    async write(events: EventInput[], evidence?: SummaryEvidence) {
       const entries = await index()
       return session.locked(async () => {
         const settlements = events.filter((row) => row.type === SETTLED_EVENT)
@@ -777,14 +794,16 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
             fail('side-call settlement does not belong to its call')
         } else
           checkSideCallSettlement(events, { ...known.binding, caller: known.audit.caller }, known.bindingHash)
-        const committed = await session.append(events)
+        if (evidence && !known.binding.compaction) fail('compaction usage requires a paid effect binding')
+        const usage = receipt ? [] : (evidence?.reconciliation(session, known.binding.effectId) ?? [])
+        const committed = await session.append([...events, ...usage])
         entry.settledSeq = committed.seqs[1]
         entry.terminalSeq = committed.seqs[2]
         own.delete(effectId as string)
         return committed.seqs
       })
     },
-    async status(invocationId: string): Promise<SideCallStatus> {
+    async status(invocationId: string, requestHash?: string): Promise<SideCallStatus> {
       const effectId = sideCallEffectId(invocationId)
       const entries = await index()
       const pending = entries.get(effectId)
@@ -793,6 +812,10 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
       if (!entry) return Object.freeze({ status: 'absent', invocationId })
       const known = await durable(entry, effectId)
       if (inFlight(entry)) return Object.freeze({ status: 'in-flight', invocationId })
+      if (requestHash !== undefined && known.binding.auditBindingHash !== requestHash)
+        throw new CoreError('E_RELATION', 'Side call invocation id was used for another request', {
+          reason: 'invocation-reused',
+        })
       return Object.freeze({
         status: 'finished',
         invocationId,

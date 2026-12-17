@@ -11,6 +11,11 @@ export type ValidatedRequestMedia = Readonly<{
   selected: readonly RequestMediaManifestEntry[]
 }>
 
+/** Digest of the encoded pixels on the wire. Artifact identity always uses sha256. */
+export function deliveryDigest(entry: Pick<RequestMediaManifestEntry, 'sha256' | 'deliverySha256'>) {
+  return entry.deliverySha256 ?? entry.sha256
+}
+
 const invalid = (
   path: string,
   message: string,

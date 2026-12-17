@@ -24,6 +24,7 @@ import { RemoveConnection } from '../src/pages/channel-remove.js'
 import type { ChannelGroup, ManagedInstance } from '../src/pages/channel-types.js'
 import type { HomePageData } from '../src/pages/host.js'
 import type { PluginView } from '../src/pages/plugins/admin-view.js'
+import { compareSemver, resolveCommunityInstallState } from '../src/pages/plugins/community-install-state.js'
 import { ExternalOperationResult } from '../src/pages/plugins/external-operation-result.js'
 import { MarketTab } from '../src/pages/plugins/market-tab.js'
 import { pluginsPageCatalog } from '../src/pages/plugins/page-locale.js'
@@ -2399,4 +2400,458 @@ it('binds market wheel scroll motion even when the catalog transitions from load
     await act(async () => root.unmount())
     scrollport.remove()
   }
+})
+
+describe('community plugin install and update hints', () => {
+  it('compares strict SemVer 2.0 versions and rejects invalid strings', () => {
+    expect(compareSemver('1.0.0', '1.0.0')).toBe(0)
+    expect(compareSemver('2.0.0', '1.9.9')).toBe(1)
+    expect(compareSemver('1.10.0', '1.2.0')).toBe(1)
+    expect(compareSemver('1.0.1', '1.0.2')).toBe(-1)
+    expect(compareSemver('1.0.0', '1.0.0-rc.1')).toBe(1)
+    expect(compareSemver('1.0.0-alpha', '1.0.0')).toBe(-1)
+    expect(compareSemver('1.0.0-alpha.2', '1.0.0-alpha.10')).toBe(-1)
+    expect(compareSemver('1.0.0-1', '1.0.0-alpha')).toBe(-1)
+    expect(compareSemver('1.0.0-alpha', '1.0.0-alpha.1')).toBe(-1)
+    expect(compareSemver('1.0.0-alpha.beta', '1.0.0-beta')).toBe(-1)
+    expect(compareSemver('1.0.0+build.1', '1.0.0+build.2')).toBe(0)
+    expect(compareSemver('1.0.0-alpha+001', '1.0.0-alpha+002')).toBe(0)
+    for (const invalid of [
+      'v1.0.0',
+      '01.0.0',
+      '1.02.0',
+      '1.0.03',
+      '1.0.0-01',
+      '1.0',
+      '1.0.0-',
+      '1.0.0+',
+      '1.0.0-alpha..1',
+      ' 1.0.0',
+      'not-a-version',
+    ]) {
+      expect(compareSemver(invalid, '1.0.0'), invalid).toBeNull()
+      expect(compareSemver('1.0.0', invalid), invalid).toBeNull()
+    }
+  })
+
+  it('shows installed and update hints on community cards and version-aware check actions in the drawer', async () => {
+    const pin = (ch: string) => ch.repeat(40)
+    const gitSource = (repo: string, ch: string) => ({
+      type: 'git' as const,
+      ref: `git:https://github.com/${repo}.git#${pin(ch)}`,
+    })
+    const installedEntry = (
+      id: string,
+      version: string,
+      overrides: Partial<PackageInstalledDescriptor> = {},
+    ): PackageInstalledDescriptor => ({
+      id,
+      version,
+      source: gitSource(id, '1'),
+      integrity: `sha256-${'a'.repeat(64)}`,
+      trusted: true,
+      desired: 'enabled',
+      actual: 'running',
+      contributions: [],
+      blockers: [],
+      ...overrides,
+    })
+
+    const community: NonNullable<PackageCatalogPage['communityIndex']> = {
+      state: 'ready',
+      error: null,
+      totalReported: 7,
+      lastSuccessAt: '2026-04-01T00:00:00Z',
+      nextAttemptAt: null,
+      items: [
+        {
+          id: 'acme/uninstalled',
+          name: 'acme/uninstalled',
+          fullName: 'acme/uninstalled',
+          description: 'Uninstalled plugin',
+          author: 'Acme',
+          versions: [
+            {
+              version: '1.2.0',
+              source: gitSource('acme/uninstalled', 'a'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+          ],
+        },
+        {
+          id: 'acme/same-version',
+          name: 'acme/same-version',
+          fullName: 'acme/same-version',
+          description: 'Up-to-date plugin',
+          author: 'Acme',
+          versions: [
+            {
+              version: '1.2.0',
+              source: gitSource('acme/same-version', 'b'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+          ],
+        },
+        {
+          id: 'acme/updatable',
+          name: 'acme/updatable',
+          fullName: 'acme/updatable',
+          description: 'Updatable plugin',
+          author: 'Acme',
+          versions: [
+            {
+              version: '2.0.0',
+              source: gitSource('acme/updatable', 'c'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+            {
+              version: '1.5.0',
+              source: gitSource('acme/updatable', 'd'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+            {
+              version: '1.0.0',
+              source: gitSource('acme/updatable', 'e'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+          ],
+        },
+        {
+          id: 'acme/newer-local',
+          name: 'acme/newer-local',
+          fullName: 'acme/newer-local',
+          description: 'Installed newer than market',
+          author: 'Acme',
+          versions: [
+            {
+              version: '1.1.0',
+              source: gitSource('acme/newer-local', 'f'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+          ],
+        },
+        {
+          id: 'acme/incompatible-update',
+          name: 'acme/incompatible-update',
+          fullName: 'acme/incompatible-update',
+          description: 'Incompatible newer release',
+          author: 'Acme',
+          versions: [
+            {
+              version: '3.0.0',
+              source: gitSource('acme/incompatible-update', '2'),
+              compatibility: { kind: 'incompatible', range: '^9.0.0' },
+            },
+          ],
+        },
+        {
+          id: 'acme/bundled-same-id',
+          name: 'acme/bundled-same-id',
+          fullName: 'acme/bundled-same-id',
+          description: 'Bundled plugin with matching id',
+          author: 'Acme',
+          versions: [
+            {
+              version: '2.0.0',
+              source: gitSource('acme/bundled-same-id', '3'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+          ],
+        },
+        {
+          id: 'acme/local-file-same-id',
+          name: 'acme/local-file-same-id',
+          fullName: 'acme/local-file-same-id',
+          description: 'Local file plugin with matching id',
+          author: 'Acme',
+          versions: [
+            {
+              version: '2.0.0',
+              source: gitSource('acme/local-file-same-id', '4'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+          ],
+        },
+      ],
+    }
+
+    const installed: PackageInstalledDescriptor[] = [
+      installedEntry('acme/same-version', '1.2.0'),
+      installedEntry('acme/updatable', '1.5.0'),
+      installedEntry('acme/newer-local', '2.0.0'),
+      installedEntry('acme/incompatible-update', '1.0.0'),
+      installedEntry('acme/bundled-same-id', '1.0.0', {
+        source: { type: 'file', ref: 'file:./bundled-plugins/acme-bundled' },
+        presentation: { origin: 'official', rows: [] },
+      }),
+      installedEntry('acme/local-file-same-id', '1.0.0', {
+        source: { type: 'file', ref: 'file:./local/acme-local' },
+      }),
+    ]
+
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('No external fetch expected'))
+    const inspect = vi.fn()
+    const t = (key: string, vars?: Readonly<Record<string, string | number>>) =>
+      vars ? `${key} ${JSON.stringify(vars)}` : key
+    const view = {
+      state: {
+        community,
+        communityVersion: 3,
+        catalog: [],
+        installed,
+        loading: false,
+      },
+      api: { catalog: vi.fn(async () => ({ items: [], nextCursor: null, community })) },
+      refreshCommunity: vi.fn(async () => {}),
+      tab: 'discover',
+      query: '',
+      queryRaw: '',
+      kind: '',
+      t,
+      purposeText: t,
+      render: () => {},
+      can: () => true,
+      canEffect: () => true,
+      inspecting: () => false,
+      inspectFailure: () => undefined,
+      primaryAction: () => ({ disabled: false, run: () => undefined }),
+      loadCatalog: vi.fn(async () => {}),
+      inspect,
+    } as unknown as PluginView
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    let notifyTail: ((isIntersecting: boolean) => void) | undefined
+    const cardByTitle = (name: string) =>
+      [...host.querySelectorAll<HTMLElement>('[data-testid="community-card"]')].find((card) =>
+        card.textContent?.includes(name),
+      )!
+    const details = () => document.querySelector('[data-testid="community-details"]')
+    const drawerActionButton = () =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] .community-market-actions button')][0]
+    const closeDrawer = async () => {
+      await act(async () =>
+        document.querySelector<HTMLButtonElement>('[aria-label="community.close"]')?.click(),
+      )
+      await vi.waitFor(() => expect(details()).toBeNull())
+    }
+    const selectDrawerVersion = async (version: string) => {
+      const picker = details()!.querySelector('[data-testid="community-version-picker"]')!
+      await act(async () => {
+        picker.querySelector('input')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      })
+      const option = [...details()!.querySelectorAll<HTMLElement>('.ant-select-item-option')].find(
+        (entry) => entry.textContent === version,
+      )!
+      await act(async () => option.click())
+    }
+
+    try {
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(private readonly callback: IntersectionObserverCallback) {}
+          observe(target: Element) {
+            if (!target.matches('.plugins-page-gallery-tail')) return
+            notifyTail = (isIntersecting) =>
+              this.callback(
+                [{ target, isIntersecting } as IntersectionObserverEntry],
+                this as unknown as IntersectionObserver,
+              )
+          }
+          disconnect() {
+            notifyTail = undefined
+          }
+        },
+      )
+      flushSync(() => root.render(createElement(MarketTab, { view, t })))
+      await vi.waitFor(() => expect(notifyTail).toBeDefined())
+      await act(async () => notifyTail?.(true))
+      expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(7)
+
+      const uninstalledCard = cardByTitle('acme/uninstalled')
+      expect(uninstalledCard.textContent).toContain('1.2.0')
+      expect(uninstalledCard.textContent).not.toContain('community.installed')
+      expect(uninstalledCard.textContent).not.toContain('community.updateAvailable')
+      const uninstalledBtn = uninstalledCard.querySelector<HTMLButtonElement>(
+        '[data-testid="community-view"]',
+      )!
+      expect(uninstalledBtn.textContent).toBe('community.view')
+      await act(async () => uninstalledBtn.click())
+      await vi.waitFor(() => expect(details()).not.toBeNull())
+      expect(details()?.textContent).not.toContain('community.installedVersion')
+      const uninstalledAction = drawerActionButton()!
+      expect(uninstalledAction.textContent).toBe('community.check')
+      expect(uninstalledAction.disabled).toBe(false)
+      await act(async () => uninstalledAction.click())
+      expect(inspect).toHaveBeenCalledTimes(1)
+      expect(inspect.mock.calls[0]).toHaveLength(3)
+      expect(inspect).toHaveBeenLastCalledWith(
+        gitSource('acme/uninstalled', 'a'),
+        'install',
+        uninstalledAction,
+      )
+
+      const sameCard = cardByTitle('acme/same-version')
+      expect(sameCard.textContent).toContain('community.installed')
+      expect(sameCard.textContent).toContain('1.2.0')
+      expect(sameCard.querySelector('[data-testid="community-view"]')?.textContent).toBe('community.view')
+      await act(async () =>
+        sameCard.querySelector<HTMLButtonElement>('[data-testid="community-view"]')!.click(),
+      )
+      await vi.waitFor(() => expect(details()).not.toBeNull())
+      expect(details()?.textContent).toContain('community.installedVersion')
+      expect(details()?.textContent).toContain('1.2.0')
+      const sameAction = drawerActionButton()!
+      expect(sameAction.textContent).toBe('community.installedCurrent')
+      expect(sameAction.disabled).toBe(true)
+      await act(async () => sameAction.click())
+      expect(inspect).toHaveBeenCalledTimes(1)
+      await closeDrawer()
+
+      const updatableCard = cardByTitle('acme/updatable')
+      expect(updatableCard.textContent).toContain('community.updateAvailable {"version":"2.0.0"}')
+      expect(updatableCard.querySelector('[data-testid="community-view"]')?.textContent).toBe(
+        'community.update',
+      )
+      await act(async () =>
+        updatableCard.querySelector<HTMLButtonElement>('[data-testid="community-view"]')!.click(),
+      )
+      await vi.waitFor(() => expect(details()).not.toBeNull())
+      expect(details()?.textContent).toContain('community.installedVersion')
+      expect(details()?.textContent).toContain('1.5.0')
+      expect(drawerActionButton()?.textContent).toBe('community.checkUpdate')
+      expect(drawerActionButton()?.disabled).toBe(false)
+      await selectDrawerVersion('1.5.0')
+      expect(drawerActionButton()?.textContent).toBe('community.installedCurrent')
+      expect(drawerActionButton()?.disabled).toBe(true)
+      await selectDrawerVersion('1.0.0')
+      expect(drawerActionButton()?.textContent).toBe('community.check')
+      expect(drawerActionButton()?.disabled).toBe(false)
+      expect(fetcher).not.toHaveBeenCalled()
+      expect(inspect).toHaveBeenCalledTimes(1)
+      const downgradeAction = drawerActionButton()!
+      await act(async () => downgradeAction.click())
+      expect(inspect).toHaveBeenCalledTimes(2)
+      expect(inspect).toHaveBeenLastCalledWith(
+        gitSource('acme/updatable', 'e'),
+        'update',
+        downgradeAction,
+        'acme/updatable',
+      )
+      await act(async () =>
+        updatableCard.querySelector<HTMLButtonElement>('[data-testid="community-view"]')!.click(),
+      )
+      await vi.waitFor(() => expect(details()).not.toBeNull())
+      await selectDrawerVersion('2.0.0')
+      const upgradeAction = drawerActionButton()!
+      expect(upgradeAction.textContent).toBe('community.checkUpdate')
+      await act(async () => upgradeAction.click())
+      expect(inspect).toHaveBeenCalledTimes(3)
+      expect(inspect).toHaveBeenLastCalledWith(
+        gitSource('acme/updatable', 'c'),
+        'update',
+        upgradeAction,
+        'acme/updatable',
+      )
+
+      const newerCard = cardByTitle('acme/newer-local')
+      expect(newerCard.textContent).toContain('community.installed')
+      expect(newerCard.textContent).not.toContain('community.updateAvailable')
+      expect(newerCard.textContent).not.toContain('community.updateIncompatible')
+      expect(newerCard.querySelector('[data-testid="community-view"]')?.textContent).toBe('community.view')
+
+      const incompatCard = cardByTitle('acme/incompatible-update')
+      expect(incompatCard.textContent).toContain('community.updateIncompatible')
+      expect(incompatCard.textContent).not.toContain('community.updateAvailable')
+      expect(incompatCard.querySelector('[data-testid="community-view"]')?.textContent).toBe('community.view')
+
+      for (const [id, pinChar] of [
+        ['acme/bundled-same-id', '3'],
+        ['acme/local-file-same-id', '4'],
+      ] as const) {
+        const card = cardByTitle(id)
+        expect(card.textContent).toContain('community.installed')
+        expect(card.textContent).not.toContain('community.updateAvailable')
+        expect(card.textContent).not.toContain('community.updateIncompatible')
+        expect(card.querySelector('[data-testid="community-view"]')?.textContent).toBe('community.view')
+        await act(async () =>
+          card.querySelector<HTMLButtonElement>('[data-testid="community-view"]')!.click(),
+        )
+        await vi.waitFor(() => expect(details()).not.toBeNull())
+        expect(details()?.textContent).toContain('community.installedVersion')
+        expect(details()?.textContent).toContain('1.0.0')
+        const action = drawerActionButton()!
+        expect(action.textContent).toBe('community.check')
+        expect(action.disabled).toBe(false)
+        await act(async () => action.click())
+        expect(inspect.mock.calls.at(-1)).toHaveLength(3)
+        expect(inspect).toHaveBeenLastCalledWith(gitSource(id, pinChar), 'install', action)
+      }
+
+      expect(fetcher).not.toHaveBeenCalled()
+    } finally {
+      flushSync(() => root.unmount())
+      vi.unstubAllGlobals()
+      fetcher.mockRestore()
+    }
+  })
+
+  it('handles offline compatibility fallback, unpinned commits, and local source types', () => {
+    const installedBase: PackageInstalledDescriptor = {
+      id: 'acme/edge',
+      version: '1.0.0',
+      source: { type: 'git', ref: `git:https://github.com/acme/edge.git#${'1'.repeat(40)}` },
+      integrity: `sha256-${'a'.repeat(64)}`,
+      trusted: true,
+      desired: 'enabled',
+      actual: 'running',
+      contributions: [],
+      blockers: [],
+    }
+    const incompatibleRow = {
+      id: 'acme/edge',
+      name: 'acme/edge',
+      fullName: 'acme/edge',
+      description: 'Edge test',
+      author: 'Acme',
+      versions: [
+        {
+          version: '2.0.0',
+          source: { type: 'git' as const, ref: `git:https://github.com/acme/edge.git#${'2'.repeat(40)}` },
+          compatibility: { kind: 'incompatible' as const, range: '^9.0.0' },
+        },
+      ],
+    }
+
+    expect(
+      resolveCommunityInstallState(incompatibleRow, installedBase, { compatibilityKnown: false }),
+    ).toMatchObject({ kind: 'update-available', latestVersion: '2.0.0', incompatible: false })
+
+    expect(
+      resolveCommunityInstallState(
+        {
+          ...incompatibleRow,
+          versions: [
+            { version: '2.0.0', source: { type: 'git', ref: 'git:https://github.com/acme/edge.git#main' } },
+          ],
+        },
+        installedBase,
+      ),
+    ).toMatchObject({ kind: 'up-to-date', latestVersion: '2.0.0' })
+
+    expect(resolveCommunityInstallState({ ...incompatibleRow, versions: [] }, installedBase)).toMatchObject({
+      kind: 'up-to-date',
+      latestVersion: '1.0.0',
+    })
+
+    for (const type of ['local', 'workspace', 'path'] as const) {
+      expect(
+        resolveCommunityInstallState(incompatibleRow, {
+          ...installedBase,
+          source: { type, ref: `${type}:./edge` },
+        }),
+      ).toMatchObject({ kind: 'managed-elsewhere' })
+    }
+  })
 })

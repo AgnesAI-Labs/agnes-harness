@@ -49,6 +49,8 @@ export function modelRuntime(initial: ModelSnapshot, onDisposeError: (error: unk
     },
     infer: (request, options) => {
       const snapshot = current()
+      if (options.beforePhysicalSend && !snapshot.provider.physicalSendGate)
+        throw new Error('model provider lacks a physical send gate')
       return (async function* () {
         const release = use(snapshot)
         try {
@@ -68,6 +70,24 @@ export function modelRuntime(initial: ModelSnapshot, onDisposeError: (error: unk
       }
     },
   }
+  // A pinned v1 provider can lack either capability. A wrapper function would advertise it.
+  Object.defineProperties(provider, {
+    physicalSendGate: { enumerable: true, get: () => current().provider.physicalSendGate },
+    localBounds: {
+      enumerable: true,
+      get() {
+        const pinned = current().provider
+        return pinned.localBounds?.bind(pinned)
+      },
+    },
+    catalogPricing: {
+      enumerable: true,
+      get() {
+        const pinned = current().provider
+        return pinned.catalogPricing?.bind(pinned)
+      },
+    },
+  })
   return {
     provider,
     contractForModel: ((target) => current().contractForModel(target)) as ModelSnapshot['contractForModel'],

@@ -129,16 +129,29 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
 
   it('drills through 图像与视频 > 图像模型/视频模型 > 添加与账户详情 with auto-fetch and separate saves', async () => {
     document.documentElement.lang = 'zh-CN'
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        Response.json({
-          revision: 1,
-          slots: {},
-          canSave: true,
-        }),
-      ),
-    )
+    const target = { route: 'account-image', model: 'gpt-image-2' }
+    const writes: unknown[] = []
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/context'))
+        return Response.json({
+          profile: 'local-dev',
+          clientId: 'web-client',
+          permissions: ['packages.read', 'packages.activate'],
+          readOnly: false,
+          authScope: 'auth.test-scope',
+          features: [],
+        })
+      if (init?.method === 'POST') {
+        writes.push(JSON.parse(String(init.body)))
+        if (writes.length === 1)
+          return Response.json({ error: { data: { code: 'CONFIG_APPLY_PENDING' } } }, { status: 503 })
+      }
+      return Response.json({
+        revision: writes.length + 1,
+        slots: writes.length ? {} : { image: target },
+        canSave: true,
+      })
+    })
 
     const savedInputs: unknown[] = []
     const client: SideModelsClient = {
@@ -204,6 +217,23 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
     })
     expect(host.querySelector('[data-testid="media-section-image"]')).toBeTruthy()
     expect(host.textContent).toContain('图像模型')
+
+    const select = host.querySelector<HTMLSelectElement>('[data-testid="media-slot-image"]')
+    if (!select) throw new Error('missing image selector')
+    expect(select.disabled).toBe(false)
+    await act(async () => {
+      select.value = ''
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(host.textContent).toContain('已保存，尚未生效')
+    const retry = [...host.querySelectorAll('button')].find((b) => b.textContent === '重试应用')
+    expect(retry).toBeDefined()
+    await act(async () => retry?.click())
+    expect(writes).toEqual([
+      { revision: 1, slots: {} },
+      { revision: 2, slots: {} },
+    ])
+    expect(host.textContent).not.toContain('已保存，尚未生效')
 
     // Drill Level 2 -> Level 3 (图像与视频 > 图像模型 > 添加图像模型).
     await act(async () => {
@@ -369,6 +399,17 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
     expect(baseUrlInput.value).toBe('https://b.example/v1')
     expect(window.location.search).toContain('settings=media/video-models/video-account')
     expect(window.location.search).toContain('account=video-b')
+    const chip = () => host.querySelector<HTMLButtonElement>('.agnes-settings-chip button')
+    await act(async () => chip()?.click())
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('agnes-video-2.5-flash')
+    expect(chip()).not.toBeNull()
+    const confirm = [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      (button) => button.textContent === '确认移除',
+    )
+    expect(confirm).toBeDefined()
+    await act(async () => confirm?.click())
+    expect(chip()).toBeNull()
+    expect(client.save).not.toHaveBeenCalled()
 
     // Missing account ID shows the empty fallback rather than silently loading another account.
     await act(async () => {

@@ -3,6 +3,7 @@ import {
   Disclosure,
   Field,
   MetaText,
+  ModelFieldSelect,
   PushPage,
   Segmented,
   SessionPicker,
@@ -14,7 +15,7 @@ import {
   StateSwitch,
   StatusMessage,
 } from '@agnes/web-ui'
-import { useState } from 'react'
+import { useEffect, useReducer } from 'react'
 import {
   folderName,
   type ScheduleChoices,
@@ -255,6 +256,27 @@ const savedOnly = (value: string, known: readonly { key: string }[]): boolean =>
 /** The push page that holds the schedule editor: `schedule-new`, or `schedule-<id>` for one task. */
 export const schedulePageId = (id: string | undefined) => (id ? `schedule-${id}` : 'schedule-new')
 
+function SchedulePreview({ draft, ux, zoned }: { draft: ScheduleDraft; ux: Text; zoned: boolean }) {
+  const [, refresh] = useReducer((tick: number) => tick + 1, 0)
+  const now = Date.now()
+  const next = nextRun(selectorOf(draft), now)
+  // Refresh when the displayed minute changes, even for intervals such as 90 seconds.
+  const clock = draft.frequency === 'every' && next !== undefined ? next : now
+  useEffect(() => {
+    const timer = setTimeout(refresh, 60_000 - (clock % 60_000))
+    return () => clearTimeout(timer)
+  }, [clock])
+  return (
+    <MetaText data-testid="schedules-preview">
+      {next !== undefined
+        ? ux('preview', { when: when(next, ux, now) })
+        : zoned
+          ? ux('previewZone', { zone: draft.zone })
+          : ''}
+    </MetaText>
+  )
+}
+
 /**
  * New or edit scheduled task: a page opened inside Automation (「‹ Back」, breadcrumb, a link of its own),
  * the form in the page and its two actions at the end.
@@ -288,7 +310,6 @@ export function ScheduleEditor({
   onCancel(): void
   onSubmit(): void
 }) {
-  const [now] = useState(() => Date.now())
   const set = <K extends keyof ScheduleDraft>(key: K, value: ScheduleDraft[K]) =>
     onDraft({
       ...draft,
@@ -322,7 +343,6 @@ export function ScheduleEditor({
     (draft.frequency !== 'every' || everySeconds(draft) >= MIN_EVERY_SECONDS) &&
     (draft.frequency !== 'once' || draft.at !== '') &&
     (draft.frequency !== 'cron' || draft.cron.trim() !== '')
-  const next = nextRun(selectorOf(draft), now)
   const zoned = draft.frequency === 'daily' || draft.frequency === 'weekly' || draft.frequency === 'cron'
   const agents = choices.modes.filter((item) => item.businessAgent)
   const loops = choices.modes.filter((item) => !item.businessAgent)
@@ -468,13 +488,7 @@ export function ScheduleEditor({
               />
             </Field>
           )}
-          <MetaText data-testid="schedules-preview">
-            {next !== undefined
-              ? ux('preview', { when: when(next, ux, now) })
-              : zoned
-                ? ux('previewZone', { zone: draft.zone })
-                : ''}
-          </MetaText>
+          <SchedulePreview draft={draft} ux={ux} zoned={zoned} />
           {draft.target === 'new-session' ? (
             <Field label={ux('workspace')} error={usable.length === 0 ? ux('workspaceNone') : undefined}>
               <SettingsPickerSelect
@@ -621,7 +635,7 @@ export function ScheduleEditor({
               )}
               {(choices.models.length > 0 || model !== '') && (
                 <Field label={ux('model')} hint={agent ? ux('agentSelection') : undefined}>
-                  <SettingsPickerSelect
+                  <ModelFieldSelect
                     data-testid="schedules-model"
                     label={ux('model')}
                     disabled={busy || agent}
@@ -637,11 +651,11 @@ export function ScheduleEditor({
                       </option>
                     ) : null}
                     {choices.models.map((item) => (
-                      <option key={item.key} value={item.key}>
+                      <option data-model-id={item.model} key={item.key} value={item.key}>
                         {item.label}
                       </option>
                     ))}
-                  </SettingsPickerSelect>
+                  </ModelFieldSelect>
                 </Field>
               )}
             </>

@@ -94,6 +94,7 @@ export const SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
     'migrate',
   ],
   skills: ['list', 'refresh', 'trust'],
+  stats: ['cache', 'deviation'],
   triggers: ['list', 'add', 'edit', 'remove', 'test', 'configure'],
 }
 

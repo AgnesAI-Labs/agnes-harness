@@ -681,7 +681,12 @@ it('reports an unavailable catalog as one line with retry, and leaves read-only 
   )
   await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="loadable-retry"]')?.click())
   expect(host.querySelector('[data-testid="loadable-error"]')).toBeNull()
-  expect(host.querySelectorAll('.ant-select-disabled').length).toBeGreaterThanOrEqual(2)
+  expect(host.querySelector('[data-testid="session-default-adapter"] input:disabled')).not.toBeNull()
+  expect(
+    host
+      .querySelector('[data-testid="session-default-model"]')
+      ?.nextElementSibling?.matches('button:disabled'),
+  ).toBe(true)
 })
 
 it('lists the other provider slots as rows that state what is in effect, the rarer ones in a subpage', async () => {

@@ -102,6 +102,11 @@ export function ResourcesTab({
   // The controller's first read has finished: a link to one resource can be followed from here.
   const [loadedScope, setLoadedScope] = useState<typeof scope.current>()
   const loaded = loadedScope === scope.current
+  // Adding an MCP server needs only a finished read of this tab's list, which connects the API
+  // client. A new package revision re-syncs that list in the background; withdrawing the add
+  // controls meanwhile would silently drop a click on them.
+  const creatable = loadedScope?.tab === tab && loadedScope.workspaceId === workspaceId
+  const createDisabled = !creatable || !canSave
   usePageProgress(active && !loaded && !failed)
   useEffect(() => {
     let alive = true
@@ -262,7 +267,7 @@ export function ResourcesTab({
             htmlType="button"
             appearance="primary"
             data-testid="mcp-create"
-            disabled={!loaded || !canSave}
+            disabled={createDisabled}
             icon={<Icon name="plus" />}
           >
             {t('mcp.add')}
@@ -281,7 +286,7 @@ export function ResourcesTab({
                 data-testid="mcp-actions"
                 appearance="primary"
                 icon={<Icon name="plus" />}
-                disabled={!loaded || !canSave}
+                disabled={createDisabled}
                 className="plugins-page-primary"
               >
                 {actionText('tools')}
@@ -292,19 +297,15 @@ export function ResourcesTab({
                 id: 'tool',
                 label: actionText('addTool'),
                 testId: 'mcp-add-service-action',
-                onSelect: () => {
-                  if (hasNativeRaf()) requestAnimationFrame(() => create.current?.click())
-                  else create.current?.click()
-                },
+                disabled: createDisabled,
+                onSelect: () => create.current?.click(),
               },
               {
                 id: 'preset',
                 label: actionText('preset'),
                 testId: 'mcp-add-preset-action',
-                onSelect: () => {
-                  if (hasNativeRaf()) requestAnimationFrame(() => mounted.current?.openMcpPreset())
-                  else mounted.current?.openMcpPreset()
-                },
+                disabled: createDisabled,
+                onSelect: () => mounted.current?.openMcpPreset(),
               },
             ]}
           />,

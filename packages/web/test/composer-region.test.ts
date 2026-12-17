@@ -6,6 +6,7 @@ import { setDisclosureOpen } from '@agnes/web-ui'
 import type { ComposerView, ModelPickerProps } from '@agnes/web-units'
 import { act, createElement, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as frameContext from '../src/backends/frame-context.js'
 import { COMPOSER_SLOT } from '../src/region-slots.js'
 import { fakeVoice } from './helpers/fake-voice.js'
 import { mountRenderedIndex, resetWebDom } from './web-dom-fixture.js'
@@ -66,6 +67,26 @@ describe('rendered composer region', () => {
     else Reflect.deleteProperty(URL, 'createObjectURL')
     if (originalRevokeObjectURL) Object.defineProperty(URL, 'revokeObjectURL', originalRevokeObjectURL)
     else Reflect.deleteProperty(URL, 'revokeObjectURL')
+  })
+
+  it('renders temporary side answers as text and dismisses them without submitting a turn', async () => {
+    const close = vi.fn(),
+      submit = vi.fn()
+    runtime = await mountRenderedIndex({ composer: { onSideQuestionClose: close, onSubmit: submit } })
+    const side = { busy: false, question: 'Aside only', answer: { text: '<img src=x> private', model: 'm' } }
+    runtime.composer?.render({ ...readyView, side })
+    await vi.waitFor(
+      () =>
+        expect(document.querySelector('[data-agnes-side-question]')?.textContent).toContain(side.answer.text),
+      slotRender,
+    )
+    const card = required(document.querySelector<HTMLElement>('[data-agnes-side-question]'))
+    expect(card.querySelector('img')).toBeNull()
+    required(card.querySelector<HTMLButtonElement>('button')).click()
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(submit).not.toHaveBeenCalled()
+    runtime.composer?.render(readyView)
+    await vi.waitFor(() => expect(card.isConnected).toBe(false))
   })
 
   it('renders the complete composer through its public handle and keeps native keyboard submit', async () => {
@@ -512,6 +533,30 @@ describe('rendered composer region', () => {
     expect(voice.toggleDictation).toHaveBeenCalledTimes(1)
     document.querySelector<HTMLButtonElement>('[data-testid="voice-wave"]')?.click()
     expect(voice.toggleConversation).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits dictation and voice chat in cloud drafts and sessions even with a ready voice port', async () => {
+    const frame = vi.spyOn(frameContext, 'backendFrame').mockReturnValue({
+      parentOrigin: location.origin,
+      remote: 'https://cloud.test',
+    })
+    const { voice } = fakeVoice()
+    runtime = await mountRenderedIndex({ voice })
+    for (const hasSession of [false, true]) {
+      runtime.composer?.render({ ...readyView, hasSession })
+      expect(document.querySelector('#send')).toBeTruthy()
+      expect(document.querySelector('[data-testid="voice-mic"]')).toBeNull()
+      expect(document.querySelector('[data-testid="voice-wave"]')).toBeNull()
+    }
+    expect(voice.bindComposer).not.toHaveBeenCalled()
+
+    await runtime.dispose()
+    resetWebDom()
+    frame.mockRestore()
+    runtime = await mountRenderedIndex({ voice: fakeVoice().voice })
+    runtime.composer?.render(readyView)
+    expect(document.querySelector('[data-testid="voice-mic"]')).toBeTruthy()
+    expect(document.querySelector('[data-testid="voice-wave"]')).toBeTruthy()
   })
 
   it('binds the composer so voice text lands in the draft and a session opens on demand', async () => {

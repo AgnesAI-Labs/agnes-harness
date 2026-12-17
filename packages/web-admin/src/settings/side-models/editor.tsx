@@ -9,6 +9,7 @@ import {
   useUiText,
 } from '@agnes/web-ui'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { ModelRemovalDialog } from '../model-removal-dialog.js'
 import { SIDE_MODELS_NAMESPACE, sideModelsCatalog } from '../side-models-locale.js'
 import {
   type AdapterPreset,
@@ -63,6 +64,8 @@ export function SideModelEditor(props: SideModelEditorProps) {
   const [creating, setCreating] = useState(false)
   const [newLabel, setNewLabel] = useState('')
   const [newValue, setNewValue] = useState('')
+  const [removalKey, setRemovalKey] = useState<string>()
+  const removal = draft.models.find((row) => row.key === removalKey)
   const patchModel = (index: number, next: Partial<ModelDraft>) =>
     props.onModels((models) => models.map((row, at) => (at === index ? { ...row, ...next } : row)))
   const patchRole = (role: NonNullable<ModelDraft['audioRole']>, next: Partial<ModelDraft>) =>
@@ -390,7 +393,7 @@ export function SideModelEditor(props: SideModelEditorProps) {
                     className="side-editor-link"
                     data-testid={`side-model-row-remove-${index}`}
                     disabled={busy}
-                    onClick={() => props.onModels((models) => models.filter((_, at) => at !== index))}
+                    onClick={() => setRemovalKey(row.key)}
                   >
                     {t('side.modelRemove')}
                   </Button>
@@ -409,6 +412,17 @@ export function SideModelEditor(props: SideModelEditorProps) {
             </Button>
           </div>
         </SettingsSection>
+      )}
+      {removal && (
+        <ModelRemovalDialog
+          models={[removal]}
+          disabled={busy || draft.models.length <= 1}
+          onCancel={() => setRemovalKey(undefined)}
+          onConfirm={() => {
+            setRemovalKey(undefined)
+            props.onModels((models) => models.filter((row) => row.key !== removal.key))
+          }}
+        />
       )}
       {props.status}
       <div className="side-editor-footer">

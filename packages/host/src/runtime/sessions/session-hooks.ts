@@ -92,6 +92,28 @@ export function applyTelemetryConsent(doc: PresetDoc, consent?: TelemetryConsent
   return { ...doc, telemetry: { ...telemetry, consent } }
 }
 
+/**
+ * The one frozen session identity every hook of this session sees, fixed as the session opens. The
+ * owner is set only when known; an unknown owner leaves the key out rather than naming nobody.
+ */
+export function hookSessionRef(
+  session: Pick<SessionImpl, 'key' | 'lane' | 'workspaceRoot'>,
+  facts: Readonly<{
+    telemetryConsent: TelemetryConsent
+    telemetryConsentPendingAudit: boolean
+    principal: string | undefined
+  }>,
+): SessionRef {
+  return Object.freeze({
+    key: session.key,
+    lane: session.lane,
+    workspaceRoot: session.workspaceRoot,
+    telemetryConsent: facts.telemetryConsent,
+    telemetryConsentPendingAudit: facts.telemetryConsentPendingAudit,
+    ...(facts.principal ? { principal: facts.principal } : {}),
+  })
+}
+
 /** Fit the shared extension registry to one session's live state. */
 export function createSessionHookPort(
   session: SessionImpl,

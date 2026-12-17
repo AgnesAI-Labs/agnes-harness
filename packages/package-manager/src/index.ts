@@ -111,6 +111,7 @@ export { selectSkillSource } from './skill-source.js'
 export * from './skin-assets.js'
 export * from './sources.js'
 export type { PackageCommitPoint, RuntimeSnapshotCommitPoint } from './store.js'
+export { transactionJournalPending } from './transaction-journal.js'
 export * from './trust-gate.js'
 export {
   invalidatePackageVerification,

@@ -798,6 +798,10 @@ const refusals: Record<string, (s: Setup) => Promise<[() => Promise<unknown>, ()
     for (let i = 0; i < 32; i++) await s.request({ action: 'prepare', definition })
     return [() => s.request({ action: 'prepare', definition }), async () => undefined]
   },
+  MCP_TOOL_REVIEW_AUTHORITY_REQUIRED: async (s) => [
+    () => s.request({ action: 'prepare', definition: { ...definition, toolReviews: [] } }),
+    async () => undefined,
+  ],
   MCP_REQUEST_LIMIT: async (s) => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => {

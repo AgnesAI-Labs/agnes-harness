@@ -854,8 +854,12 @@ it.each(['fits', 'cut', 'stdout', 'stderr', 'both'])('reports shell output trunc
     tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: `truncation-${name}` })
   const limits = { stdout: 3 * 1024 * 1024, stderr: 1024 * 1024 }
   const clipped = (stream: 'stdout' | 'stderr') => stream === name || name === 'both'
-  const output = (stream: 'stdout' | 'stderr') =>
-    `${stream} HEAD${'a'.repeat(limits[stream] / 2)}${stream} MIDDLE${'z'.repeat(limits[stream] / 2)}${stream} TAIL`
+  // The capture keeps the first half of a stream's limit, so its cut lands inside `nonce=partial-value`.
+  const output = (stream: 'stdout' | 'stderr') => {
+    const lines = `\nfirst=${stream}\nnonce=part`
+    const kept = `${stream} HEAD${'a'.repeat(limits[stream] / 2 - `${stream} HEAD${lines}`.length)}${lines}`
+    return `${kept}ial-value${stream} MIDDLE${'z'.repeat(limits[stream] / 2)}${stream} TAIL`
+  }
   const stdout = name === 'cut' ? 'line of output\n'.repeat(8000) : 'hello\n'
   tool.sandbox.openProcess = async () => {
     let exit!: (value: import('@agnes/extension-api').ProcessExit) => void
@@ -938,9 +942,13 @@ it.each(['fits', 'cut', 'stdout', 'stderr', 'both'])('reports shell output trunc
       expect(stored).toContain(`${stream} HEAD`)
       expect(stored).not.toContain(`${stream} MIDDLE`)
       expect(stored).toContain(`${stream} TAIL`)
+      expect(stored).toContain(
+        `\nfirst=${stream}\n[Incomplete captured line] nonce=part\n[output omitted]\n[Incomplete captured line] z`,
+      )
       expect(slice).not.toContain(`${stream} HEAD`)
       expect(slice).toContain(`${stream} TAIL`)
     }
+    expect(stored).not.toContain('partial-value')
   } finally {
     await jobs.dispose()
   }

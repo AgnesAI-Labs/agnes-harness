@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fakeModel, ScriptedProvider } from '@agnes/ai/testkit'
 import { ecosystem as baseEcosystem } from '@agnes/base'
+import { estimateTokens } from '@agnes/extension-api'
 import type { SkillRuntimeInput } from '@agnes/host-extensions/resources/skills'
 import type { InferenceEvent, RequestBody } from '@agnes/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -195,6 +196,7 @@ function say(text: string): InferenceEvent[] {
 }
 
 async function runPrompt(input: {
+  contextWindow?: number
   skillResources?: SkillRuntimeInput
   otherContext?: string
   prompt: string
@@ -202,7 +204,7 @@ async function runPrompt(input: {
 }): Promise<{ request: RequestBody; overflow: unknown[] }> {
   const dataDir = scratch()
   const provider = new ScriptedProvider({
-    models: [fakeModel({ route: 'gw', id: 'm1' })],
+    models: [fakeModel({ route: 'gw', id: 'm1', contextWindow: input.contextWindow ?? 128000 })],
     scripts: [input.inspect],
     onExhausted: 'error',
   })
@@ -256,6 +258,20 @@ function expectAssembled(request: RequestBody, opts: { catalog?: boolean; preloa
 }
 
 describe('skill context hook assembly', () => {
+  it('uses the configured primary model capacity, even for a non-default window', async () => {
+    const { request } = await runPrompt({
+      contextWindow: 64000,
+      skillResources: manyReadyRuntime(),
+      prompt: 'help',
+      inspect: () => say('ok'),
+    })
+    const catalog = request.sections?.find((s) => s.id === 'skills')?.text ?? ''
+    expect(catalog.match(/^skill-\d+\t/gmu)).toHaveLength(64)
+    const baseline = catalog.replace(/^Some skills .*\n/mu, '').replace(/\t[^\n]*/gu, '\t-')
+    const cost = estimateTokens(catalog) - estimateTokens(baseline)
+    expect(cost).toBeLessThanOrEqual(1280)
+    expect(cost).toBeGreaterThan(1100)
+  })
   it('keeps base prompt, other extension context, Skill catalog and the user message on a generic query', async () => {
     const { request } = await runPrompt({
       skillResources: readyRuntime(),
@@ -357,6 +373,8 @@ describe('skill context hook assembly', () => {
         session.run({ until: 'turn-end', signal: new AbortController().signal }),
       ).resolves.toMatchObject({ reason: 'completed' })
       expect(provider.calls).toHaveLength(3)
+      const counters = JSON.parse(readFileSync(join(dataDir, 'skill-usage.json'), 'utf8'))
+      expect(Object.values(counters)).toEqual([expect.objectContaining({ useCount: 2 })])
     } finally {
       await host.close()
     }

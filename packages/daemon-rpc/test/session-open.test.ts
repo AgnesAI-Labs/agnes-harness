@@ -1,9 +1,102 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { sandboxWorkspaceProbe } from '@agnes/base'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
+import { MemorySessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
+import { createTestHost } from '@agnes/host/testkit'
 import type { EventEnvelope, HarnessMeta } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { waitForHistoryOpen } from '../src/local/history-open.js'
+import { createLocalEndpoint } from '../src/local/index.js'
 import { disposeFeeds, Feed, type LocalContext, registerAcp } from '../src/local/methods/acp.js'
 import type { SessionEntry } from '../src/local/sessions.js'
+import { testWorkspaceCatalog } from './host.js'
+
+it('replays session/new after a crash leaves an active owner and workspace without a ledger', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agh-interrupted-open-'))
+  const workspaces = await testWorkspaceCatalog(root)
+  const cwd = (await workspaces.validate(root)).path
+  const sessionOwnership = new MemorySessionPrincipalOwnership()
+  const sessionId = 'worker:interrupted'
+  // The daemon stopped after activation, before the worker wrote session/start.
+  expect(sessionOwnership.bindNew(sessionId, 'local', 'bundled-app')).toBe(true)
+  await workspaces.authorizeAndBind(sessionId, cwd)
+  expect(sessionOwnership.activateNew(sessionId, 'local')).toBe(true)
+  const { host } = await createTestHost({
+    dataDir: root,
+    allowed: ['standard', 'worker'],
+    presets: {
+      worker: { name: 'worker', extends: 'standard' },
+      'permission-workspace-write': {
+        name: 'permission-workspace-write',
+        sandbox: { level: 'L1', on_unavailable: 'allow-if-unimplemented' },
+      },
+      'permission-full-access': {
+        name: 'permission-full-access',
+        sandbox: { level: 'L0', on_unavailable: 'allow' },
+        providers: { 'tool-policy': { provider: 'full-access' } },
+      },
+    },
+    packages: {
+      '@agnes/base': {
+        sandboxWorkspaceProbe: (input) =>
+          sandboxWorkspaceProbe({
+            ...input,
+            platform: 'linux',
+            probeExec: async () => ({ code: 127, stdout: '', stderr: '', timedOut: false, truncated: false }),
+          }),
+      },
+    },
+  })
+  // The test Host has no system prompt provider. Check what admission forwards to it.
+  const createSession = host.createSession.bind(host)
+  const create = vi
+    .spyOn(host, 'createSession')
+    .mockImplementation(({ systemPromptAppend, ...request }) => createSession(request))
+  let ep = createLocalEndpoint(host, { workspaces, sessionOwnership })
+  const request = (id: number, method: string, params: object) =>
+    ep.handle({ jsonrpc: '2.0', id, method, params })
+  const initialize = () => request(1, 'initialize', { protocolVersion: 1, clientCapabilities: {} })
+  const open = (id: number) => request(id, '_agnes/v1/session.open', { sessionId, requestId: String(id) })
+  try {
+    await initialize()
+    expect(await open(2)).toMatchObject({
+      error: { code: -32003, data: { code: 'SESSION_NOT_FOUND' } },
+    })
+    expect(await host.readSessionRows(sessionId, { limit: 1 })).toEqual([])
+    const systemPromptAppend = 'Read the ticket instructions before starting.'
+    const params = {
+      cwd,
+      mcpServers: [],
+      _meta: {
+        'ai.agnes.harness': {
+          sessionKey: sessionId,
+          preset: 'worker',
+          permission: 'full-access',
+          systemPromptAppend,
+        },
+      },
+    }
+    expect(await request(3, 'session/new', params)).toMatchObject({ result: { sessionId } })
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ key: sessionId, systemPromptAppend }))
+    expect(await host.readSessionRows(sessionId, { fromSeq: 1, limit: 1 })).toMatchObject([
+      { type: 'session/start', data: { preset: 'worker', permission: 'full-access' } },
+    ])
+    await ep.close()
+    ep = createLocalEndpoint(host, { workspaces, sessionOwnership })
+    await initialize()
+    expect(await request(4, 'session/new', params)).toHaveProperty(
+      'error.data.reason',
+      'systemPromptAppend applies only to a new session',
+    )
+    expect(await open(5)).toMatchObject({ result: {} })
+  } finally {
+    await ep.close()
+    await host.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 it.each([false, true])(
   'ACP load rebuilds historical turns across pages without changing live turns (resumed=%s)',

@@ -115,6 +115,24 @@
     flex-direction: column;
     min-width: 0;
   }
+  .model-retry[data-variant] > .agh-disclosure-summary {
+    width: fit-content;
+    max-width: 100%;
+    gap: var(--s4);
+    color: var(--agnes-text-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
+  .model-retry .agh-disclosure-chevron {
+    order: 1;
+  }
+  .model-retry-detail {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding: 0 0 var(--s8) var(--s16);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
+  }
   .turn-node-flow > [hidden] {
     display: none;
   }

@@ -1105,7 +1105,11 @@ describe('agnesd supervisor: ACP subscriptions follow the connection', () => {
     const { sup, tables } = await supervisorFor(dir)
     const c = await client(sup.socketPath)
     try {
-      expect((await c.call(1, 'initialize', initialize)).error).toBeUndefined()
+      const init = await c.call(1, 'initialize', initialize)
+      expect(init.error).toBeUndefined()
+      expect(init.result).toMatchObject({
+        agentCapabilities: { _meta: { 'ai.agnes.harness': { sessionBtw: true } } },
+      })
       const made = await c.call(2, 'session/new', { cwd: dir, mcpServers: [] })
       const sessionId = (made.result as { sessionId: string }).sessionId
       expect(
@@ -1114,6 +1118,9 @@ describe('agnesd supervisor: ACP subscriptions follow the connection', () => {
       const answer = await c.call(4, '_agnes/v1/session.btw', { sessionId, question: 'what happened?' })
       expect(answer.error).toBeUndefined()
       expect(answer.result).toMatchObject({ text: 'hello world', model: 'faux-1' })
+      const acp = await c.call(5, '_agnes/session/btw', { sessionId, question: 'what changed?' })
+      expect(acp.error).toBeUndefined()
+      expect(acp.result).toMatchObject({ text: 'hello world', model: 'faux-1' })
     } finally {
       c.socket.destroy()
       await sup.close()

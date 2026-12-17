@@ -337,7 +337,7 @@ describe('v3 approval modes and grants', () => {
     expect(seen).toEqual(['cua:click:foreground', 'cua:bring_to_front:foreground'])
   })
 
-  it('keeps partial multi-scope answers unconsumed, then commits all scopes with one original intent', async () => {
+  it.each(['allowed-once', 'rejected'])('resumes a multi-scope call with %s', async (option) => {
     let executions = 0
     const opened = await atTools({
       scopes: ['synthetic:first', 'synthetic:second'],
@@ -367,18 +367,29 @@ describe('v3 approval modes and grants', () => {
       expect(values.every((value) => value.consumption === null)).toBe(true)
       expect(executions).toBe(0)
       const pending = values[1]!
+      expect((await opened.session.projectUI()).opState?.parked?.decisionRef).toEqual({
+        ...pending.handle,
+        revision: pending.revision,
+      })
       await opened.session.decisions.answer(
         {
           handle: pending.handle,
           revision: pending.revision,
           commandId: 'second-scope',
-          response: { option: 'allowed-once', value: null },
+          response: { option, value: option === 'rejected' ? 'keep the original file' : null },
         },
         { actor, category: 'human', authorize() {} },
       )
       expect(
         await opened.session.run({ until: 'turn-end', signal: new AbortController().signal }),
       ).toMatchObject({ reason: 'completed' })
+      if (option === 'rejected') {
+        expect(executions).toBe(0)
+        const results = await opened.log.scan({ type: 'tool/result', toSeq: opened.log.lastSeq })
+        const text = expect.stringContaining('keep the original file')
+        expect(results).toMatchObject([{ data: { code: 'APPROVAL_REJECTED', content: [{ text }] } }])
+        return
+      }
       const transaction = commits.mock.calls
         .map((call) => call[1])
         .find((tx) =>

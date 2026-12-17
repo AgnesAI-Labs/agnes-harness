@@ -1,7 +1,7 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { failureCode, shellFailure } from '../../tools-core/src/guards/feedback.js'
 import { noteShellActivity } from '../../tools-core/src/guards/observed.js'
-import { guardedCommandResult, shellFields } from '../../tools-core/src/guards/output.js'
+import { type CaptureBounds, guardedCommandResult, shellFields } from '../../tools-core/src/guards/output.js'
 import {
   commandNotes,
   DEADLINE_ADVICE,
@@ -16,12 +16,64 @@ import {
   signalNote,
   timeoutGuidance,
 } from '../../tools-core/src/shell-guidance.js'
+import { OUTPUT_OMITTED } from './output-capture.js'
 import type { ShellJobs, ShellJobView } from './registry.js'
 
 // The same advice the tools-core shell gives. The command's stdout and [stderr] are already above
 // it, so it points there: sending the model to job_output for a finished command only repeats them.
 const COMMAND_FAILED =
   'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
+
+/** A job that reached its capture limit kept only part of its output; the guard says so. */
+export const captured = (job: { status: string; capture?: CaptureBounds | undefined }) => ({
+  ...(job.capture
+    ? {
+        captureLimitBytes:
+          job.capture.kind === 'prefix-tail'
+            ? (job.capture.stdoutLimitBytes ?? 0) + (job.capture.stderrLimitBytes ?? 0)
+            : job.capture.limitCodeUnits,
+        captureTailComplete: true,
+      }
+    : {}),
+  ...(job.status === 'running' ? { captureOpen: true } : {}),
+})
+
+type CapturedStreams = {
+  stdout: string
+  stderr: string
+  truncated: boolean
+  incompleteStreams?: Partial<Record<'stdout' | 'stderr', boolean>>
+  startsMidLine?: Partial<Record<'stdout' | 'stderr', boolean>>
+  omittedAt?: Partial<Record<'stdout' | 'stderr', number>>
+}
+
+/** One stream as a result shows it: a line the capture cut, or one that may still grow, is marked. */
+export function capturedStream(job: CapturedStreams, key: 'stdout' | 'stderr', markOpen = true) {
+  if (!markOpen && !job.truncated) return job[key]
+  const marker = '[Incomplete captured line] '
+  const mark = (part: string, startsMidLine: boolean | undefined, incomplete: boolean) => {
+    const text = startsMidLine && part ? marker + part : part
+    if (!text || text.endsWith('\n') || !incomplete) return text
+    const start = text.lastIndexOf('\n') + 1
+    return text.startsWith(marker, start) ? text : text.slice(0, start) + marker + text.slice(start)
+  }
+  const incomplete = job.incompleteStreams?.[key] ?? job.truncated
+  const cut = job.omittedAt?.[key]
+  if (cut === undefined) return mark(job[key], job.startsMidLine?.[key], incomplete)
+  // Both lines next to the omission were cut by the capture, whatever the rest of the stream holds.
+  return (
+    mark(job[key].slice(0, cut), job.startsMidLine?.[key], true) +
+    OUTPUT_OMITTED +
+    mark(job[key].slice(cut + OUTPUT_OMITTED.length), true, incomplete)
+  )
+}
+
+export function commandOutput(job: CapturedStreams, markOpen = true) {
+  return (
+    capturedStream(job, 'stdout', markOpen) +
+    (job.stderr ? '\n[stderr]\n' + capturedStream(job, 'stderr', markOpen) : '')
+  )
+}
 
 export async function runShellJob(
   jobs: ShellJobs,
@@ -94,8 +146,8 @@ export async function runShellJob(
         job = await jobs.kill(ctx, id)
         jobs.acknowledge(ctx, id)
         const text = capped
-          ? `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}\n${notes.join('\n')}\n[${deadlineStop(ctx, waitMs)}; job ${id} and its process group were killed. ${DEADLINE_ADVICE}]`
-          : `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
+          ? `${commandOutput(job)}\n${notes.join('\n')}\n[${deadlineStop(ctx, waitMs)}; job ${id} and its process group were killed. ${DEADLINE_ADVICE}]`
+          : `${commandOutput(job)}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
         const details = {
           ...shellFields(ctx, job, 124, true),
           jobId: id,
@@ -103,9 +155,10 @@ export async function runShellJob(
         }
         return {
           ...(await guardedCommandResult(ctx, text, {
-            stderr: job.stderr,
+            stderr: capturedStream(job, 'stderr'),
             fields: details,
             capture: job.capture,
+            ...captured(job),
           })),
           isError: true,
         }
@@ -119,8 +172,8 @@ export async function runShellJob(
       return {
         ...(await guardedCommandResult(
           ctx,
-          `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started${args.background ? '' : capped ? ` (foreground wait ${deadlineYield(ctx, waitMs, ownWaitMs)}; the same process continues)` : boundedMs < ownWaitMs ? ` (foreground wait stopped at ${waitMs}ms, the most one call waits (requested ${ownWaitMs}ms); the same process continues)` : ` (foreground wait reached ${waitMs}ms; the same process continues)`}; ${hint}${capped ? `. ${DEADLINE_ADVICE}` : ''}`,
-          { stderr: job.stderr, fields: details, capture: job.capture },
+          `${commandOutput(job)}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started${args.background ? '' : capped ? ` (foreground wait ${deadlineYield(ctx, waitMs, ownWaitMs)}; the same process continues)` : boundedMs < ownWaitMs ? ` (foreground wait stopped at ${waitMs}ms, the most one call waits (requested ${ownWaitMs}ms); the same process continues)` : ` (foreground wait reached ${waitMs}ms; the same process continues)`}; ${hint}${capped ? `. ${DEADLINE_ADVICE}` : ''}`,
+          { stderr: capturedStream(job, 'stderr'), fields: details, capture: job.capture, ...captured(job) },
         )),
       }
     }
@@ -154,8 +207,8 @@ export async function runShellJob(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
-        { stderr: job.stderr, fields: details, capture: job.capture },
+          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+        { stderr: capturedStream(job, 'stderr'), fields: details, capture: job.capture, ...captured(job) },
       )),
       ...(code === 0 ? {} : { isError: true }),
     }

@@ -1,10 +1,16 @@
 import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
-import { guardedCommandResult, guardedResult, processStatus } from '../../tools-core/src/guards/output.js'
+import {
+  guardedCommandResult,
+  guardedResult,
+  processStatus,
+  typedGuard,
+} from '../../tools-core/src/guards/output.js'
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
 import { createPtyTools } from './pty-tools.js'
 import { type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
+import { captured, capturedStream, commandOutput } from './shell.js'
 
 /** The longest one job_output call waits for its job; a wait still ends as soon as the job does. */
 export const JOB_OUTPUT_WAIT_MAX_MS = 300_000
@@ -98,12 +104,13 @@ export function createJobTools(jobs: ShellJobs) {
               : `\n[job]\n${JSON.stringify({ ...receipt, nextCursor: job.nextCursor })}`
           const status =
             job.status === 'running' ? `running for ${runningFor(Date.now() - job.startedAt)}` : job.status
+          const marked = !!typedGuard(ctx)
           return {
             ...(await guardedCommandResult(
               ctx,
-              `${job.gap ? '[output gap: cursor reset to retained output; continue with nextCursor]\n' : ''}${job.kind === 'child' && job.cursorReset ? `nextCursor=${job.nextCursor}\n` : ''}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
+              `${job.gap ? '[output gap: cursor reset to retained output; continue with nextCursor]\n' : ''}${job.kind === 'child' && job.cursorReset ? `nextCursor=${job.nextCursor}\n` : ''}${commandOutput(job, marked)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
               {
-                stderr: job.stderr,
+                stderr: capturedStream(job, 'stderr', marked),
                 structured: {
                   ...receipt,
                   cursor: job.cursor,
@@ -113,6 +120,7 @@ export function createJobTools(jobs: ShellJobs) {
                 },
                 capture: job.capture,
                 cursorSlice: job.cursorSlice,
+                ...captured(job),
               },
             )),
             details: { ...receipt, code: receipt.exitCode, truncated: job.truncated },

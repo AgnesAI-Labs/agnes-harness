@@ -3,7 +3,7 @@
 import { consumeFeishu } from '../app/feishu-stream.js'
 import { type ReceiveResult, type Thread, type Trigger, threadKey } from '../core/index.js'
 import { botIdentity, resolveFeishuBot } from '../feishu-setup.js'
-import { FeishuNotDispatched } from '../infra/commands.js'
+import { FeishuNotDispatched, FeishuRefusal } from '../infra/commands.js'
 import { KV } from '../kv.js'
 import { SetupError } from '../setup.js'
 import type { FeishuConfig } from './feishu.js'
@@ -251,6 +251,13 @@ export async function recoverRound(
   signal: AbortSignal,
 ): Promise<void> {
   const errors: string[] = []
+  // Feishu refuses a topic read (230027) while the app lacks the scope for group messages that do not mention it.
+  let topicScope = false
+  const failed = (label: string, error: unknown) => {
+    if (signal.aborted) return
+    errors.push(label)
+    if (error instanceof FeishuRefusal && error.code === 230027) topicScope = true
+  }
   const known = ctx.state.get(KV.feishu.botChats(botIdentity(ctx.deployment.feishu!))) ?? {}
   const chats = new Map(config.chats.map((c) => [c.chatId, false]))
   for (const [id, direct] of Object.entries(known))
@@ -276,18 +283,19 @@ export async function recoverRound(
         direct,
       )
       if (!signal.aborted && !result.behind) ctx.state.set(key, cursorAt(started))
-    } catch {
-      if (!signal.aborted) errors.push(chatId)
+    } catch (error) {
+      failed(chatId, error)
     }
   }
-  await pollThreads(ctx, link, signal).catch(() => {
-    errors.push('subscribed topics')
-  })
+  await pollThreads(ctx, link, signal).catch((error: unknown) => failed('subscribed topics', error))
+  const scope = topicScope
+    ? 'Missing im:message.group_msg: replies in a topic that do not mention the bot are not received. '
+    : ''
   if (!signal.aborted)
     report(ctx, link, 'history', {
       state: errors.length ? 'error' : 'ready',
       detail: errors.length
-        ? `History recovery pending for ${errors.join(', ')}`
+        ? `${scope}History recovery pending for ${errors.join(', ')}`
         : 'Configured chats and known direct chats recovered',
       at: new Date().toISOString(),
     })

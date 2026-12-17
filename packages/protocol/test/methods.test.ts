@@ -348,6 +348,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/schedules.upsert',
         '_agnes/v1/session.archive',
         '_agnes/v1/session.attach',
+        '_agnes/session/btw',
         '_agnes/v1/session.btw',
         '_agnes/v1/session.refine',
         '_agnes/v1/session.refine.rollback',

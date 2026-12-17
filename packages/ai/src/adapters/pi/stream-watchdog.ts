@@ -1,5 +1,40 @@
 import type { ModelAdapterAttemptObservation } from '@agnes/extension-api'
+import type { ResponseMeta } from '@agnes/protocol'
+import type { AdapterStreamOptions, WireEvent } from '../../adapter.js'
 import { observeBounded } from '../../passive-observer.js'
+import { retryErrorDetails } from './errors.js'
+
+export function observeRetry(
+  { reportRetry }: AdapterStreamOptions,
+  attempt: number,
+  maxRetries: number,
+  delayMs: number,
+  error: Extract<WireEvent, { type: 'error' }>,
+  { status, headers: responseHeaders }: ResponseMeta,
+  diagnostic?: string,
+): void {
+  const headers: Record<string, string> = responseHeaders ?? {}
+  const requestId = [
+    headers['x-oneapi-request-id'],
+    headers['x-request-id'],
+    headers['request-id'],
+    error.requestId,
+    /\brequestId=([A-Za-z0-9_-]+)/u.exec(error.message)?.[1],
+  ].find((id) => id && /^(?!(?:sk|pk|rk)-)[A-Za-z0-9_-]{1,128}$/iu.test(id))
+  try {
+    reportRetry?.({
+      attempt,
+      maxRetries,
+      delayMs,
+      code: error.code,
+      ...retryErrorDetails(diagnostic, error.code),
+      ...(status !== undefined && status >= 400 && status < 600 ? { status } : {}),
+      ...(requestId ? { requestId } : {}),
+    })
+  } catch {
+    /* Progress reporting must not interrupt the scheduled retry. */
+  }
+}
 
 export async function observeAttempt(
   report: ((event: ModelAdapterAttemptObservation) => Promise<void>) | undefined,
@@ -15,6 +50,31 @@ export async function observeAttempt(
   } catch {
     /* Passive observer. */
   }
+}
+
+export const ABORTED = Symbol('aborted')
+
+/** Resolves when the run is cancelled, whoever cancelled it, and never rejects. */
+export function abortPromise(signal: AbortSignal): Promise<typeof ABORTED> {
+  return new Promise((resolve) => {
+    if (signal.aborted) resolve(ABORTED)
+    else signal.addEventListener('abort', () => resolve(ABORTED), { once: true })
+  })
+}
+
+/** Resolves after the delay, or as soon as the signal aborts. */
+export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((res) => {
+    const t = setTimeout(res, ms)
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(t)
+        res()
+      },
+      { once: true },
+    )
+  })
 }
 
 // The caller's first-content window and the whole stream's lifetime start together.

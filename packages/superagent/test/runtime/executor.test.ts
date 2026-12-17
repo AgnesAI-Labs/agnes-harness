@@ -15,10 +15,18 @@ import { fakeClient } from './fake-sdk.js'
 import { tempStore } from './helpers.js'
 
 let temp: ReturnType<typeof tempStore>
+/** Stops what each `setup` started, also after a test that failed or timed out before its own `stop`. */
+let stops: (() => Promise<void>)[] = []
 beforeEach(() => {
   temp = tempStore()
+  stops = []
 })
-afterEach(() => temp.close())
+afterEach(async () => {
+  // A prepare command still running holds its ticket directory as its working directory, which Windows then refuses
+  // to remove: the stop ends the command and the drain waits for it.
+  await Promise.all(stops.map((stop) => stop()))
+  temp.close()
+})
 
 const ticketOf = (id: string) => temp.store.tickets.get(id)!
 const message = (id: string): Trigger => ({
@@ -110,22 +118,16 @@ function setup(prepare = '') {
   const worker = (ticketId: string) => fake.sessions.get(`superagent:worker:${ticketId}`)
   /** Waits until the executor reads the worker session's events. */
   const watched = (ticketId: string) => vi.waitFor(() => expect(worker(ticketId)?.listening()).toBe(1))
-  return {
-    fake,
-    engine,
-    executor,
-    effects,
-    relays,
-    deliveries,
-    accept,
-    worker,
-    watched,
-    stop: () => {
-      closing = true
-      lifetime.abort()
-      return executor.shutdown()
-    },
+  const stop = () => {
+    closing = true
+    lifetime.abort()
+    return executor.shutdown()
   }
+  stops.push(async () => {
+    await stop()
+    await effects.drain()
+  })
+  return { fake, engine, executor, effects, relays, deliveries, accept, worker, watched, stop }
 }
 
 describe('the executor', () => {
@@ -139,7 +141,10 @@ describe('the executor', () => {
     const session = worker(ticketId)!
     expect(session.options).toMatchObject({ cwd: ticket.execution!.directory, preset: 'superagent-worker' })
     const first = session.calls.find((call) => call.method === 'followUp')!
-    expect(first.args[1]).toEqual({ commandId: `superagent:${key(`assignment:${ticketId}`)}` })
+    expect(first.args[1]).toEqual({
+      commandId: `superagent:${key(`assignment:${ticketId}`)}`,
+      unattended: true,
+    })
     expect(JSON.parse(first.args[0] as string)).toMatchObject({
       ticket_id: ticketId,
       title: 'Fix login',
@@ -162,13 +167,19 @@ describe('the executor', () => {
     expect(deliveries).toEqual(
       expect.arrayContaining([
         first.args[1],
-        { commandId: `superagent:${key(`assignment:${ticketId}:${ticketOf(ticketId).assignments[1]!.id}`)}` },
+        {
+          commandId: `superagent:${key(`assignment:${ticketId}:${ticketOf(ticketId).assignments[1]!.id}`)}`,
+          unattended: true,
+        },
       ]),
     )
     expect(new Set(deliveries.map((item) => JSON.stringify(item))).size).toBe(deliveries.length)
     await stop()
   })
 
+  // On Windows the prepare command runs in a real Windows PowerShell. Its start on a loaded hosted runner took up to
+  // 7 s in passing runs and outlasted the 15 s Windows default in failing ones, while the executor's part takes
+  // milliseconds; the bound is for a shell that never ends, not for a slow one.
   it('fails the ticket when its prepare command fails, without retrying it', async () => {
     const { accept, effects, engine, relays, fake, stop } = setup('exit 7')
     const ticketId = accept()
@@ -179,7 +190,7 @@ describe('the executor', () => {
     expect(fake.sessions.size).toBe(0)
     expect(relays.join('\n')).toContain('failed')
     await stop()
-  })
+  }, 60_000)
 
   it('reports a worker whose turn ended without a report as waiting, with its last answer', async () => {
     const { accept, effects, worker, watched, relays, stop } = setup()

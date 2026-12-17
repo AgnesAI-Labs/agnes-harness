@@ -10,6 +10,7 @@ type Command = Commands[number]
 const SLASH_LOCALE_KEY: Readonly<Record<Command, string>> = {
   plan: 'composer.slash.plan',
   goal: 'composer.slash.goal',
+  btw: 'composer.slash.btw',
   refine: 'composer.slash.refine',
   'skill invoke': 'composer.slash.skillInvoke',
 }

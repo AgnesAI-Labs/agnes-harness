@@ -145,6 +145,18 @@ it('leaves the UI before-and-after evidence to the delivery requirements, which 
     expect(composePrompt(config, role)).not.toContain('Before and After visual evidence')
 })
 
+it('tells the worker to keep one branch per ticket, and to start again on it once its PR merged or closed', () => {
+  const sentence =
+    "This ticket uses one branch for all its PRs, the ticket branch in SUPERAGENT.md, under the deployment's GitHub account " +
+    "(adopted work uses the original source PR): verify an existing PR's author, head branch and remote before updating it, " +
+    "and once the ticket's PR has merged or closed, start new changes from the default branch on that same branch " +
+    '(git push --force-with-lease overwrites it), then open a new PR.'
+  expect(composePrompt(defaultPrompts(), 'worker')).toContain(sentence)
+  expect(composePrompt(defaultPrompts(), 'worker')).not.toContain(
+    'A new PR must belong to this ticket branch',
+  )
+})
+
 it.each(['orchestrator', 'worker'] as const)(
   "ends the %s prompt with the fixed handoff rules and the execution environment, and the main Session's with its Policy",
   (role) => {

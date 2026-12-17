@@ -607,9 +607,8 @@ describe('main', () => {
       await new Promise((resolve) => setTimeout(resolve, 40))
       input.write('\r')
       await vi.waitFor(() => expect(h.out()).toContain('main says hi'), { timeout: 10_000 })
-      // Wait for the persisted terminal turn to reach the projected idle state before quitting.
-      await new Promise((resolve) => setTimeout(resolve, 100))
-      input.write('\x04')
+      // The answer can render before the turn ends, when Ctrl-D is still ignored.
+      input.write('/quit\r')
       expect(await running, h.err()).toBe(0)
       expect(raw).toBe(false)
     } finally {

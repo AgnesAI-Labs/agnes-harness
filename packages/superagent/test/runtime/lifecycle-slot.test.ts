@@ -115,7 +115,7 @@ async function deadlineCase(options: {
   const sessions = new Map<string, FakeSession>()
   // The main session and a few dozen workers: the registry keeps every worker until retention retires it.
   for (const id of [ORCHESTRATOR, ...Array.from({ length: SESSIONS - 1 }, (_, n) => workerKey(`T-${n}`))])
-    sessions.set(id, { running: true, pending: [], jobs: 1 })
+    sessions.set(id, { running: false, pending: [], jobs: 0 })
   const adapter = fakeSessions(log, sessions)
   const cancel = adapter.cancel
   if (options.cancelMs)
@@ -138,7 +138,7 @@ async function deadlineCase(options: {
       warn: () => {},
     },
   })
-  // Started once the reconcile has read every session; those all run, so it leaves them alone.
+  // Started once the reconcile has read every session, idle with nothing queued, so it leaves them alone.
   const settled = () =>
     vi.waitFor(() => expect(log.filter((line) => line.startsWith('state ')).length).toBe(SESSIONS))
   if (options.environment) {
@@ -146,6 +146,8 @@ async function deadlineCase(options: {
     await new Promise((resolve) => setImmediate(resolve))
     await new Promise((resolve) => setImmediate(resolve))
   } else await settled()
+  // Then every session runs a turn with a job when the shutdown comes.
+  for (const session of sessions.values()) Object.assign(session, { running: true, jobs: 1 })
   log.length = 0
   let atDeadline: string[] | undefined
   setTimeout(() => {

@@ -1,4 +1,9 @@
 import type { PackageInstalledDescriptor, PluginGenerationStatus } from '@agnes/protocol'
+import {
+  isPublicPluginDependencyName,
+  missingPluginServices,
+  requiredPluginDependencyPrefix,
+} from '@agnes/protocol/plugin-dependency'
 import { mcpIdList, missingMcp } from './mcp-requirements.js'
 
 type Status = NonNullable<PackageInstalledDescriptor['primaryStatus']>
@@ -44,17 +49,45 @@ export function projectPluginPrimaryStatus(
       )
     return status('disabled', 'disabled', 'enable', 'Disabled for new sessions.', '已对新会话停用。')
   }
+  const dependencyBlockers = item.blockers.filter((blocker) => blocker.code === 'dependency')
+  const missingServices = missingPluginServices(item.actualReason)
   if (
-    item.blockers.some((blocker) => blocker.code === 'dependency') ||
+    dependencyBlockers.length ||
+    missingServices.length ||
     item.actualReason === 'A required plugin service is missing.'
-  )
+  ) {
+    const names = [
+      ...new Set([
+        ...missingServices,
+        ...dependencyBlockers.flatMap((blocker) =>
+          blocker.references.filter(
+            (ref) =>
+              ref !== 'redacted' && ref !== 'example-parent-unavailable' && isPublicPluginDependencyName(ref),
+          ),
+        ),
+      ]),
+    ]
+    // Leave room for the recovery instruction in the 256-character status reason.
+    const listed: string[] = []
+    let length = 0
+    for (const name of names) {
+      if (length + name.length > 176) break
+      listed.push(name)
+      length += name.length + 2
+    }
+    const more = listed.length < names.length ? '…' : ''
     return status(
       'blocked',
       'dependency-missing',
       'install-dependency',
-      'Install and enable the required provider plugin.',
-      '请安装并启用所需的依赖插件。',
+      listed.length
+        ? `${requiredPluginDependencyPrefix}${listed.join(', ')}${more}. Install and enable a compatible provider plugin.`
+        : 'Install and enable the required provider plugin.',
+      listed.length
+        ? `所需依赖：${listed.join('、')}${more}。请安装并启用兼容的提供方插件。`
+        : '请安装并启用所需的依赖插件。',
     )
+  }
   if (item.blockers.length)
     return status(
       'blocked',
@@ -105,8 +138,8 @@ export function projectPluginPrimaryStatus(
       item.actual === 'running' ? 'ready' : 'blocked',
       'mcp-required',
       'configure-mcp',
-      `Needs setup: configure, trust and enable MCP connection ${mcpIdList(missing, ', ')} in Plugins → Connections (MCP).${kept ? ' Existing sessions keep their versions.' : ''}`,
-      `需要配置：请在「插件 → 连接（MCP）」中配置、信任并启用 MCP 连接 ${mcpIdList(missing, '、')}。${kept ? '已有会话继续保留各自版本。' : ''}`,
+      `Needs setup: check MCP connection ${mcpIdList(missing, ', ')} in Plugins → Connections (MCP).${kept ? ' Existing sessions keep their versions.' : ''}`,
+      `需要配置：请在「插件 → 连接（MCP）」中检查 MCP 连接 ${mcpIdList(missing, '、')}。${kept ? '已有会话继续保留各自版本。' : ''}`,
     )
   }
   if (item.actual === 'running')

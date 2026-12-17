@@ -148,7 +148,7 @@
       "source": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/turndown",
       "purpose": "Type declarations for the Turndown HTML-to-Markdown converter.",
       "rationale": "Keeps the public-page rendering integration checked against the installed Turndown API.",
-      "consumers": ["packages/base"]
+      "consumers": ["packages/base", "packages/knowledge"]
     },
     {
       "name": "@types/ws",

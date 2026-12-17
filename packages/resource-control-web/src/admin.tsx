@@ -38,6 +38,7 @@ import { resourceAdminError as errorOf, ResourceAdminApi, ResourceAdminApiError 
 import { RESOURCE_ADMIN_LOCALE_NAMESPACE, resourceAdminLocaleCatalog } from './locales/admin.js'
 import { authorizeFromDetail } from './mcp-authorize.js'
 import { writeMcpDefinition } from './mcp-definition-fields.js'
+import { mcpReviewHandler } from './mcp-detail.js'
 import { readMcpStatus, readMcpTools } from './mcp-detail-status.js'
 import {
   createMcpForm,
@@ -504,7 +505,9 @@ class ResourceAdminPage {
     const busy = this.#reloadPromise !== undefined || this.#loadMorePromise !== undefined
     refresh.disabled = !this.writable() || busy
     create.hidden = this.#tab !== 'mcp'
-    create.disabled = !this.writable() || busy || this.#activeOperation !== undefined
+    // The Plugins menu forwards its click here even while an already loaded MCP list refreshes.
+    create.disabled =
+      !this.writable() || (busy && this.#loadedTab !== 'mcp') || this.#activeOperation !== undefined
     if (activePage === this) mcpPresets?.setAvailability({ hidden: create.hidden, disabled: create.disabled })
     list.dataset.state = this.#loadState
     list.setAttribute('aria-busy', String(this.#loadState === 'loading'))
@@ -584,7 +587,7 @@ class ResourceAdminPage {
         <UiLocaleProvider source={this.#locale}>
           <McpDetailContent
             server={selected}
-            disabled={!this.writable()}
+            disabled={!this.writable() || this.#activeOperation !== undefined}
             actions={this.#detailActions(selected)}
             progress={progress}
             failure={failure}
@@ -594,6 +597,7 @@ class ResourceAdminPage {
             onEdit={() => openMcpDialog(selected)}
             onClose={() => this.closeDetail()}
             onToolDisclosure={(mode) => void saveToolDisclosure(this, selected, mode)}
+            {...mcpReviewHandler(this, selected, this.#context)}
             onAuthorize={() => void authorizeFromDetail(selected.serverId, this.#detailT, confirmEffect)}
           />
         </UiLocaleProvider>,

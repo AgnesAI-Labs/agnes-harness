@@ -61,6 +61,7 @@
     "./profile/channel-runtime": "./src/profile/channel-runtime.ts",
     "./profile/session-channel-hub": "./src/profile/session-channel-hub.ts",
     "./profile/bundled-app": "./src/profile/bundled-app.ts",
+    "./profile/plugin-state": "./src/profile/plugin-state.ts",
     "./profile/channel-targets": "./src/profile/channel-targets.ts",
     "./profile/channel-pairing": "./src/profile/channel-pairing.ts",
     "./profile/channel-bind-approval": "./src/profile/channel-bind-approval.ts",

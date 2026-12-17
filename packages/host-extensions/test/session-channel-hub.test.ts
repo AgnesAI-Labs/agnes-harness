@@ -281,6 +281,59 @@ describe('SessionChannelHub', () => {
     expect(res.structured).toMatchObject({ tainted: true, threadId: 'th-9' })
   })
 
+  it.each(['channel_read_history', 'channel_read_thread'])(
+    '%s leaves an over-budget page intact for continuation and deduplicates message IDs within a window',
+    async (toolName) => {
+      const item = makeAttachment({
+        capabilities: { readHistory: true, postMessage: false },
+        readCaps: { history: true, threads: true },
+      })
+      const hub = new SessionChannelHub(() => [item.record])
+      const read = hub.sessionTools(new ToolRegistry(), 'sess-pages').resolve(toolName)!
+      const events = Array.from({ length: 52 }, (_, index) => makeMessage(`m${index + 1}`))
+      const pageFor = (cursor?: string) => {
+        if (cursor === 'after-first') return { events: events.slice(48, 51), cursor: 'after-overlap' }
+        if (cursor === 'after-overlap')
+          return { events: [{ ...makeMessage('m51'), eventId: 'overlap-delivery' }, ...events.slice(51)] }
+        return { events: events.slice(0, 49), cursor: 'after-first' }
+      }
+      item.reads.listHistory.mockImplementation(async (_chatId, opts) => pageFor(opts.cursor))
+      item.reads.listThread.mockImplementation(async (_chatId, _threadId, opts) => pageFor(opts.cursor))
+
+      const thread = toolName === 'channel_read_thread'
+      const end = '2026-12-03T23:59:59.000Z'
+      const query = thread ? { threadId: 'th-1' } : { end }
+      const result = await read.execute(query, makeToolContext('sess-pages'))
+      const first = result.structured as {
+        messages: { messageId: string }[]
+        nextCursor: string
+        start?: string
+        end?: string
+      }
+      expect(result.isError).not.toBe(true)
+      expect(first).toMatchObject({ hasMore: true, nextCursor: 'after-first' })
+      expect(first).not.toHaveProperty('truncated')
+      expect(first.messages.map((message) => message.messageId)).toEqual(
+        events.slice(0, 49).map((event) => event.messageId),
+      )
+      const window = thread ? {} : { start: first.start, end: first.end }
+      if (!thread) expect(window).toEqual({ start: '2026-12-02T23:59:59.000Z', end })
+      const continued = await read.execute(
+        { ...query, ...window, cursor: first.nextCursor },
+        makeToolContext('sess-pages', 'call-next'),
+      )
+      expect(continued.isError).not.toBe(true)
+      expect(continued.structured).toMatchObject({ hasMore: false })
+      const second = (continued.structured as { messages: { messageId: string }[] }).messages
+      expect(second.map((message) => message.messageId)).toEqual(['m49', 'm50', 'm51', 'm52'])
+      if (!thread)
+        expect(item.reads.listHistory).toHaveBeenLastCalledWith(item.record.chatId, {
+          ...window,
+          cursor: 'after-overlap',
+        })
+    },
+  )
+
   it('exposes channel_post_message with outward/always approval policy, formats [platform] <chatLabel> + full body, and delivers idempotently with deterministic deliveryKey', async () => {
     const attachments = new Map<string, SessionChannelAttachmentRecord[]>()
     const hub = new SessionChannelHub((sessionId) => attachments.get(sessionId) ?? [])
@@ -604,7 +657,7 @@ describe('SessionChannelHub', () => {
 
     // Huge 200,000-item mock page must NOT overflow call stack via spread push.
     const hugeEvents = Array.from({ length: 200_000 }, (_, i) => makeMessage(`h${i}`, 'chat-huge'))
-    item.reads.listHistory.mockImplementationOnce(async () => ({ events: hugeEvents }))
+    item.reads.listHistory.mockImplementationOnce(async () => ({ events: hugeEvents, cursor: 'after-huge' }))
     const hugeRes = await readHistory.execute({}, makeToolContext('sess-huge', 'call-huge-page'))
     expect(hugeRes.isError).not.toBe(true)
     expect(hugeRes.structured).toMatchObject({
@@ -613,6 +666,7 @@ describe('SessionChannelHub', () => {
       truncated: true,
     })
     expect((hugeRes.structured as { messages: unknown[] }).messages).toHaveLength(50)
+    expect(hugeRes.structured).not.toHaveProperty('nextCursor')
 
     // collectChannelPages must also copy huge pages without spread stack overflow.
     const collected = await collectChannelPages<number>(

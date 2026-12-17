@@ -1,11 +1,26 @@
-import type { CostLedger, EventEnvelope, UINode, UITurn, UITurnCall, UITurnUsage } from '@agnes/protocol'
+import {
+  type CostLedger,
+  type EffectSettled,
+  type EventEnvelope,
+  type UINode,
+  type UITurn,
+  type UITurnCall,
+  type UITurnUsage,
+  validateAgainst,
+} from '@agnes/protocol'
+import { ModelRetryAttempt } from '@agnes/protocol/gen/agnes-v1'
 import { callTiming } from './call-timing.js'
 import { clipUtf16 } from './clip.js'
 import { addCredits } from './credits-math.js'
 import { SideCallDisplay } from './side-call-display.js'
 import { createTraceState, hydrateTraceState, type TraceFoldState, traceFold } from './trace.js'
+import { adjustUsageTokens, recordCostRow } from './usage.js'
 
 type TurnEndReason = NonNullable<UITurn['reason']>
+
+// Every page containing a node also carries its whole turn. Reserve space for the nodes and trace.
+const RETRY_DETAIL_BYTES = 32 * 1024
+const encoder = new TextEncoder()
 
 const emptyTotals = (): UITurnUsage['totals'] => ({
   input: 0,
@@ -40,8 +55,8 @@ class UsageSum {
   private hasCredits = false
   private hasBilling = false
   private originals = 0
-  private creditsComplete = true
-  private billingComplete = true
+  private missingCredits = 0
+  private missingBilling = 0
   private creditsGateway = true
   private billingGateway = true
   private subscription = true
@@ -49,6 +64,18 @@ class UsageSum {
 
   add(call: UITurnCall): void {
     if (call.adjustment) {
+      adjustUsageTokens(this.totals, call.adjustment)
+      if (call.adjustment.fillsCredits) {
+        this.hasCredits = true
+        this.missingCredits--
+        this.creditsGateway &&= call.creditSource === 'gateway'
+      }
+      if (call.adjustment.fillsBilling) {
+        this.hasBilling = true
+        this.missingBilling--
+        this.billingGateway &&= call.billing?.source === 'gateway'
+        this.subscription &&= call.billing?.subscription === true
+      }
       this.credits = addCredits(this.credits, call.adjustment.delta)
       this.usdMicros += call.adjustment.usdMicrosDelta ?? 0
       return
@@ -67,20 +94,20 @@ class UsageSum {
       this.hasCredits = true
       this.credits = addCredits(this.credits, call.credits)
       this.creditsGateway &&= call.creditSource === 'gateway'
-    } else this.creditsComplete = false
+    } else this.missingCredits++
     if (call.billing) {
       this.hasBilling = true
       this.usdMicros += call.billing.usdMicros
       this.billingGateway &&= call.billing.source === 'gateway'
       this.subscription &&= call.billing.subscription
-    } else this.billingComplete = false
+    } else this.missingBilling++
   }
 
   view(calls: UITurnCall[]): UITurnUsage {
     // Every completeness flag needs at least one call that is not an adjustment to stand on.
     const any = this.originals > 0
-    const creditsComplete = any && this.creditsComplete
-    const billingComplete = any && this.billingComplete
+    const creditsComplete = any && this.missingCredits === 0
+    const billingComplete = any && this.missingBilling === 0
     return {
       totals: { ...this.totals },
       ...(this.hasCredits
@@ -108,8 +135,8 @@ class UsageSum {
   }
 }
 
-const callFrom = (event: EventEnvelope, row: CostLedger): UITurnCall => ({
-  id: row.effectId,
+const callFrom = (event: EventEnvelope, row: CostLedger, id: string): UITurnCall => ({
+  id,
   seq: event.seq,
   purpose: row.purpose,
   model: row.model,
@@ -129,6 +156,10 @@ export class TurnProjection {
   private readonly byId = new Map<string, UITurn>()
   private readonly physicalTurns = new Map<number, string>()
   private readonly effectTurns = new Map<string, string>()
+  private readonly retryDetails = new WeakMap<
+    UITurn,
+    { bytes: number; entries: { retry: ModelRetryAttempt; bytes: number }[] }
+  >()
   private readonly costTurns = new Map<number, string>()
   private readonly requestModels = new Map<number, string>()
   private readonly assistantRows = new Map<number, { id: string; model?: string }>()
@@ -139,7 +170,7 @@ export class TurnProjection {
   private readonly traceFailed = new Set<string>()
   // Per turn: the running usage sum and the effect ids already counted, built from the turn's calls
   // the first time they are needed (a turn restored from a checkpoint arrives with calls already).
-  private readonly usageSums = new Map<string, { sum: UsageSum; counted: Set<string> }>()
+  private readonly usageSums = new Map<string, { sum: UsageSum; counted: Map<string, number> }>()
 
   get turns(): readonly UITurn[] {
     return this.values
@@ -238,6 +269,40 @@ export class TurnProjection {
         if (typeof effectId === 'string' && this.current) this.effectTurns.set(effectId, this.current)
         break
       }
+      case 'x/core/model-retry': {
+        const turn = this.current ? this.byId.get(this.current) : undefined
+        const effectId = data?.effectId
+        if (
+          !turn ||
+          event.origin !== 'system' ||
+          event.trust !== 'trusted' ||
+          typeof effectId !== 'string' ||
+          this.effectTurns.get(effectId) !== turn.id ||
+          !validateAgainst(ModelRetryAttempt, data?.retry).ok
+        )
+          break
+        const retry = { ...(data?.retry as ModelRetryAttempt) }
+        this.limitRetryDetails(turn, retry)
+        const retryAt = Date.parse(event.ts) + retry.delayMs
+        turn.modelRetries ??= []
+        const last = turn.modelRetries.at(-1)
+        if (last?.effectId === effectId) {
+          last.attempts.push(retry)
+          last.retryAt = retryAt
+        } else turn.modelRetries.push({ effectId, seq: event.seq, attempts: [retry], retryAt })
+        changed.add(turn.id)
+        break
+      }
+      case 'effect/settled': {
+        const turn = this.current ? this.byId.get(this.current) : undefined
+        const last = turn?.modelRetries?.at(-1)
+        const settled = event.data as EffectSettled
+        if (turn && last && last.effectId === settled.effectId) {
+          last.outcome = settled.outcome
+          changed.add(turn.id)
+        }
+        break
+      }
       case 'request/header': {
         const model = data?.model
         if (typeof model === 'string') this.requestModels.set(event.seq, model)
@@ -257,11 +322,11 @@ export class TurnProjection {
         )
           break
         const usage = this.usageOf(turn)
-        if (usage.counted.has(row.effectId)) break
-        const call = callFrom(event, row)
+        const id = recordCostRow(row, event.seq, usage.counted)
+        if (id === undefined) break
+        const call = callFrom(event, row, id)
         this.sideCallDisplay.attach(row, call, turn.id, event.lane ?? 'main')
         turn.usage.calls.push(call)
-        usage.counted.add(call.id)
         usage.sum.add(call)
         turn.usage = usage.sum.view(turn.usage.calls)
         if (!row.adjustment && row.purpose === 'inference' && turn.finalModel !== row.model)
@@ -330,13 +395,33 @@ export class TurnProjection {
     return { changed, ...(owner ? { owner } : {}) }
   }
 
-  private usageOf(turn: UITurn): { sum: UsageSum; counted: Set<string> } {
+  private limitRetryDetails(turn: UITurn, retry: ModelRetryAttempt): void {
+    const { message, requestId } = retry
+    if (message === undefined && requestId === undefined) return
+    let details = this.retryDetails.get(turn)
+    if (!details) {
+      details = { bytes: 0, entries: [] }
+      this.retryDetails.set(turn, details)
+    }
+    const bytes = encoder.encode(JSON.stringify({ message, requestId })).byteLength
+    details.entries.push({ retry, bytes })
+    details.bytes += bytes
+    while (details.bytes > RETRY_DETAIL_BYTES) {
+      const oldest = details.entries.shift()
+      if (!oldest) break
+      details.bytes -= oldest.bytes
+      delete oldest.retry.message
+      delete oldest.retry.requestId
+    }
+  }
+
+  private usageOf(turn: UITurn): { sum: UsageSum; counted: Map<string, number> } {
     let usage = this.usageSums.get(turn.id)
     if (!usage) {
-      usage = { sum: new UsageSum(), counted: new Set() }
+      usage = { sum: new UsageSum(), counted: new Map() }
       for (const call of turn.usage.calls) {
         usage.sum.add(call)
-        usage.counted.add(call.id)
+        usage.counted.set(call.id, call.seq)
       }
       this.usageSums.set(turn.id, usage)
     }

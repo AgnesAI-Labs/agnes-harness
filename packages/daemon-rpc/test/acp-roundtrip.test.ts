@@ -1,11 +1,12 @@
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
-import { ScriptedProvider } from '@agnes/ai/testkit'
+import { fakeModel, ScriptedProvider } from '@agnes/ai/testkit'
 import { noticeParams } from '@agnes/daemon-foundation/local/attached'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { JsonRpcMessage } from '@agnes/daemon-foundation/rpc'
 import { notify } from '@agnes/daemon-foundation/rpc'
+import { MemorySessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
 import { createClient, memoryJournal, runHeadless } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { createLocalEndpoint } from '../src/local/index.js'
@@ -294,6 +295,39 @@ describe('local endpoint: ACP round trip', () => {
     ).resolves.toMatchObject({ result: { workspace: { revision: 1 } } })
     await ep.close()
     await h.close()
+  })
+
+  it('advertises and answers a validated ACP side question without starting a turn', async () => {
+    const provider = new ScriptedProvider({
+      models: [fakeModel({ id: 'm1', route: 'gw' })],
+      scripts: [say('Short reply')],
+    })
+    const h = await openTestHost({ provider })
+    const ep = h.endpoint()
+    try {
+      const hello = await ep.handle(init)
+      expect(hello).toMatchObject({
+        result: { agentCapabilities: { _meta: { 'ai.agnes.harness': { sessionBtw: true } } } },
+      })
+      await addWorkspace(ep, h.dataDir)
+      const created = (await ep.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/new',
+        params: { cwd: h.dataDir, mcpServers: [] },
+      })) as { result: { sessionId: string } }
+      const { sessionId } = created.result
+      const ask = (id: number, question: string) =>
+        ep.handle({ jsonrpc: '2.0', id, method: '_agnes/session/btw', params: { sessionId, question } })
+      for (const question of ['', '  ', 'a'.repeat(4001)]) {
+        const code = question.length === 2 ? 'INVALID_PARAMS' : 'RANGE'
+        await expect(ask(3, question)).resolves.toMatchObject({ error: { data: { code } } })
+      }
+      await expect(ask(4, 'What is this?')).resolves.toMatchObject({ result: { text: 'Short reply' } })
+    } finally {
+      await ep.close()
+      await h.close()
+    }
   })
 
   it('initialize → session/new → session/prompt yields updates, quiescence, then the response', async () => {
@@ -741,12 +775,6 @@ describe('local endpoint: ACP round trip', () => {
         'invalid systemPromptAppend',
       )
     expect(create).toHaveBeenCalledTimes(2)
-    // A reused ledger keeps its pinned prompt: appending to an existing session is refused, not ignored.
-    const existing = vi.spyOn(h.host.kernel, 'get').mockReturnValue({} as never)
-    expect(await refused(ep, 9, { systemPromptAppend: text, sessionKey: 'agnes:append:a' })).toBe(
-      'systemPromptAppend applies only to a new session',
-    )
-    existing.mockRestore()
     // A package control plane that is not healthy refuses the way systemPrompt.save does.
     expect(await refused(locked, 10, { systemPromptAppend: text, sessionKey: 'agnes:append:b' })).toBe(
       'E_ADMIN_READ_ONLY',
@@ -755,6 +783,83 @@ describe('local endpoint: ACP round trip', () => {
     await healthy.close()
     await locked.close()
     await h.close()
+  })
+
+  it('takes an append on a key whose session/new stopped before its ledger, for the same principal only', async () => {
+    const h = await openTestHost()
+    // One ownership index behind both connections, as one daemon keeps it.
+    const ownership = new MemorySessionPrincipalOwnership()
+    const ep = h.endpoint({ sessionOwnership: ownership })
+    const other = h.endpoint({
+      sessionOwnership: ownership,
+      identity: { principalId: 'other', authKind: 'local', credentialKind: 'local' },
+    })
+    // This Host has no system prompt provider to pin an append to (host.test.ts covers pinning): it
+    // records what it was asked for and creates the session without it.
+    const createSession = h.host.createSession.bind(h.host)
+    const create = vi
+      .spyOn(h.host, 'createSession')
+      .mockImplementation(({ systemPromptAppend, ...request }) => createSession(request))
+    try {
+      for (const e of [ep, other]) {
+        await e.handle(init)
+        await addWorkspace(e, h.dataDir)
+      }
+      const root = (await h.workspaces.validate(h.dataDir)).path
+      // What a session/new killed after reserving its key and binding its workspace leaves behind.
+      const interrupted = async (key: string) => {
+        expect(ownership.bindNew(key, 'local')).toBe(true)
+        await h.workspaces.authorizeAndBind(key, root)
+      }
+      const open = (e: typeof ep, id: number, meta: Record<string, unknown>) =>
+        e.handle({
+          jsonrpc: '2.0',
+          id,
+          method: 'session/new',
+          params: { cwd: h.dataDir, mcpServers: [], _meta: { 'ai.agnes.harness': meta } },
+        }) as Promise<{ result?: { sessionId: string }; error?: { data?: { reason?: string } } }>
+      const text = 'Always answer in French.'
+      const onlyNew = 'systemPromptAppend applies only to a new session'
+
+      // Stopped before the ledger: the same principal's retry is still a new session.
+      await interrupted('agnes:replay:a')
+      expect(await open(ep, 2, { sessionKey: 'agnes:replay:a', systemPromptAppend: text })).toMatchObject({
+        result: { sessionId: 'agnes:replay:a' },
+      })
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({ key: 'agnes:replay:a', systemPromptAppend: text }),
+      )
+      expect(ownership.resolve('agnes:replay:a')).toEqual({ active: true, principalId: 'local' })
+      // A reused ledger keeps its pinned prompt: appending to an existing session is refused, not ignored.
+      expect(
+        (await open(ep, 3, { sessionKey: 'agnes:replay:a', systemPromptAppend: text })).error?.data,
+      ).toMatchObject({ reason: onlyNew })
+
+      // Stopped after the ledger was written and before activation: the ledger makes it an existing session.
+      await interrupted('agnes:replay:b')
+      await (await h.host.createSession({ key: 'agnes:replay:b', cwd: root })).close()
+      expect(h.host.kernel.get('agnes:replay:b')).toBeUndefined()
+      expect(
+        (await open(ep, 4, { sessionKey: 'agnes:replay:b', systemPromptAppend: text })).error?.data,
+      ).toMatchObject({ reason: onlyNew })
+      expect(ownership.resolve('agnes:replay:b')).toBeUndefined()
+
+      // Another principal never takes over the reservation, with or without an append.
+      await interrupted('agnes:replay:c')
+      expect(
+        (await open(other, 5, { sessionKey: 'agnes:replay:c', systemPromptAppend: text })).error?.data,
+      ).toMatchObject({ reason: onlyNew })
+      expect((await open(other, 6, { sessionKey: 'agnes:replay:c' })).error?.data).toMatchObject({
+        code: 'CAPABILITY_DENIED',
+        reason: 'session owner unavailable',
+      })
+      expect(ownership.resolve('agnes:replay:c')).toBeUndefined()
+      expect(ownership.ownsNewReservation('agnes:replay:c', 'local')).toBe(true)
+    } finally {
+      await ep.close()
+      await other.close()
+      await h.close()
+    }
   })
 
   it('rejects non-empty mcpServers and a second in-flight prompt', async () => {
@@ -965,10 +1070,10 @@ describe('local endpoint: ACP round trip', () => {
               expect(log.faulted).toBe(true)
               expect(await storage.readVerifiedHead?.(session.key)).toBeUndefined()
               await expect(pending).resolves.toMatchObject({
-                error: { data: { code: 'TURN_ERROR', error: { code: 'E_LEDGER_INTEGRITY' } } },
+                error: { data: { code: 'E_SESSION_CORRUPT' } },
               })
               await expect(prompt()).resolves.toMatchObject({
-                error: { data: { code: 'E_LEDGER_INTEGRITY' } },
+                error: { data: { code: 'E_SESSION_CORRUPT' } },
               })
               await expect(
                 ep.handle({

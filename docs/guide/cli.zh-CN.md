@@ -216,6 +216,12 @@ TUI 与 Web 中的 `/plan`、`/plan on`、`/plan off` 和 `/plan <说明>` 都�
 
 `/import 文件 [--from claude-code|codex|pi|auto]` 把一个 Claude Code、codex 或 pi 的会话文件导入 agh，转换和写入与 `agh import 文件` 完全相同，并打印新会话的 key，用 `/resume KEY` 继续。不带文件时，`/import` 打开选择器，按修改时间倒序列出当前工作区最近的 50 个外部会话：`~/.claude/projects/<编码后的 cwd>/*.jsonl` 里的 Claude Code 文件，以及 `~/.codex/sessions/**/rollout-*.jsonl` 里文件头指向当前目录的 codex 文件。只读文件元数据和前几行，不上传、不缓存内容；读不了的文件会被跳过并计数。它需要共享的本机 daemon 连接：使用 `--connect`、`--standalone` 或 `--ephemeral` 时只提示不可用，不做任何事，也不会把文件上传到远端 daemon。
 
+## 查看缓存用量
+
+`agh stats cache` 只读当前配置下已有的会话账本，按用途列出请求数、输入、缓存读取、缓存写入与输出 token。加 `--session <key>` 可定位单个会话内提示词或工具定义变化的请求头序号。用 `--since 2026-01-01T00:00:00Z` 限定起始时间，`--json` 输出结构化结果。
+
+命中率等于缓存读取总量除以缓存读取与未缓存输入的总和，分母为零时显示 0。请同时查看用量缺失和估算次数。前缀变化只比较同一模型和路由下相邻的主线已发送请求，压缩替换后重新比较。无法关联请求头或推理意图的记录单独计数。路径为空时输出 `0 rows` 或 `{}`，不会创建数据库。
+
 ## Shell 补全
 
 `agh completion bash|zsh|fish` 把补全脚本打印到 stdout，不做其他任何事，由你自己加载。命令、子命令词、全局 flag 和枚举型 flag 的取值（`--mode`、`--permission` 等）来自固定的表。会话 key（`--resume`、`agh resume`、`agh sessions show|pin|archive|...` 之后）通过隐藏命令 `agh __complete sessions [前缀]` 向正在运行的本机 daemon 查询，输出 `KEY<TAB>标题` 行。这个命令从不启动 daemon，300 毫秒内没结果就放弃，没有 daemon 或出错时什么都不输出，标题里的控制字符会被过滤。暂不支持 PowerShell。

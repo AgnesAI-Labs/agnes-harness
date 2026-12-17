@@ -2420,6 +2420,25 @@ it('lists image and video models for dedicated media accounts using either raw a
     slots: { image: { route: 'account-media-reused', model: 'gpt-image-2' } },
   })
   expect(slotsSaved.slots.image).toEqual({ route: 'account-media-reused', model: 'gpt-image-2' })
+  await expect(
+    reopened.save({
+      providerId: 'agnes-media-image',
+      accountId: 'media-reused',
+      baseUrl: server.baseUrl,
+      credentialRef: 'account://relay',
+      model: 'dall-e-3',
+      models: [
+        {
+          id: 'dall-e-3',
+          name: 'DALL-E',
+          contextWindow: 128000,
+          maxTokens: 8192,
+          mediaCapabilities: ['image'],
+          mediaWire: 'openai-images',
+        },
+      ],
+    }),
+  ).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
   await reopened.account({
     accountId: 'relay',
     action: 'remove',
@@ -2901,4 +2920,24 @@ it('rejects a manually named model later advertised as output-only while keeping
   await expect(service.save(input)).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
   const saved = await service.save({ ...input, model: 'unlisted' })
   expect(saved.accounts?.[0]?.models.map((m) => m.id)).toEqual(['unlisted'])
+})
+
+it('previews new dynamic models without publishing them or invalidating the installed catalogue', async () => {
+  let ids = ['active']
+  const service = createConfigurationService({
+    home: await home(),
+    profile: 'test',
+    request: async () => Response.json({ data: ids.map((id) => ({ id })) }),
+  })
+  const input = { providerId: 'deepseek', accountId: 'preview' }
+  const before = await service.save({ ...input, model: 'active', apiKey: 'fake' })
+  ids = ['active', 'candidate']
+  const changed = vi.fn(async () => {})
+  const result = await service.test({ ...input, previewOnly: true }, undefined, changed)
+  expect(result.models.map((m) => m.id)).toEqual(ids)
+  expect(changed).not.toHaveBeenCalled()
+  expect(await service.get()).toEqual(before)
+  await service.test(input, undefined, changed)
+  expect(changed).toHaveBeenCalled()
+  expect((await service.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(ids)
 })

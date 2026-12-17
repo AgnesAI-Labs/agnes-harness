@@ -1,13 +1,9 @@
 import { createHash } from 'node:crypto'
-import { jcs } from '@agnes/protocol'
+import { jcs, type McpTool } from '@agnes/protocol'
 import type { McpRemoteTool, McpSkippedTool } from './register.js'
 
 /** One tool as the catalog reports it: real remote name, not the local `mcp_<server>_<name>` form. */
-export type McpCatalogTool = Readonly<{
-  name: string
-  description: string
-  inputSchema: Record<string, unknown>
-}>
+export type McpCatalogTool = Readonly<Omit<McpTool, 'inputSchema'> & Pick<McpRemoteTool, 'inputSchema'>>
 
 export type McpCatalogInfo = Readonly<{
   toolCount: number
@@ -30,18 +26,24 @@ const MAX_REPORTED_SKIPPED_TOOLS = 32
  * revision actually contains.
  */
 export function catalogInfoOf(
-  remote: readonly McpRemoteTool[],
+  remote: readonly (McpRemoteTool & Pick<McpTool, 'review'>)[],
   skipped: readonly McpSkippedTool[] = [],
+  published?: number,
 ): McpCatalogInfo {
   const tools = Object.freeze(
     [...remote]
       .map((tool) =>
-        Object.freeze({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }),
+        Object.freeze({
+          name: tool.name,
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+          ...(tool.review ? { review: tool.review } : {}),
+        }),
       )
       .sort((a, b) => a.name.localeCompare(b.name)),
   )
   return Object.freeze({
-    toolCount: tools.length,
+    toolCount: published ?? tools.length,
     catalogRevision: createHash('sha256').update(jcs(tools), 'utf8').digest('hex'),
     tools,
     skippedToolCount: skipped.length,

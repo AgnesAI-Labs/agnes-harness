@@ -175,6 +175,7 @@ function pageOfLines(
   limit: number | undefined,
   what: 'file' | 'artifact',
   evidence: PageEvidence,
+  observed?: { complete: boolean },
 ): ToolResult {
   const { lines, notes } = spilled
   const start = offset - 1
@@ -199,6 +200,7 @@ function pageOfLines(
     used += cost
     at = index + 1
   }
+  if (observed) observed.complete = start === 0 && !clipped && at === total
   if (start >= total)
     return {
       content: [
@@ -223,6 +225,8 @@ export const readTool = defineTool({
     'Read an actual workspace file (relative paths use the session working directory), not packaged demo fixtures, with line numbers; offset and limit page through it. Also reads artifact:// truncated outputs. Read uploaded text files and PNG/JPEG images using session-file://message-seq/file-index; long lines wrap into paged rows. session-file://list lists saved attachments (offset/limit page entries). Local and uploaded single-frame PNG/JPEG files become model image input when vision is supported; inputs are limited to 20 MiB and 64 million pixels, and are downscaled to the active limits. Other binary files, PDF, audio and video may be unreadable. For image originals, use session-image://list, then session-image://message-seq/image-index; combine references as session-image://12/1,34/2. Originals count toward the model image limit; inspect them before claiming unseen details. Use save_to with one session original to create a new workspace file without overwriting; max_edge can lower the image size.',
   parameters: ReadParams,
   meta: {
+    // Volatile values need a fresh read. An explicit expiry would also invalidate the historical snapshot.
+    resultPolicy: { volatility: 'volatile', rereadCost: 'cheap' },
     paths: [
       { arg: 'path', access: 'read', nonWorkspaceSchemes: READ_SCHEMES },
       { arg: 'save_to', access: 'write' },
@@ -415,11 +419,9 @@ export const readTool = defineTool({
     // What this session has now seen of the file, taken from the whole of what came back and before
     // the cut below, so that `write` can refuse to replace it once it has changed. A page of a file
     // counts as having read the file.
-    observe(
-      ctx.session.key,
-      abs,
-      (await versionOf(ctx, target, bytes, MAX_READ_BYTES)) ?? version ?? UNKNOWN_VERSION,
-    )
+    const capturedVersion = await versionOf(ctx, target, bytes, MAX_READ_BYTES)
+    observe(ctx.session.key, abs, capturedVersion ?? version ?? UNKNOWN_VERSION)
+    const captureComplete = bytes.byteLength <= MAX_READ_BYTES
     let notes = ''
     if (bytes.byteLength > MAX_READ_BYTES) {
       bytes = bytes.subarray(0, MAX_READ_BYTES)
@@ -437,11 +439,33 @@ export const readTool = defineTool({
     if (!index.ok) return toolFailure(ctx, 'FS_READ', index.message)
     const { render } = index
     let cursor = 0
-    const lines = toLines(text).map((line) => {
+    const logical = toLines(text)
+    const lines = logical.map((line) => {
       const safe = clipLine(line, (part) => render(part, cursor))
       cursor += line.length + 1
       return safe
     })
-    return pageOfLines(ctx.outputMaxBytes, { lines, notes }, args.offset ?? 1, args.limit, 'file', evidence)
+    const observed = { complete: false }
+    const page = pageOfLines(
+      ctx.outputMaxBytes,
+      { lines, notes },
+      args.offset ?? 1,
+      args.limit,
+      'file',
+      evidence,
+      observed,
+    )
+    const viewComplete = captureComplete && observed.complete && lines.every((line, i) => line === logical[i])
+    const sourceVersion = captureComplete ? capturedVersion : undefined
+    return {
+      structured: {
+        sourceObservation: {
+          captureComplete,
+          viewComplete,
+          ...(sourceVersion ? { version: sourceVersion } : {}),
+        },
+      },
+      ...page,
+    }
   },
 })

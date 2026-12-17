@@ -548,7 +548,6 @@ export const SETTINGS_TEXT = {
     '部署检查读取的来源字段（例如账号 CLI）只能在管理页修改。',
     USER_ERRORS.panelOnlyAccounts[1],
   ],
-  'userError.setupComplete': ['部署检查已通过。', USER_ERRORS.setupComplete[1]],
   'userError.modelUnavailable': ['{block} 的模型不可用：{error}', USER_ERRORS.modelUnavailable[1]],
   'userError.promptTooLong': ['提示词配置超过 {limit} 个字符。', USER_ERRORS.promptTooLong[1]],
   'userError.promptPlaceholders': [

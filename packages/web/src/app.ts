@@ -842,7 +842,8 @@ const clientModules = await startClientModules({
     initialDraft: savedComposerDraft.text,
     initialDraftReferences: savedComposerDraft.references,
     onAttachmentsChange: renderControls,
-    prepareUploadSession: prepareAttachmentSession,
+    prepareUploadSession: submissionController.prepareAttachmentSession,
+    draftUploads: { current: null },
     onCancel: handleComposerCancel,
     onChildControl: commandController.handleChildControl,
     onPauseResume: commandController.handlePauseResume,
@@ -856,10 +857,11 @@ const clientModules = await startClientModules({
     onModelSettingsChange: selectModelSettings,
     onPermissionSelect: selectPermission,
     onSubmit: submitComposer,
+    onSideQuestionClose: composerController.closeSideQuestion,
     onSendNow: (itemId) => handleQueuedAction(itemId, 'sendNow'),
     onPromoteQueued: (itemId) => handleQueuedAction(itemId, 'promote'),
     onRemoveQueued: (itemId) => handleQueuedAction(itemId, 'removeQueued'),
-    onWorkspace: handleComposerWorkspace,
+    onWorkspace: composerController.handleComposerWorkspace,
     onWorkspaceSelect: (workspace) => workspaceController.select(workspace),
     onWorkspaceRemove: (workspace) => run(() => workspaceController.remove(workspace)),
   },
@@ -1661,8 +1663,8 @@ async function list(
 ): Promise<PageSessionMeta> {
   const epoch = ++listGeneration
   if (change) sidebarPages.invalidateSession(change.sessionId, change.cwd, workspaceRows)
-  // A session that has just started is not in the cached full list yet.
-  if (change?.created) sessionInventory.invalidate()
+  // A metadata refresh can reveal new sessions started by automation or while disconnected.
+  if (change?.created || metadata) sessionInventory.invalidate()
   if (change?.created) {
     const groupId = workspaceRows.find((row) => row.path === change.cwd)?.workspaceId ?? 'unassigned'
     await sidebarPages.created(groupId)
@@ -1704,9 +1706,6 @@ function forkSidebar(id: string, title: string): Promise<void> {
   pluginUiEntries.close('sidebar')
   homeNavigation.close()
   return sessionController.forkSidebar(id, title)
-}
-function prepareAttachmentSession(): Promise<string> {
-  return submissionController.prepareAttachmentSession()
 }
 
 function forkTurn(turn: UITurn): Promise<void> {
@@ -2106,9 +2105,6 @@ onPageHide(
 )
 onPageHide(composerCommands.subscribe(() => queueMicrotask(renderControls)))
 
-function handleComposerWorkspace(): void {
-  composerController.handleComposerWorkspace()
-}
 function handleComposerCancel(): void {
   commandController.handleComposerCancel()
 }
@@ -2131,7 +2127,7 @@ function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Ses
 }
 
 function submitComposer(options?: { steer?: boolean }): void {
-  submissionController.submitComposer(options)
+  if (!composerController.submitSideQuestion()) submissionController.submitComposer(options)
 }
 const diagnostics = createDiagnosticsDialog({
   call: (method, params) => client.call(method, params),
@@ -2185,6 +2181,8 @@ client.on('notice', (payload) => {
   if (incoming.kind === 'session_activity') {
     const detail = incoming.detail as SessionActivity | undefined
     if (detail?.sessionId && detail.state) sessionActivity.apply(detail)
+    if (detail?.state === 'running' && !sessionRows.some((row) => row.sessionId === detail.sessionId))
+      void list({ sessionId: detail.sessionId }, true).catch(showError)
     return
   }
   if (incoming.kind === 'automation_attention') {

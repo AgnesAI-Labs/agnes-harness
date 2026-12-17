@@ -7,7 +7,9 @@
 import type { PluginContextFacets, PromptSection } from '@agnes/extension-api'
 import type { Store } from '../app/store.js'
 import { liveTicket } from '../core/index.js'
+import { ticketHead } from '../sources/github-pull.js'
 import type { HookState, HookStateHolder } from './hook-state.js'
+import { prCreateRefusal } from './pr-guard.js'
 import type { SessionRegistry, SessionRole } from './sessions.js'
 
 /**
@@ -51,7 +53,7 @@ export function noWait(name: string, input: unknown, routed = true): string | un
 
 export interface HookStateDeps {
   readonly registry: Pick<SessionRegistry, 'owner'>
-  readonly store: Pick<Store, 'tickets'>
+  readonly store: Pick<Store, 'tickets' | 'threads'>
   /** Why Superagent's sessions cannot run now, such as during startup; undefined once ready. */
   unavailable(): string | undefined
   /** Why a registered session, or a subagent of one, may not run yet, such as one no reconcile went through. */
@@ -89,7 +91,13 @@ export function createHookState(deps: HookStateDeps): HookState {
       if (reason !== undefined) return reason
       if (owner.role.kind === 'worker') {
         const ticket = deps.store.tickets.get(owner.role.ticketId)
-        return !ticket || !liveTicket(ticket) ? ENDED : undefined
+        if (!ticket || !liveTicket(ticket)) return ENDED
+        // A worker, or a subagent of one, opens the ticket's PRs only from the ticket's branch.
+        const command =
+          toolName === 'shell' ? (input as { command?: unknown } | undefined)?.command : undefined
+        return typeof command === 'string'
+          ? prCreateRefusal(command, ticketHead(ticket, deps.store.threads.get), ticket.execution?.name ?? '')
+          : undefined
       }
       return owner.child ? undefined : noWait(toolName, input)
     },
