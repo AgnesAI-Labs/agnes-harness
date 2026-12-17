@@ -59,6 +59,7 @@ export type CreatedTuiSession = {
 export type FusionCurrent = {
   readonly active: boolean
   readonly reported: boolean
+  readonly preset?: string
   readonly childModels: readonly string[]
 }
 
@@ -67,6 +68,8 @@ type ProfileCallResult = { output?: unknown }
 type ProfileReceipt = { state?: unknown; operationId?: unknown; output?: unknown; code?: unknown }
 
 const preferences = new WeakMap<TuiApp, FusionPreference>()
+const basePresets = new WeakMap<TuiApp, Map<string, string>>()
+const MAX_BASE_PRESET_SESSIONS = 64
 const DEFAULT_FUSION_PREFERENCE: FusionPreference = { enabled: false }
 const THINKING_LEVELS: Record<ThinkingLevel, true> = {
   off: true,
@@ -78,7 +81,7 @@ const THINKING_LEVELS: Record<ThinkingLevel, true> = {
   max: true,
 }
 
-/** The prospective Fusion setting of this TUI process. It never changes an already-created session. */
+/** The prospective Fusion setting of this TUI process, used for new sessions and live toggles. */
 export function readFusionPreference(app: TuiApp): FusionPreference {
   return preferences.get(app) ?? DEFAULT_FUSION_PREFERENCE
 }
@@ -199,18 +202,23 @@ export async function previewFusionSelection(
   return result.output
 }
 
-/** Effects use one fresh operation id per new-session attempt and are accepted only when completed. */
+/** Effects use one fresh operation id per attempt and are accepted only when completed. */
 export async function stageFusionSelection(
   app: TuiApp,
   sessionKey: string,
   choices: FusionChoiceInput,
+  options?: { activateNow?: boolean },
 ): Promise<{ staged: true; resolvedSelection: FusionSelection }> {
   const operationId = `fusion-stage-${randomUUID()}`
   const receipt = await app.session.client.call<ProfileReceipt>('_agnes/v1/extension.callScoped', {
     extension: FUSION_EXTENSION,
     service: 'fusion.stageSelection',
     operationId,
-    input: { sessionKey, ...choices },
+    input: {
+      sessionKey,
+      ...choices,
+      ...(options?.activateNow ? { activateNow: true } : {}),
+    },
   })
   if (receipt.state !== 'completed') {
     const code = typeof receipt.code === 'string' ? ` (${receipt.code})` : ''
@@ -223,6 +231,24 @@ export async function stageFusionSelection(
   return receipt.output
 }
 
+/** Clears the staged selection and live child-model allowlist for a session leaving Fusion. */
+export async function clearFusionSelection(app: TuiApp, sessionKey: string): Promise<void> {
+  const operationId = `fusion-clear-${randomUUID()}`
+  const receipt = await app.session.client.call<ProfileReceipt>('_agnes/v1/extension.callScoped', {
+    extension: FUSION_EXTENSION,
+    service: 'fusion.stageSelection',
+    operationId,
+    input: { sessionKey, clear: true },
+  })
+  if (receipt.state !== 'completed') {
+    const code = typeof receipt.code === 'string' ? ` (${receipt.code})` : ''
+    throw new Error(
+      `fusion stageSelection did not complete: ${String(receipt.state ?? 'missing-state')}${code}`,
+    )
+  }
+  if (receipt.operationId !== operationId) throw new Error('fusion stageSelection operation id mismatch')
+}
+
 async function readFusionCurrent(session: Session): Promise<FusionCurrent> {
   // Older tests and very old daemons may not have this method at all; absence is a non-fusion answer,
   // not a reason to break ordinary model switching.
@@ -233,8 +259,29 @@ async function readFusionCurrent(session: Session): Promise<FusionCurrent> {
   return {
     active: capabilities.preset === FUSION_PRESET || capabilities.bundles.includes(FUSION_BUNDLE),
     reported: true,
+    ...(typeof capabilities.preset === 'string' && capabilities.preset
+      ? { preset: capabilities.preset }
+      : {}),
     childModels: capabilities.childModels.filter((item) => item.enabled).map((item) => item.id),
   }
+}
+
+export function rememberFusionBasePreset(app: TuiApp, sessionId: string, preset?: string): void {
+  if (!preset || preset === FUSION_PRESET) return
+  let map = basePresets.get(app)
+  if (!map) {
+    map = new Map()
+    basePresets.set(app, map)
+  }
+  if (map.size >= MAX_BASE_PRESET_SESSIONS && !map.has(sessionId)) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(sessionId, preset)
+}
+
+export function resolveFusionBasePreset(app: TuiApp, sessionId: string): string {
+  return basePresets.get(app)?.get(sessionId) ?? 'standard'
 }
 
 /** The session's own capability snapshot: childModels is the authoritative [planner, worker] allowlist. */
@@ -242,25 +289,20 @@ export async function fusionCurrent(app: TuiApp): Promise<FusionCurrent> {
   return readFusionCurrent(app.session)
 }
 
-const currentBySession = new WeakMap<Session, Promise<FusionCurrent>>()
-
-async function cachedFusionCurrent(app: TuiApp): Promise<FusionCurrent> {
-  const session = app.session
-  const existing = currentBySession.get(session)
-  if (existing) return existing
-  const pending = readFusionCurrent(session).catch((error: unknown) => {
-    currentBySession.delete(session)
-    throw error
-  })
-  currentBySession.set(session, pending)
-  return pending
+/** Live active check that fails open when the daemon cannot report capabilities. */
+export async function isFusionActive(app: TuiApp): Promise<boolean> {
+  try {
+    return (await readFusionCurrent(app.session)).active
+  } catch {
+    return false
+  }
 }
 
 /**
  * Conditional guard for a user-initiated primary-model write. It performs no background polling and no
- * RPC merely because the session is in default mode; the one capability read happens only when the user
- * actually tries to write the primary slot, and is cached for that immutable session. An unreadable or
- * absent capability snapshot fails open so ordinary sessions keep their existing behavior.
+ * RPC merely because the session is in default mode; the capability read happens live when the user
+ * tries to write the primary slot so mid-session Fusion switches take effect immediately. An unreadable
+ * or absent capability snapshot fails open so ordinary sessions keep their existing behavior.
  */
 export async function checkFusionPrimaryMutation(
   app: TuiApp,
@@ -270,7 +312,7 @@ export async function checkFusionPrimaryMutation(
 ): Promise<{ active: boolean; allowed: boolean }> {
   let current: FusionCurrent
   try {
-    current = await cachedFusionCurrent(app)
+    current = await readFusionCurrent(app.session)
   } catch {
     return { active: false, allowed: true }
   }
@@ -282,8 +324,44 @@ export async function checkFusionPrimaryMutation(
 }
 
 /**
+ * Switches the active session's preset, keeping Fusion's staged child-model allowlist and primary
+ * planner model synchronized when entering or leaving `fusion-x`.
+ */
+export async function switchSessionPreset(app: TuiApp, name: string): Promise<{ effectiveFromSeq: number }> {
+  const session = app.session
+  if (name === FUSION_PRESET) {
+    const current = await readFusionCurrent(session).catch(() => undefined)
+    if (current && !current.active) rememberFusionBasePreset(app, session.id, current.preset)
+    const staged = await stageFusionSelection(app, session.id, fusionChoiceInput(readFusionPreference(app)), {
+      activateNow: true,
+    })
+    let result: { effectiveFromSeq: number }
+    try {
+      result = await session.setPreset(name)
+    } catch (error) {
+      void clearFusionSelection(app, session.id).catch(() => undefined)
+      throw error
+    }
+    const planner = staged.resolvedSelection.planner
+    await session.setModel({
+      slot: 'primary',
+      route: planner.route,
+      model: planner.model,
+      thinking: planner.defaultThinking,
+    })
+    app.statusBar?.setPreset(name)
+    return result
+  }
+  if (await isFusionActive(app)) await clearFusionSelection(app, session.id)
+  rememberFusionBasePreset(app, session.id, name)
+  const result = await session.setPreset(name)
+  app.statusBar?.setPreset(name)
+  return result
+}
+
+/**
  * Creates a session. When Fusion is enabled for new sessions, the selection is staged against the exact
- * session key before `session/new`, and only that session receives the fusion-x preset and bundle.
+ * session key before `session/new`, and only that session receives the `fusion-x` preset.
  */
 export async function createTuiSession(
   app: TuiApp,
@@ -296,8 +374,7 @@ export async function createTuiSession(
   if (!preference.enabled) return { session: await client.session.new(base) }
   if (input.agent !== undefined) throw new Error('Fusion cannot be combined with an agent selection')
   const staged = await stageFusionSelection(app, sessionKey, fusionChoiceInput(preference))
-  const bundles = [...new Set([...(input.bundles ?? []), FUSION_BUNDLE])]
-  const session = await client.session.new({ ...base, preset: FUSION_PRESET, bundles })
+  const session = await client.session.new({ ...base, preset: FUSION_PRESET })
   const planner = staged.resolvedSelection.planner
   await session.setModel({
     slot: 'primary',

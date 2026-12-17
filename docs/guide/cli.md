@@ -45,13 +45,13 @@ Ordinary automatic connections reuse a ready daemon after checking the canonical
 
 ## Fusion: two models for one task
 
-Start a new session with `node agnes.mjs --preset fusion-x -p "Review the changes and run the affected tests"`. This adds `--bundle @agnes/fusion-x#fusion-x` for that session only. The Planner handles decisions and review; the Worker handles bounded tasks in the same workspace. Both models may receive task content and incur charges. Child tasks share files, so give parallel tasks separate files to edit.
+Start a new session with `node agnes.mjs --preset fusion-x -p "Review the changes and run the affected tests"`. The Planner handles decisions and review; the Worker handles bounded tasks in the same workspace. Both models may receive task content and incur charges. Child tasks share files, so give parallel tasks separate files to edit.
 
 The main session can read the `subagent-coordination` Skill when planning complex work. Fusion does not require delegation for every task. If you restrict tools, allow `skill_read` so the model can load the instructions.
 
 Connect at least two distinct tool-capable chat models. Multiple routes to the same model count once. Aggregators count only the account model and explicitly configured `extraCandidateModels`. Auto uses a bundled ranking snapshot and available price or tier information, not a live price quote.
 
-In the terminal, use `/fusion status`, `/fusion on` or `/fusion off` for future conversations. Choose `/fusion models auto` or `/fusion models ROUTE/MODEL ROUTE/MODEL` (Planner first), then `/new`. In the Web composer, open the model menu and select **Fusion** to accept the proposed pair. Use the arrow on the Fusion row to choose Auto or a model for each role in the same menu. Select an ordinary model to leave Fusion before sending. The pair is locked when the session starts. Start a new session to change it.
+In the terminal, use `/fusion status`, `/fusion on [auto|ROUTE/MODEL ROUTE/MODEL]` or `/fusion off` to toggle Fusion for the current session and future conversations (or `/preset fusion-x` / `/preset standard`). Choose `/fusion models auto` or `/fusion models ROUTE/MODEL ROUTE/MODEL` (Planner first) to update the Planner/Worker pair. In the Web composer, open the model menu and select **Fusion** to accept the proposed pair. Use the arrow on the Fusion row to choose Auto or a model for each role in the same menu. Select an ordinary model to leave Fusion.
 
 <a id="交互式终端"></a>
 

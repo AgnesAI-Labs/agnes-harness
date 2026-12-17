@@ -57,6 +57,9 @@ export type PresetCatalog = Readonly<{
   presets: Record<string, PresetDoc>
   defaultPreset: ReturnType<typeof resolvePreset>
   profileConsent: ReturnType<typeof readProfileTelemetryConsent>
+  refreshBundleCatalog(
+    next: Pick<ResolvedProfile, 'packages' | 'presets' | 'bundlePresets' | 'bundleCatalog'>,
+  ): void
 }>
 
 /**
@@ -66,11 +69,32 @@ export type PresetCatalog = Readonly<{
  */
 export function resolvePresetCatalog(ctx: AssemblyContext, pkgs: PackageSet): PresetCatalog {
   const profileConsent = readProfileTelemetryConsent(ctx.deps.profileDir)
-  const presets = Object.fromEntries(
-    Object.entries(collectPresets(pkgs.modules, profileConsent, ctx.profile)).map(([name, doc]) => [
-      name,
-      applyProviderPreset(doc, ctx.providerSelections),
-    ]),
-  )
-  return { presets, defaultPreset: validatePresetCatalog(ctx.profile, presets), profileConsent }
+  const build = (targetProfile: ResolvedProfile) =>
+    Object.fromEntries(
+      Object.entries(collectPresets(pkgs.modules, profileConsent, targetProfile)).map(([name, doc]) => [
+        name,
+        applyProviderPreset(doc, ctx.providerSelections),
+      ]),
+    )
+  const presets = build(ctx.profile)
+  const refreshBundleCatalog = (
+    nextCatalog: Pick<ResolvedProfile, 'packages' | 'presets' | 'bundlePresets' | 'bundleCatalog'>,
+  ) => {
+    ctx.profile = {
+      ...ctx.profile,
+      packages: nextCatalog.packages,
+      presets: nextCatalog.presets,
+      ...(nextCatalog.bundlePresets ? { bundlePresets: nextCatalog.bundlePresets } : {}),
+      ...(nextCatalog.bundleCatalog ? { bundleCatalog: nextCatalog.bundleCatalog } : {}),
+    }
+    const next = build(ctx.profile)
+    for (const key of Object.keys(presets)) if (!(key in next)) delete presets[key]
+    Object.assign(presets, next)
+  }
+  return {
+    presets,
+    defaultPreset: validatePresetCatalog(ctx.profile, presets),
+    profileConsent,
+    refreshBundleCatalog,
+  }
 }

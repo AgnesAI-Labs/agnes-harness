@@ -9,6 +9,7 @@ import { loadAllPresets } from '@agnes/code'
 import { CompactionRunner } from '@agnes/core'
 import { fakeSeams, testFsPolicy } from '@agnes/core/testkit'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
+import { parsePackageBundles } from '@agnes/host-common/profile/composition'
 import { resolveProfile } from '@agnes/host-common/profile/resolve'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { MemoryPackageLoader, type PackageModule } from '@agnes/host-extensions/assemble/packages'
@@ -216,17 +217,116 @@ describe('validatePresetSwitch', () => {
     const { assembled, profile } = await buildFixture()
     expect(() => validatePresetSwitch(profile, assembled, 'nope')).toThrow(/E_PRESET_UNSUPPORTED/)
   })
-  it('refuses switching into or out of fusion-x mid-session', async () => {
-    const { assembled, profile } = await buildFixture()
-    const standard = validatePresetSwitch(profile, assembled, 'standard')
-    const fusionNext = { ...standard, view: { ...standard.view, name: 'fusion-x' } }
-    expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, fusionNext, 'fusion-x')).toThrow(
-      /switching into or out of fusion-x requires a new session/,
+  it('allows generic dynamic switching into and out of a session-switchable bundle preset while still refusing sandbox changes', async () => {
+    const dataDir = scratch()
+    const pkgId = '@agnes/code'
+    const bundleId = `${pkgId}#dynamic-mode`
+    const skillName = 'dynamic-guide'
+    const skillBody = 'Follow the dynamic mode checklist.'
+    const rawCatalog = parsePackageBundles(pkgId, {
+      'dynamic-mode': {
+        mainSkills: [skillName],
+        profile: { toolPolicy: { eager: true } },
+        presets: {
+          'dynamic-mode': {
+            name: 'dynamic-mode',
+            extends: 'standard',
+            bundles: [bundleId],
+          },
+        },
+      },
+    })
+    const bundleCatalog = {
+      ...rawCatalog,
+      [bundleId]: {
+        ...rawCatalog[bundleId]!,
+        mainSkills: [{ name: skillName, description: 'Dynamic mode checklist.', body: skillBody }],
+      },
+    }
+    const { host } = await createTestHost({
+      dataDir,
+      disableSessionTitle: true,
+      packageDirs: { '@agnes/base': join(process.cwd(), 'packages/base') },
+      presets: {
+        standard: { name: 'standard', extends: 'base', disclosure: 'standard' },
+        'strict-sandbox': {
+          name: 'strict-sandbox',
+          extends: 'standard',
+          sandbox: { level: 'L0', on_unavailable: 'allow' },
+        },
+      },
+      allowed: ['standard', 'strict-sandbox'],
+      profileInputs: { bundleCatalog },
+    })
+    unwinds.push(() => host.close())
+    expect(host.profile.presets.allowed).toContain('dynamic-mode')
+    expect(host.profile.bundles).toBeUndefined()
+    expect(host.profile.composition?.toolPolicy?.eager).toBeUndefined()
+
+    const session = await host.createSession({ cwd: dataDir, key: 'switch-session' })
+    const plain = await host.createSession({ cwd: dataDir, key: 'plain-session' })
+    // Unselected standard sessions see neither eager promotion nor switchable mainSkills.
+    expect(session.preset.name).toBe('standard')
+    expect(session.currentTools().resolve('skill_read')).toBeUndefined()
+    expect(plain.currentTools().resolve('skill_read')).toBeUndefined()
+    expect(session.currentTools().snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(true)
+
+    // Switch into the switchable bundle preset mid-session.
+    await host.setSessionPreset!(session.key, 'dynamic-mode')
+    expect(session.preset.name).toBe('dynamic-mode')
+    expect(session.currentTools().snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)
+    expect(session.currentTools().resolve('skill_read')).toBeDefined()
+    expect(plain.currentTools().resolve('skill_read')).toBeUndefined()
+    expect(plain.currentTools().snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(true)
+    await expect(
+      session.currentRuntimePromptPreloader()?.({ sessionKey: session.key, prompt: `$${skillName}` }),
+    ).resolves.toMatchObject({ note: expect.stringContaining(skillBody) })
+    await expect(
+      plain.currentRuntimePromptPreloader()?.({ sessionKey: plain.key, prompt: `$${skillName}` }),
+    ).resolves.toBeUndefined()
+
+    // Switch back out to standard mid-session.
+    await host.setSessionPreset!(session.key, 'standard')
+    expect(session.preset.name).toBe('standard')
+    expect(session.currentTools().snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(true)
+    expect(session.currentTools().resolve('skill_read')).toBeUndefined()
+    await expect(
+      session.currentRuntimePromptPreloader()?.({ sessionKey: session.key, prompt: `$${skillName}` }),
+    ).resolves.toBeUndefined()
+
+    // Sandbox-changing presets are still refused mid-session.
+    await expect(host.setSessionPreset!(session.key, 'strict-sandbox')).rejects.toThrow(
+      /changing sandbox permissions requires a new session/,
     )
-    expect(() => assertSandboxUnchanged(assembled, { name: 'fusion-x' }, standard, 'standard')).toThrow(
-      /switching into or out of fusion-x requires a new session/,
-    )
-    expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, standard, 'standard')).not.toThrow()
+
+    // Hot-refreshing the bundle catalog after boot removes disabled switchable presets and admits newly enabled ones.
+    host.refreshBundleCatalog?.({
+      packages: host.profile.packages,
+      presets: { ...host.profile.presets, allowed: ['standard', 'strict-sandbox'] },
+      bundlePresets: {},
+      bundleCatalog: {},
+    })
+    await expect(host.setSessionPreset!(session.key, 'dynamic-mode')).rejects.toThrow(/E_PRESET_UNSUPPORTED/)
+
+    const hotBundleId = `${pkgId}#hot-mode`
+    const hotCatalog = parsePackageBundles(pkgId, {
+      'hot-mode': {
+        profile: { toolPolicy: { eager: true } },
+        presets: { 'hot-mode': { name: 'hot-mode', extends: 'standard', bundles: [hotBundleId] } },
+      },
+    })
+    host.refreshBundleCatalog?.({
+      packages: host.profile.packages,
+      presets: { ...host.profile.presets, allowed: ['standard', 'strict-sandbox', 'hot-mode'] },
+      bundlePresets: { 'hot-mode': hotCatalog[hotBundleId]!.document.presets!['hot-mode']! },
+      bundleCatalog: hotCatalog,
+    })
+    await host.setSessionPreset!(session.key, 'hot-mode')
+    expect(session.preset.name).toBe('hot-mode')
+    expect(session.currentTools().snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)
+    const hotFresh = await host.createSession({ cwd: dataDir, key: 'hot-fresh', preset: 'hot-mode' })
+    expect(hotFresh.preset.name).toBe('hot-mode')
+    expect(hotFresh.currentTools().snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)
   })
 })
 

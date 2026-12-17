@@ -566,7 +566,11 @@ it('offers explicit session names without adding discovery authority or changing
   ).toEqual(['explicit', 'tool_describe', 'tool_search'])
   expect(eagerView.list({ deferred: true })).toEqual([])
 
-  // Blanket eager='all' promotes non-MCP tools while letting MCP tools obey resolveAutoDeferral.
+  // An eager predicate promotes matching tools while letting excluded MCP tools obey resolveAutoDeferral.
+  const nonMcp = {
+    test: (tool: { source: { pluginRowId?: string; source: string } }) =>
+      !(tool.source.pluginRowId?.startsWith('ext:agnes/mcp-') || tool.source.source.startsWith('agnes/mcp-')),
+  }
   const mcpRegistry = new ToolRegistry()
   for (const name of ['tool_search', 'tool_describe', 'subagent_spawn'])
     mcpRegistry.add(
@@ -579,7 +583,7 @@ it('offers explicit session names without adding discovery authority or changing
     { ...base, name: 'mcp__demo__one', meta: { ...base.meta, deferLoading: 'auto' } },
     { source: 'agnes/mcp-demo-12345678', pluginRowId: smallMcpRow, trust: 'trusted' },
   )
-  const smallView = new ToolRegistryView(mcpRegistry, smallMcpNames, 'all')
+  const smallView = new ToolRegistryView(mcpRegistry, smallMcpNames, nonMcp)
   expect(smallView.snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)
   expect(smallView.snapshot(0).byName.get('mcp__demo__one')?.meta.deferLoading).toBe(false)
 
@@ -593,7 +597,7 @@ it('offers explicit session names without adding discovery authority or changing
       { source: 'agnes/mcp-big-12345678', pluginRowId: bigMcpRow, trust: 'trusted' },
     )
   }
-  const bigView = new ToolRegistryView(mcpRegistry, bigMcpNames, 'all')
+  const bigView = new ToolRegistryView(mcpRegistry, bigMcpNames, nonMcp)
   expect(bigView.snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)
   expect(bigView.snapshot(0).byName.get('mcp__big__t0')?.meta.deferLoading).toBe(true)
   expect(bigView.list({ deferred: true }).some((t) => t.name === 'mcp__big__t0')).toBe(true)
@@ -601,6 +605,9 @@ it('offers explicit session names without adding discovery authority or changing
   expect(bigView.list({ deferred: true, names: ['mcp__big__t0'] }).map((t) => t.name)).toEqual([
     'mcp__big__t0',
   ])
+  // Blanket eager='all' promotes every tool unconditionally, including MCP tools.
+  const allView = new ToolRegistryView(mcpRegistry, bigMcpNames, 'all')
+  expect(allView.snapshot(0).byName.get('mcp__big__t0')?.meta.deferLoading).toBe(false)
   // Stacking an outer filter view over an eager view preserves inner eager promotions and MCP deferral.
   const stackedView = new ToolRegistryView(
     bigView,

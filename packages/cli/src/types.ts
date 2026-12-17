@@ -4,6 +4,9 @@ import type { JsonRpcMessage, NodeClient } from '@agnes/sdk'
 
 export type ModelSel = { slot: SlotName; route: string; model: string }
 
+/** Built-in preset name for Fusion two-model orchestration. */
+export const FUSION_X_PRESET = 'fusion-x'
+
 /** Durable daemon admission used by import; same bind/activate rules as session/new. */
 export type SessionAdmissionPort = {
   reserve(sessionKey: string, cwd: string): Promise<{ binding: WorkspaceBinding; reservedNew: boolean }>

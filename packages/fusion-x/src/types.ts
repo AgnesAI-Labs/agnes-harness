@@ -77,6 +77,7 @@ export type FusionPreview = {
 }
 
 export type ConsumeStagedSelectionFn = (sessionKey: string, store?: OwnedStore) => FusionSelection | undefined
+export type PeekStagedSelectionFn = (sessionKey: string, store?: OwnedStore) => FusionSelection | undefined
 
 export type VisibleNudge =
   | [deliveredSeq: number, kind: NudgeKind, evidenceSeq: number]
@@ -85,6 +86,7 @@ export type VisibleNudge =
 
 export type FusionState = {
   role: FusionRole
+  isChild: boolean
   selection: FusionSelection | null
   selectionError: string | null
   currentTier: Tier

@@ -4138,6 +4138,7 @@
     font-weight: var(--font-weight-semibold, 600);
   }
   .agh-stepped-slider {
+    --agh-slider-ratio: 0;
     display: grid;
     gap: var(--s2);
     min-width: 0;

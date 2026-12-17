@@ -20,7 +20,7 @@ import { createBrowserClientRoster } from './app/client-roster.js'
 import { type ApplySessionControls, createCommandController } from './app/command-controller.js'
 import { createComposerController } from './app/composer-controller.js'
 import { bindConnectionEvents } from './app/connection-events.js'
-import { FusionComposer } from './app/fusion-composer.js'
+import { ensureRuntimeCatalog, FusionComposer } from './app/fusion-composer.js'
 import {
   broadcast,
   onBroadcast,
@@ -1109,8 +1109,8 @@ function syncDraftPermission(): void {
   permissionMode = draftPermissionMode(draftPermissionInput())
 }
 async function refreshSessionCatalog(): Promise<void> {
-  // Only the new-session composer consumes these admin catalogs.
-  if (!draftingNew || homeNavigation.getSnapshot() || !pageVisible()) return
+  if (homeNavigation.getSnapshot() || !pageVisible()) return
+  if (!draftingNew) return ensureRuntimeCatalog(appSessionContext, loadRuntimeCatalog)
   const generation = ++sessionCatalogGeneration
   loopCatalogPending = !newSessionCatalog
   renderControls()
@@ -1993,8 +1993,8 @@ async function selectModelSettings(settings: ModelSettings): Promise<boolean> {
 }
 async function selectModel(option: ModelPickerOption, settings?: ModelSettings): Promise<boolean> {
   if (sessionPending || modelChangePending || auxiliaryModelPending) return false
-  if (fusion.locked || (fusion.active && (settings !== undefined || !fusion.disable(appSessionContext))))
-    return false
+  const fusionExit = await fusion.exitForModel(appSessionContext, option, settings, renderControls)
+  if (fusionExit !== 'continue') return fusionExit === 'handled'
   const sameModel = knownSessionModel?.route === option.route && knownSessionModel.id === option.id
   const selected: KnownSessionModel =
     settings === undefined
@@ -2325,6 +2325,7 @@ const startup = backendFrameStartup(async () => {
     () => ({ status: 'fulfilled' as const }),
     (reason: unknown) => ({ status: 'rejected' as const, reason }),
   )
+  if (!runtimeCatalog) void refreshSessionCatalog()
   const [workspaces, sessions] = await readPreparationLists(client.workspace, list)
   if (workspaces.status === 'fulfilled') {
     workspaceController.apply(workspaces.value)

@@ -262,3 +262,109 @@ it('shows Fusion with the resolved roles and a compact read-only trigger', async
   expect(details?.querySelector('button, input')).toBeNull()
   expect(document.querySelector('#model-listbox')).toBeNull()
 })
+
+it('awaits async live toggle before expanding configuration and exits live Fusion via onModelSelect directly', async ({
+  onTestFinished,
+}) => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ sessions: [], channels: [] }))
+  const select = vi.fn(async () => true)
+  const runtime = await mountRenderedIndex({ composer: { onModelSelect: select } })
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(async () => {
+    try {
+      await act(async () => {
+        await runtime.dispose()
+      })
+    } finally {
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+      localStorage.clear()
+      resetWebDom()
+    }
+  })
+  const planner = {
+    route: 'first',
+    model: 'alpha',
+    selector: 'first/alpha',
+    canonicalId: 'alpha',
+    defaultThinking: 'high' as const,
+    supportedThinking: ['low', 'medium', 'high'] as const,
+  }
+  const worker = {
+    route: 'second',
+    model: 'beta',
+    selector: 'second/beta',
+    canonicalId: 'beta',
+    defaultThinking: null,
+    supportedThinking: [] as const,
+  }
+  const choices = [
+    { route: 'second', id: 'beta', label: 'Model 0' },
+    { route: 'first', id: 'alpha', label: 'Model 1' },
+  ]
+  const paint = (fusion: FusionView) => {
+    const model = {
+      accessibleName: 'Current model',
+      label: 'alpha',
+      selected: { route: 'first', id: 'alpha' },
+      disabled: false,
+      pending: false,
+      options: choices,
+      fusion,
+    }
+    runtime.composer?.render({
+      cancel: { disabled: true, hidden: true, label: 'Stop' },
+      connected: true,
+      configured: true,
+      hasSession: true,
+      hint: { kind: 'shortcut', text: '' },
+      input: { disabled: false, placeholder: 'Ask' },
+      loading: false,
+      model,
+      permission: { disabled: false, pending: false, selected: 'workspace' },
+      sending: false,
+      send: { disabled: false, label: 'Send', mode: 'idle', title: 'Send' },
+      stopping: false,
+      usage: undefined,
+      workspace: { disabled: false, label: 'agnes', title: '/workspace/agnes' },
+    })
+  }
+  const toggle = vi.fn<() => Promise<boolean>>()
+  const base: Extract<FusionView, { kind: 'draft' }> = {
+    kind: 'draft',
+    live: true,
+    active: false,
+    loading: false,
+    choices: {},
+    models: [planner, worker],
+    pair: { planner, worker, mode: { planner: 'auto', worker: 'auto' } },
+    choose: vi.fn(async () => true),
+    chooseThinking: vi.fn(async () => true),
+    toggle,
+    retry: vi.fn(),
+  }
+  const click = (selector: string) => act(async () => control(selector).click())
+
+  // Failed live toggle does NOT auto-expand the Planner/Worker subpanel.
+  toggle.mockResolvedValueOnce(false)
+  await act(async () => paint(base))
+  await click('#model')
+  await click('[data-testid="fusion-toggle"]')
+  expect(toggle).toHaveBeenCalledTimes(1)
+  expect(document.querySelector('#fusion-models')).toBeNull()
+
+  // Successful live toggle auto-expands the Planner/Worker subpanel.
+  toggle.mockImplementationOnce(async () => {
+    paint({ ...base, active: true })
+    return true
+  })
+  await click('[data-testid="fusion-toggle"]')
+  await vi.waitFor(() => expect(document.querySelector('#fusion-models')).not.toBeNull())
+
+  // Navigating back and clicking a single model in live Fusion calls onModelSelect directly without toggling first.
+  toggle.mockClear()
+  await click('#model-picker-popover .model-picker-back')
+  await click('#model-picker-option-0')
+  await vi.waitFor(() => expect(select).toHaveBeenCalledWith(choices[0]))
+  expect(toggle).not.toHaveBeenCalled()
+})

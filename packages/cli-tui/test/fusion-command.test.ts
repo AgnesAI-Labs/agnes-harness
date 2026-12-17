@@ -5,12 +5,7 @@ import type { NewSessionOptions } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import type { TuiApp } from '../src/app.js'
 import { runSlash } from '../src/commands.js'
-import {
-  FUSION_BUNDLE,
-  FUSION_EXTENSION,
-  type FusionPreview,
-  type FusionSelection,
-} from '../src/fusion-session.js'
+import { FUSION_EXTENSION, type FusionPreview, type FusionSelection } from '../src/fusion-session.js'
 
 type CallParams = {
   service?: string
@@ -58,7 +53,9 @@ function previewFor(value: FusionSelection): FusionPreview {
   }
 }
 
-function makeHarness(input: { locale?: string; active?: boolean; preview?: FusionPreview } = {}) {
+function makeHarness(
+  input: { locale?: string; active?: boolean; preset?: string; preview?: FusionPreview } = {},
+) {
   const events: string[] = []
   const resolved = input.preview?.resolvedSelection ?? selection()
   const preview = input.preview ?? previewFor(resolved)
@@ -69,14 +66,22 @@ function makeHarness(input: { locale?: string; active?: boolean; preview?: Fusio
   }
   const call = vi.fn(async (method: string, params: CallParams): Promise<unknown> => {
     if (method !== '_agnes/v1/extension.callScoped') throw new Error(`unexpected method ${method}`)
-    events.push(`service:${params.service ?? ''}`)
-    if (params.service === 'fusion.previewSelection') return { output: preview }
-    if (params.service === 'fusion.stageSelection')
+    if (params.service === 'fusion.previewSelection') {
+      events.push('service:fusion.previewSelection')
+      return { output: preview }
+    }
+    if (params.service === 'fusion.stageSelection') {
+      if (params.input?.clear === true) {
+        events.push('service:fusion.stageSelection:clear')
+        return { state: 'completed', operationId: params.operationId, output: { cleared: true } }
+      }
+      events.push('service:fusion.stageSelection')
       return {
         state: 'completed',
         operationId: params.operationId,
         output: { staged: true, resolvedSelection: resolved },
       }
+    }
     throw new Error(`unexpected service ${params.service ?? ''}`)
   })
   const newSession = vi.fn(async (_options: NewSessionOptions) => {
@@ -84,18 +89,31 @@ function makeHarness(input: { locale?: string; active?: boolean; preview?: Fusio
     return created
   })
   const client = { call, session: { new: newSession } }
-  const activeState = { active: input.active === true }
+  const activeState = { preset: input.active === true ? 'fusion-x' : (input.preset ?? 'standard') }
   const childModels = [
     { id: resolved.planner.selector, enabled: true, reasons: [] },
     { id: resolved.worker.selector, enabled: true, reasons: [] },
   ]
   const capabilities = vi.fn(async () => ({
-    preset: activeState.active ? 'fusion-x' : 'standard',
-    bundles: activeState.active ? [FUSION_BUNDLE] : [],
-    childModels: activeState.active ? childModels : [],
+    preset: activeState.preset,
+    bundles: [],
+    childModels: activeState.preset === 'fusion-x' ? childModels : [],
   }))
-  const setModel = vi.fn(async () => ({ effectiveFromSeq: 7 }))
-  const session = { id: 'cur', client, capabilities, setModel }
+  const setPreset = vi.fn(async (name: string) => {
+    events.push(`session:setPreset:${name}`)
+    activeState.preset = name
+    return { effectiveFromSeq: 5 }
+  })
+  const setModel = vi.fn(async () => {
+    events.push('session:setModel')
+    return { effectiveFromSeq: 7 }
+  })
+  const statusBar = {
+    setPreset: vi.fn((name: string) => {
+      events.push(`statusBar:setPreset:${name}`)
+    }),
+  }
+  const session = { id: 'cur', client, capabilities, setPreset, setModel }
   const app = {
     cwd: '/w/a',
     locale: input.locale ?? 'en',
@@ -103,9 +121,23 @@ function makeHarness(input: { locale?: string; active?: boolean; preview?: Fusio
     refuseSwitch: () => false,
     o: {},
     session,
+    statusBar,
     currentPrimaryModel: () => undefined,
   } as unknown as TuiApp
-  return { app, call, newSession, created, events, capabilities, activeState, resolved, preview, setModel }
+  return {
+    app,
+    call,
+    newSession,
+    created,
+    events,
+    capabilities,
+    activeState,
+    resolved,
+    preview,
+    setPreset,
+    setModel,
+    statusBar,
+  }
 }
 
 const stageCalls = (call: ReturnType<typeof vi.fn>) =>
@@ -136,6 +168,7 @@ describe('/fusion command', () => {
       expect(result.text).toContain('usage: /fusion [on|off|status]')
     }
     expect((await runSlash(h.app, '/fusion models planner worker')).text).toContain('route/model')
+    expect((await runSlash(h.app, '/fusion on planner worker')).text).toContain('route/model')
     expect(h.call).not.toHaveBeenCalled()
   })
 
@@ -198,40 +231,147 @@ describe('/fusion command', () => {
     const h = makeHarness({ preview: rejected })
     const result = await runSlash(h.app, '/fusion on')
     expect(result.text).toContain('Fusion is unavailable')
+    expect(h.setPreset).not.toHaveBeenCalled()
     await runSlash(h.app, '/new')
     expect(h.events.filter((event) => event === 'service:fusion.stageSelection')).toEqual([])
     expect(h.newSession).toHaveBeenCalledTimes(1)
   })
 
-  it('locks mutations inside an active fusion session and reads childModels as the authoritative pair', async () => {
-    const h = makeHarness({ active: true })
+  it('switches an active session live on /fusion on and hot-updates when already in Fusion', async () => {
+    const h = makeHarness()
+    const on = await runSlash(h.app, '/fusion on')
+    expect(on.text).toContain('Fusion is on for this session and new sessions.')
+    expect(h.events).toEqual([
+      'service:fusion.previewSelection',
+      'service:fusion.stageSelection',
+      'session:setPreset:fusion-x',
+      'session:setModel',
+      'statusBar:setPreset:fusion-x',
+    ])
+    expect(stageCalls(h.call)[0]?.[1]).toMatchObject({
+      input: { sessionKey: 'cur', activateNow: true },
+    })
+    expect(h.setModel).toHaveBeenCalledWith({
+      slot: 'primary',
+      route: 'anthropic',
+      model: 'claude-opus-4-6',
+      thinking: 'high',
+    })
+
     const status = await runSlash(h.app, '/fusion status')
     expect(status.text).toContain(
       'Current session: Fusion (Planner anthropic/claude-opus-4-6 · Worker openai/gpt-5-mini)',
     )
-    for (const line of ['/fusion models auto', '/fusion on']) {
-      expect((await runSlash(h.app, line)).text).toContain('selection is locked')
-    }
-    expect((await runSlash(h.app, '/fusion models')).text).toContain('Preview: Planner')
-    expect(h.events.filter((event) => event === 'service:fusion.stageSelection')).toEqual([])
+
+    // Hot-update while already in Fusion: stages with activateNow and updates planner without calling setPreset again.
+    h.events.length = 0
+    const updated = await runSlash(h.app, '/fusion on anthropic/claude-opus-4-6 openai/gpt-5-mini')
+    expect(updated.text).toContain('Fusion models updated for this session and new sessions.')
+    expect(h.events).toEqual([
+      'service:fusion.previewSelection',
+      'service:fusion.stageSelection',
+      'session:setModel',
+      'statusBar:setPreset:fusion-x',
+    ])
+    expect(stageCalls(h.call).at(-1)?.[1]).toMatchObject({
+      input: {
+        sessionKey: 'cur',
+        planner: 'anthropic/claude-opus-4-6',
+        worker: 'openai/gpt-5-mini',
+        activateNow: true,
+      },
+    })
+
+    // `/fusion models auto` while active hot-updates the pair live as well.
+    h.events.length = 0
+    const modelsUpdated = await runSlash(h.app, '/fusion models auto')
+    expect(modelsUpdated.text).toContain('Fusion model selection updated')
+    expect(h.events).toEqual([
+      'service:fusion.previewSelection',
+      'service:fusion.stageSelection',
+      'session:setModel',
+    ])
+    expect(stageCalls(h.call).at(-1)?.[1]).toMatchObject({
+      input: { sessionKey: 'cur', planner: 'auto', worker: 'auto', activateNow: true },
+    })
   })
 
-  it('lets an active fusion session turn off only the next-session preference', async () => {
+  it('switches an active Fusion session back to standard on /fusion off and disables future sessions', async () => {
     const h = makeHarness()
     await runSlash(h.app, '/fusion on')
     await runSlash(h.app, '/new')
-    expect(h.newSession.mock.calls[0]?.[0]).toMatchObject({ preset: 'fusion-x', bundles: [FUSION_BUNDLE] })
-    h.activeState.active = true
-    expect((await runSlash(h.app, '/fusion off')).text).toContain('Fusion is off for new sessions')
+    expect(h.newSession.mock.calls[0]?.[0]).toMatchObject({ preset: 'fusion-x' })
+    expect(h.newSession.mock.calls[0]?.[0]).not.toHaveProperty('bundles')
+
     h.events.length = 0
+    const off = await runSlash(h.app, '/fusion off')
+    expect(off.text).toContain('Fusion is off for this session and new sessions.')
+    expect(h.events).toEqual([
+      'service:fusion.stageSelection:clear',
+      'session:setPreset:standard',
+      'statusBar:setPreset:standard',
+    ])
+    expect(stageCalls(h.call).at(-1)?.[1]).toMatchObject({
+      input: { sessionKey: 'cur', clear: true },
+    })
+
+    // Calling /fusion off when already non-Fusion does not touch the active session.
+    h.events.length = 0
+    expect((await runSlash(h.app, '/fusion off')).text).toBe('Fusion is off for new sessions.')
+    expect(h.events).toEqual([])
+
     await runSlash(h.app, '/new')
     expect(h.events).toEqual(['session:new'])
     expect(h.newSession.mock.calls[1]?.[0]).not.toMatchObject({ preset: 'fusion-x' })
     expect(h.newSession.mock.calls[1]?.[0]).not.toHaveProperty('bundles')
     expect(h.created.setModel).toHaveBeenCalledTimes(1)
+
+    // Restores a non-standard base preset (e.g. code) when leaving Fusion, and clears staged state on setPreset failure.
+    const custom = makeHarness({ preset: 'code' })
+    await runSlash(custom.app, '/fusion on')
+    custom.events.length = 0
+    await runSlash(custom.app, '/fusion off')
+    expect(custom.events).toEqual([
+      'service:fusion.stageSelection:clear',
+      'session:setPreset:code',
+      'statusBar:setPreset:code',
+    ])
+
+    const failing = makeHarness({ preset: 'code' })
+    failing.setPreset.mockRejectedValueOnce(new Error('preset rejected'))
+    await expect(runSlash(failing.app, '/fusion on')).rejects.toThrow('preset rejected')
+    await Promise.resolve()
+    expect(failing.events).toContain('service:fusion.stageSelection:clear')
   })
 
-  it('stages before session/new, mounts the session preset/bundle, and preserves the planner', async () => {
+  it('coordinates /preset fusion-x and /preset standard with Fusion staging and clearing', async () => {
+    const h = makeHarness()
+    const into = await runSlash(h.app, '/preset fusion-x')
+    expect(into.text).toBe('preset fusion-x from seq 5')
+    expect(h.events).toEqual([
+      'service:fusion.stageSelection',
+      'session:setPreset:fusion-x',
+      'session:setModel',
+      'statusBar:setPreset:fusion-x',
+    ])
+    expect(stageCalls(h.call)[0]?.[1]).toMatchObject({
+      input: { sessionKey: 'cur', activateNow: true },
+    })
+
+    h.events.length = 0
+    const out = await runSlash(h.app, '/preset standard')
+    expect(out.text).toBe('preset standard from seq 5')
+    expect(h.events).toEqual([
+      'service:fusion.stageSelection:clear',
+      'session:setPreset:standard',
+      'statusBar:setPreset:standard',
+    ])
+    expect(stageCalls(h.call).at(-1)?.[1]).toMatchObject({
+      input: { sessionKey: 'cur', clear: true },
+    })
+  })
+
+  it('stages before session/new with preset fusion-x (no bundle) and preserves the planner', async () => {
     const h = makeHarness()
     await runSlash(h.app, '/fusion on')
     h.events.length = 0
@@ -246,8 +386,8 @@ describe('/fusion command', () => {
       cwd: '/w/a',
       sessionKey: stage.input?.sessionKey,
       preset: 'fusion-x',
-      bundles: [FUSION_BUNDLE],
     })
+    expect(options).not.toHaveProperty('bundles')
     expect(h.created.setModel).toHaveBeenCalledWith({
       slot: 'primary',
       route: 'anthropic',
@@ -269,6 +409,7 @@ describe('/fusion command', () => {
     const h = makeHarness()
     await runSlash(h.app, '/fusion models anthropic/claude-opus-4-6 openai/gpt-5-mini')
     await runSlash(h.app, '/fusion on')
+    h.call.mockClear()
     await runSlash(h.app, '/new')
     await runSlash(h.app, '/new')
     const stages = stageCalls(h.call).map(([, params]) => params as CallParams)
@@ -340,7 +481,7 @@ describe('/fusion command', () => {
     }
   })
 
-  it('refuses primary model rewrites in a fusion session without polluting model memory', async () => {
+  it('refuses primary model rewrites while in Fusion and unlocks immediately after /fusion off', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fusion-model-lock-'))
     try {
       const h = makeHarness({ active: true })
@@ -375,6 +516,12 @@ describe('/fusion command', () => {
         route: 'openai',
         model: 'gpt-5-mini',
       })
+
+      // Leaving Fusion live must immediately unlock primary model writes on the same session.
+      await runSlash(h.app, '/fusion off')
+      const unlocked = await runSlash(h.app, '/model primary openai/gpt-5-mini')
+      expect(unlocked.text).toContain('model from seq 7')
+      expect(existsSync(mutable.composerSelectionPath)).toBe(true)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

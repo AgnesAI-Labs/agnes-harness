@@ -5,7 +5,13 @@ import { HostError } from '@agnes/host-common/errors'
 import type { AgentSource } from '@agnes/host-common/profile/agent'
 import { agentSelection, validateAgentBundles } from '@agnes/host-common/profile/agent'
 import { canonicalJson, sha256hex } from '@agnes/host-common/profile/canonical'
-import { expandBundles, loopPatch, resolveComposition } from '@agnes/host-common/profile/composition'
+import {
+  collectSwitchableBundlePresets,
+  expandBundles,
+  loopPatch,
+  resolveComposition,
+  sessionBundlePresets,
+} from '@agnes/host-common/profile/composition'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { materializeRoutes, pinPresetModelDefaults } from '@agnes/host-providers/assemble/routes'
 import { readRuntimeBundles } from '@agnes/host-providers/profile/bundles-reader'
@@ -131,36 +137,63 @@ export async function sessionAdmission(
   const sourceIds = new Set(sources.map((source) => source.snapshot.packageId))
   if (sourceIds.size !== sources.length)
     throw new HostError('E_PRESET_UNSUPPORTED', 'ambiguous active package sources')
+  const nextPackages = [
+    ...profile.packages
+      .filter((pkg) => !sourceIds.has(pkg.id))
+      .map((pkg) => ({ ...pkg, enabled: (pkg.trust === 'builtin' || !activePackages) && pkg.enabled })),
+    ...sources.map(({ snapshot }) => ({
+      id: snapshot.packageId,
+      version: snapshot.version,
+      integrity: snapshot.integrity,
+      source: snapshot.source?.ref ?? 'runtime-snapshot',
+      trust: 'trusted' as const,
+      enabled: true,
+    })),
+  ]
+  const nextBundleCatalog = sessionBundleCatalog(
+    modelProfile,
+    sources.length || activePackages || options.runtimePluginSources
+      ? await readRuntimeBundles(sources)
+      : undefined,
+    new Set(
+      [
+        ...available,
+        ...(options.runtimePluginSnapshots ?? []),
+        ...(options.runtimePluginCatalogue ?? []),
+      ].map((source) => source.snapshot.packageId),
+    ),
+  )
+  const appliedBundleIds = [...(modelProfile.bundles ?? []), ...(modelProfile.adminBundles ?? [])]
+  const appliedBundles = new Set(appliedBundleIds)
+  const appliedPresetNames = new Set(
+    appliedBundleIds.length
+      ? Object.keys(sessionBundlePresets(appliedBundleIds, profile.bundleCatalog ?? {}))
+      : [],
+  )
+  const staleSwitchableNames = new Set(
+    Object.keys(modelProfile.bundlePresets ?? {}).filter((name) => !appliedPresetNames.has(name)),
+  )
+  const baseBundlePresets = Object.fromEntries(
+    Object.entries(modelProfile.bundlePresets ?? {}).filter(([name]) => !staleSwitchableNames.has(name)),
+  )
+  const baseAllowed = modelProfile.presets.allowed.filter((name) => !staleSwitchableNames.has(name))
+  const liveSwitchable = collectSwitchableBundlePresets(
+    nextBundleCatalog,
+    nextPackages,
+    baseBundlePresets,
+    appliedBundles,
+  )
   const current = {
     ...modelProfile,
     // Empty admin selection has the same authority before and after configuration is persisted.
     adminBundles: modelProfile.adminBundles ?? [],
-    packages: [
-      ...profile.packages
-        .filter((pkg) => !sourceIds.has(pkg.id))
-        .map((pkg) => ({ ...pkg, enabled: (pkg.trust === 'builtin' || !activePackages) && pkg.enabled })),
-      ...sources.map(({ snapshot }) => ({
-        id: snapshot.packageId,
-        version: snapshot.version,
-        integrity: snapshot.integrity,
-        source: snapshot.source?.ref ?? 'runtime-snapshot',
-        trust: 'trusted' as const,
-        enabled: true,
-      })),
-    ],
-    bundleCatalog: sessionBundleCatalog(
-      profile,
-      sources.length || activePackages || options.runtimePluginSources
-        ? await readRuntimeBundles(sources)
-        : undefined,
-      new Set(
-        [
-          ...available,
-          ...(options.runtimePluginSnapshots ?? []),
-          ...(options.runtimePluginCatalogue ?? []),
-        ].map((source) => source.snapshot.packageId),
-      ),
-    ),
+    packages: nextPackages,
+    bundleCatalog: nextBundleCatalog,
+    bundlePresets: { ...baseBundlePresets, ...liveSwitchable },
+    presets: {
+      ...modelProfile.presets,
+      allowed: [...new Set([...baseAllowed, ...Object.keys(liveSwitchable)])],
+    },
   }
   return { current, sources }
 }

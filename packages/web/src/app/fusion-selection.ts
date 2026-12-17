@@ -1,9 +1,21 @@
-import { type ProfileServiceCallResult, type ThinkingLevel, validateMethod } from '@agnes/protocol'
+import {
+  type ProfileServiceCallResult,
+  type RuntimeAdminSnapshot,
+  type ThinkingLevel,
+  validateMethod,
+} from '@agnes/protocol'
+import type { Session } from '@agnes/sdk/browser'
 import type { KnownSessionModel } from '@agnes/web-conversation/presentation'
 import { fusionText } from '../fusion-locale.js'
+import type { ModelPickerOption } from '../model-picker/types.js'
 
+import { frontendBackendIdentity, selectedRemoteOrigin } from '../remote-frontend.js'
+
+export const WEB_FUSION_MEMORY_KEY = 'agnes-web-fusion-selection'
 export const FUSION_BUNDLE = '@agnes/fusion-x#fusion-x'
 export const FUSION_PRESET = 'fusion-x'
+
+const PERMISSION_PRESETS = new Set(['read-only', 'workspace-write', 'full-access'])
 
 export type FusionChoices = {
   planner?: string
@@ -11,6 +23,7 @@ export type FusionChoices = {
   plannerThinking?: string
   workerThinking?: string
 }
+export type FusionMemory = { active: boolean; choices: FusionChoices }
 export type FusionModel = { selector: string; canonicalId: string }
 type Target = FusionModel & {
   route: string
@@ -31,7 +44,13 @@ export type FusionPreview = {
 
 type SelectionRequest =
   | { service: 'fusion.previewSelection'; input: FusionChoices }
-  | { service: 'fusion.stageSelection'; input: FusionChoices & { sessionKey: string }; operationId: string }
+  | {
+      service: 'fusion.stageSelection'
+      input:
+        | (FusionChoices & { sessionKey: string; activateNow?: boolean })
+        | { sessionKey: string; clear: true }
+      operationId: string
+    }
 
 async function postSelection(
   body: SelectionRequest,
@@ -120,6 +139,195 @@ export function plannerModel({ planner }: FusionPair): KnownSessionModel {
   }
 }
 
+export function parseFusionMemory(raw: unknown): FusionMemory | undefined {
+  if (!isObject(raw) || typeof raw.active !== 'boolean') return undefined
+  const choices: FusionChoices = {}
+  if (isObject(raw.choices)) {
+    const { planner, worker, plannerThinking, workerThinking } = raw.choices
+    if (typeof planner === 'string' && planner.trim()) choices.planner = planner
+    if (typeof worker === 'string' && worker.trim()) choices.worker = worker
+    if (typeof plannerThinking === 'string' && plannerThinking.trim())
+      choices.plannerThinking = plannerThinking
+    if (typeof workerThinking === 'string' && workerThinking.trim()) choices.workerThinking = workerThinking
+  }
+  return { active: raw.active, choices }
+}
+
+export function hasCustomChoices(choices: FusionChoices): boolean {
+  return Boolean(choices.planner || choices.worker || choices.plannerThinking || choices.workerThinking)
+}
+
+function fusionMemoryKey(): string {
+  const remote = selectedRemoteOrigin()
+  return remote ? `${WEB_FUSION_MEMORY_KEY}:${frontendBackendIdentity()}` : WEB_FUSION_MEMORY_KEY
+}
+
+export function readFusionMemory(persist: boolean): FusionMemory | undefined {
+  if (!persist) return undefined
+  try {
+    const raw = globalThis.localStorage?.getItem(fusionMemoryKey())
+    return raw ? parseFusionMemory(JSON.parse(raw) as unknown) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function writeFusionMemory(persist: boolean, memory: FusionMemory): void {
+  if (!persist) return
+  try {
+    globalThis.localStorage?.setItem(fusionMemoryKey(), JSON.stringify(memory))
+  } catch {
+    // A private browser can refuse storage; keep the preference in memory for this page.
+  }
+}
+
+export function isInsufficientFusionModels(
+  preview: FusionPreview | undefined,
+  runtimeCount: number,
+  settled: boolean,
+  loading: boolean,
+): boolean {
+  return Boolean(
+    !loading &&
+      settled &&
+      !preview?.selection &&
+      ((preview?.distinctCanonicalCount !== undefined && preview.distinctCanonicalCount < 2) ||
+        runtimeCount < 2),
+  )
+}
+
+export function fusionAvailableInCatalog(catalog: RuntimeAdminSnapshot | undefined): boolean {
+  if (!catalog) return false
+  return Boolean(
+    catalog.presets?.some((preset) => preset.id === FUSION_PRESET) ||
+      catalog.bundles?.some((bundle) => bundle.id === FUSION_BUNDLE),
+  )
+}
+
+export function isCustomAgentPreset(
+  preset: string | null | undefined,
+  catalog: RuntimeAdminSnapshot | undefined,
+): boolean {
+  if (!preset || preset === FUSION_PRESET || PERMISSION_PRESETS.has(preset)) return false
+  if (preset.startsWith('agent:') || preset.includes('#')) return true
+  if (catalog?.presets?.length && !catalog.presets.some((entry) => entry.id === preset)) return true
+  return false
+}
+
+export function resolveDefaultBasePreset(
+  catalog: RuntimeAdminSnapshot | undefined,
+  adminDefaultPreset?: string,
+): string {
+  const extended = catalog as (RuntimeAdminSnapshot & { defaultPreset?: string }) | undefined
+  if (extended?.defaultPreset && extended.defaultPreset !== FUSION_PRESET) return extended.defaultPreset
+  const flagged = extended?.presets?.find((entry) => entry.isDefault && entry.id !== FUSION_PRESET)?.id
+  if (flagged) return flagged
+  return adminDefaultPreset && adminDefaultPreset !== FUSION_PRESET ? adminDefaultPreset : 'standard'
+}
+
+export function targetFromSelector(selector: string, defaultThinking: ThinkingLevel | null = null): Target {
+  const slash = selector.indexOf('/')
+  const route = slash > 0 ? selector.slice(0, slash) : selector
+  const model = slash > 0 ? selector.slice(slash + 1) : selector
+  return { selector, canonicalId: model, route, model, defaultThinking }
+}
+
+export function pairRollbackChoices(pair: FusionPair | undefined, fallback: FusionChoices): FusionChoices {
+  if (!pair) return fallback
+  return {
+    planner: pair.planner.selector,
+    worker: pair.worker.selector,
+    ...(pair.planner.defaultThinking ? { plannerThinking: pair.planner.defaultThinking } : {}),
+    ...(pair.worker.defaultThinking ? { workerThinking: pair.worker.defaultThinking } : {}),
+  }
+}
+
+export function applyRoleChoice(
+  choices: FusionChoices,
+  role: 'planner' | 'worker',
+  value: string,
+): { next: FusionChoices; fallbackThinkingKey?: 'plannerThinking' | 'workerThinking' } {
+  const ownThinkingKey = role === 'planner' ? 'plannerThinking' : 'workerThinking'
+  const otherRole = role === 'planner' ? 'worker' : 'planner'
+  const otherThinkingKey = role === 'planner' ? 'workerThinking' : 'plannerThinking'
+  const next: FusionChoices = { ...choices, [role]: value }
+  delete next[ownThinkingKey]
+  const fallbackThinkingKey =
+    (!next[otherRole] || next[otherRole] === 'auto') && next[otherThinkingKey] ? otherThinkingKey : undefined
+  return fallbackThinkingKey ? { next, fallbackThinkingKey } : { next }
+}
+
+export function applyThinkingChoice(
+  choices: FusionChoices,
+  role: 'planner' | 'worker',
+  value: string,
+): { next: FusionChoices; same: boolean } {
+  const key = role === 'planner' ? 'plannerThinking' : 'workerThinking'
+  const trimmed = value.trim()
+  const nextValue = !trimmed || trimmed.toLowerCase() === 'auto' ? undefined : trimmed
+  const next: FusionChoices = { ...choices }
+  if (nextValue === undefined) delete next[key]
+  else next[key] = nextValue
+  return { next, same: choices[key] === nextValue }
+}
+
+export async function ensureRuntimeCatalog(
+  context: { runtimeCatalog?: RuntimeAdminSnapshot | undefined; renderControls(): void },
+  load: () => Promise<RuntimeAdminSnapshot>,
+): Promise<void> {
+  const runtime = await load().catch(() => undefined)
+  if (!runtime) return
+  context.runtimeCatalog = runtime
+  context.renderControls()
+}
+
+export function hasExplicitNewDraftUrlParams(): boolean {
+  const search = globalThis.location?.search
+  if (!search) return false
+  const params = new URLSearchParams(search)
+  return params.get('new') === '1' && (params.has('loop') || params.has('preset') || params.has('bundle'))
+}
+
+export function updateSessionRowPreset<T extends { sessionId: string; preset?: string | null }>(
+  context: { sessionRows: T[] },
+  sessionId: string,
+  preset: string,
+): void {
+  const index = context.sessionRows.findIndex((row) => row.sessionId === sessionId)
+  if (index < 0 || context.sessionRows[index]?.preset === preset) return
+  context.sessionRows = context.sessionRows.map((entry, i) => (i === index ? { ...entry, preset } : entry))
+}
+
+export function isTurnBusy(context: { projection?: { opState?: unknown } | undefined }): boolean {
+  return context.projection?.opState !== null && context.projection?.opState !== undefined
+}
+
+export function canSwitchLiveSession(
+  context: {
+    draftingNew: boolean
+    readOnly?: unknown
+    connected: boolean
+    configured: boolean
+    runtimeModels: readonly unknown[]
+    runtimeCatalog: RuntimeAdminSnapshot | undefined
+    sessionRows: readonly {
+      sessionId: string
+      parent?: string | undefined
+      forkAt?: number | undefined
+      preset?: string | null
+    }[]
+  },
+  session: Session,
+): boolean {
+  if (context.draftingNew || context.readOnly) return false
+  if (!context.connected || !context.configured || context.runtimeModels.length === 0) return false
+  if (!fusionAvailableInCatalog(context.runtimeCatalog)) return false
+  if (typeof session.setPreset !== 'function' || typeof session.setModel !== 'function') return false
+  const row = context.sessionRows.find((entry) => entry.sessionId === session.id)
+  if (row?.parent !== undefined && row.forkAt === undefined) return false
+  return !isCustomAgentPreset(row?.preset, context.runtimeCatalog)
+}
+
 export async function previewFusion(choices: FusionChoices, signal: AbortSignal): Promise<FusionPreview> {
   const { output } = await postSelection({ service: 'fusion.previewSelection', input: choices }, signal)
   if (!isObject(output) || !Array.isArray(output.models) || !output.models.every(isModel))
@@ -139,12 +347,16 @@ export async function previewFusion(choices: FusionChoices, signal: AbortSignal)
 }
 
 /** The effect receipt, not the earlier preview, is the authority for the first primary model. */
-export async function stageFusion(sessionKey: string, choices: FusionChoices): Promise<FusionPair> {
+export async function stageFusion(
+  sessionKey: string,
+  choices: FusionChoices,
+  options?: { activateNow?: boolean },
+): Promise<FusionPair> {
   const operationId = crypto.randomUUID()
   const receipt = await postSelection({
     service: 'fusion.stageSelection',
     operationId,
-    input: { sessionKey, ...choices },
+    input: { sessionKey, ...choices, ...(options?.activateNow ? { activateNow: true } : {}) },
   })
   const { output } = receipt
   const pair =
@@ -156,4 +368,152 @@ export async function stageFusion(sessionKey: string, choices: FusionChoices): P
     selection(output.resolvedSelection, choices)
   if (!pair) throw new Error(fusionText().stageFailed)
   return pair
+}
+
+export async function clearFusion(sessionKey: string): Promise<void> {
+  const operationId = crypto.randomUUID()
+  const receipt = await postSelection({
+    service: 'fusion.stageSelection',
+    operationId,
+    input: { sessionKey, clear: true },
+  })
+  const { output } = receipt
+  const cleared =
+    'state' in receipt &&
+    receipt.state === 'completed' &&
+    receipt.operationId === operationId &&
+    isObject(output) &&
+    output.staged === false &&
+    output.cleared === true
+  if (!cleared) throw new Error(fusionText().stageFailed)
+}
+
+export async function activateFusionOnLiveSession(
+  session: Session,
+  choices: FusionChoices,
+  stillCurrent: () => boolean,
+  onPresetCommitted: (pair: FusionPair) => void,
+): Promise<{ pair: FusionPair; effectiveFromSeq: number } | undefined> {
+  let presetSwitched = false
+  let stagedPair: FusionPair | undefined
+  try {
+    const pair = await stageFusion(session.id, choices, { activateNow: true })
+    stagedPair = pair
+    if (!stillCurrent()) return undefined
+    try {
+      await session.setPreset(FUSION_PRESET)
+      presetSwitched = true
+    } catch (error) {
+      void clearFusion(session.id).catch(() => undefined)
+      throw error
+    }
+    if (!stillCurrent()) return undefined
+    const applied = await session.setModel({
+      slot: 'primary',
+      route: pair.planner.route,
+      model: pair.planner.model,
+      thinking: pair.planner.defaultThinking,
+    })
+    if (!stillCurrent()) return undefined
+    return { pair, effectiveFromSeq: applied.effectiveFromSeq }
+  } catch (error) {
+    if (presetSwitched && stagedPair && stillCurrent()) onPresetCommitted(stagedPair)
+    throw error
+  }
+}
+
+export async function updateFusionOnLiveSession(
+  session: Session,
+  nextChoices: FusionChoices,
+  fallbackKey: 'plannerThinking' | 'workerThinking' | undefined,
+  stillCurrent: () => boolean,
+): Promise<{ pair: FusionPair; choices: FusionChoices; effectiveFromSeq: number } | undefined> {
+  let effectiveChoices = nextChoices
+  let pair: FusionPair
+  try {
+    pair = await stageFusion(session.id, effectiveChoices, { activateNow: true })
+  } catch (error) {
+    if (!fallbackKey || !effectiveChoices[fallbackKey]) throw error
+    const retried = { ...effectiveChoices }
+    delete retried[fallbackKey]
+    effectiveChoices = retried
+    pair = await stageFusion(session.id, effectiveChoices, { activateNow: true })
+  }
+  if (!stillCurrent()) return undefined
+  const applied = await session.setModel({
+    slot: 'primary',
+    route: pair.planner.route,
+    model: pair.planner.model,
+    thinking: pair.planner.defaultThinking,
+  })
+  if (!stillCurrent()) return undefined
+  return { pair, choices: effectiveChoices, effectiveFromSeq: applied.effectiveFromSeq }
+}
+
+export async function leaveFusionOnLiveSession(
+  session: Session,
+  targetPreset: string,
+  option: Pick<ModelPickerOption, 'route' | 'id'>,
+  rollback: FusionChoices,
+  stillCurrent: () => boolean,
+  onPresetCommitted: () => void,
+): Promise<{ effectiveFromSeq: number } | undefined> {
+  let presetSwitched = false
+  try {
+    await clearFusion(session.id)
+    if (!stillCurrent()) return undefined
+    try {
+      await session.setPreset(targetPreset)
+      presetSwitched = true
+    } catch (error) {
+      void stageFusion(session.id, rollback, { activateNow: true }).catch(() => undefined)
+      throw error
+    }
+    if (!stillCurrent()) return undefined
+    const applied = await session.setModel({ slot: 'primary', route: option.route, model: option.id })
+    if (!stillCurrent()) return undefined
+    return { effectiveFromSeq: applied.effectiveFromSeq }
+  } catch (error) {
+    if (presetSwitched && stillCurrent()) onPresetCommitted()
+    throw error
+  }
+}
+
+export async function readLiveFusionHydration(
+  session: Session,
+  knownThinking: ThinkingLevel | undefined,
+  signal: AbortSignal,
+): Promise<{ choices?: FusionChoices; fallbackPair?: FusionPair; preview?: FusionPreview }> {
+  const snapshot = await session.capabilities().catch(() => undefined)
+  if (signal.aborted) return {}
+  const [planner, worker] = snapshot?.childModels ?? []
+  if (
+    snapshot?.preset === FUSION_PRESET &&
+    snapshot.childModels.length === 2 &&
+    planner?.enabled &&
+    worker?.enabled
+  ) {
+    const pinned: FusionChoices = {
+      planner: planner.id,
+      worker: worker.id,
+      ...(knownThinking ? { plannerThinking: knownThinking } : {}),
+    }
+    const fallbackPair: FusionPair = {
+      planner: targetFromSelector(planner.id, knownThinking ?? null),
+      worker: targetFromSelector(worker.id),
+      mode: { planner: 'manual', worker: 'manual' },
+    }
+    let choices = pinned
+    let preview = await previewFusion(pinned, signal).catch(() => undefined)
+    if (signal.aborted) return {}
+    if (!preview?.selection && pinned.plannerThinking) {
+      const withoutThinking: FusionChoices = { planner: planner.id, worker: worker.id }
+      preview = await previewFusion(withoutThinking, signal).catch(() => undefined)
+      if (signal.aborted) return {}
+      if (preview?.selection) choices = withoutThinking
+    }
+    return { choices, fallbackPair, ...(preview ? { preview } : {}) }
+  }
+  const preview = await previewFusion({}, signal).catch(() => undefined)
+  return preview ? { preview } : {}
 }

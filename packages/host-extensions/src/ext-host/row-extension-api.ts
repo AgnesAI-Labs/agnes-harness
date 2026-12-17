@@ -473,7 +473,12 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
             ...(model ? { sessionModel: model.port } : {}),
           }
           const store = input.store
-          if (model && event === 'session_start' && store && input.declaredCapabilities?.store === true) {
+          if (
+            model &&
+            (event === 'session_start' || event === 'before_step') &&
+            store &&
+            input.declaredCapabilities?.store === true
+          ) {
             let owned: OwnedStore | undefined
             Object.defineProperty(context, 'store', {
               enumerable: true,

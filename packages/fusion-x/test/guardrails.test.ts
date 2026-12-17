@@ -1,9 +1,23 @@
 import { readFileSync } from 'node:fs'
+import type {
+  AvailableSessionModel,
+  HookContext,
+  HookEvent,
+  HookHandler,
+  HookPayloadMap,
+  PrimaryModelSnapshot,
+  ServiceContext,
+  ServiceDef,
+} from '@agnes/extension-api'
 import { pluginRowSource } from '@agnes/host'
-import type { JsonValue, ThinkingLevel } from '@agnes/protocol'
-import { describe, expect, it } from 'vitest'
+import type { OwnedStore } from '@agnes/plugin-runtime'
+import type { EventEnvelope, JsonValue, ThinkingLevel } from '@agnes/protocol'
+import { describe, expect, it, vi } from 'vitest'
 import { DELIVERY_NOTE, NUDGE_PREFIX, nudgeEventText } from '../src/guardrails.js'
+import { registerHooks } from '../src/hooks.js'
 import { fusionProjection, PLUGIN_EVENT_PREFIX } from '../src/projection.js'
+import { peekStagedSelection, registerServices } from '../src/services.js'
+import type { FusionPlugin, FusionSelection } from '../src/types.js'
 import {
   compactPayload,
   completed,
@@ -23,23 +37,32 @@ describe('Fusion role and model guards', () => {
     expect(PLUGIN_EVENT_PREFIX).toBe(`x/${pluginRowSource(ROW)}/`)
     const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
     const declared = manifest.agnes.plugins[0].capabilities.projections[0]
-    expect(new Set(fusionProjection.inputEventTypes).size).toBe(17)
+    expect(new Set(fusionProjection.inputEventTypes).size).toBe(18)
     expect(fusionProjection.inputEventTypes).toEqual(declared.inputEventTypes)
     expect(fusionProjection.maxStateBytes).toBe(65536)
   })
 
   it.each(['new', 'resume'] as const)(
-    'short-circuits all seven hooks synchronously for a %s default session',
-    (reason) => {
+    'leaves a %s default session inactive without caching permanent none or touching allowlists',
+    async (reason) => {
       const session = harness()
-      expect(session.hook('session_start', { ...newSession, reason, preset: 'standard' })).toBeUndefined()
-      expect(session.beforeStep()).toEqual({})
-      expect(session.context()).toEqual({})
-      expect(session.call('subagent_fork', {})).toEqual({ allow: true })
-      expect(session.plan('shell').observe(failed)).toEqual({})
-      expect(session.hook('turn_stopping', completed)).toEqual({ action: 'stop' })
-      expect(session.hook('compact', compactPayload)).toBeUndefined()
-      expect(session.reads()).toBe(0)
+      if (reason === 'new') {
+        expect(session.hook('session_start', { ...newSession, reason, preset: 'standard' })).toBeUndefined()
+        expect(session.reads()).toBe(0)
+      } else {
+        await session.hook('session_start', { ...newSession, reason, preset: 'standard' })
+      }
+      const readsBeforeIrrelevant = session.reads()
+      expect(session.call('edit', {})).toEqual({ allow: true })
+      expect(session.reads()).toBe(readsBeforeIrrelevant)
+      expect(await session.beforeStep()).toEqual({})
+      expect(await session.context()).toEqual({})
+      expect(await session.call('subagent_fork', {})).toEqual({ allow: true })
+      expect(await session.plan('shell').observe(failed)).toEqual({})
+      expect(await session.hook('turn_stopping', completed)).toEqual({ action: 'stop' })
+      expect(await session.hook('compact', compactPayload)).toBeUndefined()
+      expect(session.allowlists).toEqual([])
+      expect(session.switched).toEqual([])
     },
   )
 
@@ -136,7 +159,7 @@ describe('Fusion role and model guards', () => {
     expect(await session.call('subagent_spawn', { model, isolation: 'shared' })).toEqual({ allow: true })
   })
 
-  it('recovers the Fusion role and allowlist after eviction by many short default sessions', async () => {
+  it('keeps active Fusion sessions unaffected by many short default sessions and recovers allowlist on reload', async () => {
     const session = harness()
     await session.start()
     const initialReads = session.reads()
@@ -144,6 +167,9 @@ describe('Fusion role and model guards', () => {
     expect(session.reads()).toBe(initialReads)
     expect(await session.call('subagent_fork', {})).toMatchObject({ allow: false })
     expect(session.reads()).toBe(initialReads + 1)
+    expect(session.allowlists).toEqual([[selection.planner.selector, selection.worker.selector]])
+    session.reload()
+    expect(await session.call('subagent_fork', {})).toMatchObject({ allow: false })
     expect(session.allowlists).toEqual([
       [selection.planner.selector, selection.worker.selector],
       [selection.planner.selector, selection.worker.selector],
@@ -792,5 +818,406 @@ describe('B1–B6 guardrails', () => {
     expect(session.model.current().model).toBe(selection.worker.model)
     expect(await session.call('edit', {})).toEqual({ allow: true })
     expect(session.nudges()).toEqual([])
+  })
+})
+
+function liveSessionHarness() {
+  const hooks = new Map<HookEvent, unknown>()
+  const services: ServiceDef[] = []
+  const values = new Map<string, JsonValue>()
+  const store: OwnedStore = {
+    scan(input) {
+      const entries = [...values.entries()]
+        .filter(([key]) => key.startsWith(input.prefix) && (input.cursor === undefined || key > input.cursor))
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      const rows = entries
+        .slice(0, input.limit)
+        .map(([key, value]) => ({ key, value: structuredClone(value) }))
+      const last = rows.at(-1)
+      return { rows, ...(entries.length > rows.length && last ? { nextCursor: last.key } : {}) }
+    },
+    get(key) {
+      const value = values.get(key)
+      return value === undefined ? undefined : structuredClone(value)
+    },
+    set(key, value) {
+      values.set(key, structuredClone(value))
+    },
+    delete(key) {
+      values.delete(key)
+    },
+    transaction(work) {
+      return work()
+    },
+  }
+  const catalogModels: AvailableSessionModel[] = [
+    {
+      route: 'anthropic',
+      provider: 'anthropic',
+      id: 'claude-opus-4-6',
+      name: 'claude-opus-4-6',
+      authType: 'api-key',
+      reasoning: true,
+      input: ['text', 'image'],
+      thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+      contextWindow: 200_000,
+      cost: { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 1.5 },
+    },
+    {
+      route: 'openai',
+      provider: 'openai',
+      id: 'gpt-5-mini',
+      name: 'gpt-5-mini',
+      authType: 'api-key',
+      reasoning: true,
+      input: ['text'],
+      thinkingLevels: ['low', 'medium'],
+      contextWindow: 200_000,
+      cost: { input: 1, output: 4, cacheRead: 0.1, cacheWrite: 0.1 },
+    },
+    {
+      route: 'google',
+      provider: 'google',
+      id: 'gemini-3-flash',
+      name: 'gemini-3-flash',
+      authType: 'api-key',
+      reasoning: true,
+      input: ['text', 'image'],
+      thinkingLevels: ['low', 'medium', 'high'],
+      contextWindow: 200_000,
+      cost: { input: 0.5, output: 3, cacheRead: 0.05, cacheWrite: 0.05 },
+    },
+  ]
+  const rows: EventEnvelope[] = []
+  let state = fusionProjection.init()
+  let current: PrimaryModelSnapshot = { route: 'openai', model: 'gpt-5-mini' }
+  const allowlistCalls: (readonly string[] | undefined)[] = []
+  const sessionKey = 'live-session'
+  function append(type: string, data: JsonValue, extra: Partial<EventEnvelope> = {}) {
+    const seq = rows.length + 1
+    const event = {
+      seq,
+      ts: '2026-12-17T00:00:00Z',
+      id: '01AAAAAAAAAAAAAAAAAAAAAAAA',
+      actor: { id: 'system', org: 'local', role: 'system', deptPath: [], attrs: {} },
+      origin: 'system',
+      trust: 'trusted',
+      ...extra,
+      type,
+      data,
+    } as EventEnvelope
+    const next = fusionProjection.apply(state, event)
+    if (next !== state) expect(next, `Core rejects identical state copies at ${type}`).not.toEqual(state)
+    state = next
+    rows.push(event)
+    return seq
+  }
+  const model = {
+    current: () => current,
+    catalog: () => catalogModels,
+    async setPrimary(input: { route: string; model: string; thinking?: ThinkingLevel | null }) {
+      const snapshot = {
+        route: input.route,
+        model: input.model,
+        ...(input.thinking == null ? {} : { thinking: input.thinking }),
+      }
+      append('x/core/model-switch', { slot: 'primary', from: { ...current }, to: snapshot })
+      current = snapshot
+      return current
+    },
+  }
+  const plugin = {
+    hooks: {
+      register<E extends HookEvent>(event: E, handler: HookHandler<E>) {
+        hooks.set(event, handler)
+      },
+    },
+    services: {
+      register(def: ServiceDef) {
+        services.push(def)
+        return () => undefined
+      },
+    },
+    eventLog: {
+      async append(name: string, data: JsonValue) {
+        return append(`${PLUGIN_EVENT_PREFIX}${name}`, data)
+      },
+    },
+    childAgents: {
+      setSessionAllowlist(_key: string, list: { models?: readonly string[] } | undefined) {
+        allowlistCalls.push(list?.models)
+      },
+    },
+  } as unknown as FusionPlugin
+  const consume = registerServices(plugin, {})
+  registerHooks(plugin, {}, consume, peekStagedSelection)
+  const stageService = services.find((svc) => svc.name === 'fusion.stageSelection')
+  if (!stageService) throw new Error('missing fusion.stageSelection service')
+  const hookCtx = {
+    session: { key: sessionKey },
+    sessionModel: model,
+    store,
+    projections: {
+      async readOwn() {
+        return {
+          status: 'available',
+          asOfSeq: rows.length,
+          value: state,
+          stateVersion: fusionProjection.stateVersion,
+          name: 'fusion',
+        }
+      },
+    },
+  } as unknown as HookContext
+  const serviceCtx = (operationId: string) =>
+    ({
+      sessionModel: model,
+      store,
+      admission: {
+        operationId,
+        subjectDigest: 'digest',
+        prepared: { input: {}, presentation: {} },
+      },
+    }) as unknown as ServiceContext
+  const invoke = <E extends HookEvent>(event: E, payload: HookPayloadMap[E]) => {
+    const handler = hooks.get(event) as HookHandler<E>
+    return handler(payload, hookCtx)
+  }
+  const stepPayload = { turn: 1, step: 1, budget: { remaining: 30, cap: null }, depth: 0 }
+  const contextPayload = {
+    sections: [],
+    surfaceDigest: { nodes: 0, tokensEstimate: 0 },
+    getSurface: () => [],
+  }
+  return {
+    sessionKey,
+    store,
+    values,
+    stageService,
+    serviceCtx,
+    allowlistCalls,
+    append,
+    model,
+    state: () => state,
+    beforeStep: () => invoke('before_step', stepPayload),
+    context: () => invoke('context', contextPayload),
+    sessionStart: (preset: string) => invoke('session_start', { reason: 'new', preset, cwd: '/fixture' }),
+  }
+}
+
+describe('Fusion mid-session re-entry, image tracking and live staging', () => {
+  it('supports standard -> fusion-x -> update pair -> standard -> fusion-x with preview and allowlist lifecycle', async () => {
+    const h = liveSessionHarness()
+    h.append('session/start', { preset: 'standard' })
+    expect(h.sessionStart('standard')).toBeUndefined()
+    expect(await h.context()).toEqual({})
+    expect(await h.beforeStep()).toEqual({})
+    expect(h.state().role).toBe('none')
+
+    // Stage pair 1 with activateNow and switch mid-session to fusion-x.
+    const stage1 = (await h.stageService.handler(
+      {
+        sessionKey: h.sessionKey,
+        planner: 'anthropic/claude-opus-4-6',
+        worker: 'openai/gpt-5-mini',
+        activateNow: true,
+      },
+      h.serviceCtx('op-1'),
+    )) as unknown as { staged: boolean; resolvedSelection: FusionSelection }
+    expect(stage1.staged).toBe(true)
+    expect(h.allowlistCalls).toEqual([])
+
+    h.append('x/core/preset-switch', { from: 'standard', to: 'fusion-x' })
+    expect(h.state().role).toBe('main')
+    expect(h.state().selection).toBeNull()
+
+    // systemPrompt.preview calls context before beforeStep consumes the staged selection.
+    const previewCtx = await h.context()
+    expect(previewCtx.sections?.[0]).toMatchObject({
+      id: 'fusion-x:protocol',
+      order: 184,
+      content: expect.stringContaining('anthropic/claude-opus-4-6'),
+    })
+    expect(peekStagedSelection(h.sessionKey, h.store)).toEqual(stage1.resolvedSelection)
+
+    // First beforeStep consumes staged selection, locks it, and switches primary to planner.
+    expect(await h.beforeStep()).toEqual({})
+    expect(h.state().selection).toEqual(stage1.resolvedSelection)
+    expect(h.allowlistCalls.at(-1)).toEqual(['anthropic/claude-opus-4-6', 'openai/gpt-5-mini'])
+    expect(h.model.current()).toEqual({ route: 'anthropic', model: 'claude-opus-4-6', thinking: 'high' })
+    expect(peekStagedSelection(h.sessionKey, h.store)).toBeUndefined()
+
+    // Switch to worker tier, then update the pair mid-session via stageSelection.
+    await h.model.setPrimary({ route: 'openai', model: 'gpt-5-mini', thinking: 'medium' })
+    expect(h.state().currentTier).toBe('worker')
+
+    const stage2 = (await h.stageService.handler(
+      {
+        sessionKey: h.sessionKey,
+        planner: 'anthropic/claude-opus-4-6',
+        worker: 'google/gemini-3-flash',
+        plannerThinking: 'xhigh',
+        activateNow: true,
+      },
+      h.serviceCtx('op-2'),
+    )) as unknown as { staged: boolean; resolvedSelection: FusionSelection }
+    expect(stage2.resolvedSelection.worker.selector).toBe('google/gemini-3-flash')
+    expect(await h.beforeStep()).toEqual({})
+    expect(h.state().selection).toEqual(stage2.resolvedSelection)
+    expect(h.state().currentTier).toBe('planner')
+    expect(h.model.current()).toEqual({ route: 'anthropic', model: 'claude-opus-4-6', thinking: 'xhigh' })
+
+    // Switch back to standard and clear staged state + allowlist.
+    const preparedClear = await h.stageService.prepare?.(
+      { sessionKey: h.sessionKey, clear: true },
+      h.serviceCtx('op-3'),
+    )
+    expect(preparedClear?.presentation).toMatchObject({ sessionKey: h.sessionKey })
+    expect(
+      await h.stageService.handler({ sessionKey: h.sessionKey, clear: true }, h.serviceCtx('op-3')),
+    ).toEqual({ staged: false, cleared: true })
+
+    h.append('x/core/preset-switch', { from: 'fusion-x', to: 'standard' })
+    expect(h.state().role).toBe('none')
+    expect(h.state().selection).toBeNull()
+    expect(h.state().selectionError).toBeNull()
+    expect(await h.context()).toEqual({})
+    expect(h.allowlistCalls.at(-1)).toBeUndefined()
+    expect(await h.beforeStep()).toEqual({})
+
+    // Bare re-entry without a staged selection auto-locks cleanly and aligns primary to Planner.
+    await h.model.setPrimary({ route: 'openai', model: 'gpt-5-mini' })
+    h.append('x/core/preset-switch', { from: 'standard', to: 'fusion-x' })
+    expect(await h.beforeStep()).toEqual({})
+    expect(h.state().role).toBe('main')
+    expect(h.state().selection).not.toBeNull()
+    expect(h.model.current().model).toBe(h.state().selection?.planner.model)
+
+    // Exit again and re-enter fusion-x with a fresh staged selection.
+    h.append('x/core/preset-switch', { from: 'fusion-x', to: 'standard' })
+    await h.stageService.handler(
+      {
+        sessionKey: h.sessionKey,
+        planner: 'google/gemini-3-flash',
+        worker: 'openai/gpt-5-mini',
+      },
+      h.serviceCtx('op-4'),
+    )
+    h.append('x/core/preset-switch', { from: 'standard', to: 'fusion-x' })
+    expect(await h.beforeStep()).toEqual({})
+    expect(h.state().role).toBe('main')
+    expect(h.state().selection?.planner.selector).toBe('google/gemini-3-flash')
+    expect(h.model.current()).toEqual({ route: 'google', model: 'gemini-3-flash', thinking: 'high' })
+  })
+
+  it('tracks pre-existing image history across standard -> fusion-x and blocks non-vision Worker', async () => {
+    const h = liveSessionHarness()
+    h.append('session/start', { preset: 'standard' })
+
+    // Failed image read cleans pendingToolCalls without marking sessionHasImages.
+    h.append('tool/call', { toolUseId: 'img-fail', name: 'read', args: { path: 'missing.png' }, ordinal: 1 })
+    h.append('tool/result', {
+      toolUseId: 'img-fail',
+      content: [{ type: 'text', text: 'ENOENT' }],
+      isError: true,
+    })
+    expect(h.state().sessionHasImages).toBe(false)
+    expect(h.state().pendingToolOrder).toEqual([])
+
+    // Successful image path read while role === 'none' marks sessionHasImages permanently.
+    h.append('tool/call', { toolUseId: 'img-ok', name: 'read', args: { path: 'diagram.webp' }, ordinal: 2 })
+    h.append('tool/result', { toolUseId: 'img-ok', content: [{ type: 'text', text: 'ok' }], isError: false })
+    expect(h.state().sessionHasImages).toBe(true)
+
+    // Switch to fusion-x with non-vision worker openai/gpt-5-mini.
+    await h.stageService.handler(
+      {
+        sessionKey: h.sessionKey,
+        planner: 'anthropic/claude-opus-4-6',
+        worker: 'openai/gpt-5-mini',
+      },
+      h.serviceCtx('op-img'),
+    )
+    h.append('x/core/preset-switch', { from: 'standard', to: 'fusion-x' })
+    expect(h.state().sessionHasImages).toBe(true)
+    expect(await h.beforeStep()).toEqual({})
+
+    await h.model.setPrimary({ route: 'openai', model: 'gpt-5-mini', thinking: 'medium' })
+    expect(await h.beforeStep()).toEqual({
+      block: true,
+      reason: expect.stringContaining('does not accept image input'),
+    })
+  })
+
+  it('ignores preset-switch on child sessions and tracks idle user images only on top-level sessions', () => {
+    let childState = fusionProjection.init()
+    const applyRow = (s: typeof childState, seq: number, type: string, data: JsonValue) =>
+      fusionProjection.apply(s, {
+        seq,
+        ts: '2026-12-17T00:00:00Z',
+        id: '01AAAAAAAAAAAAAAAAAAAAAAAA',
+        actor: { id: 'system', org: 'local', role: 'system', deptPath: [], attrs: {} },
+        origin: 'system',
+        trust: 'trusted',
+        type,
+        data,
+      } as EventEnvelope)
+
+    childState = applyRow(childState, 1, 'session/start', { preset: 'standard', delegation: { id: 'd1' } })
+    expect(childState.isChild).toBe(true)
+    expect(childState.role).toBe('none')
+    expect(
+      applyRow(childState, 2, 'user/message', {
+        kind: 'prompt',
+        content: [{ type: 'image', mimeType: 'image/png', data: 'abc' }],
+      }),
+    ).toBe(childState)
+    expect(applyRow(childState, 3, 'x/core/preset-switch', { from: 'standard', to: 'fusion-x' })).toBe(
+      childState,
+    )
+
+    // After trusted human-fork, isChild clears so user image and preset-switch work.
+    const forked = applyRow(childState, 4, 'x/core/human-fork', {})
+    expect(forked.isChild).toBe(false)
+    const withImage = applyRow(forked, 5, 'user/message', {
+      kind: 'prompt',
+      content: [{ type: 'image', mimeType: 'image/png', data: 'abc' }],
+    })
+    expect(withImage.sessionHasImages).toBe(true)
+    const switched = applyRow(withImage, 6, 'x/core/preset-switch', { from: 'standard', to: 'fusion-x' })
+    expect(switched.role).toBe('main')
+    expect(switched.sessionHasImages).toBe(true)
+  })
+
+  it('retains staged selections for 24h and bounds staged store to 128 keys with oldest eviction', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(1_000_000)
+      const h = liveSessionHarness()
+      for (let i = 0; i < 130; i++) {
+        vi.setSystemTime(1_000_000 + i * 10)
+        await h.stageService.handler(
+          {
+            sessionKey: `sess-${i}`,
+            planner: 'anthropic/claude-opus-4-6',
+            worker: 'openai/gpt-5-mini',
+          },
+          h.serviceCtx(`op-${i}`),
+        )
+      }
+      expect(h.values.size).toBe(128)
+      expect(peekStagedSelection('sess-0', h.store)).toBeUndefined()
+      expect(peekStagedSelection('sess-1', h.store)).toBeUndefined()
+      expect(peekStagedSelection('sess-2', h.store)).toBeDefined()
+      expect(peekStagedSelection('sess-129', h.store)).toBeDefined()
+
+      // Still valid after 60s, expired after 24h.
+      vi.setSystemTime(1_000_000 + 60_001)
+      expect(peekStagedSelection('sess-129', h.store)).toBeDefined()
+      vi.setSystemTime(1_000_000 + 129 * 10 + 24 * 60 * 60 * 1000 + 1)
+      expect(peekStagedSelection('sess-129', h.store)).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

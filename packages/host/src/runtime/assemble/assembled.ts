@@ -75,6 +75,9 @@ export type Assembled = {
   provider: Awaited<ReturnType<typeof buildProvider>>['provider']
   providerFingerprint: string | null
   applyModelProfile(next: ResolvedProfile): Promise<void>
+  refreshBundleCatalog(
+    next: Pick<ResolvedProfile, 'packages' | 'presets' | 'bundlePresets' | 'bundleCatalog'>,
+  ): void
   routes: RouteTable | undefined
   /** Read-only metadata for installed model adapter factories. */
   modelAdapterCatalog(): ReturnType<typeof modelAdapterCatalog>

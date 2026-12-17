@@ -21,16 +21,17 @@ import {
 import { matchesTarget } from './projection.js'
 import { nudgeSection, protocolSection, workerSection } from './prompts/protocol.js'
 import { previewSelection } from './selector.js'
+import { peekStagedSelection } from './services.js'
 import type {
   ConsumeStagedSelectionFn,
   DownshiftLevel,
   FusionConfig,
   FusionPlugin,
-  FusionRole,
   FusionRoleTarget,
   FusionSelection,
   FusionState,
   NudgeKind,
+  PeekStagedSelectionFn,
   VisibleNudge,
 } from './types.js'
 
@@ -89,7 +90,8 @@ function retainedNudgeText(
 }
 
 class FusionHooks {
-  private readonly roles = new Map<string, FusionRole>()
+  private readonly childSessions = new Set<string>()
+  private readonly activeAllowlists = new Set<string>()
   private readonly pendingNudges = new Map<string, Promise<unknown>>()
   private readonly rules: GuardrailRules
 
@@ -97,30 +99,33 @@ class FusionHooks {
     private readonly plugin: FusionPlugin,
     private readonly config: FusionConfig,
     private readonly consume: ConsumeStagedSelectionFn,
+    private readonly peek: PeekStagedSelectionFn = peekStagedSelection,
   ) {
     this.rules = guardrailRules(config)
+  }
+
+  private addBounded(set: Set<string>, key: string): void {
+    if (set.size >= MAX_SESSION_ROLES && !set.has(key)) {
+      const oldest = set.values().next().value
+      if (oldest !== undefined) set.delete(oldest)
+    }
+    set.add(key)
   }
 
   private applyAllowlist(key: string, selection: FusionSelection): void {
     this.plugin.childAgents.setSessionAllowlist(key, {
       models: [selection.planner.selector, selection.worker.selector],
     })
+    this.addBounded(this.activeAllowlists, key)
   }
 
-  private rememberRole(key: string, role: FusionRole): void {
-    // Hooks expose no granted close observer. Bound the cache without touching deployment or
-    // session allowlists: Host owns allowlist lifecycle, and eviction just restores via replay.
-    if (this.roles.size === MAX_SESSION_ROLES && !this.roles.has(key)) {
-      const oldest = this.roles.keys().next().value
-      if (oldest !== undefined) this.roles.delete(oldest)
-    }
-    this.roles.set(key, role)
+  private clearAllowlist(key: string): void {
+    if (!this.activeAllowlists.delete(key)) return
+    this.plugin.childAgents.setSessionAllowlist(key, undefined)
   }
 
-  private recoverRole(key: string, state: FusionState): void {
-    if (state.role === 'main' && state.selection && !state.selectionError)
-      this.applyAllowlist(key, state.selection)
-    this.rememberRole(key, state.role)
+  private rememberChild(key: string): void {
+    this.addBounded(this.childSessions, key)
   }
 
   private serializeNudges<T>(key: string, decide: () => Promise<T>): Promise<T> {
@@ -145,40 +150,48 @@ class FusionHooks {
   ): HookHandler<E> {
     return (payload, ctx) => {
       const key = ctx.session.key
-      const role = this.roles.get(key)
-      if (role === 'none') return otherwise
-      if (role === 'child') return child
+      if (this.childSessions.has(key)) return child
       const shouldRun = relevant?.(payload) !== false
-      if (role === 'main' && !shouldRun) return otherwise
+      if (!shouldRun && otherwise === child) return otherwise
       const run = async () => {
         const view = await readState(ctx)
-        if (!this.roles.has(key)) this.recoverRole(key, view.value)
-        if (view.value.role === 'child') return child
-        return view.value.role === 'main' && shouldRun ? main.call(this, payload, ctx, view) : otherwise
+        if (view.value.role === 'child') {
+          this.rememberChild(key)
+          return child
+        }
+        if (view.value.role === 'none') {
+          this.clearAllowlist(key)
+          return otherwise
+        }
+        if (view.value.selection && !view.value.selectionError && !this.activeAllowlists.has(key))
+          this.applyAllowlist(key, view.value.selection)
+        return shouldRun ? main.call(this, payload, ctx, view) : otherwise
       }
       return serial && shouldRun ? this.serializeNudges(key, run) : run()
     }
   }
 
   sessionStart(payload: HookPayloadMap['session_start'], ctx: HookContext): void | Promise<void> {
-    if (payload.preset !== 'fusion-x') {
-      this.rememberRole(ctx.session.key, 'none')
-      return
-    }
+    if (payload.preset !== 'fusion-x' && payload.reason !== 'resume') return
     return this.initialize(ctx)
   }
 
-  private async initialize(ctx: HookContext): Promise<void> {
+  private async recordSelectionError(key: string, error: unknown): Promise<void> {
+    this.clearAllowlist(key)
+    const reason = error instanceof Error ? error.message.slice(0, 512) : NOT_SELECTED
+    await this.plugin.eventLog.append('selection', { error: reason || NOT_SELECTED })
+  }
+
+  private async lockSelection(
+    ctx: HookContext,
+    staged?: FusionSelection,
+    alreadyConsumed = false,
+  ): Promise<void> {
     const key = ctx.session.key
-    const { value } = await readState(ctx)
-    if (value.role !== 'main' || value.selection || value.selectionError) {
-      this.recoverRole(key, value)
-      return
-    }
     try {
       const model = ctx.sessionModel
       if (!model) throw new Error(NO_MODEL)
-      let selection = this.consume(key, ctx.store)
+      let selection = staged ?? (alreadyConsumed ? undefined : this.consume(key, ctx.store))
       if (!selection) {
         const preview = previewSelection(model.catalog(), undefined, this.config)
         if (!preview.resolvedSelection) throw new Error(preview.error ?? NOT_SELECTED)
@@ -186,17 +199,42 @@ class FusionHooks {
       }
       const current = model.current()
       await this.plugin.eventLog.append('selection', selection)
+      this.applyAllowlist(key, selection)
       if (
         !matchesTarget(current, selection.planner) ||
         (current.thinking ?? null) !== selection.planner.defaultThinking
       )
         await setPrimary(model, selection.planner)
-      this.applyAllowlist(key, selection)
     } catch (error) {
-      const reason = error instanceof Error ? error.message.slice(0, 512) : NOT_SELECTED
-      await this.plugin.eventLog.append('selection', { error: reason || NOT_SELECTED })
+      await this.recordSelectionError(key, error)
     }
-    this.rememberRole(key, 'main')
+  }
+
+  private async initialize(ctx: HookContext): Promise<void> {
+    const key = ctx.session.key
+    const { value } = await readState(ctx)
+    if (value.role === 'child') {
+      this.rememberChild(key)
+      return
+    }
+    if (value.role !== 'main') {
+      this.clearAllowlist(key)
+      return
+    }
+    let staged: FusionSelection | undefined
+    if (ctx.store) {
+      try {
+        staged = this.consume(key, ctx.store)
+      } catch (error) {
+        await this.recordSelectionError(key, error)
+        return
+      }
+    }
+    if (!staged && (value.selection || value.selectionError)) {
+      if (value.selection && !value.selectionError) this.applyAllowlist(key, value.selection)
+      return
+    }
+    await this.lockSelection(ctx, staged, Boolean(ctx.store))
   }
 
   private async nudge(
@@ -228,11 +266,30 @@ class FusionHooks {
     await this.nudge('auto-return', asOfSeq)
   }
 
+  private resolveStaged(ctx: HookContext, hasLocked: boolean): FusionSelection | undefined {
+    if (!ctx.store && hasLocked) return undefined
+    return this.consume(ctx.session.key, ctx.store)
+  }
+
   async beforeStep(
     _payload: HookPayloadMap['before_step'],
     ctx: HookContext,
-    { value, asOfSeq }: StateView,
+    initialView: StateView,
   ): Promise<HookReturnMap['before_step']> {
+    let view = initialView
+    const hasLocked = Boolean(view.value.selection || view.value.selectionError)
+    let staged: FusionSelection | undefined
+    try {
+      staged = this.resolveStaged(ctx, hasLocked)
+    } catch (error) {
+      await this.recordSelectionError(ctx.session.key, error)
+      view = await readState(ctx)
+    }
+    if (staged || (!view.value.selection && !view.value.selectionError)) {
+      await this.lockSelection(ctx, staged, true)
+      view = await readState(ctx)
+    }
+    const { value, asOfSeq } = view
     const { selection, selectionError } = value
     if (!selection || selectionError) return { block: true, reason: selectionError ?? NOT_SELECTED }
     const model = ctx.sessionModel
@@ -278,11 +335,13 @@ class FusionHooks {
 
   context(
     payload: HookPayloadMap['context'],
-    _ctx: HookContext,
+    ctx: HookContext,
     { value }: StateView,
   ): HookReturnMap['context'] {
-    if (!value.selection || value.selectionError) throw new Error(value.selectionError ?? NOT_SELECTED)
-    const sections = [protocolSection(value.selection)]
+    const selection =
+      value.selection ?? (!value.selectionError ? this.peek(ctx.session.key, ctx.store) : undefined)
+    if (!selection || value.selectionError) throw new Error(value.selectionError ?? NOT_SELECTED)
+    const sections = [protocolSection(selection)]
     // A non-prefix compaction may remove the active revision while leaving an older note on the
     // surface. Keep that older revision unchanged, rather than causing Core to mint a tombstone.
     const text = value.activeNudge?.text ?? retainedNudgeText(value.visibleNudges, payload.getSurface)
@@ -386,8 +445,12 @@ class FusionHooks {
 
   compact(_payload: HookPayloadMap['compact'], ctx: HookContext): void | Promise<void> {
     const key = ctx.session.key
-    if (this.roles.has(key)) return
-    return readState(ctx).then(({ value }) => this.recoverRole(key, value))
+    if (this.childSessions.has(key) || this.activeAllowlists.has(key)) return
+    return readState(ctx).then(({ value }) => {
+      if (value.role === 'child') this.rememberChild(key)
+      else if (value.role === 'main' && value.selection && !value.selectionError)
+        this.applyAllowlist(key, value.selection)
+    })
   }
 }
 
@@ -395,8 +458,9 @@ export function registerHooks(
   plugin: FusionPlugin,
   config: FusionConfig,
   consume: ConsumeStagedSelectionFn,
+  peek: PeekStagedSelectionFn = peekStagedSelection,
 ): void {
-  const hooks = new FusionHooks(plugin, config, consume)
+  const hooks = new FusionHooks(plugin, config, consume, peek)
   plugin.hooks.register('session_start', hooks.sessionStart.bind(hooks))
   plugin.hooks.register('before_step', hooks.forRole<'before_step'>(EMPTY, EMPTY, hooks.beforeStep))
   plugin.hooks.register('context', hooks.forRole<'context'>(EMPTY, WORKER_CONTEXT, hooks.context))

@@ -1,11 +1,12 @@
 import { UsageError } from './errors.js'
-import type { ParsedArgs } from './types.js'
+import { FUSION_X_PRESET, type ParsedArgs } from './types.js'
 import { takeWorktreeFlag } from './worktree-args.js'
 
 /** Most `--add-dir` directories one session may carry; the daemon enforces the same bound. */
 export const MAX_ADD_DIRS = 8
 
-export const FUSION_X_PRESET = 'fusion-x'
+export { FUSION_X_PRESET }
+
 const FUSION_X_BUNDLE = '@agnes/fusion-x#fusion-x'
 
 /**
@@ -61,8 +62,6 @@ export function resolveSessionComposition(p: ParsedArgs): void {
       throw new UsageError('--bundle @agnes/fusion-x#fusion-x requires --preset fusion-x')
     p.preset = FUSION_X_PRESET
   }
-  if (p.preset === FUSION_X_PRESET && !p.bundles?.includes(FUSION_X_BUNDLE))
-    p.bundles = [...(p.bundles ?? []), FUSION_X_BUNDLE]
   if (p.preset === FUSION_X_PRESET && p.model)
     throw new UsageError('--model selects a single slot and cannot be combined with --preset fusion-x')
   if (p.bundles !== undefined && (p.continue || p.resume !== undefined || p.command === 'resume'))

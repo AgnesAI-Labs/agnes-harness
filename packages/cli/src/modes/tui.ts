@@ -1,6 +1,5 @@
 import { dirname, join } from 'node:path'
 import { ExitCode, SIGNAL_EXIT_CODES, type SignalName } from '../errors.js'
-import { FUSION_X_PRESET } from '../new-session-args.js'
 import { timingMark } from '../timing.js'
 import {
   backgroundSessions,
@@ -26,7 +25,7 @@ import { tt } from '../tui/locale-extended.js'
 import type { TuiResourceController } from '../tui/resource-controller.js'
 import { freshTuiSessionKey } from '../tui/session-key.js'
 import { type InputStream, NodeTerminal, type OutputStream } from '../tui/terminal.js'
-import type { Booted, ParsedArgs } from '../types.js'
+import { type Booted, FUSION_X_PRESET, type ParsedArgs } from '../types.js'
 import { resolveAppendSystemPrompt, verifyAppendApplied } from './append-system-prompt.js'
 import { refuseFusionPrimaryModelChange } from './fusion-resume.js'
 import { type Breadcrumb, refuseWhatCannotBeHonoured, sessionToOpen } from './print.js'

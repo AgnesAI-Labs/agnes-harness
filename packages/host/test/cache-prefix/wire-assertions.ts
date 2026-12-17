@@ -159,7 +159,7 @@ export async function expectStableHashes(session: HostSession, sent: readonly Re
   }
 }
 
-export function expectThinking(request: CapturedRequest, level?: 'medium' | 'high') {
+export function expectThinking(request: CapturedRequest, level?: 'low' | 'medium' | 'high') {
   const data = request.body as Record<string, unknown>
   switch (request.api) {
     case 'anthropic-messages':

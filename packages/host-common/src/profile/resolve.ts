@@ -396,6 +396,7 @@ export async function resolveProfile(inputs: ProfileInputs, env: ResolveEnv): Pr
       draft.manifest,
       inputs.bundleCatalog ?? {},
       inputs.adminBundles,
+      inputs.lock?.packages,
     )
     draft.manifest = prepared.manifest
     const resolved = finalize(draft, inputs, env)

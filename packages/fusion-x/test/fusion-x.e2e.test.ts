@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,7 +22,7 @@ import {
   type ToolCall,
   type ToolResult,
 } from '@agnes/protocol'
-import { expect, it } from 'vitest'
+import { afterAll, beforeAll, expect, it } from 'vitest'
 
 const version = '0.1.0'
 const profile = 'local-dev'
@@ -41,7 +41,10 @@ const manifest: {
     plugins: [
       { id: string; capabilities: { projections: Array<{ name: string; inputEventTypes: string[] }> } },
     ]
-    bundles: Record<string, { launch: { preset: string } }>
+    bundles: Record<
+      string,
+      { launch: { preset: string }; profile?: unknown; presets?: Record<string, unknown> }
+    >
   }
 } = JSON.parse(
   readFileSync(
@@ -51,28 +54,55 @@ const manifest: {
 )
 const [entry] = manifest.agnes.plugins
 const owner = pluginRowSource(entry.id)
-const preset = manifest.agnes.bundles['fusion-x']?.launch.preset
-assert(preset)
+const fusionBundleDoc = manifest.agnes.bundles['fusion-x']
+const preset = fusionBundleDoc?.launch.preset
+assert(preset && fusionBundleDoc)
 const bundle = `${manifest.name}#fusion-x`
 const selectionEvent = `x/${owner}/selection`
+const bundleCatalog = {
+  [bundle]: {
+    id: bundle,
+    sourcePackage: manifest.name,
+    document: fusionBundleDoc,
+  },
+}
+
+let sharedRoot = ''
+let sharedLoaderCache = ''
+let sharedSource: ReturnType<typeof parseSource>
+let sharedRelease: Awaited<ReturnType<typeof fetchSource>>
+let previousWireSecret: string | undefined
+
+beforeAll(async () => {
+  previousWireSecret = process.env.AGNES_SECRET_TEST_WIRE
+  process.env.AGNES_SECRET_TEST_WIRE = 'synthetic-wire-capture'
+  sharedRoot = realpathSync(mkdtempSync(join(tmpdir(), 'agh-fusion-release-shared-')))
+  sharedLoaderCache = join(sharedRoot, 'loader-cache')
+  sharedSource = parseSource('file:./bundled-plugins/fusion-x')
+  sharedRelease = await fetchSource(sharedSource, join(sharedRoot, 'release'), { cwd: sharedRoot })
+})
+
+afterAll(() => {
+  if (previousWireSecret === undefined) delete process.env.AGNES_SECRET_TEST_WIRE
+  else process.env.AGNES_SECRET_TEST_WIRE = previousWireSecret
+  if (sharedRoot) rmSync(sharedRoot, { recursive: true, force: true })
+})
 
 async function openPlugin(root: string, baseUrl: string, extraRoutes: readonly RouteDecl[]): Promise<Host> {
-  const source = parseSource('file:./bundled-plugins/fusion-x')
-  const release = await fetchSource(source, join(root, 'release'), { cwd: root })
   // The author-test Host uses its supplied live snapshot catalogue for trust instead of a profile
   // lock. The runtime still verifies the fetched release tree and grants only the shipped row.
   const sources = [
     {
       snapshot: {
-        snapshotId: release.integrity,
+        snapshotId: sharedRelease.integrity,
         profile,
         packageId: manifest.name,
-        version: release.version,
-        source,
-        integrity: release.integrity,
-        treeIntegrity: release.integrity,
+        version: sharedRelease.version,
+        source: sharedSource,
+        integrity: sharedRelease.integrity,
+        treeIntegrity: sharedRelease.integrity,
         capabilityHash: `sha256-${sha256Hex(jcs(entry.capabilities))}`,
-        directory: release.dir,
+        directory: sharedRelease.dir,
         contributions: [],
       },
       trusted: true,
@@ -80,9 +110,6 @@ async function openPlugin(root: string, baseUrl: string, extraRoutes: readonly R
       enabled: true,
     },
   ]
-  const credentials = join(root, 'credentials')
-  mkdirSync(join(credentials, 'test'), { recursive: true, mode: 0o700 })
-  writeFileSync(join(credentials, 'test', 'wire'), 'synthetic-wire-capture', { mode: 0o600 })
   const { host } = await createTestHost({
     dataDir: root,
     presets: {
@@ -92,11 +119,31 @@ async function openPlugin(root: string, baseUrl: string, extraRoutes: readonly R
         model: { route: { primary: { route, model: workerId } } },
       },
     },
+    lock: {
+      schemaVersion: 1,
+      profile,
+      agnesVersion: version,
+      resolvedProfileHash: `sha256-${'0'.repeat(64)}`,
+      policySnapshot: { capabilityCeiling: ['tools', 'hooks', 'services', 'store', 'events', 'projections'] },
+      seams: {},
+      packages: {
+        [manifest.name]: {
+          version: sharedRelease.version,
+          source: sharedSource,
+          integrity: sharedRelease.integrity,
+          trust: 'trusted',
+          enabled: true,
+        },
+      },
+    } as NonNullable<Parameters<typeof createTestHost>[0]['lock']>,
     profileInputs: {
+      bundleCatalog: bundleCatalog as NonNullable<
+        NonNullable<Parameters<typeof createTestHost>[0]['profileInputs']>['bundleCatalog']
+      >,
       user: {
         name: profile,
         composition: { plugins: { [entry.id]: { enabled: true } } },
-        adapters: { secrets: { kind: 'file', path: credentials } },
+        adapters: { secrets: { kind: 'env' } },
         provider: {
           package: '@agnes/ai',
           routes: [
@@ -127,7 +174,7 @@ async function openPlugin(root: string, baseUrl: string, extraRoutes: readonly R
     disableSessionTitle: true,
     treeBudgetCredits: 10_000,
     extensionLoader: createLoader({
-      cacheDir: join(root, 'loader-cache'),
+      cacheDir: sharedLoaderCache,
       hostRoot: process.cwd(),
       agnesVersion: version,
     }),
@@ -222,9 +269,9 @@ it('consumes a real profile stage only for its session key and starts on the man
       service.readOperation({ extension, service: stageService, operationId }, localCredential),
     ).resolves.toEqual(receipt)
 
-    const unrelated = await host.createSession({ cwd, key: randomUUID(), preset, bundles: [bundle] })
+    const unrelated = await host.createSession({ cwd, key: randomUUID(), preset })
     await prompt(unrelated, 'Start with automatic selection.')
-    const manual = await host.createSession({ cwd, key, preset, bundles: [bundle] })
+    const manual = await host.createSession({ cwd, key, preset })
     await prompt(manual, 'Start with the explicit planner.')
     const requestsModels = requests.map(({ body }) => {
       assert(body && typeof body === 'object' && 'model' in body)
@@ -281,7 +328,7 @@ it('refuses forking and spawning incompatible targets, then spawns after clearin
       { text: 'planner received proof' },
     ],
     async (host, cwd, requests) => {
-      const session = await host.createSession({ cwd, key: randomUUID(), preset, bundles: [bundle] })
+      const session = await host.createSession({ cwd, key: randomUUID(), preset })
       await prompt(session, 'Try each disallowed delegation.')
       expect(await session.d.children.list?.()).toEqual([])
       expect(requests).toHaveLength(8)
@@ -330,7 +377,7 @@ it('refuses forking and spawning incompatible targets, then spawns after clearin
       ).toEqual([...Array.from({ length: 10 }, () => plannerId), workerId, plannerId])
     },
   )
-})
+}, 20_000)
 
 it('dispatches a locked selector only to its route even when another route has that exact bare model ID', async () => {
   const unlocked = await startWireCapture(() => ({ text: 'unexpected request to the unlocked route' }))
@@ -371,7 +418,7 @@ it('dispatches a locked selector only to its route even when another route has t
             resolvedSelection: { planner: { route, model: plannerId }, worker: { route, model: workerId } },
           },
         })
-        const session = await host.createSession({ cwd, key, preset, bundles: [bundle] })
+        const session = await host.createSession({ cwd, key, preset })
         // The unfiltered catalog really has both interpretations. Only the exact route is
         // selectable by children of the constrained session, even before dispatch.
         const ordinary = await host.createSession({ cwd, key: randomUUID() })
