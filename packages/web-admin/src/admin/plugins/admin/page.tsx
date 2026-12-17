@@ -883,9 +883,9 @@ export class PluginAdminPage {
       : this.#noticeState.message
   }
 
-  openSourceDialog(mode: PreviewMode, item?: PackageInstalledDescriptor, trigger?: HTMLElement): void {
-    if (!this.effectApi('packages.install')) return
-    if (item && this.packageBusy(item.id)) return
+  async openSourceDialog(mode: PreviewMode, item?: PackageInstalledDescriptor, trigger?: HTMLElement) {
+    if (this.#state.loading) await this.#refresh.idle()
+    if (!this.effectApi('packages.install') || (item && this.packageBusy(item.id))) return
     this.#ownsDialogs(true)
     this.#source.mode = mode
     this.#source.packageId = item?.id

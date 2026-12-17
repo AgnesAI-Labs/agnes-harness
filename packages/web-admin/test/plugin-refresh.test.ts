@@ -216,8 +216,13 @@ it.each(['new-content', 'same-content', 'blocked', 'trusted'] as const)(
       await vi.waitFor(() => expect(finishRefresh).toBeDefined())
       expect(submit()?.disabled).toBe(true)
       expect(document.querySelector<HTMLButtonElement>('#source-cancel')?.disabled).toBe(false)
+      page.closeSourceDialog()
+      const opening = page.openSourceDialog('install')
+      expect(page.viewContext().sourceDialog.open).toBe(false)
       finishRefresh?.()
       await refreshing
+      await opening
+      expect(page.viewContext().sourceDialog.open).toBe(true)
       expect(submit()?.disabled).toBe(false)
       page.closeSourceDialog()
       await page.inspect(source, 'install', document.createElement('button'))
