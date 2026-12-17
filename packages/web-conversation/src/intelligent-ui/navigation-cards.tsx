@@ -72,14 +72,14 @@ export type ResolvedNavigationTarget =
   | { readonly ok: true; readonly ref: string; readonly entry: HomeEntry }
   | { readonly ok: false }
 
-export function resolveNavigationTarget(packageId: string, pageId: string): ResolvedNavigationTarget {
-  if (
-    packageId.length < 1 ||
-    packageId.length > MAX_PACKAGE_ID_LENGTH ||
-    !PACKAGE_ID_PATTERN.test(packageId) ||
-    !NAVIGATION_CARD_PAGE_ID_PATTERN.test(pageId)
+function isValidPackageId(packageId: string): boolean {
+  return (
+    packageId.length >= 1 && packageId.length <= MAX_PACKAGE_ID_LENGTH && PACKAGE_ID_PATTERN.test(packageId)
   )
-    return { ok: false }
+}
+
+export function resolveNavigationTarget(packageId: string, pageId: string): ResolvedNavigationTarget {
+  if (!isValidPackageId(packageId) || !NAVIGATION_CARD_PAGE_ID_PATTERN.test(pageId)) return { ok: false }
   const ref = `${packageId}#${pageId}`
   const entry = homeEntries.resolve(ref)
   if (!entry || !homeEntries.isAdditive(entry)) return { ok: false }
@@ -151,7 +151,9 @@ export function TurnNavigationCards({
   const cards = snapshot.byTurn.get(turn.id)
   if (!cards?.length) return null
   const validCards = cards.filter(
-    (card) => parseNavigationCardProjection({ surface: card.surface, navigation: card.navigation }).ok,
+    (card) =>
+      isValidPackageId(card.packageId) &&
+      parseNavigationCardProjection({ surface: card.surface, navigation: card.navigation }).ok,
   )
   if (!validCards.length) return null
   const resolvedLocale = locale ?? boundLocale

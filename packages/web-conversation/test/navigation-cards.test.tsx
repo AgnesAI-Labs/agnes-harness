@@ -169,7 +169,7 @@ describe('custom navigation card package verification and read-only host', () =>
       },
       {
         ...trusted,
-        binding: { ...trusted.binding!, lifetime: 'current' as const },
+        binding: { ...trusted.binding!, lifetime: 'profile' as const },
       },
       {
         ...trusted,
@@ -327,8 +327,10 @@ describe('custom navigation card package verification and read-only host', () =>
         expand: vi.fn(),
         approval: vi.fn(),
       }
-      detachBinding = attachIntelligentBinding(binding)
-      await act(async () => root.render(createElement(TurnViews, { turn: completedTurn })))
+      await act(async () => {
+        detachBinding = attachIntelligentBinding(binding)
+        root.render(createElement(TurnViews, { turn: completedTurn }))
+      })
       expect(list).toHaveBeenCalledWith('session-nav')
       expect(fetchSpy).toHaveBeenCalledOnce()
       const frame = host.querySelector('iframe')!
@@ -342,12 +344,50 @@ describe('custom navigation card package verification and read-only host', () =>
       expect(openRefSpy).toHaveBeenCalledTimes(1)
       expect(openRefSpy).toHaveBeenCalledWith('@acme/studio#runs', { runId: 'run-7' })
     } finally {
-      detachBinding?.()
       await act(async () => root.unmount())
+      detachBinding?.()
       unregister()
       detachNav()
       locale.dispose()
       settings.disableIframePageLoading = prevIframe
+      host.remove()
+    }
+  })
+
+  it('drops navigation cards with empty or malformed packageId before mounting TurnNavigationCardItem or CustomUiHost', async () => {
+    const locale = createDocumentLocaleSource({})
+    const malformedCards = [
+      customCardFixture({ seq: 1, packageId: '' }),
+      customCardFixture({ seq: 2, packageId: '../evil/pkg' }),
+    ]
+    const detachNav = attachNavigationCards(fakeNavigationStore(malformedCards, 'session-nav'), locale.source)
+    const list = vi.fn(async () => [moduleRow('@acme/studio')])
+    const detachBinding = attachIntelligentBinding({
+      subscribe: () => () => {},
+      getSnapshot: () => undefined,
+      getVersion: () => 0,
+      locale: locale.source,
+      customModules: {
+        theme: fakeTheme(),
+        list,
+        subscribe: () => () => {},
+      },
+      target: () => undefined,
+      expand: vi.fn(),
+      approval: vi.fn(),
+    })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(createElement(TurnViews, { turn: completedTurn })))
+      expect(host.querySelector('[data-testid^="navigation-card-"]')).toBeNull()
+      expect(host.querySelector('iframe')).toBeNull()
+      expect(list).not.toHaveBeenCalled()
+    } finally {
+      await act(async () => root.unmount())
+      detachBinding()
+      detachNav()
+      locale.dispose()
       host.remove()
     }
   })

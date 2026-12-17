@@ -561,6 +561,72 @@ describe('Core navigation card capture (tool path)', () => {
       await session.close()
     }
   })
+
+  it('skips uiComponentDeclarations for native detail-card and fails closed when declaration lookup throws for custom cards', async () => {
+    const debugLogs: Array<{ msg: string; meta?: unknown }> = []
+    const nativeCard = validCard('native-pruned-snapshot', 'Native board card', 'ok')
+    const customCard = validCustomCard('custom-pruned-snapshot', '@acme/board/status-card@1')
+    const registry = new ToolRegistry()
+    registry.add(
+      makeTool('native_card_tool', async () => ({
+        content: text('native ok'),
+        details: { navigationCard: nativeCard },
+      })),
+      { source: 'ext:@acme/board', trust: 'trusted', packageIdentity: '@acme/board' },
+    )
+    registry.add(
+      makeTool('custom_card_tool', async () => ({
+        content: text('custom ok'),
+        details: { navigationCard: customCard },
+      })),
+      { source: 'ext:@acme/board', trust: 'trusted', packageIdentity: '@acme/board' },
+    )
+    const uiComponentDeclarations = vi.fn(() => {
+      throw new Error('pruned generation snapshot')
+    })
+    const provider = fakeProvider([
+      toolTurn('native_card_tool', {}),
+      toolTurn('custom_card_tool', {}),
+      textTurn('Both tools settled cleanly.'),
+    ])
+    const { session, log } = await openSession({
+      registry,
+      provider,
+      uiComponentDeclarations,
+      logger: {
+        debug: (msg, meta) => {
+          debugLogs.push({ msg, meta })
+        },
+        info: () => undefined,
+        warn: () => undefined,
+        error: () => undefined,
+      },
+    })
+    try {
+      await session.enqueue('next-turn', { content: text('check snapshot resilience'), actor })
+      expect((await run(session)).reason).toBe('completed')
+
+      const cards = await projectNavigationCards((q) => log.scan(q), {
+        lane: 'main',
+        afterSeq: 0,
+        toSeq: log.lastSeq,
+      })
+      expect(cards.map((c) => c.surface.id)).toEqual(['native-pruned-snapshot'])
+      expect(uiComponentDeclarations).toHaveBeenCalledTimes(1)
+      expect(uiComponentDeclarations).toHaveBeenCalledWith('@acme/board')
+
+      const results = await log.scan({ type: 'tool/result', limit: 20 })
+      expect(results).toHaveLength(2)
+      for (const row of results) {
+        expect((row.data as { isError?: boolean }).isError).toBe(false)
+      }
+      expect(debugLogs.filter((entry) => entry.msg === 'ignored invalid tool navigation card')).toHaveLength(
+        1,
+      )
+    } finally {
+      await session.close()
+    }
+  })
 })
 
 describe('Core navigation card two-phase wake binding', () => {

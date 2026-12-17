@@ -452,4 +452,87 @@ describe('durable bound notifications', () => {
       await tables.close()
     }
   })
+
+  it('skips uiComponentDeclarations for native detail-card wakes and fails closed when declaration lookup throws for custom wakes', async () => {
+    const tables = sqliteTables()
+    const repo = new JobsRepo(tables.table('jobs'), () => 1000)
+    const packageBinding: PluginWakeBinding = {
+      ...binding,
+      producerPackageId: '@acme/reports',
+    }
+    const lookedUp: Array<{ sessionId: string; packageId: string }> = []
+    const service = new BoundWakeService({
+      repo,
+      profileHash: 'profile',
+      clock: () => 1000,
+      resolve: async () => ({ binding: packageBinding, active: true }),
+      uiComponentDeclarations: async (sessionId, packageId) => {
+        lookedUp.push({ sessionId, packageId })
+        throw new Error('pruned generation snapshot')
+      },
+    })
+    const customWakeCard: NavigationCardPayload = {
+      surface: {
+        id: 'custom-throw',
+        revision: 1,
+        title: 'Custom Report',
+        placement: { inline: true, workbench: false, preferred: 'inline' },
+        components: [
+          {
+            id: 'custom',
+            kind: '@acme/reports/status-card@1',
+            dataKey: 'card',
+            fallback: 'Report status',
+            actionIds: [],
+          },
+        ],
+        data: { card: { status: 'Ready' } },
+        actions: [],
+      },
+      navigation: {
+        label: 'Open Custom Report',
+        pageId: 'reports.detail',
+      },
+    }
+    try {
+      const nativeReceipt = await service.enqueue(
+        {
+          ...input,
+          idempotencyKey: 'native-pruned-key',
+          navigationCard: sampleNavigationCard('native-pruned'),
+        },
+        'producer',
+      )
+      expect(nativeReceipt.state).toBe('queued')
+      expect(lookedUp).toEqual([])
+
+      await expect(
+        service.enqueue(
+          {
+            ...input,
+            idempotencyKey: 'custom-pruned-retry-key',
+            navigationCard: customWakeCard,
+          },
+          'producer',
+        ),
+      ).rejects.toMatchObject({
+        message: 'INVALID_PARAMS',
+        data: { code: 'UNDECLARED_CUSTOM_COMPONENT' },
+      })
+      expect(lookedUp).toEqual([{ sessionId: 'original', packageId: '@acme/reports' }])
+
+      const retried = await service.enqueue(
+        {
+          ...input,
+          idempotencyKey: 'custom-pruned-retry-key',
+          navigationCard: sampleNavigationCard('native-retry-after-throw'),
+        },
+        'producer',
+      )
+      expect(retried.state).toBe('queued')
+      expect(lookedUp).toHaveLength(1)
+    } finally {
+      await tables.close()
+    }
+  })
 })

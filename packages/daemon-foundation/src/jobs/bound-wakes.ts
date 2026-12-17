@@ -9,6 +9,7 @@ import {
   rpcError,
   validateAgainst,
 } from '@agnes/protocol'
+import type { UiComponentDeclaration } from '@agnes/protocol/gen/extension-manifest'
 import { BoundWakeEnqueueParams as EnqueueSchema } from '@agnes/protocol/gen/extension-service'
 import type { JobRow, JobsRepo } from './repo.js'
 
@@ -25,9 +26,7 @@ export class BoundWakeService {
       uiComponentDeclarations?: (
         sessionId: string,
         packageId: string,
-      ) =>
-        | Promise<readonly import('@agnes/protocol/gen/extension-manifest').UiComponentDeclaration[]>
-        | readonly import('@agnes/protocol/gen/extension-manifest').UiComponentDeclaration[]
+      ) => Promise<readonly UiComponentDeclaration[]> | readonly UiComponentDeclaration[]
       enqueueHandoff?(
         binding: PluginWakeBinding,
         wakeId: string,
@@ -43,11 +42,29 @@ export class BoundWakeService {
     const { binding, active } = await this.deps.resolve(input.target.bindingId, credential)
     let navigationCard: NavigationCardPayload | undefined
     if (input.navigationCard !== undefined) {
-      const declarations =
-        binding.producerPackageId && this.deps.uiComponentDeclarations
-          ? await this.deps.uiComponentDeclarations(binding.sessionId, binding.producerPackageId)
-          : []
-      const parsed = parseNavigationCardPayload(input.navigationCard, { declarations })
+      const projected = parseNavigationCardProjection(input.navigationCard)
+      if (!projected.ok) {
+        throw rpcError('INVALID_PARAMS', { reason: projected.reason })
+      }
+      const component = projected.value.surface.components[0]
+      const isCustom = Boolean(component && 'fallback' in component)
+      let parsed: ReturnType<typeof parseNavigationCardPayload>
+      if (!isCustom) {
+        parsed = parseNavigationCardPayload(input.navigationCard)
+      } else {
+        let declarations: readonly UiComponentDeclaration[] = []
+        if (binding.producerPackageId && this.deps.uiComponentDeclarations) {
+          try {
+            declarations = await this.deps.uiComponentDeclarations(
+              binding.sessionId,
+              binding.producerPackageId,
+            )
+          } catch {
+            declarations = []
+          }
+        }
+        parsed = parseNavigationCardPayload(input.navigationCard, { declarations })
+      }
       if (!parsed.ok) {
         throw rpcError('INVALID_PARAMS', {
           reason: parsed.reason,

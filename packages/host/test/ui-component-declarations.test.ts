@@ -49,6 +49,7 @@ function makeSource(
   writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: packageId, version: '1.0.0' }))
   writeFileSync(join(pkgDir, 'dist', 'index.js'), `export const id = ${JSON.stringify(packageId)}\n`)
   const integrity = `sha256-${integrityChar.repeat(64)}`
+  const clientRowId = clientModuleRowIdForContribution(packageId, 'panel', 1, 'panel')
   return {
     generation: 1,
     trusted: options.trusted ?? true,
@@ -65,7 +66,8 @@ function makeSource(
         {
           kind: 'client',
           id: 'panel',
-          ...(options.backendRowId ? { rowId: options.backendRowId } : {}),
+          rowId: options.backendRowId ?? clientRowId,
+          path: './client/agnes.client.json',
           client: {
             id: 'panel',
             entry: './dist/index.js',

@@ -79,8 +79,20 @@ export function toolNavigationCardRows(
     })
     return []
   }
-  const declarations = session.d.uiComponentDeclarations?.(def.packageIdentity) ?? []
-  const authorized = parseNavigationCardPayload(snapshot.parsed.value, { declarations })
+  const component = snapshot.parsed.value.surface.components[0]
+  const isCustom = Boolean(component && 'fallback' in component)
+  let authorized: NavigationCardParseResult
+  if (!isCustom) {
+    authorized = parseNavigationCardPayload(snapshot.parsed.value)
+  } else {
+    let declarations: readonly UiComponentDeclaration[] = []
+    try {
+      declarations = session.d.uiComponentDeclarations?.(def.packageIdentity) ?? []
+    } catch {
+      declarations = []
+    }
+    authorized = parseNavigationCardPayload(snapshot.parsed.value, { declarations })
+  }
   if (!authorized.ok) {
     session.d.logger.debug('ignored invalid tool navigation card', {
       tool: call.name,

@@ -1,13 +1,29 @@
-import { randomUUID } from 'node:crypto'
 import { access, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { JsonValue } from '@agnes/protocol'
-import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures.js'
 import { settled } from './quality.js'
 import { install, prompt, toolResult } from './sdk.js'
 import { buildStudioPluginArchive, STUDIO_NAV_FIXTURE } from './session-navigation-cards-fixture.js'
-import { closeSettings, homePage, openWorkspace, preferences, section, send, turn } from './ui.js'
+import {
+  approveAdditiveUi,
+  assertCustomCardHitTargets,
+  assertCustomCardRendered,
+  assertCustomCardThemeToggle,
+  assertHandoffSessionCard,
+  assertNoSideEffects,
+  assertRevokedNavigationCard,
+  assertValidNavigationCardDom,
+  assertZeroIdlePolling,
+  captureSideEffectBaseline,
+  createIdleTrafficRecorder,
+  enqueueStudioWake,
+  expectSelection,
+  expectSessionUrl,
+  revokeAdditiveUi,
+  startStudioHandoff,
+} from './session-navigation-cards-helpers.js'
+import { openWorkspace, preferences, send, turn } from './ui.js'
 
 const profile = 'local-dev'
 const desktop = { width: 1280, height: 900 }
@@ -16,257 +32,13 @@ const { customComponentFallback, packageId, pageId, rowOwner, unavailableCopy } 
 // Playwright's SW-block init script reads navigator.serviceWorker in opaque sandbox frames.
 test.use({ serviceWorkers: 'allow' })
 
-type CustomCardGeometry = {
-  theme: 'light' | 'dark'
-  cardHeight: number
-  frameHeight: number
-  frameWidth: number
-  docScrollHeight: number
-  docClientHeight: number
-  docScrollWidth: number
-  docClientWidth: number
-  bodyScrollHeight: number
-  bodyClientHeight: number
-  customBodyStyles: {
-    borderTopWidth: string
-    borderRightWidth: string
-    borderBottomWidth: string
-    borderLeftWidth: string
-    paddingTop: string
-    paddingBottom: string
-    backgroundColor: string
-  }
-}
-
-async function expectSelection(page: Page, expected: Record<string, unknown>) {
-  const selectionBox = page.getByTestId('studio-selection')
-  await expect(selectionBox).toBeVisible()
-  await expect
-    .poll(async () => {
-      const text = (await selectionBox.innerText()).trim()
-      try {
-        return JSON.parse(text) as unknown
-      } catch {
-        return text
-      }
-    })
-    .toEqual(expected)
-}
-
-async function assertValidNavigationCardDom(turnElement: Locator, surfaceId: string) {
-  const card = turnElement.getByTestId(`navigation-card-${surfaceId}`)
-  const trigger = card.getByTestId(`navigation-card-trigger-${surfaceId}`)
-  await expect(card).toBeVisible()
-  await expect(trigger).toBeAttached()
-  const domCheck = await turnElement.evaluate((turnNode, id) => {
-    const article = turnNode.querySelector(`[data-testid="navigation-card-${id}"]`)
-    const button = article?.querySelector(`[data-testid="navigation-card-trigger-${id}"]`)
-    const replyBody = turnNode.querySelector('.turn-response .markdown, .turn-response .turn-answer')
-    const actionsBar = turnNode.querySelector('.turn-actions')
-    if (!article || !button) return { ok: false, reason: 'missing-card-or-trigger' }
-    const blockDescendants = button.querySelectorAll(
-      'article,div,section,header,footer,h1,h2,h3,h4,h5,h6,p,dl,dt,dd,ul,ol,li,table',
-    ).length
-    const interactiveDescendants = button.querySelectorAll('button,a,input,select,textarea').length
-    const header = article.querySelector(':scope > header')
-    const body = article.querySelector(':scope > .agnes-intelligent-body')
-    const footer = article.querySelector(':scope > footer')
-    const replyBeforeCard = replyBody
-      ? Boolean(replyBody.compareDocumentPosition(article) & Node.DOCUMENT_POSITION_FOLLOWING)
-      : false
-    const cardBeforeActions = actionsBar
-      ? Boolean(article.compareDocumentPosition(actionsBar) & Node.DOCUMENT_POSITION_FOLLOWING)
-      : false
-    return {
-      ok: true,
-      tagName: article.tagName,
-      buttonTag: button.tagName,
-      buttonType: button.getAttribute('type'),
-      triggerIsDirectChild: button.parentElement === article,
-      blockDescendants,
-      interactiveDescendants,
-      siblingStructureValid: Boolean(
-        header &&
-          body &&
-          footer &&
-          !button.contains(header) &&
-          !button.contains(body) &&
-          !button.contains(footer),
-      ),
-      replyBeforeCard,
-      cardBeforeActions,
-    }
-  }, surfaceId)
-  expect(domCheck).toEqual({
-    ok: true,
-    tagName: 'ARTICLE',
-    buttonTag: 'BUTTON',
-    buttonType: 'button',
-    triggerIsDirectChild: true,
-    blockDescendants: 0,
-    interactiveDescendants: 0,
-    siblingStructureValid: true,
-    replyBeforeCard: true,
-    cardBeforeActions: true,
-  })
-}
-
-async function assertCustomCardRendered(
-  scope: Locator | Page,
-  surfaceId: string,
-  expected: { status: string; name: string; theme?: 'light' | 'dark' },
-): Promise<CustomCardGeometry> {
-  const card = scope.getByTestId(`navigation-card-${surfaceId}`)
-  await expect(card).toBeVisible()
-  const frameElement = card.getByTestId('ui-custom-frame-summary')
-  await expect(frameElement).toBeVisible()
-  await expect(frameElement).toHaveAttribute('inert', '')
-  await expect(frameElement).toHaveAttribute('tabindex', '-1')
-  const frame = card.frameLocator('[data-testid="ui-custom-frame-summary"]')
-  const customRoot = frame.getByTestId('custom-task-card')
-  await expect(customRoot).toBeVisible()
-  if (expected.theme) {
-    await expect(customRoot).toHaveAttribute('data-theme', expected.theme)
-  }
-  await expect(frame.getByTestId('custom-task-status')).toHaveText(expected.status)
-  await expect(frame.getByTestId('custom-task-name')).toHaveText(expected.name)
-
-  const cardBox = await card.boundingBox()
-  const frameBox = await frameElement.boundingBox()
-  if (!cardBox || !frameBox) {
-    throw new Error(`Expected bounding boxes for custom navigation card ${surfaceId}`)
-  }
-
-  const iframeMetrics = await frame.locator('html').evaluate((html) => ({
-    docScrollHeight: html.scrollHeight,
-    docClientHeight: html.clientHeight,
-    docScrollWidth: html.scrollWidth,
-    docClientWidth: html.clientWidth,
-    bodyScrollHeight: document.body.scrollHeight,
-    bodyClientHeight: document.body.clientHeight,
-    theme:
-      (document.querySelector('[data-testid="custom-task-card"]')?.getAttribute('data-theme') as
-        | 'light'
-        | 'dark'
-        | null) ?? 'light',
-  }))
-
-  const customBodyStyles = await card
-    .locator(':scope > .agnes-navigation-card-custom-body')
-    .evaluate((el) => {
-      const style = getComputedStyle(el)
-      return {
-        borderTopWidth: style.borderTopWidth,
-        borderRightWidth: style.borderRightWidth,
-        borderBottomWidth: style.borderBottomWidth,
-        borderLeftWidth: style.borderLeftWidth,
-        paddingTop: style.paddingTop,
-        paddingBottom: style.paddingBottom,
-        backgroundColor: style.backgroundColor,
-      }
-    })
-
-  expect(Math.round(frameBox.height)).toBe(72)
-  expect(cardBox.height).toBeLessThan(220)
-  expect(iframeMetrics.docScrollHeight).toBeLessThanOrEqual(iframeMetrics.docClientHeight + 1)
-  expect(iframeMetrics.docScrollWidth).toBeLessThanOrEqual(iframeMetrics.docClientWidth + 1)
-  expect(iframeMetrics.bodyScrollHeight).toBeLessThanOrEqual(iframeMetrics.bodyClientHeight + 1)
-  expect(customBodyStyles).toEqual({
-    borderTopWidth: '0px',
-    borderRightWidth: '0px',
-    borderBottomWidth: '0px',
-    borderLeftWidth: '0px',
-    paddingTop: '0px',
-    paddingBottom: '0px',
-    backgroundColor: 'rgba(0, 0, 0, 0)',
-  })
-
-  return {
-    theme: iframeMetrics.theme,
-    cardHeight: Math.round(cardBox.height),
-    frameHeight: Math.round(frameBox.height),
-    frameWidth: Math.round(frameBox.width),
-    docScrollHeight: iframeMetrics.docScrollHeight,
-    docClientHeight: iframeMetrics.docClientHeight,
-    docScrollWidth: iframeMetrics.docScrollWidth,
-    docClientWidth: iframeMetrics.docClientWidth,
-    bodyScrollHeight: iframeMetrics.bodyScrollHeight,
-    bodyClientHeight: iframeMetrics.bodyClientHeight,
-    customBodyStyles,
-  }
-}
-
-async function clickCenter(page: Page, locator: Locator) {
-  await locator.scrollIntoViewIfNeeded()
-  const box = await locator.boundingBox()
-  if (!box) throw new Error('Expected visible bounding box for click target')
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
-}
-
-async function switchTheme(page: Page, theme: 'light' | 'dark') {
-  await section(page, 'general')
-  const radio = page.locator(`#appearance-settings-pane input[name="agnes-theme"][value="${theme}"]`)
-  await radio.check({ force: true })
-  await expect
-    .poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
-    .toBe(theme === 'dark')
-  await closeSettings(page)
-}
-
-async function approveAdditiveUi(page: Page) {
-  await homePage(page, 'plugins')
-  await settled(page)
-  const detail = page.getByTestId('additive-ui-detail')
-  const confirm = page.locator('#plugin-confirm')
-  await page.locator(`.plugin-row[data-plugin-id="${packageId}"] .plugin-details-button`).click()
-  await expect(detail).toBeVisible()
-  await detail.getByRole('button', { name: 'Review and add interface', exact: true }).click()
-  await expect(confirm).toContainText(`${packageId} · 1.0.0`)
-  await confirm.getByRole('button', { name: 'Allow this plugin UI to run', exact: true }).click()
-  await expect(detail.getByTestId('additive-ui-revoke')).toBeVisible()
-  await page.getByTestId('push-back').click()
-  await expect(detail).toBeHidden()
-}
-
-async function revokeAdditiveUi(page: Page) {
-  await homePage(page, 'plugins')
-  await settled(page)
-  const detail = page.getByTestId('additive-ui-detail')
-  const confirm = page.locator('#plugin-confirm')
-  await page.locator(`.plugin-row[data-plugin-id="${packageId}"] .plugin-details-button`).click()
-  await expect(detail).toBeVisible()
-  await detail.getByTestId('additive-ui-revoke').click()
-  await confirm.getByRole('button', { name: 'Revoke interface approval', exact: true }).click()
-  await expect(detail).toContainText('Interface approval revoked.')
-  await page.getByTestId('push-back').click()
-  await expect(detail).toBeHidden()
-}
-
 test('session navigation cards cover dual-module custom cards, themes, tools, run_code, wakes, handoffs, security, persistence, revocation, and 60s zero-polling', async ({
   page,
   runtime,
 }, info) => {
   test.setTimeout(300_000)
   await page.setViewportSize(desktop)
-
-  let recordingIdle = false
-  const idleHttpRequests: Array<{ method: string; url: string }> = []
-  const idleWsFrames: Array<{ method?: string; payload: string }> = []
-  page.on('request', (request) => {
-    if (!recordingIdle) return
-    idleHttpRequests.push({ method: request.method(), url: request.url() })
-  })
-  page.on('websocket', (socket) => {
-    socket.on('framesent', ({ payload }) => {
-      if (!recordingIdle || typeof payload !== 'string') return
-      let method: string | undefined
-      try {
-        const parsed = JSON.parse(payload) as { method?: unknown }
-        if (typeof parsed.method === 'string') method = parsed.method
-      } catch {}
-      idleWsFrames.push({ ...(method ? { method } : {}), payload })
-    })
-  })
+  const idleRecorder = createIdleTrafficRecorder(page)
 
   let client = await runtime.connect()
   const handoffWorkspace = join(runtime.workspace, 'StudioHandoff')
@@ -291,7 +63,7 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
   })
 
   await openWorkspace(page, runtime)
-  await approveAdditiveUi(page)
+  await approveAdditiveUi(page, packageId)
   await expect(page.getByTestId(`home-entry-${pageId}`)).toBeVisible()
   expect(await client.request('_agnes/v1/applications.get', { profile })).toMatchObject({
     status: 'host',
@@ -372,73 +144,27 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
       })}`,
     )
     await assertValidNavigationCardDom(customTurn, 'direct-custom-1')
-    const lightMetrics = await assertCustomCardRendered(customTurn, 'direct-custom-1', {
-      status: 'running',
-      name: 'Custom GPU training job',
-      theme: 'light',
-    })
-
-    await switchTheme(page, 'dark')
-    const darkMetrics = await assertCustomCardRendered(customTurn, 'direct-custom-1', {
-      status: 'running',
-      name: 'Custom GPU training job',
-      theme: 'dark',
-    })
-    await switchTheme(page, 'light')
-    await assertCustomCardRendered(customTurn, 'direct-custom-1', {
-      status: 'running',
-      name: 'Custom GPU training job',
-      theme: 'light',
-    })
-
-    await info.attach('custom-nav-card-theme-metrics.json', {
-      body: JSON.stringify({ light: lightMetrics, dark: darkMetrics }, null, 2),
-      contentType: 'application/json',
-    })
-
-    const sessionsBefore = (await client.session.list()).items.map(({ sessionId }) => sessionId).sort()
-    const uiBefore = await mainSession.projectUI(undefined, { surface: 'web' })
-    const turnsBefore = uiBefore.turns.length
-    const toolsBefore = uiBefore.nodes.filter((node) => node.kind === 'tool').length
-    const expectedCustomSelection = { kind: 'training', projectId: 'proj-custom', taskId: 'custom-1' }
-
-    const customCard = customTurn.getByTestId('navigation-card-direct-custom-1')
-    const customTrigger = customCard.getByTestId('navigation-card-trigger-direct-custom-1')
-    for (const region of [
-      customCard.locator(':scope > header'),
-      customCard.locator(':scope > .agnes-navigation-card-custom-body'),
-      customCard.locator(':scope > footer'),
-    ]) {
-      await clickCenter(page, region)
-      await expectSelection(page, expectedCustomSelection)
-      await expect(page).toHaveURL(
-        (url) =>
-          url.searchParams.get('session') === mainSession.id &&
-          url.searchParams.get('page') === pageId &&
-          url.searchParams.get('pagePackage') === packageId,
-      )
-      await page.getByTestId('studio-close').click()
-      await expect(page.getByTestId('studio-workbench-page')).toBeHidden()
-      await expect(customCard).toBeVisible()
-    }
-
-    for (const key of ['Enter', 'Space'] as const) {
-      await customTrigger.focus()
-      await expect(customTrigger).toBeFocused()
-      await page.keyboard.press(key)
-      await expectSelection(page, expectedCustomSelection)
-      await page.getByTestId('studio-close').click()
-      await expect(page.getByTestId('studio-workbench-page')).toBeHidden()
-      await expect(customCard).toBeVisible()
-    }
-
-    await expect(page.getByTestId('approval-card')).toHaveCount(0)
-    expect((await client.session.list()).items.map(({ sessionId }) => sessionId).sort()).toEqual(
-      sessionsBefore,
+    await assertCustomCardThemeToggle(
+      page,
+      customTurn,
+      'direct-custom-1',
+      { status: 'running', name: 'Custom GPU training job' },
+      info,
     )
-    const uiAfter = await mainSession.projectUI(undefined, { surface: 'web' })
-    expect(uiAfter.turns.length).toBe(turnsBefore)
-    expect(uiAfter.nodes.filter((node) => node.kind === 'tool').length).toBe(toolsBefore)
+
+    const baseline = await captureSideEffectBaseline(client, mainSession)
+    await assertCustomCardHitTargets(
+      page,
+      customTurn.getByTestId('navigation-card-direct-custom-1'),
+      'direct-custom-1',
+      {
+        sessionId: mainSession.id,
+        pageId,
+        packageId,
+        expectedSelection: { kind: 'training', projectId: 'proj-custom', taskId: 'custom-1' },
+      },
+    )
+    await assertNoSideEffects(page, client, mainSession, baseline)
   })
 
   await test.step('Custom renderer action-forging, error fallback, and direct invalid cross-package rejection stay fail-closed', async () => {
@@ -519,54 +245,14 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     boundBindingId = (await page.getByTestId('studio-binding-id').innerText()).trim()
     expect(boundBindingId).toBeTruthy()
 
-    await page.getByTestId('studio-start-handoff').click()
-    await expect(page.getByTestId('studio-handoff-result')).toContainText('sessionId')
-    const handoffPayload = JSON.parse(await page.getByTestId('studio-handoff-result').innerText()) as {
-      state: string
-      sessionId?: string
-    }
-    expect(['queued', 'completed']).toContain(handoffPayload.state)
-    if (!handoffPayload.sessionId) throw new Error('Expected handoff start to return a sessionId')
-    handoffSessionId = handoffPayload.sessionId
-
-    await page.getByTestId('studio-start-custom-handoff').click()
-    await expect
-      .poll(async () => {
-        const text = (await page.getByTestId('studio-handoff-result').innerText()).trim()
-        try {
-          const parsed = JSON.parse(text) as { sessionId?: string }
-          return parsed.sessionId && parsed.sessionId !== handoffSessionId ? parsed.sessionId : ''
-        } catch {
-          return ''
-        }
-      })
-      .not.toBe('')
-    const customHandoffPayload = JSON.parse(await page.getByTestId('studio-handoff-result').innerText()) as {
-      state: string
-      sessionId?: string
-    }
-    expect(['queued', 'completed']).toContain(customHandoffPayload.state)
-    if (!customHandoffPayload.sessionId)
-      throw new Error('Expected custom handoff start to return a sessionId')
-    customHandoffSessionId = customHandoffPayload.sessionId
+    handoffSessionId = await startStudioHandoff(page, 'studio-start-handoff')
+    customHandoffSessionId = await startStudioHandoff(page, 'studio-start-custom-handoff', handoffSessionId)
 
     await page.getByTestId('studio-close').click()
     await expect(page.getByTestId('studio-workbench-page')).toBeHidden()
-    await expect(page).toHaveURL(
-      (url) => url.searchParams.get('session') === mainSession.id && !url.searchParams.has('page'),
-    )
+    await expectSessionUrl(page, mainSession.id)
 
-    const enqueueWake = async (input: Record<string, JsonValue>) => {
-      const receipt = await client.extensions.callScoped({
-        extension: rowOwner,
-        service: 'studio.wake',
-        input,
-        operationId: randomUUID(),
-      })
-      expect(receipt).toMatchObject({ state: 'completed' })
-      return 'output' in receipt ? receipt.output : undefined
-    }
-
+    const enqueueWake = (input: Record<string, JsonValue>) => enqueueStudioWake(client, rowOwner, input)
     const rejectedOutput = await enqueueWake({
       bindingId: boundBindingId,
       idempotencyKey: 'wake-undeclared-retry',
@@ -680,29 +366,19 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await expect(turns.nth(5).getByTestId('navigation-card-job42-finished')).toBeVisible()
     await expect(turns.nth(6).getByTestId('navigation-card-job42-custom-finished')).toBeVisible()
 
-    const handoffUrl = `${runtime.url}/?session=${encodeURIComponent(handoffSessionId)}`
-    await page.goto(handoffUrl)
-    const handoffTurns = page.getByTestId('conversation-turn')
-    await expect(handoffTurns.first()).toHaveAttribute('data-status', 'completed', { timeout: 25_000 })
-    await assertValidNavigationCardDom(handoffTurns.first(), 'handoff-handoff-88-started')
-    await handoffTurns.first().getByTestId('navigation-card-trigger-handoff-handoff-88-started').click()
-    await expectSelection(page, { kind: 'training', projectId: 'proj-handoff', taskId: 'handoff-88' })
-
-    const customHandoffUrl = `${runtime.url}/?session=${encodeURIComponent(customHandoffSessionId)}`
-    await page.goto(customHandoffUrl)
-    const customHandoffTurns = page.getByTestId('conversation-turn')
-    await expect(customHandoffTurns.first()).toHaveAttribute('data-status', 'completed', { timeout: 25_000 })
-    await assertValidNavigationCardDom(customHandoffTurns.first(), 'handoff-handoff-custom-99-started')
-    await assertCustomCardRendered(customHandoffTurns.first(), 'handoff-handoff-custom-99-started', {
-      status: 'started',
-      name: 'Handoff task handoff-custom-99',
-      theme: 'light',
+    await assertHandoffSessionCard(page, runtime.url, handoffSessionId, 'handoff-handoff-88-started', {
+      kind: 'training',
+      projectId: 'proj-handoff',
+      taskId: 'handoff-88',
     })
-    await customHandoffTurns
-      .first()
-      .getByTestId('navigation-card-trigger-handoff-handoff-custom-99-started')
-      .click()
-    await expectSelection(page, { kind: 'training', projectId: 'proj-handoff', taskId: 'handoff-custom-99' })
+    await assertHandoffSessionCard(
+      page,
+      runtime.url,
+      customHandoffSessionId,
+      'handoff-handoff-custom-99-started',
+      { kind: 'training', projectId: 'proj-handoff', taskId: 'handoff-custom-99' },
+      { status: 'started', name: 'Handoff task handoff-custom-99', theme: 'light' },
+    )
   })
 
   await test.step('run_code multi-card turn withholds native + custom cards until completion, deduplicates same surfaceId, rejects invalid payloads, and avoids leaking details', async () => {
@@ -797,11 +473,7 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
   })
 
   await test.step('Click, keyboard (Tab + Enter/Space), reload selection preservation, same-page switch, and return produce zero side effects', async () => {
-    const sessionsBefore = (await client.session.list()).items.map(({ sessionId }) => sessionId).sort()
-    const uiBefore = await ptcSession.projectUI(undefined, { surface: 'web' })
-    const turnsBefore = uiBefore.turns.length
-    const toolsBefore = uiBefore.nodes.filter((node) => node.kind === 'tool').length
-
+    const baseline = await captureSideEffectBaseline(client, ptcSession)
     const trigger1 = page.getByTestId('navigation-card-trigger-rc-1')
     const triggerCustom = page.getByTestId('navigation-card-trigger-rc-custom-1')
     const trigger2 = page.getByTestId('navigation-card-trigger-rc-2')
@@ -811,31 +483,15 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
 
     await trigger1.click()
     await expectSelection(page, expectedSelection1)
-    await expect(page).toHaveURL((url) => {
-      return (
-        url.searchParams.get('session') === ptcSession.id &&
-        url.searchParams.get('page') === pageId &&
-        url.searchParams.get('pagePackage') === packageId &&
-        !url.searchParams.has('kind')
-      )
-    })
+    await expectSessionUrl(page, ptcSession.id, { pageId, packageId, forbidKind: true })
 
     await page.reload()
     await expectSelection(page, expectedSelection1)
-    await expect(page).toHaveURL((url) => {
-      return (
-        url.searchParams.get('session') === ptcSession.id &&
-        url.searchParams.get('page') === pageId &&
-        url.searchParams.get('pagePackage') === packageId &&
-        !url.searchParams.has('kind')
-      )
-    })
+    await expectSessionUrl(page, ptcSession.id, { pageId, packageId, forbidKind: true })
 
     await page.getByTestId('studio-close').click()
     await expect(page.getByTestId('studio-workbench-page')).toBeHidden()
-    await expect(page).toHaveURL(
-      (url) => url.searchParams.get('session') === ptcSession.id && !url.searchParams.has('page'),
-    )
+    await expectSessionUrl(page, ptcSession.id)
     await expect(page.getByTestId('navigation-card-rc-1')).toBeVisible()
     await expect(page.getByTestId('navigation-card-rc-custom-1')).toBeVisible()
     await expect(page.getByTestId('navigation-card-rc-2')).toBeVisible()
@@ -849,9 +505,7 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
 
     await page.goBack()
     await expect(page.getByTestId('studio-workbench-page')).toBeHidden()
-    await expect(page).toHaveURL(
-      (url) => url.searchParams.get('session') === ptcSession.id && !url.searchParams.has('page'),
-    )
+    await expectSessionUrl(page, ptcSession.id)
 
     await triggerCustom.focus()
     await expect(triggerCustom).toBeFocused()
@@ -862,9 +516,7 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
 
     await page.goBack()
     await expect(page.getByTestId('studio-workbench-page')).toBeHidden()
-    await expect(page).toHaveURL(
-      (url) => url.searchParams.get('session') === ptcSession.id && !url.searchParams.has('page'),
-    )
+    await expectSessionUrl(page, ptcSession.id)
 
     await trigger1.focus()
     await expect(trigger1).toBeFocused()
@@ -873,13 +525,7 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await page.getByTestId('studio-close').click()
     await expect(page.getByTestId('navigation-card-rc-1')).toBeVisible()
 
-    await expect(page.getByTestId('approval-card')).toHaveCount(0)
-    expect((await client.session.list()).items.map(({ sessionId }) => sessionId).sort()).toEqual(
-      sessionsBefore,
-    )
-    const uiAfter = await ptcSession.projectUI(undefined, { surface: 'web' })
-    expect(uiAfter.turns.length).toBe(turnsBefore)
-    expect(uiAfter.nodes.filter((node) => node.kind === 'tool').length).toBe(toolsBefore)
+    await assertNoSideEffects(page, client, ptcSession, baseline)
   })
 
   await test.step('Switching sessions isolates custom modules and cards across sessions', async () => {
@@ -928,55 +574,7 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     })
     await settled(page)
     await page.waitForTimeout(2_000)
-
-    idleHttpRequests.length = 0
-    idleWsFrames.length = 0
-    recordingIdle = true
-    try {
-      await page.waitForTimeout(60_000)
-    } finally {
-      recordingIdle = false
-    }
-
-    const runtimeOrigin = new URL(runtime.url).origin
-    const isShellHotReloadHint = (request: { method: string; url: string }) => {
-      if (request.method !== 'GET') return false
-      try {
-        const parsed = new URL(request.url)
-        return parsed.origin === runtimeOrigin && parsed.pathname === '/plugins/changes'
-      } catch {
-        return false
-      }
-    }
-    const shellHotReloadHttpRequests = idleHttpRequests.filter(isShellHotReloadHint)
-    const unexpectedHttpRequests = idleHttpRequests.filter((request) => !isShellHotReloadHint(request))
-    const navCardWsFrames = idleWsFrames.filter(
-      (frame) => frame.method === '_agnes/v1/session.navigationCards',
-    )
-    await info.attach('idle-60s-traffic.json', {
-      body: JSON.stringify(
-        {
-          totalHttpCount: idleHttpRequests.length,
-          shellHotReloadHttpCount: shellHotReloadHttpRequests.length,
-          unexpectedHttpCount: unexpectedHttpRequests.length,
-          wsFrameCount: idleWsFrames.length,
-          navCardWsFrameCount: navCardWsFrames.length,
-          unexpectedHttpRequests,
-          idleWsFrames,
-        },
-        null,
-        2,
-      ),
-      contentType: 'application/json',
-    })
-    expect(unexpectedHttpRequests, 'Expected 0 non-hot-reload HTTP requests during 60s idle window').toEqual(
-      [],
-    )
-    expect(
-      navCardWsFrames,
-      'Expected 0 _agnes/v1/session.navigationCards WS frames during 60s idle window',
-    ).toEqual([])
-    expect(idleWsFrames, 'Expected 0 outbound WS polling frames during 60s idle window').toEqual([])
+    await assertZeroIdlePolling(page, idleRecorder, runtime.url, info)
   })
 
   await test.step('Reload, daemon restart persistence, and ordinary session non-regression', async () => {
@@ -1055,42 +653,21 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
   })
 
   await test.step('Revoking additive UI degrades native and custom historical cards to disabled read-only snapshots', async () => {
-    await revokeAdditiveUi(page)
+    await revokeAdditiveUi(page, packageId)
     await expect(page.getByTestId(`home-entry-${pageId}`)).toHaveCount(0)
 
     await page.goto(mainSessionUrl)
-    const card = page.getByTestId('navigation-card-direct-1')
-    const trigger = card.getByTestId('navigation-card-trigger-direct-1')
-    await expect(card).toBeVisible()
-    await expect(card).toHaveAttribute('data-disabled', 'true')
-    await expect(card).toContainText('Direct training job')
-    await expect(card).toContainText('queued')
-    await expect(card).toContainText('proj-direct')
-    await expect(card).toContainText('direct-1')
-    await expect(card).toContainText(unavailableCopy)
-    await expect(trigger).toBeDisabled()
-
-    await trigger.click({ force: true })
-    await expect(page.getByTestId('studio-workbench-page')).toHaveCount(0)
-    await expect(page).toHaveURL(
-      (url) => url.searchParams.get('session') === mainSession.id && !url.searchParams.has('page'),
-    )
-
-    const customCard = page.getByTestId('navigation-card-direct-custom-1')
-    const customTrigger = customCard.getByTestId('navigation-card-trigger-direct-custom-1')
-    await assertCustomCardRendered(page, 'direct-custom-1', {
-      status: 'running',
-      name: 'Custom GPU training job',
-      theme: 'light',
+    await assertRevokedNavigationCard(page, {
+      surfaceId: 'direct-1',
+      sessionId: mainSession.id,
+      unavailableCopy,
+      expectedTexts: ['Direct training job', 'queued', 'proj-direct', 'direct-1'],
     })
-    await expect(customCard).toHaveAttribute('data-disabled', 'true')
-    await expect(customCard).toContainText(unavailableCopy)
-    await expect(customTrigger).toBeDisabled()
-
-    await customTrigger.click({ force: true })
-    await expect(page.getByTestId('studio-workbench-page')).toHaveCount(0)
-    await expect(page).toHaveURL(
-      (url) => url.searchParams.get('session') === mainSession.id && !url.searchParams.has('page'),
-    )
+    await assertRevokedNavigationCard(page, {
+      surfaceId: 'direct-custom-1',
+      sessionId: mainSession.id,
+      unavailableCopy,
+      customExpected: { status: 'running', name: 'Custom GPU training job', theme: 'light' },
+    })
   })
 })

@@ -781,6 +781,7 @@ it('wires session-pinned package UI component declarations into BoundWakeService
     await mkdir(profileDir, { recursive: true })
     await writeFile(join(pkgDir, 'package.json'), JSON.stringify({ name: '@sample/tasks', version: '1.0.0' }))
     await writeFile(join(pkgDir, 'dist', 'index.js'), 'export default {}\n')
+    const rowId = clientModuleRowIdForContribution('@sample/tasks', 'panel', 1, 'panel')
     const source: RuntimePluginSnapshot = {
       generation: 1,
       trusted: true,
@@ -797,6 +798,8 @@ it('wires session-pinned package UI component declarations into BoundWakeService
           {
             kind: 'client',
             id: 'panel',
+            rowId,
+            path: './client/agnes.client.json',
             client: {
               id: 'panel',
               entry: './dist/index.js',
@@ -819,7 +822,6 @@ it('wires session-pinned package UI component declarations into BoundWakeService
         ],
       },
     }
-    const rowId = clientModuleRowIdForContribution('@sample/tasks', 'panel', 1, 'panel')
     const store = new RuntimeGenerationSnapshotStore(profileDir)
     const gen = store.create(
       buildRuntimeTarget({
