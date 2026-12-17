@@ -113,50 +113,23 @@ function sameJson(left: FusionState, right: FusionState): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
-function startSession(state: FusionState, row: ProjectionEvent): FusionState {
-  const data = row.data as {
-    preset?: string
-    delegation?: unknown
-    parent?: unknown
-    fork?: unknown
-    modelSettings?: { slot: string; settings: { thinking?: ThinkingLevel } }[]
-  }
-  const isChild = Boolean(data.delegation || data.parent || data.fork)
-  const role: FusionRole = data.preset !== 'fusion-x' ? 'none' : isChild ? 'child' : 'main'
-  const thinking =
-    role === 'main'
-      ? (data.modelSettings?.find((model) => model.slot === 'primary')?.settings.thinking ?? null)
-      : state.thinking
-  return role === state.role && isChild === state.isChild && thinking === state.thinking
-    ? state
-    : { ...state, role, isChild, thinking }
-}
-
-function humanForked(state: FusionState, row: ProjectionEvent): FusionState {
-  if (row.origin !== 'system' || row.trust !== 'trusted' || !state.isChild) return state
-  const role =
-    state.role === 'child' && (state.selection !== null || state.selectionError !== null)
-      ? 'main'
-      : state.role
-  return { ...state, isChild: false, role }
-}
-
-function presetSwitched(state: FusionState, row: ProjectionEvent): FusionState {
-  if (row.origin !== 'system' || row.trust !== 'trusted' || state.isChild) return state
-  const { to } = row.data as { from?: string; to?: string }
-  if (typeof to !== 'string') return state
-  const nextRole: FusionRole | null = to === 'fusion-x' ? 'main' : state.role === 'main' ? 'none' : null
-  if (nextRole === null) return state
+function resetRoleState(state: FusionState, role: FusionRole, isChild = state.isChild): FusionState {
   const next: FusionState = {
     ...state,
-    role: nextRole,
-    ...(nextRole === 'none'
+    role,
+    isChild,
+    ...(role === 'none'
       ? {
           selection: null,
           selectionError: null,
+          currentTier: 'planner',
+          thinking: null,
           visibleNudges: [],
           downshiftCount: 0,
           highSpawnNotified: false,
+          fileModified: false,
+          modifiedStepCount: 0,
+          subagentSpawnCount: 0,
         }
       : {}),
     step: emptyStep(),
@@ -173,6 +146,41 @@ function presetSwitched(state: FusionState, row: ProjectionEvent): FusionState {
     activeNudge: null,
   }
   return sameJson(state, next) ? state : next
+}
+
+function startSession(state: FusionState, row: ProjectionEvent): FusionState {
+  const data = row.data as {
+    preset?: string
+    delegation?: unknown
+    parent?: unknown
+    fork?: unknown
+    modelSettings?: { slot: string; settings: { thinking?: ThinkingLevel } }[]
+  }
+  const isChild = Boolean(data.delegation || data.parent || data.fork)
+  const role: FusionRole = data.preset !== 'fusion-x' ? 'none' : isChild ? 'child' : 'main'
+  if (role === 'none') return resetRoleState(state, 'none', isChild)
+  const thinking =
+    role === 'main'
+      ? (data.modelSettings?.find((model) => model.slot === 'primary')?.settings.thinking ?? null)
+      : state.thinking
+  return role === state.role && isChild === state.isChild && thinking === state.thinking
+    ? state
+    : { ...state, role, isChild, thinking }
+}
+
+function humanForked(state: FusionState, row: ProjectionEvent): FusionState {
+  if (row.origin !== 'system' || row.trust !== 'trusted' || !state.isChild) return state
+  const role: FusionRole = state.role === 'child' ? 'main' : state.role
+  return { ...state, isChild: false, role }
+}
+
+function presetSwitched(state: FusionState, row: ProjectionEvent): FusionState {
+  if (row.origin !== 'system' || row.trust !== 'trusted' || state.isChild) return state
+  const { to } = row.data as { from?: string; to?: string }
+  if (typeof to !== 'string') return state
+  const nextRole: FusionRole | null = to === 'fusion-x' ? 'main' : state.role === 'main' ? 'none' : null
+  if (nextRole === null) return state
+  return resetRoleState(state, nextRole)
 }
 
 function trackIdleImages(state: FusionState, row: ProjectionEvent): FusionState {

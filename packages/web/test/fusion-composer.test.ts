@@ -929,6 +929,61 @@ describe('Fusion composer', () => {
         loading: false,
       }),
     )
+
+    // Forking a live hot-switched Fusion session stages the selected pair onto childId and syncs setModel on open.
+    call.mockImplementationOnce(async (_, init) =>
+      Response.json({
+        operationId: body(init).operationId,
+        state: 'completed',
+        output: {
+          staged: true,
+          resolvedSelection: { ...pair, worker: workerWithThinking },
+        },
+      }),
+    )
+    context.fusion.forked('opened', 'forked-live', context.sessionRows)
+    const forkStageCall = call.mock.lastCall
+    expect(body(forkStageCall?.[1])).toEqual({
+      service: 'fusion.stageSelection',
+      operationId: expect.any(String),
+      input: {
+        sessionKey: 'forked-live',
+        planner: 'main/alpha',
+        plannerThinking: 'high',
+        worker: 'other/beta',
+        workerThinking: 'medium',
+        activateNow: true,
+      },
+    })
+    const forkedSetModel = vi.fn(async () => ({ effectiveFromSeq: 9 }))
+    const forkedLiveSession = {
+      id: 'forked-live',
+      setPreset: vi.fn(async () => ({ effectiveFromSeq: 8 })),
+      setModel: forkedSetModel,
+      capabilities: vi.fn(async () => ({
+        preset: 'fusion-x',
+        childModels: [
+          { id: 'main/alpha', enabled: true },
+          { id: 'other/beta', enabled: true },
+        ],
+      })),
+    } as unknown as Session
+    const { binding: forkedEpoch } = binding.begin('forked-live')
+    binding.attach(forkedEpoch, { session: forkedLiveSession })
+    render()
+    await vi.waitFor(() =>
+      expect(forkedSetModel).toHaveBeenCalledWith({
+        slot: 'primary',
+        route: 'main',
+        model: 'alpha',
+        thinking: 'high',
+      }),
+    )
+    expect(context.knownSessionModel).toEqual({
+      route: 'main',
+      id: 'alpha',
+      settings: { thinking: 'high' },
+    })
   })
 
   it('guards live mutations with a monotonic token and rolls back staged updates when setModel fails', async () => {
@@ -1107,5 +1162,113 @@ describe('Fusion composer', () => {
       operationId: expect.any(String),
       input: { sessionKey: 'live-c', clear: true },
     })
+
+    // pairRollbackChoices preserves explicit 'default' thinking (defaultThinking === null on a reasoning model),
+    // and leaveFusionOnLiveSession calls setPreset first (no clearFusion/stageFusion on setPreset failure; rolls back on setModel failure).
+    const plannerDefaultThinking = {
+      ...planner,
+      defaultThinking: null,
+      supportedThinking: ['low', 'medium', 'high'] as const,
+    }
+    const sessionD = {
+      id: 'live-d',
+      setPreset: vi.fn(async () => ({ effectiveFromSeq: 40 })),
+      setModel: vi.fn(async () => ({ effectiveFromSeq: 41 })),
+      capabilities: vi.fn(async () => ({
+        preset: 'fusion-x',
+        childModels: [
+          { id: planner.selector, enabled: true },
+          { id: worker.selector, enabled: true },
+        ],
+      })),
+    } as unknown as Session
+    context.sessionRows.push({
+      sessionId: 'live-d',
+      preset: 'fusion-x',
+      createdAt: '',
+      generation: 1,
+      lastSeq: 1,
+    })
+    call.mockImplementation(async (_, init) => {
+      const params = body(init)
+      if (params.service === 'fusion.previewSelection')
+        return Response.json({
+          output: { ...preview, resolvedSelection: { ...pair, planner: plannerDefaultThinking } },
+        })
+      if (params.input?.clear)
+        return Response.json({
+          operationId: params.operationId,
+          state: 'completed',
+          output: { staged: false, cleared: true },
+        })
+      const resolvedPlanner =
+        params.input?.plannerThinking === 'default' || params.input?.plannerThinking === undefined
+          ? plannerDefaultThinking
+          : { ...plannerDefaultThinking, defaultThinking: params.input.plannerThinking }
+      return Response.json({
+        operationId: params.operationId,
+        state: 'completed',
+        output: { staged: true, resolvedSelection: { ...pair, planner: resolvedPlanner } },
+      })
+    })
+    context.knownSessionModel = { route: planner.route, id: planner.model, settings: {} }
+    const { binding: epochD } = binding.begin('live-d')
+    binding.attach(epochD, { session: sessionD })
+    render()
+    await vi.waitFor(() => expect(draftView()).toMatchObject({ active: true, loading: false }))
+
+    // Updating thinking when current defaultThinking is null rolls back with plannerThinking: 'default' on setModel failure.
+    ;(sessionD.setModel as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('update setModel failed'),
+    )
+    call.mockClear()
+    await expect(draftView().chooseThinking?.('planner', 'high')).resolves.toBe(false)
+    expect(body(call.mock.lastCall?.[1])).toEqual({
+      service: 'fusion.stageSelection',
+      operationId: expect.any(String),
+      input: {
+        sessionKey: 'live-d',
+        planner: planner.selector,
+        worker: worker.selector,
+        plannerThinking: 'default',
+        activateNow: true,
+      },
+    })
+
+    // 1) Exit failure in setPreset: must NOT call clearFusion or plant any phantom staged selection.
+    call.mockClear()
+    ;(sessionD.setPreset as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('SESSION_BUSY'))
+    await expect(context.fusion.leaveLive(context, { route: 'other', id: 'beta' }, render)).resolves.toBe(
+      false,
+    )
+    expect(call).not.toHaveBeenCalled()
+    expect(context.fusion.active).toBe(true)
+
+    // 2) Exit failure in setModel after setPreset succeeded: rolls back setPreset('fusion-x') and restages rollback with 'default'.
+    ;(sessionD.setModel as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('single model rejected'))
+    await expect(context.fusion.leaveLive(context, { route: 'other', id: 'beta' }, render)).resolves.toBe(
+      false,
+    )
+    expect(sessionD.setPreset).toHaveBeenLastCalledWith('fusion-x')
+    expect(context.fusion.active).toBe(true)
+    expect(body(call.mock.lastCall?.[1])).toEqual({
+      service: 'fusion.stageSelection',
+      operationId: expect.any(String),
+      input: {
+        sessionKey: 'live-d',
+        planner: planner.selector,
+        worker: worker.selector,
+        plannerThinking: 'default',
+        activateNow: true,
+      },
+    })
+
+    // 3) Exit succeeds even when clearFusion returns 503.
+    call.mockImplementationOnce(async () => new Response('unavailable', { status: 503 }))
+    await expect(context.fusion.leaveLive(context, { route: 'other', id: 'beta' }, render)).resolves.toBe(
+      true,
+    )
+    expect(context.fusion.active).toBe(false)
+    expect(context.sessionRows.find((row) => row.sessionId === 'live-d')?.preset).toBe('standard')
   })
 })

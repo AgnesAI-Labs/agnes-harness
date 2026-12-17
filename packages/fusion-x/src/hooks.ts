@@ -156,7 +156,7 @@ class FusionHooks {
       const run = async () => {
         const view = await readState(ctx)
         if (view.value.role === 'child') {
-          this.rememberChild(key)
+          if (view.value.isChild) this.rememberChild(key)
           return child
         }
         if (view.value.role === 'none') {
@@ -217,9 +217,10 @@ class FusionHooks {
     reason?: HookPayloadMap['session_start']['reason'],
   ): Promise<void> {
     const key = ctx.session.key
+    this.childSessions.delete(key)
     const { value } = await readState(ctx)
     if (value.role === 'child') {
-      this.rememberChild(key)
+      if (value.isChild) this.rememberChild(key)
       return
     }
     if (value.role !== 'main') {
@@ -452,8 +453,9 @@ class FusionHooks {
     const key = ctx.session.key
     if (this.childSessions.has(key) || this.activeAllowlists.has(key)) return
     return readState(ctx).then(({ value }) => {
-      if (value.role === 'child') this.rememberChild(key)
-      else if (value.role === 'main' && value.selection && !value.selectionError)
+      if (value.role === 'child') {
+        if (value.isChild) this.rememberChild(key)
+      } else if (value.role === 'main' && value.selection && !value.selectionError)
         this.applyAllowlist(key, value.selection)
     })
   }

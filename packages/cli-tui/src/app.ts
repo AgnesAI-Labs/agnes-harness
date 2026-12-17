@@ -115,7 +115,7 @@ export class TuiApp {
   readonly clock: TurnClock
   readonly mouse: TuiMouse
   readonly statusBar: StatusBar
-  private readonly models = new ModelChooser(
+  readonly models = new ModelChooser(
     this,
     () => this.refuseClosed(),
     () => this.stopped,

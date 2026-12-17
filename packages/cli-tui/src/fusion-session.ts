@@ -60,6 +60,7 @@ export type FusionCurrent = {
   readonly active: boolean
   readonly reported: boolean
   readonly preset?: string
+  readonly primary?: { readonly route: string; readonly id: string }
   readonly childModels: readonly string[]
 }
 
@@ -256,12 +257,14 @@ async function readFusionCurrent(session: Session): Promise<FusionCurrent> {
     return { active: false, reported: false, childModels: [] }
   const capabilities = await session.capabilities()
   if (!capabilities) return { active: false, reported: false, childModels: [] }
+  const primary = capabilities.modelRoutes?.value?.primary
   return {
     active: capabilities.preset === FUSION_PRESET || capabilities.bundles.includes(FUSION_BUNDLE),
     reported: true,
     ...(typeof capabilities.preset === 'string' && capabilities.preset
       ? { preset: capabilities.preset }
       : {}),
+    ...(primary ? { primary: { route: primary.route, id: primary.model } } : {}),
     childModels: capabilities.childModels.filter((item) => item.enabled).map((item) => item.id),
   }
 }
@@ -306,6 +309,26 @@ export async function rollbackStagedFusion(
   ).catch(() => undefined)
 }
 
+export async function rollbackFailedFusionEntry(app: TuiApp, sessionKey: string): Promise<void> {
+  const basePreset = resolveFusionBasePreset(app, sessionKey)
+  const reverted = await app.session.setPreset(basePreset).then(
+    () => true,
+    () => false,
+  )
+  if (!reverted) return
+  app.statusBar?.setPreset(basePreset)
+  await clearFusionSelection(app, sessionKey).catch(() => undefined)
+}
+
+export function syncFusionPrimaryModel(app: TuiApp, planner: FusionRoleTarget): void {
+  if (!app.models) return
+  app.models.current = {
+    route: planner.route,
+    id: planner.model,
+    thinking: planner.defaultThinking ?? '',
+  }
+}
+
 /** The session's own capability snapshot: childModels is the authoritative [planner, worker] allowlist. */
 export async function fusionCurrent(app: TuiApp): Promise<FusionCurrent> {
   return readFusionCurrent(app.session)
@@ -339,9 +362,10 @@ export async function checkFusionPrimaryMutation(
     return { active: false, allowed: true }
   }
   if (!current.active) return { active: false, allowed: true }
+  const effectiveCurrent = current.primary ?? currentModel
   return {
     active: true,
-    allowed: currentModel?.route === route && currentModel.id === model,
+    allowed: effectiveCurrent?.route === route && effectiveCurrent.id === model,
   }
 }
 
@@ -353,8 +377,9 @@ export async function switchSessionPreset(app: TuiApp, name: string): Promise<{ 
   const session = app.session
   if (name === FUSION_PRESET) {
     const current = await readFusionCurrent(session).catch(() => undefined)
+    const active = current?.active === true
     const rollbackChoices = rollbackChoicesFromCurrent(app, current)
-    if (current && !current.active) rememberFusionBasePreset(app, session.id, current.preset)
+    if (current && !active) rememberFusionBasePreset(app, session.id, current.preset)
     const staged = await stageFusionSelection(app, session.id, fusionChoiceInput(readFusionPreference(app)), {
       activateNow: true,
     })
@@ -375,9 +400,11 @@ export async function switchSessionPreset(app: TuiApp, name: string): Promise<{ 
         thinking: planner.defaultThinking,
       })
     } catch (error) {
-      await rollbackStagedFusion(app, session.id, rollbackChoices)
+      if (active) await rollbackStagedFusion(app, session.id, rollbackChoices)
+      else await rollbackFailedFusionEntry(app, session.id)
       throw error
     }
+    syncFusionPrimaryModel(app, planner)
     return result
   }
   const active = await isFusionActive(app)
