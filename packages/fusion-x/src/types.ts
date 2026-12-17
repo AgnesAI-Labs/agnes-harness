@@ -128,4 +128,5 @@ export type FusionState = {
   visibleNudges: VisibleNudge[]
   pendingCompactionRangeStart: number | null
   pendingCompactionRangeEnd: number | null
+  pendingForkSync: boolean
 }

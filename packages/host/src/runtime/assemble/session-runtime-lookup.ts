@@ -83,9 +83,11 @@ function scopeFallbackSessionTools(
     (sessionKey) => ctx.live.kernel.peek()?.get(sessionKey)?.preset.name,
     (sessionKey, tools) => ctx.live.sessionCapabilities.get()(sessionKey, tools),
   )
+  let readingHooks = false
   return {
     ...runtime,
     current(key) {
+      if (readingHooks) return undefined
       const current = runtime.current(key)
       if (current) {
         if (!scopeSkills) return current
@@ -94,18 +96,27 @@ function scopeFallbackSessionTools(
       }
       const session = ctx.live.kernel.peek()?.get(key)
       if (!session?.d.resources) return undefined
+      const hasCompositionScope =
+        Boolean(ctx.profile.composition) || Object.keys(ctx.profile.bundleCatalog ?? {}).length > 0
       let cached = composed.get(session)
       if (!cached || cached.catalog !== ctx.profile.bundleCatalog) {
         cached = {
           catalog: ctx.profile.bundleCatalog,
-          view: wrapCompositionTools(key, session.d.registry),
+          view: hasCompositionScope ? wrapCompositionTools(key, session.d.registry) : session.d.registry,
         }
         composed.set(session, cached)
       }
       let tools: ToolRegistry = cached.view
       if (scopeSkills) tools = scopeSkills(key, tools)
       if (tools === session.d.registry) return undefined
-      const hooks = fallbackHooks.get(session)
+      let hooks: HookPort | undefined
+      readingHooks = true
+      try {
+        hooks = session.hooks
+      } finally {
+        readingHooks = false
+      }
+      hooks ??= fallbackHooks.get(session)
       return hooks
         ? {
             tools,

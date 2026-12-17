@@ -76,6 +76,7 @@ function init(): FusionState {
     visibleNudges: [],
     pendingCompactionRangeStart: null,
     pendingCompactionRangeEnd: null,
+    pendingForkSync: false,
   }
 }
 
@@ -144,6 +145,7 @@ function resetRoleState(state: FusionState, role: FusionRole, isChild = state.is
     loweredForExecution: false,
     deliveryChecked: false,
     activeNudge: null,
+    pendingForkSync: false,
   }
   return sameJson(state, next) ? state : next
 }
@@ -232,6 +234,7 @@ function selectionApplied(state: FusionState, row: ProjectionEvent): FusionState
     restoreNotified: false,
     loweredForExecution: false,
     activeNudge: null,
+    pendingForkSync: false,
   }
   return sameJson(state, next) ? state : next
 }
@@ -465,6 +468,7 @@ function finishCompaction(state: FusionState, start: number | null, end: number 
     visibleNudges,
     pendingCompactionRangeStart: null,
     pendingCompactionRangeEnd: null,
+    pendingForkSync: false,
   }
 }
 
@@ -515,15 +519,23 @@ function apply(state: Readonly<FusionState>, row: ProjectionEvent): FusionState 
     case 'tool/result':
       return toolSettled(state, row)
     case 'x/core/model-switch': {
-      const { slot, to } = row.data as {
+      const { slot, to, reason } = row.data as {
         slot: string
         to: { route: string; model: string; thinking?: ThinkingLevel }
+        reason?: string
       }
       if (slot !== 'primary' || !state.selection) return state
+      if (reason === 'fork-origin') {
+        const target = state.selection[state.currentTier]
+        const pendingForkSync = !matchesTarget(to, target) || (to.thinking ?? null) !== state.thinking
+        return pendingForkSync === state.pendingForkSync ? state : { ...state, pendingForkSync }
+      }
+      const cleared = state.pendingForkSync ? { ...state, pendingForkSync: false } : state
       if (matchesTarget(to, state.selection.planner))
-        return modelChanged(state, 'planner', to.thinking ?? null)
-      if (matchesTarget(to, state.selection.worker)) return modelChanged(state, 'worker', to.thinking ?? null)
-      return state
+        return modelChanged(cleared, 'planner', to.thinking ?? null)
+      if (matchesTarget(to, state.selection.worker))
+        return modelChanged(cleared, 'worker', to.thinking ?? null)
+      return cleared
     }
     case 'x/core/compaction-begin': {
       const { range } = row.data as { range: [number, number] }
@@ -565,7 +577,7 @@ function apply(state: Readonly<FusionState>, row: ProjectionEvent): FusionState 
 
 export const fusionProjection: PluginProjectionDef<FusionState> = {
   name: 'fusion',
-  stateVersion: 3,
+  stateVersion: 4,
   maxStateBytes: 65536,
   inputEventTypes: [
     'session/start',

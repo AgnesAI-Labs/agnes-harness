@@ -212,6 +212,29 @@ class FusionHooks {
     }
   }
 
+  private async resyncPrimaryOnOpen(ctx: HookContext, state: FusionState): Promise<void> {
+    const model = ctx.sessionModel
+    if (!model || !state.selection || state.selectionError) return
+    const target = state.selection[state.currentTier]
+    const current = model.current()
+    if (
+      !state.pendingForkSync &&
+      matchesTarget(current, target) &&
+      (current.thinking ?? null) === state.thinking
+    )
+      return
+    try {
+      await model.setPrimary({
+        route: target.route,
+        model: target.model,
+        thinking: state.thinking,
+      })
+    } catch {
+      // Keep historical sessions readable when a locked provider route was later removed;
+      // beforeStep and provider dispatch still fail closed before inference runs.
+    }
+  }
+
   private async initialize(
     ctx: HookContext,
     reason?: HookPayloadMap['session_start']['reason'],
@@ -237,7 +260,10 @@ class FusionHooks {
       }
     }
     if (!staged && (value.selection || value.selectionError)) {
-      if (value.selection && !value.selectionError) this.applyAllowlist(key, value.selection)
+      if (value.selection && !value.selectionError) {
+        this.applyAllowlist(key, value.selection)
+        await this.resyncPrimaryOnOpen(ctx, value)
+      }
       return
     }
     await this.lockSelection(ctx, staged, Boolean(ctx.store), reason === 'resume')

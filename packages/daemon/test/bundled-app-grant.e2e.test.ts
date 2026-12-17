@@ -19,7 +19,11 @@ import { type Client, createClient, memoryJournal } from '@agnes/sdk'
 import { expect, it } from 'vitest'
 import { bundledAppClient } from '../src/superagent/grant.js'
 import { startLoopProvider } from './fixtures/loop-provider.js'
-import { SOURCE_WORKER_STARTUP_MS, sourceTranspileCache } from './source-transpile-cache.js'
+import {
+  configureSourceWorkerProfile,
+  SOURCE_WORKER_STARTUP_MS,
+  sourceTranspileCache,
+} from './source-transpile-cache.js'
 
 const sourceDaemon = fileURLToPath(new URL('./fixtures/source-loop-daemon.ts', import.meta.url))
 const fixture = fileURLToPath(new URL('./fixtures/bundled-app/', import.meta.url))
@@ -159,6 +163,7 @@ it.skipIf(process.platform === 'win32')(
       },
     })
     initializeHome(root, 'local-dev')
+    configureSourceWorkerProfile(root)
     mkdirSync(exchange)
     writeProfile(root, provider.baseUrl)
     writePlugin(pluginDirectory, exchange)

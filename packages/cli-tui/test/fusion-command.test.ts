@@ -686,4 +686,50 @@ describe('/fusion command', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('restores the pre-Fusion primary model and syncs app.models.current on /fusion off and /preset standard', async () => {
+    const h = makeHarness()
+    h.app.models.current = { route: 'openai', id: 'gpt-5-mini', thinking: 'medium' }
+    await runSlash(h.app, '/fusion on')
+    expect(h.app.models.current).toEqual({
+      route: 'anthropic',
+      id: 'claude-opus-4-6',
+      thinking: 'high',
+    })
+
+    h.setModel.mockClear()
+    await runSlash(h.app, '/fusion off')
+    expect(h.setModel).toHaveBeenCalledWith({
+      slot: 'primary',
+      route: 'openai',
+      model: 'gpt-5-mini',
+      thinking: 'medium',
+    })
+    expect(h.app.models.current).toEqual({
+      route: 'openai',
+      id: 'gpt-5-mini',
+      thinking: 'medium',
+    })
+
+    // Also restores pre-Fusion primary model when entering via /preset fusion-x and exiting via /preset standard.
+    await runSlash(h.app, '/preset fusion-x')
+    expect(h.app.models.current).toEqual({
+      route: 'anthropic',
+      id: 'claude-opus-4-6',
+      thinking: 'high',
+    })
+    h.setModel.mockClear()
+    await runSlash(h.app, '/preset standard')
+    expect(h.setModel).toHaveBeenCalledWith({
+      slot: 'primary',
+      route: 'openai',
+      model: 'gpt-5-mini',
+      thinking: 'medium',
+    })
+    expect(h.app.models.current).toEqual({
+      route: 'openai',
+      id: 'gpt-5-mini',
+      thinking: 'medium',
+    })
+  })
 })

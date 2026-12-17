@@ -1109,7 +1109,7 @@ function syncDraftPermission(): void {
   permissionMode = draftPermissionMode(draftPermissionInput())
 }
 async function refreshSessionCatalog(): Promise<void> {
-  if (homeNavigation.getSnapshot() || !pageVisible()) return
+  if (firstRun.active || homeNavigation.getSnapshot() || !pageVisible()) return
   if (!draftingNew) return ensureRuntimeCatalog(appSessionContext, loadRuntimeCatalog)
   const generation = ++sessionCatalogGeneration
   loopCatalogPending = !newSessionCatalog
@@ -2326,7 +2326,7 @@ const startup = backendFrameStartup(async () => {
     () => ({ status: 'fulfilled' as const }),
     (reason: unknown) => ({ status: 'rejected' as const, reason }),
   )
-  if (!runtimeCatalog) void refreshSessionCatalog()
+  if (!runtimeCatalog && !needsFirstRun(snapshot) && !firstRun.active) void refreshSessionCatalog()
   const [workspaces, sessions] = await readPreparationLists(client.workspace, list)
   if (workspaces.status === 'fulfilled') {
     workspaceController.apply(workspaces.value)

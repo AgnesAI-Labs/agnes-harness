@@ -1271,4 +1271,106 @@ describe('Fusion composer', () => {
     expect(context.fusion.active).toBe(false)
     expect(context.sessionRows.find((row) => row.sessionId === 'live-d')?.preset).toBe('standard')
   })
+
+  it('optimistically updates live thinking without loading lock, coalesces rapid ticks, and filters sandbox-incompatible presets', async () => {
+    const { canSwitchLiveSession, resolveDefaultBasePreset } = await import('../src/app/fusion-selection.js')
+    const catalogWithPolicies = {
+      presets: [
+        { id: 'standard', isDefault: false },
+        { id: 'fusion-x', isDefault: false },
+        { id: 'claw', isDefault: true },
+        { id: 'minimal-rl', isDefault: false },
+      ],
+      bundles: [{ id: '@agnes/fusion-x#fusion-x' }],
+      security: {
+        presetPolicies: [
+          { id: 'standard', level: 'L1', required: false, onUnavailable: 'warn' },
+          { id: 'fusion-x', level: 'L1', required: false, onUnavailable: 'warn' },
+          { id: 'claw', level: 'L1', required: true, onUnavailable: 'deny' },
+          { id: 'minimal-rl', level: 'L1', required: false, onUnavailable: 'deny' },
+        ],
+      },
+    } as unknown as NonNullable<ReturnType<typeof fixture>['context']['runtimeCatalog']>
+
+    expect(resolveDefaultBasePreset(catalogWithPolicies, 'claw')).toBe('standard')
+    expect(resolveDefaultBasePreset(catalogWithPolicies, 'minimal-rl')).toBe('standard')
+
+    const { binding, call, context, draftView, render } = fixture()
+    context.runtimeCatalog = catalogWithPolicies
+    context.draftingNew = false
+    const liveSession = {
+      id: 'live-coalesce',
+      setPreset: vi.fn(async () => ({ effectiveFromSeq: 1 })),
+      setModel: vi.fn(async () => ({ effectiveFromSeq: 2 })),
+      capabilities: vi.fn(async () => ({
+        preset: 'fusion-x',
+        childModels: [
+          { id: planner.selector, enabled: true },
+          { id: worker.selector, enabled: true },
+        ],
+      })),
+    } as unknown as Session
+
+    context.sessionRows = [
+      { sessionId: 'live-coalesce', preset: 'claw', createdAt: '', generation: 1, lastSeq: 1 },
+    ]
+    expect(canSwitchLiveSession(context, liveSession)).toBe(false)
+    context.sessionRows = [
+      { sessionId: 'live-coalesce', preset: 'minimal-rl', createdAt: '', generation: 1, lastSeq: 1 },
+    ]
+    expect(canSwitchLiveSession(context, liveSession)).toBe(false)
+
+    context.sessionRows = [
+      { sessionId: 'live-coalesce', preset: 'fusion-x', createdAt: '', generation: 1, lastSeq: 1 },
+    ]
+    let releaseFirstStage: (() => void) | undefined
+    const stagedLevels: (string | undefined)[] = []
+    call.mockImplementation(async (_, init) => {
+      const params = body(init)
+      if (params.service === 'fusion.previewSelection')
+        return Response.json({ output: { ...preview, resolvedSelection: pair } })
+      stagedLevels.push(params.input?.plannerThinking)
+      if (stagedLevels.length === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstStage = resolve
+        })
+      }
+      return Response.json({
+        operationId: params.operationId,
+        state: 'completed',
+        output: {
+          staged: true,
+          resolvedSelection: {
+            ...pair,
+            planner: { ...planner, defaultThinking: params.input?.plannerThinking ?? 'high' },
+          },
+        },
+      })
+    })
+    const { binding: epoch } = binding.begin('live-coalesce')
+    binding.attach(epoch, { session: liveSession })
+    render()
+    await vi.waitFor(() => expect(draftView()).toMatchObject({ active: true, loading: false }))
+    call.mockClear()
+    stagedLevels.length = 0
+
+    // Drag across 3 ticks while first RPC is in flight: optimistic choices update immediately and loading stays false!
+    const p1 = draftView().chooseThinking?.('planner', 'low')
+    expect(draftView().choices.plannerThinking).toBe('low')
+    expect(draftView().loading).toBe(false)
+
+    const p2 = draftView().chooseThinking?.('planner', 'medium')
+    expect(draftView().choices.plannerThinking).toBe('medium')
+    expect(draftView().loading).toBe(false)
+
+    const p3 = draftView().chooseThinking?.('planner', 'high')
+    expect(draftView().choices.plannerThinking).toBe('high')
+    expect(draftView().loading).toBe(false)
+
+    await vi.waitFor(() => expect(releaseFirstStage).toBeTypeOf('function'))
+    releaseFirstStage?.()
+    await expect(Promise.all([p1, p2, p3])).resolves.toEqual([true, true, true])
+    expect(stagedLevels).toEqual(['low', 'high'])
+    expect(draftView().choices.plannerThinking).toBe('high')
+  })
 })

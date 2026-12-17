@@ -120,13 +120,25 @@ export class HostDependencyMissing extends Error {
   }
 }
 
+const publicationCauses = new WeakMap<HostPublicationReport, unknown>()
+
+export function recordPublicationCause(report: HostPublicationReport, cause: unknown): HostPublicationReport {
+  if (cause !== undefined) publicationCauses.set(report, cause)
+  return report
+}
+
 export class HostPublicationError extends Error {
-  constructor(readonly report: HostPublicationReport) {
+  constructor(
+    readonly report: HostPublicationReport,
+    options?: { cause?: unknown },
+  ) {
+    const cause = options && 'cause' in options ? options.cause : publicationCauses.get(report)
     super(
       `E_COMPOSITION_PUBLICATION: ${report.operation} applied to ${report.containers.filter((row) => row.status === 'applied').length}/${report.containers.length} containers; retry the same input; ${report.containers
         .filter((row) => row.status === 'failed')
         .map((row) => row.error)
         .join('; ')}`,
+      cause !== undefined ? { cause } : undefined,
     )
   }
 }

@@ -1458,4 +1458,69 @@ describe('Fusion mid-session re-entry, image tracking and live staging', () => {
     await session.mechanicalStep()
     expect(session.nudges().slice(beforeRoundtripWork)).toEqual(['high-thinking-spawn', 'downshift'])
   })
+
+  it('preserves boundarySeq Planner tier and thinking across human-fork when parent head was on Worker', async () => {
+    let staged: typeof selection | undefined = selection
+    const forked = harness({}, () => {
+      const next = staged
+      staged = undefined
+      return next
+    })
+    await forked.start()
+    expect(forked.switched).toHaveLength(1)
+    expect(forked.state()).toMatchObject({
+      role: 'main',
+      currentTier: 'planner',
+      thinking: 'high',
+      pendingForkSync: false,
+    })
+
+    // Simulate forkInto from Turn-1 Planner boundary while parent live head was on Worker:
+    // fork session/start -> x/core/human-fork -> x/core/model-switch (reason: 'fork-origin', to: Worker).
+    forked.append('session/start', {
+      preset: 'fusion-x',
+      fork: { parentKey: 'parent-session', boundarySeq: 4 },
+      modelSettings: [
+        {
+          slot: 'primary',
+          route: selection.worker.route,
+          model: selection.worker.model,
+          settings: { thinking: selection.worker.defaultThinking },
+        },
+      ],
+    })
+    forked.append('x/core/human-fork', {})
+    forked.append('x/core/model-switch', {
+      slot: 'primary',
+      from: { route: selection.worker.route, model: selection.worker.model },
+      to: {
+        route: selection.worker.route,
+        model: selection.worker.model,
+        thinking: selection.worker.defaultThinking,
+      },
+      reason: 'fork-origin',
+    })
+    expect(forked.state()).toMatchObject({
+      role: 'main',
+      isChild: false,
+      currentTier: 'planner',
+      thinking: 'high',
+      pendingForkSync: true,
+    })
+
+    // session_start (reason: 'new') on human-fork appends corrective Planner switch and clears pendingForkSync.
+    await forked.hook('session_start', { reason: 'new', preset: 'fusion-x', cwd: '/fixture' })
+    expect(forked.switched).toHaveLength(2)
+    expect(forked.model.current()).toEqual({
+      route: selection.planner.route,
+      model: selection.planner.model,
+      thinking: 'high',
+    })
+    expect(forked.state()).toMatchObject({
+      role: 'main',
+      currentTier: 'planner',
+      thinking: 'high',
+      pendingForkSync: false,
+    })
+  })
 })

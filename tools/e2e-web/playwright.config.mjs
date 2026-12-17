@@ -49,6 +49,7 @@ export default defineConfig({
     'v3-navigation.spec.ts',
     'v3-actions.spec.ts',
     'v3-apple-polish.spec.ts',
+    'fusion-picker.spec.ts',
   ],
   workers: 2,
   // Every spec owns a fresh home and daemon; spread long flows across both workers.

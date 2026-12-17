@@ -367,4 +367,26 @@ it('awaits async live toggle before expanding configuration and exits live Fusio
   await click('#model-picker-option-0')
   await vi.waitFor(() => expect(select).toHaveBeenCalledWith(choices[0]))
   expect(toggle).not.toHaveBeenCalled()
+
+  // Unavailable Fusion row puts single-source disabledReason on #model-picker-fusion without native .fusion-row title.
+  const { pair: _pair, ...withoutPair } = base
+  await act(async () => paint({ ...withoutPair, active: false, insufficientModels: true }))
+  await click('#model')
+  expect(document.querySelector('.fusion-row')?.hasAttribute('title')).toBe(false)
+  expect(document.querySelector('#model-picker-fusion')?.hasAttribute('title')).toBe(false)
+  expect(document.querySelector('.fusion-row .agh-tooltip-anchor')?.getAttribute('aria-label')).toContain(
+    '2 distinct models',
+  )
+
+  // Error view "Use a single model" when !view.active (entered via fusion-configure) navigates back without calling toggle().
+  toggle.mockClear()
+  await act(async () => paint(base))
+  await click('[data-testid="fusion-configure"]')
+  expect(document.querySelector('#fusion-models')).not.toBeNull()
+  await act(async () => paint({ ...withoutPair, active: false }))
+  const statusButtons = document.querySelectorAll<HTMLButtonElement>('#fusion-models .fusion-status button')
+  expect(statusButtons.length).toBe(2)
+  await act(async () => statusButtons[1]?.click())
+  expect(document.querySelector('#fusion-models')).toBeNull()
+  expect(toggle).not.toHaveBeenCalled()
 })

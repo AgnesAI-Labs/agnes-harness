@@ -68,8 +68,11 @@ type FusionChoiceInput = { planner?: string; worker?: string }
 type ProfileCallResult = { output?: unknown }
 type ProfileReceipt = { state?: unknown; operationId?: unknown; output?: unknown; code?: unknown }
 
+type BasePrimaryModel = { readonly route: string; readonly id: string; readonly thinking: string }
+
 const preferences = new WeakMap<TuiApp, FusionPreference>()
 const basePresets = new WeakMap<TuiApp, Map<string, string>>()
+const baseModels = new WeakMap<TuiApp, Map<string, BasePrimaryModel>>()
 const MAX_BASE_PRESET_SESSIONS = 64
 const DEFAULT_FUSION_PREFERENCE: FusionPreference = { enabled: false }
 const THINKING_LEVELS: Record<ThinkingLevel, true> = {
@@ -287,6 +290,68 @@ export function resolveFusionBasePreset(app: TuiApp, sessionId: string): string 
   return basePresets.get(app)?.get(sessionId) ?? 'standard'
 }
 
+export function rememberFusionBaseModel(
+  app: TuiApp,
+  sessionId: string,
+  current: FusionCurrent | undefined,
+): void {
+  const fromApp = app.models?.current
+  const primary: BasePrimaryModel | undefined = current?.primary
+    ? {
+        route: current.primary.route,
+        id: current.primary.id,
+        thinking:
+          fromApp?.route === current.primary.route && fromApp.id === current.primary.id
+            ? fromApp.thinking
+            : '',
+      }
+    : fromApp
+      ? { route: fromApp.route, id: fromApp.id, thinking: fromApp.thinking }
+      : undefined
+  if (!primary) return
+  let map = baseModels.get(app)
+  if (!map) {
+    map = new Map()
+    baseModels.set(app, map)
+  }
+  if (map.size >= MAX_BASE_PRESET_SESSIONS && !map.has(sessionId)) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(sessionId, primary)
+}
+
+export async function restoreFusionBaseModel(app: TuiApp, session: Session): Promise<void> {
+  const map = baseModels.get(app)
+  const saved = map?.get(session.id)
+  map?.delete(session.id)
+  if (saved) {
+    const thinking =
+      saved.thinking && Object.hasOwn(THINKING_LEVELS, saved.thinking)
+        ? (saved.thinking as ThinkingLevel)
+        : undefined
+    const restored = await session
+      .setModel({
+        slot: 'primary',
+        route: saved.route,
+        model: saved.id,
+        ...(thinking ? { thinking } : {}),
+      })
+      .then(
+        () => true,
+        () => false,
+      )
+    if (restored) {
+      if (app.models) app.models.current = { ...saved }
+      return
+    }
+  }
+  const after = await readFusionCurrent(session).catch(() => undefined)
+  if (after?.primary && app.models) {
+    app.models.current = { route: after.primary.route, id: after.primary.id, thinking: '' }
+  }
+}
+
 export function rollbackChoicesFromCurrent(
   app: TuiApp,
   current: FusionCurrent | undefined,
@@ -318,6 +383,7 @@ export async function rollbackFailedFusionEntry(app: TuiApp, sessionKey: string)
   if (!reverted) return
   app.statusBar?.setPreset(basePreset)
   await clearFusionSelection(app, sessionKey).catch(() => undefined)
+  await restoreFusionBaseModel(app, app.session)
 }
 
 export function syncFusionPrimaryModel(app: TuiApp, planner: FusionRoleTarget): void {
@@ -379,7 +445,10 @@ export async function switchSessionPreset(app: TuiApp, name: string): Promise<{ 
     const current = await readFusionCurrent(session).catch(() => undefined)
     const active = current?.active === true
     const rollbackChoices = rollbackChoicesFromCurrent(app, current)
-    if (current && !active) rememberFusionBasePreset(app, session.id, current.preset)
+    if (current && !active) {
+      rememberFusionBasePreset(app, session.id, current.preset)
+      rememberFusionBaseModel(app, session.id, current)
+    }
     const staged = await stageFusionSelection(app, session.id, fusionChoiceInput(readFusionPreference(app)), {
       activateNow: true,
     })
@@ -409,7 +478,10 @@ export async function switchSessionPreset(app: TuiApp, name: string): Promise<{ 
   }
   const active = await isFusionActive(app)
   const result = await session.setPreset(name)
-  if (active) await clearFusionSelection(app, session.id).catch(() => undefined)
+  if (active) {
+    await clearFusionSelection(app, session.id).catch(() => undefined)
+    await restoreFusionBaseModel(app, session)
+  }
   rememberFusionBasePreset(app, session.id, name)
   app.statusBar?.setPreset(name)
   return result

@@ -418,7 +418,7 @@ export function FusionDetails({
             htmlType="button"
             size="small"
             disabled={disabled}
-            onClick={() => afterToggle(view.toggle(), back, () => mounted.current)}
+            onClick={() => (view.active ? afterToggle(view.toggle(), back, () => mounted.current) : back())}
           >
             {text.leave}
           </Button>
@@ -465,12 +465,7 @@ export function FusionPicker({
     event.stopPropagation()
   }
   return (
-    <div
-      className="fusion-row"
-      data-selected={view.active}
-      data-disabled={rowDisabled ? 'true' : undefined}
-      title={unavailable ? fusionLabel(view, text) : undefined}
-    >
+    <div className="fusion-row" data-selected={view.active} data-disabled={rowDisabled ? 'true' : undefined}>
       <Button
         ref={buttonRef}
         id="model-picker-fusion"
@@ -480,6 +475,7 @@ export function FusionPicker({
         aria-label={text.toggle}
         aria-description={fusionLabel(view, text)}
         disabled={rowDisabled}
+        {...(unavailable ? { disabledReason: fusionLabel(view, text) } : {})}
         onKeyDown={keys}
         onClick={() => {
           if (view.active) {
