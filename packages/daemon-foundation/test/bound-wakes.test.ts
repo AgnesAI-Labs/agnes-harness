@@ -354,7 +354,6 @@ describe('durable bound notifications', () => {
     })
 
     try {
-      // Resolves binding BEFORE validating card: unauthorized caller gets CAPABILITY_DENIED.
       await expect(
         service.enqueue(
           {
@@ -367,7 +366,6 @@ describe('durable bound notifications', () => {
       ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
       expect(lookedUp).toEqual([])
 
-      // Valid custom card authorized for the session's producerPackageId succeeds and delivers.
       const acceptedCard = customCard('custom-ok')
       const receipt = await service.enqueue(
         { ...input, idempotencyKey: 'custom-ok-key', navigationCard: acceptedCard },
@@ -389,7 +387,6 @@ describe('durable bound notifications', () => {
       ).toEqual({ reason: 'delivered', seq: 21 })
       expect(deliveredCard).toEqual(acceptedCard)
 
-      // Old session without declaration fails with UNDECLARED_CUSTOM_COMPONENT and leaves idempotencyKey free for immediate fallback retry.
       sessionDeclarations = []
       await expect(
         service.enqueue(
@@ -407,7 +404,6 @@ describe('durable bound notifications', () => {
       )
       expect(retried.state).toBe('queued')
 
-      // Cross-package kind, tampered fallback, bad schema, and non-empty actionIds are rejected.
       sessionDeclarations = [reportDecl]
       await expect(
         service.enqueue(

@@ -694,7 +694,6 @@ describe('NavigationCardMarkerIndex & inboxNavigationCardOf', () => {
         card: nativeCard,
       }),
     ])
-    // In-progress turn hides cards until completed turn/end.
     expect(
       await projectNavigationCards((q) => parent.scan(q), {
         lane: 'main',
@@ -752,7 +751,6 @@ describe('NavigationCardMarkerIndex & inboxNavigationCardOf', () => {
     await child.close()
     await parent.close()
 
-    // Restart replay from storage.
     const reopenedParent = await SessionLogImpl.open({
       storage,
       key: 'custom-parent',

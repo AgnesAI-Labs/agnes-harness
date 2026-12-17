@@ -340,7 +340,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await page.goto(mainSessionUrl)
     await expect(page.locator('#composer')).toHaveAttribute('data-busy', 'false')
 
-    // Turn 0: Native detail-card
     const directTurn = await turn(
       page,
       `call studio_start_task ${JSON.stringify({
@@ -359,7 +358,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await expect(directCard).toContainText('direct-1')
     await expect(directCard).toContainText('Inspect direct job')
 
-    // Turn 1: Custom task-card@1
     const customTurn = await turn(
       page,
       `call studio_start_task ${JSON.stringify({
@@ -380,7 +378,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
       theme: 'light',
     })
 
-    // Switch live to dark mode and verify custom card iframe theme, dimensions, borders, and zero clipping
     await switchTheme(page, 'dark')
     const darkMetrics = await assertCustomCardRendered(customTurn, 'direct-custom-1', {
       status: 'running',
@@ -399,7 +396,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
       contentType: 'application/json',
     })
 
-    // Verify clicking header, middle custom content area, footer, and keyboard Enter/Space each open workbench once with zero side effects
     const sessionsBefore = (await client.session.list()).items.map(({ sessionId }) => sessionId).sort()
     const uiBefore = await mainSession.projectUI(undefined, { surface: 'web' })
     const turnsBefore = uiBefore.turns.length
@@ -449,7 +445,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await page.goto(probeSessionUrl)
     await expect(page.locator('#composer')).toHaveAttribute('data-busy', 'false')
 
-    // Turn 0: Custom renderer attempting emitAction('forged') triggers zero side effects
     const actionProbeTurn = await turn(
       page,
       `call studio_start_task ${JSON.stringify({
@@ -473,7 +468,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     expect(uiAfterProbe.turns.length).toBe(1)
     expect(uiAfterProbe.nodes.filter((node) => node.kind === 'tool').length).toBe(1)
 
-    // Turn 1: Custom renderer throwing falls back cleanly and stays clickable
     const crashTurn = await turn(
       page,
       `call studio_start_task ${JSON.stringify({
@@ -497,7 +491,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await page.getByTestId('studio-close').click()
     await expect(page.getByTestId('studio-workbench-page')).toBeHidden()
 
-    // Turn 2: Invalid cross-package tool card is ignored fail-closed without breaking the tool result or turn
     const invalidDirectTurn = await turn(
       page,
       `call studio_start_task ${JSON.stringify({
@@ -574,7 +567,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
       return 'output' in receipt ? receipt.output : undefined
     }
 
-    // Undeclared custom component rejects with UNDECLARED_CUSTOM_COMPONENT and leaves idempotencyKey free for immediate native retry
     const rejectedOutput = await enqueueWake({
       bindingId: boundBindingId,
       idempotencyKey: 'wake-undeclared-retry',
@@ -591,7 +583,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
       errorData: { code: 'UNDECLARED_CUSTOM_COMPONENT' },
     })
 
-    // Turn 2: Immediate downgrade retry with the SAME idempotencyKey using native detail-card succeeds
     const turns = page.getByTestId('conversation-turn')
     await enqueueWake({
       bindingId: boundBindingId,
@@ -610,7 +601,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await expect(turns.nth(2)).toHaveAttribute('data-status', 'completed', { timeout: 25_000 })
     await assertValidNavigationCardDom(turns.nth(2), 'wake-downgrade-ok')
 
-    // Turn 3: Native wake started
     await enqueueWake({
       bindingId: boundBindingId,
       idempotencyKey: 'wake-job42-started',
@@ -628,7 +618,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await expect(turns.nth(3)).toHaveAttribute('data-status', 'completed', { timeout: 25_000 })
     await assertValidNavigationCardDom(turns.nth(3), 'job42-started')
 
-    // Turn 4: Progress wake without card
     await enqueueWake({
       bindingId: boundBindingId,
       idempotencyKey: 'wake-job42-progress',
@@ -639,7 +628,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await expect(turns.nth(4)).toHaveAttribute('data-status', 'completed', { timeout: 25_000 })
     await expect(turns.nth(4).locator('[data-testid^="navigation-card-"]')).toHaveCount(0)
 
-    // Turn 5: Native wake finished
     await enqueueWake({
       bindingId: boundBindingId,
       idempotencyKey: 'wake-job42-finished',
@@ -657,7 +645,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await expect(turns.nth(5)).toHaveAttribute('data-status', 'completed', { timeout: 25_000 })
     await assertValidNavigationCardDom(turns.nth(5), 'job42-finished')
 
-    // Turn 6: Background terminal wake with custom card + duplicate idempotencyKey delivery deduplication
     const customWakeInput: Record<string, JsonValue> = {
       bindingId: boundBindingId,
       idempotencyKey: 'wake-job42-custom-finished',
@@ -683,7 +670,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
       theme: 'light',
     })
 
-    // Re-enqueuing the same idempotencyKey deduplicates without creating a duplicate turn or card
     await enqueueWake(customWakeInput)
     await page.waitForTimeout(500)
     await expect(turns).toHaveCount(7)
@@ -694,7 +680,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await expect(turns.nth(5).getByTestId('navigation-card-job42-finished')).toBeVisible()
     await expect(turns.nth(6).getByTestId('navigation-card-job42-custom-finished')).toBeVisible()
 
-    // Verify native handoff session first wake
     const handoffUrl = `${runtime.url}/?session=${encodeURIComponent(handoffSessionId)}`
     await page.goto(handoffUrl)
     const handoffTurns = page.getByTestId('conversation-turn')
@@ -703,7 +688,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await handoffTurns.first().getByTestId('navigation-card-trigger-handoff-handoff-88-started').click()
     await expectSelection(page, { kind: 'training', projectId: 'proj-handoff', taskId: 'handoff-88' })
 
-    // Verify custom handoff session first wake
     const customHandoffUrl = `${runtime.url}/?session=${encodeURIComponent(customHandoffSessionId)}`
     await page.goto(customHandoffUrl)
     const customHandoffTurns = page.getByTestId('conversation-turn')
@@ -856,7 +840,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
     await expect(page.getByTestId('navigation-card-rc-custom-1')).toBeVisible()
     await expect(page.getByTestId('navigation-card-rc-2')).toBeVisible()
 
-    // Tab moves directly from rc-1 -> rc-custom-1 -> rc-2 (custom iframe is inert and skipped from tab order!)
     await trigger1.focus()
     await expect(trigger1).toBeFocused()
     await page.keyboard.press('Tab')
@@ -1093,7 +1076,6 @@ test('session navigation cards cover dual-module custom cards, themes, tools, ru
       (url) => url.searchParams.get('session') === mainSession.id && !url.searchParams.has('page'),
     )
 
-    // Historical custom navigation card keeps its rendered iframe content visible while disabling navigation
     const customCard = page.getByTestId('navigation-card-direct-custom-1')
     const customTrigger = customCard.getByTestId('navigation-card-trigger-direct-custom-1')
     await assertCustomCardRendered(page, 'direct-custom-1', {

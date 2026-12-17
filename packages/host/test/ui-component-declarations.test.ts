@@ -151,11 +151,9 @@ describe('package-owned session UI component declarations', () => {
     ])
     expect(readUiComponentDeclarations(profileDir, 'session-v1')).toEqual([alphaOwned, betaOwned])
 
-    // Unpinned legacy sessions must never inherit any installed generation's declarations.
     expect(readOwnedUiComponentDeclarations(profileDir, 'unpinned-session')).toEqual([])
     expect(readPackageUiComponentDeclarations(profileDir, 'unpinned-session', '@acme/alpha')).toEqual([])
 
-    // Creating a newer generation with new declarations does not alter the pinned session's view.
     const alphaV2 = declaration('@acme/alpha/new-card@2', 'Alpha v2')
     const alphaNew = makeSource(root, '@acme/alpha', 'e', [alphaV2])
     const targetV2 = buildRuntimeTarget({

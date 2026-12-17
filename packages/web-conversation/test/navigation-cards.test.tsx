@@ -298,7 +298,6 @@ describe('custom navigation card package verification and read-only host', () =>
     const root = createRoot(host)
     let detachBinding: (() => void) | undefined
     try {
-      // Without binding / customModules, card still renders verified fallback and whole-card navigation works.
       await act(async () => root.render(createElement(TurnViews, { turn: completedTurn })))
       expect(host.querySelector('[data-testid="navigation-card-custom-nav-card"]')).not.toBeNull()
       expect(host.querySelector('iframe')).toBeNull()
@@ -313,7 +312,6 @@ describe('custom navigation card package verification and read-only host', () =>
       expect(openRefSpy).toHaveBeenCalledWith('@acme/studio#runs', { runId: 'run-7' })
       openRefSpy.mockClear()
 
-      // With binding.customModules providing a matching trusted package row, loads inert iframe.
       const list = vi.fn(async () => [moduleRow('@acme/studio')])
       const binding: UiPlacementBinding = {
         subscribe: () => () => {},

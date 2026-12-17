@@ -261,7 +261,6 @@ export function withRosterRows(
   return { ...selected, revision: rosterRevision(selected) }
 }
 
-/** An unpinned legacy session must never inherit current-installation session custom UI rows. */
 export function stripUnpinnedSessionUiRows(
   roster: ClientModuleListAdditiveResult,
 ): ClientModuleListAdditiveResult {
