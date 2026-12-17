@@ -67,11 +67,22 @@ it('publishes only explicit, unambiguous thinking maps for chat models', async (
       Response.json({
         data: [
           { id: 'camel', thinkingLevelMap: levels },
-          { id: 'snake', reasoning: true, thinking_level_map: { high: 'max' } },
+          {
+            id: 'snake',
+            reasoning: true,
+            reasoning_levels: ['low', 'high'],
+            thinking_level_map: { high: 'max' },
+          },
           { id: 'flag', reasoning: true, supported_parameters: ['reasoning_effort'] },
           { id: 'constructor', reasoning: true },
-          { id: 'conflict', thinkingLevelMap: levels, thinking_level_map: { high: 'other' } },
-          { id: 'disabled', reasoning: false, thinkingLevelMap: levels },
+          {
+            id: 'conflict',
+            reasoning: true,
+            reasoning_levels: ['high'],
+            thinkingLevelMap: levels,
+            thinking_level_map: { high: 'other' },
+          },
+          { id: 'disabled', reasoning: false, thinkingLevelMap: levels, reasoning_levels: ['high'] },
           { id: 'draw', output_modalities: ['image'], thinkingLevelMap: levels },
           { id: 'echo', thinkingLevelMap: { high: 'echo-fixture-secret' } },
         ],
@@ -98,7 +109,12 @@ it('ignores malformed maps as a whole without discarding usable detail metadata'
     { high: 'a\nb' },
     { max: 'x'.repeat(129) },
   ]
-  const data = invalid.map((thinkingLevelMap, i) => ({ id: `m${i}`, thinkingLevelMap }))
+  const data = invalid.map((thinkingLevelMap, i) => ({
+    id: `m${i}`,
+    reasoning: true,
+    reasoning_levels: ['high'],
+    thinkingLevelMap,
+  }))
   const result = await fetchProviderModels({
     api: 'openai-completions',
     baseUrl: 'https://relay.invalid/v1',
@@ -108,6 +124,47 @@ it('ignores malformed maps as a whole without discarding usable detail metadata'
       }),
   })
   expect(result).toEqual({ ids: data.map(({ id }) => id) })
+})
+
+it('accepts standard Chat reasoning levels when no explicit map is present', async () => {
+  const request = async () =>
+    Response.json({
+      data: [
+        { id: 'chat-a', reasoning: true, reasoning_levels: ['low', 'high', 'max'] },
+        { id: 'chat-b', reasoning: true, reasoning_levels: ['off', 'low', 'medium', 'high'] },
+        { id: '__proto__', reasoning: true, reasoning_levels: ['ultra', 'max', 'xhigh', 'low', 'max'] },
+        { id: 'unspecified', reasoning_levels: ['high'] },
+        { id: 'disabled', reasoning: false, reasoning_levels: ['high'] },
+        { id: 'flag-only', reasoning: true },
+        { id: 'not-a-list', reasoning: true, reasoning_levels: 'high' },
+        { id: 'invalid-item', reasoning: true, reasoning_levels: ['max', { high: 'high' }] },
+        { id: 'unknown-only', reasoning: true, reasoning_levels: ['off', 'ultra'] },
+        { id: 'generator', reasoning: true, reasoning_levels: ['high'], output_modalities: ['image'] },
+      ],
+    })
+  const options = { baseUrl: 'https://relay.invalid/v1', request }
+  expect(await fetchProviderModels({ ...options, api: 'openai-completions' })).toEqual({
+    ids: [
+      'chat-a',
+      'chat-b',
+      '__proto__',
+      'unspecified',
+      'disabled',
+      'flag-only',
+      'not-a-list',
+      'invalid-item',
+      'unknown-only',
+    ],
+    excludedModelIds: ['generator'],
+    thinkingLevelMaps: {
+      'chat-a': { low: 'low', high: 'high', max: 'max' },
+      'chat-b': { off: 'off', low: 'low', medium: 'medium', high: 'high' },
+      ['__proto__']: { low: 'low', xhigh: 'xhigh', max: 'max' },
+    },
+  })
+  expect(await fetchProviderModels({ ...options, api: 'openai-responses' })).not.toHaveProperty(
+    'thinkingLevelMaps',
+  )
 })
 
 it('asks for detail=true first and falls back to /models on 404', async () => {

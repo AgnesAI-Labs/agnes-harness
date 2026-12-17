@@ -313,6 +313,25 @@ describe('reducer', () => {
     expect(s.lastTurn.get('main')).toBe(1)
   })
 
+  it('tracks system-trusted x/core/human-fork and resets humanFork on every session/start', () => {
+    seq = 0
+    let s = reduce(initialState(), ev('session/start', { key: 'root', preset: 'standard' }))
+    expect(s.humanFork).toBe(false)
+    s = reduce(s, ev('x/core/human-fork', {}, { origin: 'principal', trust: 'untrusted', ignorable: true }))
+    expect(s.humanFork).toBe(false)
+    s = reduce(s, ev('x/core/human-fork', {}, { origin: 'system', trust: 'trusted', ignorable: true }))
+    expect(s.humanFork).toBe(true)
+    s = reduce(
+      s,
+      ev('session/start', {
+        key: 'child',
+        preset: 'standard',
+        parent: { key: 'root', boundarySeq: 3 },
+      }),
+    )
+    expect(s.humanFork).toBe(false)
+  })
+
   it('records tool calls against the step they were issued in, and taints only inside a turn', () => {
     seq = 0
     const untrusted = () =>

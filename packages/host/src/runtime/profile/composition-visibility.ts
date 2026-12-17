@@ -37,7 +37,7 @@ export function compositionTools(
       capabilities()
         .tools.filter((tool) => tool.enabled)
         .map((tool) => tool.id),
-    selection.tools ?? [],
+    selection.toolPolicy?.eager ? 'all' : (selection.tools ?? []),
   )
 }
 

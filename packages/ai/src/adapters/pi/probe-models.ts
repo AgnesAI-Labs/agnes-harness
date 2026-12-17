@@ -15,6 +15,8 @@ export type ProviderCatalogueFailure = Readonly<{
   status?: number
 }>
 
+type ThinkingLevelMap = Readonly<Record<string, string>>
+
 /** IDs and explicit model metadata from a bounded listing, or why it failed. */
 export type ProviderModels =
   | Readonly<{
@@ -23,7 +25,7 @@ export type ProviderModels =
       contextWindows?: Readonly<Record<string, number>>
       maxTokens?: Readonly<Record<string, number>>
       inputs?: Readonly<Record<string, readonly ModelRecord['input'][number][]>>
-      thinkingLevelMaps?: Readonly<Record<string, Readonly<Record<string, string>>>>
+      thinkingLevelMaps?: Readonly<Record<string, ThinkingLevelMap>>
     }>
   | Readonly<{ failure: ProviderCatalogueFailure }>
 
@@ -42,12 +44,33 @@ const positiveSafeInteger = (value: unknown): value is number =>
 function modelThinkingMap(
   item: Record<string, unknown>,
   credential: string | undefined,
-): Readonly<Record<string, string>> | undefined {
-  if (item.reasoning === false || ('thinkingLevelMap' in item && 'thinking_level_map' in item)) return
-  const value = item.thinkingLevelMap ?? item.thinking_level_map
+  api: string,
+): ThinkingLevelMap | undefined {
+  if (item.reasoning === false) return
+  const camel = Object.hasOwn(item, 'thinkingLevelMap')
+  const snake = Object.hasOwn(item, 'thinking_level_map')
+  if (!camel && !snake) {
+    // Only Chat Completions gateways declare these standard wire values as a list.
+    const levels = item.reasoning_levels
+    if (api !== 'openai-completions' || item.reasoning !== true || !Array.isArray(levels)) return
+    const map: Record<string, string> = {}
+    let enabled = false
+    for (const level of levels) {
+      if (typeof level !== 'string') return
+      if (!THINKING_LEVELS.has(level)) continue
+      map[level] = level
+      if (level !== 'off') enabled = true
+    }
+    return enabled ? Object.freeze(map) : undefined
+  }
+  // An inconsistent or malformed explicit map does not authorize falling back to a different map.
+  if (camel && snake) return
+  const value = camel ? item.thinkingLevelMap : item.thinking_level_map
   if (!object(value)) return
+  const entries = Object.entries(value)
+  if (entries.length === 0) return
   const map: Record<string, string> = {}
-  for (const [level, wire] of Object.entries(value)) {
+  for (const [level, wire] of entries) {
     if (
       !THINKING_LEVELS.has(level) ||
       typeof wire !== 'string' ||
@@ -58,7 +81,7 @@ function modelThinkingMap(
       return
     map[level] = wire
   }
-  return Object.keys(map).length ? Object.freeze(map) : undefined
+  return Object.freeze(map)
 }
 
 /** Null is an explicit non-chat declaration. Undefined leaves the endpoint without modality evidence. */
@@ -124,8 +147,8 @@ async function boundedJson(
 
 /**
  * Performs the provider-owned part of configuration testing. It requests a bounded model catalogue
- * and returns IDs and explicit metadata, or the reason it could not. Host decides what those IDs may become. A
- * missing credential sends no authentication header at all.
+ * and returns IDs and explicit metadata, or the reason it could not. Host decides what those IDs may become.
+ * A missing credential sends no authentication header at all.
  * Authentication/access refusals with a supplied credential throw a fixed-message ApiKeyProviderError carrying only HTTP status.
  */
 export async function fetchProviderModels(options: {
@@ -224,8 +247,7 @@ export async function fetchProviderModels(options: {
     const contexts: [string, number][] = []
     const outputs: [string, number][] = []
     const inputs: [string, readonly ModelRecord['input'][number][]][] = []
-    // Even an ID such as "constructor" must have no mapping unless the provider declared one.
-    const thinkingLevelMaps: Record<string, Readonly<Record<string, string>>> = Object.create(null)
+    let thinkingLevelMaps: Record<string, ThinkingLevelMap> | undefined
     const seen = new Set<string>()
     for (const item of data) {
       if (!object(item)) return failed('invalid')
@@ -250,8 +272,12 @@ export async function fetchProviderModels(options: {
       }
       ids.push(id)
       if (input) inputs.push([id, input])
-      const thinkingMap = modelThinkingMap(item, credential)
-      if (thinkingMap) thinkingLevelMaps[id] = thinkingMap
+      const thinkingMap = modelThinkingMap(item, credential, options.api)
+      if (thinkingMap) {
+        // Even an ID such as "constructor" has no mapping unless the provider declared one.
+        thinkingLevelMaps ??= Object.create(null) as Record<string, ThinkingLevelMap>
+        thinkingLevelMaps[id] = thinkingMap
+      }
       const contextWindow = [
         item.context_length,
         object(item.limit) ? item.limit.context : undefined,
@@ -267,9 +293,7 @@ export async function fetchProviderModels(options: {
       ...(contexts.length ? { contextWindows: Object.freeze(Object.fromEntries(contexts)) } : {}),
       ...(outputs.length ? { maxTokens: Object.freeze(Object.fromEntries(outputs)) } : {}),
       ...(inputs.length ? { inputs: Object.freeze(Object.fromEntries(inputs)) } : {}),
-      ...(Object.keys(thinkingLevelMaps).length
-        ? { thinkingLevelMaps: Object.freeze(thinkingLevelMaps) }
-        : {}),
+      ...(thinkingLevelMaps ? { thinkingLevelMaps: Object.freeze(thinkingLevelMaps) } : {}),
     }
   }
   const probe = async () => {

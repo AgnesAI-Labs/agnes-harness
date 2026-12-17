@@ -23,7 +23,11 @@ import { createPrivateDirectorySync } from '@agnes/system-node'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AssembleDeps, Assembled } from '../src/runtime/assemble/assemble.js'
 import { assemble } from '../src/runtime/assemble/assemble.js'
-import { validateModelSwitch, validatePresetSwitch } from '../src/runtime/sessions/session-switch.js'
+import {
+  assertSandboxUnchanged,
+  validateModelSwitch,
+  validatePresetSwitch,
+} from '../src/runtime/sessions/session-switch.js'
 import { attachTestSeamPlugins, seamFactories } from '../testkit/cordis-seams.js'
 import { createTestHost, type TestHost, type TestHostOptions } from '../testkit/index.js'
 
@@ -211,6 +215,18 @@ describe('validatePresetSwitch', () => {
   it('refuses a preset presets.allowed never named', async () => {
     const { assembled, profile } = await buildFixture()
     expect(() => validatePresetSwitch(profile, assembled, 'nope')).toThrow(/E_PRESET_UNSUPPORTED/)
+  })
+  it('refuses switching into or out of fusion-x mid-session', async () => {
+    const { assembled, profile } = await buildFixture()
+    const standard = validatePresetSwitch(profile, assembled, 'standard')
+    const fusionNext = { ...standard, view: { ...standard.view, name: 'fusion-x' } }
+    expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, fusionNext, 'fusion-x')).toThrow(
+      /switching into or out of fusion-x requires a new session/,
+    )
+    expect(() => assertSandboxUnchanged(assembled, { name: 'fusion-x' }, standard, 'standard')).toThrow(
+      /switching into or out of fusion-x requires a new session/,
+    )
+    expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, standard, 'standard')).not.toThrow()
   })
 })
 
