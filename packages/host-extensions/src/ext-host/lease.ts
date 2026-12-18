@@ -64,16 +64,13 @@ export class Lease {
       this.fail('invalid lease scope')
     for (const key of ['services', 'projections'] as const) {
       const names = scope[key]
+      const validName =
+        key === 'services' ? /^[a-z][a-z0-9]*(\.[a-z][a-zA-Z0-9]*)*$/ : /^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)*$/
       if (
         names !== undefined &&
         (!Array.isArray(names) ||
           new Set(names).size !== names.length ||
-          names.some(
-            (name) =>
-              typeof name !== 'string' ||
-              name.length > 128 ||
-              !/^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)*$/.test(name),
-          ))
+          names.some((name) => typeof name !== 'string' || name.length > 128 || !validName.test(name)))
       )
         this.fail('invalid lease scope')
       if (Array.isArray(names)) Object.freeze(names)

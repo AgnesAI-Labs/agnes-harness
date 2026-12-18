@@ -181,7 +181,7 @@ it.skipIf(process.platform === 'win32')(
     let probeChild: number | undefined
     const failures: unknown[] = []
     try {
-      await bounded(ready, 'source daemon boot')
+      await bounded(ready, 'source daemon boot', SOURCE_WORKER_STARTUP_MS)
       const owner = JSON.parse(readFileSync(join(root, 'daemon', 'owner.json'), 'utf8'))
       socketPath = owner.socketPath
       const client = createClient({
@@ -233,7 +233,7 @@ it.skipIf(process.platform === 'win32')(
       ).rejects.toThrow()
       await retired.close()
 
-      const operation = async (receipt: PackageOperationReceipt, ms = STEP_MS) => {
+      const operation = async (receipt: PackageOperationReceipt, ms = SOURCE_WORKER_STARTUP_MS) => {
         const deadline = Date.now() + ms
         while (Date.now() < deadline) {
           const result = await client.packages.operation.get({

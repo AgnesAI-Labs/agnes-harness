@@ -100,7 +100,16 @@ export function profileForComposition(profile: ResolvedProfile, tree: ResolvedCo
       ),
       ...(Object.keys(providers).length ? { providers } : {}),
     } as CompositionPatch,
-    compositionToolScope: tree.toolScope ?? { bundlePackages: [], activePackages: [] },
+    compositionToolScope: {
+      bundlePackages: [
+        ...new Set([
+          ...(tree.toolScope?.bundlePackages ?? []),
+          ...(profile.compositionToolScope?.bundlePackages ?? []),
+          ...Object.values(profile.bundleCatalog ?? {}).map((entry) => entry.sourcePackage),
+        ]),
+      ].sort(),
+      activePackages: tree.toolScope?.activePackages ?? [],
+    },
     compositionSources: tree.sources,
     ...(tree.sessionBundles !== undefined || tree.sources.loop?.layer === 'session'
       ? {

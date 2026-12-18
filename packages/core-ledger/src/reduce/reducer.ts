@@ -183,6 +183,7 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
   switch (e.type) {
     case 'session/start': {
       s.completedTurns = ChunkedMap.empty()
+      s.humanFork = false
       const start = d as unknown as SessionStart
       if (start.parent) {
         // A fork starts these over; lastTurn, planItems, artifactJobs, harnessEntries with their
@@ -407,6 +408,7 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
       break
   }
   if (e.origin === 'system' && e.trust === 'trusted') {
+    if (e.type === 'x/core/human-fork') s.humanFork = true
     if (e.type === 'x/core/tool-reminder') table('pendingReminder').set(lane, e.seq)
     if (
       e.type === 'x/core/reminder-delivered' &&

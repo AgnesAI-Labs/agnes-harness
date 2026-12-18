@@ -225,7 +225,12 @@
       },
       {
         "id": "main-28",
-        "args": ["session-activity.spec.ts", "session-create.spec.ts", "tool-recovery.spec.ts"],
+        "args": [
+          "session-activity.spec.ts",
+          "session-create.spec.ts",
+          "tool-recovery.spec.ts",
+          "fusion-picker.spec.ts"
+        ],
         "widths": "",
         "timeoutMinutes": 10
       },
@@ -382,7 +387,12 @@
       },
       {
         "id": "main-6",
-        "args": ["business-agents.spec.ts", "plugin-purpose.spec.ts", "session-activity.spec.ts"],
+        "args": [
+          "business-agents.spec.ts",
+          "plugin-purpose.spec.ts",
+          "session-activity.spec.ts",
+          "fusion-picker.spec.ts"
+        ],
         "widths": "",
         "timeoutMinutes": 10
       },

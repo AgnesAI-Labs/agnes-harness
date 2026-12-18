@@ -651,6 +651,13 @@ test('stored credential rejection offers account repair and recovers without res
     await expect(page.getByTestId('account-page-edit')).toBeVisible()
     await expect(page.locator('#config-account-name')).toHaveValue('Revoked fixture account')
     await page.locator('#config-api-key').fill(provider.apiKey)
+    const editDialog = page.getByTestId('account-page-edit')
+    await expect(editDialog.locator('#config-state')).toHaveAttribute('data-tone', 'ok')
+    await editDialog.locator('#config-account-model-manager').getByTestId('compatible-fetch-models').click()
+    const discovery = page.getByRole('dialog', { name: 'Choose models', exact: true })
+    await discovery.locator(`.account-discovery-list input[value="${model}"]`).check()
+    await discovery.getByRole('button', { name: 'Update list', exact: true }).click()
+    await expect(discovery).toBeHidden()
     await expect(page.locator('#config-save')).toHaveText('Save')
     await expect(page.locator('#config-save')).toBeEnabled()
     const revision = (await client.config.get()).revision

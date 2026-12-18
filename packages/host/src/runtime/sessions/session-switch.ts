@@ -47,6 +47,15 @@ export function assertSandboxUnchanged(
   next: ResolvedPreset,
   target: string,
 ): void {
+  if (
+    current.name !== next.view.name &&
+    (a.immutablePresets.has(current.name) || a.immutablePresets.has(next.view.name))
+  )
+    throw new HostError(
+      'E_PRESET_UNSUPPORTED',
+      `switching into or out of ${a.immutablePresets.has(current.name) ? current.name : next.view.name} requires a new session`,
+      { detail: { reason: 'bundle-preset-immutable', current: current.name, source: target } },
+    )
   const before = resolvePreset(current.name, a.presets, {
     ...a.sessionPresetLimits(),
     ...(current.permission ? { permission: current.permission } : {}),
@@ -61,6 +70,34 @@ export function assertSandboxUnchanged(
       'changing sandbox permissions requires a new session; select the preset with --preset or in admin session defaults',
       { detail: { reason: 'workspace-sandbox-change', source: target } },
     )
+}
+
+export function resolveSessionPresetSwitch(
+  profile: ResolvedProfile,
+  a: Assembled,
+  name: string,
+  session?: Pick<HostSession, 'preset'>,
+): ResolvedPreset {
+  const resolved = validatePresetSwitch(profile, a, name, session?.preset.permission)
+  if (!session) return resolved
+  assertSandboxUnchanged(a, session.preset, resolved, name)
+  if (a.immutablePresets.has(session.preset.name) && session.preset.name === resolved.view.name)
+    return { ...resolved, view: { ...resolved.view, model: structuredClone(session.preset.model) } }
+  return resolved
+}
+
+export async function applySessionPresetSwitch(
+  a: Pick<Assembled, 'immutablePresets'>,
+  session: Pick<HostSession, 'preset' | 'lastSeq' | 'setPreset'>,
+  resolved: ResolvedPreset,
+): Promise<number> {
+  if (
+    a.immutablePresets.has(session.preset.name) &&
+    session.preset.name === resolved.view.name &&
+    session.preset.permission === resolved.view.permission
+  )
+    return session.lastSeq
+  return session.setPreset(resolved.view)
 }
 
 /**
@@ -78,7 +115,7 @@ export function assertSandboxUnchanged(
  */
 export function validateModelSwitch(
   profile: ResolvedProfile,
-  a: Assembled,
+  a: Pick<Assembled, 'preconfiguredRoutes' | 'provider' | 'modelAdapterCatalog'>,
   sel: {
     slot: string
     route: string

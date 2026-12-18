@@ -60,9 +60,9 @@ import {
 } from '../sessions/session.js'
 import { startSessionBackground } from '../sessions/session-background.js'
 import {
-  assertSandboxUnchanged,
+  applySessionPresetSwitch,
+  resolveSessionPresetSwitch,
   validateModelSwitch,
-  validatePresetSwitch,
 } from '../sessions/session-switch.js'
 import { createTitleQueue } from '../sessions/session-title.js'
 import { readStoredSessionView } from '../sessions/session-view.js'
@@ -783,11 +783,10 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
         throw new HostError('E_DEP_MISSING', `session ${sessionKey} is not open`, {
           detail: { sessionKey, reason: 'session-not-open' },
         })
-      const resolved = validatePresetSwitch(profile, a, name, session.preset.permission)
-      assertSandboxUnchanged(a, session.preset, resolved, name)
+      const resolved = resolveSessionPresetSwitch(profile, a, name, session)
       if (profile.composition)
         assertCompositionCompatible(a.compositionForPreset(), a.compositionForPreset(name))
-      return session.setPreset(resolved.view)
+      return applySessionPresetSwitch(a, session, resolved)
     },
     extensions: () => a.extensionStatus(),
     reloadEcosystemExtension: (id, freshInit) => {
@@ -832,10 +831,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
         assertCompositionCompatible(a.compositionForPreset(), a.compositionForPreset(name))
       // With a session named, the caller applies the result to it in process, so the session's own
       // permission carries over and the sandbox comparison runs here rather than only in the worker.
-      const session = sessionKey ? a.kernel.get(sessionKey) : undefined
-      const resolved = validatePresetSwitch(profile, a, name, session?.preset.permission)
-      if (session) assertSandboxUnchanged(a, session.preset, resolved, name)
-      return resolved
+      return resolveSessionPresetSwitch(profile, a, name, sessionKey ? a.kernel.get(sessionKey) : undefined)
     },
     validateModelSwitch: (sel) => validateModelSwitch(profile, a, sel),
     close() {

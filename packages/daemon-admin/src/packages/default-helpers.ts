@@ -23,7 +23,8 @@ export async function initializeDefaultHelpers(options: {
   profileDir: string
   manager: PackageManager
   initializePolicy(): Promise<void>
-}): Promise<void> {
+}): Promise<boolean> {
+  let provisioned = false
   await withDefaultHelperState(options.profileDir, async (state, save) => {
     // A committed remove may still need its audit record appended by transaction recovery.
     await options.manager.recover(options.profileDir)
@@ -112,10 +113,12 @@ export async function initializeDefaultHelpers(options: {
       await options.manager.setEnabled(options.profileDir, helper.id, true, {
         expectedInstalledIntegrity: preview.integrity,
       })
+      provisioned = true
     }
     state = { ...state, phase: Object.keys(state.integrity).length ? 'installed' : 'complete' }
     save(state)
   })
+  return provisioned
 }
 
 /** Finish default provisioning through the same pinned/probed target publication as ordinary plugins. */

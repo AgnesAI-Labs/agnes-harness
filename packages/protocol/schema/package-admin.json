@@ -3771,7 +3771,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$"
+            "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-zA-Z0-9]*)*$"
           }
         },
         "publicConfig": {

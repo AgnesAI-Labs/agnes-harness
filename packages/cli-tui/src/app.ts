@@ -186,6 +186,11 @@ export class TuiApp {
   get cancelUnconfirmed(): boolean {
     return this.interrupts.unconfirmed
   }
+
+  /** The primary model the latest projection reported, used only to tell a thinking rewrite from a model change. */
+  currentPrimaryModel(): { route: string; id: string; thinking: string } | undefined {
+    return this.models.current
+  }
   readonly refreshWorkspace: (() => void) & { dispose(): Promise<void> }
   /** The worktrees this run made; a session in one of them shows its branch on the rail. */
   readonly worktrees = new WorktreeKeeper()
