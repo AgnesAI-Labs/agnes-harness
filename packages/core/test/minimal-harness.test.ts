@@ -120,6 +120,15 @@ describe('minimal-harness session context', () => {
     )
     expect(runEntry({ unattended: false }).text.split('\n')[0]).toBe('interactive')
   })
+  it('adds the limits text as one more rule under run when given, and nothing otherwise', () => {
+    expect(
+      runEntry({ unattended: true, timeLimitMs: 840_000, limits: 'Stop when the check passes.' }).text,
+    ).toBe(`unattended, limit 14 min\n${RULES}\n- Stop when the check passes.`)
+    expect(runEntry({ unattended: true, timeLimitMs: 840_000 }).text).toBe(
+      `unattended, limit 14 min\n${RULES}`,
+    )
+    expect(runEntry({ unattended: false, limits: 'X' }).text.endsWith('\n- X')).toBe(true)
+  })
   it('states the date only, never the time of day', () => {
     expect(dateEntry(new Date(2026, 11, 17, 23, 59, 58).getTime())).toEqual({
       name: 'date',

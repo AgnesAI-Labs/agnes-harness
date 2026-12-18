@@ -142,27 +142,20 @@ export function limitNoteText(
   language?: string,
   plain?: boolean,
 ): string {
+  return withNoteLanguage(`${TITLE}\n${limitNoteBody(limits, notice, plain)}`, language)
+}
+
+/** The note's wording alone: no title and no language line. */
+function limitNoteBody(limits: TurnLimits, notice: LimitNotice, plain?: boolean): string {
   const all = describe(limits)
   if (plain && notice.level === 0)
-    return withNoteLanguage(
-      `${TITLE}\nThis turn has limits: ${all}. When one is reached the turn ends, and what is finished and checked by then is the result.`,
-      language,
-    )
+    return `This turn has limits: ${all}. When one is reached the turn ends, and what is finished and checked by then is the result.`
   if (plain && notice.level === 1)
-    return withNoteLanguage(
-      `${TITLE}\n${Math.round(LIMIT_THRESHOLDS[0] * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, LIMIT_THRESHOLDS[0])}.\nLimits for this turn: ${all}.`,
-      language,
-    )
+    return `${Math.round(LIMIT_THRESHOLDS[0] * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, LIMIT_THRESHOLDS[0])}.\nLimits for this turn: ${all}.`
   if (notice.level === 0)
-    return withNoteLanguage(
-      `${TITLE}\nThis turn has limits: ${all}. When one is reached the turn ends, and what is finished and checked by then is the result. Plan the work to fit, and do the core of the request first. Finishing early is expected: once the requested result works and its check passes, end the turn with your reply. A result that has never been run has not passed a check: run it once before ending. What is left of a limit is a ceiling, not a budget for extra confidence checks, broader test sweeps or refinements the request did not ask for.`,
-      language,
-    )
+    return `This turn has limits: ${all}. When one is reached the turn ends, and what is finished and checked by then is the result. Plan the work to fit, and do the core of the request first. Finishing early is expected: once the requested result works and its check passes, end the turn with your reply. A result that has never been run has not passed a check: run it once before ending. What is left of a limit is a ceiling, not a budget for extra confidence checks, broader test sweeps or refinements the request did not ask for.`
   const threshold = LIMIT_THRESHOLDS[notice.level - 1] as number
-  return withNoteLanguage(
-    `${TITLE}\n${Math.round(threshold * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, threshold)}. ${ADVICE[notice.level - 1]}\nLimits for this turn: ${all}.`,
-    language,
-  )
+  return `${Math.round(threshold * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, threshold)}. ${ADVICE[notice.level - 1]}\nLimits for this turn: ${all}.`
 }
 
 /**
@@ -190,6 +183,19 @@ export function turnLimitSection(
         : ''),
     delivery: 'live-note',
   }
+}
+
+/**
+ * Bench switch `minimal-harness-limits`: the limit note's wording on one line, without its title, for
+ * the `run` entry of the minimal-harness context message. It shares the threshold record with
+ * `turnLimitSection`, so the text changes exactly when that note would.
+ */
+export function turnLimitRule(s: SessionImpl, t: TurnMemory): string | undefined {
+  const limits = currentTurnLimits(s, t)
+  if (!limits.time && !limits.steps && !limits.credits) return undefined
+  const notice = dueLimitNotice(limits, s.d.clock(), notices.get(t) ?? notices.get(liveTurn(t)))
+  notices.set(t, notice)
+  return limitNoteBody(limits, notice).replace(/\n/g, ' ')
 }
 
 /** The measured time is stated to the nearest 10 s: precise enough to plan with, and not noisy. */

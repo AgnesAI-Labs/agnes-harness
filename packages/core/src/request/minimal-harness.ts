@@ -192,12 +192,16 @@ function limitText(ms: number): string {
   return seconds === 0 ? `${minutes} min` : `${minutes} min ${seconds} s`
 }
 
-/** The `run` entry: the mode and its rules, with the turn's time limit when it has one. */
-export function runEntry(run: { unattended: boolean; timeLimitMs?: number }): ContextEntry {
+/**
+ * The `run` entry: the mode and its rules, with the turn's time limit when it has one. `limits`
+ * (bench switch `minimal-harness-limits`) is one more rule: what the turn's limits are and how far
+ * along they are. Its text changes only when a threshold is crossed, so the entry is restated then.
+ */
+export function runEntry(run: { unattended: boolean; timeLimitMs?: number; limits?: string }): ContextEntry {
   const limit = run.timeLimitMs === undefined ? '' : `, limit ${limitText(run.timeLimitMs)}`
-  return run.unattended
-    ? { name: 'run', text: `unattended${limit}\n${RUN_UNATTENDED_RULES}` }
-    : { name: 'run', text: `interactive${limit}\n${RUN_INTERACTIVE_RULES}` }
+  const rules = run.unattended ? RUN_UNATTENDED_RULES : RUN_INTERACTIVE_RULES
+  const more = run.limits === undefined ? '' : `\n- ${run.limits}`
+  return { name: 'run', text: `${run.unattended ? 'unattended' : 'interactive'}${limit}\n${rules}${more}` }
 }
 
 /** The calendar date where the session runs. The time of day is never stated. */

@@ -124,7 +124,7 @@ import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
-import { turnLimitSection, turnTimeNote } from './turn-limits.js'
+import { turnLimitRule, turnLimitSection, turnTimeNote } from './turn-limits.js'
 import { unattendedNote } from './unattended-policy.js'
 import { closingRequest, prepareClosingRequest, settleClosing } from './wrap-up.js'
 
@@ -591,6 +591,11 @@ export async function prepareInferenceRequest(
   // `minimal-harness` states the limit once, on the run line of its context message.
   const minimalHarness = s.preset.tools.evalTweaks.includes('minimal-harness')
   const timeLimit = turnTimeLimit(t)
+  // `minimal-harness-limits`: the limits and how far along they are, as a rule under `run`.
+  const limitsRule =
+    minimalHarness && s.preset.tools.evalTweaks.includes('minimal-harness-limits')
+      ? turnLimitRule(s, t)
+      : undefined
   const turnTime =
     minimalHarness || s.preset.tools.evalTweaks.includes('no-turn-time-note')
       ? undefined
@@ -631,6 +636,7 @@ export async function prepareInferenceRequest(
             runEntry({
               unattended: isChildSession(s) || isUnattended(t),
               ...(timeLimit ? { timeLimitMs: timeLimit.timeLimitMs } : {}),
+              ...(limitsRule === undefined ? {} : { limits: limitsRule }),
             }),
           ],
         }

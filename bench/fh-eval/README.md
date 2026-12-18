@@ -22,6 +22,9 @@ the bench branch only and is not part of a release.
   system message, session state sent as `<harness kind="context">` messages ahead of the request
   and only when it changes, and five tools (`edit`, `read`, `shell`, `stop`, `write`) with
   background task results delivered when they end. No subagent tool.
+- `fh-mh-t`: `fh-mh` with the `minimal-harness-limits` switch: the `run` entry of the context message
+  also carries the turn's limits as a rule (the deadline, and that a result whose check passes ends
+  the turn), restated at 50%, 75% and 90% of the limit. Same wording as the limit notes of `fh-std`.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

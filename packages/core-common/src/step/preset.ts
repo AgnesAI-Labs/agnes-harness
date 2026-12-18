@@ -13,6 +13,7 @@ export type EvalTweak =
   | 'plain-turn-limits'
   | 'no-write-chunk-advice'
   | 'minimal-harness'
+  | 'minimal-harness-limits'
 
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is

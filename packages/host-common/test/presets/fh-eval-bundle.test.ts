@@ -30,6 +30,14 @@ describe('fh-eval bundle: fh-mh', () => {
     )
     expect(text.endsWith('\n')).toBe(false)
   })
+  it('fh-mh-t is fh-mh with the limits switch added and nothing else changed', () => {
+    const base = resolvePreset('fh-mh', { standard, ...presets }).view
+    const { view } = resolvePreset('fh-mh-t', { standard, ...presets })
+    expect(view.tools.evalTweaks).toEqual(['minimal-harness', 'minimal-harness-limits'])
+    expect({ ...view, name: base.name, tools: { ...view.tools, evalTweaks: base.tools.evalTweaks } }).toEqual(
+      base,
+    )
+  })
   it('leaves fh-std without the switch', () => {
     expect(resolvePreset('fh-std', { standard, ...presets }).view.tools.evalTweaks).toEqual([])
   })

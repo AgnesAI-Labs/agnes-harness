@@ -36,6 +36,10 @@ describe('merged preset production validation', () => {
     expect(
       resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harness'] } }).view.tools.evalTweaks,
     ).toEqual(['minimal-harness'])
+    expect(
+      resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harness', 'minimal-harness-limits'] } }).view
+        .tools.evalTweaks,
+    ).toEqual(['minimal-harness', 'minimal-harness-limits'])
     expect(() => resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harnes'] } })).toThrow(
       /E_PRESET_UNSUPPORTED/,
     )

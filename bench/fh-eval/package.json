@@ -230,6 +230,23 @@
                 "minimal-harness"
               ]
             }
+          },
+          "fh-mh-t": {
+            "name": "fh-mh-t",
+            "extends": "fh-mh",
+            "tools": {
+              "allow": [
+                "edit",
+                "read",
+                "shell",
+                "stop",
+                "write"
+              ],
+              "eval_tweaks": [
+                "minimal-harness",
+                "minimal-harness-limits"
+              ]
+            }
           }
         }
       }
