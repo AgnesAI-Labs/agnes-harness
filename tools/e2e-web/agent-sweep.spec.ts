@@ -178,6 +178,7 @@ test.describe('shipped agent acceptance', () => {
         const guide = page.getByTestId('first-run-guide')
         await page.getByTestId('first-run-demo').click()
         await page.getByTestId('first-run-next').click()
+        await expect(guide).toHaveAttribute('data-step', 'workspace', { timeout: 30_000 })
         await guide
           .getByRole('button', { name: 'Enter a folder if the picker is unavailable', exact: true })
           .click()

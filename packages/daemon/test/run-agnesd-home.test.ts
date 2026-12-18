@@ -16,6 +16,7 @@ it('carries an explicit home argument into the supervisor config over AGH_HOME',
   vi.stubEnv('AGH_HOME', join(temporary, 'environment-home'))
   const boundary = new Error('config captured')
   let captured: string | undefined
+  let bundleCount = 0
   try {
     await expect(
       runAgnesd(
@@ -23,12 +24,14 @@ it('carries an explicit home argument into the supervisor config over AGH_HOME',
         {
           startProduction: async (options) => {
             captured = options.config.home
+            bundleCount = Object.keys(options.profile.bundleCatalog ?? {}).length
             throw boundary
           },
         },
       ),
     ).rejects.toBe(boundary)
     expect(captured).toBe(await realpath(home))
+    expect(bundleCount).toBeGreaterThan(0)
   } finally {
     vi.unstubAllEnvs()
     rmSync(temporary, { recursive: true, force: true })

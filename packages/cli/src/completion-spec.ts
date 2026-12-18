@@ -118,6 +118,7 @@ const SPECIAL_VALUE_FLAGS = [
   '--agent',
   '--loop',
   '--model',
+  '--bundle',
   '--include',
   '--skip',
   '--tools',

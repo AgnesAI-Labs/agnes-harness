@@ -64,6 +64,8 @@ vi.mock('@agnes/extension-api', async (original) => {
       !(staleRange.on && range === '^5.0.0') && module.satisfiesApiRange(range, ...rest),
   }
 })
+const freshIds = DEFAULT_ENABLED_BUNDLED_PACKAGES.map(({ id }) => id).sort()
+const backfillDefaults = DEFAULT_ENABLED_BUNDLED_PACKAGES.filter((item) => !item.freshOnly)
 const roots: string[] = []
 afterEach(() => {
   payloads.clear()
@@ -179,20 +181,7 @@ it('installs release defaults and their primary entries offline once and preserv
       p.entry.state.enabled,
       !!p.entry.state.trusted,
     ]),
-  ).toEqual([
-    ['@agnes/browser', true, true],
-    ['@agnes/conversation-ui', true, true],
-    ['@agnes/deliverables-ui', true, true],
-    ['@agnes/document-reader', true, true],
-    ['@agnes/goal-ui', true, true],
-    ['@agnes/interaction-ui', true, true],
-    ['@agnes/mcp-helper', true, true],
-    ['@agnes/navigation-ui', true, true],
-    ['@agnes/plugin-helper', true, true],
-    ['@agnes/skill-helper', true, true],
-    ['@agnes/superagent', true, true],
-    ['@agnes/test-console', true, true],
-  ])
+  ).toEqual(freshIds.map((id) => [id, true, true]))
   const admin = createPackageAdminService({
     manager: s.manager,
     profileDirectory: () => s.profileDir,
@@ -290,19 +279,11 @@ it('installs release defaults and their primary entries offline once and preserv
   await initializeDefaultHelpers(s)
   expect(
     (await s.manager.inventory(s.profileDir)).packages.map((p) => [p.id, p.entry.state.enabled]),
-  ).toEqual([
-    ['@agnes/browser', true],
-    ['@agnes/conversation-ui', true],
-    ['@agnes/deliverables-ui', true],
-    ['@agnes/document-reader', true],
-    ['@agnes/goal-ui', true],
-    ['@agnes/interaction-ui', true],
-    ['@agnes/mcp-helper', false],
-    ['@agnes/navigation-ui', true],
-    ['@agnes/plugin-helper', true],
-    ['@agnes/superagent', false],
-    ['@agnes/test-console', false],
-  ])
+  ).toEqual(
+    freshIds
+      .filter((id) => id !== '@agnes/skill-helper')
+      .map((id) => [id, !['@agnes/mcp-helper', '@agnes/superagent', '@agnes/test-console'].includes(id)]),
+  )
   await s.manager.remove(s.profileDir, '@agnes/superagent')
   await initializeDefaultHelpers(s)
   expect((await s.manager.inventory(s.profileDir)).packages.some((p) => p.id === '@agnes/superagent')).toBe(
@@ -347,7 +328,7 @@ it.each([
     }
     await initializeDefaultHelpers(s)
     const packages = (await s.manager.inventory(s.profileDir)).packages
-    expect(packages).toHaveLength(restricted ? 4 : 11)
+    expect(packages).toHaveLength(restricted ? 4 : backfillDefaults.length)
     for (const id of [
       '@agnes/browser',
       '@agnes/conversation-ui',
@@ -581,20 +562,8 @@ it.each(['installed', 'disabled', 'removed', 'remove-crash', 'reinstalled'])(
 it('records completion without activation when all helpers are already installed', async () => {
   const s = setup()
   await s.initializePolicy()
-  for (const name of [
-    'browser',
-    'skill-helper',
-    'mcp-helper',
-    'plugin-helper',
-    'navigation-ui',
-    'conversation-ui',
-    'goal-ui',
-    'interaction-ui',
-    'deliverables-ui',
-    'document-reader',
-    'superagent',
-  ]) {
-    const source = parseSource(`file:./bundled-plugins/${name}`)
+  for (const helper of backfillDefaults) {
+    const source = parseSource(helper.ref)
     const preview = await s.manager.inspect(s.profileDir, source)
     await s.manager.install(s.profileDir, source, { expectedIntegrity: preview.integrity })
   }
@@ -656,7 +625,7 @@ it.each([1, 2, 3, 4])(
     )
     await initializeDefaultHelpers(s)
     const inventory = await s.manager.inventory(s.profileDir)
-    expect(inventory.packages).toHaveLength(version === 3 ? 11 : 10)
+    expect(inventory.packages).toHaveLength(backfillDefaults.length - (version === 3 ? 0 : 1))
     expect(inventory.packages.every((pkg) => pkg.trusted)).toBe(true)
     expect(inventory.packages.filter((pkg) => !pkg.enabled).map((pkg) => pkg.id)).toEqual(
       version === 3 ? [] : ['@agnes/skill-helper'],
@@ -701,7 +670,9 @@ it.each([1, 2, 3, 4])(
       phase: 'complete',
       offered: expect.arrayContaining(inventory.packages.map((pkg) => pkg.id)),
     })
-    expect(JSON.parse(readFileSync(file, 'utf8')).offered).toHaveLength(11)
+    expect(JSON.parse(readFileSync(file, 'utf8')).offered.sort()).toEqual(
+      backfillDefaults.map(({ id }) => id).sort(),
+    )
     await s.manager.setEnabled(s.profileDir, '@agnes/goal-ui', false)
     await s.manager.remove(s.profileDir, '@agnes/goal-ui')
     await s.manager.setEnabled(s.profileDir, '@agnes/interaction-ui', false)
@@ -794,9 +765,11 @@ it.each(DEFAULT_ENABLED_BUNDLED_PACKAGES)(
     payloads.set(helper.ref, { root: s.root, path: `release/${helper.name}` })
     const file = join(payload, 'package.json')
     const manifest = JSON.parse(readFileSync(file, 'utf8'))
-    const oldVersion = helper.freshOnly ? '0.1.0-alpha.0' : '0.1.0'
-    const nextVersion = helper.freshOnly ? oldVersion : '0.2.0'
-    const parentRange = helper.freshOnly ? oldVersion : '>=0.1.0 <1.0.0'
+    // The prerelease test fixture keeps its version; shipped helpers move to a newer release.
+    const prerelease = helper.id === '@agnes/test-console'
+    const oldVersion = prerelease ? '0.1.0-alpha.0' : '0.1.0'
+    const nextVersion = prerelease ? oldVersion : '0.2.0'
+    const parentRange = prerelease ? oldVersion : '>=0.1.0 <1.0.0'
     manifest.version = oldVersion
     writeFileSync(file, JSON.stringify(manifest))
     await initializeDefaultHelpers(s)

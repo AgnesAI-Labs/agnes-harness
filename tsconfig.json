@@ -132,6 +132,9 @@
       "path": "packages/loop-jev"
     },
     {
+      "path": "packages/fusion-x"
+    },
+    {
       "path": "packages/lexical-search"
     },
     {
@@ -319,6 +322,9 @@
     },
     {
       "path": "packages/loop-jev/tsconfig.test.json"
+    },
+    {
+      "path": "packages/fusion-x/tsconfig.test.json"
     },
     {
       "path": "packages/package-manager/bundled-plugins/conversation-ui/tsconfig.sources.json"

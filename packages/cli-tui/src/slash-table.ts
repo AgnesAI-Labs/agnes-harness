@@ -145,6 +145,12 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
     descriptionKey: 'commands.model',
     summaryKey: 'commands.modelSummary',
   },
+  {
+    name: '/fusion',
+    args: '[on|off|status|models [auto|<planner> <worker>]]',
+    descriptionKey: 'commands.fusion',
+    summaryKey: 'commands.fusionSummary',
+  },
   { name: '/provider', descriptionKey: 'commands.provider', summaryKey: 'commands.providerSummary' },
   { name: '/yolo', args: '[on|off]', descriptionKey: 'commands.yolo', summaryKey: 'commands.yoloSummary' },
   {
