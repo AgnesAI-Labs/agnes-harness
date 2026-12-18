@@ -206,10 +206,13 @@ export async function probe(main, name, approved, preinstalled) {
     if (name.endsWith('observed')) file.on('error', listener)
     const closed = new Promise((resolve) => file.once('close', resolve))
     writeFileSync('opening', '')
+    const started = performance.now()
     const results = await Promise.all(
-      Array.from({ length: name.includes('concurrent') ? 12 : 1 }, () => reject(file)),
+      Array.from({ length: name.includes('concurrent') ? 12 : 1 }, () => invoke(stdout, file)),
     )
-    const elapsed = Math.max(...results)
+    const elapsed = performance.now() - started
+    for (const code of results) assert.equal(code, 1)
+    writeFileSync('returned', String(elapsed))
     assert.ok(file.pending && elapsed >= 215 && elapsed < 430, String(elapsed))
     await closed
     assert.equal(file.errored.code, 'ENOENT')
