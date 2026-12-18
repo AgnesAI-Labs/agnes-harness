@@ -159,9 +159,13 @@ export function createJudge(deps: {
                     attempt + 1 < targets.length &&
                     outcome.retryAfterMs !== undefined
                   ) {
-                    const wait = outcome.retryAfterMs
-                    if (!Number.isFinite(wait) || wait < 0 || wait >= end - deps.now()) return fail('timeout')
-                    await delay(Math.ceil(wait), undefined, { signal: whole.signal })
+                    let wait = outcome.retryAfterMs
+                    const retryAt = deps.now() + wait
+                    if (!Number.isFinite(wait) || wait < 0 || retryAt >= end) return fail('timeout')
+                    do {
+                      await delay(Math.ceil(wait), undefined, { signal: whole.signal })
+                      wait = retryAt - deps.now()
+                    } while (wait > 0)
                   }
                   complete = false
                   break
