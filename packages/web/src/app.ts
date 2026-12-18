@@ -1894,19 +1894,21 @@ async function selectPermission(mode: PermissionMode): Promise<boolean> {
     ) ?? (permissionMode === 'view' ? 'read-only' : 'workspace-write')
   // Skipping approvals never widens a read-only session.
   const requestedYolo = yoloEnabled(mode) && level !== 'read-only'
+  const current = () =>
+    sessionBinding.isCurrent(epoch, session) &&
+    !sessionPending &&
+    connectionEpoch === permissionConnectionEpoch
   permissionChangePending = true
   renderControls()
   try {
     const applied = await session.setYolo(requestedYolo)
-    const actual = await session.projectUI(undefined, { surface: 'web' })
-    if (
-      !sessionBinding.isCurrent(epoch, session) ||
-      sessionPending ||
-      connectionEpoch !== permissionConnectionEpoch
-    )
-      return false
+    if (!current()) return false
+    // The switch is durable even if reading back the new permission fails.
     permissionSelectionSeq = applied.effectiveFromSeq
     initialPermissionPending = undefined
+    sessionYoloEnabled = undefined
+    const actual = await session.projectUI(undefined, { surface: 'web' })
+    if (!current() || (actual.yolo !== undefined && actual.upto < permissionSelectionSeq)) return false
     sessionYoloEnabled = actual.yolo ?? (requestedYolo || level === 'full-access')
     permissionMode = openSessionMode(level, sessionYoloEnabled, permissionMode)
     if (permissionMode !== mode) {

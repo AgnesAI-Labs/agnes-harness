@@ -302,7 +302,6 @@ it('children inherit the full-access chooser and lose stale admissions when the 
       alive() {},
     })
     const spec = {
-      key: 'signature',
       purpose: 'business.confirm',
       subject: { revision: 0 },
       prompt: 'Sign?',
@@ -310,12 +309,23 @@ it('children inherit the full-access chooser and lose stale admissions when the 
       presentation: { en: { title: 'Sign', fields: [], responseValue: 'I confirm.' } },
       responseSchema: { type: 'string', enum: ['I confirm.'] },
     }
-    const decision = await port.request(spec)
-    expect((await port.get(decision)).result).toMatchObject({
-      code: 'full-access',
-      answeredBy: { id: principal.id },
-    })
-    const admission = await port.admit!(decision)
+    const sign = async (key: string) => {
+      const decision = await port.request({ ...spec, key })
+      const pending = await port.get(decision)
+      expect(pending.result).toBeNull()
+      await child.decisions.answer(
+        {
+          handle: decision,
+          revision: pending.revision,
+          commandId: key,
+          response: { option: 'allowed-once', value: 'I confirm.' },
+        },
+        { actor: principal, category: 'human', authorize() {} },
+      )
+      expect((await port.get(decision)).result).toMatchObject({ answeredBy: principal })
+      return port.admit!(decision)
+    }
+    const admission = await sign('signature')
     await invalidatesProjection([child], () => parent.setYolo(false, actor), false)
     expect(child.yolo).toBe(false)
     expect(child.permissionContext.policy).not.toBe('full-access')
@@ -324,8 +334,7 @@ it('children inherit the full-access chooser and lose stale admissions when the 
     expect(child.permissionContext.policy).not.toBe('full-access')
     await invalidatesProjection([child], () => parent.setYolo(true, principal), true)
     expect(() => admission.assertActive()).toThrow('AUTHORITY_REVOKED')
-    const fresh = await port.request({ ...spec, key: 'fresh' })
-    const active = await port.admit!(fresh)
+    const active = await sign('fresh')
     await invalidatesProjection([child], () => parent.close(), false)
     expect(() => active.assertActive()).toThrow()
     expect(child.permissionContext.policy).not.toBe('full-access')

@@ -18,7 +18,11 @@ import type { ProcessServices } from './process-services.js'
 import type { WorkspacePosture } from './workspace-windows-acl.js'
 
 /** Where a session's preset came from: its recipe chain and the permission overlay merged after it. */
-export type PresetOrigin = Readonly<{ chain: readonly string[]; permission?: Permission }>
+export type PresetOrigin = Readonly<{
+  chain: readonly string[]
+  permission?: Permission
+  ordinaryFullAccess?: boolean
+}>
 
 /**
  * Preset documents this Host trusts as shipped: provided by a builtin package and not changed by a
@@ -90,6 +94,8 @@ export function verifySessionRecord(input: {
   key: string
   execution: SandboxExecutionRecord
   hasHistory: boolean
+  permission?: Permission
+  previousFullAccessHash?: string
   windows?: Readonly<{
     staticConfig: SandboxStaticConfig
     origin?: PresetOrigin
@@ -100,7 +106,13 @@ export function verifySessionRecord(input: {
 }): SessionExecutionGeneration | undefined {
   const { windows } = input
   if (!windows) {
-    input.store.verify(input.key, input.execution, input.hasHistory)
+    input.store.verify(
+      input.key,
+      input.execution,
+      input.hasHistory,
+      input.permission,
+      input.previousFullAccessHash,
+    )
     return undefined
   }
   return input.store.verifyWindowsExecution(
@@ -131,6 +143,7 @@ export function sessionRecordVerifier(input: {
   providerId: string
   ownerKey: string
   permission?: Permission
+  ordinaryFullAccess?: boolean
   workspaceId: string
   implementation: SandboxExecutionRecord['implementation']
   requestedLevel: SandboxStaticConfig['level']
@@ -199,6 +212,16 @@ export function sessionRecordVerifier(input: {
       key,
       execution,
       hasHistory: history !== undefined && !inheritedStart,
+      // Memory used to raise this exact local configuration from L0 to L1.
+      ...(input.ordinaryFullAccess &&
+      key === input.ownerKey &&
+      recorded === 'full-access' &&
+      input.permission === recorded
+        ? {
+            permission: input.permission,
+            previousFullAccessHash: sandboxStaticConfigHash({ ...plan.staticConfig, level: 'L1' }),
+          }
+        : {}),
       ...(input.windows
         ? {
             windows: {

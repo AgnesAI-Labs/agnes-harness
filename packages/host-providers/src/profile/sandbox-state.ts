@@ -132,7 +132,13 @@ export class SessionSandboxStore {
       ...(rootIdentity ? { rootIdentity } : {}),
     })
   }
-  verify(key: string, execution: SandboxExecutionRecord, hasHistory: boolean): void {
+  verify(
+    key: string,
+    execution: SandboxExecutionRecord,
+    hasHistory: boolean,
+    permission?: string,
+    previousFullAccessHash?: string,
+  ): void {
     const file = this.file(key)
     const expected = { version: 1, sessionKey: key, execution }
     const read = (): unknown => {
@@ -145,7 +151,38 @@ export class SessionSandboxStore {
     }
     const existing = read()
     if (existing !== undefined) {
-      if (!isDeepStrictEqual(existing, expected)) throw refusal()
+      if (isDeepStrictEqual(existing, expected)) return
+      // Only the optional memory probe may have changed. Match every other saved fact,
+      // including workspace, provider version, path policy and platform, before replacing it.
+      if (
+        !hasHistory ||
+        permission !== 'full-access' ||
+        !previousFullAccessHash ||
+        execution.provider !== 'local' ||
+        (execution.target !== 'darwin' && execution.target !== 'linux') ||
+        execution.backend !== 'none' ||
+        execution.probeState !== 'unprobed' ||
+        !isDeepStrictEqual(execution.enforcement, { level: 'partial', scope: ['file'] })
+      )
+        throw refusal()
+      const previous = { ...execution, staticConfigHash: previousFullAccessHash }
+      const ready = {
+        ...previous,
+        backend: 'l1',
+        probeState: 'ready',
+        enforcement: { level: 'full', scope: ['file', 'network', 'process'] },
+      }
+      const unavailable = {
+        ...previous,
+        probeState: execution.implementation === 'implemented' ? 'failed' : 'unprobed',
+      }
+      if (
+        !isDeepStrictEqual(existing, { ...expected, execution: ready }) &&
+        !isDeepStrictEqual(existing, { ...expected, execution: unavailable })
+      )
+        throw refusal()
+      publishFileDurablySync(file, JSON.stringify(expected), { replace: true })
+      if (!isDeepStrictEqual(read(), expected)) throw refusal()
       return
     }
     if (hasHistory && !canAdoptHistory(execution)) throw refusal()

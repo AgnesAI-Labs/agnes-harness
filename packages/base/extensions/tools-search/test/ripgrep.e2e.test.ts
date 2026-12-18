@@ -67,6 +67,17 @@ describe('bundled ripgrep', () => {
         }
       }
 
+      await mkdir(join(cwd, 'src', 'tables'))
+      await writeFile(join(cwd, 'src', 'tables', 'schema.sql'), 'business')
+      const business = { ...ctx, fs: { ...ctx.fs, maySearch: (p: string) => !p.includes('/secrets/') } }
+      for (const [tool, pattern] of [
+        [ripgrepFindTool, '**/*.sql'],
+        [ripgrepGrepTool, 'business'],
+      ] as const) {
+        const hit = await tool.execute({ pattern }, business)
+        expect(JSON.stringify(hit)).toContain('src/tables/schema.sql')
+      }
+
       // A backend can hand back an oversized listing even when individual matches are bounded.
       // Both the row spill and the ordinary output-guard path must refuse unreadable artifacts.
       // An equivalent cwd spelling must still identify the root directory, as on Windows.

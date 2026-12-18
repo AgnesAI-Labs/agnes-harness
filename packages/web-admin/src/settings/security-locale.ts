@@ -10,7 +10,7 @@ export const securityUxCatalog: LocaleCatalog = {
     'workspace-writeHelp': 'Can change files in the workspace. Asks you before running commands.',
     'full-access': 'Full access',
     'full-accessHelp':
-      'All actions are allowed automatically, including business sign-offs recorded as “Auto-confirmed under full access” with your identity. Questions that need your answer still ask.',
+      'Ordinary tool actions are allowed automatically. Review bulk deletions each time. You must sign business requests yourself. Some actions cannot be undone.',
     recommended: 'Recommended',
     noCommands: 'No commands',
     notIsolated: 'Commands not isolated',
@@ -18,7 +18,7 @@ export const securityUxCatalog: LocaleCatalog = {
     saving: 'Saving…',
     fullConfirm: 'Switch new sessions to full access?',
     fullConfirmBody:
-      'In new sessions, all actions, including business sign-offs, are allowed automatically and attributed to you. Questions still ask for your answer. Sessions in progress are not affected.',
+      'In new sessions, ordinary tool actions are allowed automatically. Review bulk deletions each time. You must sign business requests yourself. Some actions cannot be undone. Sessions in progress are not affected.',
     fullConfirmAction: 'Switch to full access',
     keepCurrent: 'Keep current level',
     lockedReadOnly:
@@ -71,8 +71,7 @@ export const securityUxCatalog: LocaleCatalog = {
     'workspace-write': '可修改工作区',
     'workspace-writeHelp': '可以改工作区里的文件。运行命令前先问你。',
     'full-access': '完全访问',
-    'full-accessHelp':
-      '所有操作自动允许，包括业务签署（以你的身份记录为“完全访问下自动确认”）；需要你回答的问题仍会询问。',
+    'full-accessHelp': '普通工具操作自动允许。批量删除需逐次确认。业务签署需本人确认。部分操作无法撤销。',
     recommended: '推荐',
     noCommands: '不运行命令',
     notIsolated: '不隔离命令',
@@ -80,7 +79,7 @@ export const securityUxCatalog: LocaleCatalog = {
     saving: '正在保存…',
     fullConfirm: '新会话改为完全访问？',
     fullConfirmBody:
-      '新建的会话里，所有操作及业务签署均自动允许，并保留你的身份记录；需要你回答的问题仍会询问。正在进行的会话不受影响。',
+      '新建会话中，普通工具操作自动允许。批量删除需逐次确认。业务签署需本人确认。部分操作无法撤销。正在进行的会话不受影响。',
     fullConfirmAction: '改为完全访问',
     keepCurrent: '保持当前档',
     lockedReadOnly: '这是只读配置，默认权限不能在这里修改。当前值仍照常生效。',

@@ -151,6 +151,7 @@ async function assembleWithSandbox(opts: {
   memory?: boolean
   /** The base recipe's tool policy; `full-access` is what the explicit permission overlay selects. */
   toolPolicy?: string
+  ordinaryFullAccess?: boolean
   /** Every OS boundary probe fails, as in a container without bubblewrap. */
   osBoundaryUnavailable?: boolean
 }): Promise<Fixture> {
@@ -363,7 +364,15 @@ async function assembleWithSandbox(opts: {
   )
   const table = new SessionWorkspaceRuntimeTable()
   try {
-    const runtime = await table.open(binding, () => a.openWorkspaceRuntime(binding))
+    const runtime = await table.open(binding, () =>
+      opts.ordinaryFullAccess
+        ? a.openWorkspaceRuntime(binding, undefined, undefined, undefined, {
+            chain: [],
+            permission: 'full-access',
+            ordinaryFullAccess: true,
+          })
+        : a.openWorkspaceRuntime(binding),
+    )
     if (!runtime.seam || !runtime.fencedFs) throw new Error('bound workspace runtime is incomplete')
     a.rollback.push('test-workspace-runtime', () => table.closeAll())
     return {
@@ -681,31 +690,40 @@ describe('no backend: process creation default-denies, and the marker proves not
   })
 })
 
-describe('memory under an unavailable OS boundary', () => {
+describe('memory and the OS boundary', () => {
   const fullAccess = { toolPolicy: 'full-access', sandboxPreset: { level: 'L0', on_unavailable: 'allow' } }
   const printMarker = (marker: string) =>
     process.platform === 'win32'
       ? `[System.IO.File]::WriteAllText('${marker.replaceAll("'", "''")}', 'x')`
       : `printf x > "${marker}"`
 
-  it('explicit full-access keeps memory installed and runs commands unconfined', async () => {
-    const f = await assembleWithSandbox({ ...fullAccess, memory: true, osBoundaryUnavailable: true })
-    try {
-      const marker = join(f.workspace, 'marker-full-access.txt')
-      const out = await f.seam.exec([SHELL_SENTINEL, printMarker(marker)], { cwd: f.workspace })
-      expect(out.code).toBe(0)
-      expect(existsSync(marker)).toBe(true)
-      expect(f.seam.enforcement()).toEqual({ level: 'partial', scope: ['file'] })
-      expect(f.a.providers.catalog().some((entry) => entry.kind === 'memory')).toBe(true)
-    } finally {
-      await f.a.rollback.unwind()
-    }
-  })
+  it.each([true, false])(
+    'full-access with memory runs unconfined (ordinary selection %s)',
+    async (ordinaryFullAccess) => {
+      const f = await assembleWithSandbox({
+        ...fullAccess,
+        memory: true,
+        ordinaryFullAccess,
+        osBoundaryUnavailable: !ordinaryFullAccess,
+      })
+      try {
+        const marker = join(f.workspace, 'marker-full-access.txt')
+        const out = await f.seam.exec([SHELL_SENTINEL, printMarker(marker)], { cwd: f.workspace })
+        expect(out.code).toBe(0)
+        expect(existsSync(marker)).toBe(true)
+        expect(f.seam.enforcement()).toEqual({ level: 'partial', scope: ['file'] })
+        expect(f.a.providers.catalog().some((entry) => entry.kind === 'memory')).toBe(true)
+      } finally {
+        await f.a.rollback.unwind()
+      }
+    },
+  )
 
   it('a deployment that requires the sandbox still refuses explicit full-access', async () => {
     const err = await assembleWithSandbox({
       toolPolicy: 'full-access',
       sandboxPreset: { level: 'L0', on_unavailable: 'allow', required: true },
+      ordinaryFullAccess: true,
       memory: true,
       osBoundaryUnavailable: true,
     }).catch((e: unknown) => e)
@@ -770,7 +788,7 @@ actualSeatbelt(
 )
 
 actualSeatbelt(
-  'explicit full-access still denies the memory tree where Seatbelt can enforce it',
+  'a fixed full-access recipe without an ordinary selection retains Seatbelt for memory',
   async () => {
     const f = await assembleWithSandbox({
       toolPolicy: 'full-access',

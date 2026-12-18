@@ -428,6 +428,9 @@ export interface ToolContext {
     create?(path: string, data: Bytes): Promise<{ size: number; sha256: string }>
     list(path: string): Promise<FsEntry[]>
     stat(path: string): Promise<FsStat>
+    /** Lexical filter only. Pass listed only for a name just returned by fs.list on its parent.
+     * Actual stat, list and read independently enforce the canonical path policy. */
+    maySearch?(path: string, listed?: boolean): boolean
     /** Revision of a snapshot-backed read, when the filesystem supplies one. */
     resolveResource?(path: string): Promise<string | undefined>
     revision?(path: string): Promise<string | undefined>

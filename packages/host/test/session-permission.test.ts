@@ -188,6 +188,7 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
   it('refuses to reopen a stored session under another level instead of ignoring the request', async () => {
     const { host, dataDir, options } = await open()
     const session = await host.createSession({ cwd: dataDir, preset: 'ptc', permission: 'full-access' })
+    expect(session.commandSandboxPolicy?.()).toMatchObject({ network: 'allow', allowsUnconfined: true })
     const key = session.key
     await session.close()
     await host.close()
@@ -199,6 +200,12 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
     for (const permission of ['full-access', 'default'] as const) {
       const again = await second.createSession({ key, cwd: dataDir, permission })
       expect(again.preset.permission).toBe('full-access')
+      expect(again.commandSandboxPolicy?.()).toMatchObject({ network: 'allow', allowsUnconfined: true })
+      await again.d.workspaceInvocation!.run(async (view) => {
+        for (const name of ['tables', 'audit', 'sessions.db', 'secrets', '.git', '.agh/secrets'])
+          expect(view.fs().maySearch?.(name), name).toBe(false)
+        expect(view.fs().maySearch?.('src/tables/schema.sql')).toBe(true)
+      })
       await again.close()
     }
     await second.close()
@@ -348,13 +355,8 @@ it('a live full-access choice governs a fixed application recipe and restores it
       presentation: { en: { title: 'Sign', fields: [], responseValue: 'I confirm.' } },
       responseSchema: { type: 'string', enum: ['I confirm.'] },
     })
-    expect((await port.get(handle)).result).toMatchObject({
-      code: 'full-access',
-      answeredBy: { id: chooser.id, attrs: { confirmationMode: 'auto-confirmed under full access' } },
-      response: { value: 'I confirm.' },
-    })
-    const admission = await port.admit!(handle)
-    await admission.verify()
+    expect((await port.get(handle)).result).toBeNull()
+    await expect(port.admit!(handle)).rejects.toThrow('NOT_CONSUMABLE')
   } finally {
     await session.close()
     await host.close()
@@ -363,6 +365,8 @@ it('a live full-access choice governs a fixed application recipe and restores it
   try {
     const reopened = await next.createSession({ key, cwd: dataDir })
     expect(reopened.permissionContext).toMatchObject({ policy: 'full-access', actor: chooser })
+    const signature = (await reopened.decisions.list()).find((item) => item.request.spec.key === 'signature')
+    expect(signature?.result).toBeNull()
     await reopened.setYolo(false, chooser)
     expect(reopened.permissionContext.policy).not.toBe('full-access')
     await reopened.close()
@@ -386,6 +390,7 @@ it.each(['read-only', 'workspace-write'] as const)(
         resumePermission: 'scope-compatibility-check',
       })
       expect(scoped.permissionContext.policy).toBe(permission)
+      expect(scoped.commandSandboxPolicy?.()?.network).toBe('deny')
       await scoped.close()
     } finally {
       await host.close()

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { closeSync, fstatSync, readSync } from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { commandPath, openCanonicalFileSync } from '@agnes/system-node'
 
@@ -74,6 +74,20 @@ function pointerTarget(path: string): string {
     return match[1]
   } finally {
     closeSync(fd)
+  }
+}
+
+async function repositoryRoot(root: string): Promise<string | undefined> {
+  for (;;) {
+    try {
+      await lstat(join(root, '.git'))
+      return root
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    const parent = dirname(root)
+    if (parent === root) return undefined
+    root = parent
   }
 }
 
@@ -224,17 +238,14 @@ async function statusOverrides(
 }
 
 /** Workbench-only metadata operation. Repository files remain outside document-read authority. */
-export async function readGitStatus(root: string): Promise<GitStatus> {
+export async function readGitStatus(workspace: string): Promise<GitStatus> {
   const unavailable = (): GitStatus => ({ marks: new Map(), status: 'unavailable' })
   try {
-    await lstat(join(root, '.git'))
-  } catch (error) {
-    return {
-      marks: new Map(),
-      status: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'not-repository' : 'unavailable',
-    }
-  }
-  try {
+    const root = await repositoryRoot(workspace)
+    if (!root) return { marks: new Map(), status: 'not-repository' }
+    const parts = relative(root, workspace).split(sep)
+    if (parts.some((part) => part.toLowerCase() === '.git')) return unavailable()
+    const prefix = root === workspace ? '' : `${parts.join('/')}/`
     const gitdir = await gitDirectory(root)
     const deadline = performance.now() + GIT_TIMEOUT_MS
     const drivers = await statusOverrides(root, gitdir, deadline)
@@ -244,11 +255,26 @@ export async function readGitStatus(root: string): Promise<GitStatus> {
     const bytes = await gitRead(
       root,
       gitdir,
-      [...drivers.args, 'status', '--porcelain=v1', '-z', '--ignore-submodules=all', '--untracked-files=all'],
+      [
+        ...drivers.args,
+        'status',
+        '--porcelain=v1',
+        '-z',
+        '--ignore-submodules=all',
+        '--untracked-files=all',
+        '--',
+        ...(prefix ? [`:(top,literal)${prefix}`] : []),
+      ],
       deadline,
       MAX_GIT_BYTES - drivers.bytes,
     )
-    return bytes ? { marks: parseGitPorcelain(bytes), status: 'available' } : unavailable()
+    if (!bytes || (await repositoryRoot(workspace)) !== root || (await gitDirectory(root)) !== gitdir)
+      return unavailable()
+    const marks = parseGitPorcelain(bytes)
+    if (!prefix) return { marks, status: 'available' }
+    const scoped = new Map<string, GitMark>()
+    for (const [path, mark] of marks) if (path.startsWith(prefix)) scoped.set(path.slice(prefix.length), mark)
+    return { marks: scoped, status: 'available' }
   } catch {
     return unavailable()
   }

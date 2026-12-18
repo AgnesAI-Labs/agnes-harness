@@ -288,6 +288,14 @@ function invocationView(source: WorkspaceInvocationSource, scope: InvocationScop
     ...(source.fs.rm
       ? { rm: (path: string, opts?: { recursive?: boolean }) => scope.track(() => source.fs.rm!(path, opts)) }
       : {}),
+    ...(source.fs.maySearch
+      ? {
+          maySearch: (path: string, listed?: boolean) => {
+            scope.assertOpen()
+            return source.fs.maySearch!(path, listed)
+          },
+        }
+      : {}),
     ...(source.fs.resolveResource
       ? { resolveResource: (path: string) => scope.track(() => source.fs.resolveResource!(path)) }
       : {}),
