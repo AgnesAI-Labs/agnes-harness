@@ -201,6 +201,11 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
       const again = await second.createSession({ key, cwd: dataDir, permission })
       expect(again.preset.permission).toBe('full-access')
       expect(again.commandSandboxPolicy?.()).toMatchObject({ network: 'allow', allowsUnconfined: true })
+      await again.d.workspaceInvocation!.run(async (view) => {
+        for (const name of ['tables', 'audit', 'sessions.db', 'secrets', '.git', '.agh/secrets'])
+          expect(view.fs().maySearch?.(name), name).toBe(false)
+        expect(view.fs().maySearch?.('src/tables/schema.sql')).toBe(true)
+      })
       await again.close()
     }
     await second.close()

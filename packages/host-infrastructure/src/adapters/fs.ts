@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { decideFsPath, FS_DENIED, type FsPolicy, WorkspaceOpenRefusal } from '@agnes/core'
 import type { FsEntry, FsStat } from '@agnes/extension-api'
 import { sessionHasFullFileAccess } from '@agnes/host-common/session-file-access'
@@ -44,6 +44,7 @@ export type FencedFs = HostFs & {
   /** Check the same target, parent and descendant policy enforced by rm. */
   authorizeRemove?(path: string, opts?: { recursive?: boolean }): Promise<void>
   preflight(path: string, mode: 'read' | 'write'): Promise<void>
+  maySearch?(path: string, listed?: boolean): boolean
   /** See `FsOps.isConfigPath`; never throws. */
   isConfigPath(path: string): Promise<boolean>
   resolveInside(path: string): Promise<string>
@@ -215,6 +216,15 @@ export function createFs(
 
   // A read that matched no rule may still land inside a Skill directory. A root that is the
   // workspace or above it is ignored: it would turn the overlay into a way around the policy.
+  // Share the same scope test for canonical reads and the lexical search precheck.
+  function skillContains(root: string, target: string, { policy, caseSensitive }: FsBinding): boolean {
+    const scope = overlay(root)
+    return (
+      decideFsPath(scope, policy.workspaceRoot, { caseSensitive }).effect !== 'allow' &&
+      decideFsPath(scope, target, { caseSensitive }).effect === 'allow'
+    )
+  }
+
   async function authorizeRead(p: string): Promise<{ real: string; named: string }> {
     if (!readRoots) return authorize(p)
     usable(p)
@@ -239,15 +249,13 @@ export function createFs(
       const { real, named } = resolved ?? (await canonicalNames(io, abs, p))
       checkBinding(p, real)
       if (decideFsPath(policy, real, { caseSensitive }).reason !== 'no-match') throw err
-      const inside = (outer: string, inner: string): boolean =>
-        decideFsPath(overlay(outer), inner, { caseSensitive }).effect === 'allow'
       // Each root is canonicalized the way the path was, so both are compared in one spelling; a
       // root that cannot be canonicalized opens nothing.
       const roots = await Promise.all(
         readRoots().map((root) => canonicalize(io, resolve(root)).catch(() => undefined)),
       )
       const open = roots.some(
-        (root) => root !== undefined && !inside(root, policy.workspaceRoot) && inside(root, real),
+        (root) => root !== undefined && skillContains(root, real, { policy, caseSensitive }),
       )
       if (!open) throw err
       return { real, named }
@@ -304,6 +312,27 @@ export function createFs(
     },
     async authorizeRemove(path, opts) {
       await authorizeRemoval(path, opts)
+    },
+    maySearch(path, listed) {
+      const { policy, caseSensitive } = binding()
+      const target = resolve(policy.workspaceRoot, path)
+      // A deployment can use its own data directory as the workspace. In that case
+      // the data-dir deny is absent, but the data-secrets rule still identifies it.
+      const secrets = policy.rules.find((rule) => rule.source === 'data-secrets')
+      if (secrets) {
+        const part = relative(dirname(secrets.path), target).split(sep)[0] ?? ''
+        if (['tables', 'audit', 'sessions.db', 'secrets'].includes(caseSensitive ? part : part.toLowerCase()))
+          return false
+      }
+      const decision = decideFsPath(policy, target, { caseSensitive })
+      if (decision.effect === 'allow') return true
+      if (decision.reason !== 'no-match') return false
+      if (sessionHasFullFileAccess(fs)) return true
+      if (!readRoots) return false
+      // A directory listing already checked its live Skill grant. Filter explicit denials
+      // above, without resolving all installed Skills again for each name in that listing.
+      if (listed) return true
+      return readRoots().some((root) => skillContains(resolve(root), target, { policy, caseSensitive }))
     },
     async preflight(path, mode) {
       if (mode === 'read') await authorizeRead(path)
