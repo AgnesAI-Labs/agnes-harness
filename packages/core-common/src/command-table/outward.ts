@@ -13,7 +13,7 @@ import {
   valuesOf,
   written,
 } from './arguments.js'
-import { destructiveWords, type SegmentSyntax } from './destructive.js'
+import { destructiveWords, removal, type SegmentSyntax } from './destructive.js'
 import { looseSegments } from './hard-block.js'
 import { splitShellCommand } from './split.js'
 
@@ -673,6 +673,7 @@ function scanText(
   const views = syntax
     ? looseSegments(text, true, { syntax })
     : (splitShellCommand(text) ?? [...looseSegments(text, true), ...looseSegments(text, false)])
+  let removed = false
   for (const words of views) {
     const segment = syntax?.get(words)
     if (segment) {
@@ -681,6 +682,15 @@ function scanText(
     }
     const found = scanWords(words, depth, walk, segment)
     if (found !== undefined) return found
+    // Two single-file removals in a chain share one tool call. Count only the first
+    // parse of the command, never its alternate Windows or substitution views.
+    if (segment?.primary) {
+      const action = removal(commandWords(words))
+      if (action && !action.preview) {
+        if (removed) return action.name
+        removed = true
+      }
+    }
   }
   return undefined
 }

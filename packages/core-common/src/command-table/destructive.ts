@@ -5,6 +5,7 @@ export type SegmentSyntax = {
   glob: boolean
   lists: ReadonlySet<string> | undefined
   windows: boolean
+  primary: boolean
   bulk?: boolean
   powershell?: boolean
 }
@@ -97,7 +98,7 @@ export function destructiveWords(words: readonly string[], syntax?: SegmentSynta
       (syntax?.powershell && name === 'rm' && !/[\\/]|\.(?:exe|cmd|com)$/i.test(words[0] ?? '')) ||
       dos ||
       options.some((word) => /^-(?:path|force)$/i.test(word))) &&
-    paths.some((word) => /[*?]|\[[^\]]+\]/.test(word))
+    paths.some((word) => /[*?]|\[[^\]]+\]/.test(word) || (syntax?.glob && word.includes('{')))
   )
     return name
   return

@@ -132,7 +132,7 @@ A short list of shell commands is refused in every permission mode, with no appr
 
 The checks follow common launchers such as `sudo`, `env`, `time` and `xargs`. They examine each step of chains and pipelines and up to three levels of explicit shell commands, including PowerShell and cmd. Unrecognized syntax alone does not trigger a hard block. These checks use the submitted text and can miss dynamic operations.
 
-Under full access, detected bulk deletions require **Allow once** or **Reject** for each call. The check covers multiple targets, recursive and wildcard removal, pipelines and batch deletion via `find` or `xargs`. It cannot detect arbitrary scripts. Git uses the current environment and credentials. Push, hard reset and clean can have irreversible effects. Git itself does not trigger this check. A removal chained with Git still does. Hard blocks take precedence.
+Under full access, detected bulk deletions require **Allow once** or **Reject** for each call. The check covers multiple targets, chained removals, simple Bash or Zsh brace lists and ranges, recursive and wildcard removal, pipelines and batch deletion via `find` or `xargs`. It cannot detect arbitrary scripts. Git uses the current environment and credentials. Push, hard reset and clean can have irreversible effects. Git itself does not trigger this check. A removal chained with Git still does. Hard blocks take precedence.
 
 <a id="outward-checkpoint"></a>
 

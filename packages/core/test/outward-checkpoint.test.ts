@@ -519,6 +519,8 @@ describe('outward checkpoint', () => {
     ['git push', true],
     ['rm -rf build', false],
     ['git status && rm one two', false],
+    ['rm logs/{first,second}.tmp', false],
+    ['rm one.tmp && rm two.tmp', false],
     ['Remove-Item -Recurse out', true],
   ] as const)(
     'requires a fresh personal approval for each %s under full access',

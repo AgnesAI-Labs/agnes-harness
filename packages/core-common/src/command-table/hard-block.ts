@@ -177,7 +177,7 @@ export function looseSegments(
     endWord()
     if (words.length > 0) {
       segments.push(words)
-      inspection?.syntax?.set(words, { piped, glob, lists, windows })
+      inspection?.syntax?.set(words, { piped, glob, lists, windows, primary: honourQuotes && !windows })
     }
     words = []
     piped = pipe
@@ -246,6 +246,21 @@ export function looseSegments(
     }
     if (ch === '*' || ch === '?' || ch === '[') glob = true
     if (inspection?.syntax) {
+      // Unquoted brace lists and ranges expand to multiple paths in Bash and Zsh.
+      // Keep them on the same argument, separate from command blocks and ${variables}.
+      if (ch === '{' && text[i - 1] !== '$') {
+        const group =
+          /^\{(?:[\p{L}\d./_-]*(?:,[\p{L}\d./_-]*)+|(?:-?\d+\.\.-?\d+|[a-zA-Z]\.\.[a-zA-Z])(?:\.\.-?\d+)?)\}/u.exec(
+            text.slice(i),
+          )?.[0]
+        if (group) {
+          glob = true
+          word += group
+          has = true
+          i += group.length - 1
+          continue
+        }
+      }
       // Keep descriptor duplication together so the next target belongs to the same command.
       if (ch === '&' && /^\d*[<>]$/.test(word) && /[\d-]/.test(text[i + 1] ?? '')) {
         word += ch
