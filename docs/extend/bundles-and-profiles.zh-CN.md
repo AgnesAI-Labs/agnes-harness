@@ -16,7 +16,7 @@
 
 ## 格式与选择
 
-在 `package.json` 声明 `agnes.provides: ["bundle"]` 和 `agnes.bundles`。标识为 `<package-id>#<bundle-name>`，名称以小写字母开头，可包含小写字母、数字和连字符。每个文档接受 `extends`、`profile` 和 `presets`。参见 [research 示例](../../examples/bundles/research/README.md)。
+在 `package.json` 声明 `agnes.provides: ["bundle"]` 和 `agnes.bundles`。标识为 `<package-id>#<bundle-name>`，名称以小写字母开头，可包含小写字母、数字和连字符。每个文档接受 `extends`、`profile`、`presets`、`launch` 和 `mainSkills`。参见 [research 示例](../../examples/bundles/research/README.md)。
 
 ```json
 {
@@ -41,6 +41,12 @@
 }
 ```
 
+### 主会话专用 Skill
+
+在组合包中声明 `"mainSkills": ["team-routing"]`，并在同一个包中提供 `skills/team-routing/SKILL.md`。名称使用小写字母、数字和连字符，不能重复。YAML 文件头只填写同名的 `name` 和非空的 `description`，下方写 Markdown 正文。不要再把这个文件声明为全局贡献。
+
+选择组合包后，主会话的原生 Skill 目录会列出该描述，模型需要时通过 `skill_read` 按名称读取正文。它不替换其他 Skill，也不授予额外的文件读取权限。子会话和未选择该组合包的会话无法读取这项贡献。主会话切换模型不改变 Skill 范围。
+
 在用户 profile 中选择：
 
 ```yaml
@@ -62,7 +68,7 @@ Host 只读取已启用、已信任且完整性校验通过的已安装包。包
 | `providers.persistence`、`providers.sandbox` | `{provider}`，使用对应 Host 目录；默认为 `sqlite` 和 `local` |
 | `packages` | 按 id 合并包引用；仍受 lock、信任和能力上限约束 |
 | `plugins` | 普通插件行 id 对应 `{enabled, config}`；config 整体替换 |
-| `toolPolicy` | `readOnly`、精确名称的 `allow` 和 `deny`；deny 优先 |
+| `toolPolicy` | `readOnly`、精确名称的 `allow` 和 `deny`；deny 优先。`eager: true` 从首个请求起携带全部可见工具的定义，避免后续查阅工具改变前缀，代价是首包更大。该选项不改变权限。 |
 | `tools` | 模型可见且可调用的工具集合；省略或空数组保留默认集合 |
 | `mcp` | MCP server id（也接受 `mcp/<server-id>`）或工具的已认证包 id；省略或空数组保留默认集合 |
 | `skills` | Skill resource id、名称或已安装包 id；省略或空数组保留默认集合 |

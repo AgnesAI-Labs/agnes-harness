@@ -15,6 +15,7 @@ import { workspaceIdFor } from '@agnes/daemon-foundation/storage/workspaces'
 import type { PublishChildEngines } from '@agnes/daemon-rpc/local/methods/config'
 import { coordinateSurfacesOnBoot } from '@agnes/daemon-surfaces/surfaces/boot-coordination'
 import {
+  applyBundleCatalogRefresh,
   composeSecrets,
   compositionSurfaceAllowed,
   createSecretsEnv,
@@ -348,6 +349,7 @@ async function openRuntimeActivation(
     runtimeWork,
     runtimeTargetProbe,
     pool,
+    hostFacade,
     registry,
     lister,
     packageRuntime,
@@ -514,7 +516,16 @@ async function openRuntimeActivation(
         },
         configurationOnly: (id) =>
           isConfigurationOnlyPackage(latestInventory.packages.find((row) => row.id === id)),
-        deliver: (artifact) => deliverDesiredToWorkers(pool, artifact),
+        deliver: async (artifact) => {
+          const delivered = await deliverDesiredToWorkers(pool, artifact)
+          if (o.reloadProfile) {
+            const fresh = await o.reloadProfile().catch(() => undefined)
+            if (fresh) {
+              hostFacade.update(applyBundleCatalogRefresh(hostFacade.host.profile, fresh))
+            }
+          }
+          return delivered
+        },
       })
     : undefined
   const compositePins = runtimeStore

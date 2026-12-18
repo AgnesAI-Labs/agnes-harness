@@ -115,7 +115,7 @@ export class TuiApp {
   readonly clock: TurnClock
   readonly mouse: TuiMouse
   readonly statusBar: StatusBar
-  private readonly models = new ModelChooser(
+  readonly models = new ModelChooser(
     this,
     () => this.refuseClosed(),
     () => this.stopped,
@@ -185,6 +185,11 @@ export class TuiApp {
   /** True when a double Ctrl-C quit before the daemon answered the cancel. */
   get cancelUnconfirmed(): boolean {
     return this.interrupts.unconfirmed
+  }
+
+  /** The primary model the latest projection reported, used only to tell a thinking rewrite from a model change. */
+  currentPrimaryModel(): { route: string; id: string; thinking: string } | undefined {
+    return this.models.current
   }
   readonly refreshWorkspace: (() => void) & { dispose(): Promise<void> }
   /** The worktrees this run made; a session in one of them shows its branch on the rail. */

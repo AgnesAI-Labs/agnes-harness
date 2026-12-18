@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -12,7 +12,7 @@ import { runTui } from '../src/modes/tui.js'
 import { TuiOpening } from '../src/modes/tui-opening.js'
 import type { Booted } from '../src/types.js'
 import { say } from './boot-host.js'
-import { FAKE_SESSION_ID, type FakeEndpoint, scriptedEndpoint } from './fake-endpoint.js'
+import { FAKE_SESSION_ID, type FakeEndpoint, runtimeWithPreset, scriptedEndpoint } from './fake-endpoint.js'
 
 async function booted(endpoint: FakeEndpoint): Promise<Booted> {
   const client = createClient({ transport: { kind: 'inproc', endpoint }, journal: memoryJournal() })
@@ -225,6 +225,71 @@ describe('runTui model selection', () => {
     })
   })
 
+  it('passes preset fusion-x through the terminal session request without auto-appending a bundle', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agnes-tui-fusion-'))
+    const composerSelectionPath = join(dir, 'composer-selection.json')
+    writeFileSync(
+      composerSelectionPath,
+      JSON.stringify({ model: { route: 'deepseek', id: 'deepseek-v4-pro' } }),
+    )
+    const endpoint = scriptedEndpoint()
+      .on('_agnes/v1/apis.list', () => ({
+        profile: {
+          name: 'local-dev',
+          resolvedProfileHash: 'h',
+          presets: { default: 'standard', allowed: ['standard', 'fusion-x'] },
+          models: [{ route: 'deepseek', id: 'deepseek-v4-pro' }],
+        },
+        families: [],
+      }))
+      .on('_agnes/v1/config.get', () => ({
+        profile: 'local-dev',
+        revision: 1,
+        configured: true,
+        effect: 'new-sessions',
+        provider: {
+          id: 'deepseek',
+          route: 'deepseek',
+          baseUrl: 'https://api.deepseek.com/v1',
+          model: 'deepseek-v4-pro',
+          credentialConfigured: true,
+        },
+        accounts: [],
+      }))
+      .on('_agnes/v1/session.projectUI', () => ({
+        sessionId: FAKE_SESSION_ID,
+        generation: 1,
+        upto: 0,
+        opState: null,
+        turns: [],
+        nodes: [],
+      }))
+
+    try {
+      await expect(
+        runTui(await booted(endpoint), parseArgs(['--preset', 'fusion-x']), {
+          ...tuiIO(),
+          composerSelectionPath,
+        }),
+      ).resolves.toBe(143)
+
+      const params = endpoint.calls.find((entry) => entry.method === 'session/new')?.params as {
+        _meta: Record<string, Record<string, unknown>>
+      }
+      expect(params).toMatchObject({
+        _meta: {
+          'ai.agnes.harness': {
+            preset: 'fusion-x',
+          },
+        },
+      })
+      expect(params._meta['ai.agnes.harness']).not.toHaveProperty('bundles')
+      expect(endpoint.calls.map((entry) => entry.method)).not.toContain('_agnes/v1/session.setModel')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('sets a chosen model on a new session before starting the app', async () => {
     const endpoint = scriptedEndpoint()
       .on('_agnes/v1/session.setModel', () => ({ effectiveFromSeq: 1 }))
@@ -292,6 +357,7 @@ describe('runTui model selection', () => {
 
   it('does not rewrite the historical model of a resumed session', async () => {
     const endpoint = scriptedEndpoint()
+      .on('_agnes/v1/session.runtime', () => runtimeWithPreset('standard'))
       .on('_agnes/v1/session.setModel', () => ({ effectiveFromSeq: 1 }))
       .on('_agnes/v1/session.projectUI', () => ({
         sessionId: FAKE_SESSION_ID,
@@ -310,8 +376,28 @@ describe('runTui model selection', () => {
       ),
     ).resolves.toBe(143)
 
+    expect(endpoint.calls.map((entry) => entry.method)).toContain('_agnes/v1/session.runtime')
     expect(endpoint.calls.map((entry) => entry.method)).toContain('session/load')
     expect(endpoint.calls.map((entry) => entry.method)).not.toContain('_agnes/v1/session.setModel')
+  })
+
+  it('refuses a primary model override before loading a resumed Fusion session', async () => {
+    const endpoint = scriptedEndpoint().on('_agnes/v1/session.runtime', () =>
+      runtimeWithPreset('fusion-x', ['@agnes/fusion-x#fusion-x']),
+    )
+
+    await expect(
+      runTui(
+        await booted(endpoint),
+        parseArgs(['--resume', FAKE_SESSION_ID, '--model', 'primary=chosen-route/chosen-model']),
+        tuiIO(),
+      ),
+    ).rejects.toMatchObject({ name: 'CommandError', code: 1 })
+
+    const methods = endpoint.calls.map((entry) => entry.method)
+    expect(methods).toContain('_agnes/v1/session.runtime')
+    expect(methods).not.toContain('session/load')
+    expect(methods).not.toContain('_agnes/v1/session.setModel')
   })
 
   it('/quit exits while the turn of the initial prompt is still running', async () => {

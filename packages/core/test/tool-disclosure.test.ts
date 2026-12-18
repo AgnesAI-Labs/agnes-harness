@@ -553,6 +553,71 @@ it('offers explicit session names without adding discovery authority or changing
       },
       { source: 'test', trust: 'builtin' },
     )
+  const eager = new ToolRegistryView(registry, ['explicit'], 'all').snapshot(0)
+  expect(eager.defs.map((tool) => [tool.name, tool.meta.deferLoading])).toEqual([['explicit', false]])
+  expect(eager.byName.get('explicit')?.meta.requiresApproval).toBe('always')
+  expect(eager.byName.has('outside')).toBe(false)
+  const eagerView = new ToolRegistryView(registry, ['tool_search', 'tool_describe', 'explicit'], 'all')
+  expect(
+    eagerView
+      .list({ deferred: false })
+      .map((t) => t.name)
+      .sort(),
+  ).toEqual(['explicit', 'tool_describe', 'tool_search'])
+  expect(eagerView.list({ deferred: true })).toEqual([])
+
+  // An eager predicate promotes matching tools while letting excluded MCP tools obey resolveAutoDeferral.
+  const nonMcp = {
+    test: (tool: { source: { pluginRowId?: string; source: string } }) =>
+      !(tool.source.pluginRowId?.startsWith('ext:agnes/mcp-') || tool.source.source.startsWith('agnes/mcp-')),
+  }
+  const mcpRegistry = new ToolRegistry()
+  for (const name of ['tool_search', 'tool_describe', 'subagent_spawn'])
+    mcpRegistry.add(
+      { ...base, name, meta: { ...base.meta, deferLoading: name === 'subagent_spawn' } },
+      { source: 'test', trust: 'builtin' },
+    )
+  const smallMcpRow = 'ext:agnes/mcp-demo-12345678'
+  const smallMcpNames = ['tool_search', 'tool_describe', 'subagent_spawn', 'mcp__demo__one']
+  mcpRegistry.add(
+    { ...base, name: 'mcp__demo__one', meta: { ...base.meta, deferLoading: 'auto' } },
+    { source: 'agnes/mcp-demo-12345678', pluginRowId: smallMcpRow, trust: 'trusted' },
+  )
+  const smallView = new ToolRegistryView(mcpRegistry, smallMcpNames, nonMcp)
+  expect(smallView.snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)
+  expect(smallView.snapshot(0).byName.get('mcp__demo__one')?.meta.deferLoading).toBe(false)
+
+  const bigMcpRow = 'ext:agnes/mcp-big-12345678'
+  const bigMcpNames = ['tool_search', 'tool_describe', 'subagent_spawn']
+  for (let i = 0; i <= AUTO_DEFER_MAX_TOOLS + 1; i++) {
+    const name = `mcp__big__t${i}`
+    bigMcpNames.push(name)
+    mcpRegistry.add(
+      { ...base, name, meta: { ...base.meta, deferLoading: 'auto' } },
+      { source: 'agnes/mcp-big-12345678', pluginRowId: bigMcpRow, trust: 'trusted' },
+    )
+  }
+  const bigView = new ToolRegistryView(mcpRegistry, bigMcpNames, nonMcp)
+  expect(bigView.snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)
+  expect(bigView.snapshot(0).byName.get('mcp__big__t0')?.meta.deferLoading).toBe(true)
+  expect(bigView.list({ deferred: true }).some((t) => t.name === 'mcp__big__t0')).toBe(true)
+  expect(bigView.list({ deferred: true, trust: 'trusted' }).some((t) => t.name === 'mcp__big__t0')).toBe(true)
+  expect(bigView.list({ deferred: true, names: ['mcp__big__t0'] }).map((t) => t.name)).toEqual([
+    'mcp__big__t0',
+  ])
+  // Blanket eager='all' promotes every tool unconditionally, including MCP tools.
+  const allView = new ToolRegistryView(mcpRegistry, bigMcpNames, 'all')
+  expect(allView.snapshot(0).byName.get('mcp__big__t0')?.meta.deferLoading).toBe(false)
+  // Stacking an outer filter view over an eager view preserves inner eager promotions and MCP deferral.
+  const stackedView = new ToolRegistryView(
+    bigView,
+    bigMcpNames.filter((n) => n !== 'mcp__big__t16'),
+  )
+  expect(stackedView.snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)
+  expect(stackedView.snapshot(0).byName.get('mcp__big__t0')?.meta.deferLoading).toBe(true)
+  const namedMcpView = new ToolRegistryView(mcpRegistry, bigMcpNames, ['mcp__big__t0'])
+  expect(namedMcpView.snapshot(0).byName.get('mcp__big__t0')?.meta.deferLoading).toBe(false)
+  expect(namedMcpView.snapshot(0).byName.get('mcp__big__t1')?.meta.deferLoading).toBe(true)
   const view = new ToolRegistryView(registry, ['explicit'], ['explicit'])
   expect(view.snapshot(1).defs.map((d) => [d.name, d.meta.deferLoading])).toEqual([['explicit', false]])
   expect(view.snapshot(1).byName.get('outside')).toBeUndefined()

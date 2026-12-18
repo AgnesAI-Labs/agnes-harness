@@ -3,11 +3,12 @@ import type {
   LoopCatalogEntry,
   ModelAdapterCatalogEntry,
 } from '@agnes/extension-api'
-import { parsePackageBundleContract, RELEASE_DEFAULTS } from '@agnes/package-manager'
+import { type BundleMainSkill, parsePackageBundleContract, RELEASE_DEFAULTS } from '@agnes/package-manager'
 import type { BundleLaunch, JsonValue, LoopSelection } from '@agnes/protocol'
 import { inspectJsonData } from '@agnes/protocol'
 import { HostError } from '../errors.js'
 import { mergeValue } from '../presets/merge.js'
+import { isPermission, OVERLAY_PREFIX } from '../presets/permission.js'
 import type { PresetDoc } from '../presets/types.js'
 import { canonicalJson, sha256hex } from './canonical.js'
 import { freezeTree } from './composition-freeze.js'
@@ -33,7 +34,7 @@ export type CompositionPatch = {
   providers?: CompositionProviders
   packages?: PackageRef[]
   plugins?: Record<string, { enabled?: boolean; config?: JsonValue }>
-  toolPolicy?: { readOnly?: boolean; allow?: string[]; deny?: string[] }
+  toolPolicy?: { readOnly?: boolean; eager?: boolean; allow?: string[]; deny?: string[] }
   tools?: string[]
   mcp?: string[]
   skills?: string[]
@@ -71,12 +72,19 @@ export function bindProviderSelections(patch: CompositionPatch): ResolvedComposi
 }
 
 export type BundleDocument = {
+  mainSkills?: string[]
   launch?: BundleLaunch
   extends?: string[]
   profile?: CompositionPatch
   presets?: Record<string, PresetDoc>
 }
-export type BundleCatalogEntry = Readonly<{ id: string; sourcePackage: string; document: BundleDocument }>
+export type BundleCatalogEntry = Readonly<{
+  id: string
+  sourcePackage: string
+  document: BundleDocument
+  /** Private, integrity-checked package instructions. Not a manifest input. */
+  mainSkills?: readonly BundleMainSkill[]
+}>
 export type BundleCatalog = Readonly<Record<string, BundleCatalogEntry>>
 export type CompositionRow = Readonly<{ id: string; packageId: string; enabled: boolean; config?: JsonValue }>
 export type CompositionCatalog = Readonly<{
@@ -215,7 +223,8 @@ export function checkCompositionPatch(value: unknown): CompositionPatch {
     const policy = value.toolPolicy
     if (
       !map(policy) ||
-      Object.keys(policy).some((key) => !['readOnly', 'allow', 'deny'].includes(key)) ||
+      Object.keys(policy).some((key) => !['readOnly', 'eager', 'allow', 'deny'].includes(key)) ||
+      (policy.eager !== undefined && typeof policy.eager !== 'boolean') ||
       (policy.readOnly !== undefined && typeof policy.readOnly !== 'boolean') ||
       (policy.allow !== undefined && !list(policy.allow)) ||
       (policy.deny !== undefined && !list(policy.deny))
@@ -412,21 +421,156 @@ function applySource(
   }
 }
 
+function isOnlyEagerToolPolicyPatch(patch: CompositionPatch): boolean {
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue
+    if (key !== 'toolPolicy') return false
+    for (const [k, v] of Object.entries(value as NonNullable<CompositionPatch['toolPolicy']>))
+      if (v !== undefined && k !== 'eager') return false
+  }
+  return true
+}
+
+/**
+ * A bundle whose presets can be switched into and out of inside a running session without
+ * compiling a separate Host generation: its package is enabled, its expanded profile patch
+ * changes at most `toolPolicy.eager`, and it declares at least one preset referencing itself.
+ */
+export function isSessionSwitchableBundle(
+  entry: BundleCatalogEntry,
+  catalog: BundleCatalog,
+  enabledPackages: ReadonlySet<string> | readonly { id: string; enabled?: boolean; tombstone?: boolean }[],
+): boolean {
+  const isEnabled = (pkgId: string) =>
+    Array.isArray(enabledPackages)
+      ? enabledPackages.some((pkg) => pkg.id === pkgId && !pkg.tombstone && pkg.enabled !== false)
+      : (enabledPackages as ReadonlySet<string>).has(pkgId)
+  if (!isEnabled(entry.sourcePackage)) return false
+  if (
+    !Object.values(entry.document.presets ?? {}).some(
+      (doc) => Array.isArray(doc.bundles) && doc.bundles.includes(entry.id),
+    )
+  )
+    return false
+  try {
+    let merged: CompositionPatch = {}
+    for (const item of expandBundles([entry.id], catalog)) {
+      if (!isEnabled(item.sourcePackage)) return false
+      merged = mergeComposition(merged, item.document.profile ?? {})
+    }
+    return isOnlyEagerToolPolicyPatch(merged)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Collects presets declared by enabled session-switchable bundles whose own `bundles` and preset
+ * composition patch also stay within the session-switchable (`toolPolicy.eager`-only) boundary.
+ */
+export function collectSwitchableBundlePresets(
+  catalog: BundleCatalog,
+  enabledPackages: ReadonlySet<string> | readonly { id: string; enabled?: boolean; tombstone?: boolean }[],
+  existingPresets: Readonly<Record<string, PresetDoc>> = {},
+  appliedBundles: ReadonlySet<string> = new Set(),
+  reservedNames: ReadonlySet<string> = new Set(),
+): Record<string, PresetDoc> {
+  const switchablePresets: Record<string, PresetDoc> = {},
+    owners = new Map<string, string>(),
+    collided = new Set<string>(),
+    blocked = (name: string) =>
+      name.startsWith('permission/') ||
+      name.startsWith(OVERLAY_PREFIX) ||
+      isPermission(name) ||
+      Object.hasOwn(existingPresets, name) ||
+      reservedNames.has(name)
+  for (const entry of Object.values(catalog)) {
+    if (appliedBundles.has(entry.id) || !isSessionSwitchableBundle(entry, catalog, enabledPackages)) continue
+    for (const [name, doc] of Object.entries(entry.document.presets ?? {})) {
+      if (blocked(name) || !Array.isArray(doc.bundles) || !doc.bundles.includes(entry.id)) continue
+      const allSwitchable = doc.bundles.every(
+        (id) =>
+          typeof id === 'string' &&
+          (appliedBundles.has(id) ||
+            (!!catalog[id] && isSessionSwitchableBundle(catalog[id], catalog, enabledPackages))),
+      )
+      const docPatch = presetCompositionPatch(doc)
+      if (!allSwitchable || (docPatch && !isOnlyEagerToolPolicyPatch(docPatch)) || collided.has(name))
+        continue
+      const priorOwner = owners.get(name)
+      if (priorOwner !== undefined && priorOwner !== entry.id) {
+        collided.add(name)
+        delete switchablePresets[name]
+        continue
+      }
+      owners.set(name, entry.id)
+      switchablePresets[name] = mergeValue(undefined, doc) as PresetDoc
+    }
+  }
+  return switchablePresets
+}
+
+export type BundleCatalogRefresh = Pick<ResolvedProfile, 'packages' | 'presets'> & {
+  bundleCatalog?: BundleCatalog | undefined
+  switchableBundlePresets?: Record<string, PresetDoc> | undefined
+}
+
+export function applyBundleCatalogRefresh<P extends ResolvedProfile>(prev: P, next: BundleCatalogRefresh): P {
+  const { bundleCatalog: _bc, switchableBundlePresets: _sp, compositionToolScope, ...rest } = prev
+  const old = new Set(Object.keys(prev.switchableBundlePresets ?? {})),
+    own = prev.bundlePresets ?? {}
+  const base = (prev.presets?.allowed ?? []).filter((n) => !old.has(n) || Object.hasOwn(own, n))
+  const filtered = Object.fromEntries(
+    Object.entries(next.switchableBundlePresets ?? {}).filter(
+      ([n]) => !Object.hasOwn(own, n) && !base.includes(n),
+    ),
+  )
+  const keys = Object.keys(filtered),
+    allowed = [...new Set([...base, ...keys])]
+  const rawFallback = next.presets?.default ?? 'standard'
+  const fallbackDefault =
+    !old.has(rawFallback) || allowed.includes(rawFallback)
+      ? rawFallback
+      : allowed.includes('standard')
+        ? 'standard'
+        : (allowed[0] ?? 'standard')
+  const prevDefault = prev.presets?.default ?? fallbackDefault
+  const defaultPreset = old.has(prevDefault) && !allowed.includes(prevDefault) ? fallbackDefault : prevDefault
+  const presets =
+    prev.presets || keys.length
+      ? { ...(prev.presets ?? { default: defaultPreset }), default: defaultPreset, allowed }
+      : undefined
+  const scopePackages = Object.values(next.bundleCatalog ?? {}).map((e) => e.sourcePackage)
+  const nextScope: ResolvedProfile['compositionToolScope'] = compositionToolScope
+    ? {
+        ...compositionToolScope,
+        bundlePackages: [...new Set([...compositionToolScope.bundlePackages, ...scopePackages])].sort(),
+      }
+    : undefined
+  return {
+    ...rest,
+    ...(nextScope ? { compositionToolScope: nextScope } : {}),
+    ...(next.packages !== undefined || prev.packages !== undefined ? { packages: next.packages } : {}),
+    ...(presets ? { presets } : {}),
+    ...(next.bundleCatalog !== undefined ? { bundleCatalog: next.bundleCatalog } : {}),
+    ...(keys.length ? { switchableBundlePresets: filtered } : {}),
+  } as P
+}
+
 /** Expand package bundles before the normal profile resolver applies lock/trust restrictions. */
 export function prepareProfileComposition(
   manifest: RuntimeProfileManifest,
   catalog: BundleCatalog,
   adminBundles: readonly string[] = [],
-): {
-  manifest: RuntimeProfileManifest
-  sources: Record<string, CompositionSource>
-  presets: Record<string, PresetDoc>
-} {
+  lockPackages?: Readonly<Record<string, { enabled: boolean }>>,
+) {
   if (manifest.bundles !== undefined && !list(manifest.bundles)) fail('profile bundles must be unique ids')
   let patch: CompositionPatch = {}
   const sources: Record<string, CompositionSource> = {},
-    presets: Record<string, PresetDoc> = {}
+    presets: Record<string, PresetDoc> = {},
+    applied = new Set<string>()
   for (const entry of expandBundles(manifest.bundles ?? [], catalog)) {
+    applied.add(entry.id)
     const next = entry.document.profile ?? {}
     patch = mergeComposition(patch, next)
     applySource(sources, next, { layer: 'profile', name: entry.id })
@@ -447,23 +591,39 @@ export function prepareProfileComposition(
   for (const pkg of manifest.packages ?? []) packages.set(pkg.id, { ...packages.get(pkg.id), ...pkg })
   if (patch.packages) patch.packages = [...packages.values()]
   for (const entry of expandBundles(adminBundles, catalog)) {
+    applied.add(entry.id)
     patch = mergeComposition(patch, entry.document.profile ?? {})
     applySource(sources, entry.document.profile ?? {}, { layer: 'admin', name: entry.id })
     for (const [name, doc] of Object.entries(entry.document.presets ?? {}))
       presets[name] = mergeValue(presets[name], doc) as PresetDoc
   }
+  const enabledPackages = new Set<string>()
+  for (const [id, st] of Object.entries(lockPackages ?? {})) if (st.enabled) enabledPackages.add(id)
+  for (const pkg of [...(patch.packages ?? []), ...(manifest.packages ?? [])]) {
+    if (!pkg.tombstone && (pkg.enabled ?? lockPackages?.[pkg.id]?.enabled ?? true) !== false)
+      enabledPackages.add(pkg.id)
+    else enabledPackages.delete(pkg.id)
+  }
+  const baseAllowed = manifest.presets?.allowed ?? []
+  const reserved = new Set([...baseAllowed, ...(manifest.presets?.default ? [manifest.presets.default] : [])])
+  const switchablePresets = collectSwitchableBundlePresets(
+    catalog,
+    enabledPackages,
+    presets,
+    applied,
+    reserved,
+  )
+  const allowed = [...new Set([...baseAllowed, ...Object.keys(presets), ...Object.keys(switchablePresets)])]
   return {
     manifest: {
       ...manifest,
       ...(patch.packages ? { packages: patch.packages } : {}),
-      presets: {
-        ...manifest.presets,
-        allowed: [...new Set([...(manifest.presets?.allowed ?? []), ...Object.keys(presets)])],
-      },
+      presets: { ...manifest.presets, allowed },
       composition: patch,
     },
     sources,
     presets,
+    switchablePresets,
   }
 }
 
@@ -579,12 +739,24 @@ export function resolveComposition(
       entry.document.profile?.providers?.loop?.provider === selection.loop?.id &&
       entry.document.profile?.providers?.loop?.version === selection.loop?.version,
   )
-  const toolScope = profile.compositionToolScope ?? {
+  const computedToolScope = {
     bundlePackages: [...new Set(entries.map((entry) => entry.sourcePackage))].sort(),
     activePackages: [
       ...new Set([...selectedBundles, ...loopBundles].map((entry) => entry.sourcePackage)),
     ].sort(),
   }
+  const toolScope = profile.compositionToolScope
+    ? options.preset?.bundles?.length
+      ? {
+          bundlePackages: [
+            ...new Set([...profile.compositionToolScope.bundlePackages, ...computedToolScope.bundlePackages]),
+          ].sort(),
+          activePackages: [
+            ...new Set([...profile.compositionToolScope.activePackages, ...computedToolScope.activePackages]),
+          ].sort(),
+        }
+      : profile.compositionToolScope
+    : computedToolScope
   const tree = {
     profile: profile.name,
     preset,
@@ -654,6 +826,14 @@ export function compositionDump(tree: ResolvedComposition) {
   }
 }
 
+function structuralToolPolicy(policy: ResolvedCompositionSelection['toolPolicy']) {
+  if (!policy) return null
+  const rest: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(policy))
+    if (key !== 'eager' && value !== undefined) rest[key] = value
+  return Object.keys(rest).length ? rest : null
+}
+
 /** These choices need a separate Host generation; they cannot mutate a running Kernel. */
 export function assertCompositionCompatible(base: ResolvedComposition, next: ResolvedComposition): void {
   for (const key of [
@@ -672,7 +852,11 @@ export function assertCompositionCompatible(base: ResolvedComposition, next: Res
     'tools',
     'toolPolicy',
   ] as const) {
-    if (canonicalJson(base.selection[key] ?? null) !== canonicalJson(next.selection[key] ?? null))
+    const left =
+      key === 'toolPolicy' ? structuralToolPolicy(base.selection.toolPolicy) : (base.selection[key] ?? null)
+    const right =
+      key === 'toolPolicy' ? structuralToolPolicy(next.selection.toolPolicy) : (next.selection[key] ?? null)
+    if (canonicalJson(left) !== canonicalJson(right))
       fail(
         `preset ${next.preset} changes ${key}; compile profileForComposition into a separate Host generation`,
       )

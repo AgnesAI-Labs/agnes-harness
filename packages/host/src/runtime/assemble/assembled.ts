@@ -9,7 +9,11 @@ import type { MemorySession, SystemPromptProvider } from '@agnes/extension-api'
 import type { ComputerUseArtifactGcRuntime } from '@agnes/host-artifacts/computer-use-artifact-gc'
 import type { Permission } from '@agnes/host-common/presets/permission'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
-import type { CompositionPatch, ResolvedComposition } from '@agnes/host-common/profile/composition'
+import type {
+  BundleCatalogRefresh,
+  CompositionPatch,
+  ResolvedComposition,
+} from '@agnes/host-common/profile/composition'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import type { PublicationDispatch } from '@agnes/host-common/publication-dispatch'
 import type { WorkspaceBinding } from '@agnes/host-common/workspace-authority'
@@ -75,6 +79,7 @@ export type Assembled = {
   provider: Awaited<ReturnType<typeof buildProvider>>['provider']
   providerFingerprint: string | null
   applyModelProfile(next: ResolvedProfile): Promise<void>
+  refreshBundleCatalog(next: BundleCatalogRefresh): void
   routes: RouteTable | undefined
   /** Read-only metadata for installed model adapter factories. */
   modelAdapterCatalog(): ReturnType<typeof modelAdapterCatalog>

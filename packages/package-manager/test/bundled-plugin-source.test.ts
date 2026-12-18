@@ -31,6 +31,9 @@ const fixture = () => {
 
 it('keeps the optional catalogue limited to shipped payloads without reserving ordinary workspace sources', () => {
   expect(OPTIONAL_BUNDLED_PACKAGES.map((item) => item.name)).toEqual(['jev-loop', 'judgment', 'knowledge'])
+  expect(DEFAULT_ENABLED_BUNDLED_PACKAGES).toContainEqual(
+    expect.objectContaining({ id: '@agnes/fusion-x', freshOnly: false }),
+  )
   const shipped = [...DEFAULT_ENABLED_BUNDLED_PACKAGES, ...OPTIONAL_BUNDLED_PACKAGES]
   expect(new Set(shipped.map((pkg) => pkg.id)).size).toBe(shipped.length)
   expect(new Set(shipped.map((pkg) => pkg.ref)).size).toBe(shipped.length)
@@ -148,6 +151,31 @@ function inspectCopy(dir: string, source: PackageSource) {
   }
   return inspectVerifiedTree({ dir, source, fetched }, treeIntegrity).preview
 }
+
+it('inspects main-session skill documents without exposing them as ordinary contributions', () => {
+  const root = fixture()
+  const dir = join(root, 'skills', 'routing')
+  const source = parseSource(`file:${root.split(sep).join('/')}`)
+  const agnes = { bundles: { work: { mainSkills: ['routing'] } } }
+  const pkg = { name: 'acme/router', version: '1.0.0', license: 'Apache-2.0', agnes }
+  const manifest = join(root, 'package.json')
+  writeFileSync(manifest, JSON.stringify(pkg))
+  expect(() => inspectCopy(root, source)).toThrow(/missing/i)
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'SKILL.md')
+  for (const header of ['name: other', 'name: routing\ndisable: true', 'name: routing\nname: alias']) {
+    writeFileSync(file, `---\n${header}\ndescription: Route tasks\n---\nInstructions`)
+    expect(() => inspectCopy(root, source)).toThrow(/Invalid main-session Skill/)
+  }
+  writeFileSync(file, '---\nname: routing\ndescription: Route tasks\n---\nInstructions')
+  expect(inspectCopy(root, source)).toMatchObject({
+    contributions: [],
+    presentation: { includes: { counts: { skills: 1, bundles: 1 } } },
+  })
+  const contributions = [{ kind: 'skill', id: 'routing', path: './skills/routing/SKILL.md' }]
+  writeFileSync(manifest, JSON.stringify({ ...pkg, agnes: { ...agnes, contributions } }))
+  expect(() => inspectCopy(root, source)).toThrow(/static metadata is invalid/)
+})
 
 it('gives the bundled-origin fact only to the shipped bytes under the canonical source', async () => {
   const release = bundledPluginSource(superagent.ref)!

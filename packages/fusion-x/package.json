@@ -1,0 +1,287 @@
+{
+  "name": "@agnes/fusion-x",
+  "version": "0.1.18",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "agnes": {
+    "provides": [
+      "bundle",
+      "tool",
+      "service",
+      "skills"
+    ],
+    "bundles": {
+      "fusion-x": {
+        "launch": {
+          "title": {
+            "en": "Fusion",
+            "zh-CN": "Fusion"
+          },
+          "description": {
+            "en": "Plan and review with one model, delegate bounded work to another.",
+            "zh-CN": "由规划模型决策和复核，将边界明确的任务交给执行模型。"
+          },
+          "preset": "fusion-x"
+        },
+        "profile": {
+          "toolPolicy": {
+            "eager": true
+          }
+        },
+        "presets": {
+          "fusion-x": {
+            "name": "fusion-x",
+            "extends": "standard",
+            "bundles": [
+              "@agnes/fusion-x#fusion-x"
+            ],
+            "subagent": {
+              "max_depth": 1,
+              "max_fan_out": 8
+            }
+          }
+        },
+        "mainSkills": [
+          "subagent-coordination"
+        ]
+      }
+    },
+    "plugins": [
+      {
+        "id": "ext:agnes.fusion-x/main",
+        "export": "fusionXPlugin",
+        "runtime": "in-process",
+        "apiRange": "^5.23.0",
+        "inject": [
+          "tools",
+          "hooks",
+          "projections",
+          "services",
+          "eventLog",
+          "childAgents",
+          "self"
+        ],
+        "configSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "defaultPlanner": {
+              "type": "string",
+              "default": "auto"
+            },
+            "defaultWorker": {
+              "type": "string",
+              "default": "auto"
+            },
+            "extraCandidateModels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "thresholds": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "phaseDownshiftSteps": {
+                  "type": "integer",
+                  "minimum": 3,
+                  "default": 8
+                },
+                "failEscalateStreak": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "default": 4
+                },
+                "workerCadenceSteps": {
+                  "type": "integer",
+                  "minimum": 5,
+                  "default": 25
+                },
+                "preDeliveryMinSteps": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "default": 3
+                }
+              }
+            },
+            "features": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "phaseNudge": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "restoreForJudgment": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "autoRestoreOnImage": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "failEscalate": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "autoReturn": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "workerCadence": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "preDeliveryCheck": {
+                  "type": "boolean",
+                  "default": true
+                }
+              }
+            }
+          }
+        },
+        "capabilities": {
+          "events": true,
+          "store": true,
+          "hooks": [
+            "session_start",
+            "before_step",
+            "context",
+            "tool_call",
+            "tool_result",
+            "turn_stopping",
+            "compact"
+          ],
+          "projections": [
+            {
+              "name": "fusion",
+              "maxStateBytes": 65536,
+              "inputEventTypes": [
+                "session/start",
+                "user/message",
+                "assistant/message",
+                "turn/start",
+                "turn/end",
+                "step/end",
+                "tool/call",
+                "tool/result",
+                "x/core/model-switch",
+                "x/core/preset-switch",
+                "x/core/human-fork",
+                "x/core/compaction-begin",
+                "x/core/compaction-end",
+                "x/plugin/6917775c7c7e027e/selection",
+                "x/plugin/6917775c7c7e027e/thinking",
+                "x/plugin/6917775c7c7e027e/tier-switch",
+                "x/plugin/6917775c7c7e027e/nudge",
+                "x/plugin/6917775c7c7e027e/delivery-check"
+              ]
+            }
+          ],
+          "tools": {
+            "prefix": "fusion_",
+            "names": [
+              "fusion_set_thinking",
+              "fusion_switch_tier"
+            ]
+          },
+          "services": [
+            {
+              "name": "fusion.previewSelection",
+              "scope": "profile",
+              "kind": "query",
+              "timeoutMs": 5000,
+              "maxResultBytes": 32768,
+              "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "planner": {
+                    "type": "string"
+                  },
+                  "worker": {
+                    "type": "string"
+                  },
+                  "plannerThinking": {
+                    "type": "string"
+                  },
+                  "workerThinking": {
+                    "type": "string"
+                  }
+                }
+              },
+              "outputSchema": {
+                "type": "object"
+              }
+            },
+            {
+              "name": "fusion.stageSelection",
+              "scope": "profile",
+              "kind": "effect",
+              "timeoutMs": 5000,
+              "maxResultBytes": 8192,
+              "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "sessionKey"
+                ],
+                "properties": {
+                  "sessionKey": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "planner": {
+                    "type": "string"
+                  },
+                  "worker": {
+                    "type": "string"
+                  },
+                  "plannerThinking": {
+                    "type": "string"
+                  },
+                  "workerThinking": {
+                    "type": "string"
+                  },
+                  "activateNow": {
+                    "type": "boolean"
+                  },
+                  "clear": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "outputSchema": {
+                "type": "object"
+              },
+              "effectPolicy": {
+                "isDestructive": false,
+                "isOpenWorld": false,
+                "replay": "idempotent",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@agnes/extension-api": "workspace:*",
+    "@agnes/plugin-runtime": "workspace:*",
+    "@agnes/protocol": "workspace:*",
+    "@sinclair/typebox": "0.34.33"
+  },
+  "devDependencies": {
+    "@agnes/host": "workspace:*"
+  }
+}

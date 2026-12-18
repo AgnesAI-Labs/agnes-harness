@@ -176,6 +176,7 @@ async function mountExtensions(ctx: AssemblyContext, f: Foundation, t: Tree, c: 
     proc: f.proc,
     kernel,
     kernelStage: c.kernelStage,
+    providerStage: c.providerStage,
     rowHosts: t.rowHosts,
     runtimeTarget: t.runtimeTarget,
     ecosystem: t.ecosystem,
@@ -222,8 +223,6 @@ function publish(
   e: Extensions,
   timing: Readonly<{ reason: string; durationMs: number; stages: Readonly<Record<string, number>> }>,
 ): Assembled {
-  const { deps } = ctx
-  const { adapters } = f.proc
   const { pluginTree, publisher } = t.runtimeTarget
   const { rowExtensions } = t.rowHosts
   const { managed, builtinRows } = e.host
@@ -239,6 +238,7 @@ function publish(
       proc: f.proc,
       kernel: c.kernelStage.kernel,
       host: e.host,
+      modelCatalog: c.providerStage.sessionModelCatalog,
       publishProfileCurrent: t.runtimeTarget.publishProfileCurrent,
       seams: t.seams,
       refinement: t.ecosystem.refinement,
@@ -273,7 +273,7 @@ function publish(
     },
     observeSession: c.hooks.observeSession,
     ...(c.hooks.observability ? { observability: c.hooks.observability } : {}),
-    ...(deps.referenceLimits ? { referenceLimits: deps.referenceLimits } : {}),
+    ...(ctx.deps.referenceLimits ? { referenceLimits: ctx.deps.referenceLimits } : {}),
     providers: { catalog: () => pluginTree.root.providers.catalog() },
     seamBindings: () => t.bootRows.boundSeams(),
     modelAdapterCatalog: () => modelAdapterCatalog(pluginTree.root),
@@ -287,10 +287,11 @@ function publish(
     sessionCapabilities: c.capabilities.sessionCapabilities,
     captureSessionCapabilities: c.capabilities.captureSessionCapabilities,
     applyModelProfile: c.providerStage.applyModelProfile,
+    refreshBundleCatalog: f.presets.refreshBundleCatalog,
     presets: f.presets.presets,
     ...(ctx.deps.retainedModelBootstrap ? { retainedModelBootstrap: true } : {}),
     runtimes: c.runtimes,
-    adapters,
+    adapters: f.proc.adapters,
     lockedPackageMutations: f.proc.lockedPackageMutations,
     computerUse: t.computerUse.status,
     get computerUseArtifactGc() {
@@ -309,11 +310,10 @@ function publish(
     ordinaryReconciliation: t.runtimeTarget.ordinaryReconciliation,
     ordinaryConvergence: () => {
       const report = publisher.current().value.current?.report
-      if (!report) {
+      if (!report)
         throw new HostError('E_EXT_LOAD', 'runtime target publisher produced no report', {
           detail: { reason: 'runtime-target-unpublished' },
         })
-      }
       return report
     },
     publicationDispatch: ctx.gates.publicationDispatch,

@@ -136,7 +136,22 @@ export function resolveSessionCapabilities(input: SessionCapabilityInput): Capab
         toolPolicy: {},
       }
     : declared
-  const scope = input.pin?.legacy ? undefined : (tree?.toolScope ?? input.scope)
+  const baseScope = tree?.toolScope ?? input.scope
+  const profileBundlePackages = input.profile
+    ? [
+        ...(input.profile.compositionToolScope?.bundlePackages ?? []),
+        ...Object.values(input.profile.bundleCatalog ?? {}).map((entry) => entry.sourcePackage),
+      ]
+    : []
+  const scope =
+    baseScope || profileBundlePackages.length
+      ? {
+          bundlePackages: [
+            ...new Set([...(baseScope?.bundlePackages ?? []), ...profileBundlePackages]),
+          ].sort(),
+          activePackages: baseScope?.activePackages ?? [],
+        }
+      : undefined
   const sources = tree?.sources ?? {}
   const source = (field: string): CompositionSource =>
     (input.pin?.legacy && ['tools', 'mcp', 'skills', 'toolPolicy'].includes(field.split('.')[0]!)

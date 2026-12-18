@@ -200,6 +200,7 @@ export type TestHostOptions = {
   /** Private daemon-owned Skill view, for asserting the production Host request path. */
   mcpManage?: HostOptions['mcpManage']
   pluginManage?: HostOptions['pluginManage']
+  requestMedia?: HostOptions['requestMedia']
   scheduling?: HostOptions['scheduling']
   skillResources?: SkillRuntimeInput
   skillContribution?: HostOptions['skillContribution']
@@ -453,6 +454,7 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
     ...(o.extensionLoader ? { extensionLoader: o.extensionLoader } : {}),
     ...(o.extensionIsolation ? { extensionIsolation: o.extensionIsolation } : {}),
     ...(o.pluginManage ? { pluginManage: o.pluginManage } : {}),
+    ...(o.requestMedia ? { requestMedia: o.requestMedia } : {}),
     ...(o.scheduling ? { scheduling: o.scheduling } : {}),
     ...(o.mcpManage ? { mcpManage: o.mcpManage } : {}),
     ...(o.extensionIsolationServices ? { extensionIsolationServices: o.extensionIsolationServices } : {}),

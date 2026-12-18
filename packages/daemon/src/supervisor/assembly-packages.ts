@@ -21,13 +21,16 @@ import { PACKAGE_MANAGER_VERSION } from './workspace-deployments.js'
 
 type Scope = Awaited<ReturnType<typeof resolveDaemonScope>>
 type Platform = ReturnType<ReturnType<typeof createPlatform>['snapshot']>
+
 export async function preparePackageRuntime(
   scope: Scope,
-  profile: ResolvedProfile,
+  initialProfile: ResolvedProfile,
   platform: Platform,
   bootVerification: BootVerification,
   deps: RunAgnesdDeps,
+  reloadProfile?: () => Promise<ResolvedProfile>,
 ) {
+  let profile = initialProfile
   // PackageManager is the only lockfile writer. Establish the scoped directory first, then stamp
   // the already-resolved Host profile through its public bootstrap API. A damaged existing lock is
   // deliberately left in place: PackageAdmin reads expose its safe failure and the BFF enters
@@ -59,7 +62,13 @@ export async function preparePackageRuntime(
     const initializePolicy = () => snapshotPolicy(profileDir, profile, '0.0.0')
     const bootDefaultHelpers = bootVerification.bind(initializeDefaultHelpers)
     if (deps.packageAdmin) await initializePolicy()
-    else await bootDefaultHelpers({ profileDir, manager: packageManager, initializePolicy })
+    else {
+      const changed = await bootDefaultHelpers({ profileDir, manager: packageManager, initializePolicy })
+      if (reloadProfile && changed) {
+        profile = await bootVerification.bind(reloadProfile)()
+        await initializePolicy()
+      }
+    }
   } catch (error) {
     // Helper inventory can encounter the same damaged lock before policy initialization.
     // Keep the recovery-only admin surface available; never replace or trust the damaged state.
@@ -83,6 +92,7 @@ export async function preparePackageRuntime(
         })
       : undefined
   return {
+    profile,
     packageAdmin: deps.packageAdmin ?? (embedded ? { service: embedded.service } : undefined),
     packageRuntime: {
       manager: packageManager,

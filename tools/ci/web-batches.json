@@ -162,7 +162,8 @@
           "plugin-config.spec.ts",
           "account-relay-guide.spec.ts",
           "plugin-tab-state.spec.ts",
-          "v3-apple-polish.spec.ts"
+          "v3-apple-polish.spec.ts",
+          "fusion-picker.spec.ts"
         ],
         "widths": "",
         "timeoutMinutes": 10
@@ -375,6 +376,7 @@
           "account-relay-guide.spec.ts",
           "plugin-tab-state.spec.ts",
           "v3-apple-polish.spec.ts",
+          "fusion-picker.spec.ts",
           "session-create.spec.ts"
         ],
         "widths": "",

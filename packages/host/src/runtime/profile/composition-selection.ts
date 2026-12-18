@@ -1,14 +1,20 @@
 import { canonicalJson, sha256hex } from '@agnes/host-common/profile/canonical'
-import type {
-  CompositionPatch,
-  CompositionProviders,
-  ResolvedComposition,
+import {
+  applyBundleCatalogRefresh,
+  type CompositionPatch,
+  type CompositionProviders,
+  expandBundles,
+  type ResolvedComposition,
+  sessionBundlePresets,
 } from '@agnes/host-common/profile/composition'
 import { freezeTree } from '@agnes/host-common/profile/composition-freeze'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
+import type { CompositionBinding } from '@agnes/host-providers/profile/composition-state'
 import { pluginSnapshotIdentity } from '@agnes/host-providers/runtime-plugin-catalogue'
 import type { RuntimePluginSnapshot } from '@agnes/package-manager'
 import type { PluginRow } from '@agnes/plugin-runtime/host'
+import { generationError } from '../generation/failure.js'
+import { generationPackages, scopeBundleRefreshForSources } from '../generation/packages.js'
 import { targetRows } from '../generation/target-code.js'
 import type { Host } from '../lifecycle/host.js'
 import { capabilityEnabled, resolveSessionCapabilities } from './session-capabilities.js'
@@ -38,6 +44,30 @@ export function retainedBundlePackage(
   return source && trusted.has(source) && (tree.toolScope?.activePackages ?? []).includes(source)
     ? source
     : undefined
+}
+
+/** Refuse migration when target admission no longer serves the session's pinned bundle or preset. */
+export function assertCompositionMigrationCompatible(
+  binding: CompositionBinding,
+  current: ResolvedProfile,
+  draining?: boolean,
+): void {
+  if (draining) throw new Error('E_GENERATION_LOOP_INCOMPATIBLE: session bundle is disabled')
+  if (binding.legacy) return
+  const catalog = current.bundleCatalog ?? {}
+  const sessionOffered = binding.tree.sessionBundles?.length
+    ? sessionBundlePresets(binding.tree.sessionBundles, catalog)
+    : {}
+  if (
+    (!current.presets.allowed.includes(binding.tree.preset) &&
+      !Object.hasOwn(sessionOffered, binding.tree.preset)) ||
+    binding.tree.bundles.some((id) => !Object.hasOwn(catalog, id))
+  ) {
+    throw generationError(
+      'E_GENERATION_INCOMPATIBLE',
+      'session composition bundle or preset is not active in target generation',
+    )
+  }
 }
 
 /** Only enabled rows and live resources determine whether a projected publication changes a container. */
@@ -100,7 +130,16 @@ export function profileForComposition(profile: ResolvedProfile, tree: ResolvedCo
       ),
       ...(Object.keys(providers).length ? { providers } : {}),
     } as CompositionPatch,
-    compositionToolScope: tree.toolScope ?? { bundlePackages: [], activePackages: [] },
+    compositionToolScope: {
+      bundlePackages: [
+        ...new Set([
+          ...(tree.toolScope?.bundlePackages ?? []),
+          ...(profile.compositionToolScope?.bundlePackages ?? []),
+          ...Object.values(profile.bundleCatalog ?? {}).map((entry) => entry.sourcePackage),
+        ]),
+      ].sort(),
+      activePackages: tree.toolScope?.activePackages ?? [],
+    },
     compositionSources: tree.sources,
     ...(tree.sessionBundles !== undefined || tree.sources.loop?.layer === 'session'
       ? {
@@ -114,6 +153,65 @@ export function profileForComposition(profile: ResolvedProfile, tree: ResolvedCo
       : {}),
   }
   return freezeTree({ ...next, hash: `sha256-${sha256hex(canonicalJson(next))}` })
+}
+
+/** Refresh switchable bundle catalog metadata on cold-opened bindings while preserving pinned bundle bodies. */
+export function refreshOpenedBindingProfile(
+  binding: CompositionBinding,
+  current: ResolvedProfile,
+): ResolvedProfile {
+  const pinnedCatalog = binding.profile.bundleCatalog ?? {}
+  const pinnedEntries =
+    !binding.legacy && binding.tree.bundles.length
+      ? Object.fromEntries(
+          expandBundles(binding.tree.bundles, pinnedCatalog).map((entry) => [entry.id, entry] as const),
+        )
+      : {}
+  const mergedCatalog =
+    current.bundleCatalog || Object.keys(pinnedCatalog).length
+      ? { ...(!binding.sessionKey ? pinnedCatalog : {}), ...(current.bundleCatalog ?? {}), ...pinnedEntries }
+      : undefined
+  const currentIds = new Set(current.packages.map((pkg) => pkg.id))
+  const mergedPackages = [
+    ...binding.profile.packages
+      .filter((pkg) => !currentIds.has(pkg.id))
+      .map((pkg) => (binding.sessionKey ? { ...pkg, enabled: false } : pkg)),
+    ...current.packages,
+  ]
+  return applyBundleCatalogRefresh(binding.profile, {
+    packages: mergedPackages,
+    presets: current.presets,
+    bundleCatalog: mergedCatalog,
+    switchableBundlePresets: current.switchableBundlePresets,
+  })
+}
+
+export function deploymentForOpenedBinding(
+  binding: CompositionBinding,
+  refreshed: ResolvedProfile,
+  current: ResolvedProfile,
+  sources: readonly RuntimePluginSnapshot[] | undefined,
+  pinned = false,
+): ResolvedProfile {
+  const scoped =
+    pinned && sources
+      ? applyBundleCatalogRefresh(
+          refreshed,
+          scopeBundleRefreshForSources(
+            binding.profile,
+            refreshed,
+            sources,
+            [binding.profile.bundleCatalog, refreshed.bundleCatalog, current.bundleCatalog],
+            { preservePackages: true },
+          ),
+        )
+      : refreshed
+  return {
+    ...scoped,
+    ...(!pinned && sources ? { packages: generationPackages(scoped, sources) } : {}),
+    provider: current.provider,
+    adapters: { ...scoped.adapters, secrets: current.adapters.secrets },
+  }
 }
 
 /** Policy is enforced at invocation, including tools scheduled outside the model tool list. */

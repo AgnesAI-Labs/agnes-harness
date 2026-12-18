@@ -3,6 +3,7 @@ import type {
   ExecResult,
   ResolvedToolCallPolicy,
   SandboxEnforcement,
+  SessionModelControlPort,
   ToolContext,
   ToolDef,
   ToolMeta,
@@ -191,6 +192,7 @@ describe('tool types', () => {
     expectTypeOf<keyof ToolContext>().toEqualTypeOf<
       | 'refReader'
       | 'authorizeHistory'
+      | 'sessionModel'
       | 'store'
       | 'wake'
       | 'skillInstall'
@@ -229,6 +231,7 @@ describe('tool types', () => {
       | 'sideCall'
       | 'memory'
     >()
+    expectTypeOf<ToolContext['sessionModel']>().toEqualTypeOf<SessionModelControlPort | undefined>()
     expectTypeOf<ToolContext['platform']['shell']>().toEqualTypeOf<'posix' | 'powershell'>()
     expectTypeOf<ReturnType<ToolContext['platform']['capability']>>().toEqualTypeOf<CapabilityReport>()
     expectTypeOf<ReturnType<ToolContext['sandbox']['enforcement']>>().toEqualTypeOf<SandboxEnforcement>()

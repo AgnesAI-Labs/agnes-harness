@@ -11,7 +11,7 @@ import type { SignalName } from '../src/errors.js'
 import { cliResultLine, findParkedTicket, lastAssistantText } from '../src/modes/result-line.js'
 import { runPrint } from '../src/run-print.js'
 import type { Booted } from '../src/types.js'
-import { FAKE_SESSION_ID, type FakeEndpoint, scriptedEndpoint } from './fake-endpoint.js'
+import { FAKE_SESSION_ID, type FakeEndpoint, runtimeWithPreset, scriptedEndpoint } from './fake-endpoint.js'
 
 async function booted(ep: FakeEndpoint = scriptedEndpoint()): Promise<Booted> {
   const client = createClient({ transport: { kind: 'inproc', endpoint: ep }, journal: memoryJournal() })
@@ -1171,6 +1171,7 @@ describe('runPrint in text mode', () => {
       cwd: '/w',
     })
     expect(ep.calls.map((c) => c.method)).not.toContain('session/new')
+    expect(ep.calls.map((c) => c.method)).not.toContain('_agnes/v1/session.runtime')
   })
 
   it('--continue with no session in this directory says so instead of starting a new one', async () => {
@@ -1196,6 +1197,69 @@ describe('runPrint in text mode', () => {
     const promptIndex = ep.calls.findIndex((c) => c.method === 'session/prompt')
     expect(setModelIndex).toBeGreaterThanOrEqual(0)
     expect(setModelIndex).toBeLessThan(promptIndex)
+  })
+
+  it('refuses a primary model override when a resumed or continued session is Fusion', async () => {
+    for (const argv of [
+      ['-p', 'q', '--resume', FAKE_SESSION_ID, '--model', 'primary=r/m'],
+      ['-p', 'q', '--continue', '--model', 'primary=r/m'],
+    ]) {
+      const ep = scriptedEndpoint()
+        .on('_agnes/v1/session.list', () => ({
+          items: [
+            { sessionId: FAKE_SESSION_ID, createdAt: 't', lastSeq: 3, generation: 1, preset: 'fusion-x' },
+          ],
+        }))
+        .on('_agnes/v1/session.runtime', () => runtimeWithPreset('fusion-x', ['@agnes/fusion-x#fusion-x']))
+
+      const error = await runPrint(await booted(ep), parseArgs(argv), io()).catch((x: unknown) => x)
+
+      expect(error).toMatchObject({ name: 'CommandError', code: 1 })
+      expect((error as Error).message).toContain('cannot change the primary model of a Fusion session')
+      const methods = ep.calls.map((c) => c.method)
+      expect(methods).toContain('_agnes/v1/session.runtime')
+      expect(methods).not.toContain('session/load')
+      expect(methods).not.toContain('_agnes/v1/session.setModel')
+      expect(methods).not.toContain('session/prompt')
+    }
+  })
+
+  it('keeps a resumed ordinary primary model switch and probes composition only for that switch', async () => {
+    const ep = scriptedEndpoint()
+      .on('_agnes/v1/session.runtime', () => runtimeWithPreset('standard'))
+      .on('_agnes/v1/session.setModel', () => ({ effectiveFromSeq: 5 }))
+
+    expect(
+      await runPrint(
+        await booted(ep),
+        parseArgs(['-p', 'q', '--resume', FAKE_SESSION_ID, '--model', 'primary=r/m']),
+        io(),
+      ),
+    ).toBe(0)
+
+    const methods = ep.calls.map((c) => c.method)
+    expect(methods.indexOf('_agnes/v1/session.runtime')).toBeLessThan(methods.indexOf('session/load'))
+    expect(methods.indexOf('_agnes/v1/session.setModel')).toBeGreaterThan(methods.indexOf('session/load'))
+    expect(methods.indexOf('_agnes/v1/session.setModel')).toBeLessThan(methods.indexOf('session/prompt'))
+  })
+
+  it('does not probe composition for a non-primary model slot on resume', async () => {
+    const ep = scriptedEndpoint().on('_agnes/v1/session.setModel', () => ({ effectiveFromSeq: 5 }))
+
+    expect(
+      await runPrint(
+        await booted(ep),
+        parseArgs(['-p', 'q', '--resume', FAKE_SESSION_ID, '--model', 'fast=r/m']),
+        io(),
+      ),
+    ).toBe(0)
+
+    expect(ep.calls.map((c) => c.method)).not.toContain('_agnes/v1/session.runtime')
+    expect(ep.calls.find((c) => c.method === '_agnes/v1/session.setModel')?.params).toMatchObject({
+      slot: 'fast',
+      route: 'r',
+      model: 'm',
+    })
   })
 
   it('--tools and --disallowed-tools narrow the session before anything else is sent, resumed or not', async () => {
@@ -1258,6 +1322,40 @@ describe('runPrint in text mode', () => {
     }
     expect(params).toMatchObject({ _meta: { 'ai.agnes.harness': { preset: 'standard' } } })
     expect(params._meta['ai.agnes.harness']).toHaveProperty('permission', 'default')
+  })
+
+  it('--preset fusion-x passes the preset on session/new without auto-appending a bundle', async () => {
+    const ep = scriptedEndpoint()
+    expect(await runPrint(await booted(ep), parseArgs(['-p', 'q', '--preset', 'fusion-x']), io())).toBe(0)
+    const params = ep.calls.find((c) => c.method === 'session/new')?.params as {
+      _meta: Record<string, Record<string, unknown>>
+    }
+    expect(params).toMatchObject({
+      _meta: {
+        'ai.agnes.harness': {
+          preset: 'fusion-x',
+        },
+      },
+    })
+    expect(params._meta['ai.agnes.harness']).not.toHaveProperty('bundles')
+    expect(ep.calls.map((c) => c.method)).not.toContain('_agnes/v1/session.setModel')
+
+    const explicit = scriptedEndpoint()
+    expect(
+      await runPrint(
+        await booted(explicit),
+        parseArgs(['-p', 'q', '--bundle', '@agnes/fusion-x#fusion-x']),
+        io(),
+      ),
+    ).toBe(0)
+    expect(explicit.calls.find((c) => c.method === 'session/new')?.params).toMatchObject({
+      _meta: {
+        'ai.agnes.harness': {
+          preset: 'fusion-x',
+          bundles: ['@agnes/fusion-x#fusion-x'],
+        },
+      },
+    })
   })
 
   it('--permission on a new session travels with --preset on session/new', async () => {

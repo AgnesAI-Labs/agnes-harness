@@ -1,14 +1,36 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { type BundleCatalog, parsePackageBundles } from '@agnes/host-common/profile/composition'
 import {
+  type BundleMainSkill,
   defaultVerifyIntegrity,
   defaultVerifyIntegrityAsync,
   type Lockfile,
   packageDir,
   type RuntimePluginSnapshot,
+  readBundleMainSkill,
   verifiedDirectoryDigestAsync,
 } from '@agnes/package-manager'
+
+/** Materialize the instructions from the same verified source as the bundle, not the live workspace. */
+function addVerifiedBundles(catalog: Record<string, BundleCatalog[string]>, id: string, file: string) {
+  const pkg = JSON.parse(readFileSync(file, 'utf8')) as { agnes?: { bundles?: unknown } }
+  const bundles = parsePackageBundles(id, pkg.agnes?.bundles)
+  const cache = new Map<string, BundleMainSkill>()
+  const load = (name: string) => {
+    const existing = cache.get(name)
+    if (existing) return existing
+    const skill = readBundleMainSkill(dirname(file), name)
+    cache.set(name, skill)
+    return skill
+  }
+  for (const entry of Object.values(bundles)) {
+    const names = entry.document.mainSkills
+    catalog[entry.id] = names?.length
+      ? Object.freeze({ ...entry, mainSkills: Object.freeze(names.map(load)) })
+      : entry
+  }
+}
 
 /** Read only enabled, trusted package data; never import a bundle's executable entry. */
 export function readInstalledBundles(lock: Lockfile, dataDir: string, profile: string): BundleCatalog {
@@ -19,8 +41,7 @@ export function readInstalledBundles(lock: Lockfile, dataDir: string, profile: s
     const file = join(packageDir(dataDir, profile, id), 'package.json')
     if (!existsSync(file)) continue
     verify(id, entry)
-    const pkg = JSON.parse(readFileSync(file, 'utf8')) as { agnes?: { bundles?: unknown } }
-    Object.assign(catalog, parsePackageBundles(id, pkg.agnes?.bundles))
+    addVerifiedBundles(catalog, id, file)
   }
   return Object.freeze(catalog)
 }
@@ -38,8 +59,7 @@ export async function readInstalledBundlesAsync(
     const file = join(packageDir(dataDir, profile, id), 'package.json')
     if (!existsSync(file)) continue
     await verify(id, entry)
-    const pkg = JSON.parse(readFileSync(file, 'utf8')) as { agnes?: { bundles?: unknown } }
-    Object.assign(catalog, parsePackageBundles(id, pkg.agnes?.bundles))
+    addVerifiedBundles(catalog, id, file)
   }
   return Object.freeze(catalog)
 }
@@ -54,10 +74,7 @@ export async function readRuntimeBundles(sources: readonly RuntimePluginSnapshot
       (await verifiedDirectoryDigestAsync(snapshot.directory, snapshot)) !== snapshot.treeIntegrity
     )
       throw new Error('E_COMPOSITION_BUNDLE_INTEGRITY: bundle source is not verified')
-    const pkg = JSON.parse(readFileSync(join(snapshot.directory, 'package.json'), 'utf8')) as {
-      agnes?: { bundles?: unknown }
-    }
-    Object.assign(catalog, parsePackageBundles(snapshot.packageId, pkg.agnes?.bundles))
+    addVerifiedBundles(catalog, snapshot.packageId, join(snapshot.directory, 'package.json'))
   }
   return Object.freeze(catalog)
 }
