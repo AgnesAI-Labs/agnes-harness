@@ -22,10 +22,15 @@ function terminalReply(text: string) {
     /^(?:not completed\b|i ran out of (?:the turn's )?time\b|i (?:could not|was unable to) complete (?:this|the) task\b|任务未完成)/i.test(
       opening,
     ) &&
-    /(?:ran out of (?:the turn's )?time|(?:time|budget|deadline) (?:is )?(?:expired|exhausted)|时间已耗尽)/i.test(
+    (/(?:ran out of (?:the turn's )?time|(?:time|budget|deadline) (?:is )?(?:expired|exhausted)|时间已耗尽)/i.test(
       text,
-    ) &&
-    !/(?:\bbut\b|\bnow (?:passes|works|complete)|\bsubsequently\b|但已|已完成)/i.test(text)
+    ) ||
+      /\b(?:did not|could not|couldn't|failed to) (?:finish|complete) (?:within|inside|before) [^.!?\n]{0,48}\b(?:budget|deadline|time limit)\b/i.test(
+        text,
+      )) &&
+    !/(?:\bbut\b|\bnow (?:passes|works|complete)|\b(?:subsequently|later (?:completed|fixed|succeeded)|now verified|eventually (?:finished|succeeded))\b|但已|已完成)/i.test(
+      text,
+    )
   )
 }
 

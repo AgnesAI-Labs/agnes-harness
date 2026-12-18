@@ -49,6 +49,24 @@ describe('automatic verifier recovery', () => {
       expected: 3,
     },
     { ...timed, mode: 'quoted', reply: 'The example says "I give up." The budget expired.', expected: 3 },
+    {
+      ...timed,
+      mode: 'expired during setup',
+      reply:
+        '**Not completed — dependencies unavailable.**\n\nThe job did not finish within the allocated time limit. No process remains.',
+    },
+    {
+      ...timed,
+      mode: 'later recovered',
+      reply: 'Not completed at first. Setup did not complete inside the turn budget. I later fixed it.',
+      expected: 3,
+    },
+    {
+      ...timed,
+      mode: 'budget still available',
+      reply: 'Not completed yet. I will finish within the remaining budget.',
+      expected: 3,
+    },
     { ...timed, mode: 'noise', reply: '...' },
     { ...timed, mode: 'one review', expected: 3 },
   ])(
