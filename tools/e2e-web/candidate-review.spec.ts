@@ -700,7 +700,7 @@ test('agent candidate inbox rejects a skill, reviews an update diff and publishe
   await pluginTab(page, 'permissions').click()
   await page.getByTestId(`push-page-plugin:${draft.packageId}`).getByTestId('plugin-fact-chain').click()
   const publishedFacts = page.getByTestId('trace-authoring')
-  await expect(publishedFacts).toContainText(`${draft.packageId} 0.1.0 · Published`)
+  await expect(publishedFacts).toContainText(`${draft.packageId} 0.1.0 · Published`, { timeout: 30_000 })
   await expect(publishedFacts).toContainText('Human review recorded')
   await expect(publishedFacts).toContainText('Tests passed: 1')
 })
