@@ -61,6 +61,7 @@ function collectImmutablePresets(
     for (const name of Object.keys(module.presets ?? {})) basePresets.add(name)
   const immutable = new Set<string>()
   for (const entry of Object.values(profile.bundleCatalog ?? {})) {
+    if (!entry.document.lockPreset) continue
     const preset = entry.document.launch?.preset
     if (
       preset &&

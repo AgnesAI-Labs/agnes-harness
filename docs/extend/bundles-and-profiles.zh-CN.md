@@ -16,7 +16,7 @@
 
 ## 格式与选择
 
-在 `package.json` 声明 `agnes.provides: ["bundle"]` 和 `agnes.bundles`。标识为 `<package-id>#<bundle-name>`，名称以小写字母开头，可包含小写字母、数字和连字符。每个文档接受 `extends`、`profile`、`presets`、`launch` 和 `mainSkills`。参见 [research 示例](../../examples/bundles/research/README.md)。
+在 `package.json` 声明 `agnes.provides: ["bundle"]` 和 `agnes.bundles`。标识为 `<package-id>#<bundle-name>`，名称以小写字母开头，可包含小写字母、数字和连字符。每个文档接受 `extends`、`profile`、`presets`、`launch`、`mainSkills` 和 `lockPreset`。参见 [research 示例](../../examples/bundles/research/README.md)。
 
 ```json
 {
@@ -56,7 +56,7 @@ composition:
     readOnly: true
 ```
 
-Host 只读取已启用、已信任且完整性校验通过的已安装包。包引用不会自动下载、信任或启用依赖。本版本不支持发现工作区组合包。
+Host 只读取已启用、已信任且完整性校验通过的已安装包。包引用不会自动下载、信任或启用依赖。本版本不支持发现工作区组合包。当组合包自身的 `presets` 定义了 `launch.preset` 时，额外声明 `"lockPreset": true` 可禁止活动会话中途切入或切出该 preset；未声明 `"lockPreset": true` 的组合包保持原有的 preset 切换行为。
 
 编译顺序是父 bundle、子 bundle、直接 profile composition、根 persistence/sandbox 选择、preset、admin、session。每个继承基包只应用一次；循环与未知标识会报错。后选的 bundle 覆盖前面的选择。admin 选择独立保存，带 revision 校验，重启后用于装配。
 

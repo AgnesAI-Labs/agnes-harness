@@ -14,6 +14,8 @@ import { PackageError } from './errors.js'
 export type PackageBundleDocument = {
   /** Names of instruction-only skills under skills/<name>/SKILL.md, scoped to main sessions. */
   mainSkills?: string[]
+  /** When true, sessions cannot switch into or out of this bundle's custom launch preset mid-session. */
+  lockPreset?: boolean
   extends?: string[]
   profile?: CompositionPatch
   presets?: Record<string, PresetDoc>
@@ -48,10 +50,14 @@ export function parsePackageBundleContract(packageId: string, input: unknown): P
     if (
       !ID.test(name) ||
       !map(raw) ||
-      Object.keys(raw).some((k) => !['extends', 'profile', 'presets', 'launch', 'mainSkills'].includes(k))
+      Object.keys(raw).some(
+        (k) => !['extends', 'profile', 'presets', 'launch', 'mainSkills', 'lockPreset'].includes(k),
+      )
     )
       fail(`invalid bundle ${name}`)
     const doc = raw as Record<string, unknown>
+    if (doc.lockPreset !== undefined && typeof doc.lockPreset !== 'boolean')
+      fail(`invalid lockPreset in ${name}`)
     if (
       doc.mainSkills !== undefined &&
       (!Array.isArray(doc.mainSkills) ||
@@ -90,6 +96,13 @@ export function parsePackageBundleContract(packageId: string, input: unknown): P
         if (new TextEncoder().encode(value).byteLength > 16384 || /secret:\/\//i.test(value))
           fail(`invalid draft prompt in ${name}`)
     }
+    if (
+      doc.lockPreset === true &&
+      (!(doc.launch as BundleLaunch | undefined)?.preset ||
+        !map(doc.presets) ||
+        !Object.hasOwn(doc.presets, (doc.launch as BundleLaunch).preset))
+    )
+      fail(`lockPreset in ${name} requires launch.preset defined in presets`)
     const id = `${packageId}#${name}`
     result[id] = Object.freeze({
       id,
