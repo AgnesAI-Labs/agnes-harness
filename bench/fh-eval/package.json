@@ -247,6 +247,24 @@
                 "minimal-harness-limits"
               ]
             }
+          },
+          "fh-mh-t-h": {
+            "name": "fh-mh-t-h",
+            "extends": "fh-mh-t",
+            "model": {
+              "thinking": {
+                "primary": "high"
+              }
+            }
+          },
+          "fh-mh-t-l": {
+            "name": "fh-mh-t-l",
+            "extends": "fh-mh-t",
+            "model": {
+              "thinking": {
+                "primary": "low"
+              }
+            }
           }
         }
       }

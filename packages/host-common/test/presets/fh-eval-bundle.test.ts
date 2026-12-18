@@ -38,6 +38,34 @@ describe('fh-eval bundle: fh-mh', () => {
       base,
     )
   })
+  it('the thinking-level arms are fh-mh-t with one level changed and nothing else', () => {
+    const base = resolvePreset('fh-mh-t', { standard, ...presets }).view
+    expect(base.model.thinking.primary).toBe('max')
+    for (const [name, level] of [
+      ['fh-mh-t-h', 'high'],
+      ['fh-mh-t-l', 'low'],
+    ] as const) {
+      const { view } = resolvePreset(name, { standard, ...presets })
+      expect(view.model.thinking.primary).toBe(level)
+      expect({
+        ...view,
+        name: base.name,
+        model: { ...view.model, thinking: { ...view.model.thinking, primary: base.model.thinking.primary } },
+      }).toEqual(base)
+    }
+  })
+  // The eval adapter declares thinkingLevelMap {low, high, max} for the benchmark model, and preflight
+  // refuses a level the map does not hold, so a preset on any other level errors on every trial.
+  // Checked on the declarations: an inherited level comes from fh-std, which is checked here too.
+  it('no fh-eval preset declares a thinking level the benchmark model cannot map', () => {
+    const mapped = ['low', 'high', 'max']
+    const declared = Object.entries(presets)
+      .map(([name, doc]) => [name, doc.model?.thinking?.primary] as const)
+      .filter(([, level]) => level !== undefined)
+    expect(declared.length).toBeGreaterThan(2)
+    expect(declared.filter(([, level]) => !mapped.includes(level as string))).toEqual([])
+    expect(presets['fh-std']?.model?.thinking?.primary).toBe('max')
+  })
   it('leaves fh-std without the switch', () => {
     expect(resolvePreset('fh-std', { standard, ...presets }).view.tools.evalTweaks).toEqual([])
   })

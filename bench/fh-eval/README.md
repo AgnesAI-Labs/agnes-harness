@@ -25,6 +25,11 @@ the bench branch only and is not part of a release.
 - `fh-mh-t`: `fh-mh` with the `minimal-harness-limits` switch: the `run` entry of the context message
   also carries the turn's limits as a rule (the deadline, and that a result whose check passes ends
   the turn), restated at 50%, 75% and 90% of the limit. Same wording as the limit notes of `fh-std`.
+- `fh-mh-t-h`, `fh-mh-t-l`: `fh-mh-t` with `model.thinking.primary` set to `high` and `low`. They
+  measure how thinking tokens trade against pass rate; thinking is about 43% of the cost of a run,
+  and `fh-mh-t` itself is the `max` point. The eval adapter maps only low, high and max for the
+  benchmark model, so those are the whole curve. The official leaderboard forces `max`, so these arms
+  are for a community submission only, which records the level it used.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default
