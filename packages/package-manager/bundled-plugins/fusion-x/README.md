@@ -1,8 +1,9 @@
 # @agnes/fusion-x
 
-Fusion two-model session orchestration. The release installs this plugin and its profile
-services by default, so upgrades backfill existing profiles too; the `fusion-x` bundle itself
-stays opt-in per session and is never added to a default profile's `bundles` list.
+Fusion two-model session orchestration. New profiles get this plugin and its profile services
+by default; upgrades do not add it to existing profiles, which install it from the built-in
+catalogue instead. The `fusion-x` bundle itself stays opt-in per session and is never added to a
+default profile's `bundles` list.
 
 ## What it provides
 

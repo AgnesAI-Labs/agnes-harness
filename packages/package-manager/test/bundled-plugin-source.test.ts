@@ -32,7 +32,7 @@ const fixture = () => {
 it('keeps the optional catalogue limited to shipped payloads without reserving ordinary workspace sources', () => {
   expect(OPTIONAL_BUNDLED_PACKAGES.map((item) => item.name)).toEqual(['jev-loop', 'judgment', 'knowledge'])
   expect(DEFAULT_ENABLED_BUNDLED_PACKAGES).toContainEqual(
-    expect.objectContaining({ id: '@agnes/fusion-x', freshOnly: false }),
+    expect.objectContaining({ id: '@agnes/fusion-x', freshOnly: true }),
   )
   const shipped = [...DEFAULT_ENABLED_BUNDLED_PACKAGES, ...OPTIONAL_BUNDLED_PACKAGES]
   expect(new Set(shipped.map((pkg) => pkg.id)).size).toBe(shipped.length)
