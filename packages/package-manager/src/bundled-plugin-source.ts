@@ -134,7 +134,7 @@ export const DEFAULT_ENABLED_BUNDLED_PACKAGES: readonly (BundledPackage & {
   {
     name: 'fusion-x',
     id: '@agnes/fusion-x',
-    version: '0.1.18',
+    version: '0.1.19',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/fusion-x',
     // The entry and skills are generated from packages/fusion-x. Only new profiles get it;
