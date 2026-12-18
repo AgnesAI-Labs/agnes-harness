@@ -78,10 +78,6 @@ export function humanDecisionActorAllowed(
     context.category === 'human' &&
     context.actor.role !== 'agent' &&
     !(s.refuseApprovals && context.actor.role === 'system') &&
-    (!(
-      outward(spec) ||
-      (spec.purpose === 'business.confirm' && s.permissionContext?.policy === 'full-access')
-    ) ||
-      outwardApprover(context.actor))
+    (!(outward(spec) || spec.purpose === 'business.confirm') || outwardApprover(context.actor))
   )
 }

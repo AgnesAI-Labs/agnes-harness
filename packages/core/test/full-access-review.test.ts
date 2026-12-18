@@ -463,24 +463,23 @@ it.each(['standard', 'workspace-write', 'full-access', 'yolo', 'pending-yolo', '
       expect((await f.session.decisions.list()).find((d) => d.handle.id === handle.id)?.result).toBeNull()
       await expect(f.author.admit!(handle)).rejects.toThrow('NOT_CONSUMABLE')
       const full = permission === 'full-access' || switched
-      if (full) {
-        for (const by of [
-          { ...actor, role: 'system' },
-          { ...actor, role: 'agent' },
-          { ...actor, attrs: { permissionPolicy: 'full-access' } },
-        ]) {
-          await expect(
-            f.session.decisions.answer(
-              {
-                handle,
-                revision: 1,
-                commandId: 'forged',
-                response: { option: 'allowed-once', value: 'I confirm.' },
-              },
-              { actor: by, category: 'human', authorize() {} },
-            ),
-          ).rejects.toThrow('HUMAN_REQUIRED')
-        }
+      for (const by of [
+        { ...actor, role: 'system' },
+        { ...actor, role: 'agent' },
+        { ...actor, role: 'extension' },
+        { ...actor, attrs: { permissionPolicy: 'full-access' } },
+      ]) {
+        await expect(
+          f.session.decisions.answer(
+            {
+              handle,
+              revision: 1,
+              commandId: 'forged',
+              response: { option: 'allowed-once', value: 'I confirm.' },
+            },
+            { actor: by, category: 'human', authorize() {} },
+          ),
+        ).rejects.toThrow('HUMAN_REQUIRED')
       }
       const receipt = await sign(f, handle)
       const value = await f.author.get(handle)
