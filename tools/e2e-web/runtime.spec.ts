@@ -7,7 +7,7 @@ import { expect, test } from './fixtures.js'
 import { preparePresentationRecovery } from './presentation-recovery.js'
 import { accessible, translated } from './quality.js'
 import { command, complete, install, prompt, toolResult } from './sdk.js'
-import { preferences, selectAccountModel } from './ui.js'
+import { preferences } from './ui.js'
 
 test('consented role takeover and host-only recovery hand back the same session without changing its pin', async ({
   page,
@@ -651,7 +651,13 @@ test('stored credential rejection offers account repair and recovers without res
     await expect(page.getByTestId('account-page-edit')).toBeVisible()
     await expect(page.locator('#config-account-name')).toHaveValue('Revoked fixture account')
     await page.locator('#config-api-key').fill(provider.apiKey)
-    await selectAccountModel(page, model)
+    const editDialog = page.getByTestId('account-page-edit')
+    await expect(editDialog.locator('#config-state')).toHaveAttribute('data-tone', 'ok')
+    await editDialog.locator('#config-account-model-manager').getByTestId('compatible-fetch-models').click()
+    const discovery = page.getByRole('dialog', { name: 'Choose models', exact: true })
+    await discovery.locator(`.account-discovery-list input[value="${model}"]`).check()
+    await discovery.getByRole('button', { name: 'Update list', exact: true }).click()
+    await expect(discovery).toBeHidden()
     await expect(page.locator('#config-save')).toHaveText('Save')
     await expect(page.locator('#config-save')).toBeEnabled()
     const revision = (await client.config.get()).revision

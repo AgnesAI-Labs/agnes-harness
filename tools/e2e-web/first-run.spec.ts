@@ -4,7 +4,7 @@ import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixt
 import { firstRunSnapshots } from './first-run-snapshots.js'
 import { expect, test } from './fixtures.js'
 import { accessible, screen, settled, translated } from './quality.js'
-import { closeSettings, expand, fullAccess, preferences, selectAccountModel, settings } from './ui.js'
+import { closeSettings, expand, fullAccess, preferences, settings } from './ui.js'
 
 // The behavioral gate uses the same real flows without the decorative replay/pixel matrix.
 const behaviorOnly = process.env.AGH_BEHAVIOR_ONLY === '1'
@@ -133,7 +133,13 @@ for (const locale of ['en', 'zh-CN']) {
         await account.locator('#config-account-name').fill('Second account')
         await account.locator('#config-base-url').fill(provider.baseUrl)
         await account.getByRole('textbox', { name: 'API Key', exact: true }).fill(provider.apiKey)
-        await selectAccountModel(page, model)
+        await expect(account.locator('#config-state')).toHaveAttribute('data-tone', 'ok')
+        await account.locator('#config-account-model-manager').getByTestId('compatible-fetch-models').click()
+        const discovery = page.getByRole('dialog', { name: name('Choose models', '选择模型'), exact: true })
+        await discovery.locator(`.account-discovery-list input[value="${model}"]`).check()
+        await discovery.getByRole('button', { name: name('Update list', '更新列表'), exact: true }).click()
+        await expect(discovery).toBeHidden()
+        await expect(account.locator('#config-save')).toBeEnabled()
         await account.locator('#config-save').click()
         await expect(account).toBeHidden()
         await expect(page.locator('.config-account')).toHaveCount(2)

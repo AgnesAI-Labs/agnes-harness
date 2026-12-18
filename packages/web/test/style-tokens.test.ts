@@ -281,6 +281,7 @@ const DYNAMIC_CUSTOM_PROPERTIES = new Set([
   '--agh-scroll-tab-index', // scroll-tabs.tsx positions the indicator by the selected tab's index.
   '--agh-segment-thumb-left', // web-ui/ui/segmented.tsx measures selection; .agh-segmented supplies initial geometry.
   '--agh-segment-thumb-width', // web-ui/ui/segmented.tsx updates the measured selection width.
+  '--agh-slider-ratio', // web-ui/ui/stepped-slider.tsx writes the active step ratio; .agh-stepped-slider sets 0 initial value and fallback.
   '--session-view-thumb-left', // session-views.tsx measures the selected tab; .session-tabs defines the initial geometry.
   '--session-view-thumb-width', // session-views.tsx updates the thumb when selection or label width changes.
   '--usage-pct', // packages/web-conversation/src/usage.ts 的用量环，var() 自带 0% 回退

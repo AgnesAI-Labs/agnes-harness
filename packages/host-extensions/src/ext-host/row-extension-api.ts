@@ -9,6 +9,7 @@ import {
   type HookEvent,
   type HookHandler,
   type HookRegisterOptions,
+  type OwnedStore,
   type ToolDef,
 } from '@agnes/extension-api'
 import type { ExtensionAPI } from '@agnes/extension-api/host'
@@ -20,6 +21,7 @@ import type { Lease } from './lease.js'
 import { pluginManageForCall } from './plugin-manage-binding.js'
 import type { KernelPorts, RegMeta } from './ports.js'
 import { projectionReader } from './projection-reader.js'
+import { modelWriteHook, sessionModelInvocation } from './session-model-control.js'
 import { sideModelsPort } from './side-models.js'
 import { invalidToolMessage } from './tool-def-message.js'
 
@@ -54,7 +56,7 @@ export type RowExtensionApiInput = {
   sideCallDeclared?: boolean
   sideModels?: () => readonly import('@agnes/extension-api').SideModelEntry[]
   subscribeSideModels?: (listener: () => void) => () => void
-  store?: () => import('@agnes/extension-api').OwnedStore
+  store?: (assertInvocation?: () => void) => OwnedStore
   bindWake?: (
     session: import('@agnes/extension-api').ToolContext['session'],
   ) => Promise<import('@agnes/extension-api').WakeTarget>
@@ -131,18 +133,20 @@ export function reservedToolError(name: string, source: string, owner: string | 
 
 export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionApi {
   const { source, lease, signal } = input
+  const grant = input.hostGrants?.()
+  const sideCall = input.sideCallDeclared && grant?.sideCall
   const meta: RegMeta = Object.freeze({
     source,
     trust: 'trusted',
     ...(input.rowId ? { pluginRowId: input.rowId } : {}),
-    ...(input.sideCallDeclared && input.hostGrants?.().sideCall ? { sideCall: true as const } : {}),
+    ...(sideCall ? { sideCall: true as const } : {}),
     ...(input.hookRank === undefined ? {} : { hookRank: input.hookRank }),
   })
   const toolMeta: RegMeta = Object.freeze({
     source,
     trust: 'trusted',
     ...(input.rowId ? { pluginRowId: input.rowId } : {}),
-    ...(input.sideCallDeclared && input.hostGrants?.().sideCall ? { sideCall: true as const } : {}),
+    ...(sideCall ? { sideCall: true as const } : {}),
     packageIdentity: input.packageIdentity,
     packageVersion: input.packageVersion,
     ...(input.executionBinding ? { executionBinding: input.executionBinding } : {}),
@@ -164,6 +168,19 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
   // Registration is open for as long as the row is mounted: a Cordis restart re-runs apply without
   // any lifecycle state that marks the window, and everything registered dies with the row anyway.
   const registering = alive
+  const currentModelControl = (ports: KernelPorts, writable: boolean) =>
+    grant?.sessionModelControl === true
+      ? sessionModelInvocation(
+          ports.sessionModel,
+          source,
+          () => {
+            input.assertCurrent?.()
+            lease.assertInvocationAlive()
+          },
+          () => input.hostGrants?.().sessionModelControl === true,
+          writable,
+        )
+      : undefined
   const sideModels = sideModelsPort(
     () => input.hostGrants?.(),
     input.sideCallDeclared,
@@ -311,10 +328,12 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
               const mcpManage = input.mcpManage
               const pluginManage = input.pluginManage
               const bindWake = input.bindWake
+              const sessionModel = currentModelControl(ports, true)?.port
               try {
                 return await execute(args, {
                   ...observePluginCapabilities(tctx, input.declaredCapabilities, log),
                   projections,
+                  ...(sessionModel ? { sessionModel } : {}),
                   ...(input.store && input.declaredCapabilities?.store === true
                     ? { store: input.store() }
                     : {}),
@@ -444,16 +463,28 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
         // transform/intercept-category event actually chain or short-circuit, not just observe.
         const wrapped = (payload: Parameters<HookHandler<E>>[0], hctx: Parameters<HookHandler<E>>[1]) => {
           if (event !== 'shutdown') alive()
-          return handler(
-            payload,
-            Object.freeze({
-              ...hctx,
-              projections,
-              lease: lease.view(),
-              log,
-              signal: event === 'shutdown' ? hctx.signal : AbortSignal.any([hctx.signal, signal]),
-            }),
-          )
+          const model = currentModelControl(ports, modelWriteHook(event))
+          const context = {
+            ...hctx,
+            projections,
+            lease: lease.view(),
+            log,
+            signal: event === 'shutdown' ? hctx.signal : AbortSignal.any([hctx.signal, signal]),
+            ...(model ? { sessionModel: model.port } : {}),
+          }
+          const store = input.store
+          if (model && event === 'session_start' && store && input.declaredCapabilities?.store === true) {
+            let owned: OwnedStore | undefined
+            Object.defineProperty(context, 'store', {
+              enumerable: true,
+              get() {
+                model.assertActive()
+                owned ??= store(model.assertActive)
+                return owned
+              },
+            })
+          }
+          return handler(payload, Object.freeze(context))
         }
         return ports.hooks.on(
           event,

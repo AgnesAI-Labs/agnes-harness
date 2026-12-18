@@ -9,6 +9,7 @@ import { loadAllPresets } from '@agnes/code'
 import { CompactionRunner } from '@agnes/core'
 import { fakeSeams, testFsPolicy } from '@agnes/core/testkit'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
+import { parsePackageBundles } from '@agnes/host-common/profile/composition'
 import { resolveProfile } from '@agnes/host-common/profile/resolve'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { MemoryPackageLoader, type PackageModule } from '@agnes/host-extensions/assemble/packages'
@@ -23,7 +24,11 @@ import { createPrivateDirectorySync } from '@agnes/system-node'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AssembleDeps, Assembled } from '../src/runtime/assemble/assemble.js'
 import { assemble } from '../src/runtime/assemble/assemble.js'
-import { validateModelSwitch, validatePresetSwitch } from '../src/runtime/sessions/session-switch.js'
+import {
+  assertSandboxUnchanged,
+  validateModelSwitch,
+  validatePresetSwitch,
+} from '../src/runtime/sessions/session-switch.js'
 import { attachTestSeamPlugins, seamFactories } from '../testkit/cordis-seams.js'
 import { createTestHost, type TestHost, type TestHostOptions } from '../testkit/index.js'
 
@@ -155,6 +160,7 @@ async function profileWithRoutes(routes: RouteDecl[]): Promise<ResolvedProfile> 
 async function buildFixture(
   extraRoutes: RouteDecl[] = [],
   prepareHome?: (home: string) => Promise<void>,
+  bundleCatalog?: ResolvedProfile['bundleCatalog'],
 ): Promise<{ assembled: Assembled; profile: ResolvedProfile }> {
   const dataDir = scratch()
   await prepareHome?.(dataDir)
@@ -176,7 +182,8 @@ async function buildFixture(
     baseUrl: 'https://alt.example.invalid/v1',
     models: [modelRecord('alt', 'm2')],
   }
-  const profile = await profileWithRoutes([route, alternate, ...extraRoutes])
+  const resolved = await profileWithRoutes([route, alternate, ...extraRoutes])
+  const profile = bundleCatalog ? { ...resolved, bundleCatalog } : resolved
   const codePresets: Record<string, PresetDoc> = {
     standard: {
       name: 'standard',
@@ -211,6 +218,53 @@ describe('validatePresetSwitch', () => {
   it('refuses a preset presets.allowed never named', async () => {
     const { assembled, profile } = await buildFixture()
     expect(() => validatePresetSwitch(profile, assembled, 'nope')).toThrow(/E_PRESET_UNSUPPORTED/)
+  })
+  it('refuses switching into or out of an immutable bundle launch preset mid-session', async () => {
+    const { assembled, profile } = await buildFixture([], undefined, {
+      ...parsePackageBundles('@fixture/mode', {
+        mode: {
+          launch: { title: { en: 'Mode' }, description: { en: 'Mode' }, preset: 'locked-mode' },
+          presets: { 'locked-mode': { name: 'locked-mode', extends: 'standard' } },
+        },
+        other: {
+          launch: { title: { en: 'Other' }, description: { en: 'Other' }, preset: 'other-locked' },
+          presets: { 'other-locked': { name: 'other-locked', extends: 'standard' } },
+        },
+        'patched-base': {
+          launch: { title: { en: 'Standard' }, description: { en: 'Standard' }, preset: 'standard' },
+          presets: { standard: { name: 'standard', subagent: { max_depth: 1 } } },
+        },
+      }),
+    })
+    const standard = validatePresetSwitch(profile, assembled, 'standard')
+    const lockedNext = { ...standard, view: { ...standard.view, name: 'locked-mode' } }
+    const otherLockedNext = { ...standard, view: { ...standard.view, name: 'other-locked' } }
+    expect(assembled.immutablePresets.has('standard')).toBe(false)
+    expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, lockedNext, 'locked-mode')).toThrow(
+      /switching into or out of locked-mode requires a new session/,
+    )
+    expect(() => assertSandboxUnchanged(assembled, { name: 'locked-mode' }, standard, 'standard')).toThrow(
+      /switching into or out of locked-mode requires a new session/,
+    )
+    expect(() =>
+      assertSandboxUnchanged(assembled, { name: 'locked-mode' }, otherLockedNext, 'other-locked'),
+    ).toThrow(/switching into or out of locked-mode requires a new session/)
+    try {
+      assertSandboxUnchanged(assembled, { name: 'standard' }, lockedNext, 'locked-mode')
+    } catch (error) {
+      expect(error).toMatchObject({
+        code: 'E_PRESET_UNSUPPORTED',
+        detail: { reason: 'bundle-preset-immutable', current: 'standard', source: 'locked-mode' },
+      })
+    }
+    const withAdmittedLocked = {
+      ...assembled,
+      presets: { ...assembled.presets, 'locked-mode': assembled.presets.standard! },
+    }
+    expect(() =>
+      assertSandboxUnchanged(withAdmittedLocked, { name: 'locked-mode' }, lockedNext, 'locked-mode'),
+    ).not.toThrow()
+    expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, standard, 'standard')).not.toThrow()
   })
 })
 
@@ -1200,6 +1254,89 @@ describe('Host.validatePresetSwitch / Host.validateModelSwitch', () => {
       )
       expect(host.validatePresetSwitch(session.preset.name).view.name).toBe(session.preset.name)
       expect(() => host.validatePresetSwitch('no-such-preset')).toThrow(/E_PRESET_UNSUPPORTED/)
+    } finally {
+      await host.close()
+    }
+  })
+
+  it('preserves pinned model slots and thinking on idempotent immutable bundle launch preset switches', async () => {
+    const dataDir = scratch()
+    const m1: ModelRecord = {
+      ...modelRecord('gw', 'm1'),
+      reasoning: true,
+      thinkingLevelMap: { low: 'low', high: 'high' },
+    }
+    const m2: ModelRecord = {
+      ...modelRecord('alt', 'm2'),
+      reasoning: true,
+      thinkingLevelMap: { low: 'low', high: 'high' },
+    }
+    const { host } = await createTestHost({
+      dataDir,
+      disableSessionTitle: true,
+      provider: new ScriptedProvider({ models: [m1, m2], scripts: [] }),
+      profileInputs: {
+        bundleCatalog: parsePackageBundles('@fixture/mode', {
+          mode: {
+            launch: { title: { en: 'Mode' }, description: { en: 'Mode' }, preset: 'locked-mode' },
+            presets: { 'locked-mode': { name: 'locked-mode', extends: 'standard' } },
+          },
+        }),
+        user: {
+          name: 'local-dev',
+          composition: {},
+          provider: {
+            package: '@agnes/ai',
+            routes: [
+              { route: 'gw', api: 'openai-completions', baseUrl: 'https://example.invalid/v1', models: [m1] },
+              {
+                route: 'alt',
+                api: 'openai-completions',
+                baseUrl: 'https://alt.example.invalid/v1',
+                models: [m2],
+              },
+            ],
+          },
+        },
+      },
+    })
+    try {
+      const session = await host.createSession({
+        cwd: dataDir,
+        key: 'locked-session',
+        preset: 'locked-mode',
+        bundles: ['@fixture/mode#mode'],
+      })
+      await session.setModel({ slot: 'primary', route: 'alt', model: 'm2', thinking: 'high' })
+      const seqBefore = session.lastSeq
+
+      const effectiveFromSeq = await host.setSessionPreset(session.key, 'locked-mode')
+      expect(effectiveFromSeq).toBe(seqBefore)
+      expect(session.lastSeq).toBe(seqBefore)
+      expect(await session.scan({ type: 'x/core/preset-switch', limit: 10 })).toEqual([])
+      expect(session.preset.model.route.primary).toBe('alt')
+      expect(session.preset.model.id.primary).toBe('m2')
+      expect(session.preset.model.thinking.primary).toBe('high')
+
+      const validated = host.validatePresetSwitch('locked-mode', session.key)
+      expect(validated.view.name).toBe('locked-mode')
+      expect(validated.view.model.route.primary).toBe('alt')
+      expect(validated.view.model.id.primary).toBe('m2')
+      expect(validated.view.model.thinking.primary).toBe('high')
+
+      await session.setPreset(validated.view)
+      expect(session.preset.model.route.primary).toBe('alt')
+      expect(session.preset.model.id.primary).toBe('m2')
+      expect(session.preset.model.thinking.primary).toBe('high')
+
+      await expect(host.setSessionPreset(session.key, 'standard')).rejects.toMatchObject({
+        code: 'E_PRESET_UNSUPPORTED',
+        detail: { reason: 'bundle-preset-immutable', current: 'locked-mode', source: 'standard' },
+      })
+      expect(() => host.validatePresetSwitch('standard', session.key)).toThrow(
+        /switching into or out of locked-mode requires a new session/,
+      )
+      await session.close()
     } finally {
       await host.close()
     }

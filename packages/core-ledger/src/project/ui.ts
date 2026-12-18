@@ -1022,9 +1022,9 @@ export class UIProjectionCell {
 
   private metadata(): Pick<CoreUITimeline, 'opState' | 'budget'> {
     const op = this.op
-    const parked = [...this.state.registers.decisionStates.values()]
+    const decisions = [...this.state.registers.decisionStates.values()]
       .map((cell) => cell.value)
-      .find(
+      .filter(
         (value) =>
           value.request.lane === this.lane &&
           ['core/tool-permission', 'core/unknown-outcome', 'core/gate', 'core/budget'].includes(
@@ -1033,8 +1033,12 @@ export class UIProjectionCell {
           value.request.sourcePackage === '@agnes/core' &&
           (!value.result || value.result.reason === 'answered') &&
           !value.invalidation &&
-          !value.consumption,
+          !value.consumption &&
+          (value.request.owner !== 'core/tool-permission' ||
+            this.tools.get(value.request.operationId)?.resultSeq === undefined),
       )
+    // An earlier answer can await consumption while another scope still needs a decision.
+    const parked = decisions.find((value) => !value.result) ?? decisions[0]
     const opState: CoreUITimeline['opState'] = op
       ? {
           turn: op.meta.turn,

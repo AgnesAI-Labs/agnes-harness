@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import * as fsPromises from 'node:fs/promises'
 import { access, chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage } from 'node:http'
@@ -6,6 +7,7 @@ import { join } from 'node:path'
 import { getApiKeyProvider, PiAdapter } from '@agnes/ai'
 import { fakeRequest } from '@agnes/ai/testkit'
 import { mergeRoutes } from '@agnes/host-common/profile/resolve'
+import type { RequestBody } from '@agnes/protocol'
 import * as systemNode from '@agnes/system-node'
 import { createPrivateDirectorySync } from '@agnes/system-node'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -539,6 +541,174 @@ it('uses endpoint context limits over saved fallbacks and preserves them in runt
   const reopened = createConfigurationService({ home: root, profile: 'local-dev' })
   expect((await reopened.get()).accounts?.[0]?.models[0]?.contextWindow).toBe(1048576)
   expect((await reopened.profileInput()).provider?.routes?.[0]?.models?.[0]?.contextWindow).toBe(1048576)
+})
+
+it('saves probed compatible reasoning and reopens with exact effort and native replay on the wire', async () => {
+  const model = 'synthetic-reasoner'
+  const sibling = 'synthetic-chat'
+  const bodies: {
+    model: string
+    tools: unknown
+    messages: { role: string; reasoning_content?: string }[]
+  }[] = []
+  const endpoint = createServer(async (req, res) => {
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: model,
+              reasoning: true,
+              reasoning_levels: ['low', 'high', 'max', 'ultra'],
+              context_length: 262144,
+            },
+            { id: sibling },
+          ],
+        }),
+      )
+      return
+    }
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    bodies.push(JSON.parse(Buffer.concat(chunks).toString()))
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(
+      'data: {"choices":[{"index":0,"delta":{"reasoning_content":"prior thought"},"finish_reason":null}]}\n\n' +
+        'data: {"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    )
+  })
+  servers.push(endpoint)
+  const listening = once(endpoint, 'listening')
+  endpoint.listen(0, '127.0.0.1')
+  await listening
+  const { port } = endpoint.address() as { port: number }
+  // This path triggers the wire library's OpenAI role heuristic without leaving loopback.
+  const baseUrl = `http://127.0.0.1:${port}/api.openai.com/v1`
+  const root = await home()
+  const open = () => createConfigurationService({ home: root, profile: 'test' })
+  const account = { providerId: 'openai-compatible', accountId: 'reasoning', baseUrl, model }
+  const service = open()
+  const [reasoner, plain] = (await service.test(account)).models
+  if (!reasoner || !plain) throw new Error('catalogue did not list both fixture models')
+  const thinkingLevelMap = { low: 'low', high: 'high', max: 'max' }
+  expect(reasoner).toMatchObject({ reasoning: true, contextWindow: 262144 })
+  expect(reasoner.thinkingLevelMap).toEqual(thinkingLevelMap)
+  const models = [
+    { ...reasoner, contextWindow: 32768, limitsUserOverride: true as const },
+    // A forged but well-shaped echo cannot enable the other model even on the same endpoint.
+    { ...plain, reasoning: true, thinkingLevelMap },
+  ]
+  await expect(
+    service.save({ ...account, models, defaultSettings: { thinking: 'medium' } }),
+  ).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
+  const defaultSettings = { thinking: 'high', contextWindow: 8192 } as const
+  await service.save({ ...account, models, defaultSettings })
+  const reopened = open()
+  const [savedModel, savedSibling] = (await reopened.get()).accounts?.[0]?.models ?? []
+  expect(savedModel).toMatchObject({
+    reasoning: true,
+    thinkingLevelMap,
+    defaultSettings,
+    contextWindow: 32768,
+  })
+  expect(savedSibling).not.toHaveProperty('reasoning')
+  expect(savedSibling).not.toHaveProperty('thinkingLevelMap')
+  expect((await reopened.test(account)).models[0]?.contextWindow).toBe(32768)
+
+  // Changing the selected model in the negotiated editor does not pin the endpoint's effort map.
+  await reopened.save({
+    ...account,
+    model: sibling,
+    modelSelection: [model, sibling],
+    models: [
+      {
+        id: model,
+        name: reasoner.name,
+        contextWindow: 32768,
+        maxTokens: 8192,
+        limitsUserOverride: true,
+        defaultSettings: { thinking: 'high' },
+      },
+      { id: sibling, name: plain.name },
+    ],
+  })
+  const route = (await open().profileInput()).provider?.routes?.[0]
+  if (!route?.models) throw new Error('reopened account did not publish a model route')
+  expect(route.models.map(({ id }) => id)).toEqual([sibling, model])
+  expect(route.models[1]).toMatchObject({
+    reasoning: true,
+    thinkingLevelMap,
+    thinkingReplay: 'native',
+    defaultSettings,
+  })
+  const adapter = new PiAdapter({ manualRoutes: [{ ...route, models: route.models }], maxRetries: 0 })
+  adapter.bindCredential(route.route, 'no-key')
+  const initial: RequestBody['messages'] = [{ role: 'user', content: [{ type: 'text', text: 'question' }] }]
+  const run = async (
+    id: string,
+    thinking: NonNullable<RequestBody['sampling']>['thinking'],
+    messages = initial,
+  ) => {
+    const req = fakeRequest({
+      route: route.route,
+      model: id,
+      system: 'fixed instructions',
+      messages,
+      tools: [{ name: 'read', description: 'Read', parameters: { type: 'object', properties: {} } }],
+      sampling: { maxTokens: 1024, ...(thinking === undefined ? {} : { thinking }) },
+    })
+    const events = []
+    for await (const event of adapter.stream(route.route, req, {
+      signal: new AbortController().signal,
+      toolNames: ['read'],
+      sessionKey: 'compatible-wire',
+      timeoutMs: { firstToken: 5000, total: 10000 },
+    }))
+      events.push(event)
+    return events
+  }
+
+  expect((await run(model, 'low')).at(-1)).toMatchObject({ type: 'done' })
+  const first = await run(model, 'high')
+  const done = first.at(-1)
+  if (done?.type !== 'done' || !done.thinkingSignature) throw new Error('missing reasoning replay signature')
+  const history: RequestBody['messages'] = [
+    ...initial,
+    {
+      role: 'assistant',
+      content: [
+        {
+          type: 'thinking',
+          signature: done.thinkingSignature,
+          text: first.flatMap((event) => (event.type === 'thinking_delta' ? [event.delta] : [])).join(''),
+        },
+        { type: 'text', text: 'answer' },
+      ],
+    },
+    { role: 'user', content: [{ type: 'text', text: 'next' }] },
+  ]
+  expect((await run(model, 'max', history)).at(-1)).toMatchObject({ type: 'done' })
+  expect((await run(model, undefined)).at(-1)).toMatchObject({ type: 'done' })
+  expect((await run(model, 'medium')).at(-1)).toMatchObject({ type: 'error', code: 'FORMAT' })
+  expect((await run(sibling, 'high')).at(-1)).toMatchObject({ type: 'error', code: 'FORMAT' })
+  expect((await run(sibling, undefined, history)).at(-1)).toMatchObject({ type: 'done' })
+  expect(bodies).toMatchObject([
+    { model, reasoning_effort: 'low', max_tokens: 1024 },
+    { model, reasoning_effort: 'high', max_tokens: 1024 },
+    { model, reasoning_effort: 'max', max_tokens: 1024 },
+    { model, max_tokens: 1024 },
+    { model: sibling, max_tokens: 1024 },
+  ])
+  expect(bodies[2]?.messages[0]).toEqual({ role: 'system', content: 'fixed instructions' })
+  expect(bodies[2]?.tools).toEqual(bodies[1]?.tools)
+  expect(bodies[2]?.messages.slice(0, bodies[1]?.messages.length)).toEqual(bodies[1]?.messages)
+  expect(bodies[2]?.messages.find(({ role }) => role === 'assistant')?.reasoning_content).toBe(
+    'prior thought',
+  )
+  expect(bodies[3]).not.toHaveProperty('reasoning_effort')
+  expect(bodies[4]).not.toHaveProperty('reasoning_effort')
+  expect(bodies[4]?.messages.find(({ role }) => role === 'assistant')).not.toHaveProperty('reasoning_content')
 })
 
 it.each(['legacy', 'fresh', 'explicit'] as const)(
@@ -2688,16 +2858,26 @@ it('isolates a cold failed dynamic route and retains supplementary Unicode model
   expect(routes[0]?.models?.map((m) => m.id)).toContain(unicode)
 })
 
-it('reconciles compatible draft echoes offline and confines explicit choices to the key and endpoint', async () => {
+it('reconciles compatible draft echoes offline and confines probed capabilities to the key and endpoint', async () => {
   let available = true,
-    vision = true
+    vision = true,
+    reasoningLevels = ['low', 'high']
   const service = createConfigurationService({
     home: await home(),
     profile: 'test',
-    request: async () => {
+    request: async (url, init) => {
       if (!available) throw new Error('offline')
+      const matches =
+        String(url).startsWith('https://a.invalid/') &&
+        new Headers(init?.headers).get('authorization') === 'Bearer one-key'
       return Response.json({
-        data: [{ id: 'chat', input_modalities: vision ? ['text', 'image'] : ['text'] }],
+        data: [
+          {
+            id: 'chat',
+            input_modalities: vision ? ['text', 'image'] : ['text'],
+            ...(matches ? { reasoning: true, reasoning_levels: reasoningLevels } : {}),
+          },
+        ],
       })
     },
   })
@@ -2708,16 +2888,43 @@ it('reconciles compatible draft echoes offline and confines explicit choices to 
     apiKey: 'one-key',
     model: 'chat',
   }
-  const echo = (await service.test(args)).models
+  const defaults = { thinking: 'high', contextWindow: 8192 } as const
+  const [listed] = (await service.test(args)).models
+  if (!listed) throw new Error('probe did not list the configured fixture model')
+  const echo = { ...listed, defaultSettings: defaults }
   vision = false
-  await service.save({ ...args, models: echo })
+  await service.save({ ...args, models: [echo] })
   available = false
-  expect((await service.save({ ...args, models: echo })).accounts?.[0]?.models[0]?.input).toEqual(['text'])
-  await service.save({ ...args, models: [{ ...echo[0]!, inputUserOverride: true }] })
+  const offline = await service.save({ ...args, models: [echo] })
+  expect(offline.accounts?.[0]?.models[0]).toMatchObject({
+    input: ['text'],
+    defaultSettings: defaults,
+    thinkingLevelMap: { low: 'low', high: 'high' },
+  })
+  await service.save({ ...args, models: [{ ...echo, inputUserOverride: true }] })
+  const otherAccount = await service.save({ ...args, accountId: 'never-verified', models: [echo] })
+  expect(
+    otherAccount.accounts?.find((row) => row.accountId === 'never-verified')?.models[0],
+  ).not.toHaveProperty('thinkingLevelMap')
   available = true
   expect((await service.test(args)).models[0]?.input).toEqual(['text', 'image'])
-  for (const change of [{ apiKey: 'two-key' }, { baseUrl: 'https://b.invalid/v1' }])
-    expect((await service.test({ ...args, ...change })).models[0]?.input).toEqual(['text'])
+  for (const change of [{ apiKey: 'two-key' }, { baseUrl: 'https://b.invalid/v1' }]) {
+    const [other] = (await service.test({ ...args, ...change })).models
+    expect(other?.input).toEqual(['text'])
+    expect(other).not.toHaveProperty('thinkingLevelMap')
+  }
+  reasoningLevels = ['low']
+  const narrowed = (await service.test(args)).models[0]
+  expect(narrowed?.thinkingLevelMap).toEqual({ low: 'low' })
+  expect(narrowed?.defaultSettings).toEqual({ contextWindow: 8192 })
+  await expect(service.save({ ...args, models: [echo], defaultSettings: defaults })).rejects.toMatchObject({
+    code: 'CONFIG_INVALID_INPUT',
+  })
+  reasoningLevels = []
+  const refreshed = await service.save({ ...args, models: [echo] })
+  expect(refreshed.accounts?.[0]?.models[0]).not.toHaveProperty('thinkingLevelMap')
+  expect(refreshed.accounts?.[0]?.models[0]?.defaultSettings).toEqual({ contextWindow: 8192 })
+  expect((await service.profileInput()).provider?.routes?.[0]?.models?.[0]?.reasoning).toBe(false)
 })
 
 it('narrows static relay input on the verified connection and discards an excluded compatible echo', async () => {
@@ -2865,22 +3072,13 @@ it('revalidates compatible default fields as a remote context grows and shrinks 
     createConfigurationService({
       home: root,
       profile: 'local-dev',
-      request: async () => Response.json({ data: [{ id: 'opaque', context_window: context }] }),
+      request: async () =>
+        Response.json({
+          data: [{ id: 'opaque', context_window: context, reasoning: true, reasoning_levels: ['high'] }],
+        }),
     })
   const s = open()
-  await s.save({
-    ...account,
-    models: [{ id: 'opaque', name: 'Opaque', contextWindow: 1024, defaultSettings: { contextWindow: 1024 } }],
-  })
-  // An installed row can already have a separately validated reasoning preference.
-  const path = await savedModelPath(root),
-    state = JSON.parse(await readFile(path, 'utf8'))
-  Object.assign(state.accounts[0].models[0], {
-    reasoning: true,
-    thinkingEfforts: { high: 'high' },
-    defaultSettings: { contextWindow: 1024, thinking: 'high' },
-  })
-  await writeFile(path, JSON.stringify(state))
+  await s.save({ ...account, defaultSettings: { contextWindow: 1024, thinking: 'high' } })
   for (const [capacity, oldDefault] of [
     [8192, 1024],
     [2048, 4096],

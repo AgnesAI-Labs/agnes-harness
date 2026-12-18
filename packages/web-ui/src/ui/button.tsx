@@ -45,7 +45,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       autoInsertSpace={false}
       {...props}
       aria-busy={busy || props['aria-busy']}
-      title={props.disabled && typeof disabledReason === 'string' ? disabledReason : props.title}
+      title={props.disabled && disabledReason ? undefined : props.title}
       className={classes}
     >
       {children}

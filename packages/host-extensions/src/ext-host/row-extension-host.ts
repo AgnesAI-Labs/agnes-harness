@@ -351,8 +351,7 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
     const requestPluginManage = options.pluginManage
     const sourceIntegrity = info?.integrity
     const backgroundAuthority = options.sessionWorkAuthority
-    const openStore = options.store
-    const bindWake = options.bindWake
+    const { store: openStore, bindWake, projectionNames, hostGrants } = options
     record.api = buildRowExtensionAPI({
       assertCurrent() {
         if (
@@ -366,20 +365,20 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
       ...(backgroundAuthority && sourceIntegrity
         ? { sessionWorkAuthority: () => backgroundAuthority(origin, sourceIntegrity) }
         : {}),
-      ...(options.projectionNames ? { projectionNames: () => options.projectionNames!(origin) } : {}),
-      ...(options.hostGrants ? { hostGrants: () => options.hostGrants!(origin) } : {}),
+      ...(projectionNames ? { projectionNames: () => projectionNames(origin) } : {}),
+      ...(hostGrants ? { hostGrants: () => hostGrants(origin) } : {}),
       ...(options.sideModels ? { sideModels: options.sideModels } : {}),
       ...(options.subscribeSideModels ? { subscribeSideModels: options.subscribeSideModels } : {}),
       ...(info?.sessionWorkDeclared ? { sessionWorkDeclared: true } : {}),
       ...(info?.sideCallDeclared ? { sideCallDeclared: true } : {}),
       ...(openStore && sourceIntegrity
         ? {
-            store: () =>
+            store: (assertInvocation) =>
               openStore({
                 owner: source,
                 integrity: sourceIntegrity,
                 ...(origin.rowRevision ? { revision: origin.rowRevision } : {}),
-                alive: () => lease.assertAlive('execute'),
+                alive: assertInvocation ?? (() => lease.assertAlive('execute')),
               }),
           }
         : {}),

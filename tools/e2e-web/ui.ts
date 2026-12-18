@@ -5,15 +5,6 @@ import { accessible, settled, translated } from './quality.js'
 import type { Runtime } from './runtime.js'
 import { prompt } from './sdk.js'
 
-export async function selectAccountModel(page: Page, model: string) {
-  const manager = page.locator('#config-account-model-manager')
-  await manager.getByTestId('compatible-fetch-models').click()
-  const picker = page.locator('.agnes-ui-dialog[role=dialog]')
-  await picker.locator(`input[value="${model}"]`).check()
-  await picker.getByRole('button', { name: /^(Update list|更新列表)$/ }).click()
-  await expect(manager.locator(`[data-model-id="${model}"]`)).toBeVisible()
-}
-
 /** Select the interactive tab, whose localized label may span several lines on a phone. */
 export function pluginTab(page: Page, name: 'permissions' | 'versions' | 'config' | 'details' | 'docs') {
   return page.getByRole('tab').filter({ has: page.getByTestId(`plugin-${name}-tab`) })
@@ -197,17 +188,6 @@ export async function installPluginFromSource(page: Page) {
 export async function addExternalTool(page: Page, type: 'service' | 'preset' = 'service') {
   await page.getByTestId('mcp-actions').click()
   await page.getByTestId(type === 'preset' ? 'mcp-add-preset-action' : 'mcp-add-service-action').click()
-}
-
-export async function approveFixtureEcho(page: Page) {
-  await page.getByRole('button', { name: 'View tool catalog' }).click()
-  await expect(page.getByText('Pending review', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'View echo details' }).click()
-  await page.getByRole('radio', { name: 'Approve' }).check()
-  await page.getByRole('textbox', { name: 'Review evidence' }).fill('Verified the fixture only echoes text.')
-  await page.getByRole('checkbox', { name: 'Verified read-only' }).check()
-  await page.getByRole('button', { name: 'Save reviews (1)' }).click()
-  await expect(page.getByText('Reviewed', { exact: true })).toBeVisible()
 }
 
 /** Open a recorded Demo conversation without coupling its browser test to onboarding controls. */

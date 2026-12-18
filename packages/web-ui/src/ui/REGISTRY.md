@@ -126,3 +126,4 @@ Badge, Tag, EmptyState, Skeleton, ListRow, Banner, Icon and SheetHandle remain c
 
 | `Notifications` | Shared | React portal | Top-right transient error stack; independent six-second expiry, labelled close buttons, pagehide and unmount cleanup. Action banners remain caller-owned. |
 | `DecisionFields` / `decisionPresentation` | Shared | Persisted decision presentation | Exact locale, language, then English; plain labelled fields and same-origin links. Submit the bound response value unchanged. |
+| `SteppedSlider` | Shared | Native range input | Discrete stepped slider rail with active progress fill, dot ticks, raised circular knob (`--shadow-knob`) and clickable short stop labels; caller owns the value and step list. |

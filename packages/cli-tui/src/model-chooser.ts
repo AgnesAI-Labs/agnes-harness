@@ -1,6 +1,7 @@
 import type { TuiApp } from './app.js'
 import { escapeControl } from './component.js'
 import { writeComposerMemoryFile } from './composer-memory.js'
+import { checkFusionPrimaryMutation } from './fusion-session.js'
 import { tt } from './locale-extended.js'
 import { nextModel } from './model-cycle.js'
 import { accountLabels, modelLabel } from './model-label.js'
@@ -22,23 +23,34 @@ export class ModelChooser {
   ) {}
 
   /** True when the daemon applied the choice; false when it did not (the error is shown). */
-  async choose(choice: ModelSelection, thinkingOnly = false): Promise<boolean> {
+  async choose(
+    choice: ModelSelection,
+    thinkingOnly = false,
+    baseline: { route: string; id: string } | undefined = this.current,
+  ): Promise<boolean> {
     if (this.closed()) return false
-    const { app } = this
+    const app = this.app
     try {
+      const fusion = await checkFusionPrimaryMutation(app, choice.route, choice.model, baseline)
+      if (!fusion.allowed) {
+        app.statusBar.setNotice(tt('fusion.modelLocked', app.locale), 'warning')
+        if (!this.stopped()) app.renderer.requestRender()
+        return false
+      }
       const result = await app.session.setModel({
         slot: 'primary',
         route: choice.route,
         model: choice.model,
         ...(choice.thinking === undefined ? {} : { thinking: choice.thinking }),
       })
-      writeComposerMemoryFile(app.composerSelectionPath, {
-        model: {
-          route: choice.route,
-          id: choice.model,
-          ...(choice.thinking ? { thinking: choice.thinking } : {}),
-        },
-      })
+      if (!fusion.active)
+        writeComposerMemoryFile(app.composerSelectionPath, {
+          model: {
+            route: choice.route,
+            id: choice.model,
+            ...(choice.thinking ? { thinking: choice.thinking } : {}),
+          },
+        })
       app.statusBar.setNotice(
         thinkingOnly
           ? tt('thinking.level', app.locale, { level: choice.thinking ?? '', seq: result.effectiveFromSeq })
@@ -56,7 +68,7 @@ export class ModelChooser {
   /** Shift+Tab: the next thinking level of the primary model, or a notice when it has none. */
   cycleThinking(): void {
     if (this.closed()) return
-    const { app } = this
+    const app = this.app
     void (async () => {
       try {
         const current = this.current
@@ -78,7 +90,7 @@ export class ModelChooser {
   /** Alt+P / Alt+Shift+P: the next or previous model of the /model list, switched through `choose`. */
   cycleModel(step: 1 | -1): void {
     if (this.closed()) return
-    const { app } = this
+    const app = this.app
     void (async () => {
       try {
         const next = nextModel((await app.session.client.apis()).profile.models ?? [], this.current, step)
@@ -92,7 +104,7 @@ export class ModelChooser {
         const set = { route: next.route, id: next.model, thinking: next.thinking ?? '' }
         this.current = set
         // A refused switch leaves the model that is still in use, unless a projection has reported since.
-        if (!(await this.choose(next)) && this.current === set) this.current = before
+        if (!(await this.choose(next, false, before)) && this.current === set) this.current = before
       } catch (error) {
         app.showError(error)
       }

@@ -67,15 +67,16 @@ export function waitForInteractionQuiet(signal: AbortSignal): Promise<void> {
 export function nextFrame(signal: AbortSignal): Promise<void> {
   if (signal.aborted || !isRealBrowser() || document.visibilityState === 'hidden') return Promise.resolve()
   return new Promise<void>((resolve) => {
-    const onAbort = () => {
+    // A hidden workbench iframe may still report "visible" while animation frames are suspended.
+    const finish = () => {
+      clearTimeout(timer)
       cancelAnimationFrame(frame)
+      signal.removeEventListener('abort', finish)
       resolve()
     }
-    const frame = requestAnimationFrame(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    })
-    signal.addEventListener('abort', onAbort, { once: true })
+    const frame = requestAnimationFrame(finish)
+    const timer = setTimeout(finish, 100)
+    signal.addEventListener('abort', finish, { once: true })
   })
 }
 
