@@ -188,6 +188,7 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
   it('refuses to reopen a stored session under another level instead of ignoring the request', async () => {
     const { host, dataDir, options } = await open()
     const session = await host.createSession({ cwd: dataDir, preset: 'ptc', permission: 'full-access' })
+    expect(session.commandSandboxPolicy?.()).toMatchObject({ network: 'allow', allowsUnconfined: true })
     const key = session.key
     await session.close()
     await host.close()
@@ -199,6 +200,7 @@ describe('a session opens under a recipe and a permission, and keeps both', () =
     for (const permission of ['full-access', 'default'] as const) {
       const again = await second.createSession({ key, cwd: dataDir, permission })
       expect(again.preset.permission).toBe('full-access')
+      expect(again.commandSandboxPolicy?.()).toMatchObject({ network: 'allow', allowsUnconfined: true })
       await again.close()
     }
     await second.close()
@@ -383,6 +385,7 @@ it.each(['read-only', 'workspace-write'] as const)(
         resumePermission: 'scope-compatibility-check',
       })
       expect(scoped.permissionContext.policy).toBe(permission)
+      expect(scoped.commandSandboxPolicy?.()?.network).toBe('deny')
       await scoped.close()
     } finally {
       await host.close()
