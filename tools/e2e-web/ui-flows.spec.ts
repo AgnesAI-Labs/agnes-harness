@@ -545,9 +545,8 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
     )
     .toBe('installed-disabled')
   if (await detailPage.isVisible()) await page.getByTestId('push-back').click()
-  await expect(
-    page.locator('.plugin-row[data-plugin-id="@agnes-examples/hot-tool-plugin"]').getByRole('switch'),
-  ).not.toBeChecked()
+  await expect(toggle).toBeEnabled({ timeout: 30_000 })
+  await expect(toggle).not.toBeChecked()
   await closeSettings(page)
   await fresh(page)
   await turn(page, 'A new session after disabling the plugin')
