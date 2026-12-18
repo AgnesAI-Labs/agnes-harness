@@ -253,6 +253,20 @@ describe('the prompt operation', () => {
     ).toContain('tool_search if offered')
   })
 
+  it('reserves the independent solution requirement for the DV preset', () => {
+    const guidance =
+      'do not install or use a specialized solver or engine to supply the answer unless the task explicitly requires it'
+    const render = (presetName: 'minimal-code' | 'minimal-code-dv') => {
+      const preset = readPreset(loadPreset(presetName), presetName)
+      const promptSections = [...(preset.model.promptSections ?? [])]
+      return contribute(ctxFor({ presetName, promptSections }))
+        .map((s) => s.text)
+        .join('\n')
+    }
+    expect(render('minimal-code')).not.toContain(guidance)
+    expect(render('minimal-code-dv').split(guidance)).toHaveLength(2)
+  })
+
   it('prefixes only a selected direct tool guide with delivery-first guidance', () => {
     const preset = readPreset(loadPreset('minimal-code'), 'derived')
     const defaults = preset.model.promptSections ?? []
