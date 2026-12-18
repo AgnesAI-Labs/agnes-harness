@@ -2,6 +2,7 @@ import { SHELL_SENTINEL, type ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import { type ShellJobs, standaloneShellJobs } from '../../../jobs/src/registry.js'
 import { runShellJob } from '../../../jobs/src/shell.js'
+import { failureHint, queryMiss } from '../delivery-mode.js'
 import { failureCode, shellFailure } from '../guards/feedback.js'
 import { noteShellActivity } from '../guards/observed.js'
 import { guardedCommandResult, shellFields, toolReach } from '../guards/output.js'
@@ -162,18 +163,24 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
           isError: true,
         }
       }
-      if (r.code !== 0)
+      const failed = r.code !== 0 && (r.truncated || !queryMiss(ctx, args.command, fields, r.stderr))
+      if (failed)
         parts.push(
-          'Command failed; inspect the output and current state, correct the command/arguments, then retry.',
+          failureHint(
+            ctx,
+            r.code,
+            'Command failed; inspect the output and current state, correct the command/arguments, then retry.',
+          ),
         )
       parts.push(
         `[exit ${fields.exitCode ?? 'unknown'}]${r.truncated ? ' [output truncated by sandbox]' : ''}`,
       )
-      const out = await guardedCommandResult(ctx, parts.join('\n'), r.stderr, {
-        ...fields,
-        ...(r.code !== 0 ? { code: 'SHELL_EXIT' } : {}),
+      const out = await guardedCommandResult(ctx, parts.join('\n'), {
+        ...(!failed && !r.truncated ? { successfulCommand: args.command } : {}),
+        stderr: r.stderr,
+        fields: { ...fields, ...(failed ? { code: 'SHELL_EXIT' } : {}) },
       })
-      return { ...out, ...(r.code !== 0 ? { isError: true } : {}) }
+      return { ...out, ...(failed ? { isError: true } : {}) }
     },
   })
 }

@@ -198,6 +198,14 @@ export async function openLocalProcess(
       return closing
     },
   }
+  if (!windows && !request.pty)
+    Object.defineProperty(handle, Symbol.for('agnes.jobs.liveLocalLeader.v1'), {
+      enumerable: true,
+      value: () =>
+        !ended && !groupReleased && child.exitCode === null && child.signalCode === null
+          ? child.pid
+          : undefined,
+    })
   if (request.stdin !== undefined)
     child.stdin!.end(request.stdin, (error?: Error | null) => {
       if (error) cleanupError ??= error
@@ -206,5 +214,35 @@ export async function openLocalProcess(
     await handle.close()
     request.signal.throwIfAborted()
   }
+  return handle
+}
+
+/** Keep the session lease until clean exit or successful explicit close. */
+export function workspaceProcessHandle(process: SandboxProcess, release: () => void): SandboxProcess {
+  void process.exited.then(
+    (exit) => {
+      if (!exit.error) release()
+    },
+    () => undefined,
+  )
+  const handle: SandboxProcess = {
+    enforcement: process.enforcement,
+    ...(process.stdinSealed ? { stdinSealed: true } : {}),
+    ...(process.pid ? { pid: process.pid } : {}),
+    ...(process.ptyOutputEnded ? { ptyOutputEnded: process.ptyOutputEnded } : {}),
+    exited: process.exited,
+    onOutput: (listener) => process.onOutput(listener),
+    write: (text) => process.write(text),
+    resize: (columns, rows) => process.resize(columns, rows),
+    signal: (signal) => process.signal(signal),
+    close: async () => {
+      await process.close()
+      release()
+    },
+  }
+  // Preserve the private liveness check without forwarding unrelated adapter properties.
+  const key = Symbol.for('agnes.jobs.liveLocalLeader.v1')
+  const live = Reflect.get(process, key)
+  if (typeof live === 'function') Object.defineProperty(handle, key, { value: live, enumerable: true })
   return handle
 }

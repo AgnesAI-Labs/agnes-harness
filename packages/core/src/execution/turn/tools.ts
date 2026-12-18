@@ -1283,7 +1283,7 @@ export async function approveAndExecute(
             dispatchSeq: call.argsSeq,
             name: call.name,
             signal: ac.signal,
-            ...toolCallLimits(s, t, softTimeoutMs),
+            ...toolCallLimits(s, t, softTimeoutMs, o.depth === 0 ? call : undefined),
             ...(scoped ? { sideCall: scoped } : {}),
           },
         )
@@ -1561,6 +1561,12 @@ export async function approveAndExecute(
           settledResult,
           receiptAttempt(s, call.toolUseId),
           s.preset.tools.outputMaxBytes,
+          undefined,
+          o.depth === 0 &&
+            s.preset.model.promptSections?.includes('delivery-review') &&
+            s.preset.model.promptSections.includes('tools-direct')
+            ? (t ?? undefined)
+            : undefined,
         )
     if (marker.present && !deferred) failed = true
     const identifiedLoopCall = await hasLoopEffect(s, call)

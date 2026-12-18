@@ -189,6 +189,49 @@ describe('session tool filter: a live session', () => {
     await wide.close()
   })
 
+  it.each([false, true])(
+    'preserves the registry and projects delivery controls only when enabled (%s)',
+    async (enabled) => {
+      const preset = presetDefaults()
+      preset.model.promptSections = enabled ? ['tools-direct', 'delivery-review'] : ['tools-direct']
+      const provider = fakeProvider([batch('shell', 'shell'), batch('shell'), textTurn('ok')])
+      const k = base({ preset, provider })
+      const routes: unknown[] = []
+      try {
+        const commands = ['read', 'edit', 'write', 'shell', 'job_kill', 'job_output', 'job_list']
+        for (const name of commands)
+          k.tools.add(
+            tool(name, async (_args, ctx) => {
+              routes.push(Reflect.get(ctx, Symbol.for('agnes.context.deliveryShell.v1')))
+              return { content: [{ type: 'text', text: 'ok' }] }
+            }),
+            {
+              ...own,
+              source: name.startsWith('job_') ? 'agnes/jobs' : 'agnes/tools-core',
+              packageIdentity: '@agnes/base',
+            },
+          )
+        const s = await k.session('delivery-controls', sessionOpts)
+        await prompt(s)
+        expect((await run(s)).reason).toBe('completed')
+        const sent = provider.requests[0]!.tools
+        expect(routes).toEqual(enabled ? ['batch', 'batch', 'single'] : [undefined, undefined, undefined])
+        for (const name of commands) {
+          const item = sent.find((t) => t.name === name)
+          expect(item).toBeDefined()
+          expect(item?.description !== name).toBe(enabled)
+          expect(item?.parameters).toEqual(
+            JSON.parse(JSON.stringify(s.currentTools().resolve(name)?.parameters)),
+          )
+          expect(s.currentTools().resolve(name)?.description).toBe(name)
+        }
+        expect(provider.requests[1]!.tools).toEqual(sent)
+      } finally {
+        await k.close()
+      }
+    },
+  )
+
   it('keeps the original shell instructions outside the direct view and for other tool owners', async () => {
     for (const direct of [false, true]) {
       const preset = presetDefaults()

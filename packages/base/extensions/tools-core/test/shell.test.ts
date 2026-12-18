@@ -879,6 +879,27 @@ describe('shell near the turn deadline', () => {
     return { tool: createShellTool(jobs), jobs, view, waits, kill }
   }
 
+  it('yields isolated batch work, preserving explicit session lifetime and single calls', async () => {
+    for (const mode of ['batch', 'single']) {
+      const ctx = fakeToolContext({ timeoutMs: 598000, defaultTimeoutMs: 120000 })
+      Reflect.set(ctx, Symbol.for('agnes.context.deliveryShell.v1'), mode)
+      Object.assign(ctx.tools, { availability: () => ({ status: 'offered' }) })
+      for (const args of [
+        {},
+        { sessionId: 'fixed' },
+        { persistent: true },
+        { timeoutToBackground: false },
+        { timeoutMs: 5000 },
+      ]) {
+        const { tool, waits, kill } = jobsFor('running')
+        const r = await tool.execute({ command: 'make all', ...args }, ctx)
+        const yields = mode === 'batch' && Object.keys(args).length === 0
+        expect(waits).toEqual([yields ? 12000 : (args.timeoutMs ?? 120000)])
+        if (yields) expect(textOf(r)).toContain('background job job-1')
+        expect(kill.mock.calls.length > 0).toBe(!yields)
+      }
+    }
+  })
   // The process keeps running, so the wait hands control back with half of the usable time left
   // rather than at the margin: the model can still act on what it sees.
   it("ends a session job's foreground wait with time to spare and lets the same process continue", async () => {
@@ -1282,5 +1303,124 @@ describe('shell when a sandboxed command reports a permission error', () => {
     expect(textOf(await shellTool.execute({ command: 'touch ~/x' }, attended))).toContain(
       'ask the user to allow access to it',
     )
+  })
+})
+
+describe('delivery shell routing', () => {
+  function context(mode: 'batch' | 'single') {
+    const ctx = fakeToolContext({ cwd: resolve('/w'), timeoutMs: 180000 })
+    Object.defineProperty(ctx, Symbol.for('agnes.context.deliveryShell.v1'), { value: mode })
+    Object.assign(ctx.tools, { availability: () => ({ status: 'offered' }) })
+    return ctx
+  }
+
+  it.each([40_000, 97_000, 21_000])(
+    'reserves 15s at the end of a long turn with %i ms left',
+    async (remaining) => {
+      const ctx = context('single')
+      const now = Date.now()
+      const { deadlineWait } = await import('../src/shell-guidance.js')
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+      try {
+        const turnTimeLimit = { timeLimitMs: 3540000, deadlineAt: now + remaining }
+        expect(deadlineWait({ ...ctx, turnTimeLimit }, 90000).waitMs).toBe(1000)
+        Object.assign(ctx, { turnTimeLimit })
+        expect(deadlineWait(ctx, 90000).waitMs).toBe(remaining - 15000)
+        expect(deadlineWait(ctx, 500).waitMs).toBe(500)
+      } finally {
+        clock.mockRestore()
+      }
+    },
+  )
+
+  it.each([
+    'grep word file',
+    'rg -n word .',
+    'diff a b',
+    'cmp a b',
+    'test -e f',
+    '[ -e f ]',
+    'pytest',
+    'make',
+    'grep x f; false',
+    'grep hint | sort',
+    'test -e f && pytest',
+  ])('retains the exit of %s', async (command) => {
+    const ctx = context('single')
+    const neutral = /^(grep word|rg |diff |cmp |test -e f$|\[ )/.test(command)
+    ctx.exec = async () => ({ code: 1, stdout: '', stderr: '', truncated: false })
+    const result = await shellTool.execute({ command }, ctx)
+    expect(textOf(result)).toContain('[exit 1]')
+    expect(Boolean(result.isError)).toBe(!neutral)
+    expect(textOf(result).includes('Command failed')).toBe(!neutral)
+  })
+  it.each([
+    ["cd src && grep -E 'foo(bar|baz)$' f", true],
+    ["grep 'a|b' f", true],
+    ['grep --no-messages a f', false],
+    ['cd work && pytest', false],
+    ['grep foo | head', false],
+    ['false | grep foo', false],
+    ['grep $(false) x', false],
+    ['grep abc 2>/dev/null', false],
+    ['test -e f || make', false],
+  ])('only neutralizes unambiguous probes (%s)', async (command, neutral) => {
+    const ctx = context('single')
+    ctx.exec = async () => ({ code: 1, stdout: '', stderr: '', truncated: false })
+    const result = await shellTool.execute({ command }, ctx)
+    expect(Boolean(result.isError)).toBe(!neutral)
+    expect(result.exitCode).toBe(1)
+    expect(textOf(result)).not.toContain('then retry')
+  })
+  it.each(['normal', 'typed', 'error', 'diff', 'stderr', 'offline', 'standard'])(
+    'bounds only recoverable successes (%s)',
+    async (mode) => {
+      const ctx = mode === 'standard' ? fakeToolContext() : context('single')
+      const stdout = 'HEAD' + '一'.repeat(1500) + 'UNIQUE_MIDDLE' + '二'.repeat(1500) + 'TAIL'
+      ctx.exec = async () => ({
+        code: mode === 'error' ? 2 : 0,
+        stdout,
+        stderr: mode === 'stderr' ? 'warning' : '',
+        truncated: false,
+      })
+      if (mode === 'offline')
+        ctx.artifacts.put = async () => {
+          throw new Error('storage down')
+        }
+      if (mode === 'typed')
+        Reflect.set(
+          ctx,
+          Symbol.for('agnes.context.resultGuard.v1'),
+          (content: unknown, _force: boolean, transport: { original: { text: string }[] }) => {
+            expect(transport.original[0]?.text).toContain(stdout)
+            return { content, cut: false }
+          },
+        )
+      const result = await shellTool.execute({ command: mode === 'diff' ? 'git diff' : 'make' }, ctx)
+      const text = textOf(result)
+      expect(text).toContain('HEAD')
+      expect(text).toContain('TAIL')
+      if (mode !== 'normal' && mode !== 'typed') {
+        expect(text).toContain('UNIQUE_MIDDLE')
+        return
+      }
+      expect(text).not.toContain('UNIQUE_MIDDLE')
+      expect(text).toContain('artifact://')
+      expect(text).not.toContain('\ufffd')
+      const ref = result.content.find((b) => b.type === 'ref')
+      if (ref?.type !== 'ref') throw new Error('missing source reference')
+      expect(new TextDecoder().decode(await ctx.artifacts.get(ref.ref))).toContain(stdout)
+      expect(Buffer.byteLength(text)).toBeLessThan(4096)
+    },
+  )
+  it('does not suppress diagnostics or an actual grep failure', async () => {
+    const ctx = context('single')
+    for (const [code, stderr] of [
+      [1, 'permission denied'],
+      [2, ''],
+    ] as const) {
+      ctx.exec = async () => ({ code, stdout: '', stderr, truncated: false })
+      expect((await shellTool.execute({ command: 'grep word file' }, ctx)).isError).toBe(true)
+    }
   })
 })

@@ -22,6 +22,7 @@ const run = (h: Awaited<ReturnType<typeof openSession>>) =>
 describe('automatic verifier recovery', () => {
   const timed = {
     sections: ['tools-direct', 'delivery-review'],
+    reply: 'draft',
     attended: false,
     time: 120_000,
     steps: 10,
@@ -35,15 +36,29 @@ describe('automatic verifier recovery', () => {
     { ...timed, mode: 'no deadline', time: 0 },
     { ...timed, mode: 'near deadline', time: 59_999 },
     { ...timed, mode: 'near step cap', steps: 5 },
+    { ...timed, mode: 'no solution', reply: 'I give up.' },
+    {
+      ...timed,
+      mode: 'exhausted',
+      reply: '**Not completed — no output.**\n\nThe budget expired during setup.',
+    },
+    {
+      ...timed,
+      mode: 'partial work',
+      reply: 'Not completed earlier, but it now works. The budget expired.',
+      expected: 3,
+    },
+    { ...timed, mode: 'quoted', reply: 'The example says "I give up." The budget expired.', expected: 3 },
+    { ...timed, mode: 'noise', reply: '...' },
     { ...timed, mode: 'one review', expected: 3 },
   ])(
     'keeps a delivery check optional and bounded ($mode)',
-    async ({ sections, attended, time, steps, expected }) => {
+    async ({ sections, attended, time, steps, expected, reply = 'draft' }) => {
       const preset = presetDefaults()
       if (sections.length) preset.model.promptSections = sections
       const registry = new ToolRegistry()
       registry.add({ ...(writeTool() as ToolDef), name: 'write' }, { source: 'test', trust: 'builtin' })
-      const provider = fakeProvider([toolTurn('write', {}), textTurn('draft'), textTurn('checked')])
+      const provider = fakeProvider([toolTurn('write', {}), textTurn(reply), textTurn('checked')])
       const h = await openSession({ registry, provider, preset, clock: () => 1_750_000_000_000 })
       try {
         await h.session.enqueue('next-turn', {

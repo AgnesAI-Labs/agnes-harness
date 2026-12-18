@@ -25,8 +25,9 @@ const SESSION = 'k'
 const platform = platformFacts(fakeSeams().platform)
 
 /** A background command this session started; the test decides when it ends. */
-async function backgroundJob(jobs: ShellJobs, command = 'make world') {
+async function backgroundJob(jobs: ShellJobs, command = 'make world', id = 'tu-1') {
   const tool = fakeToolContext({ sessionKey: SESSION, cwd: resolve('/w') })
+  Object.assign(tool.session, { toolUseId: id })
   let exit!: (value: ProcessExit) => void
   tool.sandbox.openProcess = async () => ({
     enforcement: { level: 'none', scope: [] },
@@ -171,5 +172,33 @@ it('never reminds the model about repeating itself while it polls a running job,
     expect(results.slice(8).map((text) => text.includes('[Repeat'))).toEqual([false, false, true])
   } finally {
     await jobs.dispose()
+  }
+})
+
+it('limits completed history only in the opt-in model view and keeps live jobs addressable', async () => {
+  const jobs = new ShellJobs()
+  const ctx = fakeToolContext({ sessionKey: SESSION, cwd: resolve('/w') })
+  const active = await backgroundJob(jobs, 'long running')
+  const ended = []
+  try {
+    for (let i = 0; i < 8; i++) {
+      const job = await backgroundJob(jobs, 'done' + i + '\n' + 'x'.repeat(1500), 'id-' + i)
+      await job.end(i % 2)
+      ended.push(job.id)
+    }
+    const list = createJobTools(jobs).find((t) => t.name === 'job_list')!
+    const read = async () =>
+      JSON.parse((await list.execute({}, ctx)).content.map((p) => ('text' in p ? p.text : '')).join(''))
+    expect(await read()).toHaveLength(9)
+    Object.defineProperty(ctx, Symbol.for('agnes.context.deliveryShell.v1'), { value: 'single' })
+    const short = await read()
+    expect(short).toHaveLength(6)
+    expect(short.map((x: { jobId: string }) => x.jobId).sort()).toEqual(
+      [active.id, ...ended.slice(-5)].sort(),
+    )
+    expect(JSON.stringify(short)).not.toContain('x'.repeat(80))
+    expect(jobs.list(ctx)).toHaveLength(9)
+  } finally {
+    await active.end(0)
   }
 })

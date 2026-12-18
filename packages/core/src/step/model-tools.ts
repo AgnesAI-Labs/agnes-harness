@@ -88,6 +88,45 @@ export function directShellView(
   const controls = ['job_output', 'job_list', 'job_kill'].filter((name) =>
     names ? names.includes(name) : snapshot.byName.has(name),
   )
+  if (controls.length === 3 && sections.includes('delivery-review')) {
+    const brief: Record<string, string> = {
+      read: 'Read a real workspace file with line numbers. Relative paths use the session working directory. Use offset and limit for focused ranges. Reuse a prior read only if the file is still current. Packaged demo fixtures are unavailable.',
+      write:
+        'Create or overwrite a file. Read a nonempty file in this session before overwriting it. Partial copies can be refused. For targeted changes use edit. For large files write a valid scaffold with unique markers, then fill sections with edit. Aim for at most 8 KiB of generated content per call.',
+      edit: 'Replace unique text in one file. Prefer exact text. Whole lines may match with whitespace or common indentation differences. Use edits with oldText/newText or one old_string/new_string pair. Include enough context for a single match. Group edits in order, each sees the preceding changes. Combine overlapping changes. Preserve the rest. Aim for at most 8 KiB of new content per call.',
+      shell:
+        'Run a session command. Output may spill to an artifact. Avoid piping long commands to tail, which hides progress. Single foreground calls reuse cwd/env where supported. Use persistent:false for fresh state or sessionId for an idle shell. In one batch, submit independent commands only: implicit POSIX calls use fresh bash and yield a job after up to 12s. Use separate turns for dependencies. timeoutMs is capped. Outside batch yields, timeout stops the group (124) unless timeoutToBackground:true. background:true starts a job. Stopping a persistent job closes its shell.',
+      job_list:
+        'List live jobs and up to five recent completions in this session and lane. Older jobs remain accessible by ID.',
+      job_output:
+        'Read job output by jobId. Use the returned cursor for new output. waitMs waits up to 5 minutes without stopping the job. Wait only when blocked, otherwise expect a completion notice.',
+      job_kill: 'Stop an owned job by jobId. A persistent command closes its shell.',
+    }
+    const byName = new Map(snapshot.byName)
+    const defs = Object.freeze(
+      snapshot.defs.map((original) => {
+        const def = snapshot.byName.get(original.name)
+        if (!def) return original
+        const d = Object.hasOwn(brief, def.name) ? brief[def.name] : undefined
+        if (
+          !d ||
+          def.source.trust !== 'builtin' ||
+          def.packageIdentity !== '@agnes/base' ||
+          def.source.source !== (def.name.startsWith('job_') ? 'agnes/jobs' : 'agnes/tools-core')
+        )
+          return original
+        const suffix = def.name === 'read' ? def.description.indexOf(' Also reads artifact://') : -1
+        const description = suffix < 0 ? d : d + def.description.slice(suffix)
+        const projected = Object.freeze({ ...def, description })
+        byName.set(def.name, projected)
+        return projected
+      }),
+    )
+    const hash = sha256Hex(
+      canonicalJson(defs.map(({ name, description, parameters }) => ({ name, description, parameters }))),
+    )
+    return Object.freeze({ ...snapshot, defs, byName, hash })
+  }
   if (controls.length === 3) return snapshot
   const description = [
     'Run a command in the session shell. Long output may be truncated. Prefer foreground commands with timeoutToBackground:false. Set timeoutMs within the deployment limit. A foreground timeout stops the process group and returns exit code 124.',

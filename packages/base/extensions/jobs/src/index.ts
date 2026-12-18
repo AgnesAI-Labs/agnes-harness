@@ -1,6 +1,7 @@
 import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
+import { deliveryMode } from '../../tools-core/src/delivery-mode.js'
 import {
   guardedCommandResult,
   guardedResult,
@@ -63,6 +64,10 @@ export function createJobTools(jobs: ShellJobs) {
       meta,
       async execute(_args, ctx) {
         await jobs.syncChildren(ctx)
+        if (deliveryMode(ctx)) {
+          const compact = jobs.recent(ctx)
+          return guardedResult(ctx, JSON.stringify(compact), { jobs: compact })
+        }
         const views = jobs.list(ctx)
         return guardedResult(
           ctx,

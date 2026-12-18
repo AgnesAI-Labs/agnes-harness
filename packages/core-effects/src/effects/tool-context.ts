@@ -333,6 +333,7 @@ export function buildToolContext(
   call: {
     toolUseId: string
     dispatchSeq?: Seq
+    deliveryShell?: 'batch' | 'single'
     name: string
     /** Host-granted port fitted before binding; only invoke starts an effect. */
     sideCall?: ToolContext['sideCall']
@@ -788,7 +789,10 @@ export function buildToolContext(
   const resource = (path: string) => d.boundResources?.get(path) ?? path
   const remove = files.remove?.bind(files)
   const replaceExact = files.replaceExact?.bind(files)
+  // Private behaviour marker for the opt-in delivery preset, never an execution permit.
+  const mode = call.deliveryShell
   const bound = effects.bind({
+    ...(mode ? { [Symbol.for('agnes.context.deliveryShell.v1')]: mode } : {}),
     ...(call.sideCall ? { sideCall: effects.guard(call.sideCall, ['invoke']) } : {}),
     ...effects.guard(context, ['exec', 'requestCompaction']),
     ...(files.recall ? { memory: Object.freeze({ recall: (query) => files.recall!(query) }) } : {}),

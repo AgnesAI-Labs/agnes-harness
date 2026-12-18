@@ -9,6 +9,7 @@ export interface Job {
   view: ShellJobView
   /** When the registry took the job on; a read of a running job says how long it has run. */
   startedAt: number
+  finishedAt?: number
   childIdle?: boolean
   childTerminal?: boolean
   readOnly?: boolean
@@ -114,4 +115,30 @@ export class JobCapacity {
     jobs.delete(old[0])
     return old[0]
   }
+}
+
+/** Model view retains active controls and five recent summaries, never output. */
+export function recentJobs(all: Job[]) {
+  const active = (j: Job) => j.view.status === 'running' || j.childIdle || j.cleanupPending
+  const ended = all
+    .filter((j) => !active(j))
+    .reverse()
+    .sort((a, b) => (b.finishedAt ?? b.activeAt) - (a.finishedAt ?? a.activeAt))
+  return [...all.filter(active), ...ended.slice(0, 5)].map((job) => {
+    const v = job.view
+    const line = v.command.split(/[\r\n]/, 1)[0] ?? ''
+    return {
+      jobId: v.id,
+      kind: v.kind,
+      status: v.status,
+      exitCode: v.code,
+      elapsedMs: Math.max(0, (job.finishedAt ?? (active(job) ? Date.now() : job.activeAt)) - job.startedAt),
+      command: line.slice(0, 120) + (v.command.length > 120 || line.length !== v.command.length ? '…' : ''),
+      ...(v.sessionId ? { sessionId: v.sessionId } : {}),
+      ...(v.signal ? { signal: v.signal } : {}),
+      ...(v.childStatus ? { childStatus: v.childStatus } : {}),
+      ...(job.readOnly ? { readOnly: true } : {}),
+      ...(job.cleanupPending ? { cleanupPending: true } : {}),
+    }
+  })
 }

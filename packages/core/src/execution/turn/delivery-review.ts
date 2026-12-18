@@ -6,7 +6,28 @@ import { isUnattended } from '../../step/turn-restore.js'
 import { closingRequest } from './wrap-up.js'
 
 const NOTE =
-  "Before finalizing, the execution record may lack a passing check after the last edit or contain an unresolved failure. Inspect the actual deliverable and prior evidence. If needed and permitted, run one small non-destructive check where competing interpretations give different results. Predict the result independently from the user's requirements, compare it to the observed result and preserve the failing exit status. Correct only a proven mismatch and verify it. If evidence already suffices, finish now. Respect the original scope, budget and reply format."
+  "Before finalizing, the execution record may lack a passing check after the last edit or contain an unresolved failure. Inspect the actual deliverable and prior evidence. If needed and permitted, run one small non-destructive check where competing interpretations give different results. Predict the result independently from the user's requirements, compare it to the observed result and preserve the failing exit status. Compare the delivered paths, entry point, command format and constraints literally against each explicit requirement. Fix any mismatch now and recheck the affected behavior. If evidence already suffices, finish now. Respect the original scope, budget and reply format."
+
+function terminalReply(text: string) {
+  if (!/[\p{L}\p{N}]/u.test(text)) return true
+  if (
+    /^(?:i give up|i cannot (?:complete|solve) (?:this|the) task|no solution(?: exists)?|我放弃(?:了)?|这道题无解|无法完成(?:该|此)任务)[.!。！\s]*$/iu.test(
+      text,
+    )
+  )
+    return true
+  // A clear final status plus exhausted budget. Mere mentions of failure are not enough.
+  const opening = text.slice(0, 256).replace(/^\*{1,2}/, '')
+  return (
+    /^(?:not completed\b|i ran out of (?:the turn's )?time\b|i (?:could not|was unable to) complete (?:this|the) task\b|任务未完成)/i.test(
+      opening,
+    ) &&
+    /(?:ran out of (?:the turn's )?time|(?:time|budget|deadline) (?:is )?(?:expired|exhausted)|时间已耗尽)/i.test(
+      text,
+    ) &&
+    !/(?:\bbut\b|\bnow (?:passes|works|complete)|\bsubsequently\b|但已|已完成)/i.test(text)
+  )
+}
 
 // A hint for skipping an optional reminder. Never used to approve or execute a command.
 function testHint(data: Record<string, unknown>): boolean {
@@ -42,11 +63,12 @@ export async function deliveryReview(ctx: OpContext): Promise<string | undefined
   let edited = false
   let after = false
   let uncertain = false
+  let answer: string | undefined
   const pages = scanPages((q) => s.d.log.scan(q), {
     lane: s.lane,
     fromSeq: op.meta.triggerSeq,
     toSeq: last,
-    type: ['user/message', 'repair/decision', 'tool/call', 'tool/result'],
+    type: ['assistant/message', 'user/message', 'repair/decision', 'tool/call', 'tool/result'],
   })
   for await (const page of pages) {
     if (!current()) return
@@ -57,9 +79,22 @@ export async function deliveryReview(ctx: OpContext): Promise<string | undefined
         row.type === 'user/message' &&
         d.kind === 'runtime_context' &&
         Array.isArray(d.content) &&
-        d.content.some((p) => p?.type === 'text' && p.text === NOTE)
+        d.content.some(
+          (p) =>
+            p?.type === 'text' &&
+            typeof p.text === 'string' &&
+            p.text.startsWith('Before finalizing, the execution record may lack a passing check'),
+        )
       )
         return
+      if (row.type === 'assistant/message' && Array.isArray(d.content)) {
+        answer = d.content
+          .filter((p) => p?.type === 'text' && typeof p.text === 'string')
+          .map((p) => p.text)
+          .join('')
+          .trim()
+        continue
+      }
       const id = d.toolUseId
       if (typeof id !== 'string') continue
       if (row.type === 'tool/call') {
@@ -78,6 +113,9 @@ export async function deliveryReview(ctx: OpContext): Promise<string | undefined
         }
         uncertain = !ok
       } else if (call.name === 'shell') {
+        // A non-error exit 1 is a neutral query result, never a passing test.
+        if (ok && d.exitCode === 1 && d.signal == null && d.timedOut === false && d.providerExecuted === true)
+          continue
         if (!ok || d.exitCode !== 0 || d.timedOut !== false || d.signal != null) {
           uncertain = true
           after = false
@@ -88,5 +126,7 @@ export async function deliveryReview(ctx: OpContext): Promise<string | undefined
       }
     }
   }
+  // Only skip unambiguous terminal replies. Quoted phrases or partial failures still get reviewed.
+  if (answer !== undefined && terminalReply(answer)) return
   return (uncertain || (edited && !after)) && current() ? NOTE : undefined
 }

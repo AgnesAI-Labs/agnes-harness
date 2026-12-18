@@ -1,4 +1,5 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
+import { deliveryMode, failureHint, queryMiss } from '../../tools-core/src/delivery-mode.js'
 import { failureCode, shellFailure } from '../../tools-core/src/guards/feedback.js'
 import { noteShellActivity } from '../../tools-core/src/guards/observed.js'
 import {
@@ -100,6 +101,21 @@ export async function runShellJob(
     // An opt-in preset shell_observation_ms yields long foreground commands into background jobs
     // unless the caller explicitly asks for termination (timeoutToBackground: false). Without it,
     // foreground timeouts terminate the process group unless timeoutToBackground: true is requested.
+    // An implicit batch can yield without declaring destructive shell calls concurrency safe.
+    // Explicit lifetime, interpreter and session choices always win.
+    const isolated =
+      deliveryMode(ctx) === 'batch' &&
+      ctx.platform.shell === 'posix' &&
+      !args.background &&
+      !args.sessionId &&
+      args.shell === undefined &&
+      args.persistent === undefined &&
+      args.timeoutToBackground === undefined &&
+      args.timeoutMs === undefined &&
+      observationMs === undefined &&
+      toolReach(ctx, 'job_output') === 'callable' &&
+      toolReach(ctx, 'job_kill') === 'callable'
+    if (isolated) observationMs = 12_000
     const continues =
       args.timeoutToBackground === true || (observationMs !== undefined && args.timeoutToBackground !== false)
     const implicit =
@@ -108,7 +124,7 @@ export async function runShellJob(
       !continues &&
       args.persistent !== false &&
       (args.shell === undefined || args.shell === 'bash')
-    const start = () => jobs.start(args.command, args.cwd ?? ctx.cwd, ctx, args.shell)
+    const start = () => jobs.start(args.command, args.cwd ?? ctx.cwd, ctx, isolated ? 'bash' : args.shell)
     let started: ShellJobView
     if (implicit || args.persistent || args.sessionId || (args.shell && args.persistent !== false)) {
       try {
@@ -198,6 +214,14 @@ export async function runShellJob(
         : ''
     const outputNotes = commandNotes(ctx, job.signal ? -1 : (code ?? -1), job.stdout, job.stderr)
     if (job.detachedOutput) outputNotes.push(DETACHED_OUTPUT_NOTE)
+    const failed =
+      code !== 0 &&
+      !(
+        job.status === 'failed' &&
+        !job.truncated &&
+        !job.detachedOutput &&
+        queryMiss(ctx, args.command, fields, job.stderr)
+      )
     const details = {
       ...fields,
       jobId: id,
@@ -212,10 +236,23 @@ export async function runShellJob(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
-        { stderr: capturedStream(job, 'stderr'), fields: details, capture: job.capture, ...captured(job) },
+          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${!failed ? '' : `\n${failureHint(ctx, code, COMMAND_FAILED)}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+        {
+          ...(!failed &&
+          job.status !== 'running' &&
+          !job.truncated &&
+          !job.detachedOutput &&
+          !job.stderr &&
+          !job.shellStateResetReason
+            ? { successfulCommand: args.command }
+            : {}),
+          stderr: capturedStream(job, 'stderr'),
+          fields: details,
+          capture: job.capture,
+          ...captured(job),
+        },
       )),
-      ...(code === 0 ? {} : { isError: true }),
+      ...(failed ? { isError: true } : {}),
     }
   } catch (e) {
     if (id && ctx.signal.aborted) await jobs.kill(ctx, id)

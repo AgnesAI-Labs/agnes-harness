@@ -1,4 +1,5 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
+import { deliveryMode } from './delivery-mode.js'
 import { failureCode, toolFailure } from './guards/feedback.js'
 import { toolReach } from './guards/output.js'
 
@@ -167,7 +168,9 @@ export function deadlineWait(
 ): { waitMs: number; capped: boolean } {
   const limit = ctx.turnTimeLimit
   if (!limit) return { waitMs: timeoutMs, capped: false }
-  const usable = limit.deadlineAt - Date.now() - deadlineMarginMs(limit.timeLimitMs)
+  const remaining = limit.deadlineAt - Date.now()
+  const margin = deliveryMode(ctx) ? 15_000 : deadlineMarginMs(limit.timeLimitMs)
+  const usable = remaining - margin
   // A wait whose process keeps running after it ends gives control back with half the usable time
   // still left, so the model can act on what it sees; cut at the margin, one wait could take the
   // whole rest of the turn. A wait that kills its process at the cut keeps all of it.

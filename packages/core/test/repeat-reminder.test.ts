@@ -202,3 +202,49 @@ describe('repeat reminder', () => {
     expect(texts[2]).toContain('[Repeat')
   })
 })
+
+describe('delivery turn streaks', () => {
+  const trial = (owner: object, name: string, args: unknown, n: number, code?: number) =>
+    noteOf(
+      withRepeatReminder(
+        owner,
+        name,
+        args,
+        {
+          content: result('changing output ' + n).content,
+          ...(code !== undefined
+            ? {
+                isError: code !== 0,
+                exitCode: code,
+                providerExecuted: true as const,
+                timedOut: false,
+                signal: null,
+              }
+            : {}),
+        },
+        undefined,
+        Infinity,
+        undefined,
+        owner,
+      ),
+    )
+  it('notes five consecutive changes to the same path once, without leaking across turns', () => {
+    const t = {}
+    const writes = Array.from({ length: 7 }, (_, i) =>
+      trial(t, i % 2 ? 'edit' : 'write', { path: 'progress', content: String(i) }, i),
+    )
+    expect(writes.filter(Boolean)).toHaveLength(1)
+    expect(writes[4]).toContain('overall design')
+    expect(trial({}, 'edit', { path: 'progress' }, 0)).toBeUndefined()
+    trial(t, 'shell', { command: 'make test' }, 30, 0)
+    expect(trial(t, 'edit', { path: 'progress' }, 8)).toBeUndefined()
+  })
+  it('notes changing commands with one failing code or changing codes for one command, and resets after a success', () => {
+    const t = {}
+    const check = (cmd: string, n: number, code: number) => trial(t, 'shell', { command: cmd }, n, code)
+    expect([1, 2, 3, 4].map((i) => check('build ' + i, i, 2)).filter(Boolean)).toHaveLength(1)
+    check('build', 5, 0)
+    expect([1, 2, 3].map((i) => check('check', i, i))[2]).toContain('earliest diagnostic')
+    expect([1, 2, 3, 4].map((i) => check('grep x | head', i, 1)).filter(Boolean)).toHaveLength(0)
+  })
+})

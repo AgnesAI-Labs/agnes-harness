@@ -5,6 +5,7 @@ import {
   type ToolContext,
   type ToolResult,
 } from '@agnes/extension-api'
+import { deliveryMode } from '../delivery-mode.js'
 import { collapseRepeatedLines } from './repeated-output.js'
 
 // The bound on how much a tool result may put into the model's context. Whatever a tool produces
@@ -704,6 +705,7 @@ export async function guardedResult(
 }
 
 export type CommandGuardOptions = CaptureScope & {
+  successfulCommand?: string
   stderr?: string
   fields?: Record<string, string | number | boolean | null>
   structured?: Record<string, unknown>
@@ -713,6 +715,57 @@ export type CommandGuardOptions = CaptureScope & {
 }
 
 /** Command-only opt-in; file reads and search results remain literal. */
+// Trim only the first observation, before it enters history. Never rewrite a prefix
+// or replace an incomplete capture or a declared evidence field with an excerpt.
+async function successPreview(
+  ctx: ToolContext,
+  text: string,
+  opts: CommandGuardOptions,
+): Promise<GuardedOutput | undefined> {
+  if (
+    !opts.successfulCommand ||
+    !deliveryMode(ctx) ||
+    opts.fields?.exitCode !== 0 ||
+    opts.fields.signal ||
+    opts.fields.timedOut ||
+    opts.stderr ||
+    opts.captureOpen ||
+    opts.captureLimitBytes !== undefined ||
+    ctx.outputMaxBytes < 8192 ||
+    /(?:^|[\s;|&/])(?:diff|diffstat|cmp|patch|wdiff|git\s+show)\b/.test(opts.successfulCommand) ||
+    /^(?:diff --|@@ |--- |Index: )/m.test(text) ||
+    toolReach(ctx, 'read') !== 'callable'
+  )
+    return
+  const bytes = byteLength(text)
+  const guard = typedGuard(ctx)
+  if (bytes < 8192 || bytes > ARTIFACT_MAX || guard?.evidenceFields?.length) return
+  let ref: ArtifactRef
+  try {
+    ref = await storeText(ctx, text, 'text/plain')
+  } catch {
+    return
+  }
+  const uri = spillLocator(ref)
+  const preview =
+    cutHead(text, 1280) +
+    '\n[Success preview. Read full output via ' +
+    uri +
+    ']\n' +
+    cutTail(text, bytes - 1792)
+  const blocks: ToolResult['content'] = [{ type: 'text', text: preview }, refBlock(ref)]
+  const shown = guard
+    ? (await guard(blocks, false, { original: [{ type: 'text', text }, refBlock(ref)] })).content
+    : blocks
+  return {
+    text: preview,
+    blocks: shown,
+    ref,
+    truncated: true,
+    page: { total_bytes: bytes, offset: 0, length: 0, next_cursor: 0, artifact_uri: uri },
+  }
+}
+
 export async function guardedCommandResult(
   ctx: ToolContext,
   text: string,
@@ -723,15 +776,17 @@ export async function guardedCommandResult(
     typeof stderrOrOpts === 'string' || stderrOrOpts === undefined
       ? { ...(stderrOrOpts ? { stderr: stderrOrOpts } : {}), ...(fieldsArg ? { fields: fieldsArg } : {}) }
       : stderrOrOpts
-  const g = await guardOutput(ctx, text, {
-    collapse: true,
-    ...(opts.stderr ? { stderr: opts.stderr } : {}),
-    capture: opts.capture,
-    cursorSlice: opts.cursorSlice,
-    ...(opts.captureOpen ? { captureOpen: true } : {}),
-    captureTailComplete: opts.captureTailComplete === true,
-    ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
-  })
+  const g =
+    (await successPreview(ctx, text, opts)) ??
+    (await guardOutput(ctx, text, {
+      collapse: true,
+      ...(opts.stderr ? { stderr: opts.stderr } : {}),
+      capture: opts.capture,
+      cursorSlice: opts.cursorSlice,
+      ...(opts.captureOpen ? { captureOpen: true } : {}),
+      captureTailComplete: opts.captureTailComplete === true,
+      ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
+    }))
   const block = { type: 'text' as const, text: g.text }
   const merged = {
     ...g.page,

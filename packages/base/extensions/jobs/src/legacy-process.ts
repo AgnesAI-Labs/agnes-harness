@@ -124,7 +124,7 @@ export async function legacyProcess(
     child.once('error', reject)
   })
   child.stdin.on('error', () => undefined)
-  return {
+  const handle: SandboxProcess = {
     ...(child.pid ? { pid: child.pid } : {}),
     enforcement: ctx.sandbox.enforcement(),
     exited,
@@ -166,4 +166,10 @@ export async function legacyProcess(
       if (result.error) throw result.error
     },
   }
+  Object.defineProperty(handle, Symbol.for('agnes.jobs.liveLocalLeader.v1'), {
+    enumerable: true,
+    value: () =>
+      !ended && !killed && child.exitCode === null && child.signalCode === null ? child.pid : undefined,
+  })
+  return handle
 }

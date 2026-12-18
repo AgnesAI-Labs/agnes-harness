@@ -13,8 +13,9 @@ import {
   stopChildJob,
   upsertChildProjection,
 } from './child-jobs.js'
-import { copy, copySummary, type Job, JobCapacity, jobView, outputPage } from './job-record.js'
+import { copy, copySummary, type Job, JobCapacity, jobView, outputPage, recentJobs } from './job-record.js'
 import { legacyProcess } from './legacy-process.js'
+import { stopNestedJobs } from './nested-jobs.js'
 import { OutputCapture } from './output-capture.js'
 import { OutputCursors, outputPosition } from './output-cursor.js'
 import {
@@ -115,6 +116,7 @@ export class ShellJobs {
       finish: (code) => {
         if (view.status !== 'running' && view.status !== 'killed') return
         if (view.code !== null) return
+        job.finishedAt = Date.now()
         view.code = code ?? -1
         if (view.status !== 'killed') view.status = code === 0 ? 'completed' : 'failed'
         if (!quiet) {
@@ -256,7 +258,7 @@ export class ShellJobs {
     }
     let job: Job
     try {
-      job = this.add(ctx, jobView('shell', command, cwd), () => handle.close())
+      job = this.add(ctx, jobView('shell', command, cwd), () => stopNestedJobs(ctx, handle))
     } catch (error) {
       await handle.close()
       throw error
@@ -369,7 +371,7 @@ export class ShellJobs {
       job = this.add(
         ctx,
         { ...jobView(pty ? 'pty' : 'shell-session', shell, cwd), shell, owner: origin },
-        () => handle.close(),
+        () => (pty ? handle.close() : stopNestedJobs(ctx, handle)),
       )
     } catch (error) {
       await handle.close()
@@ -484,13 +486,17 @@ export class ShellJobs {
       )
     return copy(job)
   }
+  recent(ctx: JobOwner) {
+    return recentJobs(this.entries(ctx))
+  }
   list(ctx: JobOwner): ShellJobView[] {
+    return this.entries(ctx).map(copySummary())
+  }
+  private entries(ctx: JobOwner) {
     const key = owner(ctx)
-    return [
-      ...(this.sessions.get(key)?.values() ?? []),
-      ...(this.directChildren.get(key)?.values() ?? []),
-      ...(this.descendants.get(key)?.values() ?? []),
-    ].map(copySummary())
+    return [this.sessions, this.directChildren, this.descendants].flatMap((group) =>
+      Array.from(group.get(key)?.values() ?? []),
+    )
   }
   /**
    * Bounded list for the public `jobs.read` RPC (`maxItems: 128`). Real session jobs always come

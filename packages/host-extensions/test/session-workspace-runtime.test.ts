@@ -812,7 +812,10 @@ it('keeps session process activity across invocation return, including cleanup f
   expect(foreign.hasActiveProcesses?.()).toBe(false)
   expect(table.retirementStatus('process-owner')).toBe('busy')
   expect(table.retirementStatus('process-child')).toBe('idle')
-  opened({
+  const key = Symbol.for('agnes.jobs.liveLocalLeader.v1')
+  const live = () => 123
+  const extra = Symbol('unrelated')
+  const inner: import('@agnes/extension-api').SandboxProcess = {
     enforcement: { level: 'none', scope: [] },
     exited: new Promise((resolve) => {
       finish = resolve
@@ -824,8 +827,13 @@ it('keeps session process activity across invocation return, including cleanup f
     close: async () => {
       if (cleanupFails) throw new Error('cleanup failed')
     },
-  })
+  }
+  Object.defineProperty(inner, key, { value: live })
+  Object.defineProperty(inner, extra, { value: live, enumerable: true })
+  opened(inner)
   const process = await launch
+  expect(Reflect.get(process, key)).toBe(live)
+  expect(Reflect.has(process, extra)).toBe(false)
   expect(owner.hasActiveProcesses?.()).toBe(true)
   finish({ code: 0, error: new Error('cleanup failed') })
   await Promise.resolve()

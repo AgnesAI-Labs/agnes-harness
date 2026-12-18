@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { testFsPolicy } from '@agnes/core/testkit'
-import { openLocalProcess } from '@agnes/host-infrastructure/adapters/process'
+import { openLocalProcess, workspaceProcessHandle } from '@agnes/host-infrastructure/adapters/process'
 import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import { validateMethod } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
@@ -647,4 +647,103 @@ describe.skipIf(process.platform === 'win32')('native PTY tool receipts', () => 
       await jobs.dispose()
     }
   })
+})
+
+describe.skipIf(process.platform === 'win32')('delivery jobs', () => {
+  it('keeps single command state and returns neutral probe outcomes without retry instructions', async () => {
+    const ctx = context('probe')
+    Reflect.set(ctx, Symbol.for('agnes.context.deliveryShell.v1'), 'single')
+    const jobs = new ShellJobs()
+    const tool = createShellTool(jobs)
+    let seq = 0
+    const run = (command: string) => {
+      Object.assign(ctx.session, { toolUseId: 'probe' + seq++ })
+      return tool.execute({ command }, ctx)
+    }
+    try {
+      await run('export AGH_TEST_LOCAL_STATE=preserved')
+      const probe = await run('test -d /does-not-exist-agh-test')
+      expect(probe.isError).toBeFalsy()
+      expect(probe.details).toMatchObject({ exitCode: 1 })
+      expect(JSON.stringify(probe.content)).not.toContain('Command failed')
+      expect(JSON.stringify((await run('echo "$AGH_TEST_LOCAL_STATE"')).content)).toContain('preserved')
+      expect((await run('false')).isError).toBe(true)
+    } finally {
+      await jobs.dispose()
+    }
+  })
+  it.each(['host', 'legacy', 'workspace'])(
+    'stops a stubborn nested process group and leaves a sibling alone (%s)',
+    async (backend) => {
+      const jobs = new ShellJobs()
+      const ctx = context('nested-' + backend)
+      Reflect.set(ctx, Symbol.for('agnes.context.deliveryShell.v1'), 'single')
+      if (backend !== 'legacy')
+        ctx.sandbox.openProcess = async (r) => {
+          const handle = await openLocalProcess({
+            argv: r.argv,
+            cwd: ctx.cwd,
+            ...(r.oneShotScript ? { stdin: r.oneShotScript } : {}),
+          })
+          return backend === 'workspace' ? workspaceProcessHandle(handle, () => {}) : handle
+        }
+      const dir = mkdtempSync(join(tmpdir(), 'agh-nested-'))
+      const ready = join(dir, 'child.pid')
+      let child: number | undefined
+      const live = (pid: number) => {
+        if (process.platform === 'linux') {
+          try {
+            const stat = readFileSync('/proc/' + pid + '/stat', 'utf8')
+            return !/^[ZX]/.test(stat.slice(stat.lastIndexOf(')') + 2))
+          } catch {
+            return false
+          }
+        }
+        try {
+          return !execFileSync('/bin/ps', ['-p', String(pid), '-o', 'stat='], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+          })
+            .trim()
+            .startsWith('Z')
+        } catch {
+          return false
+        }
+      }
+      try {
+        const sibling = await jobs.start('sleep 15', ctx.cwd, ctx)
+        Object.assign(ctx.session, { toolUseId: 'second' })
+        const program =
+          'process.on("SIGTERM",()=>{});require("node:fs").writeFileSync(process.argv[1],String(process.pid));setTimeout(()=>{},12000)'
+        const spawn =
+          'require("node:child_process").spawn(process.execPath,["-e",' +
+          JSON.stringify(program) +
+          ',process.argv[1]],{detached:true,stdio:"ignore"})'
+        const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
+        const job = await jobs.start(
+          [quote(process.execPath), '-e', quote(spawn), quote(ready), '; true'].join(' '),
+          ctx.cwd,
+          ctx,
+        )
+        await vi.waitFor(
+          () => {
+            child = Number(readFileSync(ready, 'utf8'))
+            expect(child).toBeGreaterThan(1)
+          },
+          { timeout: 3000 },
+        )
+        expect(live(child!)).toBe(true)
+        await jobs.kill(ctx, job.id)
+        await vi.waitFor(() => expect(live(child!)).toBe(false), { timeout: 600 })
+        expect(live(sibling.pid!)).toBe(true)
+      } finally {
+        if (child && live(child))
+          try {
+            process.kill(child, 'SIGKILL')
+          } catch {}
+        await jobs.dispose()
+        rmSync(dir, { force: true, recursive: true })
+      }
+    },
+  )
 })

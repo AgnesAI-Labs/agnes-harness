@@ -71,6 +71,7 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
   retention?: RetentionAttempt,
   byteLimit = Infinity,
   guidance?: string,
+  deliveryTurn?: object,
 ): T {
   let argsJson: string
   let key: string
@@ -83,11 +84,13 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
   const last = runs.get(owner)
   const count = last?.key === key ? last.count + 1 : 1
   runs.set(owner, { key, count })
-  if (!REPEAT_REMINDER_AT.includes(count)) return result
+  const advice = deliveryTurn ? deliveryLoopNote(deliveryTurn, name, args, result) : undefined
+  if (!advice && !REPEAT_REMINDER_AT.includes(count)) return result
   const text =
-    count === REPEAT_REMINDER_AT[0]
+    advice ??
+    (count === REPEAT_REMINDER_AT[0]
       ? (guidance ?? GENTLE)
-      : `Repeated tool call detected: ${name} called ${count} times in a row with the same arguments and the same result: ${argsJson.slice(0, ARGS_PREVIEW_CHARS)}. Stop repeating it; change the approach or ask the user.`
+      : `Repeated tool call detected: ${name} called ${count} times in a row with the same arguments and the same result: ${argsJson.slice(0, ARGS_PREVIEW_CHARS)}. Stop repeating it; change the approach or ask the user.`)
   const note = `\n[Repeat reminder] ${text}`
   if (result.content.length >= BLOCK_LIMIT) return result
   const content = [...result.content, { type: 'text' as const, text: note }]
@@ -102,4 +105,38 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
     retention.dispatchedView = sha256Hex(JSON.stringify(content))
   }
   return { ...result, content }
+}
+
+type Streak = { key: string; count: number; code: number | undefined; sameCode: number; noted: boolean }
+const deliveryRuns = new WeakMap<object, Streak>()
+
+// Advice is bounded to one uninterrupted streak in this turn. A new result is appended
+// through the same retention path as an exact repeat, never by replaying earlier messages.
+function deliveryLoopNote(owner: object, name: string, args: unknown, r: ToolResult) {
+  const prev = deliveryRuns.get(owner)
+  deliveryRuns.delete(owner)
+  const params = args as { path?: unknown; command?: unknown } | null
+  const write = (name === 'write' || name === 'edit') && !r.isError
+  const value = write ? params?.path : params?.command
+  if (typeof value !== 'string' || !value.trim()) return
+  const code = write ? undefined : r.exitCode
+  if (!write && (name !== 'shell' || !r.isError || !code || r.signal || r.timedOut)) return
+  // Exit 1 in a compound probe is ambiguous. Do not mistake it for a failing test.
+  if (code === 1 && /(?:^|[;&|\s])(?:grep|rg|diff|cmp|test|\[)\s/.test(value)) return
+  const key = (write ? 'file:' : 'command:') + sha256Hex(value)
+  const count = prev?.key === key ? prev.count + 1 : 1
+  const sameCode = code && code === prev?.code ? prev.sameCode + 1 : 1
+  const streak = {
+    key,
+    count,
+    code: code ?? undefined,
+    sameCode,
+    noted: Boolean(prev?.noted && (count > 1 || sameCode > 1)),
+  }
+  deliveryRuns.set(owner, streak)
+  if (streak.noted || (write ? count < 5 : Math.max(count, sameCode) < 3)) return
+  streak.noted = true
+  return write
+    ? 'Five consecutive changes to one file. Check the overall design and run a focused check before patching again.'
+    : 'Repeated failure. Stop retrying unchanged. Inspect the earliest diagnostic and environment, then test a different approach.'
 }

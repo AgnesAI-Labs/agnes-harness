@@ -13,10 +13,26 @@ const DEADLINE_FLOOR_MS = 1_000
  * the time left less a small margin, so a tool that only honours its timeout cannot wait past the
  * deadline either; tools that read the limit (the shell) leave a wider margin of their own.
  */
-export function toolCallLimits(s: SessionImpl, t: TurnMemory | null, timeoutMs: number) {
+export function toolCallLimits(
+  s: SessionImpl,
+  t: TurnMemory | null,
+  timeoutMs: number,
+  call?: { name: string; toolUseId: string },
+) {
+  const sections = s.preset.model.promptSections
+  const delivery =
+    call &&
+    sections?.includes('delivery-review') &&
+    sections.includes('tools-direct') &&
+    ['shell', 'job_output', 'job_list', 'job_kill'].includes(call.name)
+  const phase = delivery && call.name === 'shell' ? s.op()?.phase : undefined
+  const multiShell =
+    phase?.kind === 'tools' &&
+    phase.batch.calls.some((other) => other.name === 'shell' && other.toolUseId !== call?.toolUseId)
   const limit = turnTimeLimit(t)
   const left = limit && Math.max(1, limit.deadlineAt - s.d.clock())
   return {
+    ...(delivery ? { deliveryShell: multiShell ? ('batch' as const) : ('single' as const) } : {}),
     timeoutMs:
       left !== undefined
         ? Math.min(timeoutMs, left, Math.max(DEADLINE_FLOOR_MS, left - DEADLINE_MARGIN_MS))

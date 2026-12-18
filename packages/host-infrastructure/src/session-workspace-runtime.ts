@@ -14,7 +14,7 @@ import type {
   WorkspaceInvocationSource,
 } from '@agnes/core'
 import { createWorkspaceInvocationPort } from '@agnes/core'
-import { type HookInvocationSnapshot, type SandboxProcess, supportsBoundCreate } from '@agnes/extension-api'
+import { type HookInvocationSnapshot, supportsBoundCreate } from '@agnes/extension-api'
 import { withSessionFileAccess } from '@agnes/host-common/session-file-access'
 import {
   assertWorkspaceBinding,
@@ -24,6 +24,7 @@ import {
 } from '@agnes/host-common/workspace-authority'
 import type { WorkspacePolicyPlan } from '@agnes/host-common/workspace-policy'
 import type { FencedFs } from './adapters/fs.js'
+import { workspaceProcessHandle } from './adapters/process.js'
 import type {
   BoundSandboxReadiness,
   SandboxReadinessCapability,
@@ -561,28 +562,7 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
                 }
                 try {
                   const process = await withAccess(() => sandbox.openProcess!(request))
-                  void process.exited.then(
-                    (exit) => {
-                      if (!exit.error) release()
-                    },
-                    () => undefined,
-                  )
-                  const handle: SandboxProcess = {
-                    enforcement: process.enforcement,
-                    ...(process.stdinSealed ? { stdinSealed: true } : {}),
-                    ...(process.pid ? { pid: process.pid } : {}),
-                    ...(process.ptyOutputEnded ? { ptyOutputEnded: process.ptyOutputEnded } : {}),
-                    exited: process.exited,
-                    onOutput: (listener) => process.onOutput(listener),
-                    write: (text) => process.write(text),
-                    resize: (columns, rows) => process.resize(columns, rows),
-                    signal: (signal) => process.signal(signal),
-                    close: async () => {
-                      await process.close()
-                      release()
-                    },
-                  }
-                  return handle
+                  return workspaceProcessHandle(process, release)
                 } catch (error) {
                   release()
                   throw error
