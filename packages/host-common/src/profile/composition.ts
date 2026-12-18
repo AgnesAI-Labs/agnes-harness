@@ -72,6 +72,7 @@ export function bindProviderSelections(patch: CompositionPatch): ResolvedComposi
 
 export type BundleDocument = {
   mainSkills?: string[]
+  lockPreset?: boolean
   launch?: BundleLaunch
   extends?: string[]
   profile?: CompositionPatch

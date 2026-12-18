@@ -219,27 +219,37 @@ describe('validatePresetSwitch', () => {
     const { assembled, profile } = await buildFixture()
     expect(() => validatePresetSwitch(profile, assembled, 'nope')).toThrow(/E_PRESET_UNSUPPORTED/)
   })
-  it('refuses switching into or out of an immutable bundle launch preset mid-session', async () => {
+  it('refuses switching into or out of an explicitly locked bundle launch preset mid-session', async () => {
     const { assembled, profile } = await buildFixture([], undefined, {
       ...parsePackageBundles('@fixture/mode', {
         mode: {
           launch: { title: { en: 'Mode' }, description: { en: 'Mode' }, preset: 'locked-mode' },
           presets: { 'locked-mode': { name: 'locked-mode', extends: 'standard' } },
+          lockPreset: true,
         },
         other: {
           launch: { title: { en: 'Other' }, description: { en: 'Other' }, preset: 'other-locked' },
           presets: { 'other-locked': { name: 'other-locked', extends: 'standard' } },
+          lockPreset: true,
+        },
+        unlocked: {
+          launch: { title: { en: 'Unlocked' }, description: { en: 'Unlocked' }, preset: 'unlocked-mode' },
+          presets: { 'unlocked-mode': { name: 'unlocked-mode', extends: 'standard' } },
         },
         'patched-base': {
           launch: { title: { en: 'Standard' }, description: { en: 'Standard' }, preset: 'standard' },
           presets: { standard: { name: 'standard', subagent: { max_depth: 1 } } },
+          lockPreset: true,
         },
       }),
     })
     const standard = validatePresetSwitch(profile, assembled, 'standard')
     const lockedNext = { ...standard, view: { ...standard.view, name: 'locked-mode' } }
     const otherLockedNext = { ...standard, view: { ...standard.view, name: 'other-locked' } }
+    const unlockedNext = { ...standard, view: { ...standard.view, name: 'unlocked-mode' } }
     expect(assembled.immutablePresets.has('standard')).toBe(false)
+    expect(assembled.immutablePresets.has('unlocked-mode')).toBe(false)
+    expect(assembled.immutablePresets.has('locked-mode')).toBe(true)
     expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, lockedNext, 'locked-mode')).toThrow(
       /switching into or out of locked-mode requires a new session/,
     )
@@ -257,12 +267,22 @@ describe('validatePresetSwitch', () => {
         detail: { reason: 'bundle-preset-immutable', current: 'standard', source: 'locked-mode' },
       })
     }
-    const withAdmittedLocked = {
+    const withAdmittedPresets = {
       ...assembled,
-      presets: { ...assembled.presets, 'locked-mode': assembled.presets.standard! },
+      presets: {
+        ...assembled.presets,
+        'locked-mode': assembled.presets.standard!,
+        'unlocked-mode': assembled.presets.standard!,
+      },
     }
     expect(() =>
-      assertSandboxUnchanged(withAdmittedLocked, { name: 'locked-mode' }, lockedNext, 'locked-mode'),
+      assertSandboxUnchanged(withAdmittedPresets, { name: 'locked-mode' }, lockedNext, 'locked-mode'),
+    ).not.toThrow()
+    expect(() =>
+      assertSandboxUnchanged(withAdmittedPresets, { name: 'unlocked-mode' }, standard, 'standard'),
+    ).not.toThrow()
+    expect(() =>
+      assertSandboxUnchanged(withAdmittedPresets, { name: 'standard' }, unlockedNext, 'unlocked-mode'),
     ).not.toThrow()
     expect(() => assertSandboxUnchanged(assembled, { name: 'standard' }, standard, 'standard')).not.toThrow()
   })
@@ -1280,6 +1300,11 @@ describe('Host.validatePresetSwitch / Host.validateModelSwitch', () => {
           mode: {
             launch: { title: { en: 'Mode' }, description: { en: 'Mode' }, preset: 'locked-mode' },
             presets: { 'locked-mode': { name: 'locked-mode', extends: 'standard' } },
+            lockPreset: true,
+          },
+          unlocked: {
+            launch: { title: { en: 'Unlocked' }, description: { en: 'Unlocked' }, preset: 'unlocked-mode' },
+            presets: { 'unlocked-mode': { name: 'unlocked-mode', extends: 'standard' } },
           },
         }),
         user: {
@@ -1337,6 +1362,16 @@ describe('Host.validatePresetSwitch / Host.validateModelSwitch', () => {
         /switching into or out of locked-mode requires a new session/,
       )
       await session.close()
+
+      const unlockedSession = await host.createSession({
+        cwd: dataDir,
+        key: 'unlocked-session',
+        preset: 'unlocked-mode',
+        bundles: ['@fixture/mode#unlocked'],
+      })
+      await host.setSessionPreset(unlockedSession.key, 'standard')
+      expect(unlockedSession.preset.name).toBe('standard')
+      await unlockedSession.close()
     } finally {
       await host.close()
     }
