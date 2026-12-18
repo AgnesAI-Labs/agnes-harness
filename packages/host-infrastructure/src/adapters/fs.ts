@@ -321,7 +321,11 @@ export function createFs(
       const secrets = policy.rules.find((rule) => rule.source === 'data-secrets')
       if (secrets) {
         const part = relative(dirname(secrets.path), target).split(sep)[0] ?? ''
-        if (['tables', 'audit', 'sessions.db', 'secrets'].includes(caseSensitive ? part : part.toLowerCase()))
+        if (
+          ['tables', 'audit', 'sessions.db', 'sessions.db-shm', 'sessions.db-wal', 'secrets'].includes(
+            caseSensitive ? part : part.toLowerCase(),
+          )
+        )
           return false
       }
       const decision = decideFsPath(policy, target, { caseSensitive })
