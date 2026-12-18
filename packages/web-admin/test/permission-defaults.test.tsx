@@ -107,7 +107,7 @@ it.each([false, true])(
       )
       expect(host.querySelector('[data-testid="security-full-exceptions-toggle"]')).toBeNull()
       expect(host.textContent).toContain(
-        'Ordinary tool actions are allowed automatically. You must sign business requests yourself. Some actions cannot be undone.',
+        'Ordinary tool actions are allowed automatically. Review bulk deletions each time. You must sign business requests yourself. Some actions cannot be undone.',
       )
       expect(pick('full-access').checked).toBe(false)
       expect(document.querySelector('[data-testid="security-full-confirm"]')).toBeNull()

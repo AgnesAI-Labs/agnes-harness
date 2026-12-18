@@ -1,3 +1,5 @@
+import { commandWords, innerCommands, MAX_DEPTH, MAX_STEPS } from './arguments.js'
+import { powerShellPreview, removal, type SegmentSyntax } from './destructive.js'
 import { splitShellCommand } from './split.js'
 
 /**
@@ -23,29 +25,26 @@ export type HardBlockRule = {
 }
 
 const basename = (word: string): string => (word.replace(/^\\/, '').split(/[\\/]/).pop() ?? '').toLowerCase()
-const flags = (words: readonly string[]): string[] => {
-  const end = words.indexOf('--')
-  return (end < 0 ? words : words.slice(0, end)).filter((word) => word.startsWith('-'))
-}
-const operands = (words: readonly string[]): string[] => {
-  const end = words.indexOf('--')
-  return [
-    ...words.filter((word, i) => !word.startsWith('-') && (end < 0 || i < end)),
-    ...(end < 0 ? [] : words.slice(end + 1)),
-  ]
-}
-const WHOLE_DISK = /^(?:\/+\*?|(?:~|\$HOME|\$\{HOME\})(?:\/+\*?)?)$/
+
+const HOME = /^(?:~|\$HOME|\$\{HOME\}|\$(?:env:userprofile|\{env:userprofile\})|%userprofile%)(?=\/|$)/i
+
 // Normalize only literal absolute paths. Variables and shell programs stay text-policy inputs.
-function wholeDisk(operand: string): boolean {
-  if (WHOLE_DISK.test(operand)) return true
-  if (!operand.startsWith('/')) return false
+function wholeDisk(operand: string, dosWildcard: boolean): boolean {
+  operand = operand.replaceAll('\\', '/').replace(/^[a-z]:(?=\/)/i, '')
+  const home = HOME.exec(operand)
+  if (home) operand = operand.slice(home[0].length)
+  else if (!operand.startsWith('/')) return false
   const parts: string[] = []
   for (const part of operand.split('/')) {
     if (!part || part === '.') continue
-    if (part === '..') parts.pop()
-    else parts.push(part)
+    if (part === '..') {
+      if (home && !parts.length) return false
+      parts.pop()
+    } else parts.push(part)
   }
-  return parts.length === 0 || (parts.length === 1 && parts[0] === '*')
+  return (
+    parts.length === 0 || (parts.length === 1 && (parts[0] === '*' || (dosWildcard && parts[0] === '*.*')))
+  )
 }
 const BLOCK_DEVICE = /\/dev\/(?:sd|nvme|disk|rdisk|hd|mmcblk)/
 
@@ -73,11 +72,15 @@ export const HARD_BLOCK_RULES: readonly HardBlockRule[] = [
       'rm -rf $HOME/.cache',
     ],
     command(words) {
-      if (basename(words[0] ?? '') !== 'rm') return false
-      const rest = words.slice(1)
-      if (rest.includes('--no-preserve-root')) return true
-      const recursive = flags(rest).some((flag) => flag === '--recursive' || /^-[a-zA-Z]*[rR]/.test(flag))
-      return recursive && operands(rest).some(wholeDisk)
+      const action = removal(words)
+      if (!action) return false
+      if (action.name === 'rm' && action.options.includes('--no-preserve-root')) return true
+      if (!action.recursive || action.preview) return false
+      const dos = action.name === 'del' || action.name === 'erase'
+      return (
+        action.options.some((word) => !word.startsWith('-') && wholeDisk(word, dos)) ||
+        (action.end >= 0 && words.slice(action.end + 1).some((word) => wholeDisk(word, dos)))
+      )
     },
   },
   {
@@ -126,51 +129,35 @@ export const HARD_BLOCK_RULES: readonly HardBlockRule[] = [
     command(words) {
       const name = basename(words[0] ?? '')
       if (name === 'diskutil') return /^(?:erasedisk|zerodisk|secureerase)$/i.test(words[1] ?? '')
+      if (name === 'clear-disk' || name === 'format-volume')
+        return !(words.length === 2 && words[1] === '-?') && !powerShellPreview(words.slice(1))
       return /^format(?:\.com)?$/.test(name) && words.slice(1).some((word) => /^[a-z]:\\?$/i.test(word))
     },
   },
 ]
 
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
-const MAX_DEPTH = 3
-const optionWithValue: Record<string, readonly string[]> = {
-  sudo: ['-u', '-g', '-h', '-p', '-C', '-r', '-t', '-U', '-D', '-R'],
-  doas: ['-u', '-C'],
-  env: ['-u', '-C', '-S'],
-  nice: ['-n'],
-  exec: ['-a'],
-}
+type Inspection = { syntax?: Map<readonly string[], SegmentSyntax>; executable?: string }
 
-/** Drop `sudo`, `env`, `command`, `exec`, `nohup`, `timeout` and `nice` in front of the real command. */
-function unwrap(words: readonly string[]): readonly string[] {
-  let rest = words
-  while (rest.length > 0) {
-    if (/^[A-Za-z_]\w*\+?=/.test(rest[0] as string)) {
-      rest = rest.slice(1)
-      continue
-    }
-    const name = basename(rest[0] as string)
-    if (!['sudo', 'doas', 'env', 'command', 'exec', 'nohup', 'timeout', 'nice'].includes(name)) return rest
-    const valued = optionWithValue[name] ?? []
-    let i = 1
-    for (; i < rest.length; i++) {
-      const word = rest[i] as string
-      if (word === '--') {
-        i++
-        break
-      }
-      if (valued.includes(word)) i++
-      else if (word.startsWith('-') || (name === 'env' && /^[A-Za-z_]\w*=/.test(word))) continue
-      else break
-    }
-    if (name === 'timeout') i++ // the duration
-    rest = rest.slice(i)
+/** The outward policy keeps both of its original views. File-deletion checks additionally
+ * distinguish pipelines, globs and quoted data from executable command text. */
+export function looseSegments(
+  text: string,
+  honourQuotes: boolean,
+  inspection?: Inspection,
+  windows = false,
+): string[][] {
+  let piped = false
+  let glob = false
+  let list = false
+  let lists: Set<string> | undefined
+  let expansion = false
+  let opening = 0
+  let start = 0
+  const pieces: string[] = []
+  const mask = (from: number, to: number) => {
+    pieces.push(text.slice(start, from), '""')
+    start = to
   }
-  return rest
-}
-
-/** Quote-aware lenient split: separators and quotes are honoured, anything else is left alone. */
-export function looseSegments(text: string, honourQuotes: boolean): string[][] {
   const segments: string[][] = []
   let words: string[] = []
   let word = ''
@@ -178,17 +165,28 @@ export function looseSegments(text: string, honourQuotes: boolean): string[][] {
   let quote = ''
   const endWord = () => {
     if (has) words.push(word)
+    if (list) {
+      lists ??= new Set()
+      lists.add(word.replace(/^-(?:literalpath|path):/i, ''))
+      list = false
+    }
     word = ''
     has = false
   }
-  const endSegment = () => {
+  const endSegment = (pipe = false) => {
     endWord()
-    if (words.length > 0) segments.push(words)
+    if (words.length > 0) {
+      segments.push(words)
+      inspection?.syntax?.set(words, { piped, glob, lists, windows })
+    }
     words = []
+    piped = pipe
+    glob = false
+    lists = undefined
   }
   for (let i = 0; i < text.length; i++) {
     const ch = text[i] as string
-    if (honourQuotes && ch === '\\' && quote !== "'") {
+    if (honourQuotes && !windows && ch === '\\' && quote !== "'") {
       const next = text[i + 1]
       if (next !== undefined && (!quote || '$`"\\\n'.includes(next))) {
         if (next !== '\n') {
@@ -200,17 +198,79 @@ export function looseSegments(text: string, honourQuotes: boolean): string[][] {
       }
     }
     if (quote) {
-      if (ch === quote) quote = ''
-      else word += ch
+      if (quote === '"' && (ch === '`' || (ch === '$' && text[i + 1] === '('))) expansion = true
+      if (ch === quote) {
+        if (inspection && !expansion && !windows) {
+          // A quoted destination is still a write. A quoted *example* of a redirect is data.
+          if (word.startsWith('/dev/') && />\s*$/.test(text.slice(start, opening)))
+            pieces.push(text.slice(start, opening), word)
+          else mask(opening, i + 1)
+          start = i + 1
+        }
+        quote = ''
+      } else word += ch
       continue
     }
     if ((ch === '"' || ch === "'") && honourQuotes) {
+      opening = i
+      expansion = false
       quote = ch
       has = true
       continue
     }
     if (ch === '"' || ch === "'") continue
-    if (';&|\n(){}`'.includes(ch)) endSegment()
+    if (inspection && honourQuotes && !has && ch === '#' && (!i || /\s/.test(text[i - 1] ?? ''))) {
+      // A comment ends at a newline. Preserve cmd.exe control operators since cmd has no # comments.
+      const from = i
+      while (i + 1 < text.length && !'\r\n&|'.includes(text[i + 1] ?? '')) i++
+      if (!windows) mask(from, i + 1)
+      continue
+    }
+    if (inspection && ch === '{' && text[i + 1] === '}') {
+      word += '{}'
+      has = true
+      i++
+      continue
+    }
+    // Keep the descriptor with the redirect, separate from any path being removed.
+    if (inspection && (ch === '>' || ch === '<') && !/^\d*[<>]*$/.test(word)) endWord()
+    // Keep simple braced variables intact for the home-directory rule.
+    if (inspection && ch === '$' && text[i + 1] === '{') {
+      const variable = /^\$\{(?:home|env:userprofile)\}/i.exec(text.slice(i, i + 20))?.[0]
+      if (variable) {
+        word += variable
+        has = true
+        i += variable.length - 1
+        continue
+      }
+    }
+    if (ch === '*' || ch === '?' || ch === '[') glob = true
+    if (inspection?.syntax) {
+      // Keep descriptor duplication together so the next target belongs to the same command.
+      if (ch === '&' && /^\d*[<>]$/.test(word) && /[\d-]/.test(text[i + 1] ?? '')) {
+        word += ch
+        continue
+      }
+      // Track commas per argument so an -Include or -Exclude list is not a list of targets.
+      if (ch === ',') list = true
+      if (ch === '@' && text[i + 1] === '(') {
+        // Treat only literal PowerShell arrays as one argument. Keep scanning expressions
+        // as live commands, and keep any following -WhatIf visible to the same cmdlet.
+        const literal = /^@\(\s*(?:'[^']*'|"[^"$`]*")(?:\s*,\s*(?:'[^']*'|"[^"$`]*"))*\s*\)/.exec(
+          text.slice(i),
+        )?.[0]
+        if (literal) {
+          list ||= /['"]\s*,\s*['"]/.test(literal)
+          word += literal
+          has = true
+          i += literal.length - 1
+          continue
+        }
+        list = true
+      }
+    }
+    if (inspection && piped && ch === '\n' && !has && !words.length) continue
+    if (';&|\n(){}`'.includes(ch)) endSegment(ch === '|' && text[i - 1] !== '|' && text[i + 1] !== '|')
     else if (ch === '$' && text[i + 1] === '(') {
       endSegment()
       i++
@@ -221,33 +281,51 @@ export function looseSegments(text: string, honourQuotes: boolean): string[][] {
     }
   }
   endSegment()
+  // Inspect live substitutions and incomplete quotes conservatively. A Unicode literal, a
+  // redirect or a Windows path alone does not turn a quoted message into shell instructions.
+  if (inspection && honourQuotes && !windows) {
+    const executable = pieces.length ? pieces.join('') + text.slice(start) : text
+    inspection.executable = executable
+    if (text.includes('\\'))
+      for (const segment of looseSegments(text, true, inspection, true)) segments.push(segment)
+    if (quote || executable.includes('$(') || executable.includes('`'))
+      for (const segment of looseSegments(executable, false, inspection)) segments.push(segment)
+  }
   return segments
 }
 
-function blockedCommand(words: readonly string[], depth: number): string | undefined {
-  const real = unwrap(words)
-  if (real.length === 0) return undefined
+function blockedCommand(
+  words: readonly string[],
+  depth: number,
+  walk: { steps: number },
+): string | undefined {
+  const real = commandWords(words)
+  if (real.length === 0) return
   for (const rule of HARD_BLOCK_RULES) if (rule.command?.(real)) return rule.id
-  if (SHELLS.has(basename(real[0] as string)) && depth < MAX_DEPTH) {
-    const flag = real.findIndex((word, i) => i > 0 && /^-[a-z]*c[a-z]*$/.test(word))
-    const payload = flag > 0 ? real[flag + 1] : undefined
-    if (payload !== undefined) return hardBlockedAt(payload, depth + 1)
+  // Reuse the same launchers as human review. Limit nested work, while still checking every
+  // top-level command directly. Reaching the limit alone is never a permanent refusal.
+  if (walk.steps >= MAX_STEPS) return
+  for (const inner of innerCommands(real)) {
+    if (++walk.steps > MAX_STEPS) return
+    const blocked =
+      typeof inner === 'string'
+        ? depth < MAX_DEPTH && hardBlockedAt(inner, depth + 1, walk)
+        : inner.length < real.length && blockedCommand(inner, depth, walk)
+    if (blocked) return blocked
   }
-  return undefined
 }
 
-function hardBlockedAt(command: string, depth: number): string | undefined {
+function hardBlockedAt(command: string, depth: number, walk = { steps: 0 }): string | undefined {
   const strict = splitShellCommand(command)
   // Fully parsed commands have no expansions or redirections; quoted words are data.
-  const squashed = command.replace(/\s+/g, '')
-  if (!strict) for (const rule of HARD_BLOCK_RULES) if (rule.text?.(squashed)) return rule.id
-  const views = [
-    ...(strict ?? looseSegments(command, true)),
-    // Literal pieces hidden inside quotes: `echo "$(rm -rf /)"`.
-    ...(strict ? [] : looseSegments(command, false)),
-  ]
+  const inspection: Inspection = {}
+  const views = strict ?? looseSegments(command, true, inspection)
+  if (!strict) {
+    const squashed = (inspection.executable ?? command).replace(/\s+/g, '')
+    for (const rule of HARD_BLOCK_RULES) if (rule.text?.(squashed)) return rule.id
+  }
   for (const words of views) {
-    const id = blockedCommand(words, depth)
+    const id = blockedCommand(words, depth, walk)
     if (id) return id
   }
   return undefined

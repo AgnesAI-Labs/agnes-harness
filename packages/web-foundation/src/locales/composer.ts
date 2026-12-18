@@ -85,11 +85,11 @@ export const composerLocaleCatalog: LocaleCatalog = {
     'composer.permission.workspaceDescription':
       'File tools can edit the workspace; commands need approval. Command isolation depends on the platform.',
     'composer.permission.fullDescription':
-      'Ordinary tool actions are allowed automatically. You must sign business requests yourself. Some actions cannot be undone.',
+      'Ordinary tool actions are allowed automatically. Review bulk deletions each time. You must sign business requests yourself. Some actions cannot be undone.',
     'composer.permission.viewHint': 'Reads files and public pages; no file changes or commands.',
     'composer.permission.workspaceHint': 'Edits workspace files; asks before running commands.',
     'composer.permission.fullHint':
-      'Ordinary tool actions are allowed automatically. You must sign business requests yourself. Some actions cannot be undone.',
+      'Ordinary tool actions are allowed automatically. Review bulk deletions each time. You must sign business requests yourself. Some actions cannot be undone.',
     'composer.agent.more': 'More',
     'composer.agent.chip': 'Running mode',
     'composer.agent.default': 'Default',
@@ -267,10 +267,12 @@ export const composerLocaleCatalog: LocaleCatalog = {
     'composer.permission.full': '完全访问',
     'composer.permission.viewDescription': '查看允许范围的文件和公开网页；修改与命令执行会被拒绝。',
     'composer.permission.workspaceDescription': '文件工具可改工作区；命令需审批。命令隔离取决于平台。',
-    'composer.permission.fullDescription': '普通工具操作自动允许。业务签署需本人确认。部分操作无法撤销。',
+    'composer.permission.fullDescription':
+      '普通工具操作自动允许。批量删除需逐次确认。业务签署需本人确认。部分操作无法撤销。',
     'composer.permission.viewHint': '可读文件和公开网页；不改文件、不运行命令。',
     'composer.permission.workspaceHint': '可改工作区文件；运行命令前先询问。',
-    'composer.permission.fullHint': '普通工具操作自动允许。业务签署需本人确认。部分操作无法撤销。',
+    'composer.permission.fullHint':
+      '普通工具操作自动允许。批量删除需逐次确认。业务签署需本人确认。部分操作无法撤销。',
     'composer.agent.more': '更多',
     'composer.agent.chip': '运行方式',
     'composer.agent.default': '默认',

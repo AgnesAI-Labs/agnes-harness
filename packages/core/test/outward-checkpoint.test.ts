@@ -515,20 +515,29 @@ describe('outward checkpoint', () => {
     expect(t.executed).toHaveLength(0)
   })
 
-  it('a person’s approval under full access runs it once, and the next push asks again', async () => {
-    const t = await scenario({
-      commands: ['git push', 'git push'],
-      permission: 'full-access',
-      commandRules: true,
-    })
-    expect(await t.run()).toBe('parked')
-    await t.answer('allowed-once')
-    expect(await t.run()).toBe('parked')
-    expect(t.executed).toHaveLength(1)
-    await t.answer('allowed-once')
-    expect(await t.run()).toBe('completed')
-    expect({ asked: t.asked.length, executed: t.executed.length }).toEqual({ asked: 2, executed: 2 })
-  })
+  it.each([
+    ['git push', true],
+    ['rm -rf build', false],
+    ['git status && rm one two', false],
+    ['Remove-Item -Recurse out', true],
+  ] as const)(
+    'requires a fresh personal approval for each %s under full access',
+    async (command, commandRules) => {
+      const t = await scenario({
+        commands: [command, command],
+        permission: 'full-access',
+        commandRules,
+      })
+      expect(await t.run()).toBe('parked')
+      expect(t.pending()?.request.spec.options).toEqual(['allowed-once', 'rejected'])
+      await t.answer('allowed-once')
+      expect(await t.run()).toBe('parked')
+      expect(t.executed).toHaveLength(1)
+      await t.answer('allowed-once')
+      expect(await t.run()).toBe('completed')
+      expect({ asked: t.asked.length, executed: t.executed.length }).toEqual({ asked: 2, executed: 2 })
+    },
+  )
 
   it.each([
     ['cd repo && git push -u origin feature'],
@@ -622,6 +631,9 @@ describe('a session with command rules on', () => {
 /** Default off: everything but a declared outward tool behaves as before the checkpoint existed. */
 describe('a session without command rules', () => {
   it.each([
+    ['shell', { command: 'git clean -df' }],
+    ['shell', { command: 'rm single' }],
+    ['run_code', { code: 'rm -rf build' }],
     ['shell', { command: 'git push origin main' }],
     ['shell', { command: 'git push', persistent: true }],
     ['pty_send', { jobId: 'j1', text: 'git push\r' }],

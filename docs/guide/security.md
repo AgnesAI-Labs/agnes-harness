@@ -111,7 +111,7 @@ Schedules and webhook triggers use an explicit unattended policy without selecti
 
 The existing pending TTL applies. Expiry marks the run **Failed / Needs attention**, never **Ran**. The next occurrence can proceed and carries a “previous approval expired” attention flag, including after success. While a previous occurrence is still waiting, another occurrence is flagged in history rather than silently creating another parked session. The per-schedule/per-trigger alternative **Refuse** ends the unanswered step with `unattended-refused`; it does not manufacture a human rejection or a grant; such a run's turns are also unattended and offer no tool that waits on a person (see [unattended turns](headless.md#unattended-turns)). Missing handlers and disconnected transports do not authorize execution.
 
-Full-access sessions automatically allow permission decisions before the unattended handoff policy, so approvals do not park them as `waiting_approval`, except at the [outward checkpoint](#outward-checkpoint), which waits for a person. Other sessions continue to use the configured handoff or refusal policy.
+Full-access sessions automatically allow permission decisions before the unattended handoff policy, so approvals do not park them as `waiting_approval`, except for bulk deletion and the [outward checkpoint](#outward-checkpoint), which require a person. Other sessions continue to use the configured handoff or refusal policy.
 
 ### Exact future-call rules
 
@@ -129,6 +129,8 @@ A short list of shell commands is refused in every permission mode, with no appr
 | `disk-erase` | `diskutil eraseDisk\|zeroDisk\|secureErase`; `format c:` |
 
 `sudo`, `env`, `command`, `exec`, `nohup`, `timeout` and `nice` in front of the command are looked through, every part of a `&&`, `||`, `;` or `|` chain is checked, and the payload of `bash|sh|zsh -c` is checked up to three levels deep. A command the checker cannot parse is not refused for that reason alone: its whole text and every literal piece that can be extracted are scanned, and otherwise it goes through normal approval. This is a text rule, not an interpreter and not a sandbox, and a sufficiently obfuscated command can get past it. The sandbox and the hard path denials remain the real boundary.
+
+Under full access, detected bulk deletions require **Allow once** or **Reject** for each call. The check covers multiple targets, recursive and wildcard removal, pipelines and batch deletion via `find` or `xargs`. It cannot detect arbitrary scripts. Git itself does not trigger this check. A removal chained with Git still does. Hard blocks take precedence.
 
 <a id="outward-checkpoint"></a>
 

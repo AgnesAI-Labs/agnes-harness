@@ -14,6 +14,7 @@ export function sessionFloor(session: Pick<SessionImpl, 'turn' | 'd' | 'currentT
     (input, signal) => session.d.commandPathScope?.(input, signal) ?? Promise.resolve(undefined),
     (tool) => sessionTool(session, tool)?.meta,
     () => session.d.outwardCommandRules === true,
+    () => session.d.runtime.platformView().shell,
   )
 }
 

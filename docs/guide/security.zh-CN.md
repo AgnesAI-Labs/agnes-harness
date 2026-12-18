@@ -105,7 +105,7 @@ permissions: { default: workspace-write, allowed: [read-only, workspace-write, f
 
 沿用现有 pending TTL。过期后本次为“失败 / 需要处理”，不能显示“已运行”；下次仍可执行，并保留“上次审批已过期”的需处理提示，即使本次成功也可见。上次仍待审批时，下次会在历史明确标记，不静默堆积新的停等会话。每个计划任务/触发器也可选择 **直接拒绝**：无人回答时以 `unattended-refused` 结束该步骤，不伪造人为拒绝或授权；这类运行的轮次也按无人值守处理，不提供需要等待在场用户的工具（见[无人值守的轮次](headless.zh-CN.md#无人值守的轮次)）。缺失 handler、断线都不代表允许执行。
 
-完全访问会话在无人值守交接策略之前自动允许权限裁决，不会因审批停为 `waiting_approval`（[对外检查点](#outward-checkpoint)除外，它等人回答）；其他会话继续遵循转人工或拒绝策略。
+完全访问会话在无人值守交接策略之前自动允许权限裁决，不会因审批停为 `waiting_approval`（批量删除和[对外检查点](#outward-checkpoint)仍需人工处理）；其他会话继续遵循转人工或拒绝策略。
 
 ### 完全相同的后续调用规则
 
@@ -123,6 +123,8 @@ permissions: { default: workspace-write, allowed: [read-only, workspace-write, f
 | `disk-erase` | `diskutil eraseDisk\|zeroDisk\|secureErase`；`format c:` |
 
 命令前的 `sudo`、`env`、`command`、`exec`、`nohup`、`timeout`、`nice` 会被穿透；`&&`、`||`、`;`、`|` 连接的每一段都会检查；`bash|sh|zsh -c` 的载荷最多递归检查三层。无法解析的命令不会仅因解析失败被拒绝：会对整串文本和能抽出的字面片段做匹配，其余照常走审批。这是命令文本策略，不是解释器，也不是沙箱，足够混淆的命令可以绕过；真正的边界仍是沙箱和路径硬拒绝。
+
+完全访问下，检测到批量删除时，每次调用都需要本人选择 **允许一次** 或 **拒绝**。检测范围包括多路径、递归和通配符删除，以及通过管道、`find` 或 `xargs` 执行的批量删除。命令文本检查无法识别任意脚本中的操作。Git 命令本身不会触发这项检查，组合命令中的删除操作仍会检查。硬拒绝优先。
 
 <a id="outward-checkpoint"></a>
 

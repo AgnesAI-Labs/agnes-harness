@@ -303,7 +303,7 @@ const BASE: Record<Locale, Record<BaseKey, string>> = {
     'commands.plan': 'Turn plan mode on or off, or set the planning instruction',
     'commands.planSummary': 'Toggle plan mode',
     'commands.preset':
-      'Switch permissions: read-only denies changes/commands; workspace files editable, commands need approval and platform isolation; full automatically allows ordinary tool actions. Sign business requests yourself. Content questions and hard refusals remain (docs/guide/security.md#full-access-exceptions)',
+      'Switch permissions: read-only denies changes/commands; workspace files editable, commands need approval and platform isolation; full automatically allows ordinary tool actions. Review bulk deletions each time. Sign business requests yourself. Content questions and hard refusals remain (docs/guide/security.md#full-access-exceptions)',
     'commands.presetSummary': 'Switch permission preset',
     'commands.theme': 'Switch this TUI to auto, light, dark or mono theme',
     'commands.themeSummary': 'Switch the color theme',
@@ -552,7 +552,7 @@ const BASE: Record<Locale, Record<BaseKey, string>> = {
     'commands.plan': '开启或关闭计划模式，或设置计划说明',
     'commands.planSummary': '开关计划模式',
     'commands.preset':
-      '切换权限：只读拒绝修改与命令；工作区可改文件，命令需审批且隔离依平台；完全访问自动允许普通工具操作。业务签署需本人确认。内容问题与硬拒绝保持有效（docs/guide/security.zh-CN.md#full-access-exceptions）',
+      '切换权限：只读拒绝修改与命令；工作区可改文件，命令需审批且隔离依平台；完全访问自动允许普通工具操作。批量删除需逐次确认。业务签署需本人确认。内容问题与硬拒绝保持有效（docs/guide/security.zh-CN.md#full-access-exceptions）',
     'commands.presetSummary': '切换权限预设',
     'commands.theme': '切换当前 TUI 的自动、明亮、深色或无色主题',
     'commands.themeSummary': '切换颜色主题',
