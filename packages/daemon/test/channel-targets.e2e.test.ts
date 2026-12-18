@@ -1467,5 +1467,5 @@ it.skipIf(process.platform === 'win32')(
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, 'channel targets e2e and cleanup failed')
   },
-  300_000,
+  3 * SOURCE_WORKER_STARTUP_MS + STEP_MS,
 )
