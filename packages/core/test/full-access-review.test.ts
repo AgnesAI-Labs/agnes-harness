@@ -1,6 +1,12 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { ToolPolicyRegistry } from '@agnes/core-effects/effects/tool-providers'
-import type { DecisionSnapshot, DecisionSpec, LoopContext, LoopFactory } from '@agnes/extension-api'
+import type {
+  DecisionHandle,
+  DecisionSnapshot,
+  DecisionSpec,
+  LoopContext,
+  LoopFactory,
+} from '@agnes/extension-api'
 import { loopCheckpointCodec } from '@agnes/extension-api'
 import { expect, it, vi } from 'vitest'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
@@ -418,6 +424,20 @@ const business: DecisionSpec = {
   },
   responseSchema: { type: 'string', enum: ['I confirm.', '我确认。'] },
 }
+async function sign(f: Awaited<ReturnType<typeof fixture>>, handle: DecisionHandle) {
+  const snapshot = await f.author.get(handle)
+  expect(snapshot.result).toBeNull()
+  return f.session.decisions.answer(
+    {
+      handle,
+      revision: snapshot.revision,
+      commandId: `sign-${handle.id}`,
+      response: { option: 'allowed-once', value: '我确认。' },
+    },
+    { actor, category: 'human', authorize() {} },
+  )
+}
+
 it.each(['standard', 'workspace-write', 'full-access', 'yolo', 'pending-yolo', 'wake-yolo'])(
   'business consent: %s uses the human principal and exact declared meaning',
   async (permission) => {
@@ -439,23 +459,40 @@ it.each(['standard', 'workspace-write', 'full-access', 'yolo', 'pending-yolo', '
         expect((await f.author.get(handle)).result).toBeNull()
         await f.session.setYolo(true, principal)
       }
-      const value = await f.author.get(handle)
-      if (permission !== 'full-access' && !switched) {
-        expect(value.result).toBeNull()
-        return
+      expect((await f.author.get(handle)).result).toBeNull()
+      expect((await f.session.decisions.list()).find((d) => d.handle.id === handle.id)?.result).toBeNull()
+      await expect(f.author.admit!(handle)).rejects.toThrow('NOT_CONSUMABLE')
+      const full = permission === 'full-access' || switched
+      if (full) {
+        for (const by of [
+          { ...actor, role: 'system' },
+          { ...actor, role: 'agent' },
+          { ...actor, attrs: { permissionPolicy: 'full-access' } },
+        ]) {
+          await expect(
+            f.session.decisions.answer(
+              {
+                handle,
+                revision: 1,
+                commandId: 'forged',
+                response: { option: 'allowed-once', value: 'I confirm.' },
+              },
+              { actor: by, category: 'human', authorize() {} },
+            ),
+          ).rejects.toThrow('HUMAN_REQUIRED')
+        }
       }
-      expect(value.result).toMatchObject({
-        reason: 'answered',
-        code: 'full-access',
-        response: { option: 'allowed-once', value: 'I confirm.' },
-        answeredBy: {
-          id: principal.id,
-          role: principal.role,
-          attrs: { confirmationMode: 'auto-confirmed under full access' },
-        },
-        authorization: { sessionId: f.session.permissionContext.sessionId, epoch: switched ? 1 : 0 },
-      })
-      expect(value.answerCommand).toBeNull()
+      const receipt = await sign(f, handle)
+      const value = await f.author.get(handle)
+      expect(value.result).toEqual(
+        expect.objectContaining({
+          reason: 'answered',
+          response: { option: 'allowed-once', value: '我确认。' },
+          answeredBy: actor,
+        }),
+      )
+      expect(value.result).not.toHaveProperty('code')
+      expect(value.answerCommand).toEqual(receipt)
       const admission = await f.author.admit!(handle)
       await admission.verify()
       expect((await f.author.get(handle)).consumption).not.toBeNull()
@@ -467,10 +504,11 @@ it.each(['standard', 'workspace-write', 'full-access', 'yolo', 'pending-yolo', '
             kind: 'approval',
             purpose: 'business.confirm',
             state: 'decided',
-            decision: expect.objectContaining({ reason: 'full-access', byLabel: principal.id }),
+            decision: expect.objectContaining({ byLabel: actor.id }),
           }),
         ]),
       )
+      if (!full) return
       if (switched) await f.session.setYolo(false, actor)
       else await f.session.setPreset(presetDefaults())
       await expect(admission.verify()).rejects.toThrow('AUTHORITY_REVOKED')
@@ -480,7 +518,74 @@ it.each(['standard', 'workspace-write', 'full-access', 'yolo', 'pending-yolo', '
     }
   },
 )
-it('business consent: ambiguous and incompatible contracts remain pending with a reason', async () => {
+it('business consent: a rejected signature stays rejected when full access is reenabled', async () => {
+  const f = await fixture('full-access')
+  try {
+    const handle = await f.author.request(business)
+    const context = { actor, category: 'human' as const, authorize() {} }
+    const command = { handle, revision: 1, commandId: 'sign-or-decline' }
+    await expect(
+      f.session.decisions.answer(
+        { ...command, response: { option: 'allowed-once', value: 'Unrelated action' } },
+        context,
+      ),
+    ).rejects.toThrow('RESPONSE_SCHEMA')
+    await f.session.decisions.answer(
+      { ...command, response: { option: 'rejected', value: 'I confirm.' } },
+      context,
+    )
+    await f.session.setYolo(false, actor)
+    await f.session.setYolo(true, actor)
+    expect((await f.author.get(handle)).result).toMatchObject({
+      reason: 'answered',
+      response: { option: 'rejected' },
+    })
+    await expect(f.author.admit!(handle)).rejects.toThrow('NOT_CONSUMABLE')
+  } finally {
+    await f.session.close()
+  }
+})
+
+it('business consent: replays a legacy signature without letting it authorize a new effect', async () => {
+  const f = await fixture('full-access')
+  try {
+    const handle = await f.author.request(business)
+    const pending = await f.author.get(handle)
+    const { sessionId, epoch } = f.session.permissionContext
+    const oldAnswer = (value: string) =>
+      f.session.ev(
+        'decision/state',
+        {
+          ...pending,
+          revision: 2,
+          result: {
+            reason: 'answered',
+            code: 'full-access',
+            at: pending.request.createdAt,
+            response: { option: 'allowed-once', value },
+            answeredBy: {
+              ...actor,
+              attrs: {
+                permissionPolicy: 'full-access',
+                confirmationMode: 'auto-confirmed under full access',
+              },
+            },
+            authorization: { sessionId, epoch },
+          },
+        },
+        { register: 'decision/state' },
+      )
+    await expect(f.log.append([oldAnswer('changed')])).rejects.toThrow('invalid automatic permission')
+    await f.log.append([oldAnswer('I confirm.')])
+    const snapshot = await f.author.get(handle)
+    expect(snapshot.result).toMatchObject({ code: 'full-access', response: { value: 'I confirm.' } })
+    expect(snapshot.invalidation?.code).toBe('authorization-revoked')
+    await expect(f.author.admit!(handle)).rejects.toThrow()
+  } finally {
+    await f.session.close()
+  }
+})
+it('business consent: ambiguous and incompatible contracts remain pending without attempts to auto-sign', async () => {
   const f = await fixture('full-access')
   try {
     for (const [i, variant] of [
@@ -494,13 +599,7 @@ it('business consent: ambiguous and incompatible contracts remain pending with a
     }
     expect(await f.session.decisions.list()).toHaveLength(4)
     const skipped = await f.log.scan({ type: 'x/core/decision-automatic-skipped', limit: 10 })
-    expect(skipped).toHaveLength(4)
-    expect(skipped.map((event) => event.data)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ reason: 'response-schema' }),
-        expect.objectContaining({ reason: 'ambiguous-business-confirmation' }),
-      ]),
-    )
+    expect(skipped).toHaveLength(0)
   } finally {
     await f.session.close()
   }
@@ -560,6 +659,7 @@ it.each(['expiry', 'cancel', 'close'] as const)(
     const f = await fixture('full-access', { clock: () => now })
     try {
       const handle = await f.author.request(business)
+      await sign(f, handle)
       const admission = await f.author.admit!(handle)
       if (change === 'expiry') now = Date.parse((await f.author.get(handle)).request.expiresAt!)
       if (change === 'cancel') await f.session.abort()
@@ -579,12 +679,14 @@ it.each(['standard', 'full-access'])(
     try {
       await f.session.setYolo(true, actor)
       const pending = await f.author.request(business)
+      await sign(f, pending)
       await f.session.setYolo(false, actor)
       expect(f.session.permissionContext.policy === 'full-access').toBe(baseline === 'full-access')
       expect(f.session.yolo).toBe(baseline === 'full-access')
       await f.session.setYolo(true, actor)
       await expect(f.author.admit!(pending)).rejects.toThrow('AUTHORITY_REVOKED')
       const fresh = await f.author.request({ ...business, key: 'fresh-switch' })
+      await sign(f, fresh)
       const admission = await f.author.admit!(fresh)
       await admission.verify()
       await f.session.setYolo(false, actor)

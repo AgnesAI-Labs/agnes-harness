@@ -348,13 +348,8 @@ it('a live full-access choice governs a fixed application recipe and restores it
       presentation: { en: { title: 'Sign', fields: [], responseValue: 'I confirm.' } },
       responseSchema: { type: 'string', enum: ['I confirm.'] },
     })
-    expect((await port.get(handle)).result).toMatchObject({
-      code: 'full-access',
-      answeredBy: { id: chooser.id, attrs: { confirmationMode: 'auto-confirmed under full access' } },
-      response: { value: 'I confirm.' },
-    })
-    const admission = await port.admit!(handle)
-    await admission.verify()
+    expect((await port.get(handle)).result).toBeNull()
+    await expect(port.admit!(handle)).rejects.toThrow('NOT_CONSUMABLE')
   } finally {
     await session.close()
     await host.close()
@@ -363,6 +358,8 @@ it('a live full-access choice governs a fixed application recipe and restores it
   try {
     const reopened = await next.createSession({ key, cwd: dataDir })
     expect(reopened.permissionContext).toMatchObject({ policy: 'full-access', actor: chooser })
+    const signature = (await reopened.decisions.list()).find((item) => item.request.spec.key === 'signature')
+    expect(signature?.result).toBeNull()
     await reopened.setYolo(false, chooser)
     expect(reopened.permissionContext.policy).not.toBe('full-access')
     await reopened.close()
