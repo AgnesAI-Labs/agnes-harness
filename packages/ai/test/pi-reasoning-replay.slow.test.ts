@@ -55,6 +55,8 @@ type SentMessage = {
   role: string
   content?: unknown
   reasoning_content?: string
+  reasoning?: string
+  reasoning_details?: Array<{ type?: string; text?: string }>
   tool_calls?: Array<Record<string, unknown>>
 }
 
@@ -95,9 +97,9 @@ async function listen(
   return `http://127.0.0.1:${port}/v1`
 }
 
-async function twoRounds(model: Parameters<typeof fakeModel>[0]) {
+async function twoRounds(model: Parameters<typeof fakeModel>[0], deltas?: object[]) {
   const bodies: Array<{ messages: SentMessage[] }> = []
-  const baseUrl = await listen(bodies)
+  const baseUrl = await listen(bodies, deltas)
   const adapter = new PiAdapter({
     manualRoutes: [
       {
@@ -154,6 +156,29 @@ describe('replaying the previous step reasoning', () => {
     expect(bodies).toHaveLength(2)
     const replayed = bodies[1]?.messages.find((m) => m.role === 'assistant')
     expect(replayed?.reasoning_content).toBe('first, then this')
+  })
+
+  it('second request carries the reasoning an aggregator streamed as reasoning plus reasoning_details', async () => {
+    // An aggregator in front of several providers streams the text twice per chunk: as the plain
+    // `reasoning` field and as a `reasoning_details` entry. The next request must carry all of it
+    // once, in a form that aggregator reads back, or the model loses its own reasoning mid-task.
+    const detail = (text: string) => ({ type: 'reasoning.text', text, format: 'unknown', index: 0 })
+    const { thinking, signature, bodies } = await twoRounds(
+      { id: 'flash', route: 'gw', api: 'openai-completions', reasoning: true, thinkingReplay: 'native' },
+      [
+        { reasoning: 'first, ', reasoning_details: [detail('first, ')] },
+        { reasoning: 'then this', reasoning_details: [detail('then this')] },
+        { content: 'answer' },
+      ],
+    )
+    expect(thinking).toBe('first, then this')
+    expect(signature).toEqual(expect.any(String))
+    expect(bodies).toHaveLength(2)
+    const replayed = bodies[1]?.messages.find((m) => m.role === 'assistant')
+    const asDetails = (replayed?.reasoning_details ?? []).map((d) => d.text ?? '').join('')
+    const asField = replayed?.reasoning ?? replayed?.reasoning_content ?? ''
+    expect([asDetails, asField].filter((text) => text !== '')).toEqual(['first, then this'])
+    expect(replayed?.content).toBe('answer')
   })
 
   it('compatible-account record (reasoning:false, thinkingReplay:native) still sends reasoning_content in round 2', async () => {
