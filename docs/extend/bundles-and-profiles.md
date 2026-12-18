@@ -16,7 +16,7 @@ In Web Settings, go to **Advanced & diagnostics → Default bundles for new sess
 
 ## Publish a bundle
 
-Declare `agnes.provides: ["bundle"]` and an `agnes.bundles` map in `package.json`. Bundle identifiers are `<package-id>#<bundle-name>`; names use lowercase letters, digits and hyphens and start with a letter. A package can publish several bundles. Each document accepts `extends`, `profile`, `presets`, `launch` and `mainSkills`:
+Declare `agnes.provides: ["bundle"]` and an `agnes.bundles` map in `package.json`. Bundle identifiers are `<package-id>#<bundle-name>`; names use lowercase letters, digits and hyphens and start with a letter. A package can publish several bundles. Each document accepts `extends`, `profile`, `presets`, `launch`, `mainSkills` and `lockPreset`:
 
 ```json
 {
@@ -41,7 +41,7 @@ Declare `agnes.provides: ["bundle"]` and an `agnes.bundles` map in `package.json
 }
 ```
 
-The [research example](../../examples/bundles/research/README.md) declares its companion packages too. Install, trust and enable those packages independently. References do not install dependencies. Host reads bundle metadata only from enabled, trusted, integrity-verified installed packages. Workspace bundle discovery is not supported in this version.
+The [research example](../../examples/bundles/research/README.md) declares its companion packages too. Install, trust and enable those packages independently. References do not install dependencies. Host reads bundle metadata only from enabled, trusted, integrity-verified installed packages. Workspace bundle discovery is not supported in this version. Adding `"lockPreset": true` to a bundle whose `launch.preset` is defined in its own `presets` prevents live sessions from switching into or out of that preset; bundles without `lockPreset: true` keep ordinary preset switching.
 
 ### Main-session Skills
 

@@ -285,19 +285,22 @@ it('accepts multiple declared package kinds, preserves absence and rejects unsup
 it('validates explicit launch blocks without inheriting them and reports static preflight stages', () => {
   const launch = { title: { en: 'Work' }, description: { en: 'Work safely' }, preset: 'safe' }
   const bundles = {
-    base: { presets: { safe: { name: 'safe' } }, launch, mainSkills: ['team-routing'] },
+    base: { presets: { safe: { name: 'safe' } }, launch, mainSkills: ['team-routing'], lockPreset: true },
     child: { extends: ['acme/kit#base'] },
   }
   const input = { packageId: 'acme/kit', bundles }
-  expect(
-    parsePackageBundleContract(input.packageId, bundles)['acme/kit#child']?.document.launch,
-  ).toBeUndefined()
+  const parsed = parsePackageBundleContract(input.packageId, bundles)
+  expect(parsed['acme/kit#base']?.document.lockPreset).toBe(true)
+  expect(parsed['acme/kit#child']?.document.launch).toBeUndefined()
+  expect(parsed['acme/kit#child']?.document.lockPreset).toBeUndefined()
   expect(preflightPackageBundles({ ...input, stage: 'structural' }).level).toBe('structural')
   expect(preflightPackageBundles(input).level).toBe('static-references')
   expect(
     preflightPackageBundles({
       ...input,
-      bundles: { base: { ...bundles.base, launch: { ...launch, preset: 'deployment' } } },
+      bundles: {
+        base: { ...bundles.base, lockPreset: false, launch: { ...launch, preset: 'deployment' } },
+      },
     }),
   ).toMatchObject({
     level: 'deployment-dependent',
@@ -309,6 +312,9 @@ it('validates explicit launch blocks without inheriting them and reports static 
   )
   for (const invalid of [
     { base: { ...bundles.base, launch: { ...launch, preset: undefined } } },
+    { base: { ...bundles.base, lockPreset: 'yes' } },
+    { base: { presets: { safe: { name: 'safe' } }, lockPreset: true } },
+    { base: { ...bundles.base, launch: { ...launch, preset: 'deployment' }, lockPreset: true } },
     { base: { mainSkills: ['../escape'] } },
     { base: { mainSkills: ['team-routing', 'team-routing'] } },
     { base: { mainSkills: [{ name: 'inline', body: 'not package data' }] } },
