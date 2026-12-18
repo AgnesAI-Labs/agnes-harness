@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import { expect, test } from './fixtures.js'
-import { addExternalTool, chooseWorkspace, fresh, preferences, section, settings } from './ui.js'
+import { addExternalTool, chooseWorkspace, fresh, openMenu, preferences, section, settings } from './ui.js'
 
 test('Removing an enabled MCP server says to disable it first and keeps the server', async ({
   page,
@@ -68,8 +68,9 @@ test('Plugins page add-MCP form scrolls with the wheel after the advanced fold o
   await page.goto(new URL('/?page=plugins&tab=mcp', runtime.url).href)
   await expect(page.getByTestId('plugins-tab-mcp')).toBeVisible()
   await expect(page.getByTestId('mcp-actions')).toBeEnabled({ timeout: 30_000 })
-  await page.getByTestId('mcp-actions').click()
-  await page.getByTestId('mcp-add-service-action').click()
+  const addService = page.getByTestId('mcp-add-service-action')
+  await openMenu(page, page.getByTestId('mcp-actions'), addService)
+  await addService.click()
   await page.locator('#mcp-method-local').click()
   await page.locator('#mcp-advanced button.agh-disclosure-summary').click()
   const last = page.locator('#mcp-tools')
