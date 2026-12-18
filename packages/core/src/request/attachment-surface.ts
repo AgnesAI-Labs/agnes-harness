@@ -170,7 +170,12 @@ export async function attachmentSurface(
     model,
     cap - freshCount,
     session.d.requestMedia && cap && choice?.history !== 'summary'
-      ? () => inlineImageMediaSurface(anchored.surface, required)
+      ? () =>
+          inlineImageMediaSurface(
+            anchored.surface,
+            required,
+            session.preset.tools.evalTweaks.includes('one-shot-images'),
+          )
       : undefined,
   )
   if (!nodes.length) return { surface: [...surface], imageIndices, requiredImageSeqs: required }

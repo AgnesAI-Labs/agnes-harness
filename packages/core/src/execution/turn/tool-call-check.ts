@@ -5,6 +5,7 @@ import {
   resolveValidatedToolCallPolicy,
 } from '../../registry/tool-policy.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
+import { closedBookRefusal } from '../../step/eval-closed-book.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolArgumentError } from '../../step/tool-args.js'
 import {
@@ -74,6 +75,12 @@ export function checkModelToolCall(
   }
   const check = recordToolArgumentCheck(s, def, toolArgumentError(def.parameters, call.args), toolUseId)
   if (check.error) return { refusal: { code: 'TOOL_ARGS_INVALID', text: check.error }, events: check.events }
+  // Bench build (`closed-book`): a call that would look the task up or start a ready-made engine is
+  // not run. After the argument check, so a malformed call still gets its argument feedback first.
+  const closedBook = s.preset.tools.evalTweaks.includes('closed-book')
+    ? closedBookRefusal(call.args)
+    : undefined
+  if (closedBook) return { refusal: { code: 'TOOL_POLICY_INVALID', text: closedBook }, events: check.events }
   try {
     const policy = resolveValidatedToolCallPolicy(def, call.args as JsonValue)
     const rejected = checkAction(s, def, call.args, offered)

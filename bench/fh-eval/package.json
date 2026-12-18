@@ -265,6 +265,37 @@
                 "primary": "low"
               }
             }
+          },
+          "fh-std-cb": {
+            "name": "fh-std-cb",
+            "extends": "fh-std",
+            "tools": {
+              "eval_tweaks": [
+                "closed-book"
+              ]
+            }
+          },
+          "fh-std-f": {
+            "name": "fh-std-f",
+            "extends": "fh-std",
+            "tools": {
+              "eval_tweaks": [
+                "closed-book",
+                "one-shot-images"
+              ]
+            }
+          },
+          "fh-mh-t-f": {
+            "name": "fh-mh-t-f",
+            "extends": "fh-mh-t",
+            "tools": {
+              "eval_tweaks": [
+                "minimal-harness",
+                "minimal-harness-limits",
+                "closed-book",
+                "one-shot-images"
+              ]
+            }
           }
         }
       }

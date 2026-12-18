@@ -27,10 +27,19 @@ function imageNote(ref: string, included: boolean, canRead: boolean): { type: 't
 }
 const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length
 
-/** A fresh upload or explicit reload must not be crowded out by older tool screenshots. */
+/**
+ * A fresh upload or explicit reload must not be crowded out by older tool screenshots.
+ *
+ * `oneShot` (bench build, `tools.eval_tweaks` one-shot-images): a tool image is sent only in the
+ * request that follows its delivery. By default the latest read image stays until another arrives,
+ * and its place in the request changes at that moment, however far back it is; everything after
+ * that place is then sent to the model as new input. Dropping it right after the model has seen it
+ * moves that change to where almost nothing follows it yet.
+ */
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
   requiredImageSeqs?: ReadonlySet<number>,
+  oneShot = false,
 ): readonly SurfaceNode[] {
   const lastAssistant = surface.findLastIndex((n) => n.kind === 'assistant' || n.kind === 'summary')
   const fresh = surface.filter(
@@ -54,9 +63,10 @@ export function inlineImageMediaSurface(
   const imageSet = new Set(imageNodes)
   const latest = imageNodes.at(-1)
   return surface
-    .filter((n) => {
+    .filter((n, index) => {
       if (!imageSet.has(n)) return true
       if (n.seq < newestUpload) return false
+      if (oneShot) return index > lastAssistant
       if (latest?.event.origin === 'tool:read') return n === latest
       return n.event.origin !== 'tool:read'
     })

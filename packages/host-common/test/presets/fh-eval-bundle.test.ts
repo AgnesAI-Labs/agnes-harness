@@ -38,6 +38,22 @@ describe('fh-eval bundle: fh-mh', () => {
       base,
     )
   })
+  it('the closed-book and one-shot-image arms are their base with switches added and nothing else', () => {
+    for (const [name, base, added] of [
+      ['fh-std-cb', 'fh-std', ['closed-book']],
+      ['fh-std-f', 'fh-std', ['closed-book', 'one-shot-images']],
+      ['fh-mh-t-f', 'fh-mh-t', ['closed-book', 'one-shot-images']],
+    ] as const) {
+      const from = resolvePreset(base, { standard, ...presets }).view
+      const { view } = resolvePreset(name, { standard, ...presets })
+      expect(view.tools.evalTweaks).toEqual([...from.tools.evalTweaks, ...added])
+      expect({
+        ...view,
+        name: from.name,
+        tools: { ...view.tools, evalTweaks: from.tools.evalTweaks },
+      }).toEqual(from)
+    }
+  })
   it('the thinking-level arms are fh-mh-t with one level changed and nothing else', () => {
     const base = resolvePreset('fh-mh-t', { standard, ...presets }).view
     expect(base.model.thinking.primary).toBe('max')

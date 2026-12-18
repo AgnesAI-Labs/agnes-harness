@@ -16,6 +16,7 @@ import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { bindPreparedWire, rememberHistory } from '../../request/context-send.js'
 import { watchPrefix } from '../../request/prefix-commit.js'
 import { finishAborted } from '../../step/control.js'
+import { CLOSED_BOOK_HIDDEN_TOOLS } from '../../step/eval-closed-book.js'
 import { PublishedStreams } from '../../step/preview.js'
 import { closeStoppedAdmission, TurnAdmissionStopped, turnTimeLimit } from '../../step/time-limit.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
@@ -336,6 +337,9 @@ export async function assembleRequestPrefix(
   const catalogNames = new Set(catalog.map((tool) => tool.name))
   const permitted = new Set(layered ? ctx.disclosed.filter((name) => catalogNames.has(name)) : ctx.disclosed)
   merged.tools = merged.tools.filter((name) => permitted.has(name))
+  // Bench build (`closed-book`): the web tools are not offered, whatever disclosed them.
+  if (s.preset.tools.evalTweaks.includes('closed-book'))
+    merged.tools = merged.tools.filter((name) => !CLOSED_BOOK_HIDDEN_TOOLS.has(name))
   // Cache ordinary context hooks for identical assembly inputs; opted-in contributors refresh. Current-prompt
   // matching and the selected Skill body remain Host-private until their note lands.
   const prefixKey = canonicalJson([

@@ -14,6 +14,8 @@ export type EvalTweak =
   | 'no-write-chunk-advice'
   | 'minimal-harness'
   | 'minimal-harness-limits'
+  | 'closed-book'
+  | 'one-shot-images'
 
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is

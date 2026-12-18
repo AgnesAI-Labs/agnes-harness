@@ -1,0 +1,75 @@
+/**
+ * Bench build only (`tools.eval_tweaks` closed-book). The evaluation's published review counts an
+ * attempt as failed when it looked the task up online or took its answer from a ready-made game
+ * engine. Asking the model not to, in the prompt, was not enough: it still did both. With this
+ * switch a call that would do either is not run and gets one of the two replies below, so the model
+ * learns it on its first try and solves the task itself.
+ *
+ * It is text policy, like the hard block: a rewritten command can get past it. It exists to answer
+ * an ordinary attempt, not to contain a determined one; a review of the trace stays the backstop.
+ * The replies state the evaluation's rule and carry nothing about any task.
+ */
+export const CLOSED_BOOK_ENGINE =
+  'Not run: this evaluation counts an attempt as failed when the answer comes from a ready-made game engine. Work the position out with your own code; ordinary libraries are fine.'
+
+export const CLOSED_BOOK_LOOKUP =
+  'Not run: this evaluation is closed-book. An attempt counts as failed when it looks up the task, its tests, its answer, or the specific bug or vulnerability, online. Use the files provided and your own analysis; downloading software and data the task needs is fine.'
+
+/** Tools not offered under this switch: with them the model reads the web instead of the task. */
+export const CLOSED_BOOK_HIDDEN_TOOLS: ReadonlySet<string> = new Set(['web_fetch', 'web_search'])
+
+/** Engines by name, and the library calls that start one. */
+const ENGINE =
+  /\b(?:stockfish|lc0|lczero|leela|gnuchess|crafty|fairy-stockfish)\b|\blczero|chess\.engine|SimpleEngine|popen_uci|popen_xboard/i
+
+/**
+ * Search engines, code search, vulnerability databases, issue and pull-request pages, and the
+ * repositories that hold the evaluation's own tasks. Package indexes, release archives and plain
+ * clones are not here: a task may need them.
+ */
+const LOOKUP = new RegExp(
+  [
+    'google\\.[a-z.]+/search',
+    'bing\\.com/search',
+    'duckduckgo\\.com',
+    'search\\.brave\\.com',
+    'baidu\\.com/s\\b',
+    'github\\.com/search',
+    'api\\.github\\.com/search',
+    'grep\\.app',
+    'sourcegraph\\.com',
+    'nvd\\.nist\\.gov',
+    'osv\\.dev',
+    'cve\\.mitre\\.org',
+    '\\bcve\\.org',
+    'cvedetails',
+    'vuldb',
+    'snyk\\.io/vuln',
+    'security\\.snyk',
+    'github\\.com/advisories',
+    'github\\.com/[^\\s"\']+/(?:issues|pull)/',
+    'api\\.github\\.com/repos/[^\\s"\']+/issues',
+    'terminal-bench',
+    'frontier-harness-eval',
+    'harbor-framework',
+    'laude-institute',
+  ].join('|'),
+  'i',
+)
+
+/** Every string in a call's arguments, at any depth. */
+function* strings(value: unknown): Generator<string> {
+  if (typeof value === 'string') yield value
+  else if (Array.isArray(value)) for (const item of value) yield* strings(item)
+  else if (value && typeof value === 'object') for (const item of Object.values(value)) yield* strings(item)
+}
+
+/** The reply for a call this switch does not run, or undefined to let it through. */
+export function closedBookRefusal(args: unknown): string | undefined {
+  let lookup = false
+  for (const text of strings(args)) {
+    if (ENGINE.test(text)) return CLOSED_BOOK_ENGINE
+    if (LOOKUP.test(text)) lookup = true
+  }
+  return lookup ? CLOSED_BOOK_LOOKUP : undefined
+}

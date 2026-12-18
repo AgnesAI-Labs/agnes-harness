@@ -30,6 +30,16 @@ the bench branch only and is not part of a release.
   and `fh-mh-t` itself is the `max` point. The eval adapter maps only low, high and max for the
   benchmark model, so those are the whole curve. The official leaderboard forces `max`, so these arms
   are for a community submission only, which records the level it used.
+- `fh-std-cb`: `fh-std` with the `closed-book` switch. The evaluation counts an attempt as failed
+  when it looks the task up online or takes its answer from a ready-made game engine. Under the
+  switch a tool call that would do either is not run and is answered with one sentence stating that
+  rule, and `web_fetch` and `web_search` are not offered. The system prompt is unchanged. Package
+  indexes, release archives and plain clones are not affected.
+- `fh-std-f`: `fh-std-cb` plus the `one-shot-images` switch: an image a tool returned is sent only in
+  the request that follows it, and after that its place holds the usual note saying how to read it
+  again. By default the latest image stays until the next one arrives, and everything sent since
+  then is billed as new input at that moment.
+- `fh-mh-t-f`: `fh-mh-t` with the same two switches.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

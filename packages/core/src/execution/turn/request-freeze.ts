@@ -169,7 +169,11 @@ export async function freezeRequestMedia(
       try {
         requestMedia = await prepareRequestMediaFromSurface({
           sessionKey: s.key,
-          surface: inlineImageMediaSurface(surface, requiredImageSeqs),
+          surface: inlineImageMediaSurface(
+            surface,
+            requiredImageSeqs,
+            s.preset.tools.evalTweaks.includes('one-shot-images'),
+          ),
           ...toolImageBudget(surface, requiredImageSeqs, inlineImageModel),
           lookupToolCalls: async (seqs) => {
             const rows = await Promise.all(
