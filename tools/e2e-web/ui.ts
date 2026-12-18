@@ -181,8 +181,10 @@ export async function homePage(page: Page, id: string, tab?: string) {
 }
 
 export async function installPluginFromSource(page: Page) {
-  await page.getByTestId('plugin-add-more').click()
-  await page.getByTestId('plugin-install-source').click()
+  const source = page.getByTestId('plugin-install-source')
+  await openMenu(page, page.getByTestId('plugin-add-more'), source)
+  await expect(source).toHaveAttribute('aria-disabled', 'false', { timeout: 30_000 })
+  await source.click()
 }
 
 export async function addExternalTool(page: Page, type: 'service' | 'preset' = 'service') {
