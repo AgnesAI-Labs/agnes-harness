@@ -60,7 +60,8 @@ const textOf = (content: unknown): string =>
       : ''
 
 const windows = process.platform === 'win32'
-const RESTART_READY_MS = windows ? 180_000 : 120_000
+// Match the daemon harness's two-phase cold boot budget on Windows before timing delivery.
+const RESTART_READY_MS = windows ? 240_000 : 120_000
 /** The worker's commands as Windows PowerShell runs them in a session there: the same steps as the `sh` ones. */
 const powershellWork = (work: 'fix' | 'follow-up' | 'readme', branch: string): string =>
   work === 'follow-up'
