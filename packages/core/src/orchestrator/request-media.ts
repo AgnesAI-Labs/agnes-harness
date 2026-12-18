@@ -215,10 +215,11 @@ function sortedCandidates(input: readonly RequestMediaCandidate[]): readonly Req
   return sorted
 }
 
-function latestNodeSet(candidates: readonly RequestMediaCandidate[]): ReadonlySet<number> {
+function latestNodeSet(candidates: readonly RequestMediaCandidate[], readEpoch = false): ReadonlySet<number> {
   const nodes: number[] = []
   for (const candidate of candidates) if (nodes.at(-1) !== candidate.nodeSeq) nodes.push(candidate.nodeSeq)
-  return new Set(nodes.slice(-REQUEST_MEDIA_NODE_WINDOW))
+  const width = readEpoch && candidates.every((c) => c.sourceTool === 'read') ? 4 : REQUEST_MEDIA_NODE_WINDOW
+  return new Set(nodes.slice(-width))
 }
 
 export function requestMediaRoute(
@@ -462,13 +463,14 @@ export function filterPreparedNativeMedia(
 }
 
 /**
- * Freezes candidate order, capability routing, the latest-three policy and all media budgets before
+ * Freezes candidate order, capability routing, the read or screenshot window and all media budgets before
  * provider dispatch. The caller supplies explicit caps because production measurements, not this module,
  * own their production values. Any selected-byte failure aborts the whole preflight.
  */
 export function prepareRequestMedia(
   input: Readonly<{
     candidates: readonly RequestMediaCandidate[]
+    readEpoch?: boolean
     mainModelInput: readonly ('text' | 'image')[]
     auxiliaryVisionAvailable: boolean
     limits: RequestMediaLimits
@@ -478,7 +480,7 @@ export function prepareRequestMedia(
   if (input.candidates.length > limits.maxManifestEntries)
     fail('MANIFEST_LIMIT', 'request media candidates exceed manifest entry limit')
   const candidates = sortedCandidates(input.candidates)
-  const latest = latestNodeSet(candidates)
+  const latest = latestNodeSet(candidates, input.readEpoch)
   const minimum = limits.minDimensionPerImage ?? REQUEST_MEDIA_MIN_DIMENSION
   const hasEligibleImage = candidates.some(
     (candidate) =>

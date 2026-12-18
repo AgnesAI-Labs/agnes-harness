@@ -72,6 +72,7 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
   byteLimit = Infinity,
   guidance?: string,
   deliveryTurn?: object,
+  trackInterleaved = false,
 ): T {
   let argsJson: string
   let key: string
@@ -84,7 +85,9 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
   const last = runs.get(owner)
   const count = last?.key === key ? last.count + 1 : 1
   runs.set(owner, { key, count })
-  const advice = deliveryTurn ? deliveryLoopNote(deliveryTurn, name, args, result) : undefined
+  const advice = deliveryTurn
+    ? deliveryLoopNote(deliveryTurn, name, args, result, trackInterleaved)
+    : undefined
   if (!advice && !REPEAT_REMINDER_AT.includes(count)) return result
   const text =
     advice ??
@@ -112,7 +115,72 @@ const deliveryRuns = new WeakMap<object, Streak>()
 
 // Advice is bounded to one uninterrupted streak in this turn. A new result is appended
 // through the same retention path as an exact repeat, never by replaying earlier messages.
-function deliveryLoopNote(owner: object, name: string, args: unknown, r: ToolResult) {
+function deliveryLoopNote(
+  owner: object,
+  name: string,
+  args: unknown,
+  r: ToolResult,
+  trackInterleaved: boolean,
+) {
+  const direct = consecutiveNote(owner, name, args, r)
+  if (!trackInterleaved) return direct
+  const warn = alternatingFailure(owner, name, args, r, direct === failureAdvice)
+  if (direct && direct !== failureAdvice) return direct
+  return warn ? failureAdvice : undefined
+}
+
+const failureAdvice =
+  'Repeated failure. Stop retrying unchanged. Inspect the earliest diagnostic and environment, then test a different approach.'
+type Observation = { code?: number; file?: string }
+const windows = new WeakMap<object, { recent: Observation[]; alerted: boolean }>()
+
+// Only keep exit codes and path digests for nine tool results in the current turn.
+// Neutral probes, successful commands and unrelated actions break the chain.
+function alternatingFailure(owner: object, name: string, args: unknown, r: ToolResult, direct: boolean) {
+  const state = windows.get(owner) ?? { recent: [] as Observation[], alerted: false }
+  const { path, command } = (args ?? {}) as { path?: unknown; command?: unknown }
+  const code = r.exitCode
+  const failure =
+    name === 'shell' &&
+    r.isError &&
+    code &&
+    !r.signal &&
+    !r.timedOut &&
+    typeof command === 'string' &&
+    command.trim() &&
+    !ambiguousProbe(code, command)
+  if (failure && code) state.recent.push({ code })
+  else if ((name === 'write' || name === 'edit') && !r.isError && typeof path === 'string' && path.trim())
+    state.recent.push({ file: sha256Hex(path.replace(/^\.\//, '')) })
+  else if (name === 'read') state.recent.push({})
+  else {
+    windows.delete(owner)
+    return false
+  }
+  if (state.recent.length > 9) state.recent.shift()
+  windows.set(owner, state)
+  const last = state.recent.filter((v) => v.code !== undefined).slice(-3)
+  if (last.length === 0) state.alerted = false
+  if (!failure || state.alerted) return false
+  if (!direct) {
+    const [a, b, c] = last
+    if (!a || !b || !c) return false
+    const first = state.recent.indexOf(a)
+    const middle = state.recent.indexOf(b)
+    const files = new Set(
+      state.recent
+        .slice(first + 1, middle)
+        .map((v) => v.file)
+        .filter(Boolean),
+    )
+    const sameFile = state.recent.slice(middle + 1).some((v) => v.file && files.has(v.file))
+    if (!sameFile && !last.every((v) => v.code === code)) return false
+  }
+  state.alerted = true
+  return true
+}
+
+function consecutiveNote(owner: object, name: string, args: unknown, r: ToolResult) {
   const prev = deliveryRuns.get(owner)
   deliveryRuns.delete(owner)
   const params = args as { path?: unknown; command?: unknown } | null
@@ -122,7 +190,7 @@ function deliveryLoopNote(owner: object, name: string, args: unknown, r: ToolRes
   const code = write ? undefined : r.exitCode
   if (!write && (name !== 'shell' || !r.isError || !code || r.signal || r.timedOut)) return
   // Exit 1 in a compound probe is ambiguous. Do not mistake it for a failing test.
-  if (code === 1 && /(?:^|[;&|\s])(?:grep|rg|diff|cmp|test|\[)\s/.test(value)) return
+  if (code && ambiguousProbe(code, value)) return
   const key = (write ? 'file:' : 'command:') + sha256Hex(value)
   const count = prev?.key === key ? prev.count + 1 : 1
   const sameCode = code && code === prev?.code ? prev.sameCode + 1 : 1
@@ -138,5 +206,9 @@ function deliveryLoopNote(owner: object, name: string, args: unknown, r: ToolRes
   streak.noted = true
   return write
     ? 'Five consecutive changes to one file. Check the overall design and run a focused check before patching again.'
-    : 'Repeated failure. Stop retrying unchanged. Inspect the earliest diagnostic and environment, then test a different approach.'
+    : failureAdvice
+}
+
+function ambiguousProbe(code: number, value: string) {
+  return code === 1 && /(?:^|[;&|\s])(?:grep|rg|diff|cmp|test|\[)\s/.test(value)
 }

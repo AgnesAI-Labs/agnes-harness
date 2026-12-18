@@ -31,6 +31,7 @@ const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stri
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
   requiredImageSeqs?: ReadonlySet<number>,
+  readBatchSize = 1,
 ): readonly SurfaceNode[] {
   const lastAssistant = surface.findLastIndex((n) => n.kind === 'assistant' || n.kind === 'summary')
   const fresh = surface.filter(
@@ -53,11 +54,26 @@ export function inlineImageMediaSurface(
   )
   const imageSet = new Set(imageNodes)
   const latest = imageNodes.at(-1)
+  // The surface, not a mutable cursor, determines the epoch on retries. Screenshots
+  // and legacy inline blocks retain their original selection and trust boundaries.
+  const width = Math.min(4, readBatchSize)
+  const reads =
+    width > 1 &&
+    imageNodes.every(
+      (n) =>
+        n.event.origin === 'tool:read' &&
+        !(n.event.data as { content: { type: string }[] }).content.some((b) => b.type === 'image'),
+    )
+      ? imageNodes.filter((n) => n.seq >= newestUpload)
+      : []
+  const stride = Math.max(1, width - 1)
+  const start = reads.length > width ? Math.ceil((reads.length - width) / stride) * stride : 0
+  const retained = new Set(reads.slice(start))
   return surface
     .filter((n) => {
       if (!imageSet.has(n)) return true
       if (n.seq < newestUpload) return false
-      if (latest?.event.origin === 'tool:read') return n === latest
+      if (latest?.event.origin === 'tool:read') return n === latest || retained.has(n)
       return n.event.origin !== 'tool:read'
     })
     .map(originalToolNode)

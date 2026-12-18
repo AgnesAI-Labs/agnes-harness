@@ -189,10 +189,16 @@ describe('session tool filter: a live session', () => {
     await wide.close()
   })
 
-  it.each([false, true])(
-    'preserves the registry and projects delivery controls only when enabled (%s)',
-    async (enabled) => {
+  it.each([
+    ['minimal-code', false],
+    ['custom', true],
+    ['minimal-code-dv', true],
+  ] as const)(
+    'preserves the registry and projects only opted-in delivery controls for %s',
+    async (name, enabled) => {
       const preset = presetDefaults()
+      preset.name = name
+      const dv = name === 'minimal-code-dv'
       preset.model.promptSections = enabled ? ['tools-direct', 'delivery-review'] : ['tools-direct']
       const provider = fakeProvider([batch('shell', 'shell'), batch('shell'), textTurn('ok')])
       const k = base({ preset, provider })
@@ -220,6 +226,7 @@ describe('session tool filter: a live session', () => {
           const item = sent.find((t) => t.name === name)
           expect(item).toBeDefined()
           expect(item?.description !== name).toBe(enabled)
+          expect(item?.description.includes('one small labeled grid')).toBe(dv && name === 'read')
           expect(item?.parameters).toEqual(
             JSON.parse(JSON.stringify(s.currentTools().resolve(name)?.parameters)),
           )

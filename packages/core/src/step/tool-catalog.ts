@@ -3,7 +3,12 @@ import type { SessionImpl } from './session.js'
 
 export function sessionToolCatalog(session: SessionImpl): import('@agnes/protocol').SessionToolsResult {
   const context = session.operationContext()
-  const snapshot = directShellView(context.snapshot, context.preset.model.promptSections)
+  const snapshot = directShellView(
+    context.snapshot,
+    context.preset.model.promptSections,
+    undefined,
+    context.preset.name,
+  )
   return {
     sessionId: session.key,
     tools: snapshot.defs.map((tool) => ({

@@ -69,10 +69,12 @@ describe('automatic verifier recovery', () => {
     },
     { ...timed, mode: 'noise', reply: '...' },
     { ...timed, mode: 'one review', expected: 3 },
+    { ...timed, mode: 'disk review', expected: 3 },
   ])(
     'keeps a delivery check optional and bounded ($mode)',
-    async ({ sections, attended, time, steps, expected, reply = 'draft' }) => {
+    async ({ mode, sections, attended, time, steps, expected, reply = 'draft' }) => {
       const preset = presetDefaults()
+      if (mode === 'disk review') preset.name = 'minimal-code-dv'
       if (sections.length) preset.model.promptSections = sections
       const registry = new ToolRegistry()
       registry.add({ ...(writeTool() as ToolDef), name: 'write' }, { source: 'test', trust: 'builtin' })
@@ -90,6 +92,9 @@ describe('automatic verifier recovery', () => {
         expect(await h.session.decisions.list()).toEqual([])
         expect(await h.log.scan({ type: 'repair/decision', limit: 1 })).toEqual([])
         if (expected === 3) {
+          expect(
+            JSON.stringify(provider.requests[2]?.messages).includes('read back the final contents from disk'),
+          ).toBe(mode === 'disk review')
           expect(JSON.stringify(provider.requests[2]?.messages)).toContain(
             'the execution record may lack a passing check',
           )

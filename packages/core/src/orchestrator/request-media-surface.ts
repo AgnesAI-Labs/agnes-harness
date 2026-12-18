@@ -477,6 +477,7 @@ async function windowReferences(
 }
 
 type WindowCandidateInput = Readonly<{
+  readEpoch?: boolean
   userImageBudget?: {
     remaining: number
     perMessage: number
@@ -513,7 +514,8 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
   const out: RequestMediaCandidate[] = []
   const imagesIn = (nodes: typeof newestFirst) =>
     nodes.reduce((total, { images }) => total + images.length, 0)
-  let batch = newestFirst.slice(0, REQUEST_MEDIA_NODE_WINDOW)
+  const reads = input.readEpoch && found.every(({ node }) => node.event.origin === 'tool:read')
+  let batch = newestFirst.slice(0, reads ? 4 : REQUEST_MEDIA_NODE_WINDOW)
   // A manifest limit below the window's image count keeps the newest whole nodes that fit.
   while (batch.length > 1 && imagesIn(batch) > maxEntries) batch = batch.slice(0, -1)
   let next = batch.length
@@ -540,11 +542,15 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
       return count ? [{ ...entry, images: images.slice(0, count) }] : []
     })
     const references = await windowReferences(eligible, lookupToolCalls, scan)
+    // Reserve inspection capacity for the latest read. Selection below restores ledger order.
+    const ordered = reads ? [...references].reverse() : references
     const picked = new Set(eligible.flatMap((n) => n.images.map((i) => `${n.node.seq}/${i.blockIndex}`)))
-    for (const ref of references) {
+    for (const ref of ordered) {
       if (!picked.has(`${ref.nodeSeq}/${ref.blockIndex}`)) continue
       const image = await readDecoded(ref, readArtifact, authority, media, scan, used, input.render).catch(
         (error: unknown): typeof REQUEST_MEDIA_ARTIFACT_RECLAIMED => {
+          if (reads && error instanceof RequestMediaSurfaceError && error.code === 'CANDIDATE_BUDGET')
+            return REQUEST_MEDIA_ARTIFACT_RECLAIMED
           if (error instanceof NativeRenditionRequired) return REQUEST_MEDIA_ARTIFACT_RECLAIMED
           throw error
         },
@@ -646,6 +652,7 @@ export async function prepareRequestMediaFromSurface(
     input.userImageBudget?.remaining === 0 || input.mediaLimits.maxBytesPerImage === 0
       ? []
       : await windowCandidates({
+          readEpoch: input.readEpoch === true && mainModelInput.includes('image'),
           ...(input.render ? { render: input.render } : {}),
           ...(input.userImageBudget ? { userImageBudget: input.userImageBudget } : {}),
           surface: input.surface,
@@ -660,6 +667,7 @@ export async function prepareRequestMediaFromSurface(
         })
   return attestLedgerPreparedRequestMedia(
     prepareRequestMedia({
+      readEpoch: input.readEpoch === true && mainModelInput.includes('image'),
       candidates: input.userImageBudget
         ? fitToolImages(
             candidates,

@@ -226,8 +226,31 @@ describe('delivery turn streaks', () => {
         Infinity,
         undefined,
         owner,
+        true,
       ),
     )
+  it('warns once on alternating failures, bounded by progress and recent activity', () => {
+    const t = {}
+    let n = 0
+    const fail = (code: number) => trial(t, 'shell', { command: `build ${n}` }, n++, code)
+    const change = (path: string) => trial(t, 'edit', { path }, n++)
+    const read = () => trial(t, 'read', { path: 'x' }, n++)
+    const reset = () => trial(t, 'shell', { command: 'ok' }, n++, 0)
+    expect(
+      [fail(2), change('x'), fail(3), read(), change('x'), fail(4), change('x'), fail(4), fail(4)].filter(
+        Boolean,
+      ),
+    ).toHaveLength(1)
+    reset()
+    expect([fail(2), change('a'), fail(2), change('b'), fail(2)][4]).toContain('earliest diagnostic')
+    reset()
+    expect(
+      [fail(2), change('a'), fail(3), change('b'), fail(4), reset(), fail(4)].filter(Boolean),
+    ).toHaveLength(0)
+    for (let i = 0; i < 12; i++) read()
+    expect([fail(4), read(), fail(4)].filter(Boolean)).toHaveLength(0)
+    expect(fail(4)).toContain('earliest diagnostic')
+  })
   it('notes five consecutive changes to the same path once, without leaking across turns', () => {
     const t = {}
     const writes = Array.from({ length: 7 }, (_, i) =>

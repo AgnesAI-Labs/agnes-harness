@@ -76,6 +76,7 @@ export function directShellView(
   snapshot: RegistrySnapshot,
   sections: readonly string[] | undefined,
   names?: readonly string[],
+  presetName?: string,
 ): RegistrySnapshot {
   if (!sections?.includes('tools-direct') || (names && !names.includes('shell'))) return snapshot
   const shell = snapshot.byName.get('shell')
@@ -102,6 +103,8 @@ export function directShellView(
         'Read job output by jobId. Use the returned cursor for new output. waitMs waits up to 5 minutes without stopping the job. Wait only when blocked, otherwise expect a completion notice.',
       job_kill: 'Stop an owned job by jobId. A persistent command closes its shell.',
     }
+    if (presetName === 'minimal-code-dv')
+      brief.read += ' To compare images or crops, prefer one small labeled grid.'
     const byName = new Map(snapshot.byName)
     const defs = Object.freeze(
       snapshot.defs.map((original) => {

@@ -5,8 +5,12 @@ import { turnTimeLimit } from '../../step/time-limit.js'
 import { isUnattended } from '../../step/turn-restore.js'
 import { closingRequest } from './wrap-up.js'
 
-const NOTE =
-  "Before finalizing, the execution record may lack a passing check after the last edit or contain an unresolved failure. Inspect the actual deliverable and prior evidence. If needed and permitted, run one small non-destructive check where competing interpretations give different results. Predict the result independently from the user's requirements, compare it to the observed result and preserve the failing exit status. Compare the delivered paths, entry point, command format and constraints literally against each explicit requirement. Fix any mismatch now and recheck the affected behavior. If evidence already suffices, finish now. Respect the original scope, budget and reply format."
+function reviewNote(disk: boolean) {
+  const check = disk
+    ? 'For file deliverables, read back the final contents from disk where authorized. Check actual filenames and critical syntax literally against the original request, never from memory.'
+    : 'Inspect the actual deliverable and prior evidence.'
+  return `Before finalizing, the execution record may lack a passing check after the last edit or contain an unresolved failure. ${check} If needed and permitted, run one small non-destructive check where competing interpretations give different results. Predict the result independently from the user's requirements, compare it to the observed result and preserve the failing exit status. Compare the delivered paths, entry point, command format and constraints literally against each explicit requirement. Fix any mismatch now and recheck the affected behavior. If evidence already suffices, finish now. Respect the original scope, budget and reply format.`
+}
 
 function terminalReply(text: string) {
   if (!/[\p{L}\p{N}]/u.test(text)) return true
@@ -133,5 +137,6 @@ export async function deliveryReview(ctx: OpContext): Promise<string | undefined
   }
   // Only skip unambiguous terminal replies. Quoted phrases or partial failures still get reviewed.
   if (answer !== undefined && terminalReply(answer)) return
-  return (uncertain || (edited && !after)) && current() ? NOTE : undefined
+  if (!(uncertain || (edited && !after)) || !current()) return
+  return reviewNote(ctx.preset.name === 'minimal-code-dv')
 }

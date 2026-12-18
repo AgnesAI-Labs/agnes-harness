@@ -59,7 +59,7 @@ export function selectRequestTools(s: SessionImpl, computerUseAllowed: boolean, 
   if (coreTools.some((name) => !active.byName.has(name)))
     throw new CoreError('E_ENVELOPE', 'Request names a tool outside the frozen turn catalog')
   return {
-    snapshot: directShellView(snapshot, s.preset.model.promptSections, coreTools),
+    snapshot: directShellView(snapshot, s.preset.model.promptSections, coreTools, s.preset.name),
     disclosed: coreTools,
   }
 }

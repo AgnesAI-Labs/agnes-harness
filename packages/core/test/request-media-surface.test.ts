@@ -12,6 +12,7 @@ import {
   requestMediaCandidatesFromSurface,
   restoreRequestMediaFromLedger,
 } from '../src/orchestrator/request-media-surface.js'
+import { inlineImageMediaSurface } from '../src/request/inline-images.js'
 import { toolCallLookup } from './helpers/request-media-lookup.js'
 import { legacyPrepareRequestMediaFromSurface } from './helpers/request-media-surface-legacy.js'
 
@@ -152,6 +153,50 @@ const collect = (
   })
 
 describe('request media surface adapter', () => {
+  it('appends four native reads, retains one across epochs and respects smaller limits', async () => {
+    const bytes = png()
+    const nodes = Array.from({ length: 8 }, (_, n) => node(n + 1, [ref(bytes)], 'tool:read'))
+    const view = (n: number, size = 4) => inlineImageMediaSurface(nodes.slice(0, n), undefined, size)
+    const prepare = async (n: number, scan = surfaceLimits, limits = mediaLimits) => {
+      const surface = view(n)
+      const media = await prepareRequestMediaFromSurface({
+        sessionKey: 'session-a',
+        lane: 'main',
+        signal: new AbortController().signal,
+        surface,
+        lookupToolCalls: toolCallLookup(ledgerEvents(surface, 'read')),
+        readArtifact: async () => bytes,
+        surfaceLimits: scan,
+        mediaLimits: limits,
+        mainModelInput: ['text', 'image'],
+        auxiliaryVisionAvailable: false,
+        readEpoch: true,
+        userImageBudget: { remaining: 4, perMessage: 1 },
+      })
+      return media.selected.map((i) => i.nodeSeq - 1000)
+    }
+    for (const [i, expected] of [
+      [1],
+      [1, 2],
+      [1, 2, 3],
+      [1, 2, 3, 4],
+      [4, 5],
+      [4, 5, 6],
+      [4, 5, 6, 7],
+      [7, 8],
+    ].entries())
+      expect(await prepare(i + 1)).toEqual(expected)
+    expect(view(4, 2).map((n) => n.seq)).toEqual([1003, 1004])
+    expect(inlineImageMediaSurface(nodes)).toEqual(nodes.slice(-1))
+    expect(await prepare(4, { ...surfaceLimits, maxCandidatePixels: 64 })).toEqual([4])
+    expect(await prepare(4, { ...surfaceLimits, maxCandidateBytes: bytes.length })).toEqual([4])
+    expect(await prepare(4, surfaceLimits, { ...mediaLimits, maxSelectedPixels: 64 })).toEqual([4])
+    expect(await prepare(4, surfaceLimits, { ...mediaLimits, maxSelectedBytes: bytes.length })).toEqual([4])
+    await expect(prepare(4, { ...surfaceLimits, maxCandidatePixels: 1 })).resolves.toEqual([])
+    const mixed = [node(9, [ref(bytes)]), ...nodes]
+    expect(inlineImageMediaSurface(mixed, undefined, 4)).toEqual(inlineImageMediaSurface(mixed))
+  })
+
   it('accepts 100, 101 and 150 historical screenshots and lists only the node window', async () => {
     const bytes = png()
     const surface = Array.from({ length: 150 }, (_, index) => node(index + 1, [ref(bytes)]))

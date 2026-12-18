@@ -1567,6 +1567,7 @@ export async function approveAndExecute(
             s.preset.model.promptSections.includes('tools-direct')
             ? (t ?? undefined)
             : undefined,
+          s.preset.name === 'minimal-code-dv',
         )
     if (marker.present && !deferred) failed = true
     const identifiedLoopCall = await hasLoopEffect(s, call)

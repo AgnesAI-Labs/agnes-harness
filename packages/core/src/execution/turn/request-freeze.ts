@@ -167,10 +167,24 @@ export async function freezeRequestMedia(
         .map((node) => originalToolNode(node).event)
       let truncation: RequestMediaScanTruncation | undefined
       try {
+        const budget = toolImageBudget(surface, requiredImageSeqs, inlineImageModel)
+        const width =
+          s.preset.name === 'minimal-code-dv' && modelInput.includes('image')
+            ? Math.min(
+                4,
+                budget.userImageBudget.remaining,
+                mediaLimits.maxSelectedImages,
+                Math.floor(mediaLimits.maxSelectedBlocks / 2),
+                mediaLimits.maxManifestEntries,
+                mediaRuntime.surfaceLimits.maxManifestEntries,
+              )
+            : 1
+        const imageSurface = inlineImageMediaSurface(surface, requiredImageSeqs, width)
         requestMedia = await prepareRequestMediaFromSurface({
           sessionKey: s.key,
-          surface: inlineImageMediaSurface(surface, requiredImageSeqs),
-          ...toolImageBudget(surface, requiredImageSeqs, inlineImageModel),
+          surface: imageSurface,
+          readEpoch: width > 1,
+          ...budget,
           lookupToolCalls: async (seqs) => {
             const rows = await Promise.all(
               seqs.map((seq) =>
