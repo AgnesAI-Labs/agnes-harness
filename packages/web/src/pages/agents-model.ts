@@ -5,7 +5,6 @@ import type {
   PackageInstalledDescriptor,
 } from '@agnes/protocol'
 import { type BusinessAgent, businessAgentView, discoverableAgent } from '@agnes/web-admin/agents'
-import { FUSION_BUNDLE } from '../app/fusion-selection.js'
 
 export type AgentCard = Omit<BusinessAgent, 'entry' | 'ref'> & {
   ref: AgentRef
@@ -28,7 +27,6 @@ export function declaredAgentCards(
   for (const entry of rows) {
     if (installedIds.has(entry.id) || !discoverableAgent(entry)) continue
     for (const declaration of entry.agents ?? []) {
-      if (declaration.ref === FUSION_BUNDLE) continue
       const catalogAgent = businessAgentView({ ...entry, agents: [declaration] }, locale)
       cards.set(declaration.ref, {
         ...catalogAgent,
@@ -40,7 +38,6 @@ export function declaredAgentCards(
   }
   for (const entry of installed) {
     for (const declaration of entry.agents ?? []) {
-      if (declaration.ref === FUSION_BUNDLE) continue
       const text = (value: { en: string; 'zh-CN'?: string }) => value[locale] ?? value.en
       const name = text(declaration.launch.title)
       const catalogEntry =

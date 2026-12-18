@@ -37,7 +37,6 @@ describe('repo', () => {
       '@agnes/e2e-web',
       '@agnes/error-sanitization',
       '@agnes/extension-api',
-      '@agnes/fusion-x',
       '@agnes/git-worktree-contract',
       '@agnes/guards',
       '@agnes/history-index',

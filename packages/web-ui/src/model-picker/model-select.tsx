@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, type Ref, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fallbackT, type Translate } from '../locales/index.js'
 import { contextBudgetLabel } from '../model-settings.js'
@@ -21,15 +21,6 @@ type ModelSelectProps<T extends ModelOption> = {
   /** Only the composer has settings pages. Keep the catalog mounted when navigating back. */
   session?: {
     help: boolean
-    /** A session mode is a separate action, not a model option or an extra listbox index. */
-    leading?:
-      | {
-          label: string
-          selected: boolean
-          compactGroups: boolean
-          render(button: Ref<HTMLButtonElement>, move: (direction: 'first' | 'last') => void): ReactNode
-        }
-      | undefined
     footer: ReactNode
     detail: boolean
     back(): void
@@ -43,11 +34,9 @@ function displayName(option: ModelOption) {
   return prefix && name.startsWith(prefix) && name.length > prefix.length ? name.slice(prefix.length) : name
 }
 
-function modelTitle(option: ModelOption, compact: boolean) {
+function modelTitle(option: ModelOption) {
   const name = option.name?.trim() || option.id
-  const id = compact ? `${option.route}/${option.id}` : option.id
-  const title = id && !name.includes(id) ? `${name}\n${id}` : name
-  return compact && option.label ? `${option.label} · ${title}` : title
+  return option.id && !name.includes(option.id) ? `${name}\n${option.id}` : name
 }
 
 export function ModelSelect<T extends ModelOption>({
@@ -66,8 +55,6 @@ export function ModelSelect<T extends ModelOption>({
   const menu = useRef<HTMLElement>(null)
   const search = useRef<HTMLInputElement>(null)
   const listbox = useRef<HTMLDivElement>(null)
-  const leadingButton = useRef<HTMLButtonElement>(null)
-  const initiallyLeading = useRef(session?.leading?.selected)
   const searchable = options.length > 7
   const initialText = openingKey?.length === 1 ? openingKey : ''
   const [query, setQuery] = useState(searchable ? initialText : '')
@@ -89,20 +76,9 @@ export function ModelSelect<T extends ModelOption>({
   const listId = session ? 'model-listbox' : `${anchor.id.replace(/-trigger$/, '')}-listbox`
   const optionId = (index: number) => `${session ? 'model-picker-option' : listId}-${index}`
   const activeId = activeIndex >= 0 ? optionId(activeIndex) : undefined
-  const leading = session?.leading?.label.toLowerCase().includes(query.trim().toLowerCase())
-    ? session.leading
-    : undefined
-  // Only omit single-entry account headings when the displayed names still identify every model.
-  const compact =
-    !!leading?.compactGroups &&
-    !query.trim() &&
-    groups.length > 1 &&
-    groups.length === options.length &&
-    new Set(visible.map(displayName)).size === visible.length
   const showGroups =
-    !compact &&
-    (new Set(options.map((option) => option.route)).size > 1 ||
-      options.some((option) => displayName(option) !== (option.name?.trim() || option.id)))
+    new Set(options.map((option) => option.route)).size > 1 ||
+    options.some((option) => displayName(option) !== (option.name?.trim() || option.id))
   const composer = !!session
   const container = getOverlayContainer(anchor, anchor.ownerDocument)
 
@@ -115,9 +91,7 @@ export function ModelSelect<T extends ModelOption>({
       el.showPopover()
     }
     const stop = trackModelMenu(anchor, el, composer)
-    const button = initiallyLeading.current ? leadingButton.current : null
-    const initial = button && !button.disabled ? button : (search.current ?? listbox.current)
-    initial?.focus({ preventScroll: true })
+    ;(search.current ?? listbox.current)?.focus({ preventScroll: true })
     return stop
   }, [anchor, composer])
   useLayoutEffect(() => {
@@ -162,16 +136,6 @@ export function ModelSelect<T extends ModelOption>({
   function select(option: T | undefined) {
     if (!busy && option && !option.disabled) onSelect(option)
   }
-  function moveToCatalog(direction: 'first' | 'last') {
-    if (search.current && (direction === 'last' || !enabled.length)) {
-      search.current.focus({ preventScroll: true })
-      return
-    }
-    const index = direction === 'first' ? enabled[0] : enabled.at(-1)
-    if (index === undefined) return
-    setActive(index)
-    listbox.current?.focus({ preventScroll: true })
-  }
   function listKeys(event: KeyboardEvent<HTMLElement>, fromSearch: boolean) {
     if (event.nativeEvent.isComposing) return
     const move = (i: number) => {
@@ -180,24 +144,13 @@ export function ModelSelect<T extends ModelOption>({
       if (next !== undefined) setActive(next)
     }
     const at = enabled.indexOf(activeIndex)
-    const button = leadingButton.current
-    const canEnter = button && !button.disabled && !busy
-    if (
-      canEnter &&
-      ((event.key === 'ArrowUp' && at <= 0) ||
-        (event.key === 'Home' && !fromSearch) ||
-        (event.key === 'ArrowDown' && !enabled.length))
-    ) {
-      event.preventDefault()
-      button.focus({ preventScroll: true })
-    } else if (event.key === 'ArrowDown') move(at + 1)
+    if (event.key === 'ArrowDown') move(at + 1)
     else if (event.key === 'ArrowUp') move(at - 1)
     else if (event.key === 'Home' && !fromSearch) move(0)
     else if (event.key === 'End' && !fromSearch) move(enabled.length - 1)
     else if (event.key === 'Enter' || (event.key === ' ' && !fromSearch)) {
       event.preventDefault()
-      if (!enabled.length && canEnter) button.click()
-      else select(visible[activeIndex])
+      select(visible[activeIndex])
     } else if (!fromSearch && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
       const now = Date.now()
       const text = (now - typed.current.at > 700 ? '' : typed.current.text) + event.key
@@ -256,7 +209,6 @@ export function ModelSelect<T extends ModelOption>({
             />
           </div>
         ) : null}
-        {leading?.render(leadingButton, moveToCatalog)}
         {!session?.help ? null : (
           <p className="model-picker-help" data-model-picker-help="">
             {t('settings.modelPicker.help')}
@@ -298,7 +250,7 @@ export function ModelSelect<T extends ModelOption>({
                     tabIndex={-1}
                     aria-selected={selected}
                     aria-disabled={busy || !!option.disabled}
-                    title={modelTitle(option, compact)}
+                    title={modelTitle(option)}
                     data-active={index === activeIndex}
                     onMouseMove={() => !option.disabled && setActive(index)}
                     onClick={() => select(option)}
@@ -316,7 +268,7 @@ export function ModelSelect<T extends ModelOption>({
             </div>
           ))}
         </div>
-        {visible.length || leading ? null : (
+        {visible.length ? null : (
           <p className="model-picker-empty" role="status">
             {t('settings.modelPicker.noMatch', { query: query.trim() })}
           </p>

@@ -104,9 +104,7 @@ function createExtensionLoaders(input: ExtensionRowsInput) {
               buildEcosystemContext(
                 owner,
                 id,
-                skillResources || skillState.hasMainBundleSkills
-                  ? { skillResources: skillState.liveInput }
-                  : {},
+                skillResources ? { skillResources: skillState.liveInput } : {},
                 ['skills'],
                 input.pkgs.modules.get(owner),
               ),

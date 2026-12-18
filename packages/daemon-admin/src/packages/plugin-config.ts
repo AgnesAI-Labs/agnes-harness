@@ -149,7 +149,7 @@ export class PluginConfiguration {
             issues: [],
           })
         }, reject)
-      }, this.options.acknowledgementTimeoutMs ?? 30_000)
+      }, this.options.acknowledgementTimeoutMs ?? 10_000)
     })
     return Promise.race([task, pending]).finally(() => clearTimeout(timer))
   }

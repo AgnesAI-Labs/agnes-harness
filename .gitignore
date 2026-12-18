@@ -87,11 +87,5 @@ packages/package-manager/bundled-plugins/superagent/skills/
 packages/package-manager/bundled-plugins/superagent/locale/
 packages/package-manager/bundled-plugins/superagent/*.tmp/
 
-# Generated default Fusion-X payload entry and skills copy from packages/fusion-x.
-packages/package-manager/bundled-plugins/fusion-x/index.mjs
-packages/package-manager/bundled-plugins/fusion-x/index.mjs.*.tmp
-packages/package-manager/bundled-plugins/fusion-x/skills/
-packages/package-manager/bundled-plugins/fusion-x/skills.*.tmp/
-
 # Cloud image tooling is maintained in the private CNB cloud plugin repository.
 /tools/cloud-image/

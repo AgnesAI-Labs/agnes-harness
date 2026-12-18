@@ -1,7 +1,6 @@
 import type { Actor, JsonValue, ServiceCapability } from '@agnes/protocol'
 import { validateServiceCapability } from '@agnes/protocol'
 import type { Logger, PlatformView } from './common.js'
-import type { SessionModelControlPort } from './session-model.js'
 import type { ToolContext } from './tool.js'
 
 export type { ServiceCapability, ServiceEffectPolicy } from '@agnes/protocol'
@@ -11,8 +10,6 @@ export interface SessionChildJobs {
   cancel?(id: string): Promise<void>
 }
 export interface ServiceContext {
-  /** Granted profile services can inspect the catalog, never switch a session. */
-  readonly sessionModel?: SessionModelControlPort
   /** Session-owned read-only resources; each access re-enters current workspace authority. */
   readonly sessionFiles?: ToolContext['sessionFiles']
   /** Host-generated only for a journal-admitted session effect declaring controlLeaseMs. */

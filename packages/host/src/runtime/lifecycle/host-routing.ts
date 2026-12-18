@@ -45,7 +45,6 @@ export const HOST_MEMBER_SCOPES = {
   refreshMediaCredentials: 'deployment',
   refreshModelCatalog: 'deployment',
   applyModelProfile: 'deployment',
-  refreshBundleCatalog: 'deployment',
   profile: 'deployment',
   kernel: 'session',
   provider: 'deployment',

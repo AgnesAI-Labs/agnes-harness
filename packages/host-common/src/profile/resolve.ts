@@ -7,7 +7,7 @@ import { HostError, type Layer } from '../errors.js'
 import { cacheDir as defaultCacheDir, dataDir as defaultDataDir } from '../paths.js'
 import { assertRecipeName, DEFAULT_PERMISSION } from '../presets/permission.js'
 import { canonicalJson, sha256hex } from './canonical.js'
-import { collectSwitchableBundlePresets, prepareProfileComposition } from './composition.js'
+import { prepareProfileComposition } from './composition.js'
 import { DEFAULT_COMPUTER_USE, mergeComputerUse, resolveComputerUse } from './computer-use.js'
 import { isolationOnlyLayer, mergeIsolation } from './isolation.js'
 import {
@@ -389,13 +389,13 @@ export async function resolveProfile(inputs: ProfileInputs, env: ResolveEnv): Pr
   if (
     draft.manifest.bundles !== undefined ||
     draft.manifest.composition !== undefined ||
-    inputs.adminBundles?.length
+    inputs.adminBundles?.length ||
+    Object.keys(inputs.bundleCatalog ?? {}).length
   ) {
     const prepared = prepareProfileComposition(
       draft.manifest,
       inputs.bundleCatalog ?? {},
       inputs.adminBundles,
-      inputs.lock?.packages,
     )
     draft.manifest = prepared.manifest
     const resolved = finalize(draft, inputs, env)
@@ -405,49 +405,7 @@ export async function resolveProfile(inputs: ProfileInputs, env: ResolveEnv): Pr
       compositionSources: prepared.sources,
       bundleCatalog: inputs.bundleCatalog ?? {},
       bundlePresets: prepared.presets,
-      ...(Object.keys(prepared.switchablePresets).length
-        ? { switchableBundlePresets: prepared.switchablePresets }
-        : {}),
       ...(inputs.adminBundles ? { adminBundles: inputs.adminBundles } : {}),
-    }
-    return deepFreeze({ ...enriched, hash: `sha256-${sha256hex(canonicalJson(enriched))}` })
-  }
-  if (inputs.bundleCatalog && Object.keys(inputs.bundleCatalog).length > 0) {
-    const catalog = inputs.bundleCatalog
-    const lockPackages = inputs.lock?.packages
-    const enabledPackages = new Set<string>()
-    for (const [id, st] of Object.entries(lockPackages ?? {})) if (st.enabled) enabledPackages.add(id)
-    for (const pkg of draft.manifest.packages ?? []) {
-      if (!pkg.tombstone && (pkg.enabled ?? lockPackages?.[pkg.id]?.enabled ?? true) !== false)
-        enabledPackages.add(pkg.id)
-      else enabledPackages.delete(pkg.id)
-    }
-    const reservedNames = new Set([
-      ...(draft.manifest.presets?.allowed ?? []),
-      ...(draft.manifest.presets?.default ? [draft.manifest.presets.default] : []),
-    ])
-    const switchablePresets = collectSwitchableBundlePresets(
-      catalog,
-      enabledPackages,
-      {},
-      new Set(),
-      reservedNames,
-    )
-    const switchableKeys = Object.keys(switchablePresets)
-    if (switchableKeys.length)
-      draft.manifest = {
-        ...draft.manifest,
-        presets: {
-          ...draft.manifest.presets,
-          allowed: [...new Set([...(draft.manifest.presets?.allowed ?? ['standard']), ...switchableKeys])],
-        },
-      }
-    const resolved = finalize(draft, inputs, env)
-    const { hash: _hash, ...rest } = resolved
-    const enriched = {
-      ...rest,
-      bundleCatalog: catalog,
-      ...(switchableKeys.length ? { switchableBundlePresets: switchablePresets } : {}),
     }
     return deepFreeze({ ...enriched, hash: `sha256-${sha256hex(canonicalJson(enriched))}` })
   }

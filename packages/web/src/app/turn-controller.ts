@@ -43,7 +43,6 @@ export function createTurnController(
     | 'connected'
     | 'conversationRuntime'
     | 'current'
-    | 'fusion'
     | 'initialModelPending'
     | 'initialPermissionPending'
     | 'knownSessionModel'
@@ -155,8 +154,7 @@ export function createTurnController(
           thinking: context.projection.usage.model.thinking,
         },
       }
-      if (!context.fusion.isLocked(viewId, context.sessionRows))
-        rememberWebComposer({ model: context.knownSessionModel })
+      rememberWebComposer({ model: context.knownSessionModel })
     }
     const receipt = context.current ? context.receipts.get(context.current.id) : undefined
     const view = webView(context.projection, receipt, context.t)

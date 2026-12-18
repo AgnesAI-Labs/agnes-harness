@@ -22,7 +22,6 @@ import type { KernelPorts, RegMeta } from './ports.js'
 import { projectionReader } from './projection-reader.js'
 import { adaptProjection } from './projections.js'
 import { serviceAuthor } from './service-author.js'
-import { modelWriteHook, sessionModelInvocation } from './session-model-control.js'
 import { sideModelsPort } from './side-models.js'
 import { capabilityToolContext } from './tool-context-capabilities.js'
 import { invalidToolMessage } from './tool-def-message.js'
@@ -98,21 +97,6 @@ export function buildExtensionAPI(input: Options): ExtensionAPI {
     alive()
     if (!isRegistering()) refuse('registration outside factory')
   }
-  const modelGranted = () => input.hostGrants?.sessionModelControl === true
-  const modelContext = (writable: boolean) =>
-    modelGranted()
-      ? sessionModelInvocation(
-          ports.sessionModel,
-          m.id,
-          () => {
-            lease.assertInvocationAlive()
-            if (signal.aborted)
-              throw new ExtensionError('E_LEASE_EXPIRED', 'extension is closed', { extId: m.id })
-          },
-          modelGranted,
-          writable,
-        )?.port
-      : undefined
   const projections = projectionReader(
     ports.projections,
     meta,
@@ -145,14 +129,7 @@ export function buildExtensionAPI(input: Options): ExtensionAPI {
     ctx,
     registerService(def) {
       registering()
-      return bag.add(
-        ports.services.register(def, {
-          manifest: m,
-          lease,
-          signal,
-          ...(modelGranted() ? { sessionModelGrant: modelGranted } : {}),
-        }),
-      )
+      return bag.add(ports.services.register(def, { manifest: m, lease, signal }))
     },
     registerProjection(def) {
       registering()
@@ -194,12 +171,8 @@ export function buildExtensionAPI(input: Options): ExtensionAPI {
           alive()
           if (!lease.allows('toolPrefix', name)) refuse('tool outside lease scope')
           lease.consume()
-          const sessionModel = modelContext(true)
           if (!input.pluginManage && !historyTool)
-            return execute(
-              args,
-              capabilityToolContext(m, { ...tctx, projections, ...(sessionModel ? { sessionModel } : {}) }),
-            )
+            return execute(args, capabilityToolContext(m, { ...tctx, projections }))
           let finished = false
           const lifetime = new AbortController()
           const callSignal = AbortSignal.any([tctx.signal, signal, lifetime.signal])
@@ -212,7 +185,6 @@ export function buildExtensionAPI(input: Options): ExtensionAPI {
                   ...tctx,
                   signal: callSignal,
                   projections,
-                  ...(sessionModel ? { sessionModel } : {}),
                   ...(input.pluginManage
                     ? {
                         pluginManage: pluginManageForCall(
@@ -245,13 +217,11 @@ export function buildExtensionAPI(input: Options): ExtensionAPI {
           event,
           (payload, hctx) => {
             if (event !== 'shutdown') alive()
-            const sessionModel = modelContext(modelWriteHook(event))
             return handler(
               payload,
               Object.freeze({
                 ...hctx,
                 projections,
-                ...(sessionModel ? { sessionModel } : {}),
                 lease: lease.view(),
                 log,
                 signal: event === 'shutdown' ? hctx.signal : AbortSignal.any([hctx.signal, signal]),

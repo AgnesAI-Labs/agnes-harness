@@ -1,6 +1,5 @@
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { ToolRegistry } from '@agnes/core'
 import type { SkillRuntimeDiscovery } from '@agnes/host-extensions/assemble/packages'
 import {
   bindSkillRuntimeToWorkspace,
@@ -10,7 +9,6 @@ import { safeSkillReadRoots } from '@agnes/host-extensions/resources/skill-read-
 import type { SkillRuntimeInput } from '@agnes/host-extensions/resources/skills'
 import { skillRuntimeOwnerMatches } from '@agnes/resource-control-runtime'
 import { compositionSkillOwners, compositionSkills } from '../profile/composition-visibility.js'
-import { createMainBundleSkills } from '../profile/main-bundle-skills.js'
 import type { AssemblyContext } from './context.js'
 import type { ProcessServices } from './process-services.js'
 import { createSkillUsage } from './skill-usage.js'
@@ -23,9 +21,6 @@ export type SkillState = {
   readonly usage: ReturnType<typeof createSkillUsage>
   readonly bind: (input: SkillRuntimeInput | undefined) => SkillRuntimeInput | undefined
   readonly owners: ReturnType<typeof compositionSkillOwners>
-  readonly hasMainBundleSkills?: true
-  /** When no ordinary input exists, native readers exist only for an entitled root. */
-  readonly scopeTools?: (key: string, tools: ToolRegistry) => ToolRegistry
   /** What prompts preload and the fence's read roots come from. */
   preload: SkillRuntimeInput | undefined
   /** What the live resource input reads; equal to `preload` outside a refresh. */
@@ -41,68 +36,27 @@ export type SkillState = {
   readonly promptPreloader: ReturnType<typeof createSkillPromptPreloader> | undefined
 }
 
-export function compositionManagedProfile(ctx: AssemblyContext): boolean {
-  return Boolean(
-    ctx.deps.compositionPin ||
-      ctx.profile.composition ||
-      ctx.profile.bundlePresets ||
-      ctx.profile.switchableBundlePresets ||
-      Object.keys(ctx.profile.bundleCatalog ?? {}).length > 0,
-  )
-}
-
 export function createSkillState(ctx: AssemblyContext, proc: ProcessServices): SkillState {
   const { deps, dataDir, workspaceInvocationFor } = ctx
   const { publicationDispatch } = ctx.gates
-  const bundle = compositionManagedProfile(ctx) ? createMainBundleSkills(ctx) : undefined
-  const bundleOnly = bundle?.augment(undefined)
-  const ordinaryOwners = compositionSkillOwners(
-    deps.runtimePluginCatalogue ?? deps.runtimePluginSnapshots ?? [],
-  )
-  let cachedBundleOwners: ReadonlyMap<string, string> | undefined
-  let mergedOwners: ReadonlyMap<string, string> = ordinaryOwners
-  const resolveOwners = (): ReadonlyMap<string, string> => {
-    if (!bundle) return ordinaryOwners
-    const nextBundleOwners = bundle.owners
-    if (cachedBundleOwners !== nextBundleOwners) {
-      cachedBundleOwners = nextBundleOwners
-      mergedOwners = nextBundleOwners.size
-        ? new Map([...ordinaryOwners, ...nextBundleOwners])
-        : ordinaryOwners
-    }
-    return mergedOwners
-  }
+  const owners = compositionSkillOwners(deps.runtimePluginCatalogue ?? deps.runtimePluginSnapshots ?? [])
   const bind = (input: SkillRuntimeInput | undefined) => {
-    if (!input) return bundleOnly
     const scoped = deps.skillContribution
-      ? (input.scopeRuntime?.((owner) => {
+      ? (input?.scopeRuntime?.((owner) => {
           const tree = ctx.live.pluginTree.peek()
           return !!tree && skillRuntimeOwnerMatches(owner, tree.root, (rowId) => tree.tree.fiber(rowId))
         }) ?? input)
       : input
-    const ordinary = compositionSkills(scoped, ctx.profile.composition ?? {}, ordinaryOwners, (key) => {
+    return compositionSkills(scoped, ctx.profile.composition ?? {}, owners, (key) => {
       return key ? ctx.live.kernel.peek()?.get(key)?.roleAuthority?.resources : undefined
     })
-    return bundle ? bundle.augment(ordinary) : ordinary
   }
   const preload = bind(deps.skillResources)
   const usage = createSkillUsage(dataDir, ctx.clock)
-  const preloader = preload
-    ? createSkillPromptPreloader(() => state.preload, workspaceInvocationFor, publicationDispatch, usage.used)
-    : undefined
   const state: SkillState = {
     usage,
     bind,
-    get owners() {
-      return resolveOwners()
-    },
-    ...(bundle
-      ? {
-          hasMainBundleSkills: true as const,
-          scopeTools: (key: string, tools: ToolRegistry) =>
-            state.active === bundleOnly ? bundle.scopeTools(key, tools) : tools,
-        }
-      : {}),
+    owners,
     preload,
     active: preload,
     liveInput: Object.freeze({
@@ -132,13 +86,13 @@ export function createSkillState(ctx: AssemblyContext, proc: ProcessServices): S
         ).runInWorkspace(sessionKey, invoke)
       },
     }),
-    promptPreloader: preloader
-      ? bundle
-        ? (input) =>
-            state.preload === bundleOnly && !bundle.readable(input.sessionKey)
-              ? Promise.resolve(undefined)
-              : preloader(input)
-        : preloader
+    promptPreloader: deps.skillResources
+      ? createSkillPromptPreloader(
+          () => state.preload,
+          workspaceInvocationFor,
+          publicationDispatch,
+          usage.used,
+        )
       : undefined,
   }
   const readContext = { homeDir: deps.homeDir ?? homedir(), agnesHome: dirname(dataDir), dataDir }

@@ -1,6 +1,3 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { TuiApp } from '../src/app.js'
 import { ModelChooser } from '../src/model-chooser.js'
@@ -79,70 +76,5 @@ describe('ModelChooser', () => {
     chooser.cycleModel(1)
     await flush()
     expect(chooser.current).toMatchObject({ id: 'b' })
-  })
-
-  it('locks primary model changes in a fusion session without writing composer memory', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fusion-chooser-lock-'))
-    try {
-      const memory = join(dir, 'composer-selection.json')
-      const setModel = vi.fn(async () => ({ effectiveFromSeq: 1 }))
-      const setNotice = vi.fn()
-      const app = {
-        locale: 'en',
-        composerSelectionPath: memory,
-        showError: vi.fn(),
-        session: {
-          setModel,
-          capabilities: async () => ({
-            preset: 'fusion-x',
-            bundles: [],
-            childModels: [],
-          }),
-          client: {
-            apis: async () => ({
-              profile: {
-                models: [
-                  { route: 'anthropic', id: 'claude-opus-4-6', reasoning: true },
-                  { route: 'openai', id: 'gpt-5-mini' },
-                ],
-              },
-            }),
-          },
-        },
-        statusBar: { setNotice },
-        renderer: { requestRender: vi.fn() },
-      } as unknown as TuiApp
-      const chooser = new ModelChooser(
-        app,
-        () => false,
-        () => false,
-      )
-      chooser.current = { route: 'anthropic', id: 'claude-opus-4-6', thinking: 'high' }
-
-      expect(await chooser.choose({ route: 'openai', model: 'gpt-5-mini' })).toBe(false)
-      expect(setModel).not.toHaveBeenCalled()
-      expect(setNotice.mock.calls[0]?.[0]).toContain('Fusion locks the primary model')
-      expect(existsSync(memory)).toBe(false)
-
-      chooser.cycleModel(1)
-      await flush()
-      expect(setModel).not.toHaveBeenCalled()
-      expect(setNotice.mock.calls[1]?.[0]).toContain('Fusion locks the primary model')
-      expect(chooser.current).toEqual({ route: 'anthropic', id: 'claude-opus-4-6', thinking: 'high' })
-      expect(existsSync(memory)).toBe(false)
-
-      expect(
-        await chooser.choose({ route: 'anthropic', model: 'claude-opus-4-6', thinking: 'high' }, true),
-      ).toBe(true)
-      expect(setModel).toHaveBeenCalledWith({
-        slot: 'primary',
-        route: 'anthropic',
-        model: 'claude-opus-4-6',
-        thinking: 'high',
-      })
-      expect(existsSync(memory)).toBe(false)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
   })
 })

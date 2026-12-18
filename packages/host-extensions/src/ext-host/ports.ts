@@ -16,7 +16,6 @@ import type {
 } from '@agnes/extension-api'
 import type { JsonValue } from '@agnes/protocol'
 import type { ServiceRegistry } from './services.js'
-import type { SessionModelInvocation } from './session-model-control.js'
 
 export type RegMeta = ToolSource
 export type SessionWorkAuthority = { check(): boolean; signal: AbortSignal }
@@ -24,7 +23,6 @@ export type SessionWorkMeta = RegMeta & { autoTitle?: true; authority?: SessionW
 
 /** Internal assembly ports, never exposed directly to an extension factory. */
 export interface KernelPorts {
-  sessionModel?: SessionModelInvocation
   sessionWork?: {
     register(
       registration: import('@agnes/extension-api').SessionWorkRegistration,

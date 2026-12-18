@@ -30,7 +30,6 @@ import {
   useUiText,
 } from '@agnes/web-ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { FUSION_BUNDLE } from './app/fusion-selection.js'
 import { recipePresets } from './session-permission.js'
 
 export type LoopSelection = { id: string; version: string }
@@ -208,9 +207,7 @@ export function LoopPicker() {
     { enabled: published.visible && (open || (!staticAvailable && !published.disabled)) },
   )
   const state = { ...published, loops: namedLoops(published.loops, agents.installed, locale, tr) }
-  const launchable = agents.agents.filter(
-    (agent) => agent.ref !== FUSION_BUNDLE && agents.readyAgents.includes(agent.ref),
-  )
+  const launchable = agents.agents.filter((agent) => agents.readyAgents.includes(agent.ref))
   // The recipes a draft may choose. The default one is the 「Default」 entry, never listed twice.
   const choices = recipes.filter((entry) => entry.id !== state.inheritedPreset)
   const presetValue = state.preset === state.inheritedPreset ? '' : (state.preset ?? '')

@@ -1,7 +1,6 @@
 import { HostError } from '@agnes/host-common/errors'
 import type { Permission } from '@agnes/host-common/presets/permission'
 import { type ResolvedPreset, resolvePreset } from '@agnes/host-common/presets/resolve'
-import { isSessionSwitchableBundle } from '@agnes/host-common/profile/composition'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { normalizeSandboxStaticConfig, sandboxStaticConfigHash } from '@agnes/host-common/workspace-policy'
 import { payloadOnlyRoutes } from '@agnes/host-infrastructure/admin-session-selection'
@@ -33,30 +32,7 @@ export function validatePresetSwitch(
     ...(carry ? { carry } : {}),
   })
   checkPresetHardRequirements(profile, a, resolved, name)
-  if (Object.hasOwn(profile.switchableBundlePresets ?? {}, name)) {
-    const catalog = profile.bundleCatalog ?? {}
-    const bundles = Array.isArray(resolved.doc.bundles) ? resolved.doc.bundles : []
-    if (
-      !bundles.length ||
-      !bundles.every(
-        (id) =>
-          typeof id === 'string' &&
-          (profile.bundles?.includes(id) ||
-            profile.adminBundles?.includes(id) ||
-            profile.sessionComposition?.bundles?.includes(id) ||
-            (!!catalog[id] && isSessionSwitchableBundle(catalog[id], catalog, profile.packages))),
-      )
-    )
-      throw new HostError(
-        'E_PRESET_UNSUPPORTED',
-        `preset ${name} requires a bundle package that is not active in this session generation`,
-        { detail: { source: name, capability: 'bundle', reason: 'preset-bundle-unavailable' } },
-      )
-  }
-  return {
-    ...resolved,
-    view: pinPresetRoutes(resolved.view, materializeRoutes(resolved.view, profile, a.modelAdapterCatalog())),
-  }
+  return resolved
 }
 
 /**
@@ -102,7 +78,7 @@ export function assertSandboxUnchanged(
  */
 export function validateModelSwitch(
   profile: ResolvedProfile,
-  a: Pick<Assembled, 'preconfiguredRoutes' | 'provider' | 'modelAdapterCatalog'>,
+  a: Assembled,
   sel: {
     slot: string
     route: string
@@ -175,45 +151,20 @@ export async function replaySwitchesOnOpen(
   profile: ResolvedProfile,
   a: Assembled,
 ): Promise<void> {
-  const [startRow] = await session.scan({ type: 'session/start', order: 'desc', limit: 1 })
-  const afterStartSeq = startRow?.seq
-  const presetRows = await session.scan({
-    type: 'x/core/preset-switch',
-    order: 'desc',
-    limit: 1,
-    ...(afterStartSeq === undefined ? {} : { fromSeq: afterStartSeq + 1 }),
-  })
-  const lastPresetRow =
-    presetRows[0] && (afterStartSeq === undefined || presetRows[0].seq > afterStartSeq)
-      ? presetRows[0]
-      : undefined
+  const presetRows = await session.scan({ type: 'x/core/preset-switch', order: 'desc', limit: 1 })
+  const lastPresetRow = presetRows[0]
   const lastPreset = lastPresetRow?.data as { to: string } | undefined
   const lastPresetSeq = lastPresetRow?.seq
-  const startData = startRow?.data as { preset?: unknown; modelSettings?: unknown } | undefined
-  const startPreset = startData?.preset
-  const targetPreset =
-    lastPreset?.to ??
-    (typeof startPreset === 'string' && startPreset !== session.preset.name ? startPreset : undefined)
-  const latestPerSlot = await latestModelSwitchPerSlot(session, afterStartSeq)
+  const latestPerSlot = await latestModelSwitchPerSlot(session)
   // Finish scanning before updating the recovered view.
   // Names can agree while session/start has restored older model settings. A later preset always
   // supersedes that initial snapshot, even after switching away and back to the original name.
-  if (targetPreset) {
-    const resolved = validatePresetSwitch(profile, a, targetPreset, session.preset.permission)
-    const view =
-      !lastPreset && Array.isArray(startData?.modelSettings) && startData.modelSettings.length > 0
-        ? {
-            ...resolved.view,
-            model: {
-              ...resolved.view.model,
-              route: { ...session.preset.model.route },
-              id: { ...session.preset.model.id },
-              thinking: { ...session.preset.model.thinking },
-              contextWindow: { ...session.preset.model.contextWindow },
-            },
-          }
-        : resolved.view
-    applyPresetInMemory(session, view)
+  if (lastPreset) {
+    const resolved = validatePresetSwitch(profile, a, lastPreset.to, session.preset.permission)
+    applyPresetInMemory(
+      session,
+      pinPresetRoutes(resolved.view, materializeRoutes(resolved.view, profile, a.modelAdapterCatalog())),
+    )
   }
   // Latest switch per slot across the whole ledger, not a 200-row window: a busy slot must not
   // push a quiet slot's last switch out of the restore set. Model rows at or before the last
@@ -236,28 +187,23 @@ export async function replaySwitchesOnOpen(
 
 async function latestModelSwitchPerSlot(
   session: HostSession,
-  afterSeq?: number,
 ): Promise<Map<string, { seq: number; to: ModelTo }>> {
   const latestPerSlot = new Map<string, { seq: number; to: ModelTo }>()
-  const fromSeq = afterSeq !== undefined ? afterSeq + 1 : undefined
   let toSeq: number | undefined
   for (;;) {
-    if (fromSeq !== undefined && toSeq !== undefined && toSeq < fromSeq) break
     const page = await session.scan({
       type: 'x/core/model-switch',
       order: 'desc',
       limit: MODEL_SWITCH_PAGE,
-      ...(fromSeq === undefined ? {} : { fromSeq }),
       ...(toSeq === undefined ? {} : { toSeq }),
     })
     for (const row of page) {
-      if (afterSeq !== undefined && row.seq <= afterSeq) continue
       const d = row.data as { slot: string; to: ModelTo }
       if (!latestPerSlot.has(d.slot)) latestPerSlot.set(d.slot, { seq: row.seq, to: d.to })
     }
     if (page.length < MODEL_SWITCH_PAGE) break
     const oldest = page[page.length - 1]
-    if (!oldest || oldest.seq <= (fromSeq ?? 1)) break
+    if (!oldest || oldest.seq <= 1) break
     toSeq = oldest.seq - 1
   }
   return latestPerSlot

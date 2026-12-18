@@ -9,7 +9,6 @@ export const RISK_DIRECTORIES = [
   'packages/core/src/execution/turn',
   'packages/host/src/runtime/generation',
   'packages/daemon/src/supervisor',
-  'packages/fusion-x/src',
   'packages/superagent/src',
   'packages/superagent-ui/src',
 ] as const

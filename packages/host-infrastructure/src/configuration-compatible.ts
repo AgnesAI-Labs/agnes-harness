@@ -12,7 +12,7 @@ import { ConfigurationError } from './configuration-error.js'
 import {
   applyModelConfiguration,
   type CatalogueFacts,
-  normalizeConfigModelFields,
+  normalizeConfigModel,
   revalidateDefaults,
 } from './configuration-models.js'
 import { isPayloadOnlyEntry } from './configuration-payload-only.js'
@@ -93,17 +93,9 @@ function requireAddress(entry: CompatibleEntry, baseUrl: string): void {
     throw new ConfigurationError('CONFIG_INVALID_INPUT', undefined, undefined, 'baseUrl')
 }
 
-/** Only standard Chat Completions efforts may be adopted without explicit configuration. */
-function standardThinkingMap(map: ConfigModel['thinkingLevelMap']): ConfigModel['thinkingLevelMap'] {
-  if (!map) return
-  const entries = Object.entries(map)
-  if (entries.some(([level]) => level !== 'off') && entries.every(([level, effort]) => level === effort))
-    return map
-}
-
 /**
- * The editor may set effort overrides. Legacy callers may echo an unchanged override from the same
- * connection or echo standard catalogue capability fields, which are replaced on save.
+ * Accept effort mappings from the editor. Older clients can echo a previously saved
+ * mapping on the same connection, but cannot create or change one.
  */
 function compatibleModels(
   entry: CompatibleEntry,
@@ -129,17 +121,15 @@ function compatibleModels(
       selection.defaultSettings !== undefined
         ? { ...row, defaultSettings: selection.defaultSettings }
         : row
-    const model = normalizeConfigModelFields(candidate)
+    const model = normalizeConfigModel(candidate)
     if (
       model === undefined ||
-      model.audioRole !== undefined ||
+      model.reasoning !== undefined ||
+      model.thinkingLevelMap !== undefined ||
       (model.thinkingEfforts !== undefined &&
         !selection?.modelSelection &&
         !isDeepStrictEqual(model.thinkingEfforts, efforts.get(model.id))) ||
-      ((model.reasoning !== undefined || model.thinkingLevelMap !== undefined) &&
-        (selection?.modelSelection ||
-          model.reasoning !== true ||
-          !standardThinkingMap(model.thinkingLevelMap)))
+      model.audioRole !== undefined
     )
       throw new ConfigurationError('CONFIG_INVALID_INPUT')
     if (!chatModelAllowed(model.id)) throw new ConfigurationError('CONFIG_CHAT_MODEL_REQUIRED')
@@ -176,8 +166,7 @@ async function testCompatibleAccount(
     preview?: boolean
     baseUrl: string
     apiKey: string | undefined
-    saved?: ConfigModel[] | undefined
-    saving?: boolean
+    saved?: readonly ConfigModel[] | undefined
   },
   deps: {
     chatModelAllowed: (id: string) => boolean
@@ -189,14 +178,7 @@ async function testCompatibleAccount(
   const { entry, baseUrl, apiKey } = args
   requireAddress(entry, baseUrl)
   const listing = await deps.list(entry.api, baseUrl, apiKey)
-  if ('failure' in listing) {
-    const { reason, status } = listing.failure
-    const unavailable =
-      reason === 'network' || reason === 'timeout' || (reason === 'http' && status !== 401 && status !== 403)
-    // A manual save can proceed without /models. Only use facts saved for this same connection.
-    const models = args.saving && unavailable ? (args.saved ?? []) : []
-    return { models, verified: false, catalogueError: listing.failure }
-  }
+  if ('failure' in listing) return { models: [], verified: false, catalogueError: listing.failure }
   const savedModels = new Map(args.saved?.map((model) => [model.id, model]))
   const ids = listing.ids.filter(deps.chatModelAllowed)
   const contexts = new Map(Object.entries(listing.contextWindows ?? {}))
@@ -213,21 +195,17 @@ async function testCompatibleAccount(
       const input = savedModel?.inputUserOverride
         ? savedModel.input
         : (inputs.get(id) ?? catalog.get(id)?.input ?? deps.knownModel(id)?.input)
-      const {
-        input: _oldInput,
-        reasoning: _oldReasoning,
-        thinkingLevelMap: _oldMap,
-        ...base
-      } = savedModel ?? declared(id, deps.knownModel)
-      const maps = listing.thinkingLevelMaps
-      const mapping = maps && Object.hasOwn(maps, id) ? maps[id] : undefined
-      const thinkingLevelMap = args.preview ? mapping : standardThinkingMap(mapping)
+      const { input: _oldInput, ...base } = savedModel ?? declared(id, deps.knownModel)
+      const mapping =
+        listing.thinkingLevelMaps && Object.hasOwn(listing.thinkingLevelMaps, id)
+          ? listing.thinkingLevelMaps[id]
+          : undefined
       const ceiling = base.limitsUserOverride ? base : undefined
       return revalidateDefaults(
         {
           ...structuredClone(base),
-          ...(thinkingLevelMap && base.thinkingEfforts === undefined
-            ? { reasoning: true, thinkingLevelMap }
+          ...(args.preview && mapping && base.thinkingEfforts === undefined
+            ? { reasoning: true, thinkingLevelMap: mapping }
             : {}),
           ...(contextWindow === undefined
             ? {}
@@ -249,57 +227,32 @@ async function testCompatibleAccount(
   }
 }
 
-/** Reconcile returning catalogue echoes without replacing user choices or hand-entered IDs. */
-export async function reconcileDeclaredModels(
+/** A returning draft may contain an older echo. Verify those input declarations on save;
+ * a hand-declared id absent from the listing still belongs to the account. */
+export async function reconcileDeclaredInputs(
   models: ConfigModel[],
   reset: ReadonlySet<string>,
   refresh: () => Promise<ConfigTestResult>,
 ): Promise<ConfigModel[]> {
   const fresh = await refresh()
   const offered = new Map(fresh.models.map((model) => [model.id, model]))
-  const excluded = new Set(fresh.excludedModelIds)
   return models
-    .filter((m) => !excluded.has(m.id))
+    .filter((m) => !fresh.excludedModelIds?.includes(m.id))
     .map((model) => {
-      const { reasoning: _echo, thinkingLevelMap: oldMap, ...fields } = model
-      const next: ConfigModel = fields
-      const listed = offered.get(model.id)
-      const thinkingLevelMap =
-        model.thinkingEfforts === undefined && listed?.reasoning === true
-          ? standardThinkingMap(listed.thinkingLevelMap)
-          : undefined
-      if (thinkingLevelMap) {
-        next.reasoning = true
-        next.thinkingLevelMap = thinkingLevelMap
-      }
-      const defaults = next.defaultSettings
-      if (
-        defaults?.thinking !== undefined &&
-        model.thinkingEfforts === undefined &&
-        oldMap &&
-        Object.hasOwn(oldMap, defaults.thinking) &&
-        (!thinkingLevelMap || !Object.hasOwn(thinkingLevelMap, defaults.thinking))
-      ) {
-        // A stale draft may echo a now unavailable default. Keep its independent context budget;
-        // an explicitly requested default is still checked against the fresh model by the caller.
-        if (defaults.contextWindow !== undefined)
-          next.defaultSettings = { contextWindow: defaults.contextWindow }
-        else delete next.defaultSettings
-      }
-      if (!model.inputUserOverride && (model.input || reset.has(model.id))) {
-        const input = fresh.verified ? listed?.input : (['text'] as const)
-        if (input) next.input = [...input]
-        else delete next.input
-        delete next.inputUserOverride
-      }
-      return next
+      if (model.inputUserOverride || (!model.input && !reset.has(model.id))) return model
+      const { input: _echo, inputUserOverride: _flag, ...rest } = model
+      const input = fresh.verified ? offered.get(model.id)?.input : ['text' as const]
+      return { ...rest, ...(input ? { input: [...input] } : {}) }
     })
 }
 
 /**
- * Probed standard efforts use the standard chat field and native replay of signed reasoning,
- * without changing the system role or adding history placeholders. Without probed efforts,
- * preserve the original defaults, known-model replay rules and explicit user overrides.
+ * A declared model as a chat record: declared input or text fallback, native tool calls. A model the known-model table
+ * describes replays its reasoning signature and takes the table's limits unless the
+ * person gave their own; any other model has the default capacity and drops reasoning. Without an explicit mapping, reasoning
+ * stays false because with
+ * `reasoning: true` pi-ai would send thinking as disabled on DeepSeek's API and switch the system
+ * prompt to the `developer` role on unknown gateways. Replay needs neither.
  */
 function compatibleModelRecord(
   account: Readonly<{ route: string; baseUrl: string }>,
@@ -308,35 +261,20 @@ function compatibleModelRecord(
   knownModel: KnownModels,
 ): ModelRecord {
   const known = knownModel(model.id)
-  const thinkingLevelMap =
-    model.thinkingEfforts === undefined && model.reasoning === true
-      ? standardThinkingMap(model.thinkingLevelMap)
-      : undefined
   const record: ModelRecord = {
     id: model.id,
     name: model.name,
     api,
     route: account.route,
     baseUrl: account.baseUrl,
-    reasoning: thinkingLevelMap !== undefined,
-    ...(thinkingLevelMap
-      ? {
-          thinkingLevelMap,
-          compat: {
-            supportsDeveloperRole: false,
-            supportsReasoningEffort: true,
-            thinkingFormat: 'openai',
-            requiresReasoningContentOnAssistantMessages: false,
-          },
-        }
-      : {}),
+    reasoning: false,
     input: [...(known?.input ?? ['text'])],
     ...(model.cost ? {} : { pricingUnknown: true as const }),
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: model.contextWindow ?? known?.contextWindow ?? CONTEXT_WINDOW,
     maxTokens: model.maxTokens ?? known?.maxTokens ?? MAX_TOKENS,
     toolCallFormats: ['native'],
-    thinkingReplay: thinkingLevelMap ? 'native' : (known?.thinkingReplay ?? 'drop'),
+    thinkingReplay: known?.thinkingReplay ?? 'drop',
     contract_id: null,
   }
   return applyModelConfiguration(record, model)

@@ -1,13 +1,6 @@
-import {
-  childAgentAllowlist,
-  childAgentRefusal,
-  isExactChildModelPolicy,
-} from '@agnes/core-child-control/child/allowlist'
 import type { PresetView } from '@agnes/core-common/step/preset'
 import { CoreError } from '@agnes/core-common/types'
 import type { ModelRecord, Provider } from '@agnes/protocol'
-import type { SessionImpl } from '../step/session.js'
-import { IN_PROCESS_CHILD_PROVIDER_ID } from './provider.js'
 
 /** Why the Host keeps a usable-looking model from child agents: its route has no credentials. */
 export type ChildModelExclusion = 'no-credential'
@@ -32,55 +25,13 @@ export function setChildModelScope(provider: Provider, scope: ChildModelScope | 
 }
 
 /** The provider's models as a child agent may choose among them. */
-function childModels(provider: Provider): ModelRecord[] {
+export function childModels(provider: Provider): ModelRecord[] {
   const scope = scopes.get(provider)
   const models = provider.models()
   return scope ? models.filter((model) => scope(model) === true) : models
 }
 
 type Target = { route: string; model: string }
-
-/** List the exact routes the parent can admit, not a same-named alias on another route. */
-export function sessionChildModels(
-  parent: SessionImpl,
-): readonly { id: string; route: string; selector: string }[] {
-  const policy = childAgentAllowlist(parent.key, parent)
-  if (policy?.providers && !policy.providers.includes(IN_PROCESS_CHILD_PROVIDER_ID)) return []
-  const allowed = policy?.models
-  const exactPolicy = isExactChildModelPolicy(parent.key, parent)
-  return childModels(parent.d.provider).flatMap(({ id, route }) => {
-    const selector = `${route}/${id}`
-    return !allowed ||
-      allowed.includes(selector) ||
-      ((!exactPolicy || !id.includes('/')) && allowed.includes(id))
-      ? [{ id, route, selector }]
-      : []
-  })
-}
-
-/** A named route in the effective policy is exact; unqualified model names keep their old meaning. */
-export function sessionChildTarget(
-  parent: SessionImpl,
-  selector: string | undefined,
-  mode: 'new' | 'existing' | 'recovering' = 'new',
-): Target | undefined {
-  const policy = childAgentAllowlist(parent.key, parent)
-  const refusal = childAgentRefusal(policy, {
-    providerId: IN_PROCESS_CHILD_PROVIDER_ID,
-    ...(selector === undefined ? {} : { model: selector }),
-  })
-  if (refusal) throw new CoreError(refusal.code, refusal.message, refusal.detail)
-  if (selector === undefined) return undefined
-  const exact =
-    policy?.models !== undefined && isExactChildModelPolicy(parent.key, parent) && selector.indexOf('/') > 0
-  // An existing ordinary child keeps the legacy path; a constrained deferred open cannot inherit
-  // or silently substitute the parent's primary when it was asked for a specific account.
-  if (mode === 'existing' && !exact) return undefined
-  if (mode !== 'recovering') return requireChildModel(parent.d.provider, parent.preset, selector, exact)
-  const resolved = resolve(parent.d.provider, parent.preset, selector, exact)
-  if (!resolved || !('target' in resolved)) throw new CoreError('E_UNSUPPORTED', 'Child model is unavailable')
-  return resolved.target
-}
 
 /** What excluding a model for this reason means, as the refusal says it of the route. */
 const EXCLUSION_TEXT: Record<ChildModelExclusion, string> = { 'no-credential': 'has no credentials' }
@@ -95,7 +46,6 @@ function resolve(
   provider: Provider,
   preset: PresetView,
   selector: string,
-  exact: boolean,
 ): { target: Target } | { excluded: Target & { reason: ChildModelExclusion } } | undefined {
   const scope = scopes.get(provider)
   const verdict = (target: Target) => scope?.({ route: target.route, id: target.model }) ?? true
@@ -103,15 +53,6 @@ function resolve(
   try {
     all = provider.models()
   } catch {
-    return undefined
-  }
-  if (exact) {
-    // A qualified policy or a saved target names the account, not a naked id containing a slash.
-    const target = qualified(all, selector)
-    if (!target) return undefined
-    const allowed = verdict(target)
-    if (allowed === true) return { target }
-    if (typeof allowed === 'string') return { excluded: { ...target, reason: allowed } }
     return undefined
   }
   const found = pick(scope ? all.filter((model) => scope(model) === true) : all, preset, selector)
@@ -129,17 +70,22 @@ function resolve(
   return undefined
 }
 
+/** The route and model the argument names. A model the Host excluded resolves to nothing. */
+export function resolveChildModel(
+  provider: Provider,
+  preset: PresetView,
+  selector: string,
+): Target | undefined {
+  const resolved = resolve(provider, preset, selector)
+  return resolved && 'target' in resolved ? resolved.target : undefined
+}
+
 /**
  * The route and model the argument names, or the refusal: `E_MODEL_UNKNOWN`, which repeats the
  * Host's reason when the argument names a model it excluded with one.
  */
-export function requireChildModel(
-  provider: Provider,
-  preset: PresetView,
-  selector: string,
-  exact = false,
-): Target {
-  const resolved = resolve(provider, preset, selector, exact)
+export function requireChildModel(provider: Provider, preset: PresetView, selector: string): Target {
+  const resolved = resolve(provider, preset, selector)
   if (resolved && 'target' in resolved) return resolved.target
   if (!resolved)
     throw new CoreError('E_MODEL_UNKNOWN', `default child factory cannot resolve model ${selector}`, {
@@ -174,10 +120,6 @@ function pick(
   if (current) return { route: current.route, model: current.id }
   const only = byId.length === 1 ? byId[0] : undefined
   if (only) return { route: only.route, model: only.id }
-  return qualified(models, selector)
-}
-
-function qualified(models: readonly ModelRecord[], selector: string): Target | undefined {
   const slash = selector.indexOf('/')
   if (slash > 0) {
     const route = selector.slice(0, slash)

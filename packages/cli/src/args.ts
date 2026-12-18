@@ -2,7 +2,7 @@ import { parseAgentRef, parseLoopSpecifier } from '@agnes/protocol/command-line'
 import { UsageError } from './errors.js'
 import { HOST_LIFETIME_FLAGS, refuseFlagConflicts } from './flag-conflicts.js'
 import { parseModel } from './model-flag.js'
-import { resolveSessionComposition, resolveSessionSelector, takeNewSessionFlags } from './new-session-args.js'
+import { resolveSessionSelector, takeNewSessionFlags } from './new-session-args.js'
 import { canBeFlag, unknownFlagMessage } from './suggest.js'
 import { readToolFlag } from './tool-filter.js'
 import { TURN_CAP_FLAGS } from './turn-caps.js'
@@ -276,15 +276,23 @@ export function parseArgs(argv: string[]): ParsedArgs {
       write(BOOL_FLAGS[a] as keyof ParsedArgs, true)
       continue
     }
-    if (canBeFlag(a) && !(p.print && !a.startsWith('--') && !/^-[A-Za-z]$/.test(a) && argv[i - 1] === '-p'))
+    if (canBeFlag(a) && !(p.print && !a.startsWith('--') && !/^-[A-Za-z]$/.test(a) && argv[i - 1] === '-p')) {
       throw new UsageError(unknownFlagMessage(a, [...Object.keys(VALUE_FLAGS), ...Object.keys(BOOL_FLAGS)]))
+    }
     p.positional.push(a)
   }
   // Both printing modes select the one-shot form. Only acp does not, because it is a third form
   // rather than a way of printing, and resolveMode reads it as such.
   if (p.mode === 'json' || p.mode === 'stream-json' || p.mode === 'text') p.print = true
   if (sessionSelector !== undefined) resolveSessionSelector(p, sessionSelector)
-  resolveSessionComposition(p)
+  if (p.agent && (p.loop || p.preset || p.permission))
+    throw new UsageError('--agent cannot be combined with --loop, --preset or --permission')
+  if (p.agent && (p.continue || p.resume !== undefined || p.command === 'resume' || p.key !== undefined))
+    throw new UsageError('--agent selects a new session')
+  if (p.loop && (p.continue || p.resume !== undefined || p.command === 'resume'))
+    throw new UsageError('--loop selects a new session; resumed sessions keep their pinned loop')
+  if (p.newSession && (p.continue || p.resume !== undefined || p.command === 'resume'))
+    throw new UsageError('--new cannot be combined with --continue or --resume')
   refuseFlagConflicts(p)
   return p
 }

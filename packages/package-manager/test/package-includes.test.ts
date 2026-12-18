@@ -31,13 +31,6 @@ it('counts only what the package data states and names the rest by kind', () => 
     }),
   ).toEqual({ provides: ['tool', 'mcp', 'skills', 'ui'], counts: { tools: 2, skills: 1, ui: 1 } })
 
-  expect(
-    summarizePackageIncludes({
-      plugins: [],
-      bundles: { triage: { mainSkills: ['routing'] }, review: { mainSkills: ['routing', 'audit'] } },
-    }),
-  ).toEqual({ provides: ['skills', 'bundle'], counts: { skills: 2, bundles: 2 } })
-
   // Nothing declared and nothing provable: no summary at all rather than an empty one.
   expect(summarizePackageIncludes({ plugins: [plugin()] })).toBeUndefined()
 })

@@ -120,8 +120,6 @@ Computer Use：`status`、`install [--upgrade]`、`restart`、`operation [ID]`�
 
 ## 按智能体创建会话
 
-`node agnes.mjs --agent '@acme/kit#review' -p '检查这个工作区'` 通过后端解析该 Bundle 自己声明的 `launch`，选择精确的 Loop、会话 Bundle 和必填 preset。`--agent` 不能与 `--loop`、`--preset`、`--bundle`、`--permission` 或恢复选项组合。只有 Loop 的插件仍可使用 `--loop id@version`。
-
-新建会话时可重复传入 `--bundle 包名#ID`，每个会话 Bundle 指定一次。`--preset fusion-x` 自动包含 `@agnes/fusion-x#fusion-x`。恢复会话时沿用已锁定的组合。该会话选项不同于 `agh run --bundle ID_OR_PATH`，后者选择无界面运行环境。
+`node agnes.mjs --agent '@acme/kit#review' -p '检查这个工作区'` 通过后端解析该 Bundle 自己声明的 `launch`，选择精确的 Loop、会话 Bundle 和必填 preset。`--agent` 不能与 `--loop`、`--preset`、`--permission` 或恢复选项组合。只有 Loop 的插件仍可使用 `--loop id@version`。
 
 目标必须已信任、已启用且可启动；引用、依赖或严格模型/权限准入失败会拒绝创建，不会退回普通会话。草稿提示词不会自动发送。

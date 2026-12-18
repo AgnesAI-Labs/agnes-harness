@@ -2,7 +2,7 @@ import { closestNames } from '@agnes/protocol/command-line'
 import type { ParsedArgs } from './types.js'
 
 // Flags the parser reads by hand ahead of its tables, so a suggestion can still name them.
-const HAND_PARSED = ['--agent', '--loop', '--model', '--bundle', '--include', '--skip']
+const HAND_PARSED = ['--agent', '--loop', '--model', '--include', '--skip']
 
 /**
  * Whether a dash-leading argument can be a flag at all. Every flag is one token: one or two dashes,

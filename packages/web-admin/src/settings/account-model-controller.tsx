@@ -104,14 +104,14 @@ export function createAccountModels(ctx: {
   const readSettings = () => form.readModelSettings(chosen())
   function renderSettings() {
     if (active()) return
-    const model = chosen()
-    if (ctx.visible()) inputs.render(model, ctx.disabled())
-    const settings = ctx.compatible()
-      ? compatible.settings(ui.models.value)
-      : (drafts.get(key(ui.models.value)) ??
+    if (ctx.visible()) inputs.render(chosen(), ctx.disabled())
+    form.renderModelSettings(
+      chosen(),
+      drafts.get(key(ui.models.value)) ??
         ctx.account()?.models.find((entry) => entry.id === ui.models.value)?.defaultSettings ??
-        model?.defaultSettings)
-    form.renderModelSettings(model, settings ?? {})
+        chosen()?.defaultSettings ??
+        {},
+    )
   }
   function render(models: readonly ConfigModel[] = result()?.models ?? [], current = ui.models.value) {
     setSettingsSelectOptions(ui.models, [
@@ -285,11 +285,9 @@ export function createAccountModels(ctx: {
       inputs.reset()
     },
     remember() {
-      if (active()) return
-      if (ctx.compatible()) compatible.setSettings(ui.models.value, readSettings())
-      else drafts.set(key(ui.models.value), readSettings())
+      if (!active()) drafts.set(key(ui.models.value), readSettings())
     },
-    legacyModels: () => inputs.models(compatible.models()).map(legacyDeclaration),
+    legacyModels: () => inputs.models(compatible.models((id) => drafts.get(key(id)))).map(legacyDeclaration),
     signature: () =>
       active() ? JSON.stringify([selection, adding, membership()?.removedModelIds]) : inputs.signature(),
     snapshot: () => (active() ? snapshot() : undefined),

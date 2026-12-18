@@ -90,7 +90,7 @@
           "properties": {
             "name": {
               "type": "string",
-              "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-zA-Z0-9]*)*$",
+              "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$",
               "maxLength": 128
             },
             "kind": {
@@ -172,7 +172,7 @@
           "properties": {
             "name": {
               "type": "string",
-              "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-zA-Z0-9]*)*$",
+              "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$",
               "maxLength": 128
             },
             "kind": {
@@ -507,7 +507,7 @@
         },
         "service": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-zA-Z0-9]*)*$",
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$",
           "maxLength": 128
         },
         "input": {
@@ -544,7 +544,7 @@
         },
         "service": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-zA-Z0-9]*)*$",
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$",
           "maxLength": 128
         },
         "operationId": {

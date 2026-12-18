@@ -20,7 +20,6 @@ import { createBrowserClientRoster } from './app/client-roster.js'
 import { type ApplySessionControls, createCommandController } from './app/command-controller.js'
 import { createComposerController } from './app/composer-controller.js'
 import { bindConnectionEvents } from './app/connection-events.js'
-import { ensureRuntimeCatalog, FusionComposer } from './app/fusion-composer.js'
 import {
   broadcast,
   onBroadcast,
@@ -176,7 +175,6 @@ export interface AppSessionContext {
   controlsHistory: typeof controlsHistory
   conversationRuntime: typeof conversationRuntime
   readonly submissions: SubmissionOwner
-  readonly fusion: FusionComposer
   readonly sessionActivity: SessionActivityView
   readonly sessionBinding: Pick<SessionBindingOwner, 'capture' | 'isCurrent' | 'targetId'>
   readonly current: Session | undefined
@@ -260,11 +258,9 @@ export interface AppSessionContext {
 const sessionBinding = new SessionBindingOwner()
 const submissions = new SubmissionOwner(sessionBinding)
 const sessionActivity = new SessionActivityView()
-const fusion = new FusionComposer({ persist: true })
 let runtimePlatform: string | undefined
 const appSessionContext: AppSessionContext = {
   sessionActivity,
-  fusion,
   invalidateSessionRuntime: (id) => sessionActions.invalidateRuntime(id),
   sessionBinding,
   submissions,
@@ -310,7 +306,9 @@ const appSessionContext: AppSessionContext = {
   get composerDraftKey() {
     return composerDrafts.key
   },
-  selectComposerDraft,
+  get selectComposerDraft() {
+    return selectComposerDraft
+  },
   get composerRuntime() {
     return composerRuntime
   },
@@ -350,7 +348,9 @@ const appSessionContext: AppSessionContext = {
   set draftLoop(value: typeof draftLoop) {
     draftLoop = value
   },
-  draftLoopAvailable,
+  get draftLoopAvailable() {
+    return draftLoopAvailable
+  },
   get draftLoopEdited() {
     return draftLoopEdited
   },
@@ -516,8 +516,12 @@ const appSessionContext: AppSessionContext = {
   get readSessionControls() {
     return readSessionControls
   },
-  render,
-  renderControls,
+  get render() {
+    return render
+  },
+  get renderControls() {
+    return renderControls
+  },
   get renderNewSessionControls() {
     return workspaceController.renderControls
   },
@@ -545,11 +549,10 @@ const appSessionContext: AppSessionContext = {
   set runtimeModels(value: typeof runtimeModels) {
     runtimeModels = value
   },
-  draftSessionRequest,
-  selectedModelAvailable: () =>
-    draftingNew && fusion.active
-      ? !!fusion.planner
-      : modelCatalogSource.available(runtimeModels, knownSessionModel),
+  get draftSessionRequest() {
+    return draftSessionRequest
+  },
+  selectedModelAvailable: () => modelCatalogSource.available(runtimeModels, knownSessionModel),
   get selectedWorkspace() {
     return selectedWorkspace
   },
@@ -1109,8 +1112,8 @@ function syncDraftPermission(): void {
   permissionMode = draftPermissionMode(draftPermissionInput())
 }
 async function refreshSessionCatalog(): Promise<void> {
-  if (firstRun.active || homeNavigation.getSnapshot() || !pageVisible()) return
-  if (!draftingNew) return ensureRuntimeCatalog(appSessionContext, loadRuntimeCatalog)
+  // Only the new-session composer consumes these admin catalogs.
+  if (!draftingNew || homeNavigation.getSnapshot() || !pageVisible()) return
   const generation = ++sessionCatalogGeneration
   loopCatalogPending = !newSessionCatalog
   renderControls()
@@ -1740,9 +1743,8 @@ async function beginNewDraft(
   readOnlyController.clear()
   clearSessionRecovery()
   const { binding: epoch, previous } = sessionBinding.begin()
-  if (previous.session && knownSessionModel && !fusion.isLocked(previous.session.id, sessionRows))
-    rememberWebComposer({ model: knownSessionModel })
   references.clear()
+  if (previous.session && knownSessionModel) rememberWebComposer({ model: knownSessionModel })
   const stop = previous.stop
   moduleSessionId = undefined
   clientModules.session.setSession(undefined)
@@ -1762,7 +1764,6 @@ async function beginNewDraft(
   permissionRefreshPending = false
   initialPermissionPending = undefined
   initialModelPending = undefined
-  modelChangePending = false
   liveApproval?.finish({ unanswered: 'detached' })
   liveApproval = undefined
   renderer.reset()
@@ -1993,9 +1994,6 @@ async function selectModelSettings(settings: ModelSettings): Promise<boolean> {
   return selectModel(knownSessionModel, settings)
 }
 async function selectModel(option: ModelPickerOption, settings?: ModelSettings): Promise<boolean> {
-  if (sessionPending || modelChangePending || auxiliaryModelPending) return false
-  const fusionExit = await fusion.exitForModel(appSessionContext, option, settings, renderControls)
-  if (fusionExit !== 'continue') return fusionExit === 'handled'
   const sameModel = knownSessionModel?.route === option.route && knownSessionModel.id === option.id
   const selected: KnownSessionModel =
     settings === undefined
@@ -2008,6 +2006,7 @@ async function selectModel(option: ModelPickerOption, settings?: ModelSettings):
           settings: { ...settings },
         }
   const session = sessionBinding.session
+  if (sessionPending || modelChangePending || auxiliaryModelPending) return false
   if (!session && draftingNew) {
     draftModelExplicit = true
     if (settings !== undefined) draftModelSettingsEdited = true
@@ -2267,7 +2266,6 @@ const stopOpenSession = onBroadcast('agnes:open-session', (event) => {
 })
 onPageHide(() => {
   stopOpenSession()
-  fusion.dispose()
   notice.clearErrors()
   readOnlyController.clear()
   sidebarPages.reset()
@@ -2326,7 +2324,6 @@ const startup = backendFrameStartup(async () => {
     () => ({ status: 'fulfilled' as const }),
     (reason: unknown) => ({ status: 'rejected' as const, reason }),
   )
-  if (!runtimeCatalog && !needsFirstRun(snapshot) && !firstRun.active) void refreshSessionCatalog()
   const [workspaces, sessions] = await readPreparationLists(client.workspace, list)
   if (workspaces.status === 'fulfilled') {
     workspaceController.apply(workspaces.value)

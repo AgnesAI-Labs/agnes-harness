@@ -32,7 +32,6 @@
         "@agnes/distribution",
         "@agnes/error-sanitization",
         "@agnes/extension-api",
-        "@agnes/fusion-x",
         "@agnes/git-worktree-contract",
         "@agnes/history-index",
         "@agnes/host",

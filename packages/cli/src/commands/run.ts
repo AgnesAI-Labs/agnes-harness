@@ -132,27 +132,17 @@ function writeLine(stream: NodeJS.WritableStream, value: unknown): Promise<void>
     stream.write(`${JSON.stringify(value)}\n`, (error?: Error | null) => (error ? reject(error) : resolve()))
   })
 }
-/** Session-scoped composition rides on creation; an append is verified before the run sends input. */
-function sessionClient(
-  client: Booted['client'],
-  append: string | undefined,
-  bundles: readonly string[] | undefined,
-): Parameters<typeof runHeadless>[0] {
-  if (append === undefined && bundles === undefined) return client
+/** Every fresh session proves the daemon applied the appended prompt before the run sends its input. */
+function verifyingClient(client: Booted['client'], append: string): Parameters<typeof runHeadless>[0] {
   return {
-    approval: client.approval,
     createSession: async (options) => {
-      const session = await client.createSession({
-        ...options,
-        ...(bundles !== undefined ? { bundles } : {}),
-      })
-      if (append !== undefined)
-        try {
-          await verifyAppendApplied(client, session.id, append)
-        } catch (error) {
-          await session.detach().catch(() => undefined)
-          throw error
-        }
+      const session = await client.createSession(options)
+      try {
+        await verifyAppendApplied(client, session.id, append)
+      } catch (error) {
+        await session.detach().catch(() => undefined)
+        throw error
+      }
       return session
     },
   }
@@ -219,7 +209,7 @@ export async function runCommand(rest: string[], deps: RunCommandDeps): Promise<
         const input = index === 0 ? first : await readInput(inputs[index]!, deps.stdin, ac.signal)
         first = ''
         const client = booted.client
-        const result = await runHeadless(sessionClient(client, append, parsed.args.bundles), {
+        const result = await runHeadless(append === undefined ? client : verifyingClient(client, append), {
           cwd: parsed.args.cwd,
           input,
           runId,

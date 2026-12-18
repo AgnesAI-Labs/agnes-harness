@@ -1,4 +1,5 @@
-import { type CurrentSessionRuntime, noopHooks } from '@agnes/core'
+import type { CurrentSessionRuntime } from '@agnes/core'
+import { noopHooks } from '@agnes/core'
 import {
   channelKind,
   memoryKind,
@@ -42,7 +43,7 @@ import {
 } from '@agnes/host-providers/runtime-target-resource-bootstrap'
 import { developmentPluginRows } from '@agnes/package-manager'
 import type { RuntimeConvergenceReport, RuntimeTarget } from '@agnes/plugin-runtime/host'
-import { createSessionCompositionTools } from '../profile/composition-visibility.js'
+import { compositionTools } from '../profile/composition-visibility.js'
 import { createExtensionServiceHost, type ExtensionServiceHost } from '../services/author-port.js'
 import { installHostServices } from '../services/install.js'
 import { rememberDeferredInvocations } from '../sessions/deferred-invocations.js'
@@ -113,17 +114,11 @@ type SessionViews = Readonly<{
 /** The runtime each open session sees: the published generation's registries, composition-filtered. */
 function createSessionViews(
   ctx: AssemblyContext,
-  input: RuntimeTargetInput,
+  skillState: SkillState,
   publisher: Late<Publisher>,
+  sessionChannelHub: ProcessServices['sessionChannelHub'],
 ): SessionViews {
   const generationViews = new Map<string, GenerationRegistries>()
-  const wrapTools = createSessionCompositionTools(
-    () => ctx.profile,
-    input.presets.presets,
-    ctx.deps.compositionPin,
-    (sessionKey) => ctx.live.kernel.peek()?.get(sessionKey)?.preset.name,
-    (sessionKey, tools) => ctx.live.sessionCapabilities.get()(sessionKey, tools),
-  )
   const rawSessionRuntime = (sessionKey: string, runtimeRegistryRevision?: string): CurrentSessionRuntime => {
     const kernel = ctx.live.kernel.get()
     const session = kernel.get(sessionKey)
@@ -136,13 +131,11 @@ function createSessionViews(
       cache: generationViews,
       hooks: session?.hooks ?? noopHooks,
       seed: { tools: kernel.tools, resources: kernel.resources },
-      ...(input.skillState.promptPreloader
-        ? { runtimePromptPreloader: input.skillState.promptPreloader }
-        : {}),
+      ...(skillState.promptPreloader ? { runtimePromptPreloader: skillState.promptPreloader } : {}),
     })
     return {
       ...runtime,
-      tools: input.proc.sessionChannelHub.sessionTools(ctx.media.view(runtime.tools), sessionKey),
+      tools: sessionChannelHub.sessionTools(ctx.media.view(runtime.tools), sessionKey),
     }
   }
   const sessionRuntimeView = (
@@ -150,7 +143,16 @@ function createSessionViews(
     runtimeRegistryRevision?: string,
   ): CurrentSessionRuntime => {
     const runtime = rawSessionRuntime(sessionKey, runtimeRegistryRevision)
-    return { ...runtime, tools: wrapTools(sessionKey, runtime.tools) }
+    if (!ctx.profile.composition) return runtime
+    return {
+      ...runtime,
+      tools: compositionTools(
+        runtime.tools,
+        ctx.profile.composition ?? {},
+        ctx.profile.compositionToolScope,
+        (tools) => ctx.live.sessionCapabilities.get()(sessionKey, tools),
+      ),
+    }
   }
   return { generationViews, rawSessionRuntime, sessionRuntimeView }
 }
@@ -222,17 +224,11 @@ function createPublisher(ctx: AssemblyContext, input: RuntimeTargetInput, shared
           )
           installToolProviders(root, origins)
           installCompactionEngines(root, origins)
-          const { windowsNodeExecutable } = proc.adapters
-          installChildAgents(
-            root,
-            origins,
-            ctx.providerSelections['child-agent'],
-            windowsNodeExecutable ? { windowsNodeExecutable } : undefined,
-            {
-              admission: () => extensionHost.sink.current?.admission(),
-              session: (key) => ctx.live.kernel.peek()?.get(key),
-            },
-          )
+          installChildAgents(root, origins, ctx.providerSelections['child-agent'], {
+            ...(proc.adapters.windowsNodeExecutable
+              ? { windowsNodeExecutable: proc.adapters.windowsNodeExecutable }
+              : {}),
+          })
           const sandboxProviders = installSandboxProviders(root, origins)
           root.providers.registerHost(
             sandboxKind,
@@ -415,7 +411,7 @@ export async function mountRuntimeTarget(
   const shared: Shared = {
     candidateMounting: false,
     publisher: publisherRef,
-    views: createSessionViews(ctx, input, publisherRef),
+    views: createSessionViews(ctx, input.skillState, publisherRef, input.proc.sessionChannelHub),
     extensionServices: {},
     intelligentUi: new Late('intelligent ui'),
   }

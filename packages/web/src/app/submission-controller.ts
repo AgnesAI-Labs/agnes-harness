@@ -25,7 +25,6 @@ import { PlanModeRequestError, submitPlanCommand } from '@agnes/web-conversation
 import { canSubmitComposer } from '@agnes/web-conversation/presentation'
 import type { AppSessionContext } from '../app.js'
 import { showCommandFeedback } from './command-feedback.js'
-import { FUSION_BUNDLE, FUSION_PRESET, plannerModel } from './fusion-selection.js'
 import { isRefineCommand, runRefineCommand } from './refine-command.js'
 import { parseSideQuestion } from './side-question.js'
 
@@ -45,7 +44,6 @@ export function createSubmissionController(
     | 'draftLoopAvailable'
     | 'draftSessionRequest'
     | 'draftingNew'
-    | 'fusion'
     | 'initialModelPending'
     | 'initialPermissionPending'
     | 'intentionalClose'
@@ -154,10 +152,7 @@ export function createSubmissionController(
     }
   }
 
-  async function prepareComposerSession(options?: {
-    carryDraft?: boolean
-    beforeOpen?(): void
-  }): Promise<Session> {
+  async function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Session> {
     if (context.current) return context.current
     if (openingSession?.isCurrent()) {
       if (options?.carryDraft) openingSession.requestCarryDraft()
@@ -177,6 +172,7 @@ export function createSubmissionController(
     context.renderControls()
     const promise = (async () => {
       const key = context.pendingSessionKey ?? crypto.randomUUID()
+      const draftModel = context.knownSessionModel
       const workspace = context.selectedWorkspace
       context.pendingSessionKey = key
       if (!context.draftLoopAvailable() || context.loopCatalogPending)
@@ -187,34 +183,13 @@ export function createSubmissionController(
         )
       )
         throw new Error(context.settingsText('bundleUnavailable'))
-      const request = newSessionOptions()
-      const fusion = request.preset === FUSION_PRESET
-      if (
-        (!fusion && context.draftBundles.includes(FUSION_BUNDLE)) ||
-        (fusion && context.draftBundles.length > 0)
-      )
-        throw new Error(context.settingsText('bundleUnavailable'))
-      const connection = context.permissionConnectionEpoch
-      const pair = fusion ? await context.fusion.stage(key) : undefined
-      if (
-        pair &&
-        (!context.sessionBinding.isCurrent(epoch) ||
-          !context.draftingNew ||
-          context.pendingSessionKey !== key ||
-          !context.connected ||
-          connection !== context.permissionConnectionEpoch)
-      )
-        throw new Error(context.t('app.session.selectionChanged'))
-      const draftModel = pair ? plannerModel(pair) : context.knownSessionModel
       const created = await context.client.session.new({
         cwd: workspace?.path ?? '',
         sessionKey: key,
-        ...request,
+        ...newSessionOptions(),
       })
       if (!context.sessionBinding.isCurrent(epoch) || !context.draftingNew)
         throw new Error(context.t('app.session.selectionChanged'))
-      options?.beforeOpen?.()
-      if (pair) context.fusion.created(created.id, pair)
       const opening = context.open(created.id, {
         created,
         preserveSending: true,
@@ -290,14 +265,9 @@ export function createSubmissionController(
         context.showError(new Error(context.t('app.plan.noWorkspace')))
         return
       }
-      const clearPlan = () => {
-        if (context.composerRuntime.getDraft() !== originalDraft) return
-        context.composerRuntime.setDraft('')
-        sessionStorage.removeItem(context.composerDraftKey)
-      }
-      const defer = !context.current && context.fusion?.active
-      if (!defer) clearPlan()
-      void prepareComposerSession(defer ? { beforeOpen: clearPlan } : undefined)
+      context.composerRuntime.setDraft('')
+      sessionStorage.removeItem(context.composerDraftKey)
+      void prepareComposerSession()
         .then((session) => submitPlanCommand(cwd, input, fetch, session.id))
         .then((result) => {
           context.notice.setText(result.text)
@@ -335,9 +305,9 @@ export function createSubmissionController(
       })
     )
       return
-    const selected = context.fusion?.active ? context.fusion.planner : context.knownSessionModel
     const selectedRecord = context.runtimeModels.find(
-      (model) => model.route === selected?.route && model.id === selected?.id,
+      (model) =>
+        model.route === context.knownSessionModel?.route && model.id === context.knownSessionModel?.id,
     )
     try {
       validateUserAttachments(attachments)
@@ -492,21 +462,17 @@ export function createSubmissionController(
     const submission = context.submissions.beginComposer(!busy)
     if (!submission) return
     const connectionEpoch = context.permissionConnectionEpoch
-    let cleared = false
-    const clearComposer = () => {
-      cleared = true
+    if (composer) {
       context.composerRuntime.setDraft('')
       context.composerRuntime.clearImageBlocks()
       context.references.clear()
       sessionStorage.removeItem(context.composerDraftKey)
     }
-    const deferClear = composer && !session && context.fusion?.active
-    if (composer && !deferClear) clearComposer()
     context.renderer.pinToBottom()
     context.renderControls()
     // A prompt can remain pending for the entire run. Controls follow daemon state, not this promise.
     const work = submission.run(async () => {
-      session ??= await prepareComposerSession(deferClear ? { beforeOpen: clearComposer } : undefined)
+      session ??= await prepareComposerSession()
       if (!context.submissions.isCurrent(submission, session))
         throw new Error(context.t('app.error.sessionChanged'))
       if (context.initialModelPending) {
@@ -587,7 +553,7 @@ export function createSubmissionController(
           }
           // Closing the connection on purpose (page unload, manual disconnect) rejects a prompt the daemon
           // already accepted. That is not a failed send, so the sent text must not come back as a draft.
-          if (composer && cleared && !context.intentionalClose && !unresolvedSubmission(error)) {
+          if (composer && !context.intentionalClose && !unresolvedSubmission(error)) {
             const laterDraft = context.composerRuntime.getDraft()
             if (parseSideQuestion(laterDraft) !== undefined) {
               // Keep the failed main prompt retrievable without appending a private question to it.

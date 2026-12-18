@@ -2,7 +2,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { ModelRecord, RequestBody } from '@agnes/protocol'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ManualRoute } from '../src/adapters/pi/index.js'
-import type { AdapterStreamOptions, WireEvent } from '../src/index.js'
+import type { WireEvent } from '../src/index.js'
 import { fetchProviderModels, PiAdapter } from '../src/index.js'
 import { fakeModel, fakeRequest } from '../testkit/index.js'
 import { assertLoopbackOnly, installLoopbackOnly, restoreLoopbackOnly } from './loopback-only.js'
@@ -216,7 +216,6 @@ const run = async (
     cacheProbe?: boolean
     model?: Partial<ModelRecord>
     sampling?: RequestBody['sampling']
-    beforePhysicalSend?: AdapterStreamOptions['beforePhysicalSend']
     networkTimeouts?: ManualRoute['networkTimeouts']
     signal?: AbortSignal
     maxRetries?: number
@@ -255,7 +254,6 @@ const run = async (
     }),
     {
       signal: options.signal ?? new AbortController().signal,
-      ...(options.beforePhysicalSend ? { beforePhysicalSend: options.beforePhysicalSend } : {}),
       toolNames: [],
       sessionKey: 'agnes:t:a:cli:dm:x',
       timeoutMs: { firstToken: 2000, total: 8000 },
@@ -337,57 +335,6 @@ describe('the request goes to the endpoint the route declared', () => {
       stall = undefined
     }
   })
-
-  it.each([
-    { adaptive: true, thinking: 'high' as const, maxTokens: 4096 },
-    { adaptive: true, thinking: 'high' as const, maxTokens: 128_000 },
-    { adaptive: true, thinking: undefined, maxTokens: 4096 },
-    { adaptive: true, thinking: 'off' as const, maxTokens: 4096 },
-    { adaptive: false, thinking: 'high' as const, maxTokens: 4096 },
-    { adaptive: false, thinking: 'high' as const, maxTokens: 1500 },
-    { adaptive: false, thinking: 'high' as const, maxTokens: 1024 },
-  ])(
-    'maps Anthropic thinking ($thinking) inside $maxTokens tokens (adaptive=$adaptive)',
-    async ({ adaptive, thinking, maxTokens }) => {
-      const authorizedOutput: (number | null | undefined)[] = []
-      const events = await run('anthropic-messages', 'BOUND-KEY', declaredUrl(), {
-        model: {
-          reasoning: true,
-          thinkingLevelMap: { off: 'off', high: 'max' },
-          compat: { forceAdaptiveThinking: adaptive, supportsMidConvoEffort: adaptive },
-          contextWindow: 1_000_000,
-          maxTokens: 128_000,
-        },
-        sampling: { ...(thinking === undefined ? {} : { thinking }), maxTokens },
-        beforePhysicalSend: async ({ outputTokens }) => {
-          authorizedOutput.push(outputTokens)
-        },
-      })
-      if (maxTokens === 1024) {
-        expect(events.at(-1)).toMatchObject({ type: 'error', code: 'OVERFLOW', dispatched: false })
-        expect(authorizedOutput).toEqual([])
-        expect(hits).toEqual([])
-        return
-      }
-      expect(authorizedOutput).toEqual([maxTokens])
-      expect(hits).toMatchObject([{ where: 'DECLARED', kind: 'request' }])
-      const payload = JSON.parse(hits[0]?.body ?? '{}')
-      expect(payload.max_tokens).toBe(maxTokens)
-      if (thinking === 'off') {
-        expect(payload.thinking).toEqual({ type: 'disabled' })
-        expect(payload.output_config).toBeUndefined()
-      } else if (adaptive) {
-        expect(payload.thinking).toMatchObject({ type: 'adaptive', display: 'summarized' })
-        if (thinking === undefined) expect(payload.output_config).toBeUndefined()
-        else expect(payload.output_config).toEqual({ effort: 'max' })
-      } else {
-        expect(payload.thinking).toMatchObject({
-          type: 'enabled',
-          budget_tokens: maxTokens === 1500 ? 1024 : 3072,
-        })
-      }
-    },
-  )
 
   it('ignores ambient long cache retention for Anthropic requests', async () => {
     const previous = process.env.PI_CACHE_RETENTION

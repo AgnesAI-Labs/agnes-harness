@@ -1,4 +1,5 @@
 import { admitBudgetMode, admitGeneration } from '@agnes/core-child-control/child/admission'
+import { setChildAgentAllowlist } from '@agnes/core-child-control/child/allowlist'
 import { capToMicrocredits } from '@agnes/core-child-control/child/credits'
 import { requireChildControl, trackChildAttempt } from '@agnes/core-child-control/child/store'
 import {
@@ -47,7 +48,7 @@ import {
 import { bindIdleChild, noteChildIdle, withChildAdmission } from './idle-retirement.js'
 import { bindChildLifecycle, childLifecycle } from './lifecycle.js'
 import { recoverChildren } from './lost-children.js'
-import { sessionChildModels, sessionChildTarget } from './model-scope.js'
+import { childModels, requireChildModel, resolveChildModel } from './model-scope.js'
 import { runChildTurn } from './non-interruptible-receipt.js'
 import { deliverCoalescedChildCompletion as deliverNotice, expectChildNotice } from './notice-coalescer.js'
 import { openDelegatedSession } from './open-session.js'
@@ -198,28 +199,31 @@ export class KernelChildren implements ChildrenFactory {
         row.inputHash === inputHash &&
         !(opts.role && !opts.parentEffectId && isTerminalChildState(row.state)),
     )
-    const reuse = (record: ChildTaskRecord) => {
-      const target = sessionChildTarget(parent, opts.model, 'existing')
-      const cached = this.handles.get(record.childKey)
+    if (reused) {
+      const cached = this.handles.get(reused.childKey)
       if (cached) return cached
-      return opts.start === false && record.creationPhase === 'deferred'
-        ? this.defer(kind, parent, record, opts, target)
-        : this.open(kind, parent, record, opts, target)
+      if (opts.start === false && reused.creationPhase === 'deferred')
+        return this.defer(kind, parent, reused, opts)
+      return this.open(kind, parent, reused, opts)
     }
-    if (reused) return reuse(reused)
     const ordinal = await store.nextOrdinal(parent.key, effectId)
     const creationId = `${prefix}${ordinal}`
     const existing = await store.lookupByCreationId(creationId)
     if (existing) {
       if (existing.inputHash !== inputHash)
         throw new CoreError('E_CHILD_CONFLICT', 'creationId reused with different input', { creationId })
-      return reuse(existing)
+      const cached = this.handles.get(existing.childKey)
+      if (cached) return cached
+      if (opts.start === false && existing.creationPhase === 'deferred')
+        return this.defer(kind, parent, existing, opts)
+      return this.open(kind, parent, existing, opts)
     }
 
     const childKey = `${parent.key}/${this.kernel.ids.ulid()}`
     if (childKey.length > 512)
       throw new CoreError('E_CHILD_LIMIT', 'child session key exceeds protocol limit')
-    const modelTarget = sessionChildTarget(parent, opts.model)
+    const modelTarget =
+      opts.model === undefined ? undefined : requireChildModel(parent.d.provider, parent.preset, opts.model)
 
     const rootTaskId = rootTaskIdOf(parent)
     const treeCap = capToMicrocredits(parent.preset.treeBudgetCredits ?? parent.turnBudgetCap() ?? 20)
@@ -311,6 +315,7 @@ export class KernelChildren implements ChildrenFactory {
   }
 
   private async dropLocalChild(childKey: string, child: SessionImpl): Promise<void> {
+    setChildAgentAllowlist(childKey, undefined)
     this.handles.delete(childKey)
     this.residents.delete(childKey)
     this.continued.delete(childKey)
@@ -339,7 +344,11 @@ export class KernelChildren implements ChildrenFactory {
   }
 
   models(): readonly { id: string; route: string; selector: string }[] {
-    return sessionChildModels(this.parent())
+    return childModels(this.parent().d.provider).map((model) => ({
+      id: model.id,
+      route: model.route,
+      selector: `${model.route}/${model.id}`,
+    }))
   }
 
   private completionOf(childKey: string): Promise<ChildAgentResult> {
@@ -1042,7 +1051,10 @@ export class KernelChildren implements ChildrenFactory {
       ...(input.budget === undefined ? {} : { budget: input.budget }),
       ...(input.toolFilter ? { toolFilter: input.toolFilter } : {}),
     }
-    const model = sessionChildTarget(parent, input.model, 'recovering')
+    const model =
+      input.model === undefined ? undefined : resolveChildModel(parent.d.provider, parent.preset, input.model)
+    if (input.model !== undefined && !model)
+      throw new CoreError('E_UNSUPPORTED', 'Child model is unavailable')
     const needsInitialTurn = record.creationPhase !== 'committed'
     const handle = await this.open(record.kind, parent, record, opts, model)
     const resident = this.residents.get(record.childKey)!

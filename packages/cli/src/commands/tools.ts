@@ -11,7 +11,6 @@ export async function toolsCommand(boot: Booted, args: ParsedArgs, cwd: string):
         cwd,
         sessionKey: `agnes:local:${boot.profileName}:cli:tools:${randomUUID()}`,
         ...(args.preset ? { preset: args.preset } : {}),
-        ...(args.bundles ? { bundles: args.bundles } : {}),
         ...(args.permission !== undefined || !args.agent ? { permission: args.permission ?? 'default' } : {}),
         ...(args.loop ? { loop: args.loop } : {}),
         ...(args.agent ? { agent: args.agent } : {}),

@@ -1,7 +1,8 @@
 import type { TuiApp } from './app.js'
 import type { SlashResult } from './commands.js'
-import { createTuiSession, inheritCreatedSession } from './fusion-session.js'
+import { inheritFreshSession } from './composer-memory.js'
 import { tt } from './locale-extended.js'
+import { freshTuiSessionKey } from './session-key.js'
 import { cleanupWorktree, createWorktree, outcomeLine, startedNotices } from './worktree.js'
 
 /**
@@ -17,11 +18,11 @@ export async function worktreeSlash(app: TuiApp, line: string): Promise<SlashRes
   const client = app.session.client
   try {
     await client.workspace.add(info.path)
-    const created = await createTuiSession(app, { cwd: info.path })
-    const inherited = await inheritCreatedSession(app, created, locale)
-    app.worktrees.adopt(created.session.id, info)
+    const created = await client.session.new({ cwd: info.path, sessionKey: freshTuiSessionKey(app.profile) })
+    const inherited = await inheritFreshSession(created, app.composerSelectionPath, undefined, locale)
+    app.worktrees.adopt(created.id, info)
     app.worktrees.queueNotes(startedNotices(info, locale))
-    return { switchSession: created.session, ...(inherited.notice ? { text: inherited.notice } : {}) }
+    return { switchSession: created, ...(inherited.notice ? { text: inherited.notice } : {}) }
   } catch (error) {
     // Nothing was started in it, so it has no changes: take it back out.
     await cleanupWorktree(info)

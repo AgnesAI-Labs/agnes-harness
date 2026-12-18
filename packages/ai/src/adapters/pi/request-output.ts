@@ -1,40 +1,8 @@
 import { zstdDecompressSync } from 'node:zlib'
-import type { ModelRecord, RequestBody, RouteDecl, ThinkingLevel } from '@agnes/protocol'
+import type { ModelRecord, RouteDecl } from '@agnes/protocol'
 import type { Api, Model } from '@earendil-works/pi-ai'
-import {
-  clampThinkingBudgetToAnswerRoom,
-  thinkingBudgetForLevel,
-} from '@earendil-works/pi-ai/api/simple-options'
 import { knownModel } from '../../known-models.js'
-import { outputBudget } from '../../output-budget.js'
 import { guardedApis } from './physical-send.js'
-
-/** Translate a preflight-validated level for raw Messages streaming without increasing the output cap. */
-function anthropicThinking(
-  record: ModelRecord,
-  level: ThinkingLevel | undefined,
-  cap: number | undefined,
-): { thinkingEnabled: boolean; effort?: string; thinkingBudgetTokens?: number } | null | undefined {
-  if (!record.reasoning) return
-  if (level === 'off') return { thinkingEnabled: false }
-  const compat = record.compat
-  if (
-    compat &&
-    typeof compat === 'object' &&
-    'forceAdaptiveThinking' in compat &&
-    compat.forceAdaptiveThinking === true
-  ) {
-    const map = record.thinkingLevelMap as Record<string, string> | undefined
-    const effort = level === undefined ? undefined : map?.[level]
-    return { thinkingEnabled: true, ...(effort === undefined ? {} : { effort }) }
-  }
-  if (level === undefined) return
-  const ceiling = cap ?? record.maxTokens
-  // Messages requires at least 1024 thinking tokens and at least one token for the answer.
-  if (ceiling <= 1024) return null
-  const budget = clampThinkingBudgetToAnswerRoom(thinkingBudgetForLevel(level), ceiling)
-  return { thinkingEnabled: true, thinkingBudgetTokens: Math.max(1024, budget) }
-}
 
 const DEEPSEEK_API = /^https:\/\/api\.deepseek\.com(?:\/(?:v1|beta))?\/?$/
 
@@ -55,50 +23,18 @@ export function defaultOutputCap(
   return fallback
 }
 
-/** Plan output for the resolved wire destination, or return why the request cannot fit. */
-export function piOutputOptions(
-  req: RequestBody,
-  target: Pick<RouteDecl, 'api' | 'baseUrl'>,
-  record: ModelRecord,
-  buffered: boolean,
-  inputTokens: number | undefined,
-) {
-  const maxTokens = outputBudget(
-    req,
-    record.contextWindow,
-    req.sampling?.maxTokens ?? defaultOutputCap(target.api, target.baseUrl, record, buffered),
-    record.maxTokens,
-    inputTokens,
-  )
-  if (maxTokens === 0) return 'No context window remains for output'
-  const thinking =
-    target.api === 'anthropic-messages'
-      ? anthropicThinking(record, req.sampling?.thinking, maxTokens)
-      : undefined
-  if (thinking === null) return 'Anthropic thinking requires an output limit above 1024 tokens.'
-  return maxTokens === undefined ? thinking : { ...thinking, maxTokens }
-}
-
 // Use the actual request destination: a record from the OpenAI catalogue can be routed to a relay.
 export function wireCompat(api: string, baseUrl: string, record: ModelRecord): ModelRecord['compat'] {
-  // This transcript has no per-assistant providerThinkingLevel to replay. A mid-conversation
-  // effort marker would disappear on the next request. Use native top-level effort instead.
-  const compat = record.compat
+  if (api !== 'openai-completions') return record.compat
   if (
-    api === 'anthropic-messages' &&
-    compat &&
-    typeof compat === 'object' &&
-    'supportsMidConvoEffort' in compat &&
-    compat.supportsMidConvoEffort === true
+    record.compat !== undefined &&
+    (typeof record.compat !== 'object' || record.compat === null || Array.isArray(record.compat))
   )
-    return { ...compat, supportsMidConvoEffort: false }
-  if (api !== 'openai-completions') return compat
-  if (compat !== undefined && (typeof compat !== 'object' || compat === null || Array.isArray(compat)))
-    return compat
+    return record.compat
   const native =
     URL.parse(baseUrl)?.origin === 'https://api.openai.com' &&
     /^(?:o[134]|gpt-[56])(?:[.-]|$)/i.test(record.id)
-  return { maxTokensField: native ? 'max_completion_tokens' : 'max_tokens', ...compat }
+  return { maxTokensField: native ? 'max_completion_tokens' : 'max_tokens', ...record.compat }
 }
 
 /** The declared record, in the shape the wire library reads it. */
