@@ -1,9 +1,9 @@
-import { directShellView } from './model-tools.js'
+import { directToolViews } from './model-tools.js'
 import type { SessionImpl } from './session.js'
 
 export function sessionToolCatalog(session: SessionImpl): import('@agnes/protocol').SessionToolsResult {
   const context = session.operationContext()
-  const snapshot = directShellView(context.snapshot, context.preset.model.promptSections)
+  const snapshot = directToolViews(context.snapshot, context.preset.model.promptSections)
   return {
     sessionId: session.key,
     tools: snapshot.defs.map((tool) => ({

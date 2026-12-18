@@ -78,7 +78,11 @@ export async function contextStartRow(
     const provider = prompt.resolve(config.provider)
     const defaults = provider
       .defaults()
-      .filter((section) => !preset.model.promptSections || preset.model.promptSections.includes(section.id))
+      .filter((section) =>
+        preset.model.promptSections
+          ? preset.model.promptSections.includes(section.id)
+          : section.id !== 'minimal-persona' && section.id !== 'minimal-doctrine',
+      )
     // The physical v2 origin precedes session-scoped operations. Hash the pinned creation sections.
     const sections = composeSystemPrompt({ config, provider }, defaults)
     systemPrompt = {

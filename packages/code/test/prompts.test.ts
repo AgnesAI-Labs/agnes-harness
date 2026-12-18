@@ -92,7 +92,14 @@ describe('prompt section order table', () => {
 
   it('marks which sections this package ships as files', () => {
     const files = PROMPT_SECTIONS.filter((s) => s.source === 'file').map((s) => s.id)
-    expect(files).toEqual(['persona', 'coding-doctrine', 'code-doctrine', 'channel-style'])
+    expect(files).toEqual([
+      'persona',
+      'minimal-persona',
+      'minimal-doctrine',
+      'coding-doctrine',
+      'code-doctrine',
+      'channel-style',
+    ])
   })
 
   // Which shipped file serves which registered section. Most sections are one file, but a dynamic
@@ -149,7 +156,7 @@ const PROMPT_TEXT: Record<string, string> = {
   'minimal-persona': [
     'You are Agnes, an autonomous coding agent running in Agnes Harness.',
     '',
-    'Be direct and concise in both replies and reasoning: drop filler, pleasantries, and narration between tool calls. State each fact once; preserve exact code, paths, identifiers, and error strings verbatim.',
+    'Be direct and concise in both replies and reasoning: drop filler, pleasantries, and narration between tool calls. State each fact once; preserve exact paths, identifiers, syntax (including leading punctuation), and error strings verbatim.',
     '',
     'Copy supplied inputs before any irreversible mutation (database WAL/journal writes, git history rewrites, overwriting the only copy). Never simulate results or claim unverified success; proceed autonomously unless genuinely blocked.',
   ].join('\n'),
@@ -161,10 +168,10 @@ const PROMPT_TEXT: Record<string, string> = {
     '- Act once evidence warrants; let tool output test assumptions instead of re-deriving established facts or narrating discarded options. If inquiry stalls or local tweaks stop helping, widen the frame and test a competing hypothesis.',
     '- Read a file before editing it. Check every shell exit status and investigate failures before moving on.',
     '- Test the smallest working slice first; inspect only the output needed to decide.',
-    '- For any daemon or server that must remain running after exit, start it detached (via a background `shell` job or `setsid`) and verify its live endpoint independently before finishing; clean up temporary background jobs.',
+    '- For any daemon or server that must remain running after exit, start it detached (e.g. via `nohup ... &` or `setsid`) and verify its live endpoint independently before finishing; stop any temporary background processes you started.',
     '- Stop iterating and finish immediately once all explicit requirements are met and verified. Avoid speculative sweeps or unrequested extra checks.',
-    '- Strict spec fidelity: work strictly from the prompt and workspace files. Implement only operations and constants explicitly written in the request or workspace code; never invent unstated preprocessing, normalization, rescaling, offset/gain adjustments, or magic constants from weight statistics or sample output confidence, and never download external datasets to guess undocumented behavior (fetch external data only when explicitly requested).',
-    '- Self-contained engineering: solve algorithmic, debugging, and security tasks from first principles using workspace files and standard libraries. Never search or fetch external solutions, upstream patches, security advisories, or test suites from the internet, and never install external specialized solver binaries via package managers to solve or even double-check an algorithmic problem.',
+    '- Strict spec fidelity: work strictly from the prompt and workspace files. Implement only operations and constants explicitly written in the request or workspace code; never invent unstated preprocessing, normalization, rescaling, offset/gain adjustments, or magic constants (in code or exported config/data files) from weight statistics or sample output confidence, and never download external datasets to guess undocumented behavior (fetch external data only when explicitly requested).',
+    '- Self-contained engineering: solve algorithmic, debugging, and security tasks from first principles using workspace files and standard libraries. Never search or fetch external solutions, upstream patches, security advisories, or test suites from the internet, and never install, probe for, or invoke external specialized solver binaries to solve or even double-check an algorithmic problem.',
   ].join('\n'),
   'tools-direct-short':
     'Use only the tools offered here. Respect permissions and approvals. Report missing capabilities and continue independent work. Batch independent calls. If shell is available, combine steps that need no intermediate checks. Prefer foreground commands unless you can monitor and stop background work safely.',

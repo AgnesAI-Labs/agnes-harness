@@ -1,6 +1,7 @@
 import { type Enforcement, type OpContext, readPreset } from '@agnes/core'
 import { actor, fakeProvider, openSession, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it } from 'vitest'
+import { executionResourcesFact } from '../src/extensions/code-mode/environment.js'
 import { createPromptOperation, loadPreset, loadPrompt, operations, PROMPT_SECTIONS } from '../src/index.js'
 
 const platform = {
@@ -154,9 +155,98 @@ describe('the prompt operation', () => {
         cwd: '/other/place',
         date: '2027-01-02',
         sessionKey: 'agnes:local:demo:cli:workspace:abcd',
-        executionResources: expect.stringMatching(/^\d+ CPUs?, [\d.]+ [KMGTPE]?i?B RAM(?: limit)?$/),
       },
     })
+    expect(c?.runtimeContext?.environment).not.toHaveProperty('executionResources')
+    const minimal = createPromptOperation(deps).contribute?.(
+      ctxFor({
+        cwd: '/other/place',
+        model: 'some-model-9',
+        now: Date.parse('2027-01-02T00:00:00Z'),
+        promptSections: ['minimal-persona', 'minimal-environment', 'tools-direct', 'minimal-doctrine'],
+      }),
+    )
+    expect(minimal?.runtimeContext?.environment).toMatchObject({
+      executionResources: expect.stringMatching(/^\d+ CPUs?, [\d.]+ [KMGTPE]?i?B RAM(?: limit)?$/),
+    })
+    expect(minimal?.promptSections?.find((s) => s.id === 'minimal-persona')?.source).toBe(
+      '@agnes/code/prompts/minimal-persona.md',
+    )
+  })
+
+  it.each([
+    {
+      name: 'cgroup v2 nested ancestor limit tightens host CPUs and reports RAM limit',
+      os: 'linux',
+      hostCpus: 64,
+      totalMem: 64 * 1024 ** 3,
+      constrainedMem: 4 * 1024 ** 3,
+      files: {
+        '/proc/self/cgroup': '0::/system.slice/docker-abc.scope',
+        '/sys/fs/cgroup/system.slice/cpu.max': '200000 100000',
+        '/sys/fs/cgroup/system.slice/docker-abc.scope/cpu.max': 'max 100000',
+      },
+      want: '2 CPUs, 4 GiB RAM limit',
+    },
+    {
+      name: 'cgroup v2 fractional quota rounds up to 1 CPU singular',
+      os: 'linux',
+      hostCpus: 16,
+      totalMem: 8 * 1024 ** 3,
+      constrainedMem: 0,
+      files: {
+        '/sys/fs/cgroup/cpu.max': '50000 100000',
+      },
+      want: '1 CPU, 8 GiB RAM',
+    },
+    {
+      name: 'cgroup v1 cpu,cpuacct nested quota bounds host CPUs and ignores -1',
+      os: 'linux',
+      hostCpus: 32,
+      totalMem: 32 * 1024 ** 3,
+      constrainedMem: 64 * 1024 ** 3,
+      files: {
+        '/proc/self/cgroup': '4:cpu,cpuacct:/kubepods/burstable/pod1',
+        '/sys/fs/cgroup/cpu,cpuacct/kubepods/cpu.cfs_quota_us': '300000',
+        '/sys/fs/cgroup/cpu,cpuacct/kubepods/cpu.cfs_period_us': '100000',
+        '/sys/fs/cgroup/cpu,cpuacct/kubepods/burstable/pod1/cpu.cfs_quota_us': '-1',
+        '/sys/fs/cgroup/cpu,cpuacct/kubepods/burstable/pod1/cpu.cfs_period_us': '100000',
+      },
+      want: '3 CPUs, 32 GiB RAM',
+    },
+    {
+      name: 'cgroup v1 cpuacct,cpu falls back to cpu,cpuacct nested mount and rejects traversal',
+      os: 'linux',
+      hostCpus: 32,
+      totalMem: 32 * 1024 ** 3,
+      constrainedMem: 0,
+      files: {
+        '/proc/self/cgroup': '4:cpuacct,cpu:/kubepods/pod2\n0::/a/../escape',
+        '/sys/fs/cgroup/cpu,cpuacct/kubepods/pod2/cpu.cfs_quota_us': ' 400000\n',
+        '/sys/fs/cgroup/cpu,cpuacct/kubepods/pod2/cpu.cfs_period_us': '100000 ',
+        '/sys/fs/cgroup/a/escape/cpu.max': '100000 100000',
+      },
+      want: '4 CPUs, 32 GiB RAM',
+    },
+    {
+      name: 'memory formatting promotes values that round up to 1024',
+      os: 'darwin',
+      hostCpus: 8,
+      totalMem: 16 * 1024 ** 3,
+      constrainedMem: 1024 * 1024 - 1,
+      files: {},
+      want: '8 CPUs, 1 MiB RAM limit',
+    },
+  ])('formats execution resources: $name', ({ os, hostCpus, totalMem, constrainedMem, files, want }) => {
+    const map = files as Record<string, string | undefined>
+    expect(
+      executionResourcesFact(os, {
+        hostCpus: () => hostCpus,
+        totalMem: () => totalMem,
+        constrainedMem: () => constrainedMem,
+        readText: (path) => map[path],
+      }),
+    ).toBe(want)
   })
 
   it('reads the clock on every call rather than capturing it once', () => {

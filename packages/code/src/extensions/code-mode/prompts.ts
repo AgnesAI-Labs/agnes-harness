@@ -42,7 +42,7 @@ function section(id: string, text: string): PromptSection {
     order: sectionOrder(id),
     text,
     source:
-      id === 'persona' || id.endsWith('doctrine') || id === 'channel-style'
+      id === 'persona' || id === 'minimal-persona' || id.endsWith('doctrine') || id === 'channel-style'
         ? `${SOURCE}/prompts/${id}.md`
         : SOURCE,
   }
@@ -84,7 +84,9 @@ export function runtimeSnapshotFacts(ctx: OpContext, deps: PromptDeps): RuntimeS
     cwd: ctx.session.d.cwd,
     // Paths only, never contents; omitted when empty so sessions without extras stay byte-identical.
     ...(extras?.length ? { extraDirectories: [...extras].sort() } : {}),
-    executionResources: executionResourcesFact(os),
+    ...(ctx.preset.model?.promptSections?.includes('minimal-environment')
+      ? { executionResources: executionResourcesFact(os) }
+      : {}),
     ...(commandIsolation ? { commandIsolation } : {}),
   }
 }

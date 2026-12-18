@@ -216,7 +216,7 @@ it.skipIf(process.platform === 'win32')(
 )
 
 it.skipIf(process.platform === 'win32')(
-  'minimal-code can inspect and stop the same shell job after the foreground wait ends',
+  'standard can inspect and stop the same shell job after the foreground wait ends',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'agnes-coding-jobs-'))
     let jobId = ''
@@ -240,7 +240,7 @@ it.skipIf(process.platform === 'win32')(
       dataDir: root,
       provider,
       disableSessionTitle: true,
-      allowed: ['standard', 'minimal-code'],
+      allowed: ['standard'],
       packageDirs: { '@agnes/base': fileURLToPath(new URL('../../../base', import.meta.url)) },
       packages: {
         '@agnes/base': { presets: basePresets },
@@ -251,7 +251,7 @@ it.skipIf(process.platform === 'win32')(
     try {
       const session = await host.createSession({
         cwd: root,
-        preset: 'minimal-code',
+        preset: 'standard',
         permission: 'full-access',
       })
       const run = async (text: string) => {
@@ -325,6 +325,9 @@ it.skipIf(process.platform === 'win32')(
       })
       const result = await session.run({ until: 'turn-end', signal: new AbortController().signal })
       expect(result.reason).toBe('completed')
+      const stopRequest = JSON.stringify(provider.calls.at(-1)?.messages ?? [])
+      expect(stopRequest).toContain('Keep required services running.')
+      expect(stopRequest).not.toContain('job_kill')
       await expect.poll(() => readFileSync(join(root, 'kept.pid'), 'utf8')).toMatch(/^\d+\n$/)
       pid = Number(readFileSync(join(root, 'kept.pid'), 'utf8'))
       // Parallel shutdown hooks across tools-core, jobs, and jobs-web must release the kept service, not kill it.

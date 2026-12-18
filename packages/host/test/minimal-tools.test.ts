@@ -77,7 +77,6 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       finish,
       call('write', { path: 'blocked.txt', content: 'blocked' }),
       finish,
-      finish,
       call('read', { path }),
       finish,
       finish,
@@ -114,7 +113,7 @@ it('limits minimal-code at discovery, dispatch and every model request without g
     disableSessionTitle: true,
   })
   try {
-    const expected = ['edit', 'job_kill', 'job_list', 'job_output', 'read', 'shell', 'write']
+    const expected = ['edit', 'read', 'shell', 'write']
     for (const permission of ['workspace-write', 'read-only']) {
       const session = await host.createSession({
         cwd: dataDir,
@@ -153,9 +152,16 @@ it('limits minimal-code at discovery, dispatch and every model request without g
     expect(messages).not.toMatch(/use (?:ls|grep)\b/)
     for (const request of provider.calls) {
       expect(request.tools.map((tool) => tool.name).sort()).toEqual(expected)
-      const shell = request.tools.find((tool) => tool.name === 'shell')
-      for (const name of ['job_list', 'job_output', 'job_kill']) expect(shell?.description).toContain(name)
+      const byName = new Map(request.tools.map((tool) => [tool.name, tool.description]))
+      const shell = byName.get('shell')
+      expect(shell).toContain('timeoutToBackground:false')
+      expect(shell).toContain('No job controls are offered.')
+      for (const name of ['job_list', 'job_output', 'job_kill']) expect(shell).not.toContain(name)
+      expect(byName.get('read')).toContain('artifact://')
+      expect(byName.get('write')).not.toContain('8 KiB')
+      expect(byName.get('edit')).not.toContain('8 KiB')
       expect(request.system).toContain('Read a file before editing it.')
+      expect(request.system).toContain('Prefer foreground commands.')
       expect(request.system).toContain('Strict spec fidelity:')
       expect(request.system).toContain('Test the smallest working slice first')
       expect(request.system).not.toContain('For a deliverable, identify the explicit constraints')
@@ -163,9 +169,9 @@ it('limits minimal-code at discovery, dispatch and every model request without g
         request.system.match(/tool_search|tool_describe|session_search|skill_read|available_deferred_tools/g),
       ).toBeNull()
     }
-    // The same Host serves independently narrowed sessions. An earlier filter must not
-    // change the shared shell definition for the next full session.
-    for (const allow of [['edit', 'read', 'shell', 'write'], ['shell'], ['job_output', 'shell'], expected]) {
+    // The same Host serves independently narrowed sessions and standard sessions. Projected
+    // direct tool views must not mutate the shared registry definitions for standard.
+    for (const allow of [['shell'], expected]) {
       const session = await host.createSession({
         cwd: dataDir,
         key: `tools-${allow.join('-')}`,
@@ -185,13 +191,14 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       const request = provider.calls.at(-1)
       if (!request) throw new Error('Expected a model request from the narrowed session')
       expect(request.tools.map((t) => t.name).sort()).toEqual(allow)
-      const shell = request.tools.find((t) => t.name === 'shell')?.description
-      expect(shell).toBe(catalog.find((t) => t.name === 'shell')?.description)
-      for (const name of ['job_list', 'job_output', 'job_kill']) {
-        if (allow.includes(name)) expect(shell).toContain(name)
-        else expect(shell).not.toContain(name)
+      for (const name of allow) {
+        expect(request.tools.find((t) => t.name === name)?.description).toBe(
+          catalog.find((t) => t.name === name)?.description,
+        )
       }
-      if (allow !== expected) expect(shell).toContain('timeoutToBackground:false')
+      const shell = request.tools.find((t) => t.name === 'shell')?.description
+      for (const name of ['job_list', 'job_output', 'job_kill']) expect(shell).not.toContain(name)
+      expect(shell).toContain('timeoutToBackground:false')
       expect(request.system).toContain('Check every shell exit status')
       expect(request.system).not.toContain('For a deliverable, identify the explicit constraints')
       expect(request.system).not.toMatch(
@@ -203,6 +210,32 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       }
       await session.close()
     }
+    const standard = await host.createSession({
+      cwd: dataDir,
+      key: 'standard-after-direct',
+      preset: 'standard',
+    })
+    const standardCatalog = new Map(standard.toolCatalog().tools.map((t) => [t.name, t.description]))
+    for (const name of ['job_list', 'job_output', 'job_kill'])
+      expect(standardCatalog.get('shell')).toContain(name)
+    expect(standardCatalog.get('write')).toContain('8 KiB')
+    expect(standardCatalog.get('edit')).toContain('8 KiB')
+    await standard.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'Check standard runtime context.' }],
+      actor: standard.d.actor,
+      kind: 'prompt',
+    })
+    expect((await standard.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      'completed',
+    )
+    const standardRequest = JSON.stringify(provider.calls.at(-1)?.messages ?? [])
+    expect(standardRequest).not.toContain('executionResources')
+    expect(messages).toContain('executionResources')
+    expect(host.systemPromptPreview({}).sections.map((section) => section.id)).toEqual([
+      'persona',
+      'coding-doctrine',
+    ])
+    await standard.close()
   } finally {
     await host.close()
   }

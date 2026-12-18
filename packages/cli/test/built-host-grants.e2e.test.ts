@@ -92,9 +92,6 @@ it('keeps official extensions and privileged CU tools in the built distribution'
     const coding = await run(['tools', '--preset', 'minimal-code', '--json'])
     expect(coding.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([
       'edit',
-      'job_kill',
-      'job_list',
-      'job_output',
       'read',
       'shell',
       'write',

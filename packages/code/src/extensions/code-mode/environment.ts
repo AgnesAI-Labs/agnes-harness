@@ -17,12 +17,76 @@ export function renderEnvironment(facts: EnvironmentFacts, template = 'environme
   return applyVars(loadPrompt(template), facts)
 }
 
-function readCgroupText(file: string): string | undefined {
+function readFileText(path: string): string | undefined {
   try {
-    return readFileSync(`/sys/fs/cgroup/${file}`, 'utf8').trim()
+    return readFileSync(path, 'utf8').trim()
   } catch {
     return undefined
   }
+}
+
+const SAFE_CGROUP_CONTROLLERS = /^[A-Za-z0-9_,-]+$/
+
+function cgroupAncestors(root: string, relPath: string): string[] {
+  const segments = relPath.split('/').filter((segment) => segment.length > 0 && segment !== '.')
+  if (segments.includes('..')) return [root]
+  const dirs: string[] = []
+  for (let i = segments.length; i > 0; i--) dirs.push(`${root}/${segments.slice(0, i).join('/')}`)
+  dirs.push(root)
+  return dirs
+}
+
+function parseCpuLimit(quotaRaw: string | undefined, periodRaw: string | undefined): number | undefined {
+  if (!quotaRaw || !periodRaw || quotaRaw === 'max') return undefined
+  const quota = Number(quotaRaw)
+  const period = Number(periodRaw)
+  if (!Number.isFinite(quota) || !Number.isFinite(period) || quota <= 0 || period <= 0) return undefined
+  return Math.ceil(quota / period)
+}
+
+function linuxCgroupCpuLimit(readText: (path: string) => string | undefined): number | undefined {
+  let limit: number | undefined
+  const record = (candidate: number | undefined) => {
+    if (candidate !== undefined && candidate > 0)
+      limit = limit === undefined ? candidate : Math.min(limit, candidate)
+  }
+  const v2Dirs = new Set<string>(['/sys/fs/cgroup'])
+  const v1Dirs = new Set<string>(['/sys/fs/cgroup/cpu', '/sys/fs/cgroup/cpu,cpuacct'])
+  const proc = readText('/proc/self/cgroup')
+  if (proc) {
+    for (const line of proc.split('\n')) {
+      const first = line.indexOf(':')
+      const second = first >= 0 ? line.indexOf(':', first + 1) : -1
+      if (first < 0 || second < 0) continue
+      const controllers = line.slice(first + 1, second)
+      const relPath = line.slice(second + 1).trim()
+      if (!relPath.startsWith('/')) continue
+      if (controllers === '') {
+        for (const dir of cgroupAncestors('/sys/fs/cgroup', relPath)) v2Dirs.add(dir)
+      } else if (controllers.split(',').includes('cpu')) {
+        const roots = ['/sys/fs/cgroup/cpu', '/sys/fs/cgroup/cpu,cpuacct']
+        if (SAFE_CGROUP_CONTROLLERS.test(controllers)) roots.unshift(`/sys/fs/cgroup/${controllers}`)
+        for (const root of roots) {
+          for (const dir of cgroupAncestors(root, relPath)) v1Dirs.add(dir)
+        }
+      }
+    }
+  }
+  for (const dir of v2Dirs) {
+    const max = readText(`${dir}/cpu.max`)?.trim()
+    if (!max) continue
+    const [quota, period] = max.split(/\s+/)
+    record(parseCpuLimit(quota, period))
+  }
+  for (const dir of v1Dirs) {
+    record(
+      parseCpuLimit(
+        readText(`${dir}/cpu.cfs_quota_us`)?.trim(),
+        readText(`${dir}/cpu.cfs_period_us`)?.trim(),
+      ),
+    )
+  }
+  return limit
 }
 
 function formatMemoryBytes(bytes: number): string {
@@ -33,29 +97,39 @@ function formatMemoryBytes(bytes: number): string {
     value /= 1024
     unit += 1
   }
-  return `${Number(value.toFixed(2))} ${units[unit]}`
+  let rounded = Number(value.toFixed(2))
+  if (rounded >= 1024 && unit < units.length - 1) {
+    rounded = 1
+    unit += 1
+  }
+  return `${rounded} ${units[unit]}`
+}
+
+export type ExecutionResourcesProbe = {
+  readText?: (path: string) => string | undefined
+  hostCpus?: () => number
+  totalMem?: () => number
+  constrainedMem?: () => number
 }
 
 /**
  * Reports effective container/host CPU parallelism and memory ceiling so models size builds,
- * workers and buffers appropriately. Reads Linux cgroup v2/v1 CPU quotas and Node's
- * `process.constrainedMemory()` using the platform adapter's OS snapshot.
+ * workers and buffers appropriately. Reads Linux cgroup v2/v1 CPU quotas (including `/proc/self/cgroup`
+ * paths and ancestors) and Node's `process.constrainedMemory()` using the platform adapter's OS snapshot.
  */
-export function executionResourcesFact(os: string): string {
-  const hostCpus = availableParallelism()
+export function executionResourcesFact(os: string, probe?: ExecutionResourcesProbe): string {
+  const hostCpus = Math.max(1, probe?.hostCpus ? probe.hostCpus() : availableParallelism())
   let cpus = hostCpus
   if (os === 'linux') {
-    const max = readCgroupText('cpu.max')
-    const raw =
-      max === undefined
-        ? [readCgroupText('cpu/cpu.cfs_quota_us'), readCgroupText('cpu/cpu.cfs_period_us')]
-        : max.split(/\s+/)
-    const quota = Number(raw[0])
-    const period = Number(raw[1])
-    if (quota > 0 && period > 0) cpus = Math.min(hostCpus, Math.ceil(quota / period))
+    const cgroupCpus = linuxCgroupCpuLimit(probe?.readText ?? readFileText)
+    if (cgroupCpus !== undefined) cpus = Math.min(hostCpus, cgroupCpus)
   }
-  const total = totalmem()
-  const constrained = typeof process.constrainedMemory === 'function' ? process.constrainedMemory() : 0
+  const total = probe?.totalMem ? probe.totalMem() : totalmem()
+  const constrained = probe?.constrainedMem
+    ? probe.constrainedMem()
+    : typeof process.constrainedMemory === 'function'
+      ? process.constrainedMemory()
+      : 0
   const memory =
     constrained > 0 && constrained <= total
       ? `${formatMemoryBytes(constrained)} RAM limit`

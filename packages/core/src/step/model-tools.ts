@@ -70,33 +70,68 @@ export function toolsForModel(snapshot: RegistrySnapshot, computerUseAllowed: bo
   return narrowSnapshot(snapshot, (definition) => modelVisibleTool(definition, computerUseAllowed))
 }
 
-/** Project only the built-in shell's usage text. The shared registry, execution schema,
- * policy fingerprint and dispatcher stay untouched. Apply before the provider schema is hashed. */
-export function directShellView(
-  snapshot: RegistrySnapshot,
-  sections: readonly string[] | undefined,
-  names?: readonly string[],
-): RegistrySnapshot {
-  if (!sections?.includes('tools-direct') || (names && !names.includes('shell'))) return snapshot
-  const shell = snapshot.byName.get('shell')
-  if (
-    shell?.source.trust !== 'builtin' ||
-    shell.source.source !== 'agnes/tools-core' ||
-    shell.packageIdentity !== '@agnes/base'
+const DIRECT_TOOL_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
+  [
+    'read',
+    'Read a file with line numbers (use offset/limit to page). Also reads artifact:// truncated outputs, local PNG/JPEG images (as vision input when supported; use max_edge to downscale), and session-file:// or session-image:// references.',
+  ],
+  [
+    'write',
+    'Create or overwrite a file with content. Read a nonempty existing file before overwriting it, or use edit. Set allowShrink:true only when intentionally shrinking a file by more than half.',
+  ],
+  [
+    'edit',
+    'Replace unique text in a file. Pass old_string/new_string for one edit, or edits:[{oldText,newText}] to apply multiple edits in sequence. Each search string must match exactly one location; include surrounding lines if needed.',
+  ],
+])
+
+function isBuiltinCoreTool(tool: RegisteredTool | undefined): tool is RegisteredTool {
+  return (
+    tool?.source.trust === 'builtin' &&
+    tool.source.source === 'agnes/tools-core' &&
+    tool.packageIdentity === '@agnes/base'
   )
-    return snapshot
-  const controls = ['job_output', 'job_list', 'job_kill'].filter((name) =>
-    names ? names.includes(name) : snapshot.byName.has(name),
-  )
-  if (controls.length === 3) return snapshot
-  const description = [
+}
+
+function directShellDescription(controls: readonly string[]): string {
+  return [
     'Run a command in the session shell. Long output may be truncated. Prefer foreground commands with timeoutToBackground:false. Set timeoutMs within the deployment limit. A foreground timeout stops the process group and returns exit code 124.',
     'Background commands and commands set to continue after a timeout may keep running. Foreground calls can reuse interpreter state. Use persistent:false for a fresh command.',
     controls.length ? `Available job controls: ${controls.join(', ')}.` : 'No job controls are offered.',
   ].join(' ')
-  const projected = Object.freeze({ ...shell, description })
-  const defs = Object.freeze(snapshot.defs.map((def) => (def.name === shell.name ? projected : def)))
-  const byName = new Map(snapshot.byName).set(shell.name, projected)
+}
+
+/** Project concise usage text for built-in direct tools. The shared registry, execution schema,
+ * policy fingerprint and dispatcher stay untouched. Apply before the provider schema is hashed. */
+export function directToolViews(
+  snapshot: RegistrySnapshot,
+  sections: readonly string[] | undefined,
+  names?: readonly string[],
+): RegistrySnapshot {
+  if (!sections?.includes('tools-direct')) return snapshot
+  const allowed = names ? new Set(names) : undefined
+  const controls = ['job_output', 'job_list', 'job_kill'].filter(
+    (name) => snapshot.byName.has(name) && (!allowed || allowed.has(name)),
+  )
+  let byName: Map<string, RegisteredTool> | undefined
+  const projectedDefs = snapshot.defs.map((def) => {
+    if (allowed && !allowed.has(def.name)) return def
+    const registered = snapshot.byName.get(def.name)
+    if (!isBuiltinCoreTool(registered)) return def
+    const description =
+      def.name === 'shell'
+        ? controls.length < 3
+          ? directShellDescription(controls)
+          : undefined
+        : DIRECT_TOOL_DESCRIPTIONS.get(def.name)
+    if (!description || description === def.description) return def
+    const projected: RegisteredTool = Object.freeze({ ...registered, description })
+    byName ??= new Map(snapshot.byName)
+    byName.set(def.name, projected)
+    return projected
+  })
+  if (!byName) return snapshot
+  const defs = Object.freeze(projectedDefs)
   const hash = sha256Hex(
     canonicalJson(defs.map(({ name, description, parameters }) => ({ name, description, parameters }))),
   )

@@ -88,7 +88,7 @@ A session makes two independent choices. The **permission** decides what the ses
 | --- | --- |
 | `standard` (the default) | The standard tool set; the model calls tools directly |
 | `minimal` | Shows the model only `read`, `grep`, `find` and `ls`; other tools, including extension and MCP tools, are hidden. This limits what the model sees: the permission still decides what those tools may do |
-| `minimal-code` | Inherits `standard` and offers only `read`, `write`, `edit`, `shell` and, when available, `job_output`, `job_list` and `job_kill`. Discovery, other extension tools and MCP tools are hidden. Session permissions and the sandbox still govern file changes and commands |
+| `minimal-code` | Inherits `standard` and offers only `read`, `write`, `edit` and `shell` with concise direct tool guidance and repeated-output collapse enabled. Job controls, discovery, other extension tools and MCP tools are hidden. Session permissions and the sandbox still govern file changes and commands |
 | `ptc` | Programmatic tool calling: the model writes code that calls tools through `run_code`; see [Programmatic tools and workflows](code-workflows.md) |
 | `channel` | Deployment recipe for chat channels: replies suited to a chat and approvals that wait as cards in the conversation |
 | `claw` | Deployment recipe for unattended runs: an approval nobody can answer is parked. It requires L1 isolation, so `claw` with `full-access` is refused |
@@ -104,11 +104,10 @@ The `local-dev` profile defaults to `standard`. The enterprise template allows o
 
 ```sh
 node agnes.mjs --new --preset minimal-code
-node agnes.mjs --new --preset minimal-code --tools shell,read,write,edit
 node agnes.mjs --new --preset minimal-code --tools shell
 ```
 
-Use the job controls offered in that session. Call `job_list` without arguments to check status. Pass a job ID to `job_output` to read output or to `job_kill` to stop an unneeded job. Without job controls, prefer foreground commands with `timeoutToBackground: false`. A command allowed to continue after a timeout can still be running. Check its state before retrying.
+Without job controls, prefer foreground commands with `timeoutToBackground: false`. A command allowed to continue after a timeout can still be running. Check its state before retrying. In sessions that offer job controls (such as `standard`), call `job_list` without arguments to check status, and pass a job ID to `job_output` to read output or to `job_kill` to stop an unneeded job.
 
 `minimal-code` uses dedicated lean prompt sections (`minimal-persona`, `minimal-environment`, `tools-direct`, `shell-foreground`, `minimal-doctrine`) and reports effective CPU/memory limits in runtime context. With tools available, its default guidance asks the model to stay concise, act from workspace evidence with strict spec fidelity and self-contained implementations, detach persistent services, and stop once all explicit requirements are met. The extra `delivery-check` prompt is off by default. To ask the model to compare the final result with explicit requirements, append `delivery-check` to the existing `model.prompt_sections` list in a custom preset. This adds guidance only when tools are available and grants no permissions.
 

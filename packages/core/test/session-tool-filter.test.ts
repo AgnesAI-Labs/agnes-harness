@@ -4,6 +4,7 @@ import type { ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { Kernel } from '../src/kernel.js'
+import { directToolViews } from '../src/step/model-tools.js'
 import {
   foldToolFilter,
   mergeToolFilter,
@@ -189,24 +190,103 @@ describe('session tool filter: a live session', () => {
     await wide.close()
   })
 
-  it('keeps the original shell instructions outside the direct view and for other tool owners', async () => {
-    for (const direct of [false, true]) {
+  it('keeps the original direct tool instructions outside the direct view and for other tool owners', async () => {
+    for (const variant of [
+      { direct: false, owner: { ...own, packageIdentity: '@agnes/base' } },
+      { direct: true, owner: { ...own, packageIdentity: 'other-package' } },
+      {
+        direct: true,
+        owner: { source: 'agnes/tools-core', trust: 'trusted' as const, packageIdentity: '@agnes/base' },
+      },
+      {
+        direct: true,
+        owner: { source: 'agnes/other', trust: 'builtin' as const, packageIdentity: '@agnes/base' },
+      },
+    ]) {
       const preset = presetDefaults()
-      if (direct) preset.model.promptSections = ['tools-direct']
+      if (variant.direct) preset.model.promptSections = ['tools-direct']
       const provider = fakeProvider([textTurn('ok')])
       const k = base({ preset, provider })
       try {
-        const original = { ...tool('shell'), description: 'Use the original interpreter.' }
-        k.tools.add(original, { ...own, packageIdentity: direct ? 'other-package' : '@agnes/base' })
-        const session = await k.session('unchanged-shell', sessionOpts)
-        await session.setToolFilter({ allow: ['shell'] })
+        const originals = [
+          { ...tool('shell'), description: 'Use the original interpreter.' },
+          { ...tool('read'), description: 'Use the original reader.' },
+          { ...tool('write'), description: 'Use the original writer.' },
+          { ...tool('edit'), description: 'Use the original editor.' },
+        ]
+        for (const original of originals) k.tools.add(original, variant.owner)
+        const session = await k.session('unchanged-direct', sessionOpts)
+        await session.setToolFilter({ allow: ['edit', 'read', 'shell', 'write'] })
         await prompt(session)
         expect((await run(session)).reason).toBe('completed')
-        expect(session.toolCatalog().tools[0]?.description).toBe(original.description)
-        expect(provider.requests[0]?.tools[0]?.description).toBe(original.description)
+        for (const original of originals) {
+          expect(session.toolCatalog().tools.find((t) => t.name === original.name)?.description).toBe(
+            original.description,
+          )
+          expect(provider.requests[0]?.tools.find((t) => t.name === original.name)?.description).toBe(
+            original.description,
+          )
+        }
       } finally {
         await k.close()
       }
+    }
+  })
+
+  it('projects concise direct views for built-in core tools and reflects offered job controls', async () => {
+    const preset = presetDefaults()
+    preset.model.promptSections = ['tools-direct']
+    const provider = fakeProvider([textTurn('ok'), textTurn('ok'), textTurn('ok')])
+    const k = base({ preset, provider })
+    try {
+      for (const name of ['read', 'write', 'edit', 'shell', 'job_output', 'job_list', 'job_kill'])
+        k.tools.add(
+          { ...tool(name), description: `Original ${name} description.` },
+          { ...own, packageIdentity: '@agnes/base' },
+        )
+      for (const allow of [
+        ['edit', 'read', 'shell', 'write'],
+        ['job_output', 'shell'],
+        ['edit', 'job_kill', 'job_list', 'job_output', 'read', 'shell', 'write'],
+      ]) {
+        const session = await k.session(`direct-${allow.join('-')}`, sessionOpts)
+        await session.setToolFilter({ allow })
+        const catalog = session.toolCatalog().tools
+        await prompt(session)
+        expect((await run(session)).reason).toBe('completed')
+        const request = provider.requests.at(-1)
+        const byName = new Map(request?.tools.map((t) => [t.name, t.description]))
+        for (const name of allow)
+          expect(byName.get(name)).toBe(catalog.find((t) => t.name === name)?.description)
+        const shell = byName.get('shell') ?? ''
+        if (allow.includes('job_kill')) {
+          expect(shell).toBe('Original shell description.')
+          expect(byName.get('write')).toContain('allowShrink:true')
+          expect(byName.get('edit')).toContain('edits:[{oldText,newText}]')
+        } else if (allow.includes('job_output')) {
+          expect(shell).toContain('timeoutToBackground:false')
+          expect(shell).toContain('Available job controls: job_output.')
+        } else {
+          expect(shell).toContain('timeoutToBackground:false')
+          expect(shell).toContain('No job controls are offered.')
+          expect(byName.get('read')).toContain('artifact://')
+          expect(byName.get('write')).toContain('allowShrink:true')
+          expect(byName.get('write')).not.toContain('8 KiB')
+          expect(byName.get('edit')).toContain('edits:[{oldText,newText}]')
+          expect(byName.get('edit')).not.toContain('8 KiB')
+        }
+        await session.close()
+      }
+      const noJobSnap = k.tools.snapshot(1)
+      const shellOnly = {
+        ...noJobSnap,
+        defs: noJobSnap.defs.filter((d) => d.name === 'shell'),
+        byName: new Map([...noJobSnap.byName].filter(([name]) => name === 'shell')),
+      }
+      const projected = directToolViews(shellOnly, ['tools-direct'], ['shell', 'job_output'])
+      expect(projected.byName.get('shell')?.description).toContain('No job controls are offered.')
+    } finally {
+      await k.close()
     }
   })
 

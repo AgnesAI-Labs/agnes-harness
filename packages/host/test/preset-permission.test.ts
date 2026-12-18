@@ -121,7 +121,7 @@ describe('resolving a recipe under a chosen permission', () => {
     for (const permission of ['read-only', 'workspace-write', 'full-access'] as const) {
       const standard = resolvePreset('standard', docs, { permission }).doc
       const coding = resolvePreset('minimal-code', docs, { permission })
-      const tools = ['read', 'write', 'edit', 'shell', 'job_output', 'job_list', 'job_kill']
+      const tools = ['read', 'write', 'edit', 'shell']
       expect(coding.chain).toEqual(['base', 'standard', 'minimal-code'])
       expect(coding.doc).toEqual({
         ...standard,
@@ -140,6 +140,7 @@ describe('resolving a recipe under a chosen permission', () => {
           ...(standard.tools as object),
           core: tools,
           allow: tools,
+          collapse_repeated_output: true,
           timeouts: {
             ...((standard.tools as { timeouts?: Record<string, number> }).timeouts ?? {}),
             shell: 1800000,
