@@ -5,13 +5,7 @@ import { HostError } from '@agnes/host-common/errors'
 import type { AgentSource } from '@agnes/host-common/profile/agent'
 import { agentSelection, validateAgentBundles } from '@agnes/host-common/profile/agent'
 import { canonicalJson, sha256hex } from '@agnes/host-common/profile/canonical'
-import {
-  applyBundleCatalogRefresh,
-  collectSwitchableBundlePresets,
-  expandBundles,
-  loopPatch,
-  resolveComposition,
-} from '@agnes/host-common/profile/composition'
+import { expandBundles, loopPatch, resolveComposition } from '@agnes/host-common/profile/composition'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { materializeRoutes, pinPresetModelDefaults } from '@agnes/host-providers/assemble/routes'
 import { readRuntimeBundles } from '@agnes/host-providers/profile/bundles-reader'
@@ -137,59 +131,36 @@ export async function sessionAdmission(
   const sourceIds = new Set(sources.map((source) => source.snapshot.packageId))
   if (sourceIds.size !== sources.length)
     throw new HostError('E_PRESET_UNSUPPORTED', 'ambiguous active package sources')
-  const nextPackages = [
-    ...profile.packages
-      .filter((pkg) => !sourceIds.has(pkg.id))
-      .map((pkg) => ({ ...pkg, enabled: (pkg.trust === 'builtin' || !activePackages) && pkg.enabled })),
-    ...sources.map(({ snapshot }) => ({
-      id: snapshot.packageId,
-      version: snapshot.version,
-      integrity: snapshot.integrity,
-      source: snapshot.source?.ref ?? 'runtime-snapshot',
-      trust: 'trusted' as const,
-      enabled: true,
-    })),
-  ]
-  const nextBundleCatalog = sessionBundleCatalog(
-    modelProfile,
-    sources.length || activePackages || options.runtimePluginSources
-      ? await readRuntimeBundles(sources)
-      : undefined,
-    new Set(
-      [
-        ...available,
-        ...(options.runtimePluginSnapshots ?? []),
-        ...(options.runtimePluginCatalogue ?? []),
-      ].map((source) => source.snapshot.packageId),
-    ),
-  )
-  const appliedBundles = new Set([...(modelProfile.bundles ?? []), ...(modelProfile.adminBundles ?? [])])
-  const oldSwitchable = new Set(Object.keys(modelProfile.switchableBundlePresets ?? {}))
-  const baseAllowed = modelProfile.presets.allowed.filter(
-    (name) => !oldSwitchable.has(name) || Object.hasOwn(modelProfile.bundlePresets ?? {}, name),
-  )
-  const reservedNames = new Set([...baseAllowed, modelProfile.presets.default])
-  const liveSwitchable = collectSwitchableBundlePresets(
-    nextBundleCatalog,
-    nextPackages,
-    modelProfile.bundlePresets,
-    appliedBundles,
-    reservedNames,
-  )
-  const refreshed = applyBundleCatalogRefresh(modelProfile, {
-    packages: nextPackages,
-    presets: {
-      ...modelProfile.presets,
-      allowed: [...new Set([...baseAllowed, ...Object.keys(liveSwitchable)])],
-    },
-    bundleCatalog: nextBundleCatalog,
-    ...(Object.keys(liveSwitchable).length ? { switchableBundlePresets: liveSwitchable } : {}),
-  })
   const current = {
-    ...refreshed,
-    bundleCatalog: nextBundleCatalog,
+    ...modelProfile,
     // Empty admin selection has the same authority before and after configuration is persisted.
     adminBundles: modelProfile.adminBundles ?? [],
+    packages: [
+      ...profile.packages
+        .filter((pkg) => !sourceIds.has(pkg.id))
+        .map((pkg) => ({ ...pkg, enabled: (pkg.trust === 'builtin' || !activePackages) && pkg.enabled })),
+      ...sources.map(({ snapshot }) => ({
+        id: snapshot.packageId,
+        version: snapshot.version,
+        integrity: snapshot.integrity,
+        source: snapshot.source?.ref ?? 'runtime-snapshot',
+        trust: 'trusted' as const,
+        enabled: true,
+      })),
+    ],
+    bundleCatalog: sessionBundleCatalog(
+      profile,
+      sources.length || activePackages || options.runtimePluginSources
+        ? await readRuntimeBundles(sources)
+        : undefined,
+      new Set(
+        [
+          ...available,
+          ...(options.runtimePluginSnapshots ?? []),
+          ...(options.runtimePluginCatalogue ?? []),
+        ].map((source) => source.snapshot.packageId),
+      ),
+    ),
   }
   return { current, sources }
 }

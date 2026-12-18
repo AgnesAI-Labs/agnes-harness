@@ -1,14 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import {
-  type ConfigurationService,
-  parsePackageBundles,
-  type ResolvedProfile,
-  resolveProfile,
-} from '@agnes/host'
-import { createTestHost } from '@agnes/host/testkit'
-import { createPrivateDirectorySync } from '@agnes/system-node'
+import type { ConfigurationService, ResolvedProfile } from '@agnes/host'
 import { expect, it } from 'vitest'
 import { configurationApplication } from '../src/supervisor/configuration.js'
 
@@ -127,87 +117,7 @@ it('still activates provider setup after the package lock changed in-process', a
   // Account publication must not replace the worker's immutable deployment with new boot metadata.
   expect(application.profile().packages).toEqual(initial.packages)
   expect(application.profile().composition).toBeUndefined()
-  expect(application.profile().bundlePresets).toBeUndefined()
-  expect(application.profile().bundleCatalog).toEqual(next.bundleCatalog)
-
-  // Post-boot installation of a session-switchable bundle keeps config.save at effect 'new-sessions'
-  // across both daemon fixedRuntime and Host applyModelProfile (modelProfileDeployment).
-  const root = mkdtempSync(join(tmpdir(), 'agnes-config-switchable-'))
-  const dataDir = join(root, 'home')
-  createPrivateDirectorySync(dataDir)
-  const { host } = await createTestHost({ dataDir, disableSessionTitle: true })
-  try {
-    const bootProfile = host.profile
-    let postBootRevision = 0
-    const postBootSnapshot = () => ({
-      profile: bootProfile.name,
-      revision: postBootRevision,
-      configured: postBootRevision > 0,
-      provider: null,
-      effect: 'new-sessions' as const,
-    })
-    const switchableCatalog = parsePackageBundles('@agnes/code', {
-      'dynamic-mode': {
-        profile: { toolPolicy: { eager: true } },
-        presets: {
-          'dynamic-mode': {
-            name: 'dynamic-mode',
-            extends: 'standard',
-            bundles: ['@agnes/code#dynamic-mode'],
-          },
-        },
-      },
-    })
-    const reloaded = await resolveProfile(
-      {
-        builtin: 'local-dev',
-        adminBundles: [],
-        bundleCatalog: switchableCatalog,
-        user: {
-          name: bootProfile.name,
-          dataDir: bootProfile.dataDir,
-          cacheDir: bootProfile.cacheDir,
-          computerUse: { enabled: bootProfile.computerUse.enabled },
-          presets: bootProfile.presets,
-          provider: {
-            package: bootProfile.provider.package,
-            routes: [
-              ...(bootProfile.provider.routes ?? []),
-              {
-                route: 'saved-account',
-                api: 'openai-completions',
-                baseUrl: 'https://example.invalid/v1',
-                models: [],
-              },
-            ],
-          },
-        },
-      },
-      {
-        platform: { os: 'linux', arch: 'x64', capabilities: {} },
-        agnesVersion: '0.1.0',
-        now: '2026-10-16T00:00:00Z',
-        homeDir: dataDir,
-      },
-    )
-    const liveApp = await configurationApplication({
-      service: { get: async () => postBootSnapshot() } as ConfigurationService,
-      profile: bootProfile,
-      reloadProfile: async () => reloaded,
-      activate: async (candidate) => {
-        await host.applyModelProfile(candidate)
-      },
-    })
-    postBootRevision = 1
-    expect((await liveApp.apply(postBootSnapshot())).effect).toBe('new-sessions')
-    expect(liveApp.restartPending()).toBe(false)
-    expect(liveApp.profile().presets.allowed).toContain('dynamic-mode')
-    expect(Object.keys(liveApp.profile().switchableBundlePresets ?? {})).toEqual(['dynamic-mode'])
-    expect(liveApp.profile().bundlePresets).toBeUndefined()
-  } finally {
-    await host.close()
-    rmSync(root, { recursive: true, force: true })
-  }
+  expect(application.profile().bundleCatalog).toBeUndefined()
 })
 
 it('acknowledges presentation-only CAS revisions without activating an execution profile or reporting restart', async () => {

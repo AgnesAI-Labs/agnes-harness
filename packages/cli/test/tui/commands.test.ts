@@ -120,7 +120,7 @@ async function unstartedApp(
 
 describe('SLASH_COMMANDS (cli 稿 §9.3 and PM7)', () => {
   it('names the session commands, plan mode and package controls', () => {
-    expect(SLASH_COMMANDS).toHaveLength(80)
+    expect(SLASH_COMMANDS).toHaveLength(79)
     expect(SLASH_COMMANDS.map((c) => c.name)).toEqual([
       '/help',
       '/quit',
@@ -158,7 +158,6 @@ describe('SLASH_COMMANDS (cli 稿 §9.3 and PM7)', () => {
       '/mouse',
       '/thinking',
       '/model',
-      '/fusion',
       '/provider',
       '/yolo',
       '/grants',
@@ -215,7 +214,6 @@ describe('SLASH_COMMANDS (cli 稿 §9.3 and PM7)', () => {
       '[auto|light|dark|dark-daltonized|light-daltonized|mono|custom:<name>]',
     )
     expect(slashCommand('/model')?.args).toBe('[<slot> <route>/<model> [<thinking>]]')
-    expect(slashCommand('/fusion')?.args).toBe('[on|off|status|models [auto|<planner> <worker>]]')
     expect(slashCommand('/install')?.args).toBe('<source>|confirm|cancel')
     expect(slashCommand('/package')?.args).toContain('rollback')
     expect(slashCommand('/skill')?.args).toBe('invoke <name> [arguments]|refresh|trust ...')
@@ -764,7 +762,6 @@ describe('runSlash', () => {
       expect(help.text).toContain('斜杠命令')
       // The help line carries the one-line description, not just the name.
       expect(help.text).toContain('退出')
-      expect(help.text).toContain('/fusion')
       expect(await runSlash(app, '/quit')).toEqual({ quit: true })
       expect(await runSlash(app, '/exit')).toEqual({ quit: true })
       const unknown = await runSlash(app, '/nope')
@@ -2214,7 +2211,6 @@ describe('completeToken', () => {
   it('matches commands; an unmatched prefix returns empty, not everything', () => {
     // Exact single match.
     expect(completeToken('/he')).toEqual(['/help', '/heads-up'])
-    expect(completeToken('/fu')).toEqual(['/fusion'])
     // Reverse-verification (required): a prefix matching nothing returns an empty list, never the
     // full table.
     expect(completeToken('/zzzz')).toEqual([])

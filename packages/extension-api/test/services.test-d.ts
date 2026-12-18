@@ -13,7 +13,6 @@ describe('service context surface', () => {
     expectTypeOf<keyof ServiceContext>().toEqualTypeOf<
       | 'childJobs'
       | 'session'
-      | 'sessionModel'
       | 'sessionAccess'
       | 'sandbox'
       | 'scope'

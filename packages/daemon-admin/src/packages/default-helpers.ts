@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { rebuildDesiredFromInventory } from '@agnes/daemon-foundation/composite-desired'
 import {
@@ -18,33 +18,12 @@ import type { RuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
 import { withDefaultHelperState } from './default-helper-state.js'
 
-function readLockedPackagesKey(profileDir: string): string | undefined {
-  const file = lockPath(profileDir)
-  if (!existsSync(file)) return '[]'
-  try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
-      packages?: Record<string, { integrity?: unknown; source?: { type?: unknown }; state?: unknown }>
-    }
-    if (!parsed || typeof parsed !== 'object') return undefined
-    return JSON.stringify(
-      Object.entries(parsed.packages ?? {})
-        .filter(([, entry]) => entry?.source?.type !== 'builtin')
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([id, entry]) => [id, entry?.integrity, entry?.state]),
-    )
-  } catch {
-    return undefined
-  }
-}
-
 /** Provision missing release-owned defaults once; preserve installed packages and later user choices. */
 export async function initializeDefaultHelpers(options: {
   profileDir: string
   manager: PackageManager
   initializePolicy(): Promise<void>
-}): Promise<boolean> {
-  const beforeKey = readLockedPackagesKey(options.profileDir)
-  let changed = false
+}): Promise<void> {
   await withDefaultHelperState(options.profileDir, async (state, save) => {
     // A committed remove may still need its audit record appended by transaction recovery.
     await options.manager.recover(options.profileDir)
@@ -133,13 +112,10 @@ export async function initializeDefaultHelpers(options: {
       await options.manager.setEnabled(options.profileDir, helper.id, true, {
         expectedInstalledIntegrity: preview.integrity,
       })
-      changed = true
     }
     state = { ...state, phase: Object.keys(state.integrity).length ? 'installed' : 'complete' }
     save(state)
   })
-  const afterKey = readLockedPackagesKey(options.profileDir)
-  return changed || (beforeKey !== undefined && afterKey !== undefined && afterKey !== beforeKey)
 }
 
 /** Finish default provisioning through the same pinned/probed target publication as ordinary plugins. */

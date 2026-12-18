@@ -139,7 +139,7 @@ function serviceNames(
       })
     )
       fail(`entry ${index} ${field}`, 'names contain unsupported characters')
-    if (field === 'services' && !/^[a-z][a-z0-9]*(?:\.[a-z][a-zA-Z0-9]*)*$/.test(name))
+    if (field === 'services' && !/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)*$/.test(name))
       fail(`entry ${index} services`, 'must use Surface service name syntax')
     if (seen.has(name)) fail(`entry ${index} ${field}`, `duplicate ${name}`)
     seen.add(name)

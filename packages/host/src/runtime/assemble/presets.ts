@@ -3,7 +3,6 @@ import { mergeValue } from '@agnes/host-common/presets/merge'
 import { OVERLAY_PREFIX } from '@agnes/host-common/presets/permission'
 import { resolvePreset } from '@agnes/host-common/presets/resolve'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
-import { applyBundleCatalogRefresh, type BundleCatalogRefresh } from '@agnes/host-common/profile/composition'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import type { PackageModule } from '@agnes/host-extensions/assemble/packages'
 import { applyProviderPreset } from '@agnes/host-providers/assemble/provider-selection'
@@ -36,8 +35,6 @@ function collectPresets(
           : withConsent(name, document, profileConsent)
   for (const [name, doc] of Object.entries(profile.bundlePresets ?? {}))
     presets[name] = withConsent(name, mergeValue(presets[name], doc) as PresetDoc, profileConsent)
-  for (const [name, doc] of Object.entries(profile.switchableBundlePresets ?? {}))
-    if (!(name in presets)) presets[name] = withConsent(name, doc, profileConsent)
   return presets
 }
 
@@ -60,7 +57,6 @@ export type PresetCatalog = Readonly<{
   presets: Record<string, PresetDoc>
   defaultPreset: ReturnType<typeof resolvePreset>
   profileConsent: ReturnType<typeof readProfileTelemetryConsent>
-  refreshBundleCatalog(next: BundleCatalogRefresh): void
 }>
 
 /**
@@ -70,24 +66,11 @@ export type PresetCatalog = Readonly<{
  */
 export function resolvePresetCatalog(ctx: AssemblyContext, pkgs: PackageSet): PresetCatalog {
   const profileConsent = readProfileTelemetryConsent(ctx.deps.profileDir)
-  const build = (targetProfile: ResolvedProfile) =>
-    Object.fromEntries(
-      Object.entries(collectPresets(pkgs.modules, profileConsent, targetProfile)).map(([name, doc]) => [
-        name,
-        applyProviderPreset(doc, ctx.providerSelections),
-      ]),
-    )
-  const presets = build(ctx.profile)
-  const refreshBundleCatalog = (nextCatalog: BundleCatalogRefresh) => {
-    ctx.profile = applyBundleCatalogRefresh(ctx.profile, nextCatalog)
-    const next = build(ctx.profile)
-    for (const key of Object.keys(presets)) if (!(key in next)) delete presets[key]
-    Object.assign(presets, next)
-  }
-  return {
-    presets,
-    defaultPreset: validatePresetCatalog(ctx.profile, presets),
-    profileConsent,
-    refreshBundleCatalog,
-  }
+  const presets = Object.fromEntries(
+    Object.entries(collectPresets(pkgs.modules, profileConsent, ctx.profile)).map(([name, doc]) => [
+      name,
+      applyProviderPreset(doc, ctx.providerSelections),
+    ]),
+  )
+  return { presets, defaultPreset: validatePresetCatalog(ctx.profile, presets), profileConsent }
 }

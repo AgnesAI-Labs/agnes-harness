@@ -130,7 +130,6 @@ const LAYER: Record<string, number> = {
   '@agnes/superagent': 4, // Bundled app plugin: consumes the public author contracts and the SDK client.
   '@agnes/superagent-ui': 5, // Browser panel of the plugin: types of the plugin and the web client.
   '@agnes/loop-jev': 2, // First-party Jev loop plugin consumes the author API.
-  '@agnes/fusion-x': 2, // First-party Fusion-X plugin consumes the author API.
 
   '@agnes/ai': 3,
   '@agnes/model-adapters': 4,

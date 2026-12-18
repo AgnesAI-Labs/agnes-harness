@@ -128,8 +128,6 @@ See [candidate review](../extend/agent-built-plugins.md), [hot reload](../extend
 
 ## Create a session from an agent
 
-`node agnes.mjs --agent '@acme/kit#review' -p 'Inspect this workspace'` asks the backend to resolve that Bundle's own `launch`, selecting an exact Loop, session Bundle and explicit preset. `--agent` cannot be combined with `--loop`, `--preset`, `--bundle`, `--permission` or resume options. Loop-only plugins can still use `--loop id@version`.
-
-Use `--bundle PACKAGE#ID` once per session Bundle when creating a session. `--preset fusion-x` includes `@agnes/fusion-x#fusion-x` automatically. Resumed sessions keep their pinned composition. This session option is separate from `agh run --bundle ID_OR_PATH`, which selects the headless runtime.
+`node agnes.mjs --agent '@acme/kit#review' -p 'Inspect this workspace'` asks the backend to resolve that Bundle's own `launch`, selecting an exact Loop, session Bundle and explicit preset. `--agent` cannot be combined with `--loop`, `--preset`, `--permission` or resume options. Loop-only plugins can still use `--loop id@version`.
 
 The target must be trusted, enabled and launch-ready. Invalid references, missing dependencies and unsatisfiable strict model/permission requirements refuse creation. Draft launch prompts are never sent automatically.

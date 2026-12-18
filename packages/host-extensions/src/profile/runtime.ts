@@ -36,9 +36,8 @@ import { bestEffort } from '../best-effort.js'
 import { frozenJson } from '../ext-host/frozen-json.js'
 import type { ServiceAuthority } from '../ext-host/service-invocation.js'
 import type { ServiceRegistry } from '../ext-host/services.js'
-import type { SessionModelBackend } from '../ext-host/session-model-control.js'
 import type { ProfileActivations } from './activation.js'
-import { withProfileServiceContext } from './context.js'
+import { profileServiceContext } from './context.js'
 import { ProfileEffectQueues } from './effect-queues.js'
 import {
   type HostDecisionOwner,
@@ -72,7 +71,6 @@ export function createProfileServiceRuntime(deps: {
   decisionsChanged?: (detail: DecisionsChanged) => void
   profileId: string
   registry: ServiceRegistry
-  modelCatalog?: SessionModelBackend['catalog']
   authority?: ServiceAuthority
   activations: ProfileActivations
   wakes?: import('./wakes.js').ProfileWakeBindings
@@ -175,23 +173,19 @@ export function createProfileServiceRuntime(deps: {
     }
   }
   type Identity = Awaited<ReturnType<typeof resolve>>
-  const invoke = <T>(
+  const context = (
     id: Identity,
     signal: AbortSignal,
     writable: boolean,
-    run: (context: ServiceContext) => Promise<T>,
     admission?: ServiceContext['admission'],
   ) =>
-    withProfileServiceContext(
-      {
-        ...deps,
-        ...id,
-        identity: { actor: id.actor, source: id.source, requestId: randomUUID(), signal },
-        writable,
-        ...(admission ? { admission } : {}),
-      },
-      run,
-    )
+    profileServiceContext({
+      ...deps,
+      ...id,
+      identity: { actor: id.actor, source: id.source, requestId: randomUUID(), signal },
+      writable,
+      ...(admission ? { admission } : {}),
+    })
   const keyFor = (id: Identity, operationId: string) =>
     decisionSubjectDigest({
       actor: { id: id.actor.id, org: id.actor.org },
@@ -213,14 +207,13 @@ export function createProfileServiceRuntime(deps: {
     expectedRevision?: string,
   ): Promise<PreparedServiceEffect> => {
     const reconciliation = deps.managed?.reconciliation(id.entry.owner, id.entry.capability.name)
-    const prepareEffect = id.entry.prepare
     // Every preparation, the Host's own included, passes the same size and shape checks below.
     const value =
       hostPrepared(id.entry, input, expectedRevision) ??
       (reconciliation
         ? await reconciliation.prepare()
-        : prepareEffect
-          ? await invoke(id, signal, false, (context) => prepareEffect(input, context))
+        : id.entry.prepare
+          ? await id.entry.prepare(input, context(id, signal, false))
           : { input, presentation: { service: id.entry.capability.name } })
     const checked = inspectJsonData(value, 131072)
     if (!checked.ok || !checked.value || typeof checked.value !== 'object' || Array.isArray(checked.value))
@@ -282,7 +275,7 @@ export function createProfileServiceRuntime(deps: {
     if (cap.kind === 'query') {
       if (params.operationId || id.principalPolicy !== 'allow') throw rpcError('CAPABILITY_DENIED')
       const output = await withTimeout(
-        invoke(id, signal, false, (context) => id.entry.handler(params.input, context)),
+        id.entry.handler(params.input, context(id, signal, false)),
         cap.timeoutMs,
         'profile-query',
         signal,
@@ -461,13 +454,16 @@ export function createProfileServiceRuntime(deps: {
               }
             : undefined
         const output = await withTimeout(
-          invoke(id, executionSignal, true, (context) => id.entry.handler(prepared.input, context), {
-            operationId,
-            subjectDigest: digest,
-            prepared,
-            ...(control ? { controlGrant: control } : {}),
-            ...(approval ? { approval } : {}),
-          }),
+          id.entry.handler(
+            prepared.input,
+            context(id, executionSignal, true, {
+              operationId,
+              subjectDigest: digest,
+              prepared,
+              ...(control ? { controlGrant: control } : {}),
+              ...(approval ? { approval } : {}),
+            }),
+          ),
           cap.timeoutMs,
           'profile-effect',
           executionSignal,

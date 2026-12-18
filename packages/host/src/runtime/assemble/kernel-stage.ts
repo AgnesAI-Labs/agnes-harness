@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto'
 import { dirname } from 'node:path'
 import {
   type ApprovalGrantsPort,
+  type CurrentRuntimeLookup,
   type HookEngine,
   type HookPort,
   Kernel,
   type SessionImpl,
-  setChildAgentAllowlist,
 } from '@agnes/core'
 import {
   type LeaseView,
@@ -17,6 +17,7 @@ import {
   toolPolicyKind,
   toolRuntimeKind,
 } from '@agnes/extension-api'
+import { isMcpServerRowId } from '@agnes/extension-api/mcp-naming'
 import { createProductionImageInputTokenFallback } from '@agnes/host-artifacts/request-media-runtime'
 import { resolvePreset } from '@agnes/host-common/presets/resolve'
 import type { HostPluginTreeBase } from '@agnes/host-extensions/assemble/seams-cordis'
@@ -43,8 +44,7 @@ import type { ProviderStage } from './provider-stage.js'
 import type { RefinementHost } from './refinement.js'
 import type { RuntimeTargetHost } from './runtime-target.js'
 import type { SeamSet } from './seam-set.js'
-import { createSessionRuntimePorts } from './session-runtime-lookup.js'
-import { compositionManagedProfile, type SkillState } from './skills.js'
+import type { SkillState } from './skills.js'
 
 /** Hook leases an extension host registers once it exists; the kernel asks them per hook source. */
 export type ExtensionLeases = { current?: (source: string) => LeaseView | undefined }
@@ -106,6 +106,42 @@ async function selectCoreProviders(
   )
     pluginTree.root.providers.select('system-prompt', promptSelection, 'preset')
   return { compaction, loop, systemPromptProvider }
+}
+
+/** An enabled trusted MCP row is mounted on this assembly. Connection state is not the fact. */
+function mountedTrustedMcpCatalog(rows: AssemblyContext['live']['extensionRows']): boolean {
+  return (
+    rows
+      .peek()
+      ?.current()
+      .some((row) => isMcpServerRowId(row.id) && !row.disabled) === true
+  )
+}
+
+/**
+ * The published generation, plus whether this assembly's mounted rows can publish a catalog.
+ * The fact is read live here and frozen by the turn snapshot. A missing session view still answers,
+ * so a fallback registry freezes the same fact without replacing its tools.
+ */
+function sessionRuntimeLookup(
+  ctx: AssemblyContext,
+  publisher: RuntimeTargetHost['publisher'],
+): CurrentRuntimeLookup {
+  const rows = ctx.live.extensionRows
+  const override = ctx.deps.currentRuntime
+  const delegate = override ?? {
+    current: (sessionKey: string) => publisher.current().value.sessionScopes.get(sessionKey)?.runtime,
+  }
+  return {
+    mcpCatalogCanPublish: () => mountedTrustedMcpCatalog(rows),
+    current(sessionKey) {
+      const current = delegate.current(sessionKey)
+      if (!current) return undefined
+      const runtime = override ? { ...current, tools: ctx.media.view(current.tools) } : current
+      if (!mountedTrustedMcpCatalog(rows)) return runtime
+      return { ...runtime, mcpCatalogCanPublish: true }
+    },
+  }
 }
 
 /**
@@ -198,10 +234,8 @@ function createKernelHooksFactory(
         telemetryConsentPendingAudit: presets.profileConsent !== undefined,
         principal: sessionPrincipal(session.key),
       }),
-    (session: SessionImpl, sessionRef, engine: HookEngine) => {
-      // Track even unrestricted sessions to keep a same-key session in another Host independent.
-      setChildAgentAllowlist(session.key, undefined, { session, owner: '' })
-      return createSessionHookPort(
+    (session: SessionImpl, sessionRef, engine: HookEngine) =>
+      createSessionHookPort(
         session,
         engine,
         () => session.currentResources().snapshot(),
@@ -223,8 +257,7 @@ function createKernelHooksFactory(
                 : true,
           )
         },
-      )
-    },
+      ),
   )
 }
 
@@ -258,6 +291,7 @@ export async function createKernel(
   const { adapters } = proc
   const { models, view } = providerStage
   const { pluginTree, bindRuntimeSession } = runtimeTarget
+  const runtimeTargetPublisher = runtimeTarget.publisher
   // 8 kernel - the repository's single Kernel.create call site
   const observabilityLease = leaseFor(
     {
@@ -270,7 +304,7 @@ export async function createKernel(
     { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
   )
   rollback.push('observability-lease', () => observabilityLease.revoke('host closed'))
-  const compositionLease = compositionManagedProfile(ctx)
+  const compositionLease = ctx.profile.composition
     ? leaseFor(
         {
           id: 'agnes/composition',
@@ -295,13 +329,6 @@ export async function createKernel(
         .filter((entry) => entry.kind === kind)
         .map(({ id, version, sourcePackage }) => Object.freeze({ id, version, sourcePackage })),
     )
-  const hooksFactory = createKernelHooksFactory(
-    ctx,
-    presets,
-    extensionSessions,
-    discoveredResources,
-    sessionPrincipal,
-  )
   const kernel = Kernel.create({
     ...(deps.childRoles ? { childRoles: deps.childRoles } : {}),
     ...input.refinement.kernelOptions,
@@ -347,13 +374,7 @@ export async function createKernel(
     provider: models.provider,
     withModelSnapshot: (operation) => models.run(operation),
     operations,
-    ...createSessionRuntimePorts(
-      ctx,
-      runtimeTarget.publisher,
-      presets.presets,
-      skillState.scopeTools,
-      hooksFactory,
-    ),
+    currentRuntime: sessionRuntimeLookup(ctx, runtimeTargetPublisher),
     fallbackToolView: ctx.media.view,
     sessionOverlay: {
       apply: (sessionKey, overlay) => bindRuntimeSession(sessionKey, overlay.preset),
@@ -410,6 +431,13 @@ export async function createKernel(
     // A spawned child's run is its own turn: activation waits for it, and one started while an
     // activation holds the gate queues behind it.
     detachedChildRun: async (run) => (await activationBarrier.enqueue('turn').start()).run(run),
+    hooksFactory: createKernelHooksFactory(
+      ctx,
+      presets,
+      extensionSessions,
+      discoveredResources,
+      sessionPrincipal,
+    ),
     ...(compaction ? { compaction } : {}),
     ...(ctx.profile.limits['lease.ttl_ms'] !== undefined
       ? { leaseTtlMs: ctx.profile.limits['lease.ttl_ms'] }

@@ -3,7 +3,6 @@ import { CoreError } from '@agnes/core'
 import { HostError } from '@agnes/host-common/errors'
 import { resolvePreset } from '@agnes/host-common/presets/resolve'
 import {
-  applyBundleCatalogRefresh,
   loopPatch,
   type ResolvedComposition,
   resolveComposition,
@@ -26,7 +25,7 @@ import {
 } from '@agnes/package-manager'
 import type { PluginRow, RuntimeTarget } from '@agnes/plugin-runtime/host'
 import { createRuntimeGenerationHost, type PluginGenerationStatus } from '../generation/host.js'
-import { selectGenerationSources } from '../generation/packages.js'
+import { generationPackages, selectGenerationSources } from '../generation/packages.js'
 import { projectGenerationStatus } from '../generation/runtime-descriptor.js'
 import { translateSessionFailure } from '../generation/seam-pins.js'
 import { liveResourceRow, pluginWorkspaceLayers, targetRows } from '../generation/target-code.js'
@@ -58,13 +57,10 @@ import { createCompositionLiveStatus } from './composition-live-status.js'
 import { compositionPresets } from './composition-presets.js'
 import { publishToCompositions } from './composition-publication.js'
 import {
-  assertCompositionMigrationCompatible,
   type CompositionContainer as Container,
-  deploymentForOpenedBinding,
   effectiveCompositionTarget,
   profileForComposition,
   projectCompositionRows,
-  refreshOpenedBindingProfile,
   retainedBundlePackage,
 } from './composition-selection.js'
 import { mergeCompositionStatuses } from './composition-status.js'
@@ -88,10 +84,7 @@ export async function createCompositionHost(
     ? { ...hostOptions, runtimePluginSources: resolution.read }
     : hostOptions
   const legacyPublication =
-    !profile.composition &&
-    !profile.bundlePresets &&
-    !profile.switchableBundlePresets &&
-    !Object.keys(profile.bundleCatalog ?? {}).length
+    !profile.composition && !profile.bundlePresets && !Object.keys(profile.bundleCatalog ?? {}).length
   const store = new CompositionSessionStore(options.profileDir)
   const configuration = createConfigurationService({
     home: options.homeDir ?? dirname(dirname(options.profileDir)),
@@ -210,9 +203,8 @@ export async function createCompositionHost(
       const pinned = generations.session(binding.sessionKey)
       attemptedGeneration = pinned?.generationId
       const skills = currentSkills
-      const refreshedProfile = refreshOpenedBindingProfile(binding, modelProfile)
       const targetPackages = (
-        binding.legacy ? refreshedProfile : profileForComposition(refreshedProfile, binding.tree)
+        binding.legacy ? binding.profile : profileForComposition(binding.profile, binding.tree)
       ).packages
       // A newly opened composition must not import boot-time pins retired by a later update.
       // Existing sessions bootstrap from their own durable code snapshot instead.
@@ -236,13 +228,12 @@ export async function createCompositionHost(
           options.agnesVersion ?? '0.0.0',
           options.runtimePluginSources,
         )
-      const deployment = deploymentForOpenedBinding(
-        binding,
-        refreshedProfile,
-        modelProfile,
-        sources,
-        !!pinned,
-      )
+      const deployment = {
+        ...binding.profile,
+        ...(sources ? { packages: generationPackages(binding.profile, sources) } : {}),
+        provider: modelProfile.provider,
+        adapters: { ...binding.profile.adapters, secrets: modelProfile.adapters.secrets },
+      }
       const host = await createRuntimeGenerationHost(
         binding.legacy ? deployment : profileForComposition(deployment, binding.tree),
         {
@@ -254,7 +245,6 @@ export async function createCompositionHost(
             ...(binding.sessionKey ? { session: binding.sessionKey } : {}),
           },
           compositionPin: binding.tree,
-          compositionProfileHash: binding.legacy ? undefined : binding.profile.hash,
           ...(pinned && binding.sessionKey ? { retainedModelBootstrap: true } : {}),
           ...(reason !== 'boot' ? { profileAuthorityPublication: 'retained' as const } : {}),
           ...(target && !pinned
@@ -378,8 +368,7 @@ export async function createCompositionHost(
     { ...options, runtimePluginSources: async () => options.runtimePluginSnapshots ?? [] },
     undefined,
   )
-  modelProfile = applyBundleCatalogRefresh(modelProfile, bootProfile)
-  let displayedBundles: ResolvedProfile['bundleCatalog'] = bootProfile.bundleCatalog
+  let displayedBundles = bootProfile.bundleCatalog
   const initialTree = resolveComposition(
     { ...profile, bundleCatalog: bootProfile.bundleCatalog },
     {
@@ -629,7 +618,7 @@ export async function createCompositionHost(
           return initial.host.migrateSessionGeneration(key, context)
         }
         const container = await open(binding, 'migration')
-        assertCompositionMigrationCompatible(binding, modelProfile, container.draining)
+        if (container.draining) throw new Error('E_GENERATION_LOOP_INCOMPATIBLE: session bundle is disabled')
         if (!container.host.migrateSessionGeneration) throw new Error('E_GENERATION_MIGRATION_UNAVAILABLE')
         const result = await container.host.migrateSessionGeneration(key, context)
         liveStatus.markDirty([key])
@@ -704,7 +693,7 @@ export async function createCompositionHost(
         })
         if (publication.ok) {
           latestTarget = target
-          overrides.refreshBundleCatalog!(nextCatalog)
+          displayedBundles = nextCatalog.bundleCatalog
           latestRows = undefined
           await publishAdapters()
         }
@@ -741,11 +730,6 @@ export async function createCompositionHost(
         if (report.ok) await publishAdapters()
         return report
       }),
-    refreshBundleCatalog: (next) => {
-      modelProfile = applyBundleCatalogRefresh(modelProfile, next)
-      displayedBundles = next.bundleCatalog
-      for (const { host } of containers.values()) host.refreshBundleCatalog?.(next)
-    },
     applyModelProfile: (next) =>
       calls.enqueue(async () => {
         const deployment = modelProfileDeployment(next)
@@ -808,7 +792,7 @@ export async function createCompositionHost(
             container.draining = inactive
             return report
           })
-          if (publication.ok) overrides.refreshBundleCatalog!(nextCatalog)
+          if (publication.ok) displayedBundles = nextCatalog.bundleCatalog
           return convergence()
         }),
     },

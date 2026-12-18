@@ -20,8 +20,6 @@ import { readBundleSelection } from './bundle-selection.js'
  */
 export type ConfigurationProfileInputsOptions = {
   home: string
-  /** Explicit data directory override when a launcher supplies `--data-dir`. */
-  dataDir?: string
   /** Fixed startup workspace identity for workspace-owned profile configuration. */
   workspaceRoot: string
   profile: string
@@ -99,7 +97,7 @@ export async function readConfigurationProfileInputs(
   )
 
   let userLayer = mergeConfiguration(profile, user, options.configuration)
-  const configuredDataDir = options.dataDir ?? userLayer?.dataDir ?? defaultDataDir(options.home)
+  const configuredDataDir = userLayer?.dataDir ?? defaultDataDir(options.home)
   if (options.lock === undefined) await options.beforeReadPackageLock?.(configuredDataDir)
   // A supplied lock is a test seam and wins over the profile's lockfile. If no lockfile exists,
   // leave the lock key absent so the resolver sees the same empty-lock fallback as CLI boot.

@@ -51,7 +51,7 @@ import { type ChangeResult, type ContainerHandle, changeResult, sessionBindingOf
 import { type GenerationFailure, generationError, generationFailure } from './failure.js'
 import { assertMigrationSettled } from './migration-state.js'
 import { createOpenedSessionsRelay } from './opened-sessions.js'
-import * as p from './packages.js'
+import { generationGrants, sameCodeAuthorityChanged, selectGenerationSources } from './packages.js'
 import { GenerationReuseMode, openGenerationStore, trackRunningGenerations } from './process-liveness.js'
 import { createGenerationSkills, restoreGenerationRows } from './resources.js'
 import { describeColdSession, describeHostSession, readGenerationStatusAsync } from './runtime-descriptor.js'
@@ -114,7 +114,7 @@ export async function createRuntimeGenerationHost(
     options.onGenerationBasePackages?.(ids)
   }
   // Optional host grants follow the generations each container serves, including in-place ones.
-  const grants = p.generationGrants(() => profile, live, options)
+  const grants = generationGrants(profile, live)
   const failures = new Map<string, GenerationFailure>()
   const failedSnapshots = new Map<string, PluginGenerationSnapshot>()
   const pendingRestart = new Set<string>()
@@ -141,7 +141,10 @@ export async function createRuntimeGenerationHost(
   const idleSince = new Map<Host, number>()
   const idleMs = generationIdleMs(profile.limits)
   let collector: ReturnType<typeof setTimeout> | undefined
-  for (const p of profile.packages) if (Object.values(profile.adapters).includes(p.id)) basePackages.add(p.id)
+  for (const id of profile.packages
+    .filter((pkg) => Object.values(profile.adapters).includes(pkg.id))
+    .map((pkg) => pkg.id))
+    basePackages.add(id)
   // Mutable model routes and credential stores follow applyModelProfile. Deployment identity
   // still pins backend and plugin registries, including their loop/adapter selections.
   const runPlanFor = (profile: ResolvedProfile) =>
@@ -152,7 +155,7 @@ export async function createRuntimeGenerationHost(
   const compatibilityFor = (profile: ResolvedProfile) => runPlanFor(profile).processFacets.digest
 
   const sourcesFor = async (target: RuntimeTarget) =>
-    p.selectGenerationSources(await generationSources(options, developmentSources), target, profile.packages)
+    selectGenerationSources(await generationSources(options, developmentSources), target, profile.packages)
   const bindGeneration = (key: string, id: string, host: Host): void => {
     const existing = store.session(key)
     const bound = pinnedBindings(host.seamBindings())
@@ -259,7 +262,7 @@ export async function createRuntimeGenerationHost(
       plan.seams.map((seam) => [seam.kind, seam.selection]),
     ) as ResolvedProfile['seams']
     const host = await factory(
-      { ...assembly.profile, seams },
+      { ...profile, packages: assembly.packages, seams },
       {
         ...generationOptions,
         assemblyCause: { ...generationOptions.assemblyCause, reason: 'generation' },
@@ -586,7 +589,7 @@ export async function createRuntimeGenerationHost(
       encodeRuntimeTargetArtifact(oldTarget).digest === encodeRuntimeTargetArtifact(target).digest
         ? await sourcesFor(target)
         : undefined
-    if (unchangedSources && !p.sameCodeAuthorityChanged(head.snapshot.sources, unchangedSources)) {
+    if (unchangedSources && !sameCodeAuthorityChanged(head.snapshot.sources, unchangedSources)) {
       lastChange = changeResult({ outcome: 'unchanged', generationId: head.snapshot.id })
       return head.host.ordinaryConvergence()
     }
@@ -602,7 +605,7 @@ export async function createRuntimeGenerationHost(
       }
     // Resolve sources only after the restart guards: a refused backend row may name no snapshot.
     const sources = unchangedSources ?? (await sourcesFor(target))
-    const authorityChanged = p.sameCodeAuthorityChanged(head.snapshot.sources, sources)
+    const authorityChanged = sameCodeAuthorityChanged(head.snapshot.sources, sources)
     for (const previous of head.snapshot.sources)
       if (requiresRestart(head.host, previous.snapshot.packageId)) {
         const next = sources.find((item) => item.snapshot.packageId === previous.snapshot.packageId)
@@ -962,7 +965,9 @@ export async function createRuntimeGenerationHost(
       enqueue(async () => {
         if (
           owner(key, true).kernel.get(key) ||
-          (await readLiveCompositionSessions(options.profileDir)).some((s) => s.sessionKey === key)
+          (await readLiveCompositionSessions(options.profileDir)).some(
+            (session) => session.sessionKey === key,
+          )
         )
           throw generationError('E_GENERATION_SESSION_OPEN', 'close the session before migration')
         const pin = store.session(key)
@@ -1001,7 +1006,6 @@ export async function createRuntimeGenerationHost(
         )
         if (pin.generationId === head.snapshot.id)
           return { previousGenerationId: pin.generationId, generationId: pin.generationId, changed: false }
-        await p.assertMigrationPresetCompatible(owner(key, true).kernel.o.storage, key, head.host)
         // A pinned seam is replaced only when the request names it; otherwise nothing durable changes.
         const target = pinnedBindings(head.host.seamBindings())
         const differences = pin.seams ? diffPins(pin.seams, target) : []
@@ -1108,9 +1112,6 @@ export async function createRuntimeGenerationHost(
     ...(media ? { refreshMediaCredentials: () => enqueue(media.refreshCredentials) } : {}),
     refreshModelCatalog: () => updateModels(),
     applyModelProfile: updateModels,
-    refreshBundleCatalog: (next) => {
-      profile = grants.refreshBundles(profile, next)
-    },
     applyRuntimeTarget: (target) => enqueue(() => publishTarget(target)),
     refreshSkillRow: (fresh) =>
       enqueue(async () => {

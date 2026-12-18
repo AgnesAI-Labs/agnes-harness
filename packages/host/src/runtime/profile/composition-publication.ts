@@ -3,7 +3,6 @@ import {
   HostDependencyMissing,
   type HostPublicationReport,
   type MissingServicesByRow,
-  recordPublicationCause,
 } from '../lifecycle/host-facade.js'
 import type { CompositionContainer } from './composition-selection.js'
 
@@ -50,18 +49,14 @@ export async function publishToCompositions(
     }
   }
   const dependencyFailure = failure instanceof HostDependencyMissing
-  const effectiveFailure = dependencyFailure ? new HostDependencyMissing(missingServices) : failure
   return {
-    report: recordPublicationCause(
-      Object.freeze({
-        operation,
-        ok: results.every((result) => result.status === 'applied'),
-        recovery: 'retry-same-input' as const,
-        ...(dependencyFailure ? { failurePhase: 'dependency-missing' as const, missingServices } : {}),
-        containers: Object.freeze(results.map((result) => Object.freeze(result))),
-      }),
-      effectiveFailure,
-    ),
-    failure: effectiveFailure,
+    report: Object.freeze({
+      operation,
+      ok: results.every((result) => result.status === 'applied'),
+      recovery: 'retry-same-input',
+      ...(dependencyFailure ? { failurePhase: 'dependency-missing' as const, missingServices } : {}),
+      containers: Object.freeze(results.map((result) => Object.freeze(result))),
+    }),
+    failure: dependencyFailure ? new HostDependencyMissing(missingServices) : failure,
   }
 }

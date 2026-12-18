@@ -12,7 +12,7 @@ import type {
 } from '@earendil-works/pi-ai'
 import { type AdapterStreamOptions, WireAdapter, type WireEvent } from '../../adapter.js'
 import { isChatModelId } from '../../chat-model.js'
-import { estimatedUsage } from '../../output-budget.js'
+import { estimatedUsage, outputBudget } from '../../output-budget.js'
 import {
   DEFAULT_MAX_DELAY_MS,
   fileRetryLedger,
@@ -35,7 +35,7 @@ import { preflight } from './preflight.js'
 import { privateOutputError, producerEvents } from './private-output.js'
 import { probeRoute } from './probe.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
-import { piOutputOptions, toPiModel, wireCompat } from './request-output.js'
+import { defaultOutputCap, toPiModel, wireCompat } from './request-output.js'
 import { requireAbsoluteHttpUrl } from './route-url.js'
 import {
   ABORTED,
@@ -507,14 +507,20 @@ export class PiAdapter extends WireAdapter {
           ),
         )
         if (this.providerId) requestModel.provider = this.providerId
-        const output = piOutputOptions(req, requestModel, record, buffered, opts.inputTokens)
-        if (typeof output === 'string') {
+        const defaultOutput = outputBudget(
+          req,
+          record.contextWindow,
+          req.sampling?.maxTokens ?? defaultOutputCap(decl.api, requestModel.baseUrl, record, buffered),
+          record.maxTokens,
+          opts.inputTokens,
+        )
+        if (defaultOutput === 0) {
           yield {
             type: 'error',
             reason: 'error',
             code: 'OVERFLOW',
             dispatched: false,
-            message: output,
+            message: 'No context window remains for output',
             retryable: false,
           }
           return
@@ -551,7 +557,6 @@ export class PiAdapter extends WireAdapter {
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
             ...this.streamOptions(route, req, { ...opts, signal: attemptWatch.signal }),
-            ...output,
             ...producer.options,
             onPayload: (payload) => {
               compatiblePayload(decl.api, payload, req, dropThinking)
@@ -560,6 +565,8 @@ export class PiAdapter extends WireAdapter {
               if (payloadError) throw new Error(payloadError)
               checkPayloadBytes(serializedPayloadBytes(payload))
             },
+            // Raw pi streaming omits output caps; defaultOutputCap says which streams carry one.
+            ...(defaultOutput !== undefined ? { maxTokens: defaultOutput } : {}),
             ...(requestAuth?.apiKey === undefined ? {} : { apiKey: requestAuth.apiKey }),
             // pi-ai checks header-owned authentication in stream options before it
             // constructs a client. Model headers alone cannot authenticate Kimi OAuth.

@@ -26,7 +26,6 @@ import { defaultPermissionLevel, defaultRecipe, permissionModeOf } from '../sess
 import { webView } from '../view.js'
 import { renderWorkbench, unmountWorkbenchSoon } from '../workbench/dock.js'
 import { currentChats } from '../workspace-picker.js'
-import { FUSION_BUNDLE, FUSION_PRESET } from './fusion-selection.js'
 import { isolationNoteKey } from './isolation-note.js'
 import { createSideQuestions, parseSideQuestion } from './side-question.js'
 
@@ -108,7 +107,6 @@ export function createComposerController(
     | 'draftPreset'
     | 'draftSessionRequest'
     | 'draftingNew'
-    | 'fusion'
     | 'goalHost'
     | 'knownSessionModel'
     | 'loopCatalogError'
@@ -277,9 +275,7 @@ export function createComposerController(
       context.current !== undefined &&
       (context.permissionRefreshPending || context.sessionYoloEnabled === undefined)
     // When the session's model is gone, the first model the configured accounts offer is the way on.
-    const fusion = context.fusion.view(context, renderControls)
-    const selected = context.fusion.active ? context.fusion.planner : context.knownSessionModel
-    const fallbackModel = context.fusion.locked ? undefined : context.runtimeModels[0]
+    const fallbackModel = context.runtimeModels[0]
     const isolationNote = isolationNoteKey({
       connected: context.connected,
       os: context.runtimeCatalog?.security?.platform.os,
@@ -288,12 +284,11 @@ export function createComposerController(
       isolation: context.sessionIsolation,
     })
     const selectedRecord = context.runtimeModels.find(
-      (m) => m.route === selected?.route && m.id === selected?.id,
+      (m) => m.route === context.knownSessionModel?.route && m.id === context.knownSessionModel?.id,
     )
-    const ownRecord = context.fusion.active ? undefined : selectedRecord
     const displayedModel = context.knownSessionModel && {
       ...context.knownSessionModel,
-      ...(ownRecord?.name ? { name: ownRecord.name } : {}),
+      ...(selectedRecord?.name ? { name: selectedRecord.name } : {}),
     }
     const count = images.filter(
       (b) => b.type === 'image' || (storedAttachment(b) && b.attachment.image),
@@ -359,8 +354,7 @@ export function createComposerController(
                       ? context.t('composer.hint.permissionSyncing')
                       : context.t('composer.hint.permissionRequired'),
                   }
-                : (selected || (context.draftingNew && context.fusion.active && !fusion?.loading)) &&
-                    !context.selectedModelAvailable()
+                : context.knownSessionModel && !context.selectedModelAvailable()
                   ? fallbackModel
                     ? {
                         kind: 'state',
@@ -417,7 +411,6 @@ export function createComposerController(
       },
       loading: context.sessionPending,
       model: {
-        ...(fusion ? { fusion } : {}),
         auxiliaryAvailable: !!context.current,
         accessibleName: modelSelectAccessibleName(displayedModel, context.t),
         disabled:
@@ -426,7 +419,7 @@ export function createComposerController(
           busy ||
           context.sessionPending ||
           initialSubmissionPending ||
-          (!context.runtimeModels.length && !context.fusion.active),
+          !context.runtimeModels.length,
         // A running reply is the one temporary lock worth explaining on the trigger.
         ...(available && busy ? { disabledReason: context.t('settings.modelPicker.busy') } : {}),
         label: modelSelectLabel(displayedModel, context.t),
@@ -434,15 +427,15 @@ export function createComposerController(
         pending: context.modelChangePending,
         ...(context.knownSessionModel ? { selected: context.knownSessionModel } : {}),
       },
-      ...(context.knownSessionModel && ownRecord?.contextWindow
+      ...(context.knownSessionModel && selectedRecord?.contextWindow
         ? {
             modelSettings: {
               settings:
                 context.knownSessionModel.settings ??
                 context.modelDefaults(context.knownSessionModel).settings ??
                 {},
-              contextWindow: ownRecord.contextWindow,
-              thinkingLevelMap: ownRecord.thinkingLevelMap,
+              contextWindow: selectedRecord.contextWindow,
+              thinkingLevelMap: selectedRecord.thinkingLevelMap,
             },
           }
         : {}),
@@ -589,7 +582,7 @@ export function createComposerController(
       composerView.send.disabled = true
     const adminLoop = context.newSessionCatalog && defaultLoop(context.newSessionCatalog.defaults)
     updateLoopPicker({
-      visible: context.draftingNew && !context.fusion.active,
+      visible: context.draftingNew,
       disabled:
         !context.connected ||
         context.submissions.sending ||
@@ -611,10 +604,8 @@ export function createComposerController(
         context.draftLoopEdited = true
         renderControls()
       },
-      ...(context.runtimeCatalog
-        ? { presets: context.runtimeCatalog.presets.filter((entry) => entry.id !== FUSION_PRESET) }
-        : {}),
-      bundles: context.runtimeCatalog?.bundles?.filter((entry) => entry.id !== FUSION_BUNDLE) ?? [],
+      ...(context.runtimeCatalog ? { presets: context.runtimeCatalog.presets } : {}),
+      bundles: context.runtimeCatalog?.bundles ?? [],
       selectedBundles: context.draftBundles,
       bundlesLabel: context.settingsText('sessionBundles'),
       onBundles(bundles) {

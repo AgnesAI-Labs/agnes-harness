@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { assertHostPublication, HostPublicationError } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
 import { RuntimeGenerationSnapshotStore } from '@agnes/package-manager'
 import {
@@ -343,31 +342,5 @@ describe('runtime target latest-wins slot', () => {
 
     await expect(slot.offer({ type: 'runtime.stale', target: {} })).rejects.toThrow('E_RUNTIME_STALE_FRAME')
     expect(applyRuntimeTarget).not.toHaveBeenCalled()
-  })
-
-  it('unwraps nested plugin refusal causes through HostPublicationError while preserving missingServices', () => {
-    const nested = new Error('EntryTreeTransactionError', {
-      cause: new Error('EntryTreeError', { cause: new Error('Synthetic configuration refusal') }),
-    })
-    const report = {
-      operation: 'runtime-target' as const,
-      ok: false,
-      recovery: 'retry-same-input' as const,
-      containers: [{ compositionHash: 'sha256-0', status: 'failed' as const, error: String(nested) }],
-    }
-    const publicationError = new HostPublicationError(report, { cause: nested })
-    expect(Object.keys(publicationError.report).sort()).toEqual(['containers', 'ok', 'operation', 'recovery'])
-    expect(runtimeTargetFailureMessage(publicationError)).toBe('Synthetic configuration refusal')
-
-    const missing = new HostPublicationError(
-      {
-        ...report,
-        failurePhase: 'dependency-missing',
-        missingServices: [['ext:a/b', ['svc.x']]],
-      },
-      { cause: nested },
-    )
-    expect(runtimeTargetFailureMessage(missing)).toBe('[["ext:a/b",["svc.x"]]]')
-    expect(() => assertHostPublication(report)).toThrow(HostPublicationError)
   })
 })

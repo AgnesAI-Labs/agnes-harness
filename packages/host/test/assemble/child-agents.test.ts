@@ -1,10 +1,5 @@
 import { Context } from '@agnes/cordis'
-import {
-  childAgentAllowlist,
-  resetChildAgentAllowlists,
-  type SessionImpl,
-  setChildAgentAllowlist,
-} from '@agnes/core'
+import { resetChildAgentAllowlists } from '@agnes/core'
 import type {
   ChildAgentCapabilities,
   ChildAgentProvider,
@@ -160,7 +155,7 @@ it('registers through the shared service and selects the configured default with
   }
 })
 
-it('applies a session model allowlist before the provider starts and refuses authority-wired mutations outside active invocations', async () => {
+it('applies a session model allowlist before the provider starts', async () => {
   const root = new Context()
   const registry = installChildAgents(root)
   const demo = provider('demo', { ...limited, modelSelection: true })
@@ -170,53 +165,13 @@ it('applies a session model allowlist before the provider starts and refuses aut
   await expect.poll(() => registry.catalog().length).toBe(1)
   registry.setSessionAllowlist('s', { models: ['fast'] })
   expect(registry.allowlist('s')).toEqual({ models: ['fast'] })
-
-  const guardedRoot = new Context()
-  let currentAdmission:
-    | { session: SessionImpl; owner?: string; active: boolean; signal: AbortSignal }
-    | undefined
-  const guarded = installChildAgents(guardedRoot, undefined, undefined, undefined, {
-    admission: () => currentAdmission,
-    session: () => undefined,
-  })
-  const fakeSession = {
-    key: 's',
-    closingOrClosed: false,
-    onClosed: () => () => undefined,
-  } as unknown as SessionImpl
   try {
     await expect(
       registry.start('demo', 'task', { signal: signal(), sessionKey: 's', cwd: '/tmp' }),
     ).rejects.toThrow('E_MODEL_UNKNOWN')
     expect(demo.state.starts).toBe(0)
-
-    const deployment = { providers: ['demo'], models: ['fast'] }
-    setChildAgentAllowlist('s', deployment)
-    const aborted = new AbortController()
-    aborted.abort()
-    for (const bad of [
-      undefined,
-      { session: fakeSession, active: true, signal: signal() },
-      { session: fakeSession, owner: 'ext:test', active: false, signal: signal() },
-      { session: fakeSession, owner: 'ext:test', active: true, signal: aborted.signal },
-      {
-        session: { ...fakeSession, key: 'other' } as unknown as SessionImpl,
-        owner: 'ext:test',
-        active: true,
-        signal: signal(),
-      },
-    ]) {
-      currentAdmission = bad
-      expect(() => guarded.setSessionAllowlist('s', undefined)).toThrow(/E_CLOSED|active session invocation/)
-      expect(() => guarded.setSessionAllowlist('s', { models: ['wide'] })).toThrow(
-        /E_CLOSED|active session invocation/,
-      )
-      expect(childAgentAllowlist('s')).toEqual(deployment)
-      expect(guarded.allowlist('s')).toEqual(deployment)
-    }
   } finally {
     resetChildAgentAllowlists()
-    await guardedRoot.fiber.dispose()
     await root.fiber.dispose()
   }
 })

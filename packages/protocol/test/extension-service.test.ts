@@ -70,31 +70,6 @@ describe('S1 Extension Service contract', () => {
     ).toBe(false)
   })
   it('requires reviewed profile effect policy and refuses caller authority fields', () => {
-    const query = { ...capability, scope: 'profile', name: 'report.previewSelection' }
-    expect(validateServiceCapability(query).ok).toBe(true)
-    expect(validateServiceCapability({ ...query, scope: 'session' }).ok).toBe(false)
-    expect(
-      validateMethod('_agnes/v1/extension.call', 'params', {
-        sessionId: 'session-1',
-        extension: 'acme/dashboard',
-        service: query.name,
-        input: {},
-      }).ok,
-    ).toBe(false)
-    for (const [service, accepted] of [
-      [query.name, true],
-      ['report.Preview', false],
-      ['report..preview', false],
-      ['report.preview-name', false],
-    ] as const) {
-      expect(
-        validateMethod('_agnes/v1/extension.callScoped', 'params', {
-          extension: 'acme/dashboard',
-          service,
-          input: {},
-        }).ok,
-      ).toBe(accepted)
-    }
     const effect = { ...capability, scope: 'profile', kind: 'effect' }
     expect(validateServiceCapability(effect).ok).toBe(false)
     const control = {

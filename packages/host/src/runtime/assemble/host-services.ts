@@ -15,7 +15,6 @@ import { createConfigurationService } from '@agnes/host-infrastructure/configura
 import type { AssemblyContext } from './context.js'
 import type { ExtensionHost } from './extension-host.js'
 import type { ProcessServices } from './process-services.js'
-import type { ProviderStage } from './provider-stage.js'
 import type { RefinementHost } from './refinement.js'
 import { authorizeServiceProcess } from './service-process-policy.js'
 import { resolveLegacyChannelService } from './session-channels.js'
@@ -29,7 +28,6 @@ export function createHostServices(
     proc: ProcessServices
     kernel: Kernel
     host: ExtensionHost
-    modelCatalog: ProviderStage['sessionModelCatalog']
     seams: SeamImplementations
     publishProfileCurrent: () => void
     refinement: RefinementHost
@@ -122,7 +120,6 @@ export function createHostServices(
       [CHANNEL_BIND_OWNER, bindingApprovals.owner],
     ]),
     registry: services,
-    modelCatalog: input.modelCatalog,
     activations: proc.profileActivations,
     storage: adapters.storage,
     metadata: adapters.storage.metadata,

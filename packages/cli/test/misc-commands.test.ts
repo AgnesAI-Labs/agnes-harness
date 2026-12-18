@@ -10,8 +10,7 @@ import { parseArgs } from '../src/args.js'
 import { type MainIO, main } from '../src/bin.js'
 import { consentCommand } from '../src/commands/consent.js'
 import { statsDeviation } from '../src/commands/stats.js'
-import { toolsCommand } from '../src/commands/tools.js'
-import type { BootDeps, Booted } from '../src/types.js'
+import type { BootDeps } from '../src/types.js'
 
 // `profile trust` is the first `profile` subcommand that needs a live client, so its dispatch test
 // below stubs bootDefault rather than booting a real daemon: no other test in this file calls a
@@ -245,36 +244,6 @@ describe('stats cache', () => {
     broken.exec("UPDATE events SET data='{' WHERE type='cost/ledger'")
     broken.close()
     expect((await run(d, '--json')).code).not.toBe(0)
-  })
-})
-
-describe('tools inspection', () => {
-  it('passes preset fusion-x into a fresh inspection session without auto-appending a bundle', async () => {
-    const newSession = vi.fn(async (_input?: Record<string, unknown>) => ({
-      id: 's',
-      tools: async () => ({ sessionId: 's', tools: [], resources: [] }),
-    }))
-    const boot = {
-      client: {
-        workspace: { add: vi.fn(async () => ({})) },
-        session: { new: newSession },
-      },
-      profileName: 'local-dev',
-    } as unknown as Booted
-
-    expect(await toolsCommand(boot, parseArgs(['tools', '--preset', 'fusion-x']), '/w')).toContain('Tools:')
-    expect(newSession).toHaveBeenCalledWith(expect.objectContaining({ preset: 'fusion-x' }))
-    expect(newSession.mock.calls[0]?.[0]).not.toHaveProperty('bundles')
-
-    expect(
-      await toolsCommand(boot, parseArgs(['tools', '--bundle', '@agnes/fusion-x#fusion-x']), '/w'),
-    ).toContain('Tools:')
-    expect(newSession).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        preset: 'fusion-x',
-        bundles: ['@agnes/fusion-x#fusion-x'],
-      }),
-    )
   })
 })
 

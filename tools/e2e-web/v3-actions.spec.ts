@@ -5,7 +5,7 @@ import type { Locator } from '@playwright/test'
 import { startProviderFixture } from '../acceptance/provider-fixture.js'
 import { installAgentSource } from './developer-example.js'
 import { expect, root as it, test } from './fixtures.js'
-import { command, describingFirst, prompt, toolResult } from './sdk.js'
+import { describingFirst, prompt, toolResult } from './sdk.js'
 import {
   addExternalTool,
   chooseWorkspace,
@@ -90,15 +90,6 @@ test('v3 account dialog automatically tests a scripted provider before saving', 
     await dialog.locator('#config-api-key').fill(provider.apiKey)
     await expect(dialog.locator('#config-state')).toContainText(/Connection successful|Connected/)
     await expect(dialog.locator('#config-model-fields')).toBeVisible()
-    const fetchModels = dialog.locator('#config-account-model-manager').getByTestId('compatible-fetch-models')
-    await expect(fetchModels).toBeEnabled()
-    await fetchModels.click()
-    const modelDialog = page.getByRole('dialog', { name: 'Choose models', exact: true })
-    await expect(modelDialog).toBeVisible()
-    await modelDialog.locator('.account-discovery-list input[value="deepseek-flash"]').check()
-    await modelDialog.getByRole('button', { name: 'Update list', exact: true }).click()
-    await expect(modelDialog).toBeHidden()
-    await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).toBeHidden()
     expect((await client.config.get()).accounts).toEqual(
@@ -340,34 +331,6 @@ test('v3 MCP two-step local wizard saves a stdio fixture only after consent', as
   await page.reload()
   await expect(page.locator('.plugins-page-resources')).toContainText('REG5 stdio')
   await expect(page.getByRole('switch', { name: 'Disable REG5 stdio', exact: true })).toBeChecked()
-  const connection = { profile: 'local-dev', serverId: 'reg5-stdio' }
-  const descriptor = await client.mcp.servers.get(connection)
-  const catalog = await client.mcp.servers.tools.list(connection)
-  const review = catalog.items.find(({ name }) => name === 'echo')?.review
-  if (review?.state === 'pending') {
-    const receipt = await client.mcp.servers.update({
-      ...(await command(client)),
-      serverId: connection.serverId,
-      expectedRevision: descriptor.revision,
-      definition: {
-        ...descriptor.definition,
-        toolReviews: [
-          { digest: review.digest, decision: 'approved', reason: 'Verified fixture echo', readOnly: true },
-        ],
-      },
-    })
-    await expect
-      .poll(
-        async () =>
-          (
-            await client.resources.operation.get({
-              profile: connection.profile,
-              operationId: receipt.operationId,
-            })
-          ).state,
-      )
-      .toBe('succeeded')
-  }
   const probe = await client.session.new({
     sessionKey: crypto.randomUUID(),
     cwd: runtime.workspace,

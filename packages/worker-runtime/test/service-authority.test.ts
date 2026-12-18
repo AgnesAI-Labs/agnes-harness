@@ -10,13 +10,6 @@ it('accepts only bounded supervisor-verified session read scopes and preserves l
     grants: [{ extension: 'plugin/0123456789abcdef', name: 'reports.read', range: '*' }],
   }
   expect(await authority.resolve(envelope)).not.toHaveProperty('sessionReads')
-  const grant = { extension: 'plugin/0123456789abcdef', name: 'reports.previewSelection', range: '*' }
-  await expect(authority.resolve({ ...envelope, grants: [grant] })).resolves.toMatchObject({
-    grants: [grant],
-  })
-  await expect(authority.resolve({ ...envelope, grants: [{ ...grant, name: 'reports.*' }] })).rejects.toThrow(
-    'invalid service authority',
-  )
   const verified = await authority.resolve({ ...envelope, sessionReads: ['owned-session'] })
   expect(verified.sessionReads).toEqual(['owned-session'])
   expect(Object.isFrozen(verified.sessionReads)).toBe(true)

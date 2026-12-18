@@ -33,10 +33,6 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "eager": {
-              "type": "boolean",
-              "description": "Offer all already-visible tool schemas from the first request. Does not grant tool access."
-            },
             "readOnly": {
               "type": "boolean"
             },

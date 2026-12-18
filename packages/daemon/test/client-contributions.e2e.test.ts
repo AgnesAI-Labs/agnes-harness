@@ -12,7 +12,7 @@ import { expect, it } from 'vitest'
 import { windowsTestHostEnv } from '../../../tools/test-fixtures/windows-host-env.mjs'
 import { stopDaemon } from '../src/supervisor/control.js'
 import { childDaemonTransport } from './child-daemon-transport.js'
-import { configureSourceWorkerProfile, SOURCE_WORKER_STARTUP_MS } from './source-transpile-cache.js'
+import { configureSourceWorkerProfile } from './source-transpile-cache.js'
 
 async function deadline<T>(promise: Promise<T>, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -110,7 +110,7 @@ it('keeps single and multiple client descriptors blocked by plain trust across a
       commandId: randomUUID(),
     })
     const complete = async (receipt: PackageOperationReceipt) => {
-      for (let attempt = 0; attempt < (SOURCE_WORKER_STARTUP_MS + 30_000) / 100; attempt++) {
+      for (let attempt = 0; attempt < 900; attempt++) {
         const operation = await admin.operation.get({
           profile: 'local-dev',
           operationId: receipt.operationId,

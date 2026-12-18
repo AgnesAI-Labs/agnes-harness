@@ -259,7 +259,6 @@ export type ResolvedProfile = Readonly<{
   compositionSources?: Readonly<Record<string, CompositionSource>>
   bundleCatalog?: BundleCatalog
   bundlePresets?: Record<string, PresetDoc>
-  switchableBundlePresets?: Record<string, PresetDoc>
   name: string
   schemaVersion: number
   loop?: LoopSelection

@@ -15,19 +15,12 @@ import { bgSlash } from './bg-command.js'
 import { startBtw } from './btw.js'
 import { cdSlash, localPath } from './cd-command.js'
 import { pasteClipboardImage } from './clipboard-image.js'
-import { writeComposerMemoryFile } from './composer-memory.js'
+import { inheritFreshSession, writeComposerMemoryFile } from './composer-memory.js'
 import { configSlash } from './config-command.js'
 import { customCommandsFor, customHelp, customSlash } from './custom-commands.js'
 import { deliverablesSlash } from './deliverable-files.js'
 import { exportSlash } from './export-command.js'
 import { listExternalSessions } from './external-sessions.js'
-import { fusionSlash } from './fusion-command.js'
-import {
-  checkFusionPrimaryMutation,
-  createTuiSession,
-  inheritCreatedSession,
-  switchSessionPreset,
-} from './fusion-session.js'
 import { grantsSlash } from './grant-commands.js'
 import { handoffSlash } from './handoff-command.js'
 import { headsUpSlash } from './heads-up.js'
@@ -48,6 +41,7 @@ import { refineSlash } from './refine-command.js'
 import type { ResourceCommandKind } from './resource-controller.js'
 import { scheduleSlash } from './schedule-commands.js'
 import { forkAt, forkSlash, oneLine, rewindChoices, rewindPrompt, sessionSlash } from './session-commands.js'
+import { freshTuiSessionKey } from './session-key.js'
 import { sessionTree } from './session-tree.js'
 import { SLASH_COMMANDS, type SlashCommand } from './slash-table.js'
 import { terminalSetupSlash } from './terminal-setup-command.js'
@@ -357,10 +351,13 @@ export async function runSlash(app: TuiApp, line: string): Promise<SlashResult> 
     case '/clear': {
       // A directory the daemon has not authorised is refused by the daemon, and shown as it comes.
       const dir = cmd === '/new' ? line.trim().slice('/new'.length).trim() : ''
-      const created = await createTuiSession(app, { cwd: dir ? localPath(app, dir) : app.cwd })
-      const inherited = await inheritCreatedSession(app, created, locale)
+      const created = await c.session.new({
+        cwd: dir ? localPath(app, dir) : app.cwd,
+        sessionKey: freshTuiSessionKey(app.profile),
+      })
+      const inherited = await inheritFreshSession(created, app.composerSelectionPath, undefined, locale)
       return {
-        switchSession: created.session,
+        switchSession: created,
         ...(inherited.notice ? { text: inherited.notice } : {}),
       }
     }
@@ -558,7 +555,8 @@ export async function runSlash(app: TuiApp, line: string): Promise<SlashResult> 
     case '/preset': {
       const name = args[0]
       if (!name) return { text: 'usage: /preset <name>' }
-      const r = await switchSessionPreset(app, name)
+      const r = await s.setPreset(name)
+      app.statusBar.setPreset(name)
       return { text: `preset ${name} from seq ${r.effectiveFromSeq}` }
     }
     case '/tools':
@@ -597,8 +595,6 @@ export async function runSlash(app: TuiApp, line: string): Promise<SlashResult> 
       return { text: formatKeys(locale), details: true, title: tt('keys.title', locale) }
     case '/mouse':
       return { text: tt(app.renderer.toggleMouse() ? 'mouse.on' : 'mouse.off', app.locale) }
-    case '/fusion':
-      return fusionSlash(app, args)
     case '/model': {
       if (args.length === 0) {
         const models = (await c.apis()).profile.models ?? []
@@ -622,18 +618,13 @@ export async function runSlash(app: TuiApp, line: string): Promise<SlashResult> 
       if (!m) return { text: 'usage: /model [<slot> <route>/<model> [<thinking>]]' }
       const route = m[2] as string
       const model = m[3] as string
-      const fusion =
-        m[1] === 'primary'
-          ? await checkFusionPrimaryMutation(app, route, model, app.currentPrimaryModel?.())
-          : { active: false, allowed: true }
-      if (!fusion.allowed) return { text: tt('fusion.modelLocked', locale) }
       const r = await s.setModel({
         slot: m[1] as SlotName,
         route,
         model,
         ...(m[4] ? { thinking: m[4] as ThinkingLevel } : {}),
       })
-      if (m[1] === 'primary' && !fusion.active)
+      if (m[1] === 'primary')
         writeComposerMemoryFile(app.composerSelectionPath, {
           model: { route, id: model, ...(m[4] ? { thinking: m[4] as ThinkingLevel } : {}) },
         })

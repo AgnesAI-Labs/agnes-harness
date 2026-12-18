@@ -841,7 +841,6 @@ export function createConfigurationService(
             apiKey: parsed.apiKey ?? (savedKey === compatible.KEYLESS_CREDENTIAL ? undefined : savedKey),
             saved: matched ? row?.models : undefined,
             preview: mode === 'preview',
-            saving: mode === 'save',
           },
           { list, catalogFacts },
         ),
@@ -1021,7 +1020,7 @@ export function createConfigurationService(
                 input.modelSelection ? 'editor' : 'save',
               )
     if (source === 'declared' && parsed.models !== undefined)
-      result.models = await compatible.reconcileDeclaredModels(result.models, reset, () =>
+      result.models = await compatible.reconcileDeclaredInputs(result.models, reset, () =>
         test(probe, undefined, reset, 'save'),
       )
     if (!result.verified && policy !== 'allow-installed') throw new ConfigurationError('CONFIG_TEST_FAILED')

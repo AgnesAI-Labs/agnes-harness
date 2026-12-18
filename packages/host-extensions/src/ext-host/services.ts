@@ -19,8 +19,6 @@ export type ServiceRegistration = Readonly<{
   integrity: string
   activationRevision?: string
   declaredCapabilities?: import('@agnes/protocol').PluginCapabilities
-  /** Verified Host grant for the service's owner, rechecked when a profile handler uses the port. */
-  sessionModelGrant?: () => boolean
   prepare?: ServiceDef['prepare']
   handler: ServiceDef['handler']
   input(value: unknown): boolean
@@ -44,7 +42,6 @@ export class ServiceRegistry {
       integrity?: string
       activationRevision?: string
       declaredCapabilities?: import('@agnes/protocol').PluginCapabilities
-      sessionModelGrant?: () => boolean
       version: string
       signal: AbortSignal
       assertAlive(): void
@@ -79,7 +76,6 @@ export class ServiceRegistry {
       ...(authority.declaredCapabilities
         ? { declaredCapabilities: frozenJson(authority.declaredCapabilities) }
         : {}),
-      ...(authority.sessionModelGrant ? { sessionModelGrant: authority.sessionModelGrant } : {}),
       version: authority.version,
       capability,
       manifest,
@@ -100,16 +96,8 @@ export class ServiceRegistry {
     return this.entries.add(authority.owner, key, registration)
   }
 
-  register(
-    def: ServiceDef,
-    authority: {
-      manifest: ExtensionManifest
-      lease: Lease
-      signal: AbortSignal
-      sessionModelGrant?: () => boolean
-    },
-  ) {
-    const { manifest, lease, signal, sessionModelGrant } = authority
+  register(def: ServiceDef, authority: { manifest: ExtensionManifest; lease: Lease; signal: AbortSignal }) {
+    const { manifest, lease, signal } = authority
     if (!checkServiceDef(def).ok) throw new ExtensionError('E_SERVICE_DEF', 'invalid service definition')
     const cap = manifest.capabilities.services?.find((item) => item.name === def.name)
     const { handler, prepare, ...metadata } = def
@@ -131,7 +119,6 @@ export class ServiceRegistry {
       packageId: manifest.id,
       integrity: jcs(manifest as unknown as JsonValue),
       declaredCapabilities: frozenManifest.capabilities,
-      ...(sessionModelGrant ? { sessionModelGrant } : {}),
       version: manifest.version,
       capability,
       manifest: frozenManifest,

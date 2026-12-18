@@ -195,15 +195,4 @@ it('projects one card per explicit declaration, including several agents in one 
   const disabled = declaredAgentCards(rows, 'en', [{ ...installed, desired: 'installed-disabled' }])
   expect(disabled[0]?.catalogAgent?.ref).toBe('@acme/support#reply')
   expect(disabled[0]?.catalogAgent?.entry.agents?.map((agent) => agent.ref)).toEqual(['@acme/support#reply'])
-  const fusionInstalled: PackageInstalledDescriptor = {
-    ...installed,
-    id: '@agnes/fusion-x',
-    agents: [
-      {
-        ref: '@agnes/fusion-x#fusion-x',
-        launch: { title: { en: 'Fusion' }, description: { en: 'Planner + Worker' }, preset: 'fusion-x' },
-      },
-    ],
-  }
-  expect(declaredAgentCards([], 'en', [fusionInstalled])).toEqual([])
 })

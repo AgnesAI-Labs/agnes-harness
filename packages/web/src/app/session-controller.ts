@@ -95,7 +95,7 @@ export function createSessionController(
     | 'readSessionControls'
     | 'windowAtStart'
     | 'workspaceRows'
-  > & { fusion?: AppSessionContext['fusion'] },
+  >,
   bindingOwner: SessionBindingOwner,
 ) {
   async function open(id: string, options: OpenSessionOptions = {}): Promise<void> {
@@ -459,7 +459,6 @@ export function createSessionController(
       context.sessionRows.find((row) => row.sessionId === parent.id)?.cwd ?? context.selectedWorkspace?.path
     const forked = await context.client.session.fork(parent.id, turn.endSeq, cwd ? { cwd } : {})
     if (!context.sessionBinding.isCurrent(epoch, parent)) return
-    context.fusion?.forked(parent.id, forked.id, context.sessionRows)
     const opening = open(forked.id, { created: forked })
     const forkBinding = context.sessionBinding.capture()
     await opening
@@ -491,10 +490,7 @@ export function createSessionController(
       refreshError = error
     }
     try {
-      if (context.sessionBinding.isCurrent(epoch)) {
-        context.fusion?.forked(id, child.id, context.sessionRows)
-        await open(child.id, { created: child })
-      }
+      if (context.sessionBinding.isCurrent(epoch)) await open(child.id, { created: child })
     } catch (error) {
       refreshError = error
     }

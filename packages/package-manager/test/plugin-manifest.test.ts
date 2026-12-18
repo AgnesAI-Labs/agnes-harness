@@ -193,15 +193,10 @@ describe('package.json agnes.plugins', () => {
 
   it('separates Surface-callable services from Cordis provide names', () => {
     const [entry] = parseAgnesPluginEntries('@acme/example', [
-      {
-        apiRange: '^5.0.0',
-        export: 'main',
-        provide: ['clock'],
-        services: ['data.read', 'fusion.previewSelection'],
-      },
+      { apiRange: '^5.0.0', export: 'main', provide: ['clock'], services: ['data.read'] },
     ])
     expect(entry?.provide).toEqual(['clock'])
-    expect(entry?.services).toEqual(['data.read', 'fusion.previewSelection'])
+    expect(entry?.services).toEqual(['data.read'])
     expect(Object.isFrozen(entry?.services)).toBe(true)
     expect(() =>
       parseAgnesPluginEntries('@acme/example', [
@@ -285,7 +280,7 @@ it('accepts multiple declared package kinds, preserves absence and rejects unsup
 it('validates explicit launch blocks without inheriting them and reports static preflight stages', () => {
   const launch = { title: { en: 'Work' }, description: { en: 'Work safely' }, preset: 'safe' }
   const bundles = {
-    base: { presets: { safe: { name: 'safe' } }, launch, mainSkills: ['team-routing'] },
+    base: { presets: { safe: { name: 'safe' } }, launch },
     child: { extends: ['acme/kit#base'] },
   }
   const input = { packageId: 'acme/kit', bundles }
@@ -309,9 +304,6 @@ it('validates explicit launch blocks without inheriting them and reports static 
   )
   for (const invalid of [
     { base: { ...bundles.base, launch: { ...launch, preset: undefined } } },
-    { base: { mainSkills: ['../escape'] } },
-    { base: { mainSkills: ['team-routing', 'team-routing'] } },
-    { base: { mainSkills: [{ name: 'inline', body: 'not package data' }] } },
     { base: { extends: ['base'] } },
     { base: { extends: ['acme/kit#missing'] } },
     { base: { extends: ['acme/kit#base'] } },

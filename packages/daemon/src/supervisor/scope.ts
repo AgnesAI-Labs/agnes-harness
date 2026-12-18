@@ -174,9 +174,6 @@ async function profileForScope(
   let recovered: Awaited<ReturnType<typeof readerFor>> | undefined
   const baseInputs = await readConfigurationProfileInputs({
     home,
-    ...(input.dataDir !== undefined
-      ? { dataDir: await canonicalPath(expandHome(input.dataDir, input.osHome), workspace) }
-      : {}),
     workspaceRoot: workspace,
     profile,
     agnesVersion: input.agnesVersion,

@@ -10,7 +10,6 @@ import {
   DEFAULT_ENABLED_BUNDLED_PACKAGES,
   hashDirectory,
   OPTIONAL_BUNDLED_PACKAGES,
-  readBundleMainSkill,
 } from '@agnes/package-manager'
 import { build } from 'esbuild'
 import { afterEach, expect, it } from 'vitest'
@@ -225,14 +224,10 @@ it('ships the optional knowledge payload with a bundle generated from packages/k
   expect(bundle).not.toMatch(/from "@agnes\/(?!extension-api"|protocol")/)
 })
 
-it('ships the default agents with their resource folders, callable plugin and release digest', async () => {
+it('ships the default Superagent payload with its resource folders, callable plugin and release digest', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agnes-superagent-delivery-'))
   roots.push(root)
   await copyBundledPlugins(root)
-  const fusion = join(root, 'bundled-plugins', 'fusion-x')
-  const handbook = readBundleMainSkill(fusion, 'subagent-coordination')
-  expect(handbook.body).toContain('Task-Shape Routing Matrix')
-  expect(bundledPluginDigest({ root, path: 'bundled-plugins/fusion-x' })).toBe(hashDirectory(fusion))
   // Superagent reads its generated prompts, skills and locale folders next to its entry.
   const superagent = join(root, 'bundled-plugins', 'superagent')
   expect((await readdir(superagent)).sort()).toEqual([

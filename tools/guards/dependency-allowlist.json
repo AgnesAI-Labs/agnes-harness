@@ -404,6 +404,5 @@
     "@agnes/protocol"
   ],
   "@agnes/superagent": ["@agnes/extension-api", "@agnes/protocol", "@agnes/sdk"],
-  "@agnes/superagent-ui": ["@agnes/superagent", "@agnes/web-client", "@agnes/web-ui"],
-  "@agnes/fusion-x": ["@agnes/extension-api", "@agnes/plugin-runtime", "@agnes/protocol"]
+  "@agnes/superagent-ui": ["@agnes/superagent", "@agnes/web-client", "@agnes/web-ui"]
 }

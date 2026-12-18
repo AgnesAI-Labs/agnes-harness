@@ -3,7 +3,6 @@ import { freezeData } from './integrity.js'
 /** Release assembly policy. These are Host-private inputs, never author manifest permissions. */
 export type HostCapabilityGrant = Readonly<{
   sessionTasks?: true
-  sessionModelControl?: true
   childControl?: true
   searchProvider?: true
   mediaProvider?: true
@@ -72,12 +71,6 @@ export const HOST_CAPABILITY_GRANTS: readonly HostGrantDeclaration[] = freezeDat
     packageId: '@agnes/superagent',
     package: {},
     extensions: { 'ext:agnes.superagent/main': { bundledApp: true } },
-    seams: {},
-  },
-  {
-    packageId: '@agnes/fusion-x',
-    package: {},
-    extensions: { 'ext:agnes.fusion-x/main': { sessionModelControl: true } },
     seams: {},
   },
 ])
