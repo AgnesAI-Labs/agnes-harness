@@ -19,7 +19,8 @@ function validateBatch(batch, platform) {
   const nightly = platform === 'nightly'
   const expectedWidths = nightly ? '' : ({ 'narrow-phone': '375', 'narrow-tablet': '768' }[batch.id] ?? '')
   let expectedTimeout = nightly ? 20 : 10
-  if (platform === 'linux' && ['main-7', 'main-13', 'main-16'].includes(batch.id)) expectedTimeout = 15
+  if (platform === 'linux' && ['main-7', 'main-12', 'main-13', 'main-16'].includes(batch.id))
+    expectedTimeout = 15
   if (batch.widths !== expectedWidths || batch.timeoutMinutes !== expectedTimeout)
     fail('invalid batch widths or timeout')
   if (

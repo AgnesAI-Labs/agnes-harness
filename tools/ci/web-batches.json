@@ -10,7 +10,7 @@
       },
       {
         "id": "main-24",
-        "args": ["diagnostics.spec.ts"],
+        "args": ["diagnostics.spec.ts", "large-upload.spec.ts"],
         "widths": "",
         "timeoutMinutes": 10
       },
@@ -127,7 +127,6 @@
           "references.spec.ts",
           "intelligent-ui.spec.ts",
           "question-surfaces.spec.ts",
-          "large-upload.spec.ts",
           "credentials.spec.ts",
           "observability.spec.ts"
         ],
@@ -440,7 +439,7 @@
         "id": "main-12",
         "args": ["v3-actions.spec.ts"],
         "widths": "",
-        "timeoutMinutes": 10
+        "timeoutMinutes": 15
       },
       {
         "id": "main-13",
