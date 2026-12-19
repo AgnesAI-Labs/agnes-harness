@@ -8,6 +8,7 @@ import type { ResourceEntry } from './resources.js'
 import type { ServiceDef } from './services.js'
 import type { SlotFill, SlotName } from './slots.js'
 import type { ToolRegistrationPort } from './tool.js'
+import type { WebServerPort } from './web-server.js'
 
 /**
  * An installed package states the event types and state ceiling inline; a bundled package states
@@ -58,6 +59,8 @@ export interface PluginContextFacets {
   readonly resources: PluginResourcesPort
   readonly eventLog: PluginEventLogPort
   readonly providers: ProviderRegistrationPort
+  /** Inbound HTTP routes served by the harness process (remote access tunnels, webhooks). */
+  readonly webServer: WebServerPort
   /** Current-profile managed resources and streams for reviewed installed plugin rows. */
   readonly profileRuntime: import('./profile-runtime.js').PluginProfileRuntimePort
   /** Identity, trust tier, logger, abort signal and platform facts of this plugin. */
@@ -75,6 +78,7 @@ export const PLUGIN_FACET_NAMES: readonly PluginFacetName[] = Object.freeze([
   'resources',
   'eventLog',
   'providers',
+  'webServer',
   'self',
   'profileRuntime',
   'sideCall',
