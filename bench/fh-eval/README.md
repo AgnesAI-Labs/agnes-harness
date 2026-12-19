@@ -88,6 +88,12 @@ the bench branch only and is not part of a release.
   written for the person who approves a command; a call that still carries one is accepted as
   before. Neither switch adds or changes text the model sees, and neither does anything in a
   preset that does not name it.
+- `fh-std-j`: `fh-std-h-li` (so `fh-std-h` without `one-shot-images`) plus `burst-images` and
+  `plain-shell-args`. A candidate, not a leaderboard preset until it is chosen. Without
+  `one-shot-images` the latest image `read` returned stays in every request until another is read;
+  with `burst-images` that holds for every image of the latest step that read any, up to eight
+  (the newest eight when it read more), where by default only the last of them is sent. Images of
+  other tools keep the product's window of the newest three.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

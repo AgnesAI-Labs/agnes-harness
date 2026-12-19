@@ -330,11 +330,13 @@ describe('inlineImageMediaSurface, every image of one step sent', () => {
     }
   })
 
-  it('changes nothing without one-shot delivery, and nothing when the switch is off', () => {
+  it('changes nothing when the switch is off', () => {
     const surface = [user(1), assistant(2), ...atOnce(9, 3)]
-    expect(seqs(inlineImageMediaSurface(surface, undefined, false, undefined, 8))).toEqual(
-      seqs(inlineImageMediaSurface(surface)),
-    )
+    // without one-shot delivery the switch widens the one image default delivery keeps (see below)
+    expect(seqs(inlineImageMediaSurface(surface, undefined, false, undefined, 8))).toEqual([
+      1, 2, 4, 5, 6, 7, 8, 9, 10, 11,
+    ])
+    expect(seqs(inlineImageMediaSurface(surface))).toEqual([1, 2, 11])
     // off: every image of the step stays on the surface and the request's own window picks three
     expect(seqs(inlineImageMediaSurface(surface, undefined, true))).toEqual(seqs(surface))
     // off, with kept images: the product's three, as before
@@ -344,5 +346,73 @@ describe('inlineImageMediaSurface, every image of one step sent', () => {
         inlineImageMediaSurface([...two, ...atOnce(8, 7)], undefined, true, { images: 2, bytes: anySize }),
       ),
     ).toEqual([1, 2, 3, 4, 5, 6, 12, 13, 14])
+  })
+})
+
+// Default delivery keeps the latest read image until another arrives. With burst-images the images
+// of the latest step that read any are kept the same way, up to `burst` of them.
+describe('inlineImageMediaSurface, every image of one step sent under default delivery', () => {
+  const sent = (surface: readonly SurfaceNode[]) =>
+    seqs(inlineImageMediaSurface(surface, undefined, false, undefined, 8))
+  const off = (surface: readonly SurfaceNode[]) => seqs(inlineImageMediaSurface(surface))
+  const atOnce = (reads: number, from: number) =>
+    Array.from({ length: reads }, (_, index) => readImage(from + index))
+  const shot = (seq: number) => node('tool_result', seq, [image], 'tool:screenshot')
+
+  it('sends every image of the step, up to eight, and the newest eight when it read more', () => {
+    for (const reads of [1, 3, 5, 8]) {
+      const surface = [user(1), assistant(2), ...atOnce(reads, 3)]
+      expect(sent(surface)).toEqual(seqs(surface))
+    }
+    expect(sent([user(1), assistant(2), ...atOnce(9, 3)])).toEqual([1, 2, 4, 5, 6, 7, 8, 9, 10, 11])
+  })
+
+  it('keeps them through later steps that read no image, as the one image is kept without the switch', () => {
+    const surface = [
+      user(1),
+      assistant(2),
+      ...atOnce(5, 3),
+      assistant(8),
+      readText(9),
+      assistant(10),
+      readText(11),
+    ]
+    expect(sent(surface)).toEqual(seqs(surface))
+    expect(off(surface)).toEqual([1, 2, 7, 8, 9, 10, 11])
+  })
+
+  it('replaces them with the images of the next step that reads any, and never brings them back', () => {
+    const surface = [user(1), assistant(2), ...atOnce(5, 3), assistant(8), ...atOnce(2, 9)]
+    expect(sent(surface)).toEqual([1, 2, 8, 9, 10])
+    expect(sent([...surface, assistant(11), readText(12)])).toEqual([1, 2, 8, 9, 10, 11, 12])
+  })
+
+  it('takes the step from the reply before its latest image, text results in between included', () => {
+    const surface = [user(1), assistant(2), readImage(3), readText(4), readImage(5)]
+    expect(sent(surface)).toEqual([1, 2, 3, 4, 5])
+    expect(off(surface)).toEqual([1, 2, 4, 5])
+    // an image read before that reply is not part of the step
+    expect(sent([user(1), assistant(2), readImage(3), assistant(4), readImage(5), readImage(6)])).toEqual([
+      1, 2, 4, 5, 6,
+    ])
+  })
+
+  it('counts only read results with an image toward the eight', () => {
+    // a text result inside the step takes no place: all eight images stay
+    const mixed = [user(1), assistant(2), readImage(3), readText(4), ...atOnce(7, 5)]
+    expect(sent(mixed)).toEqual(seqs(mixed))
+    // an image of another tool in the step is left out, as default delivery leaves it out today
+    const withShot = [user(1), assistant(2), shot(3), readImage(4), readImage(5)]
+    expect(sent(withShot)).toEqual([1, 2, 4, 5])
+    expect(off(withShot)).toEqual([1, 2, 5])
+  })
+
+  it('changes nothing when the latest image is not a read result', () => {
+    const surface = [user(1), assistant(2), ...atOnce(2, 3), assistant(5), shot(6)]
+    expect(sent(surface)).toEqual(off(surface))
+    expect(sent(surface)).toEqual([1, 2, 5, 6])
+    // images of other tools keep the product's window of the newest three
+    const shots = [user(1), assistant(2), shot(3), shot(4), shot(5), shot(6), shot(7)]
+    expect(sent(shots)).toEqual([1, 2, 5, 6, 7])
   })
 })

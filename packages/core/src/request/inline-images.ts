@@ -44,7 +44,7 @@ export function toolImageDelivery(tweaks: readonly string[]): {
 } {
   const oneShot = tweaks.includes('one-shot-images')
   const keep = oneShot && tweaks.includes('keep-first-images') ? KEEP_FIRST_IMAGES : undefined
-  const burst = oneShot && tweaks.includes('burst-images') ? BURST_IMAGES : undefined
+  const burst = tweaks.includes('burst-images') ? BURST_IMAGES : undefined
   if (!keep && !burst) return { oneShot }
   return {
     oneShot,
@@ -160,12 +160,14 @@ const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stri
  * images after them, the newest few just delivered are sent once, as above; a burst of reads cannot
  * push a kept image out of the request.
  *
- * `burst` (bench build, burst-images, with `oneShot`): how many image results one request carries.
- * A step that reads several images at once records one result each, all with the same text, and
- * the images travel apart from the results; when the request carries fewer images than the step
- * read, the model cannot tell which one is missing. With the switch every image of the step is
- * sent, the newest `burst` of them when it read more. Kept images count toward the same total and
- * are never dropped for the step's images, which always get the product's three places at least.
+ * `burst` (bench build, burst-images): how many image results one request carries. A step that
+ * reads several images at once records one result each, all with the same text, and the images
+ * travel apart from the results; when the request carries fewer images than the step read, the
+ * model cannot tell which one is missing. With the switch every image of the step is sent, the
+ * newest `burst` of them when it read more. With `oneShot`, kept images count toward the same total
+ * and are never dropped for the step's images, which always get the product's three places at
+ * least. Without it, the images `read` returned in the latest step that read any stay the way the
+ * one latest image stays by default: until a later step reads another.
  */
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
@@ -211,15 +213,43 @@ export function inlineImageMediaSurface(
       .filter((n, index) => imageSet.has(n) && !kept.has(n) && index > lastAssistant)
       .slice(places === undefined ? 0 : -places),
   )
+  const latestStep =
+    !oneShot && burst !== undefined && latest?.event.origin === 'tool:read'
+      ? latestReadStep(surface, imageSet, latest, burst)
+      : undefined
+  // The request's window is wider with burst-images; images of other tools keep the product's three.
+  const otherWindow =
+    !oneShot && burst !== undefined
+      ? new Set(imageNodes.filter((n) => n.event.origin !== 'tool:read').slice(-REQUEST_MEDIA_NODE_WINDOW))
+      : undefined
   return surface
     .filter((n) => {
       if (!imageSet.has(n)) return true
       if (n.seq < newestUpload) return false
       if (oneShot) return kept.has(n) || justRead.has(n)
-      if (latest?.event.origin === 'tool:read') return n === latest
-      return n.event.origin !== 'tool:read'
+      if (latest?.event.origin === 'tool:read') return latestStep ? latestStep.has(n) : n === latest
+      return n.event.origin !== 'tool:read' && (otherWindow === undefined || otherWindow.has(n))
     })
     .map(originalToolNode)
+}
+
+/** The newest `burst` images `read` returned since the reply that asked for `latest`. */
+function latestReadStep(
+  surface: readonly SurfaceNode[],
+  imageSet: ReadonlySet<SurfaceNode>,
+  latest: SurfaceNode,
+  burst: number,
+): Set<SurfaceNode> {
+  const at = surface.indexOf(latest)
+  const reply = surface.findLastIndex(
+    (n, index) => index < at && (n.kind === 'assistant' || n.kind === 'summary'),
+  )
+  return new Set(
+    surface
+      .slice(reply + 1, at + 1)
+      .filter((n) => imageSet.has(n) && n.event.origin === 'tool:read')
+      .slice(-burst),
+  )
 }
 
 export function toolImageBudget(

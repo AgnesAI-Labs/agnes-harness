@@ -83,12 +83,12 @@ const mediaRuntime = {
  * A tool that returns the next image each time it is called, the way `read` returns a picture; like
  * `read` it is not open-world, so several calls of one reply all run.
  */
-function imageTool(): ToolRegistry {
+function imageTool(name = 'look'): ToolRegistry {
   const registry = new ToolRegistry()
   let next = 0
   registry.add(
     {
-      name: 'look',
+      name,
       description: 'returns one image',
       parameters: Type.Object({}),
       meta: {
@@ -139,11 +139,11 @@ const visionModel: ModelRecord = {
 }
 
 /** One reply that asks for `count` images at once. */
-const lookAtOnce = (count: number): Script => [
+const lookAtOnce = (count: number, name = 'look'): Script => [
   sent(),
   ...Array.from({ length: count }, (_, ordinal) => ({
     type: 'toolcall_end' as const,
-    call: { toolUseId: '', name: 'look', args: {} as never, ordinal },
+    call: { toolUseId: '', name, args: {} as never, ordinal },
     via: 'native' as const,
   })),
   usage(),
@@ -158,7 +158,12 @@ const turnWith = (tweaks: readonly string[], reads: number) =>
   )
 
 /** Runs one turn of the given replies, then a final answer; returns every request the model got. */
-async function turnOf(tweaks: readonly string[], replies: readonly Script[], requestMedia = mediaRuntime) {
+async function turnOf(
+  tweaks: readonly string[],
+  replies: readonly Script[],
+  requestMedia = mediaRuntime,
+  toolName = 'look',
+) {
   const provider = fakeProvider([...replies, textTurn('done')])
   Object.assign(provider, { models: () => [visionModel] })
   const preset = presetDefaults()
@@ -166,7 +171,7 @@ async function turnOf(tweaks: readonly string[], replies: readonly Script[], req
   const { session } = await openSession({
     provider,
     preset,
-    registry: imageTool(),
+    registry: imageTool(toolName),
     requestMedia,
     imageInputTokenFallback: ({ imageCount }: { imageCount: number }) => ({ tokens: 128, imageCount }),
     hostToolDispatch: {
@@ -298,7 +303,7 @@ describe('keep-first-images: a turn that reads seven images one after another', 
 })
 
 describe('burst-images: the preset switch', () => {
-  it('is read together with one-shot-images and names the eight and the wider window', () => {
+  it('is read with or without one-shot-images and names the eight and the wider window', () => {
     expect(BURST_IMAGES).toBe(8)
     expect(toolImageDelivery(['one-shot-images', 'burst-images'])).toStrictEqual({
       oneShot: true,
@@ -311,9 +316,14 @@ describe('burst-images: the preset switch', () => {
       burst: 8,
       nodeWindow: 8,
     })
-    // it changes how one-shot images are sent, and is nothing on its own
-    expect(toolImageDelivery(['burst-images'])).toStrictEqual({ oneShot: false })
-    expect(toolImageDelivery(['keep-first-images', 'burst-images'])).toStrictEqual({ oneShot: false })
+    // without one-shot delivery it widens the one image default delivery keeps to the step's images
+    expect(toolImageDelivery(['burst-images'])).toStrictEqual({ oneShot: false, burst: 8, nodeWindow: 8 })
+    expect(toolImageDelivery(['keep-first-images', 'burst-images'])).toStrictEqual({
+      oneShot: false,
+      burst: 8,
+      nodeWindow: 8,
+    })
+    expect(toolImageDelivery([])).toStrictEqual({ oneShot: false })
     // the switches that were there before read as before
     expect(toolImageDelivery(['one-shot-images'])).toStrictEqual({ oneShot: true })
     expect(toolImageDelivery(['one-shot-images', 'keep-first-images'])).toStrictEqual({
@@ -365,9 +375,11 @@ describe('burst-images: the preset switch', () => {
       1, 2, 4, 5, 6, 7, 8, 9, 10, 11,
     ])
     expect(seqs(toolImageSurface(['one-shot-images'], nine, undefined))).toEqual(seqs(nine))
-    expect(seqs(toolImageSurface(['burst-images'], nine, undefined))).toEqual(
-      seqs(inlineImageMediaSurface(nine)),
-    )
+    expect(seqs(toolImageSurface(['burst-images'], nine, undefined))).toEqual([
+      1, 2, 4, 5, 6, 7, 8, 9, 10, 11,
+    ])
+    expect(seqs(toolImageSurface([], nine, undefined))).toEqual(seqs(inlineImageMediaSurface(nine)))
+    expect(seqs(toolImageSurface([], nine, undefined))).toEqual([1, 2, 11])
   })
 })
 
@@ -427,10 +439,29 @@ describe('burst-images: a step that reads several images at once', () => {
     expect(filled.map(pictures)).toEqual([[], [1], [1, 2], [1, 2, 3, 4, 5, 6]])
   })
 
-  it('does nothing without one-shot delivery', async () => {
+  // Default delivery keeps the latest image `read` returned; images of other tools follow the
+  // product's window of the newest three. The tool is named `read` here for that reason.
+  it('under default delivery sends all five read at once until the next image arrives', async () => {
+    const replies = [lookAtOnce(5, 'read'), toolTurn('read', {})]
+    const alone = await turnOf(['burst-images'], replies, fourPictures, 'read')
+    expect(alone.map(pictures)).toEqual([[], [1, 2, 3, 4, 5], [6]])
+    // without the switch default delivery sends the last of the five
+    const none = await turnOf([], replies, fourPictures, 'read')
+    expect(none.map(pictures)).toEqual([[], [5], [6]])
+  })
+
+  it('under default delivery sends eight of eight, and the newest eight of nine', async () => {
+    const run = async (count: number) =>
+      (await turnOf(['burst-images'], [lookAtOnce(count, 'read')], fourPictures, 'read')).map(pictures)
+    expect(await run(8)).toEqual([[], [1, 2, 3, 4, 5, 6, 7, 8]])
+    expect(await run(9)).toEqual([[], [2, 3, 4, 5, 6, 7, 8, 9]])
+  })
+
+  it('leaves images of other tools to the product window under default delivery', async () => {
     const replies = [lookAtOnce(5), toolTurn('look', {})]
     const alone = await turnOf(['burst-images'], replies, fourPictures)
     const none = await turnOf([], replies, fourPictures)
     expect(alone.map(pictures)).toEqual(none.map(pictures))
+    expect(none.map(pictures)).toEqual([[], [3, 4, 5], [4, 5, 6]])
   })
 })
