@@ -61,6 +61,9 @@ the bench branch only and is not part of a release.
   call refused for naming a chess engine says what the published rule says, that the call can be run
   again without the engine, and that libraries that are not engines are allowed; the calls refused
   are the same as under `closed-book`. The system prompt text and the tool list are unchanged.
+- `fh-std-h-li`: `fh-std-h` without `one-shot-images`, so the latest image a `read` returned stays in
+  the request until another arrives (the default). A measuring arm, not a leaderboard preset: it
+  shows what one-shot delivery does to the model's output on tasks it solves by looking at pictures.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

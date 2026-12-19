@@ -330,6 +330,22 @@
               ]
             }
           },
+          "fh-std-h-li": {
+            "name": "fh-std-h-li",
+            "extends": "fh-std-h",
+            "tools": {
+              "eval_tweaks": [
+                "closed-book",
+                "compact-job-list",
+                "leave-background-running",
+                "no-untrusted-envelope",
+                "oom-notice",
+                "protect-harness",
+                "container-limits",
+                "engine-reply-rerun"
+              ]
+            }
+          },
           "fh-mh-t-f": {
             "name": "fh-mh-t-f",
             "extends": "fh-mh-t",

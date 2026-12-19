@@ -88,6 +88,18 @@ describe('fh-eval bundle: fh-mh', () => {
       from,
     )
   })
+  // Diagnostic arm, not a leaderboard preset: fh-std-h with tool images delivered the default way
+  // (the latest read image stays in the request until another arrives), to measure what one-shot
+  // delivery does to the model's output on tasks it solves by looking at pictures.
+  it('fh-std-h-li is fh-std-h without one-shot-images, nothing else', () => {
+    const from = resolvePreset('fh-std-h', { standard, ...presets }).view
+    const { view } = resolvePreset('fh-std-h-li', { standard, ...presets })
+    expect(from.tools.evalTweaks).toContain('one-shot-images')
+    expect(view.tools.evalTweaks).toEqual(from.tools.evalTweaks.filter((t) => t !== 'one-shot-images'))
+    expect({ ...view, name: from.name, tools: { ...view.tools, evalTweaks: from.tools.evalTweaks } }).toEqual(
+      from,
+    )
+  })
   it('the thinking-level arms are fh-mh-t with one level changed and nothing else', () => {
     const base = resolvePreset('fh-mh-t', { standard, ...presets }).view
     expect(base.model.thinking.primary).toBe('max')
