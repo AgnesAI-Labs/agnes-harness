@@ -109,6 +109,22 @@ describe('inlineImageMediaSurface, the first tool images kept in place', () => {
     }
   })
 
+  it('sends at most the newest three of the images just read when no image could be kept', () => {
+    // The first image is larger than the byte bound, so none is kept; five are then read at once.
+    const surface = [
+      user(1),
+      assistant(2),
+      readImageOf(3, 2_000_000),
+      assistant(4),
+      readImageOf(5, 10),
+      readImageOf(6, 10),
+      readImageOf(7, 10),
+      readImageOf(8, 10),
+      readImageOf(9, 10),
+    ]
+    expect(kept(surface, 5, 1_000_000)).toEqual([1, 2, 4, 7, 8, 9])
+  })
+
   it('sends at most the newest three of the images just read and never drops a kept one for them', () => {
     const first = [
       user(1),

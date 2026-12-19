@@ -160,11 +160,14 @@ export function inlineImageMediaSurface(
   )
   const imageSet = new Set(imageNodes)
   const latest = imageNodes.at(-1)
-  const kept = new Set(oneShot && keep ? earliestWithin(imageNodes, keep) : [])
+  const keeping = oneShot && keep !== undefined
+  const kept = new Set(keeping ? earliestWithin(imageNodes, keep) : [])
+  // With the switch on the request's window is wider, so the product's newest-three rule for the
+  // images just read is applied here, whether or not any image could be kept.
   const justRead = new Set(
     surface
       .filter((n, index) => imageSet.has(n) && !kept.has(n) && index > lastAssistant)
-      .slice(kept.size ? -REQUEST_MEDIA_NODE_WINDOW : 0),
+      .slice(keeping ? -REQUEST_MEDIA_NODE_WINDOW : 0),
   )
   return surface
     .filter((n) => {
