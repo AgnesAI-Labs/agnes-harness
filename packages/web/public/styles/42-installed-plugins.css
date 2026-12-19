@@ -1,0 +1,149 @@
+@layer app {
+  .home-page[data-testid="home-page-plugins"] {
+    max-width: var(--chat-content-width);
+    margin-inline: auto;
+  }
+  /* Installed plugins use independent cards; other resource/detail lists keep their layout. */
+  .plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-browser"] > .agnes-settings-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s16);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-browser"] .plugin-row {
+    min-width: 0;
+    min-height: 4.5rem;
+    gap: var(--s12);
+    padding: var(--s16);
+    border: 0;
+    border-radius: var(--s24);
+    background: var(--agnes-bg-surface);
+    box-shadow: none;
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-browser"] .plugin-row::before {
+    content: none;
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-browser"] .plugin-row:hover {
+    background: var(--agnes-bg-hover);
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row > .agh-list-row-icon {
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: var(--s12);
+    color: var(--agnes-icon-secondary);
+    background: var(--agnes-bg-fill);
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row > .agh-list-row-icon > svg {
+    width: var(--s20);
+    height: var(--s20);
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-list-row-copy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--s8);
+    row-gap: var(--s4);
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-list-row-heading {
+    display: contents;
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-list-row-heading > h3 {
+    font-size: var(--font-size-body);
+    line-height: 1.5;
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-meta {
+    gap: var(--s8);
+    margin: 0;
+    padding: var(--s2) var(--s8);
+    border-radius: var(--radius-pill);
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-list-row-copy > p {
+    order: 1;
+    flex-basis: 100%;
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agnes-plugin-source-badge--builtin {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
+    font-weight: 400;
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-list-row-actions {
+    gap: var(--s12);
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-toolbar"] {
+    gap: var(--s12);
+  }
+  .plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-toolbar"] .agh-search-bar-field {
+    min-width: 0;
+  }
+  /* At full desktop width, tabs and search share the same baseline. The panel DOM and
+     its hidden/inert state remain owned by ScrollTabs; only its visual box is flattened. */
+  @media (min-width: 1200px) {
+    .plugins-page-tabs:has(.plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden])) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 20rem);
+      align-items: start;
+      column-gap: var(--s16);
+      row-gap: var(--s28);
+    }
+    .plugins-page-tabs:has(.plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden])) > .agh-scroll-tabs-viewport {
+      grid-column: 1;
+      grid-row: 1;
+      margin-bottom: 0;
+      min-width: 0;
+    }
+    .plugins-page-tabs > .agh-scroll-tabs-panel:not([hidden]):has(.plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"])),
+    .plugins-page-tabs .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden]) {
+      display: contents;
+    }
+    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]) > [data-testid="plugin-toolbar"] {
+      grid-column: 2;
+      grid-row: 1;
+      flex-wrap: nowrap;
+      align-self: center;
+    }
+    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]) > [data-testid="plugin-toolbar"] .agh-search-bar-field {
+      flex: 1 1 0;
+    }
+    .plugins-page-tabs:has(.plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden])) .agh-scroll-tabs-list:lang(zh) {
+      --agh-scroll-tab-width: 5rem;
+    }
+    .plugins-page-tabs:has(.plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden])) .agh-scroll-tabs-list > button[aria-selected="true"] {
+      color: var(--agnes-brand-mark);
+      background: transparent;
+    }
+    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]) [data-testid="plugin-toolbar"] .agh-search-bar-filters {
+      flex: 0 0 auto;
+      flex-wrap: nowrap;
+    }
+    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]) [data-testid="plugin-toolbar"] .plugin-source-filter > select {
+      min-width: 6rem;
+    }
+    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]) > :not([data-testid="plugin-toolbar"]) {
+      grid-column: 1 / -1;
+      min-width: 0;
+    }
+  }
+  @media (max-width: 767px) {
+    .plugins-page-panel[data-plugin-tab="plugins"] [data-testid="plugin-browser"] .plugin-row {
+      border-radius: var(--s16);
+    }
+    .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-list-row-actions {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: var(--s8);
+    }
+  }
+}
