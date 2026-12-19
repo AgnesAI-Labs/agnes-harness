@@ -15,6 +15,7 @@ import {
 } from './child-jobs.js'
 import { copy, copySummary, type Job, JobCapacity, jobView, outputPage } from './job-record.js'
 import { KeptJobs } from './kept-jobs.js'
+import type { OomNotice } from './oom-notice.js'
 import { legacyProcess } from './legacy-process.js'
 import { OutputCapture } from './output-capture.js'
 import { OutputCursors, outputPosition } from './output-cursor.js'
@@ -67,6 +68,10 @@ export class ShellJobs {
   private readonly closing = new Set<string>()
   /** Jobs an unattended turn listed as left running: session close lets them go (see KeptJobs). */
   readonly kept = new KeptJobs()
+  /** Bench build only (`tools.eval_tweaks` oom-notice): set by the jobs extension when the switch is on. */
+  oom?: OomNotice
+  /** Bench build only (`tools.eval_tweaks` protect-harness): first line of each command's shell. */
+  prelude?: string
   private readonly starting = new Map<string, Set<Promise<SandboxProcess>>>()
   private disposed = false
   private disposal: Promise<void> | undefined
@@ -248,7 +253,7 @@ export class ShellJobs {
     const mark = `AGH_FG_${randomUUID().slice(0, 8)}:`
     const posix = shell ? shell !== 'pwsh' : ctx.platform.shell === 'posix'
     const argv = oneShotArgv(command, shell, posix)
-    const body = posix ? oneShotScript(command, mark) : undefined
+    const body = posix ? oneShotScript(command, mark, this.prelude) : undefined
     // A sealed launch may execute before open returns. Admit the job before sending its script.
     const releaseSlot = this.capacity.reserve(this.table(ctx), 1)
     let handle: SandboxProcess
@@ -396,7 +401,11 @@ export class ShellJobs {
       this.processes.delete(job.view.id)
       this.shells.delete(job.view.id)
     })
-    if (!pty) this.shells.set(job.view.id, new PersistentShell(handle, shell))
+    if (!pty)
+      this.shells.set(
+        job.view.id,
+        new PersistentShell(handle, shell, shell === 'bash' || shell === 'zsh' ? this.prelude : ''),
+      )
     this.watchIdle()
     return copy(job)
   }
@@ -632,8 +641,11 @@ export class ShellJobs {
     ctx: JobOwner & Pick<ToolContext, 'signal'> & Partial<Pick<ToolContext, 'cwd' | 'subagent'>>,
     id: string,
     ms: number,
-    /** Return once the command itself has ended, though processes it backgrounded still run. */
-    opts: { foreground?: boolean } = {},
+    /**
+     * `foreground`: return once the command itself has ended, though processes it backgrounded
+     * still run. `interrupt`: return as soon as it resolves, with the job as it then is.
+     */
+    opts: { foreground?: boolean; interrupt?: Promise<unknown> } = {},
   ): Promise<ShellJobView> {
     ctx.signal.throwIfAborted()
     const job = this.get(ctx, id)
@@ -682,7 +694,18 @@ export class ShellJobs {
       void (opts.foreground ? job.foreground.then(() => Promise.race([job.done, settled()])) : job.done).then(
         finish,
       )
+      void opts.interrupt?.then(finish)
     })
+  }
+  /**
+   * A foreground wait ended while its command still runs and the command is left running. When it
+   * runs in the session's default interpreter, that interpreter stays with it: the next command
+   * gets a fresh one, as after a command that left background children of its own.
+   */
+  yieldForeground(ctx: JobOwner, id: string): void {
+    const session = this.get(ctx, id).view.sessionId
+    const transport = session ? this.shells.get(session) : undefined
+    if (transport?.busy) transport.background = true
   }
   async kill(ctx: JobOwner, id: string): Promise<ShellJobView> {
     const job = this.get(ctx, id)

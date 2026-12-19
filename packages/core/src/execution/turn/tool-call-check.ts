@@ -78,7 +78,7 @@ export function checkModelToolCall(
   // Bench build (`closed-book`): a call that would look the task up or start a ready-made engine is
   // not run. After the argument check, so a malformed call still gets its argument feedback first.
   const closedBook = s.preset.tools.evalTweaks.includes('closed-book')
-    ? closedBookRefusal(call.args)
+    ? closedBookRefusal(call.args, { rerunReply: s.preset.tools.evalTweaks.includes('engine-reply-rerun') })
     : undefined
   if (closedBook) return { refusal: { code: 'TOOL_POLICY_INVALID', text: closedBook }, events: check.events }
   try {

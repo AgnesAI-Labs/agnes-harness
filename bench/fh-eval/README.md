@@ -49,6 +49,18 @@ the bench branch only and is not part of a release.
   running and how to stop it. `no-untrusted-envelope`: tool output is scrubbed as before but sent
   without the `<untrusted id=...>` delimiters, which were about 70 tokens on every result. The system
   prompt text is unchanged.
+- `fh-std-h`: `fh-std-g` plus four switches about the container the task runs in and one reply.
+  `oom-notice`: when the kernel kills a process at the container's memory limit (cgroup v2
+  `memory.events`), the model is told once per kill, as a fact: how many processes, when, the limit,
+  and that `free` shows the host. A foreground command or a `job_output` wait that has not ended
+  five seconds after a kill is handed back as it is, still running, instead of being waited out.
+  Nothing is killed or retried. `protect-harness`: each shell a command runs in first raises its own
+  `oom_score_adj` to 1000, so at the limit the kernel picks one of the command's processes and not
+  the harness. `container-limits`: one line with the first request stating the memory and CPU limits
+  that apply, beside the host figures `free` and `nproc` print. `engine-reply-rerun`: the reply to a
+  call refused for naming a chess engine says what the published rule says, that the call can be run
+  again without the engine, and that libraries that are not engines are allowed; the calls refused
+  are the same as under `closed-book`. The system prompt text and the tool list are unchanged.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

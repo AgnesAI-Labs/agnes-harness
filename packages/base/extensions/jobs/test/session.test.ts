@@ -16,6 +16,7 @@ import type { RequestBody } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createJobTools, jobHooks } from '../src/index.js'
+import { createOomNotice } from '../src/oom-notice.js'
 import { ShellJobs } from '../src/registry.js'
 
 // The jobs extension inside a real Core session: what the model is sent while a background job runs
@@ -50,14 +51,22 @@ async function backgroundJob(jobs: ShellJobs, command = 'make world') {
 }
 
 /** One turn of a session whose model follows `script`; the jobs context hook is registered unless told not to. */
-async function runTurn(jobs: ShellJobs, script: Script[], tools: ToolDef[], o: { hook?: boolean } = {}) {
+async function runTurn(
+  jobs: ShellJobs,
+  script: Script[],
+  tools: ToolDef[],
+  o: { hook?: boolean; limitsLine?: string } = {},
+) {
   const registry = new ToolRegistry()
   for (const tool of tools) registry.add(tool, { source: 'agnes/jobs', trust: 'builtin' })
   const provider = fakeProvider(script)
   const { session, log } = await openSession({ key: SESSION, provider, registry })
   if (o.hook !== false) {
     const engine = new HookEngine({ diag: () => undefined, onFailure: () => undefined, platform })
-    engine.on('context', jobHooks(jobs).context, { source: 'agnes/jobs', trust: 'builtin' })
+    engine.on('context', jobHooks(jobs, o.limitsLine ? { limitsLine: o.limitsLine } : {}).context, {
+      source: 'agnes/jobs',
+      trust: 'builtin',
+    })
     session.hooks = new SessionHookPort(engine, {
       context: () => ({
         session: { key: SESSION, lane: 'main', workspaceRoot: '/w' },
@@ -169,6 +178,68 @@ it('never reminds the model about repeating itself while it polls a running job,
     expect(results.slice(0, 8).filter((text) => text.includes('[Repeat'))).toEqual([])
     // The same call on the finished job, three times in a row with the same answer, is a loop.
     expect(results.slice(8).map((text) => text.includes('[Repeat'))).toEqual([false, false, true])
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+// Bench build only (`tools.eval_tweaks` container-limits, oom-notice), as the model receives them.
+const LIMITS =
+  'Container limits (cgroup): memory 2.0 GB, 1 CPU. free and nproc report the host (30.6 GB, 8 CPUs), not these limits.'
+
+it('states the container limits with the first request and never again', async () => {
+  const jobs = new ShellJobs()
+  try {
+    const script = [toolTurn('read', { path: 'a' }), toolTurn('read', { path: 'b' }), textTurn('done')]
+    const { requests } = await runTurn(jobs, script, [readTool()], { limitsLine: LIMITS })
+    const stated = (request: RequestBody) => texts(request).filter((text) => text.includes(LIMITS))
+    expect(requests.map((request) => stated(request).length)).toEqual([1, 1, 1])
+    const [first, second, third] = requests as [RequestBody, RequestBody, RequestBody]
+    // One short message of its own, after the fixed part of the request: the system text is the
+    // same as in a session without the line.
+    expect(stated(first)[0]).toMatch(
+      /^\[live context [a-f0-9]{64}\]\njobs:container-limits\nContainer limits \(cgroup\): memory 2\.0 GB, 1 CPU\. /,
+    )
+    const plain = (await runTurn(new ShellJobs(), script, [readTool()])).requests[0] as RequestBody
+    expect(first.system).toBe(plain.system)
+    expect(first.messages).toHaveLength(plain.messages.length + 1)
+    // Later requests add to the earlier one and change nothing in it, so the cached prefix holds.
+    expect(second.messages.slice(0, first.messages.length)).toEqual(first.messages)
+    expect(third.messages.slice(0, second.messages.length)).toEqual(second.messages)
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it('tells the model about a kill no tool result reported on the next request, once', async () => {
+  const jobs = new ShellJobs()
+  const state = { kills: 0 }
+  jobs.oom = createOomNotice({ limitBytes: 8 * 2 ** 30, oomKills: () => state.kills })
+  try {
+    let reads = 0
+    const read = readTool(async () => {
+      // The kernel kills a background process while the model is busy with its second step.
+      if (++reads === 2) state.kills = 1
+      return { content: [{ type: 'text', text: `read ${reads}` }] }
+    })
+    const script = [
+      toolTurn('read', { path: 'a' }),
+      toolTurn('read', { path: 'b' }),
+      toolTurn('read', { path: 'c' }),
+    ]
+    const { requests } = await runTurn(jobs, [...script, textTurn('done')], [read])
+    const killed = (request: RequestBody) =>
+      texts(request).filter((text) => text.includes('container memory limit reached'))
+    expect(requests.map((request) => killed(request).length)).toEqual([0, 0, 1, 1])
+    const [, , before, after] = requests as [RequestBody, RequestBody, RequestBody, RequestBody]
+    expect(killed(before)[0]).toMatch(
+      /^\[live context [a-f0-9]{64}\]\njobs:oom\n\[container memory limit reached: the kernel killed 1 process in this container within the last \d+s \(1 so far\)\. The container's memory limit is 8\.0 GB \(cgroup\); free and \/proc\/meminfo show the host's memory instead\.\]$/,
+    )
+    expect(after.messages.slice(0, before.messages.length)).toEqual(before.messages)
+    expect(after.messages.slice(before.messages.length).map((m) => m.role)).toEqual([
+      'assistant',
+      'tool_result',
+    ])
   } finally {
     await jobs.dispose()
   }

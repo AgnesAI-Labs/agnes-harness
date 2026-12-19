@@ -18,6 +18,10 @@ export type EvalTweak =
   | 'one-shot-images'
   | 'leave-background-running'
   | 'no-untrusted-envelope'
+  | 'oom-notice'
+  | 'protect-harness'
+  | 'container-limits'
+  | 'engine-reply-rerun'
 
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is

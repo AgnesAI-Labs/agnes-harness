@@ -21,6 +21,7 @@ import {
   signalNote,
   timeoutGuidance,
 } from '../../tools-core/src/shell-guidance.js'
+import { type OomWatch, withOomLines } from './oom-notice.js'
 import { OUTPUT_OMITTED } from './output-capture.js'
 import type { ShellJobs, ShellJobView } from './registry.js'
 
@@ -86,21 +87,50 @@ export function commandOutput(job: CapturedStreams, markOpen = true) {
   )
 }
 
+type ShellJobArgs = {
+  command: string
+  cwd?: string
+  background?: boolean
+  timeoutMs?: number
+  timeoutToBackground?: boolean
+  persistent?: boolean
+  shell?: import('./persistent-shell.js').ShellName
+  sessionId?: string
+}
+
+/**
+ * Runs one shell call. With the bench switch `oom-notice` (`jobs.oom`) the call also reports what
+ * the kernel killed at the container's memory limit: kills from before the command as earlier ones,
+ * kills during a foreground command with the time into it, each once, after the command's result.
+ */
 export async function runShellJob(
   jobs: ShellJobs,
-  args: {
-    command: string
-    cwd?: string
-    background?: boolean
-    timeoutMs?: number
-    timeoutToBackground?: boolean
-    persistent?: boolean
-    shell?: import('./persistent-shell.js').ShellName
-    sessionId?: string
-  },
+  args: ShellJobArgs,
   ctx: ToolContext,
   observationMs?: number,
   tweaks: ShellTweaks = {},
+): Promise<ToolResult> {
+  const oom = jobs.oom
+  if (!oom) return runShellCall(jobs, args, ctx, observationMs, tweaks)
+  const lines = [oom.take()]
+  const startedAt = Date.now()
+  const watch = args.background ? undefined : oom.watch()
+  try {
+    const result = await runShellCall(jobs, args, ctx, observationMs, tweaks, watch)
+    lines.push(oom.take(watch ? { startedAt, seenAt: watch.seenAt() } : undefined))
+    return withOomLines(result, lines)
+  } finally {
+    watch?.stop()
+  }
+}
+
+async function runShellCall(
+  jobs: ShellJobs,
+  args: ShellJobArgs,
+  ctx: ToolContext,
+  observationMs?: number,
+  tweaks: ShellTweaks = {},
+  watch?: OomWatch,
 ): Promise<ToolResult> {
   let id: string | undefined
   try {
@@ -150,10 +180,36 @@ export async function runShellJob(
     const { waitMs, capped } = args.background
       ? { waitMs: ownWaitMs, capped: false }
       : deadlineWait(ctx, boundedMs, { continues })
-    let job = args.background ? started : await jobs.wait(ctx, id, waitMs, { foreground: true })
+    const waitStartedAt = Date.now()
+    let job = args.background
+      ? started
+      : await jobs.wait(ctx, id, waitMs, { foreground: true, ...(watch ? { interrupt: watch.hit } : {}) })
     noteShellActivity(ctx.session.key)
     const hint = jobToolsHint(ctx, id)
     if (job.status === 'running' && job.foregroundCode === undefined) {
+      // Bench build (`oom-notice`): the kernel killed a process and a grace period later the command
+      // has not ended. It is handed back as it is, still running, rather than waited out or killed.
+      if (watch?.fired()) {
+        jobs.yieldForeground(ctx, id)
+        const details = {
+          ...shellFields(ctx, job, null, false),
+          jobId: id,
+          status: 'running',
+          ...(started.sessionId ? { sessionId: started.sessionId } : {}),
+        }
+        return {
+          ...(await guardedCommandResult(
+            ctx,
+            `${commandOutput(job)}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started (foreground wait stopped after ${Math.round((Date.now() - waitStartedAt) / 1000)}s; what is left of the command keeps running); ${hint}`,
+            {
+              stderr: capturedStream(job, 'stderr'),
+              fields: details,
+              capture: job.capture,
+              ...captured(job),
+            },
+          )),
+        }
+      }
       if (!args.background && !continues) {
         job = await jobs.kill(ctx, id)
         jobs.acknowledge(ctx, id)

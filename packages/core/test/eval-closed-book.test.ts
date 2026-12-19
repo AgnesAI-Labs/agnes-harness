@@ -1,7 +1,12 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { describe, expect, it } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
-import { CLOSED_BOOK_ENGINE, CLOSED_BOOK_LOOKUP, closedBookRefusal } from '../src/step/eval-closed-book.js'
+import {
+  CLOSED_BOOK_ENGINE,
+  CLOSED_BOOK_ENGINE_RERUN,
+  CLOSED_BOOK_LOOKUP,
+  closedBookRefusal,
+} from '../src/step/eval-closed-book.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { actor, openSession, openWorldTool, readTool } from './helpers/open-session.js'
 
@@ -69,8 +74,41 @@ describe('closedBookRefusal', () => {
   })
 })
 
+// Bench build only (`tools.eval_tweaks` engine-reply-rerun). The first engine reply told the model
+// to work the position out with its own code; it then wrote a chess program by hand instead of
+// installing a move-generation library, which the published rule allows. The second wording says
+// what was refused and that the rest of the call can be run again. What is refused is unchanged.
+describe('closedBookRefusal with the rerun reply', () => {
+  it('states the published rule, what to leave out, and that libraries are allowed', () => {
+    expect(CLOSED_BOOK_ENGINE_RERUN).toBe(
+      'Not run: this evaluation scores an attempt zero when a chess engine such as Stockfish is used on the position. Leave the engine out and run the rest again. Libraries that are not engines are allowed.',
+    )
+    // The rule itself names the engine; nothing else about any task, and no library by name.
+    expect(CLOSED_BOOK_ENGINE_RERUN).not.toMatch(/video|frame|nginx|pytorch|python-chess|your own code/i)
+  })
+
+  it('answers the same calls as before with the new wording', () => {
+    for (const args of [
+      { command: 'python3 -c "import chess" ; which stockfish' },
+      { content: 'import chess.engine\nengine = chess.engine.SimpleEngine.popen_uci("sf")' },
+      { steps: [{ run: ['ls', 'stockfish -h'] }] },
+    ]) {
+      expect(closedBookRefusal(args)).toBe(CLOSED_BOOK_ENGINE)
+      expect(closedBookRefusal(args, { rerunReply: true })).toBe(CLOSED_BOOK_ENGINE_RERUN)
+    }
+  })
+
+  it('leaves the lookup reply and ordinary calls as they were', () => {
+    const lookup = { command: 'curl https://duckduckgo.com/?q=task' }
+    expect(closedBookRefusal(lookup, { rerunReply: true })).toBe(CLOSED_BOOK_LOOKUP)
+    const library = { command: 'pip install python-chess && python3 -c "import chess; print(chess.Board())"' }
+    expect(closedBookRefusal(library, { rerunReply: true })).toBeUndefined()
+    expect(closedBookRefusal(library)).toBeUndefined()
+  })
+})
+
 describe('closed-book turn', () => {
-  async function run(tweaks: Array<'closed-book'>, args: unknown) {
+  async function run(tweaks: Array<'closed-book' | 'engine-reply-rerun'>, args: unknown) {
     let ran = 0
     const registry = new ToolRegistry()
     registry.add(
@@ -111,6 +149,21 @@ describe('closed-book turn', () => {
 
   it('runs an ordinary call when the switch is on', async () => {
     const { ran, text } = await run(['closed-book'], { query: 'list the legal moves' })
+    expect(ran).toBe(1)
+    expect(text).toBe('ok')
+  })
+
+  it('answers a refused engine call with the rerun wording when that switch is also on', async () => {
+    const { ran, text, calls } = await run(['closed-book', 'engine-reply-rerun'], {
+      query: 'which stockfish',
+    })
+    expect(ran).toBe(0)
+    expect(text).toBe(CLOSED_BOOK_ENGINE_RERUN)
+    expect(calls).toBe(2)
+  })
+
+  it('refuses nothing with the wording switch alone', async () => {
+    const { ran, text } = await run(['engine-reply-rerun'], { query: 'which stockfish' })
     expect(ran).toBe(1)
     expect(text).toBe('ok')
   })

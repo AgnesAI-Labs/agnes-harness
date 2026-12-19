@@ -1,3 +1,4 @@
+import { availableParallelism, totalmem } from 'node:os'
 import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
@@ -8,8 +9,11 @@ import {
   typedGuard,
 } from '../../tools-core/src/guards/output.js'
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
+import { type ContainerMemory, containerMemory } from './container-memory.js'
 import { applyMinJobs } from './min/index.js'
 import { minTasksFor } from './min/tasks.js'
+import { containerLimitsLine, createOomNotice, withOomLines } from './oom-notice.js'
+import { PROTECT_HARNESS_PRELUDE } from './persistent-shell.js'
 import { createPtyTools } from './pty-tools.js'
 import { type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
 import { captured, capturedStream, commandOutput } from './shell.js'
@@ -70,12 +74,18 @@ export function createJobTools(jobs: ShellJobs, opts: Readonly<{ compactList?: b
       async execute(_args, ctx) {
         await jobs.syncChildren(ctx)
         const views = jobs.list(ctx)
-        return guardedResult(
-          ctx,
-          opts.compactList
-            ? views.map(compactLine).join('\n') || 'No jobs.'
-            : JSON.stringify(views.map(({ stdout, stderr, ...view }) => ({ ...view, ...jobReceipt(view) }))),
-          { jobs: views.map(jobReceipt) },
+        // Bench build (`oom-notice`): a kill no result has reported yet goes after this one.
+        return withOomLines(
+          await guardedResult(
+            ctx,
+            opts.compactList
+              ? views.map(compactLine).join('\n') || 'No jobs.'
+              : JSON.stringify(
+                  views.map(({ stdout, stderr, ...view }) => ({ ...view, ...jobReceipt(view) })),
+                ),
+            { jobs: views.map(jobReceipt) },
+          ),
+          [jobs.oom?.take()],
         )
       },
     }),
@@ -95,13 +105,21 @@ export function createJobTools(jobs: ShellJobs, opts: Readonly<{ compactList?: b
       async execute(args, ctx) {
         try {
           await jobs.syncChildren(ctx, undefined, args.jobId)
-          await jobs.wait(
-            ctx,
-            args.jobId,
-            // The job keeps running after the wait, as a continuing shell command does, so a timed turn
-            // ends this wait where it ends a shell wait: with half of the usable time still left.
-            deadlineWait(ctx, Math.min(args.waitMs ?? 0, ctx.timeoutMs), { continues: true }).waitMs,
-          )
+          // Bench build (`oom-notice`): a wait ends a grace period after the kernel kills a process
+          // at the container's memory limit, with the job as it then is.
+          const watch = (args.waitMs ?? 0) > 0 ? jobs.oom?.watch() : undefined
+          try {
+            await jobs.wait(
+              ctx,
+              args.jobId,
+              // The job keeps running after the wait, as a continuing shell command does, so a timed
+              // turn ends this wait where it ends a shell wait: with half of the usable time still left.
+              deadlineWait(ctx, Math.min(args.waitMs ?? 0, ctx.timeoutMs), { continues: true }).waitMs,
+              watch ? { interrupt: watch.hit } : {},
+            )
+          } finally {
+            watch?.stop()
+          }
           const job = jobs.output(ctx, args.jobId, args.cursor)
           // The model now knows how a finished job ended; a completion notice would only repeat it.
           if (job.status !== 'running') jobs.acknowledge(ctx, job.id)
@@ -113,26 +131,29 @@ export function createJobTools(jobs: ShellJobs, opts: Readonly<{ compactList?: b
           const status =
             job.status === 'running' ? `running for ${runningFor(Date.now() - job.startedAt)}` : job.status
           const marked = !!typedGuard(ctx)
-          return {
-            ...(await guardedCommandResult(
-              ctx,
-              `${job.gap ? '[output gap: cursor reset to retained output; continue with nextCursor]\n' : ''}${job.kind === 'child' && job.cursorReset ? `nextCursor=${job.nextCursor}\n` : ''}${commandOutput(job, marked)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
-              {
-                stderr: capturedStream(job, 'stderr', marked),
-                structured: {
-                  ...receipt,
-                  cursor: job.cursor,
-                  nextCursor: job.nextCursor,
-                  cursorReset: job.cursorReset,
-                  gap: job.gap,
+          return withOomLines(
+            {
+              ...(await guardedCommandResult(
+                ctx,
+                `${job.gap ? '[output gap: cursor reset to retained output; continue with nextCursor]\n' : ''}${job.kind === 'child' && job.cursorReset ? `nextCursor=${job.nextCursor}\n` : ''}${commandOutput(job, marked)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
+                {
+                  stderr: capturedStream(job, 'stderr', marked),
+                  structured: {
+                    ...receipt,
+                    cursor: job.cursor,
+                    nextCursor: job.nextCursor,
+                    cursorReset: job.cursorReset,
+                    gap: job.gap,
+                  },
+                  capture: job.capture,
+                  cursorSlice: job.cursorSlice,
+                  ...captured(job),
                 },
-                capture: job.capture,
-                cursorSlice: job.cursorSlice,
-                ...captured(job),
-              },
-            )),
-            details: { ...receipt, code: receipt.exitCode, truncated: job.truncated },
-          }
+              )),
+              details: { ...receipt, code: receipt.exitCode, truncated: job.truncated },
+            },
+            [jobs.oom?.take()],
+          )
         } catch (e) {
           return { content: [{ type: 'text', text: String(e) }], isError: true }
         }
@@ -149,15 +170,18 @@ export function createJobTools(jobs: ShellJobs, opts: Readonly<{ compactList?: b
           const job = await jobs.kill(ctx, args.jobId)
           const receipt = jobReceipt(job)
           jobs.acknowledge(ctx, job.id)
-          return {
-            content: [
-              {
-                type: 'text',
-                text: `${job.id}: ${job.status}\n${JSON.stringify(receipt)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}`,
-              },
-            ],
-            structured: receipt,
-          }
+          return withOomLines(
+            {
+              content: [
+                {
+                  type: 'text' as const,
+                  text: `${job.id}: ${job.status}\n${JSON.stringify(receipt)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}`,
+                },
+              ],
+              structured: receipt,
+            },
+            [jobs.oom?.take()],
+          )
         } catch (e) {
           return { content: [{ type: 'text', text: String(e) }], isError: true }
         }
@@ -185,8 +209,13 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
  * server the task asked to keep up cannot be told from the job, so the model is shown each
  * still-running job once and decides; nothing is stopped behind its back.
  */
-export function jobHooks(jobs: ShellJobs, opts: Readonly<{ leaveRunning?: boolean }> = {}) {
+export function jobHooks(
+  jobs: ShellJobs,
+  opts: Readonly<{ leaveRunning?: boolean; limitsLine?: string | undefined }> = {},
+) {
   const notices = new Map<string, string>()
+  // Bench build (`oom-notice`): the newest kill no tool result reported, kept so its text stays put.
+  const oomNotices = new Map<string, string>()
   const listed = new Map<string, Set<string>>()
   const foreground = new Set<string>()
   const keyOf = (ctx: Pick<HookContext, 'session'>) => ctx.session.key + '\0' + ctx.session.lane
@@ -205,16 +234,23 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ leaveRunning?: boolea
           `Jobs completed: ${ended.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')}`,
         )
       const notice = notices.get(key)
-      return {
-        refreshOnRequest: true,
-        ...(notice
-          ? {
-              sections: [
-                { id: 'jobs:completed', order: 117, content: notice, delivery: 'live-note' as const },
-              ],
-            }
-          : {}),
-      }
+      // Bench build. `container-limits`: one line, the same on every request, so it is sent once.
+      // `oom-notice`: a kill that no tool result has reported reaches the model with this request.
+      const killed = jobs.oom?.take()
+      if (killed) oomNotices.set(key, killed)
+      const oom = oomNotices.get(key)
+      const live = (id: string, order: number, content: string) => ({
+        id,
+        order,
+        content,
+        delivery: 'live-note' as const,
+      })
+      const sections = [
+        ...(opts.limitsLine ? [live('jobs:container-limits', 116, opts.limitsLine)] : []),
+        ...(notice ? [live('jobs:completed', 117, notice)] : []),
+        ...(oom ? [live('jobs:oom', 118, oom)] : []),
+      ]
+      return { refreshOnRequest: true, ...(sections.length ? { sections } : {}) }
     },
     async turn_stopping(
       _payload: HookPayloadMap['turn_stopping'],
@@ -261,20 +297,38 @@ export function jobHooks(jobs: ShellJobs, opts: Readonly<{ leaveRunning?: boolea
     async shutdown(_payload: HookPayloadMap['shutdown'], ctx: HookContext): Promise<void> {
       await jobs.closeSession(ctx.session.key, ctx.session.lane)
       notices.delete(keyOf(ctx))
+      oomNotices.delete(keyOf(ctx))
       listed.delete(keyOf(ctx))
       foreground.delete(keyOf(ctx))
     },
   }
 }
 
+/** What `free` and `nproc` print inside a container: the host's memory and CPUs. */
+const hostFigures = () => ({ memoryBytes: totalmem(), cpus: availableParallelism() })
+
 export function createJobsExtension(
   jobs: ShellJobs,
   preset: Record<string, unknown> = {},
   taskLogRoot?: string,
+  /** Where the bench switches read the container's limits and the host's figures; tests replace it. */
+  facts: Readonly<{
+    memory?: () => ContainerMemory | undefined
+    host?: () => Readonly<{ memoryBytes: number; cpus: number }>
+  }> = {},
 ) {
   const tweaks = (preset.tools as { eval_tweaks?: readonly string[] } | undefined)?.eval_tweaks
   const compactList = tweaks?.includes('compact-job-list') === true
   const leaveRunning = tweaks?.includes('leave-background-running') === true
+  // Bench build only. `oom-notice` and `container-limits` need a readable cgroup v2 memory limit and
+  // stay off without one; `protect-harness` is a line of shell that does nothing where it cannot.
+  const oomNotice = tweaks?.includes('oom-notice') === true
+  const containerLimits = tweaks?.includes('container-limits') === true
+  const memory = oomNotice || containerLimits ? (facts.memory ?? containerMemory)() : undefined
+  if (memory && oomNotice) jobs.oom = createOomNotice(memory)
+  if (tweaks?.includes('protect-harness') === true) jobs.prelude = PROTECT_HARNESS_PRELUDE
+  const limitsLine =
+    memory && containerLimits ? containerLimitsLine(memory, (facts.host ?? hostFigures)()) : undefined
   // `minimal-harness`: the reference harness's `stop` and task reports replace the job tools.
   const minimal = tweaks?.includes('minimal-harness') === true
   // The host names where task output files live, so they sit with the session's other data.
@@ -286,7 +340,7 @@ export function createJobsExtension(
       const disposers = [...createJobTools(jobs, { compactList }), ...createPtyTools(jobs)].map((tool) =>
         plugin.tools.register(tool),
       )
-      const hooks = jobHooks(jobs, { leaveRunning })
+      const hooks = jobHooks(jobs, { leaveRunning, limitsLine })
       disposers.push(plugin.hooks.register('context', hooks.context))
       disposers.push(plugin.hooks.register('turn_stopping', hooks.turn_stopping))
       disposers.push(plugin.hooks.register('shutdown', hooks.shutdown))

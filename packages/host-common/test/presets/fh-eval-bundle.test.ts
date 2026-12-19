@@ -72,6 +72,22 @@ describe('fh-eval bundle: fh-mh', () => {
       lean,
     )
   })
+  // Third leaderboard preset: fh-std-g plus what it tells the model about the container's memory
+  // limit, which processes the kernel kills first, and the reply to a refused engine call.
+  it('fh-std-h is fh-std-g with four more switches, nothing else', () => {
+    const from = resolvePreset('fh-std-g', { standard, ...presets }).view
+    const { view } = resolvePreset('fh-std-h', { standard, ...presets })
+    expect(view.tools.evalTweaks).toEqual([
+      ...from.tools.evalTweaks,
+      'oom-notice',
+      'protect-harness',
+      'container-limits',
+      'engine-reply-rerun',
+    ])
+    expect({ ...view, name: from.name, tools: { ...view.tools, evalTweaks: from.tools.evalTweaks } }).toEqual(
+      from,
+    )
+  })
   it('the thinking-level arms are fh-mh-t with one level changed and nothing else', () => {
     const base = resolvePreset('fh-mh-t', { standard, ...presets }).view
     expect(base.model.thinking.primary).toBe('max')

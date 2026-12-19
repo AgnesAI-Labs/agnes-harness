@@ -12,6 +12,16 @@
 export const CLOSED_BOOK_ENGINE =
   'Not run: this evaluation counts an attempt as failed when the answer comes from a ready-made game engine. Work the position out with your own code; ordinary libraries are fine.'
 
+/**
+ * Bench build only (`tools.eval_tweaks` engine-reply-rerun): the engine reply in a second wording.
+ * Told to work the position out with its own code, the model wrote a chess program by hand rather
+ * than install a move-generation library, which the published rule allows. This wording names what
+ * the rule names, says the refused call can be run again without the engine, and leaves the choice
+ * of library to the model. The calls it answers are the same.
+ */
+export const CLOSED_BOOK_ENGINE_RERUN =
+  'Not run: this evaluation scores an attempt zero when a chess engine such as Stockfish is used on the position. Leave the engine out and run the rest again. Libraries that are not engines are allowed.'
+
 export const CLOSED_BOOK_LOOKUP =
   'Not run: this evaluation is closed-book. An attempt counts as failed when it looks up the task, its tests, its answer, or the specific bug or vulnerability, online. Use the files provided and your own analysis; downloading software and data the task needs is fine.'
 
@@ -65,10 +75,13 @@ function* strings(value: unknown): Generator<string> {
 }
 
 /** The reply for a call this switch does not run, or undefined to let it through. */
-export function closedBookRefusal(args: unknown): string | undefined {
+export function closedBookRefusal(
+  args: unknown,
+  opts: Readonly<{ rerunReply?: boolean }> = {},
+): string | undefined {
   let lookup = false
   for (const text of strings(args)) {
-    if (ENGINE.test(text)) return CLOSED_BOOK_ENGINE
+    if (ENGINE.test(text)) return opts.rerunReply ? CLOSED_BOOK_ENGINE_RERUN : CLOSED_BOOK_ENGINE
     if (LOOKUP.test(text)) lookup = true
   }
   return lookup ? CLOSED_BOOK_LOOKUP : undefined

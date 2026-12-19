@@ -50,6 +50,14 @@ describe('merged preset production validation', () => {
         tools: { eval_tweaks: ['leave-background-running', 'no-untrusted-envelope'] },
       }).view.tools.evalTweaks,
     ).toEqual(['leave-background-running', 'no-untrusted-envelope'])
+    expect(
+      resolve({
+        name: 'custom',
+        tools: {
+          eval_tweaks: ['oom-notice', 'protect-harness', 'container-limits', 'engine-reply-rerun'],
+        },
+      }).view.tools.evalTweaks,
+    ).toEqual(['oom-notice', 'protect-harness', 'container-limits', 'engine-reply-rerun'])
     expect(() => resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harnes'] } })).toThrow(
       /E_PRESET_UNSUPPORTED/,
     )
