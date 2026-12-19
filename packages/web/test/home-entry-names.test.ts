@@ -169,12 +169,12 @@ describe('home entry names', () => {
       host.remove()
     }
   })
-  it('shows only the adopted application in primary navigation while keeping both installed pages reachable', async () => {
+  it('keeps approved additive pages visible beside the adopted application with independent highlighting', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
     const builtins = registerBuiltinHomeEntries()
-    const entry = (id: string) => ({
+    const entry = (id: string, titleKey = id) => ({
       id,
-      titleKey: id,
+      titleKey,
       icon: 'file',
       order: 40,
       placement: 'primary' as const,
@@ -184,11 +184,24 @@ describe('home entry names', () => {
       builtins,
       reserveHomeEntry('one', entry('one-home'), 'acme/one'),
       reserveHomeEntry('two', entry('two-home'), 'acme/two'),
+      reserveHomeEntry('two-shared', entry('shared', 'two.shared'), 'acme/two'),
       reserveHomeEntry('ordinary', entry('ordinary'), 'acme/tool'),
       homeEntries.registerAdditive(
         'acme/additive',
-        entry('additive-home'),
+        entry('schedules'),
         { owner: 'web:additive', approvedAt: '2026-12-08T00:00:00Z', index: 0 },
+        () => {},
+      ),
+      homeEntries.registerAdditive(
+        'acme/additive',
+        entry('shared', 'additive.shared'),
+        { owner: 'web:additive', approvedAt: '2026-12-08T00:00:00Z', index: 1 },
+        () => {},
+      ),
+      homeEntries.registerAdditive(
+        'acme/two',
+        entry('two-extra'),
+        { owner: 'web:two-extra', approvedAt: '2026-12-08T01:00:00Z', index: 0 },
         () => {},
       ),
     ]
@@ -216,30 +229,86 @@ describe('home entry names', () => {
               bindingDigest: 'c'.repeat(64),
             }
           : null,
-        effective: id ? { id, presentation: { navigation: { entries: [`acme/${id}#${id}-home`] } } } : null,
+        effective:
+          id === 'two'
+            ? {
+                id,
+                presentation: {
+                  navigation: {
+                    entries: ['acme/two#two-home', 'acme/two#shared', 'acme/additive#shared'],
+                    hideBuiltin: ['automation', 'schedules'] as ('automation' | 'schedules')[],
+                  },
+                },
+              }
+            : id
+              ? { id, presentation: { navigation: { entries: [`acme/${id}#${id}-home`] } } }
+              : null,
       })
     try {
       await act(async () => {
         adopt('two')
         root.render(createElement(HomeEntriesNav, { t: enT }))
       })
+      const nav = host.querySelector<HTMLElement>('[data-testid="home-entries"]')
+      if (!nav) throw new Error('home entries nav missing')
+      expect(nav.classList.contains('home-entries--additive')).toBe(false)
       expect(host.querySelector('[data-testid="home-entry-two-home"]')).toBeTruthy()
       expect(host.querySelector('[data-testid="home-entry-one-home"]')).toBeNull()
       expect(host.querySelector('[data-testid="home-entry-ordinary"]')).toBeTruthy()
-      expect(host.querySelector('[data-testid="home-entry-additive-home"]')).toBeNull()
-      expect(resolveHomeEntry('acme/additive#additive-home')).toBeTruthy()
+      expect(host.querySelector('[data-testid="home-entry-automation"]')).toBeNull()
+      expect(host.querySelector('[data-testid="home-entry-schedules"]')).toBeTruthy()
+      expect(host.querySelector('[data-testid="home-entry-two-extra"]')).toBeNull()
+      expect(
+        Array.from(nav.querySelectorAll<HTMLButtonElement>('button'), (button) => button.dataset.testid),
+      ).toEqual([
+        'home-entry-two-home',
+        'home-entry-shared',
+        'home-entry-plugins',
+        'home-entry-agents',
+        'home-entry-mhs',
+        'home-entry-ordinary',
+        'home-entry-rsi',
+        'home-entry-schedules',
+        'home-entry-shared',
+      ])
+
+      const sharedButtons = Array.from(
+        nav.querySelectorAll<HTMLButtonElement>('[data-testid="home-entry-shared"]'),
+      )
+      expect(sharedButtons).toHaveLength(2)
+      const [adoptedShared, additiveShared] = sharedButtons
+      if (!adoptedShared || !additiveShared) throw new Error('shared entry buttons missing')
+      await act(async () => fireEvent.click(adoptedShared))
+      expect(homeNavigation.getSnapshot()?.pageRef).toBe('acme/two#shared')
+      expect(activeHomeEntry()?.titleKey).toBe('two.shared')
+      expect(adoptedShared.getAttribute('aria-current')).toBe('page')
+      expect(additiveShared.getAttribute('aria-current')).toBeNull()
+
+      await act(async () => fireEvent.click(additiveShared))
+      expect(homeNavigation.getSnapshot()?.pageRef).toBe('acme/additive#shared')
+      expect(activeHomeEntry()?.titleKey).toBe('additive.shared')
+      expect(adoptedShared.getAttribute('aria-current')).toBeNull()
+      expect(additiveShared.getAttribute('aria-current')).toBe('page')
+
+      expect(resolveHomeEntry('acme/additive#schedules')).toBeTruthy()
       expect(resolveHomeEntry('acme/one#one-home')).toBeTruthy()
       homeNavigation.openRef('acme/one#one-home')
       expect(activeHomeEntry()?.id).toBe('one-home')
+
       await act(async () => adopt('one'))
+      expect(nav.classList.contains('home-entries--additive')).toBe(false)
       expect(host.querySelector('[data-testid="home-entry-one-home"]')).toBeTruthy()
       expect(host.querySelector('[data-testid="home-entry-two-home"]')).toBeNull()
+      expect(host.querySelector('[data-testid="home-entry-schedules"]')).toBeTruthy()
+      expect(host.querySelector('[data-testid="home-entry-two-extra"]')).toBeTruthy()
+
       await act(async () => adopt(undefined))
+      expect(nav.classList.contains('home-entries--additive')).toBe(true)
       expect(host.querySelector('[data-testid="home-entry-one-home"]')).toBeNull()
       expect(host.querySelector('[data-testid="home-entry-two-home"]')).toBeNull()
       expect(host.querySelector('[data-testid="home-entry-plugins"]')).toBeTruthy()
       expect(host.querySelector('[data-testid="home-entry-agents"]')).toBeTruthy()
-      expect(host.querySelector('[data-testid="home-entry-additive-home"]')).toBeTruthy()
+      expect(host.querySelector('[data-testid="home-entry-schedules"]')).toBeTruthy()
     } finally {
       await act(async () => {
         root.unmount()
