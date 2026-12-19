@@ -112,12 +112,7 @@ export function composeProductionRequestMedia(
 }
 
 function decodedImage(data: string): Buffer | undefined {
-  if (
-    data.length === 0 ||
-    data.length % 4 !== 0 ||
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data)
-  )
-    return undefined
+  if (data.length === 0 || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return undefined
   const bytes = Buffer.from(data, 'base64')
   return bytes.toString('base64') === data ? bytes : undefined
 }

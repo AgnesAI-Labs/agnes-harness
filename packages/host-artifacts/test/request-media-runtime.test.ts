@@ -173,6 +173,30 @@ describe('production image token fallback', () => {
     return { rendered, entry }
   }
 
+  it('counts a 4 MiB image and rejects noncanonical base64 even when it decodes to the same bytes', async () => {
+    const fallback = createProductionImageInputTokenFallback()
+    const signal = new AbortController().signal
+    const bytes = Buffer.alloc(4 * 1024 * 1024, 0xff)
+    const encoded = bytes.toString('base64')
+    const { rendered, entry } = copyMedia()
+    entry.sha256 = createHash('sha256').update(bytes).digest('hex')
+    entry.artifactUri = `artifact://${entry.sha256}`
+    const withImage = (value: string) => ({
+      ...wire,
+      messages: [{ ...wire.messages[0], content: [{ type: 'image', data: value, mimeType: 'image/png' }] }],
+    })
+    const measure = (value: string) =>
+      fallback({ wire: withImage(value) as never, media: rendered, imageCount: 1, signal })
+
+    await expect(measure(encoded)).resolves.toEqual({
+      tokens: JSON.stringify(withImage(encoded)).length,
+      imageCount: 1,
+    })
+    // The final /w== encodes 0xff. Nonzero padding bits and URL-safe aliases are not canonical.
+    await expect(measure(`${encoded.slice(0, -3)}x==`)).resolves.toBeNull()
+    await expect(measure(`_${encoded.slice(1)}`)).resolves.toBeNull()
+  })
+
   it('matches a tool rendition against its delivery digest and still checks the artifact identity', async () => {
     const fallback = createProductionImageInputTokenFallback()
     const { rendered, entry } = copyMedia()
