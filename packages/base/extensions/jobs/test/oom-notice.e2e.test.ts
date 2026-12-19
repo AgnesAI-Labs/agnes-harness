@@ -255,7 +255,7 @@ describe.skipIf(process.platform === 'win32')('oom notice on the job tools', () 
       expect(await oom()).toBeUndefined()
       state.kills = 1
       const first = await oom()
-      expect(first).toMatchObject({ delivery: 'live-note', order: 118 })
+      expect(first).toMatchObject({ delivery: 'live-note', order: 127 })
       expect(first?.content).toMatch(
         /the kernel killed 1 process in this container within the last \d+s \(1 so far\)/,
       )
@@ -313,7 +313,7 @@ describe.skipIf(process.platform === 'win32')('bench switches wired from the pre
       const line = (await sections()).find((s) => s.id === 'jobs:container-limits')
       expect(line).toEqual({
         id: 'jobs:container-limits',
-        order: 116,
+        order: 126,
         delivery: 'live-note',
         content:
           'Container limits (cgroup): memory 2.0 GB, 1 CPU. free and nproc report the host (30.6 GB, 8 CPUs), not these limits.',
@@ -375,6 +375,20 @@ describe.skipIf(process.platform === 'win32')('protect-harness prelude', () => {
       const background = await run({ command: 'echo two', background: true })
       const id = (background.details as { jobId: string }).jobId
       await vi.waitFor(() => expect(jobs.findLocalJob(ctx, id)?.status).toBe('completed'))
+    } finally {
+      await jobs.dispose()
+    }
+  })
+
+  it('runs the line first in the session shell and in a background command', async () => {
+    const { jobs, ctx, run } = setup('prelude-wired')
+    // Any line shows the wiring; the real one only has an effect on Linux.
+    jobs.prelude = 'PRELUDE_RAN=yes\n'
+    try {
+      expect(texts(await run({ command: 'echo "session:$PRELUDE_RAN"' }))[0]).toMatch(/^session:yes\n/)
+      const background = await run({ command: 'echo "background:$PRELUDE_RAN"', background: true })
+      const id = (background.details as { jobId: string }).jobId
+      expect((await jobs.wait(ctx, id, 5000)).stdout).toBe('background:yes\n')
     } finally {
       await jobs.dispose()
     }

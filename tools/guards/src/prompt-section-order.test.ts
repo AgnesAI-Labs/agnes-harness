@@ -73,6 +73,11 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'knowledge:index', order: 123, owner: 'knowledge' },
   { id: 'tools-direct', order: 124, owner: 'code' },
   { id: 'shell-foreground', order: 125, owner: 'code' },
+  // Bench build only (`tools.eval_tweaks` container-limits, oom-notice): the jobs extension's live
+  // notes stating the container's limits and a kernel memory kill no tool result reported. Both
+  // follow every note a first request carries, and the kill follows `jobs:completed`.
+  { id: 'jobs:container-limits', order: 126, owner: 'base' },
+  { id: 'jobs:oom', order: 127, owner: 'base' },
   { id: 'memory:index', order: 131, owner: 'core' },
   { id: 'coding-doctrine', order: 130, owner: 'code' },
   { id: 'delivery-check', order: 132, owner: 'code' },

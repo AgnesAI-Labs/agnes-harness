@@ -239,16 +239,13 @@ export function jobHooks(
       const killed = jobs.oom?.take()
       if (killed) oomNotices.set(key, killed)
       const oom = oomNotices.get(key)
-      const live = (id: string, order: number, content: string) => ({
-        id,
-        order,
-        content,
-        delivery: 'live-note' as const,
-      })
+      const delivery = 'live-note' as const
       const sections = [
-        ...(opts.limitsLine ? [live('jobs:container-limits', 116, opts.limitsLine)] : []),
-        ...(notice ? [live('jobs:completed', 117, notice)] : []),
-        ...(oom ? [live('jobs:oom', 118, oom)] : []),
+        ...(notice ? [{ id: 'jobs:completed', order: 117, content: notice, delivery }] : []),
+        ...(opts.limitsLine
+          ? [{ id: 'jobs:container-limits', order: 126, content: opts.limitsLine, delivery }]
+          : []),
+        ...(oom ? [{ id: 'jobs:oom', order: 127, content: oom, delivery }] : []),
       ]
       return { refreshOnRequest: true, ...(sections.length ? { sections } : {}) }
     },

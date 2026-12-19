@@ -13,10 +13,10 @@ import {
   stopChildJob,
   upsertChildProjection,
 } from './child-jobs.js'
-import { copy, copySummary, type Job, JobCapacity, jobView, outputPage } from './job-record.js'
+import { copy, copySummary, foregroundEnd, type Job, JobCapacity, jobView, outputPage } from './job-record.js'
 import { KeptJobs } from './kept-jobs.js'
-import type { OomNotice } from './oom-notice.js'
 import { legacyProcess } from './legacy-process.js'
+import type { OomNotice } from './oom-notice.js'
 import { OutputCapture } from './output-capture.js'
 import { OutputCursors, outputPosition } from './output-cursor.js'
 import {
@@ -43,10 +43,6 @@ const MAX_JOBS = 128
 export const SHELL_IDLE_MS = 30 * 60_000
 export const TERMINAL_IDLE_MS = 2 * 60 * 60_000
 const IDLE_SWEEP_MS = 60_000
-/** How long a command's shell may take to exit after reporting its own code. */
-const FOREGROUND_SETTLE_MS = 100
-/** How long a shell that said it is exiting is waited for: the Host lets go of held output after 1 s. */
-const EXITING_SETTLE_MS = 1_500
 const owner = (ctx: JobOwner) => `${ctx.session.key}\0${ctx.session.lane}`
 /** One owner-scoped registry for every executable kind. Handles live until session/provider shutdown. */
 export class ShellJobs {
@@ -401,11 +397,7 @@ export class ShellJobs {
       this.processes.delete(job.view.id)
       this.shells.delete(job.view.id)
     })
-    if (!pty)
-      this.shells.set(
-        job.view.id,
-        new PersistentShell(handle, shell, shell === 'bash' || shell === 'zsh' ? this.prelude : ''),
-      )
+    if (!pty) this.shells.set(job.view.id, new PersistentShell(handle, shell, this.prelude))
     this.watchIdle()
     return copy(job)
   }
@@ -680,20 +672,7 @@ export class ShellJobs {
       const timer = setTimeout(finish, ms)
       ctx.signal.addEventListener('abort', abort, { once: true })
       if (ctx.signal.aborted) abort()
-      // bash also runs the exit trap when a signal ends the shell, then dies of that signal; the
-      // brief settle lets that exit, or a plain one with nothing in the background, win the report.
-      // A shell that has said it is exiting is waited for: when a detached process still holds the
-      // output, the Host stops capturing it about a second later and the job ends then. A provider
-      // that never lets go of such output is waited for only briefly, and the job left running.
-      const settled = () =>
-        new Promise((r) => setTimeout(r, FOREGROUND_SETTLE_MS)).then(() =>
-          job.shellExiting
-            ? Promise.race([job.done, new Promise((r) => setTimeout(r, EXITING_SETTLE_MS))])
-            : undefined,
-        )
-      void (opts.foreground ? job.foreground.then(() => Promise.race([job.done, settled()])) : job.done).then(
-        finish,
-      )
+      void (opts.foreground ? foregroundEnd(job) : job.done).then(finish)
       void opts.interrupt?.then(finish)
     })
   }

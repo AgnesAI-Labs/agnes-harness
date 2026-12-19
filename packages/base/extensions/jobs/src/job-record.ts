@@ -33,6 +33,28 @@ export interface Job {
   /** The child's newest message as last read; a child reports one message, never a stream. */
   childText?: string
 }
+/** How long a command's shell may take to exit after reporting its own code. */
+const FOREGROUND_SETTLE_MS = 100
+/** How long a shell that said it is exiting is waited for: the Host lets go of held output after 1 s. */
+const EXITING_SETTLE_MS = 1_500
+/**
+ * Resolves when a foreground wait on the job has its report: the command itself has ended, and then
+ * the job is done or a brief settle has passed. bash also runs the exit trap when a signal ends the
+ * shell, then dies of that signal; the brief settle lets that exit, or a plain one with nothing in
+ * the background, win the report. A shell that has said it is exiting is waited for: when a detached
+ * process still holds the output, the Host stops capturing it about a second later and the job ends
+ * then. A provider that never lets go of such output is waited for only briefly, and the job left
+ * running.
+ */
+export function foregroundEnd(job: Job): Promise<unknown> {
+  const settled = () =>
+    new Promise((r) => setTimeout(r, FOREGROUND_SETTLE_MS)).then(() =>
+      job.shellExiting
+        ? Promise.race([job.done, new Promise((r) => setTimeout(r, EXITING_SETTLE_MS))])
+        : undefined,
+    )
+  return job.foreground.then(() => Promise.race([job.done, settled()]))
+}
 export const captureBounds = (job: Job): ShellJobView['capture'] =>
   job.view.kind === 'child' && job.view.truncated
     ? { kind: 'child-transcript', limitCodeUnits: CHILD_OUTPUT_LIMIT }
