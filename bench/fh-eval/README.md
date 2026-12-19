@@ -36,9 +36,11 @@ the bench branch only and is not part of a release.
   rule, and `web_fetch` and `web_search` are not offered. The system prompt is unchanged. Package
   indexes, release archives and plain clones are not affected.
 - `fh-std-f`: `fh-std-cb` plus the `one-shot-images` switch: an image a tool returned is sent only in
-  the request that follows it, and after that its place holds the usual note saying how to read it
-  again. By default the latest image stays until the next one arrives, and everything sent since
-  then is billed as new input at that moment.
+  the request that follows it. After that the message carrying the image is gone and the tool
+  result keeps its own line (`Workspace image; inspect only when an image block is supplied in this
+  request...`) with the image's address; nothing in the request says the image was shown before.
+  By default the latest image stays until the next one arrives, and everything sent since then is
+  billed as new input at that moment.
 - `fh-mh-t-f`: `fh-mh-t` with the same two switches.
 - `fh-std-g`: `fh-std-f` with less carried in every request. It offers the ten tools of `fh-std-t`
   (shell, read, write, edit, grep, find, ls, job_output, job_list, job_kill) and no subagents, and
@@ -67,10 +69,11 @@ the bench branch only and is not part of a release.
 - `fh-std-h-kf`: `fh-std-h` plus `keep-first-images`, also a measuring arm. The earliest image
   results of the session, up to five and while their sizes add up to no more than 1 MiB, stay in
   every later request where they were delivered, so the model can look at them again without
-  reading them again; images after them are still sent once. Nothing sent earlier changes when a
-  new image arrives, so no part of the request is billed as new input a second time. With the
-  switch on, a request may carry eight tool images (the five kept and the newest three) instead of
-  four. No text the model sees is added or changed.
+  reading them again; images after them are still sent once. A kept image never moves or leaves,
+  so nothing after it is billed as new input a second time; an image after the kept ones leaves
+  right after the model has seen it, as under `one-shot-images`. With the switch on, a request may
+  carry eight tool images (the five kept and the newest three) instead of four. No text the model
+  sees is added or changed.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default
