@@ -18,6 +18,8 @@ declare module '@agnes/cordis' {
     slots: PluginSlotsPort
     resources: PluginResourcesPort
     eventLog: PluginEventLogPort
+    /** Inbound HTTP routes served by the harness process. */
+    webServer: import('@agnes/extension-api').WebServerPort
     /** Identity, trust tier, logger, abort signal and platform facts of the calling plugin. */
     sessionWork: import('@agnes/extension-api').PluginSessionWorkPort
     profileRuntime: import('@agnes/extension-api').PluginProfileRuntimePort
