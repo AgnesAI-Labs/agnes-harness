@@ -27,7 +27,11 @@ import {
 } from '../../request/auxiliary-vision-derived-text.js'
 import type { RequestHeaderData } from '../../request/derive.js'
 import { renderImage } from '../../request/image-rendition.js'
-import { inlineImageMediaSurface, toolImageBudget } from '../../request/inline-images.js'
+import {
+  inlineImageMediaSurface,
+  onlyNativeReadImages,
+  toolImageBudget,
+} from '../../request/inline-images.js'
 import { originalToolNode } from '../../request/legacy-image-surface.js'
 import { finishAborted } from '../../step/control.js'
 import { type ModelInput, requestModelInput } from '../../step/model-tools.js'
@@ -127,7 +131,24 @@ export async function freezeRequestMedia(
 > {
   let requestMedia: LedgerPreparedRequestMedia
   let auxiliaryVision: AuxiliaryVisionDerivedText | undefined
-  const mediaLimits = toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits)
+  const base = toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits)
+  const readWindow =
+    s.preset.name === 'minimal-code-dv' && modelInput.includes('image')
+      ? mediaRuntime.nativeReadWindow
+      : undefined
+  // A read can use a separate count only on a pure file-image request. Never raise
+  // capture, byte, pixel, manifest or model limits, including on durable retries.
+  const forReads = (pure: boolean) =>
+    readWindow && pure && (inlineImageModel?.inputLimits?.images?.maxPerRequest ?? readWindow) > 0
+      ? {
+          ...base,
+          maxSelectedImages: Math.min(
+            readWindow,
+            inlineImageModel?.inputLimits?.images?.maxPerRequest ?? readWindow,
+          ),
+          maxSelectedBlocks: readWindow * 2,
+        }
+      : base
   const render = (bytes: Uint8Array, mimeType: string, signal: AbortSignal) =>
     renderImage(s, { bytes, mimeType }, resolveImageDeliveryLimits(inlineImageModel, 'tool'), signal)
   const preflightBinding = {
@@ -154,7 +175,11 @@ export async function freezeRequestMedia(
         readArtifact: mediaRuntime.readArtifact,
         render,
         surfaceLimits: mediaRuntime.surfaceLimits,
-        mediaLimits,
+        mediaLimits: forReads(
+          !!readWindow &&
+            onlyNativeReadImages(surface) &&
+            mediaLedger.every((row) => row.type !== 'tool/result' || row.origin === 'tool:read'),
+        ),
         sessionKey: s.key,
         lane: s.lane,
         signal: s.ac.signal,
@@ -168,10 +193,11 @@ export async function freezeRequestMedia(
       let truncation: RequestMediaScanTruncation | undefined
       try {
         const budget = toolImageBudget(surface, requiredImageSeqs, inlineImageModel)
+        const mediaLimits = readWindow ? forReads(onlyNativeReadImages(surface)) : base
         const width =
           s.preset.name === 'minimal-code-dv' && modelInput.includes('image')
             ? Math.min(
-                4,
+                readWindow ?? 4,
                 budget.userImageBudget.remaining,
                 mediaLimits.maxSelectedImages,
                 Math.floor(mediaLimits.maxSelectedBlocks / 2),

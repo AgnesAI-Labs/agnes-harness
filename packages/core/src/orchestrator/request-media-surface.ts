@@ -14,6 +14,7 @@ import {
   filterPreparedNativeMedia,
   forgetVerifiedRequestMediaImage,
   isPreparedRequestMedia,
+  NATIVE_READ_WINDOW,
   type PreparedRequestMedia,
   prepareRequestMedia,
   REQUEST_MEDIA_NODE_WINDOW,
@@ -515,7 +516,7 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
   const imagesIn = (nodes: typeof newestFirst) =>
     nodes.reduce((total, { images }) => total + images.length, 0)
   const reads = input.readEpoch && found.every(({ node }) => node.event.origin === 'tool:read')
-  let batch = newestFirst.slice(0, reads ? 4 : REQUEST_MEDIA_NODE_WINDOW)
+  let batch = newestFirst.slice(0, reads ? NATIVE_READ_WINDOW : REQUEST_MEDIA_NODE_WINDOW)
   // A manifest limit below the window's image count keeps the newest whole nodes that fit.
   while (batch.length > 1 && imagesIn(batch) > maxEntries) batch = batch.slice(0, -1)
   let next = batch.length

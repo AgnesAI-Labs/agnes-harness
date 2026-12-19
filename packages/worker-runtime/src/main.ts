@@ -345,6 +345,7 @@ export async function runWorker(
   const dimension = computerUse.capture.maxImageDimension
   const imageBytes = computerUse.capture.maxBytesPerImage
   const requestMedia = composeProductionRequestMedia({
+    nativeReadWindow: 8,
     readArtifact: async ({ sessionKey, lane, nodeSeq, sha256, signal }) => {
       try {
         const response = await sharedChannel.run(sessionKey, () =>

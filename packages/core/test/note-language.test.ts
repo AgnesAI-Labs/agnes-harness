@@ -15,6 +15,19 @@ const T0 = 1_757_203_200_000
 const ENDING = `\n${NOTE_LANGUAGE}`
 const signal = new AbortController().signal
 
+it('keeps DV deadlines and boundary checks without changing generic guidance', () => {
+  const time = { timeLimitMs: 100_000, deadlineAt: T0 + 100_000 }
+  const note = (level: number, dv: boolean) => limitNoteText({ time }, { level, kind: 'time' }, 'English', dv)
+  expect(note(0, false)).toContain('Finishing early is expected')
+  expect(note(0, true)).toContain('unseen inputs')
+  expect(note(1, true)).toContain('50%')
+  for (const level of [0, 1, 2, 3]) expect(note(level, true)).not.toMatch(/Finishing early|not a budget/)
+  const near = turnTimeText(time, T0 + 95_000, 'English', true)
+  expect(near).toContain('less than 10s')
+  expect(near).not.toContain('not a budget')
+  expect(turnTimeText(time, T0 + 100_000, 'English', true)).toBe(turnTimeText(time, T0 + 100_000, 'English'))
+})
+
 describe('the language a prompt is written in, from its script alone', () => {
   it.each([
     ['English', 'Set up an Nginx web server with request logging and save the log to `/var/log/x.log`.'],

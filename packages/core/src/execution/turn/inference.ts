@@ -318,7 +318,7 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language, hasClarificationCallback(t)),
+          text: unattendedNote(language, hasClarificationCallback(t), ctx.preset.name === 'minimal-code-dv'),
           delivery: 'live-note',
         },
       ],

@@ -8,6 +8,7 @@ import { decodeSafeImageBytes, resolveImageDeliveryLimits, SafeImageError } from
 
 /** Hermes keeps the newest operation-before/during/after image-bearing tool result nodes. */
 export const REQUEST_MEDIA_NODE_WINDOW = 3
+export const NATIVE_READ_WINDOW = 8
 /** The provider compatibility floor frozen by the reference design. */
 const toolDelivery = resolveImageDeliveryLimits(undefined, 'tool')
 export const REQUEST_MEDIA_MIN_DIMENSION = toolDelivery.minDimension
@@ -218,7 +219,10 @@ function sortedCandidates(input: readonly RequestMediaCandidate[]): readonly Req
 function latestNodeSet(candidates: readonly RequestMediaCandidate[], readEpoch = false): ReadonlySet<number> {
   const nodes: number[] = []
   for (const candidate of candidates) if (nodes.at(-1) !== candidate.nodeSeq) nodes.push(candidate.nodeSeq)
-  const width = readEpoch && candidates.every((c) => c.sourceTool === 'read') ? 4 : REQUEST_MEDIA_NODE_WINDOW
+  const width =
+    readEpoch && candidates.every((c) => c.sourceTool === 'read')
+      ? NATIVE_READ_WINDOW
+      : REQUEST_MEDIA_NODE_WINDOW
   return new Set(nodes.slice(-width))
 }
 

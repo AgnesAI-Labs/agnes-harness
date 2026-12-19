@@ -13,6 +13,7 @@ export type ProductionRequestMediaConfiguration = Readonly<{
   surfaceLimits: RequestMediaRuntime['surfaceLimits']
   /** Explicit product limits frozen from production evidence; Host deliberately supplies no defaults. */
   mediaLimits: RequestMediaRuntime['mediaLimits']
+  nativeReadWindow?: 8
 }>
 
 const SURFACE_LIMITS = Object.freeze([
@@ -81,7 +82,14 @@ export function composeProductionRequestMedia(
   input: ProductionRequestMediaConfiguration,
 ): RequestMediaRuntime {
   try {
-    const descriptors = dataDescriptors(input, ['readArtifact', 'surfaceLimits', 'mediaLimits'])
+    const readWindow = !!input && !utilTypes.isProxy(input) && Object.hasOwn(input, 'nativeReadWindow')
+    const descriptors = dataDescriptors(input, [
+      'readArtifact',
+      'surfaceLimits',
+      'mediaLimits',
+      ...(readWindow ? ['nativeReadWindow'] : []),
+    ])
+    if (readWindow && descriptors.nativeReadWindow?.value !== 8) throw invalid()
     const readArtifact = descriptors.readArtifact?.value as unknown
     if (typeof readArtifact !== 'function' || utilTypes.isProxy(readArtifact)) throw invalid()
     const surfaceLimits = limits(descriptors.surfaceLimits?.value, SURFACE_LIMITS)
@@ -96,6 +104,7 @@ export function composeProductionRequestMedia(
       readArtifact: readArtifact as RequestMediaRuntime['readArtifact'],
       surfaceLimits,
       mediaLimits,
+      ...(readWindow ? { nativeReadWindow: 8 as const } : {}),
     })
   } catch {
     throw invalid()

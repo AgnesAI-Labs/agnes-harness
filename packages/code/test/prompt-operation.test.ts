@@ -264,7 +264,13 @@ describe('the prompt operation', () => {
         .join('\n')
     }
     expect(render('minimal-code')).not.toContain(guidance)
-    expect(render('minimal-code-dv').split(guidance)).toHaveLength(2)
+    const dv = render('minimal-code-dv')
+    expect(dv.split(guidance)).toHaveLength(2)
+    expect(dv).toContain('Back up')
+    expect(dv).toContain('Never fabricate')
+    expect(dv).toContain('preprocessing')
+    expect(dv).toContain('permissions and approvals')
+    expect(dv.length).toBeLessThan(render('minimal-code').length / 2)
   })
 
   it('prefixes only a selected direct tool guide with delivery-first guidance', () => {
@@ -272,7 +278,7 @@ describe('the prompt operation', () => {
     const defaults = preset.model.promptSections ?? []
     const render = (promptSections: string[], disclosed: string[]) =>
       contribute(ctxFor({ promptSections, disclosed }))
-    const prefix = loadPrompt('delivery-first')
+    const prefix = loadPrompt('delivery-first-direct')
     expect(defaults).not.toContain('delivery-first')
     for (const base of [defaults, [...defaults, 'tools-direct-short']]) {
       const optedIn = [...base, 'delivery-first']

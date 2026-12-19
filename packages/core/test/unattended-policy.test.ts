@@ -4,6 +4,13 @@ import { unattendedNote } from '../src/execution/turn/unattended-policy.js'
 import { withNoteLanguage } from '../src/request/note-language.js'
 
 describe('unattended run policy', () => {
+  it('keeps full callback policy and explicit permission boundaries in DV', () => {
+    expect(unattendedNote('English', true, true)).toBe(unattendedNote('English', true))
+    const note = unattendedNote('English', false, true)
+    expect(note).toContain('read-only')
+    expect(note).toContain('explicit authorization')
+    expect(note).not.toContain('tool_search')
+  })
   const note = unattendedNote()
   const policy = note.replace(/\s+/g, ' ')
 

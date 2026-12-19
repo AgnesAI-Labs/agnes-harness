@@ -1,5 +1,5 @@
 import type { OpContext, Operation, PromptSection } from '@agnes/core'
-import { loadPrompt, renderPersona, sectionOrder } from '../../prompts/sections.js'
+import { applyVars, loadPrompt, renderPersona, sectionOrder } from '../../prompts/sections.js'
 import {
   commandIsolationFact,
   type EnvironmentFacts,
@@ -35,14 +35,14 @@ const SOURCE = '@agnes/code'
 const SANDBOX = 'sandbox.l1'
 
 /** Orders come from the frozen table, so a section this package invented has no order and throws. */
-function section(id: string, text: string): PromptSection {
+function section(id: string, text: string, template = id): PromptSection {
   return {
     id,
     order: sectionOrder(id),
     text,
     source:
       id === 'persona' || id.endsWith('doctrine') || id === 'channel-style'
-        ? `${SOURCE}/prompts/${id}.md`
+        ? `${SOURCE}/prompts/${template}.md`
         : SOURCE,
   }
 }
@@ -113,11 +113,13 @@ export function createPromptOperation(deps: PromptDeps): Operation {
     contribute(ctx: OpContext) {
       const declared = ctx.preset.model?.promptSections
       if (declared?.length === 0) return { promptSections: [] }
+      const dv = ctx.preset.name === 'minimal-code-dv'
+      const facts = environmentFacts(ctx, deps)
       const sections = [
-        section('persona', renderPersona()),
+        dv ? section('persona', loadPrompt('persona-dv'), 'persona-dv') : section('persona', renderPersona()),
         section(
           'environment',
-          renderEnvironment(environmentFacts(ctx, deps)) +
+          (dv ? applyVars(loadPrompt('environment-dv'), facts) : renderEnvironment(facts)) +
             (deps.adapters.platform.shell() === 'powershell'
               ? '\n\n' + loadPrompt('environment-powershell')
               : ''),
@@ -126,10 +128,10 @@ export function createPromptOperation(deps: PromptDeps): Operation {
       // Keep the standard working rules, but do not teach discovery on the closed tool set.
       const direct = declared?.includes('tools-direct')
       if (direct) {
-        const guide = declared?.includes('tools-direct-short') ? 'tools-direct-short' : 'tools-direct'
+        const guide = dv || declared?.includes('tools-direct-short') ? 'tools-direct-short' : 'tools-direct'
         let text = ctx.disclosed.length ? loadPrompt(guide) : renderTools([])
         if (ctx.disclosed.length && declared?.includes('delivery-first'))
-          text = `${loadPrompt('delivery-first')}\n\n${text}`
+          text = `${loadPrompt(dv ? 'delivery-first' : 'delivery-first-direct')}\n\n${text}`
         sections.push(section('tools-direct', text))
         if (ctx.disclosed.includes('shell') && !ctx.disclosed.includes('job_kill'))
           sections.push(
@@ -141,16 +143,18 @@ export function createPromptOperation(deps: PromptDeps): Operation {
       } else sections.push(section('tools-available', renderTools(ctx.disclosed)))
       // The code preset offers run_code alone, and the general working rules are written for an
       // agent that edits and runs things directly.
+      const doctrine = dv ? 'coding-doctrine-dv' : 'coding-doctrine'
       if (ctx.preset.disclosure !== 'code' && (!direct || ctx.disclosed.length))
         sections.push(
           section(
             'coding-doctrine',
             ctx.preset.tools?.logicalChanges
-              ? loadPrompt('coding-doctrine').replace(
+              ? loadPrompt(doctrine).replace(
                   '- Read the file before editing it.',
                   '- Read the file before editing it.\n- Make one logical change at a time; it may span several edits or files. Verify the change as a unit before moving on. Prefer the smallest change that works. Independent reads, searches and checks can be issued together in one reply.',
                 )
-              : loadPrompt('coding-doctrine'),
+              : loadPrompt(doctrine),
+            doctrine,
           ),
         )
       if (declared?.includes('delivery-check') && ctx.disclosed.length) {

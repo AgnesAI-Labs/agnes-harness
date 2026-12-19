@@ -1,0 +1,2 @@
+- Read the file before editing it.
+- Write only requested deliverables or required artifacts. Resolve relative paths from cwd, preserve absolute paths and check command exit status.

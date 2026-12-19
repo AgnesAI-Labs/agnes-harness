@@ -12,7 +12,7 @@ import {
   requestMediaCandidatesFromSurface,
   restoreRequestMediaFromLedger,
 } from '../src/orchestrator/request-media-surface.js'
-import { inlineImageMediaSurface } from '../src/request/inline-images.js'
+import { inlineImageMediaSurface, onlyNativeReadImages } from '../src/request/inline-images.js'
 import { toolCallLookup } from './helpers/request-media-lookup.js'
 import { legacyPrepareRequestMediaFromSurface } from './helpers/request-media-surface-legacy.js'
 
@@ -153,12 +153,12 @@ const collect = (
   })
 
 describe('request media surface adapter', () => {
-  it('appends four native reads, retains one across epochs and respects smaller limits', async () => {
+  it('preserves read epochs of four or eight and respects smaller budgets and mixed origins', async () => {
     const bytes = png()
-    const nodes = Array.from({ length: 8 }, (_, n) => node(n + 1, [ref(bytes)], 'tool:read'))
+    const nodes = Array.from({ length: 15 }, (_, n) => node(n + 1, [ref(bytes)], 'tool:read'))
     const view = (n: number, size = 4) => inlineImageMediaSurface(nodes.slice(0, n), undefined, size)
-    const prepare = async (n: number, scan = surfaceLimits, limits = mediaLimits) => {
-      const surface = view(n)
+    const prepare = async (n: number, scan = surfaceLimits, limits = mediaLimits, size = 4) => {
+      const surface = view(n, size)
       const media = await prepareRequestMediaFromSurface({
         sessionKey: 'session-a',
         lane: 'main',
@@ -171,7 +171,7 @@ describe('request media surface adapter', () => {
         mainModelInput: ['text', 'image'],
         auxiliaryVisionAvailable: false,
         readEpoch: true,
-        userImageBudget: { remaining: 4, perMessage: 1 },
+        userImageBudget: { remaining: size, perMessage: 1 },
       })
       return media.selected.map((i) => i.nodeSeq - 1000)
     }
@@ -186,6 +186,19 @@ describe('request media surface adapter', () => {
       [7, 8],
     ].entries())
       expect(await prepare(i + 1)).toEqual(expected)
+    for (const n of [8, 9, 10, 14, 15]) {
+      const start = n <= 8 ? 1 : n <= 14 ? 7 : 13
+      expect(await prepare(n, surfaceLimits, mediaLimits, 8)).toEqual(
+        Array.from({ length: n - start + 1 }, (_, i) => i + start),
+      )
+    }
+    expect(await prepare(8, surfaceLimits, { ...mediaLimits, maxSelectedPixels: 64 }, 8)).toEqual([8])
+    expect(await prepare(8, surfaceLimits, { ...mediaLimits, maxSelectedBytes: bytes.length }, 8)).toEqual([
+      8,
+    ])
+    expect(await prepare(8, surfaceLimits, { ...mediaLimits, maxSelectedImages: 2 }, 8)).toEqual([7, 8])
+    expect(await prepare(8, surfaceLimits, mediaLimits, 0)).toEqual([])
+    expect(await prepare(8, surfaceLimits, mediaLimits, 1)).toEqual([8])
     expect(view(4, 2).map((n) => n.seq)).toEqual([1003, 1004])
     expect(inlineImageMediaSurface(nodes)).toEqual(nodes.slice(-1))
     expect(await prepare(4, { ...surfaceLimits, maxCandidatePixels: 64 })).toEqual([4])
@@ -193,8 +206,10 @@ describe('request media surface adapter', () => {
     expect(await prepare(4, surfaceLimits, { ...mediaLimits, maxSelectedPixels: 64 })).toEqual([4])
     expect(await prepare(4, surfaceLimits, { ...mediaLimits, maxSelectedBytes: bytes.length })).toEqual([4])
     await expect(prepare(4, { ...surfaceLimits, maxCandidatePixels: 1 })).resolves.toEqual([])
-    const mixed = [node(9, [ref(bytes)]), ...nodes]
-    expect(inlineImageMediaSurface(mixed, undefined, 4)).toEqual(inlineImageMediaSurface(mixed))
+    const mixed = [node(16, [ref(bytes)]), ...nodes]
+    expect(onlyNativeReadImages(nodes)).toBe(true)
+    expect(onlyNativeReadImages(mixed)).toBe(false)
+    expect(inlineImageMediaSurface(mixed, undefined, 8)).toEqual(inlineImageMediaSurface(mixed))
   })
 
   it('accepts 100, 101 and 150 historical screenshots and lists only the node window', async () => {

@@ -5,11 +5,17 @@ import { turnTimeLimit } from '../../step/time-limit.js'
 import { isUnattended } from '../../step/turn-restore.js'
 import { closingRequest } from './wrap-up.js'
 
+// This prefix is also the durable once-per-turn marker, including on resume.
+const reviewPrefix = 'Before finalizing, the execution record may lack a passing check'
+
 function reviewNote(disk: boolean) {
-  const check = disk
-    ? 'For file deliverables, read back the final contents from disk where authorized. Check actual filenames and critical syntax literally against the original request, never from memory.'
-    : 'Inspect the actual deliverable and prior evidence.'
-  return `Before finalizing, the execution record may lack a passing check after the last edit or contain an unresolved failure. ${check} If needed and permitted, run one small non-destructive check where competing interpretations give different results. Predict the result independently from the user's requirements, compare it to the observed result and preserve the failing exit status. Compare the delivered paths, entry point, command format and constraints literally against each explicit requirement. Fix any mismatch now and recheck the affected behavior. If evidence already suffices, finish now. Respect the original scope, budget and reply format.`
+  if (disk)
+    return `${reviewPrefix} or still show a failure. Check only gaps, within scope, permissions and time.
+1. Reread the request. For files, read back the final contents from disk where authorized. Compare filenames, entry points, field names, punctuation, formats and numeric limits literally. Memory and self-written assertions alone are insufficient.
+2. For algorithms, transformations or thresholds, check a boundary, shifted or independent input beyond the example. Predict the expected result from the requirements, measure the margin where relevant and preserve failures.
+3. Confirm no unrequested specialized solver or engine supplied the answer. Check for unintended workspace changes and preserve user work.
+Reuse sufficient evidence. Fix and recheck mismatches, then follow the reply format.`
+  return `${reviewPrefix} after the last edit or contain an unresolved failure. Inspect the actual deliverable and prior evidence. If needed and permitted, run one small non-destructive check where competing interpretations give different results. Predict the result independently from the user's requirements, compare it to the observed result and preserve the failing exit status. Compare the delivered paths, entry point, command format and constraints literally against each explicit requirement. Fix any mismatch now and recheck the affected behavior. If evidence already suffices, finish now. Respect the original scope, budget and reply format.`
 }
 
 function terminalReply(text: string) {
@@ -39,14 +45,14 @@ function terminalReply(text: string) {
 }
 
 // A hint for skipping an optional reminder. Never used to approve or execute a command.
-function testHint(data: Record<string, unknown>): boolean {
+function testHint(data: Record<string, unknown>, dv: boolean): boolean {
   const args = data.args as { command?: unknown; cmd?: unknown } | null
   const command = args?.command ?? args?.cmd
+  if (typeof command !== 'string') return false
+  // An inline assertion can repeat an implementation's assumption.
   return (
-    typeof command === 'string' &&
-    /(?:^|[\s;&|])(?:assert\b|pytest\b|unittest\b|ctest\b|(?:go|cargo|npm|pnpm|bun|make)\s+test\b)/m.test(
-      command,
-    )
+    (!dv && /(?:^|[\s;&|])assert\b/m.test(command)) ||
+    /(?:^|[\s;&|])(?:pytest\b|unittest\b|ctest\b|(?:go|cargo|npm|pnpm|bun|make)\s+test\b)/m.test(command)
   )
 }
 
@@ -68,6 +74,7 @@ export async function deliveryReview(ctx: OpContext): Promise<string | undefined
     !closingRequest(s)
   if (!current()) return
 
+  const dv = ctx.preset.name === 'minimal-code-dv'
   const pending = new Map<string, { name: unknown; hint: boolean }>()
   let edited = false
   let after = false
@@ -89,10 +96,7 @@ export async function deliveryReview(ctx: OpContext): Promise<string | undefined
         d.kind === 'runtime_context' &&
         Array.isArray(d.content) &&
         d.content.some(
-          (p) =>
-            p?.type === 'text' &&
-            typeof p.text === 'string' &&
-            p.text.startsWith('Before finalizing, the execution record may lack a passing check'),
+          (p) => p?.type === 'text' && typeof p.text === 'string' && p.text.startsWith(reviewPrefix),
         )
       )
         return
@@ -107,7 +111,7 @@ export async function deliveryReview(ctx: OpContext): Promise<string | undefined
       const id = d.toolUseId
       if (typeof id !== 'string') continue
       if (row.type === 'tool/call') {
-        pending.set(id, { name: d.name, hint: d.name === 'shell' && testHint(d) })
+        pending.set(id, { name: d.name, hint: d.name === 'shell' && testHint(d, dv) })
         continue
       }
       if (row.type !== 'tool/result') continue
@@ -138,5 +142,5 @@ export async function deliveryReview(ctx: OpContext): Promise<string | undefined
   // Only skip unambiguous terminal replies. Quoted phrases or partial failures still get reviewed.
   if (answer !== undefined && terminalReply(answer)) return
   if (!(uncertain || (edited && !after)) || !current()) return
-  return reviewNote(ctx.preset.name === 'minimal-code-dv')
+  return reviewNote(dv)
 }

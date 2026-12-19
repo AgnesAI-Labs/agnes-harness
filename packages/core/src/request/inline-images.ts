@@ -1,6 +1,7 @@
 import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { type ModelRecord, modelImageInputError, storedAttachment } from '@agnes/protocol'
+import { NATIVE_READ_WINDOW } from '../orchestrator/request-media.js'
 import { filterLedgerMedia, type LedgerPreparedRequestMedia } from '../orchestrator/request-media-surface.js'
 import { legacyImageLabel, legacyReferenceSlots, originalToolNode } from './legacy-image-surface.js'
 import type { RequestBody, RequestMessage } from './mint.js'
@@ -27,6 +28,29 @@ function imageNote(ref: string, included: boolean, canRead: boolean): { type: 't
 }
 const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length
 
+const imageResults = (surface: readonly SurfaceNode[]) =>
+  surface.filter(
+    (n) =>
+      n.kind === 'tool_result' &&
+      (n.event.data as { content?: { type: string; name?: string; mimeType?: string }[] }).content?.some(
+        (b) =>
+          b.type === 'image' ||
+          (b.type === 'resource_link' && (b.name === 'image' || b.mimeType?.startsWith('image/'))),
+      ),
+  )
+
+const nativeReads = (imageNodes: readonly SurfaceNode[]) =>
+  imageNodes.length > 0 &&
+  imageNodes.every(
+    (n) =>
+      n.event.origin === 'tool:read' &&
+      !(n.event.data as { content: { type: string }[] }).content.some((b) => b.type === 'image'),
+  )
+
+export function onlyNativeReadImages(surface: readonly SurfaceNode[]) {
+  return nativeReads(imageResults(surface))
+}
+
 /** A fresh upload or explicit reload must not be crowded out by older tool screenshots. */
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
@@ -43,30 +67,14 @@ export function inlineImageMediaSurface(
       .map(() => node.seq),
   )
   const newestUpload = uploads.at(-1) ?? -Infinity
-  const imageNodes = surface.filter(
-    (n) =>
-      n.kind === 'tool_result' &&
-      (n.event.data as { content?: { type: string; name?: string; mimeType?: string }[] }).content?.some(
-        (b) =>
-          b.type === 'image' ||
-          (b.type === 'resource_link' && (b.name === 'image' || b.mimeType?.startsWith('image/'))),
-      ),
-  )
+  const imageNodes = imageResults(surface)
   const imageSet = new Set(imageNodes)
   const latest = imageNodes.at(-1)
   // The surface, not a mutable cursor, determines the epoch on retries. Screenshots
   // and legacy inline blocks retain their original selection and trust boundaries.
-  const width = Math.min(4, readBatchSize)
-  const reads =
-    width > 1 &&
-    imageNodes.every(
-      (n) =>
-        n.event.origin === 'tool:read' &&
-        !(n.event.data as { content: { type: string }[] }).content.some((b) => b.type === 'image'),
-    )
-      ? imageNodes.filter((n) => n.seq >= newestUpload)
-      : []
-  const stride = Math.max(1, width - 1)
+  const width = Math.min(NATIVE_READ_WINDOW, readBatchSize)
+  const reads = width > 1 && nativeReads(imageNodes) ? imageNodes.filter((n) => n.seq >= newestUpload) : []
+  const stride = Math.max(1, width - (width === NATIVE_READ_WINDOW ? 2 : 1))
   const start = reads.length > width ? Math.ceil((reads.length - width) / stride) * stride : 0
   const retained = new Set(reads.slice(start))
   return surface

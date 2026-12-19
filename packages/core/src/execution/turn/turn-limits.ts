@@ -131,16 +131,30 @@ function remaining(limits: TurnLimits, kind: Kind, threshold: number): string {
 
 const KIND_NAME: Record<Kind, string> = { time: 'time limit', steps: 'step limit', credits: 'credit limit' }
 
-export function limitNoteText(limits: TurnLimits, notice: LimitNotice, language?: string): string {
+export function limitNoteText(
+  limits: TurnLimits,
+  notice: LimitNotice,
+  language?: string,
+  dv = false,
+): string {
   const all = describe(limits)
+  if (notice.level === 0 && dv)
+    return withNoteLanguage(
+      `${TITLE}\nTurn limits: ${all}. Finish the core deliverable first. Reserve time to run it, check boundaries and unseen inputs beyond one sample, and verify exact paths, formats, interfaces and numeric thresholds. Finish within all limits.`,
+      language,
+    )
   if (notice.level === 0)
     return withNoteLanguage(
       `${TITLE}\nThis turn has limits: ${all}. When one is reached the turn ends, and what is finished and checked by then is the result. Plan the work to fit, and do the core of the request first. Finishing early is expected: once the requested result works and its check passes, end the turn with your reply. A result that has never been run has not passed a check: run it once before ending. What is left of a limit is a ceiling, not a budget for extra confidence checks, broader test sweeps or refinements the request did not ask for.`,
       language,
     )
   const threshold = LIMIT_THRESHOLDS[notice.level - 1] as number
+  const advice =
+    dv && notice.level === 1
+      ? 'Prioritize delivery and reserve time for an independent boundary check against the original requirements.'
+      : ADVICE[notice.level - 1]
   return withNoteLanguage(
-    `${TITLE}\n${Math.round(threshold * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, threshold)}. ${ADVICE[notice.level - 1]}\nLimits for this turn: ${all}.`,
+    `${TITLE}\n${Math.round(threshold * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, threshold)}. ${advice}\nLimits for this turn: ${all}.`,
     language,
   )
 }
@@ -164,7 +178,7 @@ export function turnLimitSection(
     order: 114,
     source: 'core',
     text:
-      limitNoteText(limits, notice, language) +
+      limitNoteText(limits, notice, language, s.preset.name === 'minimal-code-dv') +
       (limits.steps && limits.steps.max <= 4 && limits.steps.used === limits.steps.max - 1
         ? '\nThis is the last regular step. Finish the requested work and report the result.'
         : ''),
@@ -198,7 +212,7 @@ export function shouldEmitTurnTime(limit: TurnTimeLimit, now: number): boolean {
  * back from its own ledger row (see `time-limit.ts`) and the next request measures against that
  * deadline again.
  */
-export function turnTimeText(limit: TurnTimeLimit, now: number, language?: string): string {
+export function turnTimeText(limit: TurnTimeLimit, now: number, language?: string, dv = false): string {
   const left = limit.deadlineAt - now
   const total = formatDuration(limit.timeLimitMs)
   if (left <= 0)
@@ -209,6 +223,11 @@ export function turnTimeText(limit: TurnTimeLimit, now: number, language?: strin
   const step = (ms: number) => Math.floor(ms / CLOCK_STEP_MS) * CLOCK_STEP_MS
   const used = Math.min(limit.timeLimitMs, Math.max(0, now - (limit.deadlineAt - limit.timeLimitMs)))
   const remaining = left < CLOCK_STEP_MS ? 'less than 10s' : `about ${formatDuration(step(left))}`
+  if (dv)
+    return withNoteLanguage(
+      `${formatDuration(step(used))} of this turn's ${total} time limit used, ${remaining} left. This replaces earlier estimates. Prioritize any unchecked requirement and leave time to report.`,
+      language,
+    )
   return withNoteLanguage(
     `${formatDuration(step(used))} of this turn's ${total} time limit used, ${remaining} left. Measured at this request, it replaces any earlier time figure: do not conclude that the time limit is reached unless this note says so. The time left is a ceiling, not a budget: once the requested result works and its check passes, end the turn.`,
     language,
@@ -223,5 +242,7 @@ export function turnTimeNote(s: SessionImpl, t: TurnMemory, language?: string): 
   const limit = turnTimeLimit(t)
   if (!limit) return undefined
   const now = s.d.clock()
-  return shouldEmitTurnTime(limit, now) ? turnTimeText(limit, now, language) : undefined
+  return shouldEmitTurnTime(limit, now)
+    ? turnTimeText(limit, now, language, s.preset.name === 'minimal-code-dv')
+    : undefined
 }

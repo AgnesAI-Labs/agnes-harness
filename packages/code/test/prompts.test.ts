@@ -105,6 +105,10 @@ describe('prompt section order table', () => {
     'persona.md': 'persona',
     'tools-direct.md': 'tools-direct',
     'tools-direct-short.md': 'tools-direct',
+    'persona-dv.md': 'persona',
+    'environment-dv.md': 'environment',
+    'coding-doctrine-dv.md': 'coding-doctrine',
+    'delivery-first-direct.md': 'tools-direct',
     'delivery-first.md': 'tools-direct',
     'delivery-check.md': 'delivery-check',
   }
@@ -144,8 +148,16 @@ describe('prompt section order table', () => {
 const PROMPT_TEXT: Record<string, string> = {
   'tools-direct-short':
     'Use only the tools offered here. Respect permissions and approvals. Report missing capabilities and continue independent work. Batch independent calls. If shell is available, combine steps that need no intermediate checks. Prefer foreground commands unless you can monitor and stop background work safely.',
-  'delivery-first':
+  'persona-dv':
+    'You are Agnes, a coding agent. Back up inputs before irreversible changes. Never fabricate results. Report measured facts, assumptions and blockers in the requested language and format.',
+  'environment-dv':
+    'Agnes Harness {{agnesVersion}} on {{platform}}, shell {{shell}}. Use the latest runtime context for cwd and scope. Report missing exact paths. If alternatives are allowed, search once within authorized locations only.',
+  'coding-doctrine-dv':
+    '- Read the file before editing it.\n- Write only requested deliverables or required artifacts. Resolve relative paths from cwd, preserve absolute paths and check command exit status.',
+  'delivery-first-direct':
     'For algorithmic or reasoning tasks, write your own solution in code with general-purpose libraries as needed, and do not install or use a specialized solver or engine to supply the answer unless the task explicitly requires it. For authorized work, identify what must be delivered, where, and how it must be produced or used. Inspect only enough to make a first working version in place. Check the actual deliverable through the requested entry point. Verify any required method or format separately if the output alone cannot prove it. Reuse evidence that still applies after the last change. Investigate a specific gap, preserve working parts, and stop when the requirements are supported. If blocked, progress independent work and leave time to check it. Respect scope and reply format.',
+  'delivery-first':
+    'For algorithmic or reasoning tasks, write your own solution in code with general-purpose libraries as needed, and do not install or use a specialized solver or engine to supply the answer unless the task explicitly requires it. Deliver a working result at the requested path first. Verify the required entry point, method and format. When preprocessing, conventions or parameters are unclear, test against available files, weights or samples before adding any unproven transformation.',
   'delivery-check':
     'For a deliverable, identify the explicit constraints in the original request. Check the final result itself for exact wording and format, completeness, validity or running state as required. Execution alone cannot confirm format. Reuse reliable evidence and combine independent checks to cover only remaining gaps. Preserve the requested reply format.',
   'channel-style': [

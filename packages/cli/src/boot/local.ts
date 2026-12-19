@@ -491,6 +491,7 @@ export async function bootLocal(p: ParsedArgs, deps: LocalBootDeps): Promise<Boo
   })
   let mediaHost: Host | undefined
   const requestMedia = composeProductionRequestMedia({
+    nativeReadWindow: 8,
     readArtifact: async ({ sessionKey, lane, nodeSeq, sha256, signal }) => {
       try {
         const ownerKey = sessionKey.includes('/') ? sessionKey.slice(0, sessionKey.indexOf('/')) : sessionKey

@@ -32,6 +32,19 @@ describe('production request-media composition', () => {
   it('snapshots explicit reviewed limits without minting auxiliary admission', () => {
     const input = configuration()
     const runtime = composeProductionRequestMedia(input)
+    expect(runtime.nativeReadWindow).toBeUndefined()
+    const reads = composeProductionRequestMedia({ ...input, nativeReadWindow: 8 })
+    expect(reads.nativeReadWindow).toBe(8)
+    expect(reads.mediaLimits).toEqual(runtime.mediaLimits)
+    expect(() => composeProductionRequestMedia({ ...input, nativeReadWindow: 9 as 8 })).toThrow()
+
+    const attempted = vi.fn(() => 8)
+    const accessor = Object.defineProperty(configuration(), 'nativeReadWindow', {
+      enumerable: true,
+      get: attempted,
+    })
+    expect(() => composeProductionRequestMedia(accessor)).toThrow()
+    expect(attempted).not.toHaveBeenCalled()
 
     const withMinimum = (minDimensionPerImage: number) => ({
       ...input,

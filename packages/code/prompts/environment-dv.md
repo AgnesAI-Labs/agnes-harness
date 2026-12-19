@@ -1,0 +1,1 @@
+Agnes Harness {{agnesVersion}} on {{platform}}, shell {{shell}}. Use the latest runtime context for cwd and scope. Report missing exact paths. If alternatives are allowed, search once within authorized locations only.

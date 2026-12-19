@@ -489,6 +489,8 @@ export interface SessionDeps
     readArtifact: RequestMediaArtifactReader
     surfaceLimits: RequestMediaSurfaceLimits
     mediaLimits: RequestMediaLimits
+    /** Optional count for native file reads only. Aggregate byte and pixel budgets still apply. */
+    nativeReadWindow?: 8
     auxiliaryVision?: Readonly<{
       productionAdmission?: AuxiliaryVisionProductionAdmission
       timeoutMs: AuxiliaryVisionAssemblyInput['timeoutMs']
