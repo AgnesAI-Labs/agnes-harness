@@ -1,0 +1,49 @@
+@layer app {
+  /* Reference palette roles. Dark themes keep their own readable counterparts. */
+  :root:not(.dark) .sidebar {
+    --agnes-text-secondary: var(--agnes-text-sidebar);
+  }
+  :root:not(.dark) .sidebar .session,
+  :root:not(.dark) .sidebar .workspace-heading {
+    color: var(--agnes-text-sidebar);
+  }
+  :root:not(.dark) .sidebar .sidebar-section > .workspace-heading-row .workspace-heading {
+    color: var(--agnes-text-tertiary);
+  }
+  :root:not(.dark) :is(.empty-state-lockup .empty-brand-mark, #empty-state-title) {
+    color: var(--agnes-brand-mark);
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+  :root:not(.dark) #empty-state-title {
+    background: transparent;
+  }
+  :root:not(.dark) #composer {
+    background: var(--agnes-bg-surface);
+    border: 1px solid var(--agnes-input-border);
+    box-shadow: 0 0 0 var(--s4) var(--agnes-bg-composer-frame);
+  }
+  :root:not(.dark) #composer:focus-within {
+    border-color: var(--agnes-input-border-focus);
+    box-shadow: 0 0 0 var(--s4) var(--agnes-bg-composer-frame);
+  }
+  :root:not(.dark) .composer-meta {
+    background: var(--agnes-bg-composer-frame);
+  }
+  :root:not(.dark) :is(.agh-tag:not([data-tone]), .agh-tag[data-tone="neutral"]) {
+    background: var(--agnes-bg-tag);
+  }
+  :root:not(.dark) .settings-rail {
+    background: var(--agnes-bg-dialog-rail);
+  }
+  :root:not(.dark) .empty-state-lockup .agnes-mark.empty-brand-mark {
+    background: var(--agnes-brand-mark);
+  }
+  :root:not(.dark) #send:disabled .icon {
+    color: var(--agnes-icon-muted);
+  }
+  :root:not(.dark) .composer-hint-slot {
+    color: var(--agnes-text-auxiliary);
+  }
+
+}

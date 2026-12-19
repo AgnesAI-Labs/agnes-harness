@@ -12,7 +12,7 @@
      @layer skin overrides always take precedence without !important.
      ═══════════════════════════════════════════════════════════════════════ */
   :root {
-    /* Shared dialog chrome for native settings and React dialogs. */
+    /* Shared dialog chrome: native settings and React dialogs use the same edge inset. */
     --agh-dialog-inset: var(--s20, 20px);
     --settings-gutter: var(--agh-dialog-inset);
     /* Optical macOS Sequoia scales & silky micro-transitions */
@@ -27,71 +27,71 @@
 
     /* Graphite Light (Default) — neutral surfaces, restrained charcoal emphasis (all >= 4.5:1 AA) */
     /* Keep the Agnes identity blue independently of the selected control palette. */
-    --agnes-brand-mark: var(--agnes-palette-agnes-accent);
+    --agnes-brand-mark: #3248af;
     --agnes-brand-flow-blue: #2e5ed0;
     --agnes-brand-flow-azure: #2279e5;
     --agnes-brand-flow-sky: #42acff;
     --agnes-brand-flow-glint: #c1ecff;
-    --agnes-brand-primary: #373e43;
-    --agnes-brand-focus-ring: #373e43;
-    --agnes-brand-emphasis-soft: #edeeee;
+    --agnes-brand-primary: #3248af;
+    --agnes-brand-focus-ring: #3248af;
+    --agnes-brand-emphasis-soft: rgb(50 72 175 / 5%);
     --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-brand-focus-ring) 20%, transparent);
 
     /* Typography */
-    --agnes-text-primary: #191c1f;
-    --agnes-text-secondary: #47484b;
-    --agnes-text-tertiary: #62656a;
-    --agnes-text-disabled: var(--agnes-text-tertiary);
+    --agnes-text-primary: #191c1d;
+    --agnes-text-secondary: #6b7280;
+    --agnes-text-tertiary: #888a94;
+    --agnes-text-disabled: #b2bcd0;
     --agnes-text-inverse: #ffffff;
-    --agnes-text-emphasis: #191c1f;
-    --agnes-icon-secondary: var(--agnes-text-secondary);
+    --agnes-text-emphasis: #3248af;
+    --agnes-icon-secondary: #676d83;
 
     /* Surface hierarchy: light rail and white canvas */
     --agnes-bg-page: #fafafa;
-    --agnes-bg-canvas: #ffffff;
-    --agnes-bg-app-content: var(--agnes-bg-page);
-    --agnes-bg-app-sidebar: #fafafa;
+    --agnes-bg-canvas: #fafafa;
+    --agnes-bg-app-content: #fafafa;
+    --agnes-bg-app-sidebar: #f0f0f0;
     --agnes-bg-surface: #ffffff;
     --agnes-bg-surface-elevated: #ffffff;
     --agnes-bg-surface-tinted: #f1f3f5;
     --agnes-bg-group: #ffffff;
     --agnes-bg-popover: #ffffff;
-    --agnes-bg-control: var(--agnes-action-soft-bg);
+    --agnes-bg-control: #ffffff;
     --agnes-bg-control-hover: var(--agnes-action-soft-hover);
-    --agnes-bg-subtle: #f5f5f5;
+    --agnes-bg-subtle: #f1f1f2;
     --agnes-bg-card: #f5f5f5;
     --agnes-bg-code: #f5f5f5;
     --agnes-bg-fill: #f1f1f2;
-    --agnes-bg-user-bubble: #f1f1f2;
-    --agnes-bg-hover: rgb(25 28 31 / 4.5%);
-    --agnes-bg-selected: #edeeee;
-    --agnes-bg-fill-hover: rgb(25 28 31 / 7.5%);
+    --agnes-bg-user-bubble: #e6e8f2;
+    --agnes-bg-hover: #f1f1f2;
+    --agnes-bg-selected: #e0e0e3;
+    --agnes-bg-fill-hover: #e7e7e7;
     --agnes-bg-scrim: rgb(25 26 25 / 34%);
-    --agnes-segment-track: rgb(25 28 31 / 5.5%);
+    --agnes-segment-track: #e7e7e7;
 
     /* Hairlines, inputs & switches */
-    --agnes-line-subtle: rgb(25 28 31 / 7%);
-    --agnes-line-primary: #dedfe1;
-    --agnes-line-emphasis: rgb(25 28 31 / 18%);
-    --agnes-line-hairline: rgb(25 28 31 / 9%);
-    --agnes-input-surface: #f8f8f8;
+    --agnes-line-subtle: #e9eaf0;
+    --agnes-line-primary: #e2e3e9;
+    --agnes-line-emphasis: #ced1e0;
+    --agnes-line-hairline: #e9eaf0;
+    --agnes-input-surface: #ffffff;
     --agnes-input-surface-focus: #ffffff;
-    --agnes-input-content-strong: #191c1f;
+    --agnes-input-content-strong: #191c1d;
     --agnes-input-placeholder: var(--agnes-text-tertiary);
-    --agnes-input-border: rgb(25 28 31 / 14%);
-    --agnes-input-border-emphasis: rgb(25 28 31 / 22%);
-    --agnes-input-border-focus: #373e43;
-    --agnes-control-border: rgb(25 28 31 / 11%);
+    --agnes-input-border: #ced1e0;
+    --agnes-input-border-emphasis: #ced1e0;
+    --agnes-input-border-focus: #3248af;
+    --agnes-control-border: #e2e3e9;
     --agnes-control-border-hover: rgb(25 28 31 / 18%);
     --agnes-danger-border: rgb(136 61 54 / 22%);
     --agnes-danger-border-hover: rgb(136 61 54 / 34%);
     --agnes-switch-track: #858b98;
     --agnes-switch-knob: #ffffff;
     --agnes-switch-checked-bg: var(--agnes-action-indicator);
-    --agnes-action-soft-bg: #eff1f7;
-    --agnes-action-soft-hover: #e4e8f2;
-    --agnes-action-soft-text: #394463;
-    --agnes-action-indicator: #566583;
+    --agnes-action-soft-bg: rgb(50 72 175 / 5%);
+    --agnes-action-soft-hover: #e6e8f2;
+    --agnes-action-soft-text: #3248af;
+    --agnes-action-indicator: #3248af;
     --agnes-switch-checked-knob: #ffffff;
 
     /* Buttons & menus */
@@ -157,6 +157,12 @@
       #000 calc(100% - 2.5rem),
       transparent
     );
+    --agnes-text-sidebar: #424656;
+    --agnes-icon-muted: #b1b1b1;
+    --agnes-bg-composer-frame: #eff0f3;
+    --agnes-bg-dialog-rail: #f4f4f4;
+    --agnes-bg-tag: #e2e3e9;
+    --agnes-text-auxiliary: #b2bcd0;
   }
 
   .dark {
@@ -531,9 +537,9 @@
   :root[data-agnes-palette="agnes"] {
     --agnes-brand-primary: var(--agnes-palette-agnes-accent);
     --agnes-brand-focus-ring: var(--agnes-brand-primary);
-    --agnes-brand-emphasis-soft: #edf0fc;
-    --agnes-text-emphasis: #2b3e9a;
-    --agnes-bg-selected: #e2e7f9;
+    --agnes-brand-emphasis-soft: rgb(50 72 175 / 5%);
+    --agnes-text-emphasis: #3248af;
+    --agnes-bg-selected: #e0e0e3;
 
     --agnes-input-border-focus: var(--agnes-brand-focus-ring);
     --agnes-switch-checked-bg: var(--agnes-brand-primary);

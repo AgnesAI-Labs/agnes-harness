@@ -262,6 +262,12 @@
     --agnes-terminal-line: var(--agnes-line-hairline);
     --agnes-terminal-text: var(--agnes-text-primary);
     --agnes-terminal-muted: var(--agnes-text-secondary);
+    --agnes-text-sidebar: #424656;
+    --agnes-icon-muted: #b1b1b1;
+    --agnes-bg-composer-frame: #eff0f3;
+    --agnes-bg-dialog-rail: #f4f4f4;
+    --agnes-bg-tag: #e2e3e9;
+    --agnes-text-auxiliary: #b2bcd0;
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
