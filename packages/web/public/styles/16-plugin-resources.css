@@ -1135,8 +1135,8 @@
   /* Centred on the dialog's first 44px row: the tab strip, or the page title when there is none. */
   #config-close {
     position: absolute;
-    top: 6px;
-    right: 14px;
+    top: var(--agh-dialog-inset);
+    right: var(--agh-dialog-inset);
     z-index: 1;
     width: var(--s32);
     min-width: var(--s32);

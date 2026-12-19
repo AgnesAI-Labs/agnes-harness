@@ -62,7 +62,11 @@ SettingsPage accepts `headingId` and `bodyClassName` for existing native pane ID
 | `Drawer` | Shared | antd Drawer | 480px right detail surface, narrow full screen, Escape and focus return. Close other modal hosts before opening. |
 
 `Dialog` adds `size="sm|md|lg"` (420/560/720px) while retaining all existing Modal props,
-including explicit width. Narrow confirmations use a bottom sheet with a draggable close handle.
+including explicit width. Dialog chrome uses `--agh-dialog-inset` (20px by default) for content
+padding and top/trailing close-button clearance. Native settings hosts consume the same token
+through `--settings-gutter`. Reuse `.settings-nav-group` / `.settings-nav-item` for 2px navigation
+gaps and 16px horizontal item padding; settings row icons, values and chevrons use 8px gaps.
+Narrow confirmations use a bottom sheet with a draggable close handle.
 `Field` replaces help with errors, connects descriptions/invalid state and supports optional labels.
 The public `.agh-btn*`, `.agh-tag`, `.agh-banner` and other `.agh-*` classes live in
 `components.css`; legacy `.primary-button` / `.secondary-button` / `.icon-button` are internal aliases.

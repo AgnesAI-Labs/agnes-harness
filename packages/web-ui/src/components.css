@@ -831,7 +831,7 @@
     margin-inline: auto;
   }
   .agnes-settings-page[data-layout="list"] {
-    max-width: 960px;
+    max-width: var(--chat-content-width, 776px);
   }
   .agnes-settings-page > .agnes-settings-page-heading,
   .agnes-settings-page .agnes-settings-page-top {
@@ -1126,12 +1126,21 @@
   }
   .agh-dialog .ant-modal-container,
   .agh-dialog .ant-modal-content {
+    padding: var(--agh-dialog-inset);
     border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-modal);
     box-shadow: var(--elevation-2);
     max-height: var(--dialog-max-height);
     display: flex;
     flex-direction: column;
+  }
+  /* Shared navigation contract for settings shells in any host. */
+  .settings-nav-group {
+    gap: var(--s2);
+  }
+  .settings-nav-item {
+    padding-inline: var(--s16);
+    gap: var(--s8);
   }
   /* One title scale for every dialog, whether the caller passed text or its own heading element. */
   .agh-dialog .ant-modal-title,
@@ -1149,8 +1158,8 @@
   }
   /* The close control is a compact icon button centred on the title line. */
   .agh-dialog .ant-modal-close {
-    top: 18px;
-    inset-inline-end: var(--s16);
+    top: var(--agh-dialog-inset);
+    inset-inline-end: var(--agh-dialog-inset);
     width: var(--control-height-sm);
     height: var(--control-height-sm);
     min-height: var(--control-height-sm);
@@ -2291,7 +2300,7 @@
   .agnes-settings-item {
     display: flex;
     align-items: center;
-    gap: var(--s12);
+    gap: var(--s8);
     min-width: 0;
     min-height: 3.5rem;
     box-sizing: border-box;
@@ -2823,7 +2832,7 @@
     display: inline-flex;
     flex: 0 1 auto;
     align-items: center;
-    gap: var(--s4);
+    gap: var(--s8);
     min-width: 0;
     margin-inline-start: auto;
     overflow: hidden;

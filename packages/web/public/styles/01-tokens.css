@@ -498,18 +498,20 @@
     --s16: 16px;
     --s20: 20px;
     --s24: 24px;
+    --s28: 28px;
     --s32: 32px;
     --s48: 48px;
     --brand-flow-offset: 0rem;
     --brand-flow-start: -12rem;
     --brand-flow-end: 10rem;
     --agh-workbench-block-margin: 0px;
-    --chat-content-width: 57.5rem;
-    --composer-card-max-width: calc(var(--chat-content-width) + 2rem);
-    --admin-content-width: 70rem;
+    --composer-bottom-space: var(--s12);
+    --chat-content-width: 776px;
+    --composer-card-max-width: var(--chat-content-width);
+    --admin-content-width: var(--chat-content-width);
     /* Settings pages share one content column and one gutter. */
-    --settings-column: 47.5rem;
-    --settings-gutter: var(--s32);
+    --settings-column: var(--chat-content-width);
+    --settings-gutter: var(--agh-dialog-inset);
     --settings-frame: calc(var(--settings-column) + 2 * var(--settings-gutter));
     /* The settings header line: title (breadcrumb), page actions, then the dialog's close button. */
     --settings-header-height: 3.375rem;

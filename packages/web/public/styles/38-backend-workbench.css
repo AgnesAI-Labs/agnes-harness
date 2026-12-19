@@ -23,7 +23,7 @@
   }
   .backend-session-tabs > .ant-tabs-nav {
     flex: none;
-    margin: 0 0 var(--s8);
+    margin: 0 0 var(--s20);
   }
   .backend-session-tabs > .ant-tabs-nav::before,
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-operations,
@@ -34,7 +34,7 @@
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-list {
     width: 100%;
     gap: var(--s2);
-    padding: 2px;
+    padding: var(--s2);
     border-radius: var(--radius-sm);
     background: var(--agnes-segment-track);
     box-shadow: none;
@@ -91,7 +91,7 @@
   }
   .backend-session-native {
     display: grid;
-    gap: var(--s8);
+    gap: var(--s20);
     min-width: 0;
   }
   /* The tab scrolls the whole list. Its leading rows share a grid with the other sessions. */
@@ -101,7 +101,7 @@
   }
   .backend-session-group {
     position: relative;
-    margin-bottom: var(--s12);
+    margin-bottom: var(--s20);
   }
   .backend-session-group .session-conversations {
     height: auto;

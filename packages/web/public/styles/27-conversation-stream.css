@@ -10,6 +10,11 @@
   }
   [data-agnes-conversation-messages] .ant-bubble-list-scroll-content {
     padding-inline: 0;
+    gap: var(--s28);
+  }
+  /* An empty loose-node host must not consume a row gap after the final turn. */
+  .agh-bubble-row:has(.timeline-unassigned[hidden]) {
+    display: none;
   }
   /* The list's bottom sentinel only serves its own auto-scroll, which is off here. */
   [data-agnes-conversation-messages] .ant-bubble-list-scroll-box > :not(.ant-bubble-list-scroll-content) {
@@ -156,6 +161,10 @@
   .turn-narration + .turn-final,
   .turn-block + .turn-final {
     margin-top: var(--s8);
+  }
+  /* The action bar owns the terminal gap; paragraph spacing only separates body blocks. */
+  .turn-final .conversation-markdown > :last-child {
+    margin-bottom: 0;
   }
   /* Steps of an opened group hang from one thin rail under the row that summarises them. */
   .turn-step[data-grouped="true"] {
@@ -404,7 +413,7 @@
 
   /* What the reader wrote can be copied back; the action waits for the pointer or the keyboard. */
   .agh-bubble-user > .ant-bubble-body > .ant-bubble-footer {
-    margin: var(--s4) 0 0;
+    margin: 0;
   }
   .user-message-actions {
     display: flex;
@@ -487,9 +496,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  /* The copy action already separates what was asked from the reply. */
+  /* The copy toolbar occupies the 28px separation without adding another margin. */
   .turn-user:not(:empty) + .turn-response .process-identity {
-    margin-top: var(--s4);
+    margin-top: var(--s28);
+  }
+  .turn-user:has(.user-message-actions) + .turn-response .process-identity {
+    margin-top: 0;
   }
   .turn-meta-text {
     min-width: 0;

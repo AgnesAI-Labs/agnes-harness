@@ -663,7 +663,7 @@ it('puts every sidebar row on one inset and hangs project sessions on a guide li
 
 it('keeps the three sidebar sections apart in both list containers', () => {
   const css = readWebStyleSource(stylePath)
-  // 标题本身就是一条 30px 的安静分隔，分区之间只再留 10px；两种列表容器保持一致。
-  expect(css).toMatch(/#sessions \{[^}]*gap: 0\.625rem;/)
-  expect(css).toMatch(/\.sidebar-inventory:has\(> \.sidebar-section\) \{\s*gap: 0\.625rem;/)
+  // 标题本身是一条安静分隔，分区之间沿用约定的 20px 功能组间距；两种列表容器保持一致。
+  expect(css).toMatch(/#sessions \{[^}]*gap: var\(--s20\);/)
+  expect(css).toMatch(/\.sidebar-inventory:has\(> \.sidebar-section\) \{\s*gap: var\(--s20\);/)
 })

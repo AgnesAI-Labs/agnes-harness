@@ -12,6 +12,48 @@ The workbench layout belongs to `AppShell`. Its controller snapshots and replace
 
 Every controller region has a `RegionErrorBoundary`, including separate workbench right/bottom portal boundaries; failures show a translated retry inside that region and enter the redacted browser diagnostic log. Existing plugin boundaries inside `SlotOutlet` continue to own plugin failures. The `--agh-z-*` baselines are dropdown 1000, drawer 1100, modal 1200, tooltip 1300 and notification 1400. `getOverlayContainer` supplies the shared shell outlet and modal-local popup scopes; custom/Radix portals should use the same exported policy so nested menus remain within the active focus trap.
 
+## Spacing hierarchy
+
+Use the spacing scale **28, 24, 20, 16, 12, 8, 4, 2px** for page hierarchy. The first-level step is **28px** (`--s28`): it separates independent functional blocks. In the plugin marketplace, use it between the page header and tabs/filter area, and before the card grid. Keep component-internal spacing at its appropriate smaller step; do not apply 28px to every card gap or control. Explicit geometry such as the 60px page inset and 44px welcome-to-composer gap keeps its own contract.
+
+The second-level step is **20px** (`--s20`): use it between sidebar functional groups, for their vertical edge clearance, and between text paragraphs. The sidebar uses it around the brand/navigation boundary, backend switch, session sections and footer; rows within a group retain their smaller spacing. Conversation and plugin-description Markdown use 20px paragraph spacing.
+
+The third-level step is **16px** (`--s16`): use it for peer-component arrangement and container insets. Expanded sidebar horizontal gutters, composer draft/attachment horizontal insets, left footer insets and peer toolbar gaps use this step. Align the draft hint with the text inset. The collapsed icon rail and narrow toolbar retain their compact responsive overrides to keep controls reachable.
+
+The fourth-level step is **12px** (`--s12`): use it between elements within a component and for control-edge insets. Sidebar navigation/search/new-conversation controls and footer controls use 12px horizontal padding and internal gaps; the brand row uses a 12px gap. The workspace metadata row below the composer has 12px top and bottom clearance. Keep these component-internal spaces distinct from the 16px container gutters and peer-toolbar gaps.
+
+The remaining fine-spacing levels use existing tokens:
+
+| Level | Step | Use |
+| --- | --- | --- |
+| Fifth | 8px (`--s8`) | Icons, text, status labels and auxiliary controls within a semantic group |
+| Sixth | 4px (`--s4`) | Tightly related micro-elements and fine inset clearance |
+| Seventh | 2px (`--s2`) | Adjacent navigation items and nested-control inner padding |
+
+Workspace/permission/agent chips and usage indicators use 8px internal gaps, as do model labels and workspace folder labels. The composer action edge has 8px right/bottom clearance; its text and left toolbar inset remain 16px. Metadata subgroups and footer top padding use 4px. Home navigation items and the backend segmented control use 2px gaps; the segment track also has 2px padding. Compact mobile controls retain their existing fit rules.
+
+Conversation pages use the 28px first-level step at the transcript top and bottom, between message-list rows, and between a user bubble and the assistant identity. The 28px user-copy toolbar occupies that separation rather than adding to it. Empty loose-node rows do not consume a list gap. When the session metadata row is absent, the populated conversation composer keeps at least 28px clearance from the workspace bottom, increased for the safe-area inset when needed. New-conversation centring and its 44px welcome gap retain their own geometry.
+
+Within an assistant reply, leave 20px from the identity row to the body and 20px from the body to the action/metadata footer. The final Markdown block has no trailing bottom margin: the footer owns that terminal gap, while paragraphs within the reply retain their 20px spacing.
+
+Marketplace gallery cards use **16px padding on all four sides** and **16px horizontal/vertical grid gaps** (`--s16`). This applies to both native and community gallery cards through the shared card class. Keep the 28px separation between independent page sections distinct from card-grid spacing.
+
+Plugin-page search fields use a pill shape with a trailing 16px search icon inset 12px from the edge. Reserve 40px at the input’s trailing side (12px inset, 16px icon and 12px separation), with 12px leading padding, so query text and native clear controls cannot overlap the icon. Scope this presentation to plugin-page toolbars; shared search-field semantics and responsive wrapping stay intact.
+
+In marketplace card footers, capability metadata and the version control use 4px spacing, and the version text and disclosure arrow also use 4px. The version summary has no extra horizontal padding that would enlarge the metadata gap. Adjacent sidebar home-navigation items retain the 2px gap.
+
+Dialog spacing is a shared component contract. `@agnes/web-ui` defines `--agh-dialog-inset` (20px by default), used by shared Dialog content/close controls and by the native settings shell through `--settings-gutter`. Settings navigation uses 16px horizontal item padding with 2px gaps; shared settings rows and values use 8px icon/text/chevron gaps. Other consumers of these shared components inherit the spacing. Preserve each dialog’s supported size and responsive presentation; the layered settings frame remains 640 × 560px.
+
+## Desktop workspace geometry
+
+The expanded global navigation is 288px wide; the right workspace takes the remaining width. New conversations centre the welcome block and composer together in that workspace, with 44px between the welcome content and input card. The composer and message content share a 776px maximum (`--chat-content-width: 776px`); `--composer-card-max-width` aliases it. Apply gutters outside the capped message column so padding does not subtract from its usable width. Narrow windows shrink these columns to the available space.
+
+The conversation top navigation is 56px high. The plugin marketplace uses a centred 776px content column with 60px top padding; its heading, tabs/filter row and card grid share the same left and right boundaries. Scope this sizing to the plugins page, preserving other administrative page widths and the mobile navigation mode.
+
+Layered settings, complex configuration and composed interactions use a 640 × 560px dialog frame. The settings hub (`#config`) centres this frame in the viewport, caps it to the viewport minus 48px in each dimension, and scrolls its content internally. Narrow navigation keeps its existing adaptive layout; it must not override the frame with full-screen dimensions. Simple confirmations retain their existing Dialog sizes.
+
+All workspace content columns share the **776 CSS px** cap: composer and session metadata, welcome content, transcript, home/plugin pages, administrative content and settings lists. Use `--chat-content-width: 776px`; width aliases must not introduce larger limits. Keep a separate `max-width` on composer/metadata/welcome surfaces so responsive `width: calc(...)` overrides cannot remove the cap. Narrow layouts shrink within the available workspace; increasing the root font size does not enlarge this pixel-based cap.
+
 ## Page and panel structure
 
 Use `SettingsPage` for an administrative page: one header with the localized title, a short description and page-level actions; a body of `SettingsCard` or flat `SettingsList` / `SettingsRow` sections; then the affected form's footer actions in `SettingsToolbar`. `SettingsPage` already owns the header and body stack; `headingId` and `bodyClassName` preserve existing title IDs and scroll bodies; compose the footer inside the form, rather than introducing another page framework. The settings hub owns the page header: its child panels must not repeat the same title.
@@ -100,7 +142,7 @@ prefers the right/left side and falls back above/below the parent when neither s
 notices and `error` for failed operations. Its `duration` remains milliseconds.
 
 Settings pages compose heading → notice → toolbar → content → dirty save bar.
-Use `SettingsPage variant="form|list"` (720/960px maximum), and toolbar `search`,
+Use `SettingsPage variant="form|list"` (720/776px maximum), and toolbar `search`,
 `filters`, `controls` slots. The caller owns dirty/busy state and all persistence.
 Fields connect their help/error to controls; an error replaces help. `Drawer` is
 480px on desktop and full screen at ≤767px; close other modals before opening.

@@ -12,7 +12,7 @@
   }
   .settings-nav-group {
     display: grid;
-    gap: var(--s4);
+    gap: var(--s2);
   }
   .settings-nav-label {
     display: none;
@@ -23,7 +23,7 @@
     align-items: center;
     justify-content: flex-start;
     gap: var(--s8);
-    padding: 0.5625rem var(--s16) 0.5625rem var(--s12);
+    padding: 0.5625rem var(--s16);
     border-radius: var(--radius-control);
     font-size: var(--font-size-body);
     font-weight: 400;
@@ -541,11 +541,6 @@
   }
 
   @media (max-width: 900px) {
-    #config {
-      width: calc(100vw - 1.25rem);
-      height: calc(100dvh - 1.25rem);
-      max-height: calc(100dvh - 1.25rem);
-    }
     #config-form {
       grid-template-columns: 13rem minmax(0, 1fr);
     }
@@ -562,16 +557,6 @@
   }
 
   @media (max-width: 840px) {
-    #config {
-      width: 100vw;
-      max-width: none;
-      height: 100dvh;
-      max-height: 100dvh;
-      margin: 0;
-      border: 0;
-      border-radius: 0;
-      background: var(--agnes-bg-page);
-    }
     #config-form {
       grid-template-columns: 1fr;
       grid-template-rows: auto minmax(0, 1fr);
@@ -601,7 +586,7 @@
     .settings-nav-item {
       min-height: 2.25rem;
       width: auto;
-      padding: var(--s8) 0.625rem;
+      padding: var(--s8) var(--s16);
     }
     .settings-content {
       overflow-y: auto;

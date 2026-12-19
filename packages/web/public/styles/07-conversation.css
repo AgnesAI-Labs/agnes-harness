@@ -16,19 +16,20 @@
    overflow: hidden），鼠标停在留白上时找不到可滚动祖先，滚轮会毫无反应。 */
   #transcript-content {
     margin-inline: auto;
-    padding: var(--s16) var(--s32) 3rem;
-    width: min(100%, var(--chat-content-width));
+    padding: var(--s28) 0 var(--s28);
+    width: min(calc(100% - 2rem), var(--chat-content-width));
   }
   #empty-state {
     position: absolute;
     inset: 0;
     width: min(100%, var(--composer-card-max-width));
+    max-width: var(--chat-content-width);
     margin: 0 auto;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: 0 var(--s32) var(--s32);
+    padding: 0 var(--s16) 2.75rem;
     text-align: center;
     /* hidden → 显示（新建草稿进入空态）时淡入，压平布局切换的生硬感。 */
     transition: opacity var(--transition);

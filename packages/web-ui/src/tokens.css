@@ -12,6 +12,9 @@
      @layer skin overrides always take precedence without !important.
      ═══════════════════════════════════════════════════════════════════════ */
   :root {
+    /* Shared dialog chrome for native settings and React dialogs. */
+    --agh-dialog-inset: var(--s20, 20px);
+    --settings-gutter: var(--agh-dialog-inset);
     /* Optical macOS Sequoia scales & silky micro-transitions */
     --switch-width: 2.125rem;
     --switch-height: 1.25rem;
@@ -126,7 +129,6 @@
     /* Restrained elevation & neutral focus halos */
     --agnes-card-highlight: inset 0 0.5px 0 rgb(255 255 255 / 95%);
     --agnes-empty-glow: none;
-    --shadow-sheet: 0 1px 2px rgb(0 0 0 / 3%), 0 6px 20px rgb(0 0 0 / 3.5%);
     --shadow-card: 0 0.5px 1px rgb(0 0 0 / 3%), 0 1px 3px rgb(0 0 0 / 2.5%);
     --shadow-card-hover: 0 1px 3px rgb(0 0 0 / 5%), 0 6px 16px rgb(0 0 0 / 4.5%);
     --shadow-raised: 0 0 0 0.5px rgb(0 0 0 / 7%), 0 1px 2px rgb(0 0 0 / 6%);
@@ -260,7 +262,6 @@
     /* Specular top rims & calm obsidian depth */
     --agnes-card-highlight: inset 0 0.5px 0 rgb(255 255 255 / 7%);
     --agnes-empty-glow: radial-gradient(ellipse 68% 52% at 50% 0%, rgb(196 205 209 / 5%), transparent 70%);
-    --shadow-sheet: inset 0 0.5px 0 rgb(255 255 255 / 9%), 0 2px 12px rgb(0 0 0 / 36%);
     --shadow-card: inset 0 0.5px 0 rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 28%);
     --shadow-card-hover: inset 0 0.5px 0 rgb(255 255 255 / 10%), 0 4px 14px rgb(0 0 0 / 38%);
     --shadow-raised: inset 0 0.5px 0 rgb(255 255 255 / 9%), 0 1px 2px rgb(0 0 0 / 34%);

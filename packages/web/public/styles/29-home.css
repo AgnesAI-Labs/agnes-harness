@@ -16,8 +16,8 @@
     height: 1.875rem;
     min-height: 1.875rem;
     justify-content: flex-start;
-    gap: 0.5625rem;
-    padding: 0 0.625rem 0 0.75rem;
+    gap: var(--s12);
+    padding: 0 var(--s12);
     border-color: transparent;
     border-radius: var(--radius-sm);
     color: var(--agnes-text-secondary);
@@ -146,12 +146,12 @@
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
-    max-width: 60rem;
+    max-width: var(--chat-content-width);
     margin: 0 auto;
     padding: 2.25rem var(--s24) var(--s48);
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 1.75rem;
+    gap: var(--s28);
     animation: home-page-enter 260ms var(--ease-fluid-out);
   }
   @keyframes home-page-enter {
@@ -256,7 +256,7 @@
     max-width: 100%;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 1.75rem;
+    gap: var(--s28);
   }
   .refinement-settings {
     display: grid;
