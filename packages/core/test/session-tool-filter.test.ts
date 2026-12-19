@@ -226,7 +226,7 @@ describe('session tool filter: a live session', () => {
           const item = sent.find((t) => t.name === name)
           expect(item).toBeDefined()
           expect(item?.description !== name).toBe(enabled)
-          expect(item?.description.includes('one small labeled grid')).toBe(dv && name === 'read')
+          expect(item?.description.includes('one compact JPEG labeled grid')).toBe(dv && name === 'read')
           expect(item?.parameters).toEqual(
             JSON.parse(JSON.stringify(s.currentTools().resolve(name)?.parameters)),
           )

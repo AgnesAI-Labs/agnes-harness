@@ -51,6 +51,44 @@ export function onlyNativeReadImages(surface: readonly SurfaceNode[]) {
   return nativeReads(imageResults(surface))
 }
 
+const MAX_NATIVE_READ_EPOCH_BYTES = 5 * 1024 * 1024
+
+function nativeReadBytes(node: SurfaceNode): number {
+  const { artifactRefs } = node.event.data as { artifactRefs?: { size: number }[] }
+  if (!Array.isArray(artifactRefs)) return 0
+  return artifactRefs.reduce(
+    (sum, ref) => sum + (Number.isSafeInteger(ref?.size) && ref.size > 0 ? ref.size : 0),
+    0,
+  )
+}
+
+// Rebuild from ledger sizes so retries agree, without reading old artifacts.
+// On byte pressure leave headroom for another read instead of sliding on every step.
+function nativeReadEpoch(reads: readonly SurfaceNode[], width: number) {
+  const overlap = width === NATIVE_READ_WINDOW ? 2 : 1
+  const epoch: SurfaceNode[] = []
+  let bytes = 0
+  for (const node of reads) {
+    const next = nativeReadBytes(node)
+    const full = epoch.length >= width
+    if (full || (epoch.length > 0 && bytes + next > MAX_NATIVE_READ_EPOCH_BYTES)) {
+      const limit = full ? MAX_NATIVE_READ_EPOCH_BYTES : Math.floor(MAX_NATIVE_READ_EPOCH_BYTES * 0.7)
+      const tail = epoch.slice(-overlap)
+      epoch.length = 0
+      bytes = 0
+      for (const previous of tail.reverse()) {
+        const size = nativeReadBytes(previous)
+        if (bytes + size + next > limit) break
+        epoch.unshift(previous)
+        bytes += size
+      }
+    }
+    epoch.push(node)
+    bytes += next
+  }
+  return new Set(epoch)
+}
+
 /** A fresh upload or explicit reload must not be crowded out by older tool screenshots. */
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
@@ -74,9 +112,7 @@ export function inlineImageMediaSurface(
   // and legacy inline blocks retain their original selection and trust boundaries.
   const width = Math.min(NATIVE_READ_WINDOW, readBatchSize)
   const reads = width > 1 && nativeReads(imageNodes) ? imageNodes.filter((n) => n.seq >= newestUpload) : []
-  const stride = Math.max(1, width - (width === NATIVE_READ_WINDOW ? 2 : 1))
-  const start = reads.length > width ? Math.ceil((reads.length - width) / stride) * stride : 0
-  const retained = new Set(reads.slice(start))
+  const retained = nativeReadEpoch(reads, width)
   return surface
     .filter((n) => {
       if (!imageSet.has(n)) return true

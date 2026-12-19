@@ -212,6 +212,44 @@ describe('request media surface adapter', () => {
     expect(inlineImageMediaSurface(mixed, undefined, 8)).toEqual(inlineImageMediaSurface(mixed))
   })
 
+  it('packs contiguous native read epochs by both image count and recorded bytes', () => {
+    const mib = 1024 * 1024
+    const large = Math.round(1.8 * mib)
+    const small = 300 * 1024
+    const image = ref(png())
+    const windows = (sizes: (number | number[])[], width = 8) => {
+      const reads = sizes.map((size, i) => {
+        const refs = [size].flat().map((bytes) => ({ size: bytes }))
+        const read = node(i + 1, [image], 'tool:read')
+        Object.assign(read.event.data as object, { artifactRefs: refs })
+        return read
+      })
+      return reads.map((_, i) => {
+        const history = reads.slice(0, i + 1)
+        const selected = inlineImageMediaSurface(history, undefined, width)
+        expect(inlineImageMediaSurface(history, undefined, width)).toEqual(selected)
+        const ids = selected.map((n) => n.seq - 1000)
+        const total = ids.flatMap((id) => sizes[id - 1] ?? 0).reduce((sum, size) => sum + size, 0)
+        expect(total).toBeLessThanOrEqual(5 * mib)
+        return ids
+      })
+    }
+    expect(windows(Array(10).fill(small))).toEqual([
+      ...Array.from({ length: 8 }, (_, i) => Array.from({ length: i + 1 }, (_, n) => n + 1)),
+      [7, 8, 9],
+      [7, 8, 9, 10],
+    ])
+    expect(windows(Array(6).fill(large))).toEqual([[1], [1, 2], [3], [3, 4], [5], [5, 6]])
+    expect(windows([large, large, Math.round(0.7 * mib), large]).at(-1)).toEqual([3, 4])
+    expect(windows([large, 4 * mib]).at(-1)).toEqual([2])
+    expect(windows([[2 * mib, 2 * mib], mib, 3 * mib])).toEqual([[1], [1, 2], [3]])
+    expect(windows([2 * mib, mib, 2.5 * mib]).at(-1)).toEqual([2, 3])
+    expect(windows([2 * mib, mib, 2.5 * mib + 1]).at(-1)).toEqual([3])
+    expect(windows([2 * mib, mib, 3 * mib], 2).at(-1)).toEqual([2, 3])
+    expect(windows([...Array(6).fill(small), mib, 2 * mib, mib]).at(-1)).toEqual([7, 8, 9])
+    expect(windows([large, large], 1)).toEqual([[1], [2]])
+  })
+
   it('accepts 100, 101 and 150 historical screenshots and lists only the node window', async () => {
     const bytes = png()
     const surface = Array.from({ length: 150 }, (_, index) => node(index + 1, [ref(bytes)]))

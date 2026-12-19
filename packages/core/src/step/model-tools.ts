@@ -104,7 +104,7 @@ export function directShellView(
       job_kill: 'Stop an owned job by jobId. A persistent command closes its shell.',
     }
     if (presetName === 'minimal-code-dv')
-      brief.read += ' To compare images or crops, prefer one small labeled grid.'
+      brief.read += ' To compare images or crops, prefer one compact JPEG labeled grid.'
     const byName = new Map(snapshot.byName)
     const defs = Object.freeze(
       snapshot.defs.map((original) => {
