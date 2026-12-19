@@ -1,0 +1,108 @@
+@layer app {
+  /* Settings dialog appearance. Keep the shared 20/16/8/2px spacing contract and
+     the existing hidden panels, scrolling, focus handling and navigation actions. */
+  #config:has(.settings-shell) {
+    border: 0;
+    border-radius: var(--s24);
+    background: var(--agnes-bg-page);
+  }
+  #config-form.settings-shell {
+    grid-template-columns: 11.25rem minmax(0, 1fr);
+  }
+  #config #config-form.settings-shell .settings-rail {
+    padding: var(--agh-dialog-inset) var(--s16) var(--s16);
+    background: var(--agnes-bg-dialog-rail, var(--agnes-bg-app-sidebar));
+    border-inline-end: 0;
+  }
+  #config .settings-shell .settings-rail::before {
+    content: none;
+    display: none;
+  }
+  #config .settings-shell .settings-rail-heading {
+    padding-inline: var(--s16) 0;
+  }
+  #config .settings-shell .settings-rail-title {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    line-height: 1.5;
+    letter-spacing: 0;
+  }
+  #config .settings-shell .settings-nav-group {
+    flex: 0 0 auto;
+    gap: var(--s2);
+  }
+  #config .settings-shell #settings-advanced {
+    margin-block-start: 0;
+    padding-block-start: 0;
+  }
+  #config .settings-shell .settings-nav-item {
+    height: 2.25rem;
+    min-height: 2.25rem;
+    justify-content: flex-start;
+    gap: var(--s8);
+    padding-inline: var(--s16);
+    border: 0;
+    border-radius: var(--s8);
+    background: transparent;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-body);
+    font-weight: 400;
+    box-shadow: none;
+    text-align: start;
+  }
+  #config .settings-shell .settings-nav-item > .icon {
+    display: none;
+  }
+  #config .settings-shell .settings-nav-item:hover:not(:disabled):not([aria-current="page"]) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
+    box-shadow: none;
+  }
+  #config .settings-shell .settings-nav-item[aria-current="page"],
+  #config .settings-shell .settings-nav-item[aria-current="page"]:hover:not(:disabled) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-segment-track);
+    font-weight: 600;
+    box-shadow: none;
+  }
+  #config .settings-shell .settings-nav-item[aria-current="page"]::before {
+    content: none;
+  }
+  #config .settings-shell .settings-nav-item[aria-current="page"] .icon {
+    color: currentColor;
+  }
+  #config .settings-shell .settings-nav-item:focus-visible {
+    outline: var(--focus-outline);
+    outline-offset: calc(-1 * var(--s2));
+  }
+  #config .settings-shell .settings-nav-item:disabled {
+    background: transparent;
+  }
+  #config .settings-shell :is(.config-card, .agnes-settings-card, .agnes-settings-list, .agnes-settings-group) {
+    border-color: var(--agnes-line-subtle);
+    border-radius: var(--s12);
+    background: transparent;
+    box-shadow: none;
+  }
+  #config .settings-shell #config-close {
+    color: var(--agnes-icon-secondary);
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  :root:not(.dark) #config .settings-shell .settings-nav-item:not([aria-current="page"]):not(:disabled):not(:hover) {
+    color: var(--agnes-text-sidebar);
+  }
+  .dark #config #config-form.settings-shell .settings-rail {
+    background: var(--agnes-bg-app-sidebar);
+  }
+  @media (max-width: 767px) {
+    #config-form.settings-shell {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    #config .settings-shell .settings-nav-item {
+      height: auto;
+      min-height: 2.25rem;
+    }
+  }
+}
