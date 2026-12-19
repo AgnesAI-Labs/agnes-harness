@@ -156,6 +156,7 @@ import { mergeContributions, type PromptSection } from '../request/contribute.js
 import type { ContractRef, DeriveOutput, RequestHeaderData } from '../request/derive.js'
 import { sanitize, UNTRUSTED_RULE_SECTION } from '../request/derive.js'
 import { createEnvelopeCache, type EnvelopeCache } from '../request/envelope-cache.js'
+import { turnNonce } from '../request/envelope.js'
 import { type EnvelopeEpochs, nonceFor, recordHeader } from '../request/envelope-epochs.js'
 import type { RequestBody as MintedRequestBody } from '../request/mint.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from '../request/system-prompt.js'
@@ -1680,7 +1681,7 @@ export class SessionImpl {
   freshTurn(ordinal = 0, asOf: Seq = this.lastSeq): TurnMemory {
     return {
       snapshot: roleToolSnapshot(this.currentTools().snapshot(asOf), this.availableRoles, this),
-      nonce: this.d.ids.nonce(),
+      nonce: turnNonce(this.preset.tools.evalTweaks, () => this.d.ids.nonce()),
       lastHeader: null,
       lastHeaderSeq: null,
       ordinal,

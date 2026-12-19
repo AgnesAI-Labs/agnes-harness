@@ -44,6 +44,12 @@ describe('merged preset production validation', () => {
       resolve({ name: 'custom', tools: { eval_tweaks: ['closed-book', 'one-shot-images'] } }).view.tools
         .evalTweaks,
     ).toEqual(['closed-book', 'one-shot-images'])
+    expect(
+      resolve({
+        name: 'custom',
+        tools: { eval_tweaks: ['leave-background-running', 'no-untrusted-envelope'] },
+      }).view.tools.evalTweaks,
+    ).toEqual(['leave-background-running', 'no-untrusted-envelope'])
     expect(() => resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harnes'] } })).toThrow(
       /E_PRESET_UNSUPPORTED/,
     )

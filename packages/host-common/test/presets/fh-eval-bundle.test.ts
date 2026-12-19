@@ -54,6 +54,24 @@ describe('fh-eval bundle: fh-mh', () => {
       }).toEqual(from)
     }
   })
+  // Second leaderboard preset: the ten tools and no subagents of fh-std-t, the switches of fh-std-f,
+  // and three more (one line per job in job_list, no end-of-run note with background work left
+  // running, no envelope around tool output).
+  it('fh-std-g is fh-std-t with the switches of fh-std-f and three more, nothing else', () => {
+    const lean = resolvePreset('fh-std-t', { standard, ...presets }).view
+    const from = resolvePreset('fh-std-f', { standard, ...presets }).view
+    const { view } = resolvePreset('fh-std-g', { standard, ...presets })
+    expect(view.tools.evalTweaks).toEqual([
+      ...from.tools.evalTweaks,
+      'compact-job-list',
+      'leave-background-running',
+      'no-untrusted-envelope',
+    ])
+    expect(view.tools.allow).toHaveLength(10)
+    expect({ ...view, name: lean.name, tools: { ...view.tools, evalTweaks: lean.tools.evalTweaks } }).toEqual(
+      lean,
+    )
+  })
   it('the thinking-level arms are fh-mh-t with one level changed and nothing else', () => {
     const base = resolvePreset('fh-mh-t', { standard, ...presets }).view
     expect(base.model.thinking.primary).toBe('max')

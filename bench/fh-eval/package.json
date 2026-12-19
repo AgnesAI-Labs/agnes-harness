@@ -285,6 +285,34 @@
               ]
             }
           },
+          "fh-std-g": {
+            "name": "fh-std-g",
+            "extends": "fh-std",
+            "tools": {
+              "allow": [
+                "shell",
+                "read",
+                "write",
+                "edit",
+                "grep",
+                "find",
+                "ls",
+                "job_output",
+                "job_list",
+                "job_kill"
+              ],
+              "eval_tweaks": [
+                "closed-book",
+                "one-shot-images",
+                "compact-job-list",
+                "leave-background-running",
+                "no-untrusted-envelope"
+              ]
+            },
+            "subagent": {
+              "max_depth": 0
+            }
+          },
           "fh-mh-t-f": {
             "name": "fh-mh-t-f",
             "extends": "fh-mh-t",

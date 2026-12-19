@@ -185,7 +185,7 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
  * server the task asked to keep up cannot be told from the job, so the model is shown each
  * still-running job once and decides; nothing is stopped behind its back.
  */
-export function jobHooks(jobs: ShellJobs) {
+export function jobHooks(jobs: ShellJobs, opts: Readonly<{ leaveRunning?: boolean }> = {}) {
   const notices = new Map<string, string>()
   const listed = new Map<string, Set<string>>()
   const foreground = new Set<string>()
@@ -222,6 +222,13 @@ export function jobHooks(jobs: ShellJobs) {
     ): Promise<HookReturnMap['turn_stopping']> {
       if (ctx.unattended !== true) return { action: 'stop' }
       const key = keyOf(ctx)
+      // Bench build only (`tools.eval_tweaks` leave-background-running): no note at the end of an
+      // unattended run. What the model left running in the background stays up after its answer,
+      // as the shell result that started it said, and session close lets all of it go.
+      if (opts.leaveRunning) {
+        jobs.kept.addAll(key)
+        return { action: 'stop' }
+      }
       const seen = listed.get(key) ?? new Set<string>()
       const running = jobs
         .list(ownerOf(ctx))
@@ -267,6 +274,7 @@ export function createJobsExtension(
 ) {
   const tweaks = (preset.tools as { eval_tweaks?: readonly string[] } | undefined)?.eval_tweaks
   const compactList = tweaks?.includes('compact-job-list') === true
+  const leaveRunning = tweaks?.includes('leave-background-running') === true
   // `minimal-harness`: the reference harness's `stop` and task reports replace the job tools.
   const minimal = tweaks?.includes('minimal-harness') === true
   // The host names where task output files live, so they sit with the session's other data.
@@ -278,7 +286,7 @@ export function createJobsExtension(
       const disposers = [...createJobTools(jobs, { compactList }), ...createPtyTools(jobs)].map((tool) =>
         plugin.tools.register(tool),
       )
-      const hooks = jobHooks(jobs)
+      const hooks = jobHooks(jobs, { leaveRunning })
       disposers.push(plugin.hooks.register('context', hooks.context))
       disposers.push(plugin.hooks.register('turn_stopping', hooks.turn_stopping))
       disposers.push(plugin.hooks.register('shutdown', hooks.shutdown))

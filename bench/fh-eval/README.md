@@ -40,6 +40,15 @@ the bench branch only and is not part of a release.
   again. By default the latest image stays until the next one arrives, and everything sent since
   then is billed as new input at that moment.
 - `fh-mh-t-f`: `fh-mh-t` with the same two switches.
+- `fh-std-g`: `fh-std-f` with less carried in every request. It offers the ten tools of `fh-std-t`
+  (shell, read, write, edit, grep, find, ls, job_output, job_list, job_kill) and no subagents, and
+  adds three switches. `compact-job-list`: `job_list` answers one line per job. `leave-background-running`:
+  an unattended turn ends without the note about work still running, and closing the session lets go
+  of everything still running instead of stopping it, a process taken out of the shell's job table
+  with `disown` included; the shell result that started a background process already says it keeps
+  running and how to stop it. `no-untrusted-envelope`: tool output is scrubbed as before but sent
+  without the `<untrusted id=...>` delimiters, which were about 70 tokens on every result. The system
+  prompt text is unchanged.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

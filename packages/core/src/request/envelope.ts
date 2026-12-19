@@ -142,10 +142,30 @@ export function wrapNoteData(nonce: string, text: string, block: number): string
   return envelope(nonce, `n${sha256Hex(sanitize(text)).slice(0, 16)}`, text, block)
 }
 
+/**
+ * Bench build only (`tools.eval_tweaks` no-untrusted-envelope). A turn nonce that starts with this
+ * prefix sends untrusted text scrubbed but without delimiters: the two delimiters and their ids are
+ * about 70 tokens on every tool result, new input once and carried by every later request. The
+ * choice rides on the nonce because the nonce already reaches every place that renders an envelope
+ * and is restored with the turn, so each rendering of a session agrees. A minted nonce starts with
+ * these eight digits once in 2^32 draws, and such a turn would only lose its delimiters; the scrub,
+ * which is what stops a payload writing harness framing, still runs.
+ */
+export const BARE_NONCE_PREFIX = 'ba0eba0e'
+
+/** The nonce a new turn takes: the minted one, under the bare prefix when the preset has the switch. */
+export function turnNonce(evalTweaks: readonly string[], mint: () => string): string {
+  const nonce = mint()
+  return evalTweaks.includes('no-untrusted-envelope')
+    ? BARE_NONCE_PREFIX + nonce.slice(BARE_NONCE_PREFIX.length)
+    : nonce
+}
+
 function envelope(nonce: string, region: string, text: string, block: number): string {
   assertNonce(nonce)
   const id = `${nonce}-${region}-${block}`
   const body = sanitize(text)
+  if (nonce.startsWith(BARE_NONCE_PREFIX)) return body
   return `<untrusted id="${id}" bytes="${utf8(body).length}">${body}</untrusted id="${id}">`
 }
 

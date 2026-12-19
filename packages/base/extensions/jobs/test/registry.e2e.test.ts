@@ -5,11 +5,13 @@ import { join } from 'node:path'
 import { testFsPolicy } from '@agnes/core/testkit'
 import { openLocalProcess } from '@agnes/host-infrastructure/adapters/process'
 import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
+import type { ExtensionAPI } from '@agnes/extension-api/host'
+import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import { validateMethod } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createShellTool } from '../../tools-core/src/tools/shell.js'
-import { createJobTools, jobHooks } from '../src/index.js'
+import { createJobsExtension, createJobTools, jobHooks } from '../src/index.js'
 import { legacyProcess } from '../src/legacy-process.js'
 import { createPtyTools } from '../src/pty-tools.js'
 import { ShellJobs } from '../src/registry.js'
@@ -331,6 +333,134 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       // Well past the Host letting go of its pipes, the writer has not died of a closed one.
       await new Promise((done) => setTimeout(done, 1500))
       expect([alive(pid('a.pid')), alive(pid('b.pid'))]).toEqual([true, true])
+    } finally {
+      for (const value of pids)
+        try {
+          process.kill(value, 'SIGKILL')
+        } catch {
+          /* already gone */
+        }
+      await jobs.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  // FrontierHarness bench build (`tools.eval_tweaks` leave-background-running). The note above made
+  // the model spend several requests on a server it had started on purpose, and a server started with
+  // `nohup ... & disown` is not in the shell's job table, so it was never listed and closing the
+  // session stopped it with the session shell. With the switch an unattended turn ends without the
+  // note, and closing the session lets go of everything still running.
+  it('ends an unattended turn without the note and leaves background work running, disowned or not, when the bench switch is on', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('leave')
+    ctx.sandbox.openProcess = (request) => openLocalProcess({ ...request, cwd: request.cwd ?? ctx.cwd })
+    const dir = mkdtempSync(join(tmpdir(), 'agh-leave-'))
+    const shell = createShellTool(jobs)
+    const hooks = jobHooks(jobs, { leaveRunning: true })
+    const hook = { session: ctx.session, signal: new AbortController().signal, unattended: true }
+    const pid = (name: string) => Number(readFileSync(join(dir, name), 'utf8'))
+    const alive = (value: number) => {
+      try {
+        process.kill(value, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const pids: number[] = []
+    try {
+      await shell.execute({ command: `nohup sleep 300 >/dev/null 2>&1 & echo $! > ${dir}/a.pid` }, ctx)
+      Object.assign(ctx.session, { toolUseId: 'b' })
+      await shell.execute(
+        { command: `nohup sleep 301 >/dev/null 2>&1 & echo $! > ${dir}/b.pid; disown` },
+        ctx,
+      )
+      await vi.waitFor(() => expect(pid('a.pid') && pid('b.pid')).toBeGreaterThan(0))
+      pids.push(pid('a.pid'), pid('b.pid'))
+      const stopping = { turn: 1, step: 2, proposedReason: 'completed' as const }
+      expect(await hooks.turn_stopping(stopping, hook as never)).toEqual({ action: 'stop' })
+      await hooks.shutdown({ reason: 'close' } as never, hook as never)
+      expect(jobs.list(ctx)).toEqual([])
+      // Well past the Host letting go of its pipes and of the session shell.
+      await new Promise((done) => setTimeout(done, 1500))
+      expect([alive(pid('a.pid')), alive(pid('b.pid'))]).toEqual([true, true])
+    } finally {
+      for (const value of pids)
+        try {
+          process.kill(value, 'SIGKILL')
+        } catch {
+          /* already gone */
+        }
+      await jobs.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  it('takes the leave-background-running switch from the preset when the extension registers its hooks', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('leave-wired')
+    ctx.sandbox.openProcess = (request) => openLocalProcess({ ...request, cwd: request.cwd ?? ctx.cwd })
+    const dir = mkdtempSync(join(tmpdir(), 'agh-leave-wired-'))
+    const shell = createShellTool(jobs)
+    const hook = { session: ctx.session, signal: new AbortController().signal, unattended: true }
+    const stopping = { turn: 1, step: 2, proposedReason: 'completed' as const }
+    // The hook the extension registers for a preset, called the way the Host calls it.
+    const stops = async (preset: Record<string, unknown>) => {
+      const registered = new Map<string, (payload: unknown, ctx: unknown) => Promise<unknown>>()
+      const api = {
+        registerHook: (name: string, fn: (payload: unknown, ctx: unknown) => Promise<unknown>) => {
+          registered.set(name, fn)
+          return () => {}
+        },
+        registerTool: () => () => {},
+      } as unknown as ExtensionAPI
+      await extensionFactoryOf(createJobsExtension(jobs, preset))(api)
+      return registered.get('turn_stopping')?.(stopping, hook)
+    }
+    let pid = 0
+    try {
+      await shell.execute({ command: `nohup sleep 300 >/dev/null 2>&1 & echo $! > ${dir}/a.pid` }, ctx)
+      await vi.waitFor(() => {
+        pid = Number(readFileSync(join(dir, 'a.pid'), 'utf8'))
+        expect(pid).toBeGreaterThan(0)
+      })
+      expect(await stops({ tools: { eval_tweaks: ['leave-background-running'] } })).toEqual({ action: 'stop' })
+      expect(await stops({ tools: { eval_tweaks: ['compact-job-list'] } })).toMatchObject({ action: 'continue' })
+    } finally {
+      if (pid)
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch {
+          /* already gone */
+        }
+      await jobs.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  it('still stops background work when an attended session closes, with the bench switch on', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('leave-attended')
+    ctx.sandbox.openProcess = (request) => openLocalProcess({ ...request, cwd: request.cwd ?? ctx.cwd })
+    const dir = mkdtempSync(join(tmpdir(), 'agh-leave-attended-'))
+    const shell = createShellTool(jobs)
+    const hooks = jobHooks(jobs, { leaveRunning: true })
+    const hook = { session: ctx.session, signal: new AbortController().signal, unattended: false }
+    const pid = (name: string) => Number(readFileSync(join(dir, name), 'utf8'))
+    const alive = (value: number) => {
+      try {
+        process.kill(value, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const pids: number[] = []
+    try {
+      await shell.execute({ command: `nohup sleep 300 >/dev/null 2>&1 & echo $! > ${dir}/a.pid` }, ctx)
+      await vi.waitFor(() => expect(pid('a.pid')).toBeGreaterThan(0))
+      pids.push(pid('a.pid'))
+      const stopping = { turn: 1, step: 2, proposedReason: 'completed' as const }
+      expect(await hooks.turn_stopping(stopping, hook as never)).toEqual({ action: 'stop' })
+      await hooks.shutdown({ reason: 'close' } as never, hook as never)
+      await vi.waitFor(() => expect(alive(pid('a.pid'))).toBe(false))
     } finally {
       for (const value of pids)
         try {

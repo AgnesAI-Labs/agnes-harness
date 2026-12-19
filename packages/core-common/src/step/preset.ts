@@ -16,6 +16,8 @@ export type EvalTweak =
   | 'minimal-harness-limits'
   | 'closed-book'
   | 'one-shot-images'
+  | 'leave-background-running'
+  | 'no-untrusted-envelope'
 
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is
