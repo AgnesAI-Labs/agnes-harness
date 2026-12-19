@@ -1,4 +1,4 @@
-import { availableParallelism, totalmem } from 'node:os'
+import { cpus, totalmem } from 'node:os'
 import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
@@ -304,8 +304,11 @@ export function jobHooks(
   }
 }
 
-/** What `free` and `nproc` print inside a container: the host's memory and CPUs. */
-const hostFigures = () => ({ memoryBytes: totalmem(), cpus: availableParallelism() })
+/**
+ * What `free` and `nproc` print inside a container: the host's memory and CPUs. Not
+ * `availableParallelism()`, which already follows the container's CPU quota.
+ */
+const hostFigures = () => ({ memoryBytes: totalmem(), cpus: cpus().length })
 
 export function createJobsExtension(
   jobs: ShellJobs,

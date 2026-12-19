@@ -111,11 +111,16 @@ export function containerLimitsLine(
     : `Container limits (cgroup): memory ${gb(memory.limitBytes)}, ${cpuCount(memory.cpus)}. free and nproc report the host (${gb(host.memoryBytes)}, ${cpuCount(host.cpus)}), not these limits.`
 }
 
-/** A result with the given lines after it, as one more text block the output guards never see. */
+/**
+ * A result with the given lines after it, as one more text block the output guards never see. A
+ * tool result's blocks reach the model joined end to end, so the block begins with a line break.
+ */
 export function withOomLines<T extends { content: ReadonlyArray<unknown> }>(
   result: T,
   lines: ReadonlyArray<string | undefined>,
 ): T {
   const text = lines.filter((line): line is string => !!line).join('\n')
-  return text ? { ...result, content: [...result.content, { type: 'text' as const, text }] } : result
+  return text
+    ? { ...result, content: [...result.content, { type: 'text' as const, text: `\n${text}` }] }
+    : result
 }

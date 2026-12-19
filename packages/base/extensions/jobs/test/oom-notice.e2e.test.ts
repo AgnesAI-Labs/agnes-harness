@@ -109,7 +109,7 @@ describe.skipIf(process.platform === 'win32')('oom notice with real commands', (
         ),
       )
       expect(note).toBe(
-        `[container memory limit reached: the kernel killed 1 process in this container 0s after this command started. ${LIMIT}`,
+        `\n[container memory limit reached: the kernel killed 1 process in this container 0s after this command started. ${LIMIT}`,
       )
       expect(texts(r)).toHaveLength(2)
       expect(r.details).toMatchObject({ status: 'running' })
@@ -143,7 +143,7 @@ describe.skipIf(process.platform === 'win32')('oom notice with real commands', (
       expect(text).toContain('[exit 7]')
       expect(text).not.toContain('background job')
       expect(note).toBe(
-        `[container memory limit reached: the kernel killed 2 processes in this container 0s after this command started. ${LIMIT}`,
+        `\n[container memory limit reached: the kernel killed 2 processes in this container 0s after this command started. ${LIMIT}`,
       )
       expect(r.isError).toBe(true)
       // Told once: the next result carries nothing more.
@@ -160,7 +160,7 @@ describe.skipIf(process.platform === 'win32')('oom notice with real commands', (
       const r = await run({ command: 'echo hi' })
       expect(texts(r)[0]).toContain('hi')
       expect(texts(r)[1]).toMatch(
-        /^\[container memory limit reached: the kernel killed 1 process in this container within the last \d+s \(1 so far\)\. /,
+        /^\n\[container memory limit reached: the kernel killed 1 process in this container within the last \d+s \(1 so far\)\. /,
       )
     } finally {
       await jobs.dispose()
@@ -215,7 +215,7 @@ describe.skipIf(process.platform === 'win32')('oom notice on the job tools', () 
       expect(Date.now() - at).toBeLessThan(3000)
       const all = texts(r)
       expect(all.at(-1)).toMatch(
-        /^\[container memory limit reached: the kernel killed 1 process in this container within the last \d+s \(1 so far\)\. /,
+        /^\n\[container memory limit reached: the kernel killed 1 process in this container within the last \d+s \(1 so far\)\. /,
       )
       expect(all[0]).toContain('running for')
       // Told once; a later read of the same job waits as usual and carries nothing.

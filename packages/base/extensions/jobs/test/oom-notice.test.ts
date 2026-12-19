@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ContainerMemory } from '../src/container-memory.js'
-import { containerLimitsLine, createOomNotice } from '../src/oom-notice.js'
+import { containerLimitsLine, createOomNotice, withOomLines } from '../src/oom-notice.js'
 import { oneShotScript, PersistentShell } from '../src/persistent-shell.js'
 
 // Bench build only (`tools.eval_tweaks` oom-notice, container-limits): what the model is told when
@@ -217,5 +217,24 @@ describe('protect-harness prelude in the shell scripts', () => {
       .catch(() => {})
     await sleep(5)
     expect(bare[0]?.startsWith('exec 8>&1 9>&2\n')).toBe(true)
+  })
+})
+
+describe('withOomLines', () => {
+  const joined = (result: { content: ReadonlyArray<unknown> }) =>
+    result.content.map((block) => (block as { text: string }).text).join('')
+
+  it('starts the lines on a line of their own: a tool result reaches the model with its blocks joined end to end', () => {
+    const result = { content: [{ type: 'text' as const, text: 'out\n\n[exit 0]' }], details: { exitCode: 0 } }
+    const out = withOomLines(result, ['[first]', undefined, '[second]'])
+    expect(joined(out)).toBe('out\n\n[exit 0]\n[first]\n[second]')
+    expect(out.content[0]).toBe(result.content[0])
+    expect(out.details).toBe(result.details)
+  })
+
+  it('returns the result itself when there is no line to add', () => {
+    const result = { content: [{ type: 'text' as const, text: 'out' }] }
+    expect(withOomLines(result, [undefined])).toBe(result)
+    expect(withOomLines(result, [])).toBe(result)
   })
 })
