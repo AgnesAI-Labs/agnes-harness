@@ -346,7 +346,7 @@ const SidebarBuiltin = forwardRef<
         <IconButton
           id="sidebar-close"
           className="sidebar-close"
-          name="panel-left"
+          name="nav-panel"
           label={t('sidebar.closeNav')}
         />
       </div>
@@ -361,7 +361,7 @@ const SidebarBuiltin = forwardRef<
             disabled={current.newDisabled}
             onClick={() => actions.newSession()}
           >
-            <Icon name="plus" />
+            <Icon name="nav-new-chat" />
             <span>{t('sidebar.newSession')}</span>
             <Kbd aria-hidden="true" keys={newSessionShortcutKeys(globalThis.navigator?.platform ?? '')} />
           </Button>

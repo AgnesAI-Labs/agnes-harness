@@ -1,0 +1,181 @@
+@layer app {
+  /* Expanded desktop sidebar: the 288px design uses 16px gutters and 28px rows with 2px gaps.
+     Keep the existing DOM, controls, state selectors and compact/drawer layouts. */
+  @media (min-width: 901px) {
+    body:not(.sidebar-collapsed) .sidebar {
+      position: relative;
+      --sidebar-row-height: 1.75rem;
+      --sidebar-icon-size: 1.25rem;
+      --agnes-action-soft-bg: var(--agnes-bg-selected);
+      --agnes-action-soft-text: var(--agnes-text-primary);
+      padding: var(--s20) var(--s16);
+    }
+    body:not(.sidebar-collapsed) .sidebar-head {
+      min-height: 1.25rem;
+      height: 1.25rem;
+      margin-bottom: var(--s20);
+      padding-inline-end: calc(var(--sidebar-icon-size) * 2 + var(--s12) * 2);
+    }
+    body:not(.sidebar-collapsed) .sidebar .brand-lockup {
+      position: relative;
+      gap: var(--s12);
+      overflow: visible;
+    }
+    body:not(.sidebar-collapsed) .sidebar .brand-lockup::before {
+      content: "";
+      position: absolute;
+      inset-inline-start: 0;
+      top: 0;
+      width: 1.25rem;
+      height: 1.25rem;
+      border-radius: 0.375rem;
+      background: var(--agnes-brand-mark);
+    }
+    body:not(.sidebar-collapsed) .sidebar-head .brand-mark-image {
+      width: 1.25rem;
+      height: 1.25rem;
+      translate: none;
+      background: white;
+      mask-size: 80%;
+      -webkit-mask-size: 80%;
+    }
+    body:not(.sidebar-collapsed) .sidebar .brand-wordmark-text {
+      font-size: 0.875rem;
+      line-height: 1.25rem;
+      font-weight: 600;
+    }
+    body:not(.sidebar-collapsed) .sidebar .sidebar-close,
+    body:not(.sidebar-collapsed) .sidebar-search #session-search {
+      position: absolute;
+      top: var(--s20);
+      width: 1.25rem;
+      min-width: 1.25rem;
+      height: 1.25rem;
+      min-height: 1.25rem;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 0;
+      color: var(--agnes-icon-secondary);
+      background: transparent;
+      box-shadow: none;
+    }
+    body:not(.sidebar-collapsed) .sidebar .sidebar-close {
+      inset-inline-end: var(--s16);
+    }
+    body:not(.sidebar-collapsed) .sidebar-search #session-search {
+      inset-inline-end: calc(var(--s16) + var(--sidebar-icon-size) + var(--s12));
+    }
+    body:not(.sidebar-collapsed) .sidebar-search {
+      padding: 0;
+    }
+    body:not(.sidebar-collapsed) .sidebar-search :is(.sidebar-search-label, kbd),
+    body:not(.sidebar-collapsed) .sidebar-actions #new > kbd {
+      display: none;
+    }
+    body:not(.sidebar-collapsed) .sidebar :is(.home-entry, #new) {
+      height: var(--sidebar-row-height);
+      min-height: var(--sidebar-row-height);
+      gap: var(--s12);
+      padding: 0 var(--s12);
+      border: 0;
+      border-radius: var(--s8);
+      font-size: 0.8125rem;
+      line-height: 1.25rem;
+    }
+    body:not(.sidebar-collapsed) .sidebar :is(.home-entry, #new, #session-search, .sidebar-close) > .icon,
+    body:not(.sidebar-collapsed) .sidebar .workspace-heading .icon-folder {
+      width: var(--sidebar-icon-size);
+      height: var(--sidebar-icon-size);
+      flex-shrink: 0;
+    }
+    body:not(.sidebar-collapsed) .sidebar .home-entries > .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]):not(
+      .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]) ~ .agh-tooltip-anchor
+    ) {
+      margin-block-start: 0;
+    }
+    body:not(.sidebar-collapsed) .sidebar .home-entry[data-secondary="true"] .icon {
+      opacity: 1;
+    }
+    body:not(.sidebar-collapsed) .sidebar .home-entry[aria-current="page"] {
+      color: var(--agnes-text-primary);
+      background: var(--agnes-bg-selected);
+      font-weight: 600;
+    }
+    body:not(.sidebar-collapsed) .sidebar .home-entry[aria-current="page"] > .icon {
+      color: currentColor;
+    }
+    body:not(.sidebar-collapsed) .sidebar .home-entry[aria-current="page"]::before,
+    body:not(.sidebar-collapsed) .sidebar .session-row[data-active="true"]::before {
+      content: none;
+    }
+    body:not(.sidebar-collapsed):has(#empty-state:not([hidden])) .sidebar-actions #new:not(:disabled) {
+      color: var(--agnes-text-primary);
+      background: var(--agnes-bg-selected);
+      font-weight: 600;
+    }
+    body:not(.sidebar-collapsed):has(#empty-state:not([hidden])) .sidebar-actions #new > .icon {
+      color: currentColor;
+    }
+    body:not(.sidebar-collapsed) .sidebar #sessions {
+      padding-top: var(--s20);
+    }
+    body:not(.sidebar-collapsed) .sidebar .backend-session-tabs > .ant-tabs-nav {
+      margin-bottom: var(--s20);
+    }
+    body:not(.sidebar-collapsed) .sidebar .backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-list {
+      border-radius: var(--radius-pill);
+    }
+    body:not(.sidebar-collapsed) .sidebar .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab {
+      height: 1.75rem;
+      min-height: 1.75rem;
+      border-radius: var(--radius-pill);
+      font-size: 0.8125rem;
+      box-shadow: none;
+    }
+    body:not(.sidebar-collapsed) .sidebar .workspace-heading {
+      gap: var(--s8);
+      padding-inline: var(--s12);
+      font-size: 0.8125rem;
+    }
+    body:not(.sidebar-collapsed) .sidebar .sidebar-section > .workspace-heading-row {
+      padding-inline-start: var(--s12);
+    }
+    body:not(.sidebar-collapsed) .sidebar .sidebar-section > .workspace-heading-row .workspace-heading {
+      gap: var(--s8);
+      padding: 0;
+      font-size: 0.8125rem;
+      font-weight: 400;
+    }
+    body:not(.sidebar-collapsed) .sidebar :is(.workspace-count, .session-time) {
+      font-size: 0.75rem;
+    }
+    body:not(.sidebar-collapsed) .sidebar .workspace-group.is-nested > .workspace-sessions {
+      margin-inline-start: var(--s16);
+      padding-inline-start: var(--s4);
+      border-inline-start: 2px solid var(--agnes-line-primary);
+    }
+    body:not(.sidebar-collapsed) .sidebar-footer {
+      align-items: center;
+    }
+    body:not(.sidebar-collapsed) .sidebar-footer > .agh-tooltip-anchor:has(#settings) {
+      flex: 0 0 auto;
+      margin-inline-start: auto;
+    }
+    body:not(.sidebar-collapsed) .sidebar-footer #settings {
+      width: 1.75rem;
+      min-width: 1.75rem;
+      height: 1.75rem;
+      padding: 0;
+      justify-content: center;
+    }
+    body:not(.sidebar-collapsed) .sidebar-footer #settings > span {
+      display: none;
+    }
+    body:not(.sidebar-collapsed) .sidebar-footer #settings > .icon {
+      width: var(--sidebar-icon-size);
+      height: var(--sidebar-icon-size);
+    }
+  }
+}

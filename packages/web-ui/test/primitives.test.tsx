@@ -396,7 +396,22 @@ it('draws settings icons with the shared Icon geometry and labels icon actions',
   for (const name of Object.keys(icons) as (keyof typeof icons)[]) {
     const svg = render(createElement(Icon, { name, size: 20 })).querySelector('svg')!
     const settings = render(createElement(SettingsIcon, { icon: name })).querySelector('svg')!
-    expect(settings.outerHTML).toBe(svg.outerHTML)
+    if (name.startsWith('nav-')) {
+      expect([...settings.querySelectorAll('path')].map((path) => path.getAttribute('d'))).toEqual(
+        [...svg.querySelectorAll('path')].map((path) => path.getAttribute('d')),
+      )
+      expect(svg.querySelector('g')?.getAttribute('transform')).toBe('scale(1.2)')
+      expect(svg.innerHTML).not.toContain('#676D83')
+      const ids = [...svg.querySelectorAll('[id]')].map((node) => node.id)
+      const settingsIds = [...settings.querySelectorAll('[id]')].map((node) => node.id)
+      expect(ids.some((id) => settingsIds.includes(id))).toBe(false)
+      for (const node of svg.querySelectorAll('*')) {
+        for (const attribute of node.attributes) {
+          const target = attribute.value.match(/^#(.+)$|^url\(#(.+)\)$/)
+          if (target) expect(ids).toContain(target[1] ?? target[2])
+        }
+      }
+    } else expect(settings.outerHTML).toBe(svg.outerHTML)
     expect(svg.getAttribute('data-agnes-region')).toBe('icon')
     expect(svg.getAttribute('viewBox')).toBe('0 0 24 24')
     expect(svg.getAttribute('stroke-width')).toBe('1.5')

@@ -101,6 +101,21 @@ const projectIcons = {
   ],
 } as const satisfies Readonly<Record<string, readonly IconNode[]>>
 
+/** Sidebar-only names keep supplied artwork separate from the existing Lucide geometry. */
+const navigationIcons = {
+  'nav-plugins': [],
+  'nav-folder-open': [],
+  'nav-schedule': [],
+  'nav-search': [],
+  'nav-folder': [],
+  'nav-new-chat': [],
+  'nav-panel': [],
+  'nav-rsi': [],
+  'nav-superagent': [],
+  'nav-mhs': [],
+  'nav-agent': [],
+} as const
+
 /** The whole icon set the `Icon` primitive draws from. */
-export const icons = { ...lucideSubset, ...added, ...projectIcons }
+export const icons = { ...lucideSubset, ...added, ...projectIcons, ...navigationIcons }
 export type IconName = keyof typeof icons

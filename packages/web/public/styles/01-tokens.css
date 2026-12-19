@@ -506,6 +506,8 @@
     --brand-flow-end: 10rem;
     --agh-workbench-block-margin: 0px;
     --composer-bottom-space: var(--s12);
+    --sidebar-icon-size: 1.25rem;
+    --sidebar-row-height: 1.75rem;
     --chat-content-width: 776px;
     --composer-card-max-width: var(--chat-content-width);
     --admin-content-width: var(--chat-content-width);

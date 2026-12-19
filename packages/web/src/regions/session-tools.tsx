@@ -30,7 +30,7 @@ export function SessionSearchButton({ t }: { t: Translate }) {
             event.currentTarget.dispatchEvent(new CustomEvent(SESSION_SEARCH_EVENT, { bubbles: true }))
           }
         >
-          <Icon name="search" />
+          <Icon name="nav-search" />
           <span className="sidebar-search-label">{search}</span>
           <Kbd aria-hidden="true" keys={['mod', 'K']} />
         </Button>
