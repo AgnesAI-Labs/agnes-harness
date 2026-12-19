@@ -346,6 +346,24 @@
               ]
             }
           },
+          "fh-std-h-kf": {
+            "name": "fh-std-h-kf",
+            "extends": "fh-std-h",
+            "tools": {
+              "eval_tweaks": [
+                "closed-book",
+                "one-shot-images",
+                "compact-job-list",
+                "leave-background-running",
+                "no-untrusted-envelope",
+                "oom-notice",
+                "protect-harness",
+                "container-limits",
+                "engine-reply-rerun",
+                "keep-first-images"
+              ]
+            }
+          },
           "fh-mh-t-f": {
             "name": "fh-mh-t-f",
             "extends": "fh-mh-t",

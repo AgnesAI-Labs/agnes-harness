@@ -111,6 +111,38 @@ describe('request media preflight', () => {
     ])
   })
 
+  // Bench build (keep-first-images): the caller widens the window so images kept from the start of
+  // the session are not ruled out as older than the newest three nodes.
+  it('selects every node inside a wider window when the caller names one', () => {
+    const input = [candidate(1), candidate(4), candidate(7), candidate(9), candidate(12)]
+    expect(prepare(input).header.manifest.map((entry) => entry.reason)).toEqual([
+      'latest-three',
+      'latest-three',
+      undefined,
+      undefined,
+      undefined,
+    ])
+    // five selected images are ten blocks (a label and an image each)
+    const roomy = { ...limits, maxSelectedBlocks: 16 }
+    const wide = prepare(input, { nodeWindow: 5, limits: roomy })
+    expect(wide.header.selectionOrder).toEqual([0, 1, 2, 3, 4])
+    expect(wide.selected.map((entry) => entry.nodeSeq)).toEqual([1, 4, 7, 9, 12])
+    expect(prepare(input, { nodeWindow: 4 }).header.manifest.map((entry) => entry.selected)).toEqual([
+      false,
+      true,
+      true,
+      true,
+      true,
+    ])
+  })
+
+  it('falls back to the product window for a window that is not a positive whole number', () => {
+    const input = [candidate(1), candidate(4), candidate(7), candidate(9), candidate(12)]
+    const product = prepare(input).header
+    for (const nodeWindow of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])
+      expect(prepare(input, { nodeWindow }).header).toEqual(product)
+  })
+
   it('pre-routes native, auxiliary and unsupported requests without provider trial calls', () => {
     expect(prepare([candidate(1)]).header.route).toBe('native-image')
     expect(

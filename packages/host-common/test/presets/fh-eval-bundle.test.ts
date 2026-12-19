@@ -100,6 +100,16 @@ describe('fh-eval bundle: fh-mh', () => {
       from,
     )
   })
+  // Measuring arm: fh-std-h with the session's earliest tool images kept in every request.
+  it('fh-std-h-kf is fh-std-h with keep-first-images, nothing else', () => {
+    const from = resolvePreset('fh-std-h', { standard, ...presets }).view
+    const { view } = resolvePreset('fh-std-h-kf', { standard, ...presets })
+    expect(view.tools.evalTweaks).toEqual([...from.tools.evalTweaks, 'keep-first-images'])
+    expect(view.tools.evalTweaks).toContain('one-shot-images')
+    expect({ ...view, name: from.name, tools: { ...view.tools, evalTweaks: from.tools.evalTweaks } }).toEqual(
+      from,
+    )
+  })
   it('the thinking-level arms are fh-mh-t with one level changed and nothing else', () => {
     const base = resolvePreset('fh-mh-t', { standard, ...presets }).view
     expect(base.model.thinking.primary).toBe('max')

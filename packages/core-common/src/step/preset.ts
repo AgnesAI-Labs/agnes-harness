@@ -22,6 +22,7 @@ export type EvalTweak =
   | 'protect-harness'
   | 'container-limits'
   | 'engine-reply-rerun'
+  | 'keep-first-images'
 
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is

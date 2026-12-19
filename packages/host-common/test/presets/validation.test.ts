@@ -58,6 +58,10 @@ describe('merged preset production validation', () => {
         },
       }).view.tools.evalTweaks,
     ).toEqual(['oom-notice', 'protect-harness', 'container-limits', 'engine-reply-rerun'])
+    expect(
+      resolve({ name: 'custom', tools: { eval_tweaks: ['one-shot-images', 'keep-first-images'] } }).view.tools
+        .evalTweaks,
+    ).toEqual(['one-shot-images', 'keep-first-images'])
     expect(() => resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harnes'] } })).toThrow(
       /E_PRESET_UNSUPPORTED/,
     )

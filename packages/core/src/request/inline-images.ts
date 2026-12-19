@@ -1,6 +1,7 @@
 import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { type ModelRecord, modelImageInputError, storedAttachment } from '@agnes/protocol'
+import { REQUEST_MEDIA_NODE_WINDOW, type RequestMediaLimits } from '../orchestrator/request-media.js'
 import { filterLedgerMedia, type LedgerPreparedRequestMedia } from '../orchestrator/request-media-surface.js'
 import { legacyImageLabel, legacyReferenceSlots, originalToolNode } from './legacy-image-surface.js'
 import type { RequestBody, RequestMessage } from './mint.js'
@@ -16,6 +17,95 @@ export type InlineImagePolicy = {
 }
 
 export const sessionImageRef = (seq: number, index: number): string => `session-image://${seq}/${index}`
+
+/** How many of the session's earliest tool images stay in every request, and their total size. */
+export type KeptToolImages = Readonly<{ images: number; bytes: number }>
+
+/**
+ * keep-first-images: five, because a model takes eight images a request unless it says otherwise
+ * and the newest three image results keep their places; one MiB, because kept images travel with
+ * every request of the session.
+ */
+export const KEEP_FIRST_IMAGES: KeptToolImages = Object.freeze({ images: 5, bytes: 1024 * 1024 })
+
+/** Bench build: how the preset's eval switches deliver tool images. */
+export function toolImageDelivery(tweaks: readonly string[]): {
+  oneShot: boolean
+  keep?: KeptToolImages
+  nodeWindow?: number
+} {
+  const oneShot = tweaks.includes('one-shot-images')
+  if (!oneShot || !tweaks.includes('keep-first-images')) return { oneShot }
+  return {
+    oneShot,
+    keep: KEEP_FIRST_IMAGES,
+    nodeWindow: KEEP_FIRST_IMAGES.images + REQUEST_MEDIA_NODE_WINDOW,
+  }
+}
+
+/**
+ * The tool-image surface under the preset's switches. The request's media selection and the tool
+ * rows prepared for it both ask here, so the two cannot disagree about which images are in.
+ */
+export function toolImageSurface(
+  tweaks: readonly string[],
+  surface: readonly SurfaceNode[],
+  requiredImageSeqs: ReadonlySet<number> | undefined,
+): readonly SurfaceNode[] {
+  const delivery = toolImageDelivery(tweaks)
+  return inlineImageMediaSurface(surface, requiredImageSeqs, delivery.oneShot, delivery.keep)
+}
+
+/** The request's media budgets with room for the kept images beside the newest image results. */
+export function keptImageLimits<T extends RequestMediaLimits>(
+  limits: T,
+  keep: KeptToolImages | undefined,
+): T {
+  if (!keep) return limits
+  const images = Math.max(limits.maxSelectedImages, keep.images + REQUEST_MEDIA_NODE_WINDOW)
+  return {
+    ...limits,
+    maxManifestEntries: Math.max(limits.maxManifestEntries, images),
+    maxSelectedImages: images,
+    maxSelectedBlocks: Math.max(limits.maxSelectedBlocks, images * 2),
+    maxSelectedBytes: limits.maxSelectedBytes + keep.bytes,
+    maxSelectedPixels: limits.maxSelectedPixels + keep.images * limits.maxPixelsPerImage,
+  }
+}
+
+/** Bytes of the images one tool result carries; unknown when a linked image has no recorded size. */
+function imageBytes(node: SurfaceNode): number {
+  const data = node.event.data as {
+    content?: { type: string; uri?: string; data?: string; name?: string; mimeType?: string }[]
+    artifactRefs?: { sha256?: string; size?: number }[]
+  }
+  let total = 0
+  for (const block of data.content ?? []) {
+    if (block.type === 'image') total += Math.floor(((block.data ?? '').length * 3) / 4)
+    else if (
+      block.type === 'resource_link' &&
+      (block.name === 'image' || block.mimeType?.startsWith('image/'))
+    ) {
+      const ref = data.artifactRefs?.find((r) => block.uri === `artifact://${r.sha256}`)
+      if (typeof ref?.size !== 'number') return Number.POSITIVE_INFINITY
+      total += ref.size
+    }
+  }
+  return total
+}
+
+/** The longest run of the earliest image results that fits both bounds; later ones never join it. */
+function earliestWithin(imageNodes: readonly SurfaceNode[], keep: KeptToolImages): SurfaceNode[] {
+  const out: SurfaceNode[] = []
+  let bytes = 0
+  for (const node of imageNodes) {
+    if (out.length >= keep.images) break
+    bytes += imageBytes(node)
+    if (bytes > keep.bytes) break
+    out.push(node)
+  }
+  return out
+}
 
 function imageNote(ref: string, included: boolean, canRead: boolean): { type: 'text'; text: string } {
   return {
@@ -35,11 +125,19 @@ const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stri
  * and its place in the request changes at that moment, however far back it is; everything after
  * that place is then sent to the model as new input. Dropping it right after the model has seen it
  * moves that change to where almost nothing follows it yet.
+ *
+ * `keep` (bench build, keep-first-images, with `oneShot`): the earliest image results of the
+ * session, up to `keep.images` of them and while their sizes add up to no more than `keep.bytes`,
+ * are never dropped, so the model can look at them again at any later step and the request never
+ * changes where they sit. They are sent again with every request, hence the byte bound. Of the
+ * images after them, the newest few just delivered are sent once, as above; a burst of reads cannot
+ * push a kept image out of the request.
  */
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
   requiredImageSeqs?: ReadonlySet<number>,
   oneShot = false,
+  keep?: KeptToolImages,
 ): readonly SurfaceNode[] {
   const lastAssistant = surface.findLastIndex((n) => n.kind === 'assistant' || n.kind === 'summary')
   const fresh = surface.filter(
@@ -62,11 +160,17 @@ export function inlineImageMediaSurface(
   )
   const imageSet = new Set(imageNodes)
   const latest = imageNodes.at(-1)
+  const kept = new Set(oneShot && keep ? earliestWithin(imageNodes, keep) : [])
+  const justRead = new Set(
+    surface
+      .filter((n, index) => imageSet.has(n) && !kept.has(n) && index > lastAssistant)
+      .slice(kept.size ? -REQUEST_MEDIA_NODE_WINDOW : 0),
+  )
   return surface
-    .filter((n, index) => {
+    .filter((n) => {
       if (!imageSet.has(n)) return true
       if (n.seq < newestUpload) return false
-      if (oneShot) return index > lastAssistant
+      if (oneShot) return kept.has(n) || justRead.has(n)
       if (latest?.event.origin === 'tool:read') return n === latest
       return n.event.origin !== 'tool:read'
     })

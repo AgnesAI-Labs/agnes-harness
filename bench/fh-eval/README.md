@@ -64,6 +64,13 @@ the bench branch only and is not part of a release.
 - `fh-std-h-li`: `fh-std-h` without `one-shot-images`, so the latest image a `read` returned stays in
   the request until another arrives (the default). A measuring arm, not a leaderboard preset: it
   shows what one-shot delivery does to the model's output on tasks it solves by looking at pictures.
+- `fh-std-h-kf`: `fh-std-h` plus `keep-first-images`, also a measuring arm. The earliest image
+  results of the session, up to five and while their sizes add up to no more than 1 MiB, stay in
+  every later request where they were delivered, so the model can look at them again without
+  reading them again; images after them are still sent once. Nothing sent earlier changes when a
+  new image arrives, so no part of the request is billed as new input a second time. With the
+  switch on, a request may carry eight tool images (the five kept and the newest three) instead of
+  four. No text the model sees is added or changed.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

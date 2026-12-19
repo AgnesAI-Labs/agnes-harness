@@ -8,6 +8,9 @@ import { decodeSafeImageBytes, resolveImageDeliveryLimits, SafeImageError } from
 
 /** Hermes keeps the newest operation-before/during/after image-bearing tool result nodes. */
 export const REQUEST_MEDIA_NODE_WINDOW = 3
+/** A caller may name a wider window (bench build, keep-first-images); anything else is the product one. */
+export const requestMediaNodeWindow = (value: number | undefined): number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : REQUEST_MEDIA_NODE_WINDOW
 /** The provider compatibility floor frozen by the reference design. */
 const toolDelivery = resolveImageDeliveryLimits(undefined, 'tool')
 export const REQUEST_MEDIA_MIN_DIMENSION = toolDelivery.minDimension
@@ -215,10 +218,13 @@ function sortedCandidates(input: readonly RequestMediaCandidate[]): readonly Req
   return sorted
 }
 
-function latestNodeSet(candidates: readonly RequestMediaCandidate[]): ReadonlySet<number> {
+function latestNodeSet(
+  candidates: readonly RequestMediaCandidate[],
+  nodeWindow: number,
+): ReadonlySet<number> {
   const nodes: number[] = []
   for (const candidate of candidates) if (nodes.at(-1) !== candidate.nodeSeq) nodes.push(candidate.nodeSeq)
-  return new Set(nodes.slice(-REQUEST_MEDIA_NODE_WINDOW))
+  return new Set(nodes.slice(-nodeWindow))
 }
 
 export function requestMediaRoute(
@@ -472,13 +478,15 @@ export function prepareRequestMedia(
     mainModelInput: readonly ('text' | 'image')[]
     auxiliaryVisionAvailable: boolean
     limits: RequestMediaLimits
+    /** Newest image-bearing nodes considered; the product window when omitted. */
+    nodeWindow?: number
   }>,
 ): PreparedRequestMedia {
   const limits = requestMediaLimits(input.limits)
   if (input.candidates.length > limits.maxManifestEntries)
     fail('MANIFEST_LIMIT', 'request media candidates exceed manifest entry limit')
   const candidates = sortedCandidates(input.candidates)
-  const latest = latestNodeSet(candidates)
+  const latest = latestNodeSet(candidates, requestMediaNodeWindow(input.nodeWindow))
   const minimum = limits.minDimensionPerImage ?? REQUEST_MEDIA_MIN_DIMENSION
   const hasEligibleImage = candidates.some(
     (candidate) =>

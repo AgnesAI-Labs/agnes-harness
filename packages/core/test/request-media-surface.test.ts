@@ -821,6 +821,32 @@ describe('request media node window', () => {
     }
   })
 
+  // Bench build (keep-first-images): a wider window reads and sends the images of that many nodes.
+  it('reads and sends the images of as many nodes as a wider window names', async () => {
+    const images = Array.from({ length: 9 }, (_, index) => png(8, 8, 80 + index))
+    const artifacts = artifactStore(images)
+    const surface = images.map((bytes, index) => node(index + 1, [ref(bytes)]))
+    const prepareWith = (nodeWindow?: number) =>
+      prepareRequestMediaFromSurface({
+        sessionKey: 'session-a',
+        lane: 'main',
+        signal: new AbortController().signal,
+        surface,
+        lookupToolCalls: toolCallLookup(ledgerEvents(surface)),
+        readArtifact: ({ sha256 }) => artifacts.get(sha256),
+        surfaceLimits: wideSurfaceLimits,
+        mediaLimits: { ...wideMediaLimits, maxSelectedImages: 8 },
+        ...routeInput('native-image'),
+        ...(nodeWindow === undefined ? {} : { nodeWindow }),
+      })
+    const sent = async (nodeWindow?: number) =>
+      (await prepareWith(nodeWindow)).selected.map((image) => image.nodeSeq)
+    expect(await sent()).toEqual([1007, 1008, 1009])
+    expect(await sent(8)).toEqual([1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009])
+    const wide = await prepareWith(8)
+    expect(wide.header.manifest.every((entry) => entry.selected)).toBe(true)
+  })
+
   it('picks the window by node sequence, not by surface position', async () => {
     const images = [png(8, 8, 61), png(8, 8, 62), png(8, 8, 63), png(8, 8, 64)]
     const artifacts = artifactStore(images)

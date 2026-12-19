@@ -21,6 +21,7 @@ import {
   type RequestMediaLimits,
   recordVerifiedRequestMediaImage,
   requestMediaLimits,
+  requestMediaNodeWindow,
   restoreRequestMedia,
 } from './request-media.js'
 
@@ -483,6 +484,8 @@ type WindowCandidateInput = Readonly<{
     referenceSlots?: ReadonlyMap<number, ReadonlySet<number>>
   }
   surface: readonly SurfaceNode[]
+  /** Newest image-bearing nodes considered; the product window when omitted. */
+  nodeWindow?: number
   lookupToolCalls: RequestMediaToolCallLookup
   onScanTruncated?: (info: RequestMediaScanTruncation) => void
   render?: Rendition
@@ -513,7 +516,7 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
   const out: RequestMediaCandidate[] = []
   const imagesIn = (nodes: typeof newestFirst) =>
     nodes.reduce((total, { images }) => total + images.length, 0)
-  let batch = newestFirst.slice(0, REQUEST_MEDIA_NODE_WINDOW)
+  let batch = newestFirst.slice(0, requestMediaNodeWindow(input.nodeWindow))
   // A manifest limit below the window's image count keeps the newest whole nodes that fit.
   while (batch.length > 1 && imagesIn(batch) > maxEntries) batch = batch.slice(0, -1)
   let next = batch.length
@@ -648,6 +651,7 @@ export async function prepareRequestMediaFromSurface(
       : await windowCandidates({
           ...(input.render ? { render: input.render } : {}),
           ...(input.userImageBudget ? { userImageBudget: input.userImageBudget } : {}),
+          ...(input.nodeWindow === undefined ? {} : { nodeWindow: input.nodeWindow }),
           surface: input.surface,
           lookupToolCalls: input.lookupToolCalls,
           ...(input.onScanTruncated ? { onScanTruncated: input.onScanTruncated } : {}),
@@ -675,6 +679,7 @@ export async function prepareRequestMediaFromSurface(
       mainModelInput,
       auxiliaryVisionAvailable,
       limits,
+      ...(input.nodeWindow === undefined ? {} : { nodeWindow: input.nodeWindow }),
     }),
     sessionKey,
   )
