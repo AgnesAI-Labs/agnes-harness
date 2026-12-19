@@ -140,6 +140,8 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cli build:local --dist
 mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop start
 ```
 
+开发桌面 UI 时，修改 Web 或 web-ui 源码后需要重新构建 desktop 分发目录。`@agnes/desktop start` 只启动已有的 `packages/cli/dist/local` 产物，不会自动构建；单独构建 `@agnes/web` 仅更新 `packages/web/dist/web`，桌面启动器不会读取该目录。UI 资源构建完成后，在已打开的工作台窗口重新加载（macOS 为 ⌘R，Windows/Linux 为 Ctrl+R）以加载新资源。
+
 桌面端在独立窗口打开现有 Web 工作台。开发预览使用当前检出目录下的 `.agnes-scratch/desktop-user-data/`，该目录由 Git 忽略。打包后的应用使用本平台的 `Agnes Harness` 应用数据目录。两种方式都可通过 `AGH_DESKTOP_USER_DATA` 指定另一个私有绝对路径，所在文件系统需支持同目录原子重命名。
 
 工作台默认监听 `http://127.0.0.1:4182/`。如果首次启动时端口已占用，将 `AGH_DESKTOP_PORT` 设为 1024 至 65535 之间且 Chromium 允许的空闲端口。工作台窗口成功加载后，桌面端才会记住该端口，并在未设置该变量时沿用。工作台偏好和已保存的云端连接按端口存储，沿用原端口即可访问。
