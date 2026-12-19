@@ -3,7 +3,6 @@ import { discoverableAgent } from '@agnes/web-admin/agents'
 import {
   ADMIN_LIST_LOCALE_NAMESPACE,
   adminListLocaleCatalog,
-  Badge,
   Button,
   EmptyState,
   Icon,
@@ -98,11 +97,7 @@ function MarketCard({
               {name}
             </Button>
           </h3>
-          <MetaText>
-            {alternatives.length > 1
-              ? purposeText(`origin.${origin}`)
-              : `${purposeText(`origin.${origin}`)} · v${item.version}`}
-          </MetaText>
+          <MetaText>{purposeText(`origin.${origin}`)}</MetaText>
         </div>
       </header>
       <p data-testid="plugin-summary">{purpose?.summary ?? t('market.noPurpose')}</p>
@@ -117,7 +112,7 @@ function MarketCard({
                 .join(' · ')}
             </MetaText>
           ) : null}
-          {alternatives.length > 1 && (
+          {alternatives.length > 1 ? (
             <SettingsDetails
               compact
               className="plugins-page-version-chip"
@@ -144,10 +139,14 @@ function MarketCard({
                 </label>
               )}
             </SettingsDetails>
+          ) : (
+            <span className="plugins-page-card-version">
+              {listText('row.version')} {item.version}
+            </span>
           )}
         </div>
         {installed && installed.version === item.version ? (
-          <Badge tone="ok">{t('market.installed')}</Badge>
+          <span className="plugins-page-installed-label">{t('market.installed')}</span>
         ) : (
           <Button
             size="small"

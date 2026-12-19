@@ -510,6 +510,7 @@ it('groups marketplace releases and opens or installs the selected release', asy
   try {
     flushSync(() => root.render(createElement(MarketTab, { view, t: (key) => key })))
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(1)
+    expect(host.querySelector('[data-testid="market-card"] footer [data-testid="plugin-other-versions"]')).not.toBeNull()
     expect(host.textContent).not.toContain('Hidden example')
     const picker = host.querySelector('[data-testid="plugin-version-picker"]')!
     await act(async () =>
@@ -962,6 +963,10 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     flushSync(renderMarket)
     expect(host.querySelectorAll('[data-testid="market-list"]')).toHaveLength(1)
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(1)
+    const nativeCard = host.querySelector('[data-testid="market-card"]')!
+    expect(nativeCard.querySelector('footer .plugins-page-card-version')?.textContent).toContain(
+      nativeCard.getAttribute('data-plugin-version'),
+    )
     const firstBatch = 6
     expect(communityCards()).toHaveLength(firstBatch - 1)
     expect(host.querySelector('.plugin-more')).toBeNull()
