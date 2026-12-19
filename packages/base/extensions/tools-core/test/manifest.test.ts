@@ -4,6 +4,7 @@ import type { Disposer, ToolDef } from '@agnes/extension-api'
 import { bundledExtensionManifest } from '@agnes/extension-api'
 import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
+import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
 import { ShellJobs } from '../../jobs/src/registry.js'
 import factory, { createToolsCoreExtension, TOOLS_CORE } from '../src/index.js'
@@ -75,6 +76,50 @@ describe('tools-core manifest', () => {
     expect(await shellOf({ tools: { eval_tweaks: ['no-retry-hint'] } })).toBe(
       TOOLS_CORE.find((tool) => tool.name === 'shell')?.description,
     )
+  })
+  // FrontierHarness bench build: `plain-shell-args` stops showing the model shell's `description`
+  // argument, a line written for the person who approves a command. The tool still accepts it.
+  it('shows the model shell without the description argument only when the preset names plain-shell-args', async () => {
+    const shellOf = async (preset: Record<string, unknown>) => {
+      const tools = new Map<string, ToolDef>()
+      const api = {
+        registerHook: () => () => {},
+        registerTool: (tool: ToolDef) => {
+          tools.set(tool.name, tool)
+          return () => {}
+        },
+      } as unknown as ExtensionAPI
+      const dispose = await extensionFactoryOf(createToolsCoreExtension(new ShellJobs(), undefined, preset))(
+        api,
+      )
+      if (typeof dispose === 'function') await dispose()
+      return tools.get('shell') as ToolDef
+    }
+    type ObjectSchema = {
+      properties: Record<string, unknown>
+      required?: string[]
+      additionalProperties?: boolean
+    }
+    const plain = await shellOf({ tools: { eval_tweaks: ['plain-shell-args'] } })
+    const standard = await shellOf({ tools: { eval_tweaks: ['short-shell-text'] } })
+    const shown = plain.modelParameters as unknown as ObjectSchema
+    const validated = plain.parameters as unknown as ObjectSchema
+    // every argument but `description`, each exactly as the tool validates it
+    expect(Object.keys(validated.properties)).toContain('description')
+    const { description: _description, ...others } = validated.properties
+    expect(shown.properties).toEqual(others)
+    expect(Object.keys(shown.properties)).toEqual(Object.keys(others))
+    expect(shown.required).toEqual(validated.required)
+    expect(shown.additionalProperties).toBe(false)
+    // what the tool validates is the same schema as without the switch, so a call that still
+    // carries a description passes validation and runs
+    expect(plain.parameters).toBe(standard.parameters)
+    expect(Value.Check(plain.parameters, { command: 'ls', description: 'List the files' })).toBe(true)
+    // the tool's own text is untouched
+    expect(plain.description).toBe(TOOLS_CORE.find((tool) => tool.name === 'shell')?.description)
+    // without the switch the model is shown the schema the tool validates
+    expect(standard.modelParameters).toBeUndefined()
+    expect((await shellOf({})).modelParameters).toBeUndefined()
   })
   // FrontierHarness bench build, Group A ablation arm D: the only change is the chunking advice.
   it('drops the chunking advice from write and edit only when the preset names no-write-chunk-advice', async () => {

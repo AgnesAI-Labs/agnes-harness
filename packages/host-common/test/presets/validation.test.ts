@@ -62,6 +62,16 @@ describe('merged preset production validation', () => {
       resolve({ name: 'custom', tools: { eval_tweaks: ['one-shot-images', 'keep-first-images'] } }).view.tools
         .evalTweaks,
     ).toEqual(['one-shot-images', 'keep-first-images'])
+    expect(
+      resolve({
+        name: 'custom',
+        tools: { eval_tweaks: ['one-shot-images', 'burst-images', 'plain-shell-args'] },
+      }).view.tools.evalTweaks,
+    ).toEqual(['one-shot-images', 'burst-images', 'plain-shell-args'])
+    for (const near of ['burst-image', 'plain-shell-arg'])
+      expect(() => resolve({ name: 'custom', tools: { eval_tweaks: [near] } })).toThrow(
+        /E_PRESET_UNSUPPORTED/,
+      )
     expect(() => resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harnes'] } })).toThrow(
       /E_PRESET_UNSUPPORTED/,
     )

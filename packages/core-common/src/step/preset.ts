@@ -23,6 +23,8 @@ export type EvalTweak =
   | 'container-limits'
   | 'engine-reply-rerun'
   | 'keep-first-images'
+  | 'burst-images'
+  | 'plain-shell-args'
 
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is

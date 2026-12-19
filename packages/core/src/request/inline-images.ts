@@ -28,18 +28,29 @@ export type KeptToolImages = Readonly<{ images: number; bytes: number }>
  */
 export const KEEP_FIRST_IMAGES: KeptToolImages = Object.freeze({ images: 5, bytes: 1024 * 1024 })
 
+/**
+ * burst-images: how many images one request carries when a step read several at once. Eight is what
+ * a model takes in a request unless it says otherwise; the product's window is the newest three
+ * image results, sized for the before, during and after of one screen action.
+ */
+export const BURST_IMAGES = 8
+
 /** Bench build: how the preset's eval switches deliver tool images. */
 export function toolImageDelivery(tweaks: readonly string[]): {
   oneShot: boolean
   keep?: KeptToolImages
+  burst?: number
   nodeWindow?: number
 } {
   const oneShot = tweaks.includes('one-shot-images')
-  if (!oneShot || !tweaks.includes('keep-first-images')) return { oneShot }
+  const keep = oneShot && tweaks.includes('keep-first-images') ? KEEP_FIRST_IMAGES : undefined
+  const burst = oneShot && tweaks.includes('burst-images') ? BURST_IMAGES : undefined
+  if (!keep && !burst) return { oneShot }
   return {
     oneShot,
-    keep: KEEP_FIRST_IMAGES,
-    nodeWindow: KEEP_FIRST_IMAGES.images + REQUEST_MEDIA_NODE_WINDOW,
+    ...(keep ? { keep } : {}),
+    ...(burst ? { burst } : {}),
+    nodeWindow: Math.max(keep ? keep.images + REQUEST_MEDIA_NODE_WINDOW : 0, burst ?? 0),
   }
 }
 
@@ -53,7 +64,7 @@ export function toolImageSurface(
   requiredImageSeqs: ReadonlySet<number> | undefined,
 ): readonly SurfaceNode[] {
   const delivery = toolImageDelivery(tweaks)
-  return inlineImageMediaSurface(surface, requiredImageSeqs, delivery.oneShot, delivery.keep)
+  return inlineImageMediaSurface(surface, requiredImageSeqs, delivery.oneShot, delivery.keep, delivery.burst)
 }
 
 /** The request's media budgets with room for the kept images beside the newest image results. */
@@ -70,6 +81,22 @@ export function keptImageLimits<T extends RequestMediaLimits>(
     maxSelectedBlocks: Math.max(limits.maxSelectedBlocks, images * 2),
     maxSelectedBytes: limits.maxSelectedBytes + keep.bytes,
     maxSelectedPixels: limits.maxSelectedPixels + keep.images * limits.maxPixelsPerImage,
+  }
+}
+
+/**
+ * The request's media budgets with room for `burst` images. The byte budget is left alone, so the
+ * largest request the switch can produce is the largest one possible without it.
+ */
+export function burstImageLimits<T extends RequestMediaLimits>(limits: T, burst: number | undefined): T {
+  if (!burst) return limits
+  const images = Math.max(limits.maxSelectedImages, burst)
+  return {
+    ...limits,
+    maxManifestEntries: Math.max(limits.maxManifestEntries, images),
+    maxSelectedImages: images,
+    maxSelectedBlocks: Math.max(limits.maxSelectedBlocks, images * 2),
+    maxSelectedPixels: Math.max(limits.maxSelectedPixels, burst * limits.maxPixelsPerImage),
   }
 }
 
@@ -132,12 +159,20 @@ const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stri
  * changes where they sit. They are sent again with every request, hence the byte bound. Of the
  * images after them, the newest few just delivered are sent once, as above; a burst of reads cannot
  * push a kept image out of the request.
+ *
+ * `burst` (bench build, burst-images, with `oneShot`): how many image results one request carries.
+ * A step that reads several images at once records one result each, all with the same text, and
+ * the images travel apart from the results; when the request carries fewer images than the step
+ * read, the model cannot tell which one is missing. With the switch every image of the step is
+ * sent, the newest `burst` of them when it read more. Kept images count toward the same total and
+ * are never dropped for the step's images, which always get the product's three places at least.
  */
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
   requiredImageSeqs?: ReadonlySet<number>,
   oneShot = false,
   keep?: KeptToolImages,
+  burst?: number,
 ): readonly SurfaceNode[] {
   const lastAssistant = surface.findLastIndex((n) => n.kind === 'assistant' || n.kind === 'summary')
   const fresh = surface.filter(
@@ -162,12 +197,19 @@ export function inlineImageMediaSurface(
   const latest = imageNodes.at(-1)
   const keeping = oneShot && keep !== undefined
   const kept = new Set(keeping ? earliestWithin(imageNodes, keep) : [])
-  // With the switch on the request's window is wider, so the product's newest-three rule for the
-  // images just read is applied here, whether or not any image could be kept.
+  // With either switch on the request's window is wider, so the number of images just read that are
+  // sent is settled here: what `burst` leaves beside the kept ones, or the product's newest three,
+  // whether or not any image could be kept. Only one-shot delivery reads the result.
+  const places =
+    burst !== undefined
+      ? Math.max(REQUEST_MEDIA_NODE_WINDOW, burst - kept.size)
+      : keeping
+        ? REQUEST_MEDIA_NODE_WINDOW
+        : undefined
   const justRead = new Set(
     surface
       .filter((n, index) => imageSet.has(n) && !kept.has(n) && index > lastAssistant)
-      .slice(keeping ? -REQUEST_MEDIA_NODE_WINDOW : 0),
+      .slice(places === undefined ? 0 : -places),
   )
   return surface
     .filter((n) => {

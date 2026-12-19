@@ -110,6 +110,17 @@ describe('fh-eval bundle: fh-mh', () => {
       from,
     )
   })
+  // Candidate for the next leaderboard version, not one until it is chosen: fh-std-h with every
+  // image of one step sent in the next request, and shell shown without its description argument.
+  it('fh-std-i is fh-std-h with burst-images and plain-shell-args, nothing else', () => {
+    const from = resolvePreset('fh-std-h', { standard, ...presets }).view
+    const { view } = resolvePreset('fh-std-i', { standard, ...presets })
+    expect(view.tools.evalTweaks).toEqual([...from.tools.evalTweaks, 'burst-images', 'plain-shell-args'])
+    expect(view.tools.evalTweaks).toContain('one-shot-images')
+    expect({ ...view, name: from.name, tools: { ...view.tools, evalTweaks: from.tools.evalTweaks } }).toEqual(
+      from,
+    )
+  })
   it('the thinking-level arms are fh-mh-t with one level changed and nothing else', () => {
     const base = resolvePreset('fh-mh-t', { standard, ...presets }).view
     expect(base.model.thinking.primary).toBe('max')
@@ -131,12 +142,15 @@ describe('fh-eval bundle: fh-mh', () => {
   // Checked on the declarations: an inherited level comes from fh-std, which is checked here too.
   it('no fh-eval preset declares a thinking level the benchmark model cannot map', () => {
     const mapped = ['low', 'high', 'max']
+    // A preset document is typed as loose JSON; this reads the one field the check is about.
+    const primaryLevel = (doc: PresetDoc | undefined) =>
+      (doc?.model as { thinking?: { primary?: string } } | undefined)?.thinking?.primary
     const declared = Object.entries(presets)
-      .map(([name, doc]) => [name, doc.model?.thinking?.primary] as const)
+      .map(([name, doc]) => [name, primaryLevel(doc)] as const)
       .filter(([, level]) => level !== undefined)
     expect(declared.length).toBeGreaterThan(2)
     expect(declared.filter(([, level]) => !mapped.includes(level as string))).toEqual([])
-    expect(presets['fh-std']?.model?.thinking?.primary).toBe('max')
+    expect(primaryLevel(presets['fh-std'])).toBe('max')
   })
   it('leaves fh-std without the switch', () => {
     expect(resolvePreset('fh-std', { standard, ...presets }).view.tools.evalTweaks).toEqual([])

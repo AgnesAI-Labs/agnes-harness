@@ -30,8 +30,11 @@ import type { ShellJobs, ShellJobView } from './registry.js'
 const COMMAND_FAILED =
   'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
 
-/** Bench build only (`tools.eval_tweaks`): drop the retry advice; say plainly what a timeout did. */
-export type ShellTweaks = Readonly<{ noRetryHint?: boolean; shortText?: boolean }>
+/**
+ * Bench build only (`tools.eval_tweaks`): drop the retry advice; say plainly what a timeout did;
+ * show the model `shell` without its `description` argument.
+ */
+export type ShellTweaks = Readonly<{ noRetryHint?: boolean; shortText?: boolean; plainArgs?: boolean }>
 /** What a foreground timeout did and the two ways to give a long command its time. */
 export const timeoutNote = (waitMs: number) =>
   `[timed out after ${waitMs}ms: the command was killed. For a command that needs longer, rerun it with a larger timeoutMs, or start it with background:true and wait with job_output.]`

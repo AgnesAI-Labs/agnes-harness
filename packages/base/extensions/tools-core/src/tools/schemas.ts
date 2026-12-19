@@ -49,6 +49,14 @@ export const ShellParams = Type.Object(
   { additionalProperties: false },
 )
 
+/**
+ * Bench build only (`tools.eval_tweaks` plain-shell-args): `shell` as the model is shown it. The
+ * `description` argument is a line for the person who approves a command; with nobody approving,
+ * the model still writes it on nearly every call. `ShellParams` is what the tool validates, so a
+ * call that carries a description is accepted all the same.
+ */
+export const ShellPlainModelParams = Type.Omit(ShellParams, ['description'], { additionalProperties: false })
+
 // `allowShrink` is the one way to confirm that an overwrite is meant to leave the file much
 // smaller. It only reaches the size check: read-first and stale-read refusals come before it, so it
 // can only apply to the version of the file the model actually read.

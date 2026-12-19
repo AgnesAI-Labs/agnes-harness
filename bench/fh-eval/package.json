@@ -364,6 +364,25 @@
               ]
             }
           },
+          "fh-std-i": {
+            "name": "fh-std-i",
+            "extends": "fh-std-h",
+            "tools": {
+              "eval_tweaks": [
+                "closed-book",
+                "one-shot-images",
+                "compact-job-list",
+                "leave-background-running",
+                "no-untrusted-envelope",
+                "oom-notice",
+                "protect-harness",
+                "container-limits",
+                "engine-reply-rerun",
+                "burst-images",
+                "plain-shell-args"
+              ]
+            }
+          },
           "fh-mh-t-f": {
             "name": "fh-mh-t-f",
             "extends": "fh-mh-t",

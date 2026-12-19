@@ -28,6 +28,7 @@ import {
 import type { RequestHeaderData } from '../../request/derive.js'
 import { renderImage } from '../../request/image-rendition.js'
 import {
+  burstImageLimits,
   keptImageLimits,
   toolImageBudget,
   toolImageDelivery,
@@ -133,9 +134,9 @@ export async function freezeRequestMedia(
   let requestMedia: LedgerPreparedRequestMedia
   let auxiliaryVision: AuxiliaryVisionDerivedText | undefined
   const delivery = toolImageDelivery(s.preset.tools.evalTweaks)
-  const mediaLimits = keptImageLimits(
-    toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits),
-    delivery.keep,
+  const mediaLimits = burstImageLimits(
+    keptImageLimits(toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits), delivery.keep),
+    delivery.burst,
   )
   const render = (bytes: Uint8Array, mimeType: string, signal: AbortSignal) =>
     renderImage(s, { bytes, mimeType }, resolveImageDeliveryLimits(inlineImageModel, 'tool'), signal)

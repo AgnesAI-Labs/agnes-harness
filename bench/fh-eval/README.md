@@ -74,6 +74,20 @@ the bench branch only and is not part of a release.
   right after the model has seen it, as under `one-shot-images`. With the switch on, a request may
   carry eight tool images (the five kept and the newest three) instead of four. No text the model
   sees is added or changed.
+- `fh-std-i`: `fh-std-h` plus two switches. A candidate for the next version, not a leaderboard
+  preset until it is chosen. `burst-images`: a step that reads several images at once gets every
+  one of them in the next request, up to eight, and the newest eight when it read more. Without the
+  switch the request carries the images of the newest three image results (the product's window,
+  sized for one screen action); each result has the same text and the images travel apart from the
+  results, so a model that read four and was sent three cannot tell which one is missing. The
+  images still leave right after the model has seen them, as under `one-shot-images`. The byte
+  budget for one request's images is unchanged; the image, block and pixel budgets are raised to
+  eight images. Together with `keep-first-images` the kept images and the step's images stay at
+  eight in all, a kept image is never dropped, and the step always gets three places at least.
+  `plain-shell-args`: the `shell` schema the model is shown has no `description` argument, a line
+  written for the person who approves a command; a call that still carries one is accepted as
+  before. Neither switch adds or changes text the model sees, and neither does anything in a
+  preset that does not name it.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

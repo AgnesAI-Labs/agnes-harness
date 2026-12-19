@@ -7,17 +7,20 @@ import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
 import {
+  BURST_IMAGES,
+  burstImageLimits,
   inlineImageMediaSurface,
   KEEP_FIRST_IMAGES,
   keptImageLimits,
   toolImageDelivery,
   toolImageSurface,
 } from '../src/request/inline-images.js'
-import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { fakeProvider, type Script, sent, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
 import { actor, openSession } from './helpers/open-session.js'
 
 // Bench build, `tools.eval_tweaks` keep-first-images: the session's earliest tool images stay in
 // every request where they were delivered; later ones are sent once (one-shot-images).
+// burst-images: a step that reads several images at once gets every one of them in the next request.
 
 const u32 = (value: number) => [value >>> 24, value >>> 16, value >>> 8, value].map((byte) => byte & 0xff)
 const crcTable = new Uint32Array(256)
@@ -51,7 +54,7 @@ function png(shade: number): Uint8Array {
   ])
 }
 
-const images = Array.from({ length: 8 }, (_, index) => png(20 + 20 * index))
+const images = Array.from({ length: 12 }, (_, index) => png(20 + 20 * index))
 const byDigest = new Map(images.map((bytes) => [sha256Hex(bytes), bytes]))
 // The host's own caps: four images and eight blocks a request, the newest three image results.
 const mediaRuntime = {
@@ -76,7 +79,10 @@ const mediaRuntime = {
   },
 }
 
-/** A tool that returns the next image each time it is called, the way `read` returns a picture. */
+/**
+ * A tool that returns the next image each time it is called, the way `read` returns a picture; like
+ * `read` it is not open-world, so several calls of one reply all run.
+ */
 function imageTool(): ToolRegistry {
   const registry = new ToolRegistry()
   let next = 0
@@ -90,7 +96,7 @@ function imageTool(): ToolRegistry {
         isReadOnly: true,
         isDestructive: false,
         isConcurrencySafe: true,
-        isOpenWorld: true,
+        isOpenWorld: false,
         replay: 'safe',
         costHint: undefined,
         deferLoading: undefined,
@@ -132,12 +138,28 @@ const visionModel: ModelRecord = {
   slot: 'primary',
 }
 
+/** One reply that asks for `count` images at once. */
+const lookAtOnce = (count: number): Script => [
+  sent(),
+  ...Array.from({ length: count }, (_, ordinal) => ({
+    type: 'toolcall_end' as const,
+    call: { toolUseId: '', name: 'look', args: {} as never, ordinal },
+    via: 'native' as const,
+  })),
+  usage(),
+  { type: 'done', reason: 'toolUse' },
+]
+
 /** Runs one turn in which the model looks at `reads` images one after another, then answers. */
-async function turnWith(tweaks: readonly string[], reads: number) {
-  const provider = fakeProvider([
-    ...Array.from({ length: reads }, () => toolTurn('look', {})),
-    textTurn('done'),
-  ])
+const turnWith = (tweaks: readonly string[], reads: number) =>
+  turnOf(
+    tweaks,
+    Array.from({ length: reads }, () => toolTurn('look', {})),
+  )
+
+/** Runs one turn of the given replies, then a final answer; returns every request the model got. */
+async function turnOf(tweaks: readonly string[], replies: readonly Script[], requestMedia = mediaRuntime) {
+  const provider = fakeProvider([...replies, textTurn('done')])
   Object.assign(provider, { models: () => [visionModel] })
   const preset = presetDefaults()
   preset.tools.evalTweaks = [...tweaks] as typeof preset.tools.evalTweaks
@@ -145,7 +167,7 @@ async function turnWith(tweaks: readonly string[], reads: number) {
     provider,
     preset,
     registry: imageTool(),
-    requestMedia: mediaRuntime,
+    requestMedia,
     imageInputTokenFallback: ({ imageCount }: { imageCount: number }) => ({ tokens: 128, imageCount }),
     hostToolDispatch: {
       dispatch: async (input: { invoke: () => Promise<unknown> }) => ({
@@ -157,7 +179,7 @@ async function turnWith(tweaks: readonly string[], reads: number) {
   await session.enqueue('next-turn', { content: [{ type: 'text', text: 'look around' }], actor })
   const result = await session.run({ until: 'turn-end', signal: new AbortController().signal })
   expect(result.reason).toBe('completed')
-  expect(provider.requests).toHaveLength(reads + 1)
+  expect(provider.requests).toHaveLength(replies.length + 1)
   return provider.requests
 }
 
@@ -166,6 +188,17 @@ const withImage = (request: RequestBody): number[] =>
   request.messages
     .filter((message) => message.role === 'tool_result')
     .flatMap((message, index) => (message.content.some((b) => b.type === 'image') ? [index + 1] : []))
+/** The pictures a request carries, in the order of its tool results: 1 for the first one the tool returned. */
+const pictures = (request: RequestBody): number[] =>
+  request.messages
+    .filter((message) => message.role === 'tool_result')
+    .flatMap((message) =>
+      message.content.flatMap((b) => {
+        if (b.type !== 'image') return []
+        const data = (b as unknown as { data: string }).data
+        return [images.findIndex((bytes) => Buffer.from(bytes).toString('base64') === data) + 1]
+      }),
+    )
 /** The request up to and including its last tool result, as the provider is sent it. */
 const throughLastResult = (request: RequestBody) =>
   request.messages.slice(0, request.messages.findLastIndex((message) => message.role === 'tool_result') + 1)
@@ -261,5 +294,143 @@ describe('keep-first-images: a turn that reads seven images one after another', 
   it('without the switch sends each image once, as before', async () => {
     const requests = await turnWith(['one-shot-images'], 7)
     expect(requests.map(withImage)).toEqual([[], [1], [2], [3], [4], [5], [6], [7]])
+  })
+})
+
+describe('burst-images: the preset switch', () => {
+  it('is read together with one-shot-images and names the eight and the wider window', () => {
+    expect(BURST_IMAGES).toBe(8)
+    expect(toolImageDelivery(['one-shot-images', 'burst-images'])).toStrictEqual({
+      oneShot: true,
+      burst: 8,
+      nodeWindow: 8,
+    })
+    expect(toolImageDelivery(['one-shot-images', 'keep-first-images', 'burst-images'])).toStrictEqual({
+      oneShot: true,
+      keep: { images: 5, bytes: 1024 * 1024 },
+      burst: 8,
+      nodeWindow: 8,
+    })
+    // it changes how one-shot images are sent, and is nothing on its own
+    expect(toolImageDelivery(['burst-images'])).toStrictEqual({ oneShot: false })
+    expect(toolImageDelivery(['keep-first-images', 'burst-images'])).toStrictEqual({ oneShot: false })
+    // the switches that were there before read as before
+    expect(toolImageDelivery(['one-shot-images'])).toStrictEqual({ oneShot: true })
+    expect(toolImageDelivery(['one-shot-images', 'keep-first-images'])).toStrictEqual({
+      oneShot: true,
+      keep: { images: 5, bytes: 1024 * 1024 },
+      nodeWindow: 8,
+    })
+  })
+
+  it('makes room in the request budgets for eight images and leaves the byte budget alone', () => {
+    const host = mediaRuntime.mediaLimits
+    expect(burstImageLimits(host, undefined)).toBe(host)
+    expect(burstImageLimits(host, BURST_IMAGES)).toStrictEqual({
+      ...host,
+      maxSelectedImages: 8,
+      maxSelectedBlocks: 16,
+      maxSelectedPixels: 8 * host.maxPixelsPerImage,
+    })
+    // a manifest too short for eight is lengthened
+    expect(burstImageLimits({ ...host, maxManifestEntries: 3 }, BURST_IMAGES).maxManifestEntries).toBe(8)
+    // budgets that already hold more are left as they are
+    const roomy = {
+      ...host,
+      maxSelectedImages: 12,
+      maxSelectedBlocks: 30,
+      maxSelectedPixels: 20 * host.maxPixelsPerImage,
+    }
+    expect(burstImageLimits(roomy, BURST_IMAGES)).toStrictEqual(roomy)
+    // after the kept images' room has been added there is nothing left to widen
+    const kept = keptImageLimits(host, KEEP_FIRST_IMAGES)
+    expect(burstImageLimits(kept, BURST_IMAGES)).toStrictEqual(kept)
+  })
+
+  it('reaches the surface the request and its tool rows are built from', () => {
+    const block = { type: 'image', data: 'AAAA', mimeType: 'image/png' }
+    const row = (kind: string, seq: number, content: unknown[] = [{ type: 'text', text: 'ok' }]) =>
+      ({
+        kind,
+        seq,
+        event: { origin: kind === 'tool_result' ? 'tool:read' : 'model', data: { content } },
+      }) as unknown as SurfaceNode
+    const nine = [
+      row('user', 1),
+      row('assistant', 2),
+      ...Array.from({ length: 9 }, (_, index) => row('tool_result', 3 + index, [block])),
+    ]
+    const seqs = (nodes: readonly SurfaceNode[]) => nodes.map((n) => n.seq)
+    expect(seqs(toolImageSurface(['one-shot-images', 'burst-images'], nine, undefined))).toEqual([
+      1, 2, 4, 5, 6, 7, 8, 9, 10, 11,
+    ])
+    expect(seqs(toolImageSurface(['one-shot-images'], nine, undefined))).toEqual(seqs(nine))
+    expect(seqs(toolImageSurface(['burst-images'], nine, undefined))).toEqual(
+      seqs(inlineImageMediaSurface(nine)),
+    )
+  })
+})
+
+describe('burst-images: a step that reads several images at once', () => {
+  // The host's selected-pixel budget holds exactly four of these pictures.
+  const fourPictures = {
+    ...mediaRuntime,
+    mediaLimits: { ...mediaRuntime.mediaLimits, maxPixelsPerImage: 256, maxSelectedPixels: 4 * 256 },
+  }
+  const burst = ['one-shot-images', 'burst-images']
+
+  it('sends all five in the next request, in the order they were asked for, and none after that', async () => {
+    const requests = await turnOf(burst, [lookAtOnce(5), toolTurn('look', {})], fourPictures)
+    expect(requests.map(pictures)).toEqual([[], [1, 2, 3, 4, 5], [6]])
+    // the five results of the step each carry their own picture; afterwards only the sixth does
+    expect(requests.map(withImage)).toEqual([[], [1, 2, 3, 4, 5], [6]])
+  })
+
+  it('without the switch sends the newest three of the five', async () => {
+    const requests = await turnOf(['one-shot-images'], [lookAtOnce(5), toolTurn('look', {})], fourPictures)
+    expect(requests.map(pictures)).toEqual([[], [3, 4, 5], [6]])
+  })
+
+  it('sends eight of eight, and the newest eight of nine', async () => {
+    expect((await turnOf(burst, [lookAtOnce(8)], fourPictures)).map(pictures)).toEqual([
+      [],
+      [1, 2, 3, 4, 5, 6, 7, 8],
+    ])
+    expect((await turnOf(burst, [lookAtOnce(9)], fourPictures)).map(pictures)).toEqual([
+      [],
+      [2, 3, 4, 5, 6, 7, 8, 9],
+    ])
+  })
+
+  it('changes only the tool results of the step when their images are taken out', async () => {
+    const requests = await turnOf(burst, [toolTurn('look', {}), lookAtOnce(5), toolTurn('look', {})])
+    const before = throughLastResult(requests[2] as RequestBody)
+    const after = (requests[3] as RequestBody).messages.slice(0, before.length)
+    const unchanged = before.length - 5
+    expect(JSON.stringify(after.slice(0, unchanged))).toBe(JSON.stringify(before.slice(0, unchanged)))
+    for (let index = unchanged; index < before.length; index += 1)
+      expect(JSON.stringify(after[index])).not.toBe(JSON.stringify(before[index]))
+  })
+
+  it('with kept images sends eight in all and keeps the kept ones in every later request', async () => {
+    const both = ['one-shot-images', 'keep-first-images', 'burst-images']
+    const requests = await turnOf(both, [
+      toolTurn('look', {}),
+      toolTurn('look', {}),
+      lookAtOnce(8),
+      toolTurn('look', {}),
+    ])
+    // kept: the two read first and the first three of the step; of the step's other five, three
+    expect(requests.map(pictures)).toEqual([[], [1], [1, 2], [1, 2, 3, 4, 5, 8, 9, 10], [1, 2, 3, 4, 5, 11]])
+    // a step that fills the kept places and reads one more gets all of it
+    const filled = await turnOf(both, [toolTurn('look', {}), toolTurn('look', {}), lookAtOnce(4)])
+    expect(filled.map(pictures)).toEqual([[], [1], [1, 2], [1, 2, 3, 4, 5, 6]])
+  })
+
+  it('does nothing without one-shot delivery', async () => {
+    const replies = [lookAtOnce(5), toolTurn('look', {})]
+    const alone = await turnOf(['burst-images'], replies, fourPictures)
+    const none = await turnOf([], replies, fourPictures)
+    expect(alone.map(pictures)).toEqual(none.map(pictures))
   })
 })
