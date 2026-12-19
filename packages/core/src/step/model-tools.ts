@@ -29,6 +29,23 @@ export function resolvedModelRecord(
   }
 }
 
+/**
+ * The first of `levels` this model can be asked for, by the rule the adapter's preflight applies: a
+ * level needs a non-empty entry in the record's map, and a reasoning model that publishes no map
+ * takes `off` only. Undefined for a model that does not reason, which is sent no level at all.
+ */
+export function supportedThinkingLevel<L extends string>(
+  record: Pick<ModelRecord, 'reasoning' | 'thinkingLevelMap'> | undefined,
+  levels: readonly L[],
+): L | undefined {
+  if (!record?.reasoning) return undefined
+  const map = record.thinkingLevelMap as Record<string, string> | undefined
+  if (!map) return levels.find((level) => level === 'off')
+  return levels.find(
+    (level) => Object.hasOwn(map, level) && typeof map[level] === 'string' && map[level]?.trim(),
+  )
+}
+
 export function resolvedModelInput(
   provider: Pick<Provider, 'models'>,
   target: { route: string; model: string },

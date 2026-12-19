@@ -78,6 +78,8 @@ Web 账户设置可为所选模型保存 `defaultSettings`：`thinking` 只能�
 
 API 客户端可通过 `_agnes/v1/session.setModel` 传入可选的 `thinking`、`contextWindow`。同一模型下省略字段会保留会话当前值；`thinking: null` 恢复 Provider 自动思考，`contextWindow: null` 恢复目录容量。`_agnes/v1/config.save` 和 OAuth `commit` 接收 `defaultSettings`，省略时保留已保存默认值，传 `{}` 清除。配置与模型列表接口返回能力和默认值，会话用量投影返回当前生效配置。
 
+模型槽位的思考档位有三种状态。未设置（Web 的**自动**、`thinking: null`，或预设中该槽位没有 `model.thinking` 项）时，请求不带任何推理或思考字段，由 Provider 自己的默认行为决定。`off` 发送该 Provider 关闭推理的写法；模型公布的档位中没有 `off` 时会被拒绝。具体档位（`minimal` 至 `max`）按模型目录的映射发送。旧版本对未设置的档位同样发送关闭写法，因此未做任何配置的内置推理模型现在按 Provider 默认进行推理；需要保持关闭时请选择 `off`。OpenAI 兼容端点上自行声明的模型（`reasoning: false`）在三种状态下都不带推理字段。会话标题、维护请求和策略审查在模型支持时使用 `off`；会话用量投影目前仍把未设置的档位显示为 `off`。
+
 凭据形式为 `secret://namespace/name`；文件/env/vault adapter 是不同部署面。不要将演示配置里的假 token 复制到真实服务，也不要在 browser `publicConfig`、工具输出或环境 dump 中暴露真实值。
 
 包导出的 [preset 定义](../../packages/protocol/schema/preset.json) 可用正安全整数配置 `model.max_tokens`，例如 `model: { max_tokens: 32768 }`。它设置主模型单次请求的输出额度，与模型目录容量分开。省略时，DeepSeek 直连使用受目录容量约束的 32768，Agnes 路由使用目录额度，其他路由沿用 Provider 默认值。请求 hook 可覆盖它，任务树预算仍可压低额度，应使用所选 Provider 支持的值。该字段属于 preset 定义，不属于 profile 的 `presets` 选择字段或 profile 顶层 `model` 字段。现有会话保留创建时解析的 preset。

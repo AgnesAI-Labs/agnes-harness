@@ -173,7 +173,7 @@ describe('API-key provider registry', () => {
         }
         expect(auth).toEqual(['Bearer synthetic-live-auth', 'Bearer synthetic-live-auth'])
         expect(bodies[0]?.max_tokens).toBe(32768)
-        if (model === 'deepseek-flash') expect(bodies[0]?.thinking).toEqual({ type: 'disabled' })
+        expect(bodies[0]?.thinking).toBeUndefined() // no level named: DeepSeek's own default applies
         expect(bodies[1]?.max_tokens).toBe(32768)
         expect(resolveCalls).toBe(mode === 'oauth' ? 2 : 0)
       } finally {

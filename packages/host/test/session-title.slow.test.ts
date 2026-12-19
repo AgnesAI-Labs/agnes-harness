@@ -39,7 +39,9 @@ const model = (id: string): ModelRecord => ({
   route: 'gw',
   api: 'openai-completions',
   baseUrl: 'https://example.invalid/v1',
-  reasoning: false,
+  // Reasoning models with an off form: a title request names `off` instead of leaving it unset.
+  reasoning: true,
+  thinkingLevelMap: { off: 'none', high: 'high' },
   input: ['text'],
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 200000,
@@ -247,6 +249,7 @@ it.each([undefined, 'en', 'zh-CN'] as const)(
       titleLocale,
     )
     expect(request.sampling?.maxTokens).toBeLessThanOrEqual(1024)
+    expect(request.sampling?.thinking).toBe('off')
     for (const [index, call] of f.calls.entries()) {
       if (call.kind === 'summary') expect(f.callOptions[index]).toHaveProperty('retry', false)
       else expect(f.callOptions[index]).not.toHaveProperty('retry')

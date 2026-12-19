@@ -14,10 +14,10 @@ index 5d44bf071e84329250385366c0e6f623c7d910dd..11327964c5304fec728a16b592be115c
      profile?: string;
      toolChoice?: "auto" | "any" | "none" | {
 diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
+index 127be2f783b1ef1c0e7e655e451bb9809f3c1fe9..0db9afaae872d251b43095c9c33c003c42b18df4 100644
 --- a/dist/api/bedrock-converse-stream.js
 +++ b/dist/api/bedrock-converse-stream.js
-@@ -107,21 +107,24 @@ export const stream = (model, context, options = {}) => {
-                 // Bedrock runtime uses NodeHttp2Handler by default since v3.798.0, which is based
+@@ -108,8 +108,11 @@ export const stream = (model, context, options = {}) => {
                  // on `http2` module and has no support for http agent.
                  // Use NodeHttpHandler to support HTTP(S) proxy agents.
                  const requestHandler = new NodeHttpHandler({
@@ -31,9 +31,7 @@ diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-str
                  });
                  config.requestHandler = requestHandler;
                  // The default credential chain builds its own SSO and SSO OIDC clients, which do
-                 // not inherit the Bedrock client's request handler (#12353). The SDK uses this
-                 // chain only when `credentials` is unset, so explicit keys keep their precedence.
-                 // Those are static (env keys, skip-auth dummies) and make no requests, so they
+@@ -119,9 +122,9 @@ export const stream = (model, context, options = {}) => {
                  // need no proxy.
                  config.credentialDefaultProvider = (init) => defaultProvider({ ...init, clientConfig: { ...init.clientConfig, requestHandler } });
              }
@@ -54,6 +52,62 @@ diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-str
          return typeof effort === "string" ? { reasoning_effort: effort } : undefined;
      }
      if (!options.reasoning) {
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+index add29251fd9bef7ff0b15d151328905548f24f40..5d7c9dee1e15f19043756df3d30b130d610cf22f 100644
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -563,9 +563,12 @@ function buildParams(model, context, options, compat = getCompat(model), cacheRe
+     }
+     const thinkingTokenBudgetField = resolveThinkingTokenBudgetField(compat);
+     const thinkingBudget = resolveClampedThinkingBudget(model, options, params);
++    // No requested level on a model whose map marks off as null: send no reasoning field.
++    const leaveReasoningUnset = !options?.reasoningEffort && model.thinkingLevelMap?.off === null;
+     if (compat.thinkingFormat === "zai" && model.reasoning) {
+         const zaiParams = params;
+-        zaiParams.thinking = options?.reasoningEffort ? { type: "enabled", clear_thinking: false } : { type: "disabled" };
++        if (!leaveReasoningUnset)
++            zaiParams.thinking = options?.reasoningEffort ? { type: "enabled", clear_thinking: false } : { type: "disabled" };
+         if (options?.reasoningEffort && compat.supportsReasoningEffort) {
+             const mappedEffort = model.thinkingLevelMap?.[options.reasoningEffort];
+             const effort = mappedEffort === undefined ? options.reasoningEffort : mappedEffort;
+@@ -575,7 +578,8 @@ function buildParams(model, context, options, compat = getCompat(model), cacheRe
+         }
+     }
+     else if (compat.thinkingFormat === "qwen" && model.reasoning) {
+-        params.enable_thinking = !!options?.reasoningEffort;
++        if (!leaveReasoningUnset)
++            params.enable_thinking = !!options?.reasoningEffort;
+         if (options?.reasoningEffort && compat.supportsReasoningEffort) {
+             const effort = model.thinkingLevelMap?.[options.reasoningEffort] ?? options.reasoningEffort;
+             if (typeof effort === "string") {
+@@ -585,7 +589,7 @@ function buildParams(model, context, options, compat = getCompat(model), cacheRe
+     }
+     else if (compat.thinkingFormat === "qwen-chat-template" && model.reasoning) {
+         params.chat_template_kwargs = {
+-            enable_thinking: !!options?.reasoningEffort,
++            ...(leaveReasoningUnset ? {} : { enable_thinking: !!options?.reasoningEffort }),
+             preserve_thinking: true,
+         };
+     }
+@@ -636,7 +640,8 @@ function buildParams(model, context, options, compat = getCompat(model), cacheRe
+     }
+     else if (compat.thinkingFormat === "together" && model.reasoning) {
+         const togetherParams = params;
+-        togetherParams.reasoning = { enabled: !!options?.reasoningEffort };
++        if (!leaveReasoningUnset)
++            togetherParams.reasoning = { enabled: !!options?.reasoningEffort };
+         if (options?.reasoningEffort && compat.supportsReasoningEffort) {
+             togetherParams.reasoning_effort = model.thinkingLevelMap?.[options.reasoningEffort] ?? options.reasoningEffort;
+         }
+@@ -719,7 +724,7 @@ function resolveChatTemplateKwargValue(model, options, value, thinkingBudget) {
+         return value;
+     }
+     const reasoningEffort = options?.reasoningEffort;
+-    if (!reasoningEffort && value.omitWhenOff) {
++    if (!reasoningEffort && (value.omitWhenOff || model.thinkingLevelMap?.off === null)) {
+         return undefined;
+     }
+     if (value.$var === "thinking.enabled") {
 diff --git a/dist/utils/node-http-proxy.js b/dist/utils/node-http-proxy.js
 index d7dd398e021e3e23be4648670012ba8cdd891678..f2cc57f046b91e9cbc40e5ec03edd7689cac5eef 100644
 --- a/dist/utils/node-http-proxy.js

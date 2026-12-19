@@ -238,6 +238,7 @@ exports[`keeps the public runtime export surface stable 1`] = `
   "setChildModelScope",
   "sha256Hex",
   "stopGate",
+  "supportedThinkingLevel",
   "supportsChildEvents",
   "toProviderRequest",
   "toolFilterRejection",

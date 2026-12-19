@@ -265,6 +265,8 @@ export class PiAdapter extends WireAdapter {
       maxRetries: 0,
       ...(req.sampling?.temperature !== undefined ? { temperature: req.sampling.temperature } : {}),
       ...(req.sampling?.maxTokens !== undefined ? { maxTokens: req.sampling.maxTokens } : {}),
+      // `off` and unset both carry no effort here. They part where the request model is built: the library
+      // sends a model's disable form when it is given no effort, unless the model's map marks off as null.
       ...(req.sampling?.thinking !== undefined && req.sampling.thinking !== 'off'
         ? { reasoningEffort: req.sampling.thinking }
         : {}),
@@ -512,6 +514,11 @@ export class PiAdapter extends WireAdapter {
           ),
         )
         if (this.providerId) requestModel.provider = this.providerId
+        // Three states. Unset sends no reasoning field, so the provider's own default applies: the
+        // wire library reads a null `off` as "this model has no disable form". `off` keeps the
+        // declared map and gets the provider's disable form. A level is sent as mapped.
+        if (req.sampling?.thinking === undefined)
+          requestModel.thinkingLevelMap = { ...requestModel.thinkingLevelMap, off: null }
         const defaultOutput = outputBudget(
           req,
           record.contextWindow,

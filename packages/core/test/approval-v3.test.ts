@@ -1072,7 +1072,9 @@ describe('v3 approval modes and grants', () => {
           api: 'openai-completions',
           route: 'cheap',
           baseUrl: 'https://example.invalid/v1',
-          reasoning: false,
+          // The reviewer can reason and has an off form, so the review asks for it.
+          reasoning: true,
+          thinkingLevelMap: { off: 'none', high: 'high' },
           input: ['text'],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 8_000,
@@ -1149,6 +1151,7 @@ describe('v3 approval modes and grants', () => {
       expect(provider.requests.find((request) => request.model === 'scripted-cheap')).toMatchObject({
         tools: [],
         route: 'cheap',
+        sampling: { maxTokens: 512, thinking: 'off' },
       })
       expect(await opened.log.scan({ type: 'x/approval/reservation', limit: 10 })).toHaveLength(1)
     },

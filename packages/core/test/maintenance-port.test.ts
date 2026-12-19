@@ -126,12 +126,9 @@ describe('the maintenance port', () => {
       usage: { input: 100, output: 10, credits: 0.001 },
     })
     expect(planned).toHaveLength(1)
-    expect(planned[0]).toMatchObject({
-      route: 'rsi',
-      model: 'planner',
-      tools: [],
-      sampling: { maxTokens: 1024 },
-    })
+    expect(planned[0]).toMatchObject({ route: 'rsi', model: 'planner', tools: [] })
+    // The planner does not reason, so no thinking level is named.
+    expect(planned[0]?.sampling).toEqual({ maxTokens: 1024 })
 
     const all = await rows(log)
     const lane = onLane(all)
@@ -174,7 +171,15 @@ describe('the maintenance port', () => {
   })
 
   it('asks a model that allows fewer output tokens for what it allows, and holds and records that number', async () => {
-    const small = record({ id: 'small', route: 'rsi', maxTokens: 512, cost: planner.cost })
+    // It can reason and has an off form, so the request asks for off rather than leaving it unset.
+    const small = record({
+      id: 'small',
+      route: 'rsi',
+      maxTokens: 512,
+      cost: planner.cost,
+      reasoning: true,
+      thinkingLevelMap: { off: 'none', high: 'high' },
+    })
     const { provider: p, planned } = provider()
     const { session, log } = await openSession({ provider: { ...p, models: () => [small] } })
     const port = createMaintenancePort(session)
@@ -184,7 +189,7 @@ describe('the maintenance port', () => {
       signal(),
     )
     expect(result).toMatchObject({ outcome: 'ok' })
-    expect(planned[0]).toMatchObject({ model: 'small', sampling: { maxTokens: 512 } })
+    expect(planned[0]).toMatchObject({ model: 'small', sampling: { maxTokens: 512, thinking: 'off' } })
     expect(data(ofType(onLane(await rows(log)), 'x/core/maintenance-intent')[0])).toMatchObject({
       maxOutputTokens: 512,
     })

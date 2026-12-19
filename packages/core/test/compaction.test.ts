@@ -13,6 +13,7 @@ import { toProviderRequest } from '../src/request/to-provider.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import { contextTokens } from '../src/step/gate.js'
 import { discloseTools, estimateTokens, resolveModel, wireInputUpperBound } from '../src/step/inference.js'
+import { supportedThinkingLevel } from '../src/step/model-tools.js'
 import {
   fakeProvider,
   gatedFake,
@@ -1919,6 +1920,19 @@ describe('length-cap retry', () => {
       expect(costs).toHaveLength(1)
     },
   )
+
+  // The rule the adapter's preflight applies: a level needs a non-empty map entry, and a reasoning
+  // model without a map takes `off` only.
+  it.each([
+    ['a model that does not reason', { reasoning: false }, ['off', 'low'], undefined],
+    ['a reasoning model without a map', { reasoning: true }, ['off', 'low'], 'off'],
+    ['a reasoning model without a map, off not wanted', { reasoning: true }, ['low'], undefined],
+    ['a mapped off', { reasoning: true, thinkingLevelMap: { off: 'none', low: 'low' } }, ['off'], 'off'],
+    ['a map without off', { reasoning: true, thinkingLevelMap: { low: 'low' } }, ['off'], undefined],
+    ['a blank off', { reasoning: true, thinkingLevelMap: { off: ' ', low: 'low' } }, ['off', 'low'], 'low'],
+  ] as const)('picks the supported thinking level for %s', (_name, record, levels, expected) => {
+    expect(supportedThinkingLevel(record, levels)).toBe(expected)
+  })
 
   it('does not bill a retry when two nominal levels map to the same provider effort', async () => {
     const { costs } = await compactWithScripts([capped('')], 'high', false, {

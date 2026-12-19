@@ -6,6 +6,7 @@ import { sessionIdentity } from '../../loop/scope.js'
 import { deriveRequest } from '../../request/derive.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { applyBeforeRequestPatches } from '../../request/transforms.js'
+import { resolvedModelRecord, supportedThinkingLevel } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { estimateTokens, resolveModel } from './inference.js'
 
@@ -134,13 +135,15 @@ export async function decideToolPolicy(
           if (!s.preset.model.route[request.slot]) throw new Error('Reviewer model profile is not configured')
           const turn = s.turn
           if (!turn) throw new Error('No active turn')
+          const thinking = supportedThinkingLevel(resolvedModelRecord(s.d.provider, target), ['off'])
           const derived = applyBeforeRequestPatches(
             deriveRequest({
               kind: 'summary',
               merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
               surface: [],
               disclosed: [],
-              model: { slot: request.slot, ...target },
+              // A review is a short verdict: reasoning stays off where the model has an off form.
+              model: { slot: request.slot, ...target, ...(thinking ? { thinking } : {}) },
               contract: s.d.contractForModel?.(target) ?? s.d.contract,
               nonce: turn.nonce,
               envelopeNonceFor: (seq) => s.envelopeNonceFor(seq),

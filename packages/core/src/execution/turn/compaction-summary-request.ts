@@ -13,7 +13,7 @@ import { usesReminders } from '../../request/reminder.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { applyBeforeRequestPatches } from '../../request/transforms.js'
 import { calibrationRouteFingerprint } from '../../step/calibrate.js'
-import { resolvedModelRecord } from '../../step/model-tools.js'
+import { resolvedModelRecord, supportedThinkingLevel } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { checkProjectionHooks, countStructuredWire } from './compaction-projection.js'
 import {
@@ -198,12 +198,7 @@ export function supportedThinking(
   target: { route: string; model: string },
   levels: ThinkingLevel[],
 ) {
-  const record = resolvedModelRecord(s.d.provider, target)
-  if (!record?.reasoning || !record.thinkingLevelMap) return undefined
-  const map = record.thinkingLevelMap as Record<string, string>
-  return levels.find(
-    (level) => Object.hasOwn(map, level) && typeof map[level] === 'string' && map[level]?.trim(),
-  )
+  return supportedThinkingLevel(resolvedModelRecord(s.d.provider, target), levels)
 }
 
 export async function summaryRequest(

@@ -18,6 +18,7 @@ import {
 import { RequestMessage as MessageSchema } from '@agnes/protocol/gen/model'
 import { estimateTokens } from '../execution/model-tokens.js'
 import { sysEvent } from '../step/events.js'
+import { supportedThinkingLevel } from '../step/model-tools.js'
 import type { SessionImpl } from '../step/session.js'
 import { holdMaintenance, type MaintenanceHold, releaseMaintenance, settleMaintenance } from './budget.js'
 import { claimMaintenance, maintenanceClosing } from './in-flight.js'
@@ -313,6 +314,7 @@ export async function invokeMaintenance(
         ? Math.min(req.maxOutputTokens, record.maxTokens)
         : req.maxOutputTokens
     const subject = { system: req.system, messages, maxOutputTokens }
+    const thinking = supportedThinkingLevel(record, ['off'])
     const derivedHash = digest({ purpose: 'maintenance', target, ...subject, deadlineMs: req.deadlineMs })
     const wire: RequestBody = {
       kind: 'inference',
@@ -325,7 +327,8 @@ export async function invokeMaintenance(
       system: req.system,
       messages,
       tools: [],
-      sampling: { maxTokens: maxOutputTokens },
+      // A maintenance request is short bookkeeping: reasoning stays off where the model has an off form.
+      sampling: { maxTokens: maxOutputTokens, ...(thinking ? { thinking } : {}) },
       timeoutMs: { firstToken: req.deadlineMs, total: req.deadlineMs },
     }
     const inputTokens = estimateTokens(canonicalJson({ system: req.system, messages }))

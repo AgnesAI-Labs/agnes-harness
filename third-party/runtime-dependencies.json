@@ -90,7 +90,7 @@
       "license": "MIT",
       "source": "https://github.com/earendil-works/pi/tree/867444aa64f64a5dd69efe74a620530fa5fd37ea/packages/ai",
       "purpose": "Provider adapters, model catalog and streaming AI protocol support.",
-      "rationale": "Uses the project's selected public AI abstraction instead of maintaining parallel provider implementations. A retained pnpm patch wires Bedrock connection/request/socket deadlines into its Smithy transport and preserves Node proxy environment handling; no upstream copyright notice is removed.",
+      "rationale": "Uses the project's selected public AI abstraction instead of maintaining parallel provider implementations. A retained pnpm patch wires Bedrock connection/request/socket deadlines into its Smithy transport and preserves Node proxy environment handling, and lets a request with no reasoning level send no reasoning field on every OpenAI-compatible thinking format when the model's map marks off as null; no upstream copyright notice is removed.",
       "consumers": ["packages/ai"]
     },
     {

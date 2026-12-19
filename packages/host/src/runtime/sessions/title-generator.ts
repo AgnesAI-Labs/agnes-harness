@@ -9,6 +9,7 @@ import {
   createEnvelopeCache,
   deriveRequest,
   hasChildControl,
+  supportedThinkingLevel,
   toProviderRequest,
 } from '@agnes/core'
 import { estimateTokens } from '@agnes/extension-api'
@@ -88,12 +89,14 @@ export async function generateTitleWithModelSnapshot(
   if (!model) return fail('model-unavailable')
   const target = { route: seed.route, model: seed.model }
   const contract = session.d.contractForModel?.(target) ?? session.d.contract
+  const thinking = supportedThinkingLevel(model, ['off'])
   let derived = deriveRequest({
     kind: 'summary',
     merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
     surface: [],
     disclosed: [],
-    model: { slot: 'primary', ...target },
+    // A title is a short label: reasoning stays off where the model has an off form.
+    model: { slot: 'primary', ...target, ...(thinking ? { thinking } : {}) },
     contract,
     nonce: randomBytes(16).toString('hex'),
     envelopeNonceFor: () => undefined,

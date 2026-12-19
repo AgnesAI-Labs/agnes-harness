@@ -690,6 +690,134 @@ describe('PiAdapter', () => {
     },
   )
 
+  // Three states per wire format: unset sends no reasoning field (the provider's default applies),
+  // `off` sends that format's disable form, a level is sent as mapped. `null` is a request preflight
+  // refuses before anything is sent.
+  const enabled = { type: 'enabled' }
+  it.each([
+    [
+      'deepseek',
+      'openai-completions',
+      { thinkingFormat: 'deepseek' },
+      {},
+      { thinking: { type: 'disabled' } },
+      { thinking: enabled, reasoning_effort: 'high' },
+    ],
+    [
+      'zai',
+      'openai-completions',
+      { thinkingFormat: 'zai' },
+      {},
+      { thinking: { type: 'disabled' } },
+      { thinking: { ...enabled, clear_thinking: false }, reasoning_effort: 'high' },
+    ],
+    [
+      'qwen',
+      'openai-completions',
+      { thinkingFormat: 'qwen' },
+      {},
+      { enable_thinking: false },
+      { enable_thinking: true, reasoning_effort: 'high' },
+    ],
+    [
+      'qwen-chat-template',
+      'openai-completions',
+      { thinkingFormat: 'qwen-chat-template' },
+      { chat_template_kwargs: { preserve_thinking: true } },
+      { chat_template_kwargs: { enable_thinking: false, preserve_thinking: true } },
+      { chat_template_kwargs: { enable_thinking: true, preserve_thinking: true } },
+    ],
+    [
+      'chat-template',
+      'openai-completions',
+      {
+        thinkingFormat: 'chat-template',
+        chatTemplateKwargs: { enable_thinking: { $var: 'thinking.enabled' } },
+      },
+      {},
+      { chat_template_kwargs: { enable_thinking: false } },
+      { chat_template_kwargs: { enable_thinking: true } },
+    ],
+    [
+      'together',
+      'openai-completions',
+      { thinkingFormat: 'together' },
+      {},
+      { reasoning: { enabled: false } },
+      { reasoning: { enabled: true }, reasoning_effort: 'high' },
+    ],
+    [
+      'openrouter',
+      'openai-completions',
+      { thinkingFormat: 'openrouter' },
+      {},
+      { reasoning: { effort: 'none' } },
+      { reasoning: { effort: 'high' } },
+    ],
+    [
+      'openai',
+      'openai-completions',
+      { thinkingFormat: 'openai' },
+      {},
+      { reasoning_effort: 'none' },
+      { reasoning_effort: 'high' },
+    ],
+    [
+      'responses',
+      'openai-responses',
+      {},
+      {},
+      { reasoning: { effort: 'none' } },
+      { reasoning: { effort: 'high', summary: 'auto' } },
+    ],
+    // A self-declared model on a compatible endpoint: nothing is sent in any state.
+    ['non-reasoning', 'openai-completions', { thinkingFormat: 'deepseek' }, {}, {}, null],
+  ] as const)(
+    'sends the %s reasoning fields for an unset, off and set thinking level',
+    async (name, api, compat, unset, off, high) => {
+      const model = fakeModel({
+        id: 'reasoner',
+        route: 'gw',
+        api,
+        reasoning: name !== 'non-reasoning',
+        ...(name === 'non-reasoning' ? {} : { thinkingLevelMap: { off: 'none', high: 'high' } }),
+        compat: { supportsReasoningEffort: true, ...compat },
+      })
+      const adapter = bound({ manualRoutes: [{ ...route, api, models: [model] }], maxRetries: 0 })
+      let body: Record<string, unknown> | undefined
+      const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        body = await new Request(input, init).json()
+        return new Response('{}', { status: 400 })
+      })
+      const sent = async (thinking?: 'off' | 'high') => {
+        body = undefined
+        await collect(
+          adapter.stream(
+            'gw',
+            fakeRequest({ route: 'gw', model: 'reasoner', ...(thinking ? { sampling: { thinking } } : {}) }),
+            opts(),
+          ),
+        )
+        if (!body) return null
+        const fields = [
+          'thinking',
+          'enable_thinking',
+          'reasoning',
+          'reasoning_effort',
+          'chat_template_kwargs',
+        ]
+        return Object.fromEntries(Object.entries(body).filter(([key]) => fields.includes(key)))
+      }
+      try {
+        expect(await sent()).toEqual(unset)
+        expect(await sent('off')).toEqual(off)
+        expect(await sent('high')).toEqual(high)
+      } finally {
+        send.mockRestore()
+      }
+    },
+  )
+
   it('hands pi the bound credential and the declared endpoint', async () => {
     const { impl, seen } = fakeStream([[{ type: 'done', reason: 'stop', message: assistant() }]])
     const a = bound({ manualRoutes: [route], streamImpl: impl })
