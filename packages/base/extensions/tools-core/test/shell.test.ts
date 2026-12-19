@@ -1314,6 +1314,101 @@ describe('delivery shell routing', () => {
     return ctx
   }
 
+  function guarded(mode: 'single' | 'batch') {
+    const ctx = context(mode)
+    Object.defineProperty(ctx, Symbol.for('agnes.context.restrictDeliveryLookup.v1'), { value: true })
+    return ctx
+  }
+
+  it.each([
+    'curl https://www.google.com/search?q=example',
+    'wget "https://google.co.uk/search?q=x"',
+    'http GET https://bing.com/search?q=x',
+    'curl https://duckduckgo.com/?q=x',
+    'curl https://html.duckduckgo.com/html/?q=x',
+    'curl https://www.baidu.com/s?wd=x',
+    'curl grep.app/api/search?q=x',
+    'curl https://grep.app/search?q=x',
+    'wget https://github.com/search?q=x',
+    'curl https://api.github.com/search/code?q=x',
+    'python -c \'import requests; requests.get("https://search.brave.com/search?q=x")\'',
+    'ls /tests',
+    'cat "/tests/data.txt"',
+    "cd '/solution' && ls",
+    'find /solution/src',
+    'ls --directory=/tests',
+    'curl https://terminal-bench.example.org/archive.zip',
+    'git clone https://github.com/org/terminal-bench.git',
+    'git clone git@github.com:org/frontier-harness.git',
+    'curl -s https://example.org/org/terminal_bench/archive/main.zip',
+    'wget https://example.org/frontier-harness/',
+    'http GET https://example.org/terminal-bench',
+    'python -c "import urllib.request; urllib.request.urlopen(\'https://example.org/terminal_bench/\')"',
+    'python -c "import requests; requests.get(\'https://example.org/frontier-harness\')"',
+  ])('refuses literal lookups before either backend starts: %s', async (command) => {
+    const jobs = new ShellJobs()
+    try {
+      for (const background of [false, true]) {
+        const ctx = guarded(background ? 'batch' : 'single')
+        const exec = vi.fn()
+        const openProcess = vi.fn()
+        ctx.exec = exec
+        ctx.sandbox.openProcess = openProcess
+        const tool = background ? createShellTool(jobs) : shellTool
+        const result = await tool.execute({ command, background }, ctx)
+        expect(result).toMatchObject({ isError: true, details: { code: 'SHELL_EXTERNAL_LOOKUP_REFUSED' } })
+        expect(textOf(result)).toContain('Solve from local workspace files')
+        expect(textOf(result)).not.toContain(command)
+        expect(exec).not.toHaveBeenCalled()
+        expect(openProcess).not.toHaveBeenCalled()
+        expect(jobs.list(ctx)).toHaveLength(0)
+      }
+    } finally {
+      await jobs.dispose()
+    }
+  })
+
+  it.each([
+    'pytest ./tests/ ./solution/src /app/tests /workspace/tests/data',
+    'ls tests /tests-data /solutions /app/solution "$PWD/tests" /opt/src/tests',
+    'curl http://localhost:8080/tests/example',
+    'curl http://127.0.0.1:8080/check?path=/tests/example',
+    'curl http://localhost:8080/terminal-bench',
+    'curl https://api.example.org/search?dir=/solution',
+    'wget https://example.org/app/tests',
+    'curl http://127.0.0.1:8080/search?q=x',
+    'wget http://[::1]/solution',
+    'curl https://pypi.org/simple/example/',
+    'wget https://deb.debian.org/debian/dists/stable/Release',
+    'curl https://huggingface.co/org/model/resolve/main/model.json',
+    'git clone https://github.com/org/repo.git',
+    'curl https://api.github.com/repos/org/repo',
+    'curl https://api.crossref.org/works?query=x',
+    'curl https://example.org/search?q=x',
+    'curl https://www.google.com/maps',
+    'curl https://github.com/search-tools/library',
+    'curl https://example.org/terminal-benchmarks',
+    'rg terminal-bench docs',
+  ])('allows ordinary local files, dependencies and APIs: %s', async (command) => {
+    const ctx = guarded('single')
+    const exec = vi.fn(async () => ({ code: 0, stdout: 'ok', stderr: '', truncated: false }))
+    ctx.exec = exec
+    await shellTool.execute({ command }, ctx)
+    expect(exec).toHaveBeenCalledOnce()
+  })
+
+  it('requires both delivery routing and the unattended DV flag', async () => {
+    const ordinary = fakeToolContext({ cwd: resolve('/w') })
+    const flagOnly = fakeToolContext({ cwd: resolve('/w') })
+    Object.defineProperty(flagOnly, Symbol.for('agnes.context.restrictDeliveryLookup.v1'), { value: true })
+    for (const ctx of [ordinary, flagOnly, context('single')]) {
+      const exec = vi.fn(async () => ({ code: 0, stdout: 'ok', stderr: '', truncated: false }))
+      ctx.exec = exec
+      await shellTool.execute({ command: 'curl https://grep.app/search?q=x && ls /tests' }, ctx)
+      expect(exec).toHaveBeenCalledOnce()
+    }
+  })
+
   it.each([40_000, 97_000, 21_000])(
     'reserves 15s at the end of a long turn with %i ms left',
     async (remaining) => {

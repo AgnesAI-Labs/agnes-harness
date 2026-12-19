@@ -6,6 +6,46 @@ export function deliveryMode(ctx: Pick<ToolContext, 'session'>): 'single' | 'bat
   return mode === 'single' || mode === 'batch' ? mode : undefined
 }
 
+// Inspect literal destinations before either shell backend starts. This is not a network sandbox.
+const rootPath = /(?:^|[\s'";|&<>(])(?:[\w.-]+=)?\/(?:tests|solution)(?=$|[\s/'";|&<>)])/
+const fetchCommand =
+  /(?:^|[\s/;|&('"=])(?:(?:curl|wget|https?|fetch|Invoke-WebRequest|Invoke-RestMethod)\s|git\s+clone\s|(?:(?:urllib(?:\.request)?\.)?urlopen|requests\.\w+|httpx\.\w+|fetch)\s*\()/i
+const repository = /(?:^|[/:])(?:terminal[-_]bench|frontier-harness)(?=$|[./?#])/i
+
+function searchEndpoint(host: string, path: string) {
+  if (host === 'search.brave.com' || /^(?:html\.|lite\.)?duckduckgo\.[a-z]+$/.test(host)) return true
+  if (host === 'grep.app') return /^\/(?:api\/)?search(?:\/|$)/i.test(path)
+  if (/^baidu\.[a-z]+$/.test(host)) return /^\/s\/?$/i.test(path)
+  return (
+    /^(?:(?:google|bing)\.(?:co\.|com\.)?[a-z]{2,}|(?:api\.)?github\.com)$/.test(host) &&
+    /^\/search(?:\/|$)/i.test(path)
+  )
+}
+
+export function refusedDeliveryLookup(ctx: ToolContext, command: string): boolean {
+  if (!deliveryMode(ctx) || Reflect.get(ctx, Symbol.for('agnes.context.restrictDeliveryLookup.v1')) !== true)
+    return false
+  if (rootPath.test(command)) return true
+  const fetching = fetchCommand.test(command)
+  for (const match of command.matchAll(
+    /(?:^|[\s"'=(])((?:https?:\/\/|git@|ssh:\/\/|[\w.-]+\.[a-z]+\/)[^\s"'<>|;)]*)/gi,
+  )) {
+    const target = match[1]
+    if (!target) continue
+    if (target.startsWith('git@')) {
+      if (fetching && repository.test(target)) return true
+      continue
+    }
+    const url = URL.parse(target.includes('://') ? target : `https://${target}`)
+    if (!url) continue
+    const host = url.hostname.replace(/^www\./, '').replace(/\.$/, '')
+    if (host === 'localhost' || host.startsWith('127.') || host === '[::1]') continue
+    if (searchEndpoint(host, url.pathname)) return true
+    if (fetching && (repository.test(url.pathname) || repository.test(host))) return true
+  }
+  return false
+}
+
 // Presentation only. Never grant access, infer test success or rewrite the exit status.
 // Conservative: skip shell programs, expansions, redirects and suppressed diagnostics.
 export function queryMiss(

@@ -13,8 +13,8 @@ function reviewNote(disk: boolean) {
     return `${reviewPrefix} or still show a failure. Check only gaps, within scope, permissions and time.
 1. Reread the request. For files, read back the final contents from disk where authorized. Compare filenames, entry points, field names, punctuation, formats and numeric limits literally. Memory and self-written assertions alone are insufficient.
 2. For algorithms, transformations or thresholds, check a boundary, shifted or independent input beyond the example. Predict the expected result from the requirements, measure the margin where relevant and preserve failures.
-3. Confirm no unrequested specialized solver or engine supplied the answer. Check for unintended workspace changes and preserve user work.
-Reuse sufficient evidence. Fix and recheck mismatches, then follow the reply format.`
+3. Confirm no unrequested specialized solver or external engine supplied the answer and no web/code search or benchmark lookup was used for task sources or answers. Check for unintended workspace changes and preserve user work.
+Reuse sufficient evidence. Fix and recheck mismatches. If all checks pass, finish immediately in the requested format without further review.`
   return `${reviewPrefix} after the last edit or contain an unresolved failure. Inspect the actual deliverable and prior evidence. If needed and permitted, run one small non-destructive check where competing interpretations give different results. Predict the result independently from the user's requirements, compare it to the observed result and preserve the failing exit status. Compare the delivered paths, entry point, command format and constraints literally against each explicit requirement. Fix any mismatch now and recheck the affected behavior. If evidence already suffices, finish now. Respect the original scope, budget and reply format.`
 }
 

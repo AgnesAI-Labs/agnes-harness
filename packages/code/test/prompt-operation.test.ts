@@ -1,4 +1,4 @@
-import { type Enforcement, type OpContext, readPreset } from '@agnes/core'
+import { attend, type Enforcement, type OpContext, readPreset } from '@agnes/core'
 import { actor, fakeProvider, openSession, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it } from 'vitest'
 import { createPromptOperation, loadPreset, loadPrompt, operations, PROMPT_SECTIONS } from '../src/index.js'
@@ -256,16 +256,30 @@ describe('the prompt operation', () => {
   it('reserves the independent solution requirement for the DV preset', () => {
     const guidance =
       'do not install or use a specialized solver or engine to supply the answer unless the task explicitly requires it'
-    const render = (presetName: 'minimal-code' | 'minimal-code-dv') => {
+    const render = (presetName: 'minimal-code' | 'minimal-code-dv', unattended = false) => {
       const preset = readPreset(loadPreset(presetName), presetName)
       const promptSections = [...(preset.model.promptSections ?? [])]
-      return contribute(ctxFor({ presetName, promptSections }))
+      const ctx = ctxFor({ presetName, promptSections })
+      const turn = { snapshot: ctx.snapshot } as Parameters<typeof attend>[0]
+      Object.assign(ctx.session, {
+        turn: unattended ? attend(turn, { attrs: { interaction: 'unattended' } }) : turn,
+      })
+      return contribute(ctx)
         .map((s) => s.text)
         .join('\n')
     }
     expect(render('minimal-code')).not.toContain(guidance)
     const dv = render('minimal-code-dv')
     expect(dv.split(guidance)).toHaveLength(2)
+    expect(dv).toContain(loadPrompt('delivery-first-interactive'))
+    expect(dv).not.toContain('never query web/code')
+    expect(render('minimal-code', true)).toEqual(render('minimal-code'))
+    const guarded = render('minimal-code-dv', true)
+    expect(guarded).toContain(loadPrompt('delivery-first'))
+    expect(guarded).toContain('never query web/code search engines')
+    expect(guarded).toContain('never install or invoke a specialized external solver')
+    expect(guarded).toContain('test against available files')
+    expect(guarded).not.toContain(guidance)
     expect(dv).toContain('Back up')
     expect(dv).toContain('Never fabricate')
     expect(dv).toContain('preprocessing')

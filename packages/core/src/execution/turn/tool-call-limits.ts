@@ -1,5 +1,6 @@
 import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { turnTimeLimit } from '../../step/time-limit.js'
+import { isUnattended } from '../../step/turn-restore.js'
 
 /** What a call's timeout leaves before the turn's deadline, so a result can still reach the model. */
 const DEADLINE_MARGIN_MS = 5_000
@@ -33,6 +34,9 @@ export function toolCallLimits(
   const left = limit && Math.max(1, limit.deadlineAt - s.d.clock())
   return {
     ...(delivery ? { deliveryShell: multiShell ? ('batch' as const) : ('single' as const) } : {}),
+    ...(delivery && call.name === 'shell' && s.preset.name === 'minimal-code-dv' && t && isUnattended(t)
+      ? { restrictDeliveryLookup: true }
+      : {}),
     timeoutMs:
       left !== undefined
         ? Math.min(timeoutMs, left, Math.max(DEADLINE_FLOOR_MS, left - DEADLINE_MARGIN_MS))

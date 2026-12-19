@@ -334,6 +334,7 @@ export function buildToolContext(
     toolUseId: string
     dispatchSeq?: Seq
     deliveryShell?: 'batch' | 'single'
+    restrictDeliveryLookup?: boolean
     name: string
     /** Host-granted port fitted before binding; only invoke starts an effect. */
     sideCall?: ToolContext['sideCall']
@@ -793,6 +794,7 @@ export function buildToolContext(
   const mode = call.deliveryShell
   const bound = effects.bind({
     ...(mode ? { [Symbol.for('agnes.context.deliveryShell.v1')]: mode } : {}),
+    ...(call.restrictDeliveryLookup ? { [Symbol.for('agnes.context.restrictDeliveryLookup.v1')]: true } : {}),
     ...(call.sideCall ? { sideCall: effects.guard(call.sideCall, ['invoke']) } : {}),
     ...effects.guard(context, ['exec', 'requestCompaction']),
     ...(files.recall ? { memory: Object.freeze({ recall: (query) => files.recall!(query) }) } : {}),

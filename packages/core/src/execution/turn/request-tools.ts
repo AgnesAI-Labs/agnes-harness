@@ -10,6 +10,7 @@ import {
 import type { SessionImpl } from '../../step/session.js'
 import { toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
+import { isUnattended } from '../../step/turn-restore.js'
 import { currentCatalogSnapshot } from './mcp-catalog.js'
 import { disclosureRestriction } from './tool-availability.js'
 import { loadedToolNames } from './tool-disclosure.js'
@@ -59,7 +60,13 @@ export function selectRequestTools(s: SessionImpl, computerUseAllowed: boolean, 
   if (coreTools.some((name) => !active.byName.has(name)))
     throw new CoreError('E_ENVELOPE', 'Request names a tool outside the frozen turn catalog')
   return {
-    snapshot: directShellView(snapshot, s.preset.model.promptSections, coreTools, s.preset.name),
+    snapshot: directShellView(
+      snapshot,
+      s.preset.model.promptSections,
+      coreTools,
+      s.preset.name,
+      isUnattended(t),
+    ),
     disclosed: coreTools,
   }
 }

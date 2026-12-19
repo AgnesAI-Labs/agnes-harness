@@ -1,4 +1,4 @@
-import type { OpContext, Operation, PromptSection } from '@agnes/core'
+import { type OpContext, type Operation, type PromptSection, sessionUnattended } from '@agnes/core'
 import { applyVars, loadPrompt, renderPersona, sectionOrder } from '../../prompts/sections.js'
 import {
   commandIsolationFact,
@@ -130,8 +130,14 @@ export function createPromptOperation(deps: PromptDeps): Operation {
       if (direct) {
         const guide = dv || declared?.includes('tools-direct-short') ? 'tools-direct-short' : 'tools-direct'
         let text = ctx.disclosed.length ? loadPrompt(guide) : renderTools([])
-        if (ctx.disclosed.length && declared?.includes('delivery-first'))
-          text = `${loadPrompt(dv ? 'delivery-first' : 'delivery-first-direct')}\n\n${text}`
+        if (ctx.disclosed.length && declared?.includes('delivery-first')) {
+          const guideName = !dv
+            ? 'delivery-first-direct'
+            : sessionUnattended(ctx.session)
+              ? 'delivery-first'
+              : 'delivery-first-interactive'
+          text = `${loadPrompt(guideName)}\n\n${text}`
+        }
         sections.push(section('tools-direct', text))
         if (ctx.disclosed.includes('shell') && !ctx.disclosed.includes('job_kill'))
           sections.push(

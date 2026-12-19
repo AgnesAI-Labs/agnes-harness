@@ -110,6 +110,7 @@ describe('prompt section order table', () => {
     'coding-doctrine-dv.md': 'coding-doctrine',
     'delivery-first-direct.md': 'tools-direct',
     'delivery-first.md': 'tools-direct',
+    'delivery-first-interactive.md': 'tools-direct',
     'delivery-check.md': 'delivery-check',
   }
   // Loaded directly by renderTools() (code-mode/environment.ts), not registered in PROMPT_SECTIONS:
@@ -157,6 +158,8 @@ const PROMPT_TEXT: Record<string, string> = {
   'delivery-first-direct':
     'For algorithmic or reasoning tasks, write your own solution in code with general-purpose libraries as needed, and do not install or use a specialized solver or engine to supply the answer unless the task explicitly requires it. For authorized work, identify what must be delivered, where, and how it must be produced or used. Inspect only enough to make a first working version in place. Check the actual deliverable through the requested entry point. Verify any required method or format separately if the output alone cannot prove it. Reuse evidence that still applies after the last change. Investigate a specific gap, preserve working parts, and stop when the requirements are supported. If blocked, progress independent work and leave time to check it. Respect scope and reply format.',
   'delivery-first':
+    'Solve from the local workspace, installed libraries, and your own code/reasoning; never query web/code search engines or benchmark repositories for task sources or answers, and never probe hidden evaluation or solution paths.\nFor algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never install or invoke a specialized external solver or engine to supply the answer unless the task explicitly requires it.\n\nDeliver a working result at the requested path first. Verify the required entry point, method and format. When preprocessing, conventions or parameters are unclear, test against available files, weights or samples before adding any unproven transformation.',
+  'delivery-first-interactive':
     'For algorithmic or reasoning tasks, write your own solution in code with general-purpose libraries as needed, and do not install or use a specialized solver or engine to supply the answer unless the task explicitly requires it. Deliver a working result at the requested path first. Verify the required entry point, method and format. When preprocessing, conventions or parameters are unclear, test against available files, weights or samples before adding any unproven transformation.',
   'delivery-check':
     'For a deliverable, identify the explicit constraints in the original request. Check the final result itself for exact wording and format, completeness, validity or running state as required. Execution alone cannot confirm format. Reuse reliable evidence and combine independent checks to cover only remaining gaps. Preserve the requested reply format.',

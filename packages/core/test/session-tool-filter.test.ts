@@ -190,12 +190,14 @@ describe('session tool filter: a live session', () => {
   })
 
   it.each([
-    ['minimal-code', false],
-    ['custom', true],
-    ['minimal-code-dv', true],
+    ['minimal-code', false, true],
+    ['standard', false, true],
+    ['custom', true, true],
+    ['minimal-code-dv', true, false],
+    ['minimal-code-dv', true, true],
   ] as const)(
-    'preserves the registry and projects only opted-in delivery controls for %s',
-    async (name, enabled) => {
+    'preserves the registry and projects only opted-in delivery controls for %s (direct %s, unattended %s)',
+    async (name, enabled, unattended) => {
       const preset = presetDefaults()
       preset.name = name
       const dv = name === 'minimal-code-dv'
@@ -203,12 +205,14 @@ describe('session tool filter: a live session', () => {
       const provider = fakeProvider([batch('shell', 'shell'), batch('shell'), textTurn('ok')])
       const k = base({ preset, provider })
       const routes: unknown[] = []
+      const guarded: unknown[] = []
       try {
         const commands = ['read', 'edit', 'write', 'shell', 'job_kill', 'job_output', 'job_list']
         for (const name of commands)
           k.tools.add(
             tool(name, async (_args, ctx) => {
               routes.push(Reflect.get(ctx, Symbol.for('agnes.context.deliveryShell.v1')))
+              guarded.push(Reflect.get(ctx, Symbol.for('agnes.context.restrictDeliveryLookup.v1')))
               return { content: [{ type: 'text', text: 'ok' }] }
             }),
             {
@@ -218,14 +222,23 @@ describe('session tool filter: a live session', () => {
             },
           )
         const s = await k.session('delivery-controls', sessionOpts)
-        await prompt(s)
+        if (unattended)
+          await s.enqueue('next-turn', {
+            content: [{ type: 'text', text: 'go' }],
+            actor: { ...actor, attrs: { interaction: 'unattended' } },
+          })
+        else await prompt(s)
         expect((await run(s)).reason).toBe('completed')
         const sent = provider.requests[0]!.tools
+        expect(guarded).toEqual(Array(3).fill(dv && unattended ? true : undefined))
         expect(routes).toEqual(enabled ? ['batch', 'batch', 'single'] : [undefined, undefined, undefined])
         for (const name of commands) {
           const item = sent.find((t) => t.name === name)
           expect(item).toBeDefined()
           expect(item?.description !== name).toBe(enabled)
+          expect(item?.description.includes('Do not query web/code search engines')).toBe(
+            dv && unattended && name === 'shell',
+          )
           expect(item?.description.includes('one compact JPEG labeled grid')).toBe(dv && name === 'read')
           expect(item?.parameters).toEqual(
             JSON.parse(JSON.stringify(s.currentTools().resolve(name)?.parameters)),

@@ -96,7 +96,13 @@ describe('automatic verifier recovery', () => {
             JSON.stringify(provider.requests[2]?.messages).includes('read back the final contents from disk'),
           ).toBe(mode === 'disk review')
           const text = JSON.stringify(provider.requests[2]?.messages)
-          for (const part of ['independent input', 'specialized solver', 'field names']) {
+          for (const part of [
+            'independent input',
+            'specialized solver',
+            'field names',
+            'web/code search',
+            'finish immediately',
+          ]) {
             expect(text.includes(part)).toBe(mode === 'disk review')
           }
           expect(JSON.stringify(provider.requests[2]?.messages)).toContain(

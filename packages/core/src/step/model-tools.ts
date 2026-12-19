@@ -77,6 +77,7 @@ export function directShellView(
   sections: readonly string[] | undefined,
   names?: readonly string[],
   presetName?: string,
+  unattended = false,
 ): RegistrySnapshot {
   if (!sections?.includes('tools-direct') || (names && !names.includes('shell'))) return snapshot
   const shell = snapshot.byName.get('shell')
@@ -103,8 +104,12 @@ export function directShellView(
         'Read job output by jobId. Use the returned cursor for new output. waitMs waits up to 5 minutes without stopping the job. Wait only when blocked, otherwise expect a completion notice.',
       job_kill: 'Stop an owned job by jobId. A persistent command closes its shell.',
     }
-    if (presetName === 'minimal-code-dv')
+    if (presetName === 'minimal-code-dv') {
       brief.read += ' To compare images or crops, prefer one compact JPEG labeled grid.'
+      if (unattended)
+        brief.shell +=
+          ' Do not query web/code search engines for task answers or install specialized external solvers/engines to replace your own reasoning.'
+    }
     const byName = new Map(snapshot.byName)
     const defs = Object.freeze(
       snapshot.defs.map((original) => {

@@ -2,7 +2,7 @@ import { SHELL_SENTINEL, type ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import { type ShellJobs, standaloneShellJobs } from '../../../jobs/src/registry.js'
 import { runShellJob } from '../../../jobs/src/shell.js'
-import { failureHint, queryMiss } from '../delivery-mode.js'
+import { failureHint, queryMiss, refusedDeliveryLookup } from '../delivery-mode.js'
 import { failureCode, shellFailure } from '../guards/feedback.js'
 import { noteShellActivity } from '../guards/observed.js'
 import { guardedCommandResult, shellFields, toolReach } from '../guards/output.js'
@@ -58,6 +58,12 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
       commandArg: 'command',
     },
     async execute(args, ctx): Promise<ToolResult> {
+      if (refusedDeliveryLookup(ctx, args.command))
+        return shellFailure(
+          ctx,
+          'SHELL_EXTERNAL_LOOKUP_REFUSED',
+          'Refused: querying web/code search engines, benchmark repositories, or hidden evaluation paths is not permitted. Solve from local workspace files and your own code/reasoning.',
+        )
       if (ctx.platform.shell === 'powershell' && (args.shell === undefined || args.shell === 'pwsh')) {
         const path = powerShellAttachmentPath(args.command)
         if (path)
