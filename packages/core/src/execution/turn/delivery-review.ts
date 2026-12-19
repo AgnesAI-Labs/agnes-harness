@@ -11,7 +11,7 @@ const reviewPrefix = 'Before finalizing, the execution record may lack a passing
 function reviewNote(disk: boolean) {
   if (disk)
     return `${reviewPrefix} or still show a failure. Check only gaps, within scope, permissions and time.
-1. Reread the request. For files, read back the final contents from disk where authorized. Compare filenames, entry points, field names, command prefixes, exit statements, punctuation, formats and numeric limits literally—never drop required syntax or prefixes even if a runtime tolerates shorthand. Memory and self-written assertions alone are insufficient.
+1. Reread the request. For files, read back the final contents from disk where authorized. Compare filenames, entry points, field names, command prefixes, exit statements, punctuation, formats and numeric limits literally—never drop required syntax or prefixes even if a runtime tolerates shorthand, and remove any undeclared preprocessing or magic constants not present in the request, code, or artifact metadata. Memory and self-written assertions alone are insufficient.
 2. For algorithms, transformations or thresholds, verify beyond the single example using a synthetic shifted, lengthened, scaled, or boundary input. Confirm the output shifts or adapts proportionally with no hardcoded ranges or silent fallback, predict expected behavior independently, and preserve failures.
 3. Confirm no unrequested specialized solver or external engine supplied the answer and no web/code search or benchmark lookup was used for task sources or answers. Check for unintended workspace changes and preserve user work.
 Reuse sufficient evidence. Fix and recheck mismatches. If all checks pass, finish immediately in the requested format without further review.`

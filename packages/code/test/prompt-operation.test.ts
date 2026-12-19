@@ -278,12 +278,13 @@ describe('the prompt operation', () => {
     expect(guarded).toContain(loadPrompt('delivery-first'))
     expect(guarded).toContain('never query web/code search engines')
     expect(guarded).toContain('never install or invoke a specialized external solver')
-    expect(guarded).toContain(
-      'Follow explicit conventions from the request, source code, or artifact metadata',
-    )
-    expect(guarded).toContain('do not invent unrequested data transformations')
-    expect(guarded).toContain('prefer the simplest direct standard conversion')
-    expect(dv).not.toContain('do not invent unrequested data transformations')
+    const contract = 'Treat any undeclared preprocessing'
+    expect(guarded).toContain(contract)
+    expect(guarded).toContain('not explicitly present in the request, source code, or artifact metadata')
+    expect(guarded).toContain('never add it based on heuristics or confidence scores')
+    expect(guarded).toContain('use only the direct standard conversion')
+    expect(dv).not.toContain(contract)
+    expect(render('minimal-code', true)).not.toContain(contract)
     expect(guarded).not.toContain(guidance)
     expect(dv).toContain('Back up')
     expect(dv).toContain('Never fabricate')
