@@ -278,7 +278,12 @@ describe('the prompt operation', () => {
     expect(guarded).toContain(loadPrompt('delivery-first'))
     expect(guarded).toContain('never query web/code search engines')
     expect(guarded).toContain('never install or invoke a specialized external solver')
-    expect(guarded).toContain('test against available files')
+    expect(guarded).toContain(
+      'Follow explicit conventions from the request, source code, or artifact metadata',
+    )
+    expect(guarded).toContain('do not invent unrequested data transformations')
+    expect(guarded).toContain('prefer the simplest direct standard conversion')
+    expect(dv).not.toContain('do not invent unrequested data transformations')
     expect(guarded).not.toContain(guidance)
     expect(dv).toContain('Back up')
     expect(dv).toContain('Never fabricate')

@@ -21,11 +21,59 @@ it('keeps DV deadlines and boundary checks without changing generic guidance', (
   expect(note(0, false)).toContain('Finishing early is expected')
   expect(note(0, true)).toContain('unseen inputs')
   expect(note(1, true)).toContain('50%')
+  for (const level of [1, 2, 3])
+    expect(limitNoteText({ time }, { level, kind: 'time' }, 'English', true, true)).toBe(note(level, true))
+  expect(turnTimeText(time, T0 + 100_000, 'English', true, true)).toBe(
+    turnTimeText(time, T0 + 100_000, 'English'),
+  )
   for (const level of [0, 1, 2, 3]) expect(note(level, true)).not.toMatch(/Finishing early|not a budget/)
   const near = turnTimeText(time, T0 + 95_000, 'English', true)
   expect(near).toContain('less than 10s')
   expect(near).not.toContain('not a budget')
   expect(turnTimeText(time, T0 + 100_000, 'English', true)).toBe(turnTimeText(time, T0 + 100_000, 'English'))
+})
+
+it.each([
+  ['minimal-code-dv', true],
+  ['minimal-code-dv', false],
+  ['minimal-code', true],
+  ['standard', true],
+] as const)('scopes delivery pacing to unattended DV (%s, unattended %s)', async (name, unattended) => {
+  let now = T0
+  const registry = new ToolRegistry()
+  registry.add(
+    readTool(async () => {
+      now += 55_000
+      return { content: [{ type: 'text' as const, text: 'ok' }] }
+    }),
+    { source: 'agnes/tools-core', trust: 'builtin' },
+  )
+  const provider = fakeProvider([toolTurn('read', {}), textTurn('done')])
+  const preset = { ...presetDefaults(), name }
+  const { session } = await openSession({ provider, registry, preset, clock: () => now })
+  try {
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'Check the files' }],
+      actor: unattended ? { ...actor, attrs: { interaction: 'unattended' } } : actor,
+      timeLimitMs: 100_000,
+    })
+    await session.acceptInput()
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    const first = JSON.stringify(provider.requests[0]?.messages)
+    const near = JSON.stringify(provider.requests[1]?.messages)
+    const dv = name === 'minimal-code-dv'
+    expect(first.includes('one focused end-to-end and boundary/generalization check')).toBe(dv && unattended)
+    expect(first.includes('a literal check of paths, formats, and syntax')).toBe(dv && unattended)
+    expect(first.includes('Finish the core deliverable first')).toBe(dv && !unattended)
+    expect(first.includes('Finishing early is expected')).toBe(!dv)
+    expect(near.includes('once verified, finish promptly')).toBe(dv && unattended)
+    expect(near.includes('Prioritize any unchecked requirement and leave time to report')).toBe(
+      dv && !unattended,
+    )
+    expect(near.includes('Measured at this request')).toBe(!dv)
+  } finally {
+    await session.close()
+  }
 })
 
 describe('the language a prompt is written in, from its script alone', () => {

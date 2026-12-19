@@ -3,6 +3,7 @@ import { withNoteLanguage } from '../../request/note-language.js'
 import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { turnMaxSteps } from '../../step/step-cap.js'
 import { type TurnTimeLimit, turnTimeLimit } from '../../step/time-limit.js'
+import { isUnattended } from '../../step/turn-restore.js'
 import { liveTurn } from '../../step/turn-view.js'
 import { admittedStep } from './gate.js'
 
@@ -136,11 +137,14 @@ export function limitNoteText(
   notice: LimitNotice,
   language?: string,
   dv = false,
+  unattended = false,
 ): string {
   const all = describe(limits)
   if (notice.level === 0 && dv)
     return withNoteLanguage(
-      `${TITLE}\nTurn limits: ${all}. Finish the core deliverable first. Reserve time to run it, check boundaries and unseen inputs beyond one sample, and verify exact paths, formats, interfaces and numeric thresholds. Finish within all limits.`,
+      unattended
+        ? `${TITLE}\nTurn limits: ${all}. Deliver a working result first, run one focused end-to-end and boundary/generalization check plus a literal check of paths, formats, and syntax, then finish promptly once requirements pass instead of repeating redundant checks. Finish within all limits.`
+        : `${TITLE}\nTurn limits: ${all}. Finish the core deliverable first. Reserve time to run it, check boundaries and unseen inputs beyond one sample, and verify exact paths, formats, interfaces and numeric thresholds. Finish within all limits.`,
       language,
     )
   if (notice.level === 0)
@@ -178,7 +182,7 @@ export function turnLimitSection(
     order: 114,
     source: 'core',
     text:
-      limitNoteText(limits, notice, language, s.preset.name === 'minimal-code-dv') +
+      limitNoteText(limits, notice, language, s.preset.name === 'minimal-code-dv', isUnattended(t)) +
       (limits.steps && limits.steps.max <= 4 && limits.steps.used === limits.steps.max - 1
         ? '\nThis is the last regular step. Finish the requested work and report the result.'
         : ''),
@@ -212,7 +216,13 @@ export function shouldEmitTurnTime(limit: TurnTimeLimit, now: number): boolean {
  * back from its own ledger row (see `time-limit.ts`) and the next request measures against that
  * deadline again.
  */
-export function turnTimeText(limit: TurnTimeLimit, now: number, language?: string, dv = false): string {
+export function turnTimeText(
+  limit: TurnTimeLimit,
+  now: number,
+  language?: string,
+  dv = false,
+  unattended = false,
+): string {
   const left = limit.deadlineAt - now
   const total = formatDuration(limit.timeLimitMs)
   if (left <= 0)
@@ -225,7 +235,9 @@ export function turnTimeText(limit: TurnTimeLimit, now: number, language?: strin
   const remaining = left < CLOCK_STEP_MS ? 'less than 10s' : `about ${formatDuration(step(left))}`
   if (dv)
     return withNoteLanguage(
-      `${formatDuration(step(used))} of this turn's ${total} time limit used, ${remaining} left. This replaces earlier estimates. Prioritize any unchecked requirement and leave time to report.`,
+      unattended
+        ? `${formatDuration(step(used))} of this turn's ${total} time limit used, ${remaining} left. This replaces earlier estimates. Prioritize any unchecked requirement; once verified, finish promptly.`
+        : `${formatDuration(step(used))} of this turn's ${total} time limit used, ${remaining} left. This replaces earlier estimates. Prioritize any unchecked requirement and leave time to report.`,
       language,
     )
   return withNoteLanguage(
@@ -243,6 +255,6 @@ export function turnTimeNote(s: SessionImpl, t: TurnMemory, language?: string): 
   if (!limit) return undefined
   const now = s.d.clock()
   return shouldEmitTurnTime(limit, now)
-    ? turnTimeText(limit, now, language, s.preset.name === 'minimal-code-dv')
+    ? turnTimeText(limit, now, language, s.preset.name === 'minimal-code-dv', isUnattended(t))
     : undefined
 }

@@ -97,7 +97,11 @@ describe('automatic verifier recovery', () => {
           ).toBe(mode === 'disk review')
           const text = JSON.stringify(provider.requests[2]?.messages)
           for (const part of [
-            'independent input',
+            'command prefixes, exit statements',
+            'never drop required syntax',
+            'synthetic shifted, lengthened, scaled, or boundary input',
+            'predict expected behavior independently',
+            'preserve failures',
             'specialized solver',
             'field names',
             'web/code search',
