@@ -47,7 +47,7 @@
     background: transparent;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-body);
-    font-weight: 400;
+    font-weight: var(--font-weight-regular);
     box-shadow: none;
     text-align: start;
   }
@@ -105,5 +105,16 @@
       height: auto;
       min-height: 2.25rem;
     }
+  }
+
+  /* Use the same text hierarchy as the models pane throughout the dialog. */
+  #config .settings-shell .agnes-settings-block-label > h3 {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+  }
+  #config .settings-shell .agnes-settings-item-label {
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
   }
 }

@@ -287,7 +287,8 @@ export function SettingsAccounts({
               )}
               <Button
                 id="config-add-account"
-                appearance="primary"
+                appearance="secondary"
+                size="small"
                 data-testid="accounts-add-primary"
                 disabled={disabled}
                 onClick={onAdd}
