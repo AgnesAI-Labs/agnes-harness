@@ -432,16 +432,70 @@
     background: var(--agnes-empty-glow), var(--agnes-bg-surface);
     box-shadow: var(--agnes-card-highlight), var(--shadow-card);
   }
-  /* A row's run history grows inside its copy column, so centering the row would drag the icon and
-   actions down with every added run; pin them to the row start instead. Scoped to this page only. */
+  .automation-panel .automation-task-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s16);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
   .automation-panel .agh-list-row.automation-row {
+    min-width: 0;
     align-items: flex-start;
+    gap: var(--s12);
+    padding: var(--s16);
+    border: 0;
+    border-radius: var(--s24);
+    background: var(--agnes-bg-surface);
+  }
+  .automation-task-list > .automation-row::before {
+    content: none;
+  }
+  .automation-row > .agh-list-row-copy {
+    display: grid;
+    gap: var(--s4);
+  }
+  .automation-row .agh-list-row-heading > h3,
+  .automation-row .agh-list-row-title {
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.5;
+  }
+  .automation-row .agh-list-row-copy > p {
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
+    line-height: 1.5;
   }
   .automation-panel .agh-list-row.automation-row > .agh-list-row-actions {
     align-self: flex-start;
+    gap: var(--s8);
   }
-  .automation-panel .agh-list-row.automation-row > .agh-list-row-icon {
-    margin-block-start: var(--s4);
+  .automation-run-action.agh-btn {
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+  }
+  .automation-run-action.agh-btn:not(:disabled, [aria-disabled="true"]) {
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
+    border-color: transparent;
+  }
+  .automation-run-action.agh-btn:not(:disabled, [aria-disabled="true"], :focus-visible) {
+    box-shadow: none;
+  }
+  .automation-run-action.agh-btn:hover:not(:disabled, [aria-disabled="true"]) {
+    background: var(--agnes-action-soft-hover);
+  }
+  @media (max-width: 600px) {
+    .automation-panel .agh-list-row.automation-row {
+      flex-wrap: wrap;
+    }
+    .automation-panel .agh-list-row.automation-row > .agh-list-row-actions {
+      flex: 1 0 100%;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
   }
   .automation-control-feedback {
     display: flex;
