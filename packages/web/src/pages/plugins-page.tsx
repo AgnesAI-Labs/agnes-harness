@@ -268,7 +268,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
       label={actionLabel}
       trigger={
         <Button
-          appearance="primary"
+          appearance="secondary"
           id="install-source"
           className="plugins-page-primary"
           icon={<Icon name="plus" />}
