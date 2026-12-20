@@ -320,7 +320,8 @@ describe('the prompt operation', () => {
     )
     const empty = direct([])
     expect(text(empty)).toContain('You have no tools')
-    expect(text(empty)).not.toMatch(/original request|Check every shell exit status/)
+    expect(text(empty)).not.toContain(loadPrompt('minimal-doctrine'))
+    expect(text(empty)).not.toContain(loadPrompt('delivery-check'))
     expect(direct([], withCheck)).toEqual(empty)
     const short = {
       ...preset,

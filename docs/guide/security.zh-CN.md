@@ -103,7 +103,7 @@ node agnes.mjs --new --preset minimal-code --tools shell
 
 没有后台控制工具时，优先用 `timeoutToBackground: false` 在前台执行；如果允许超时转后台，原命令可能仍在运行，重试前先核实状态。在提供后台控制工具的会话（如 `standard`）中，调用 `job_list`（无需参数）可查看状态，传入任务 ID 可用 `job_output` 读输出或用 `job_kill` 停止不再需要的任务。
 
-`minimal-code` 使用专用的精简提示分段（`minimal-persona`、`minimal-environment`、`tools-direct`、`shell-foreground`、`minimal-doctrine`），并在运行时上下文中报告有效 CPU 与内存限制。有可用工具时，默认提示要求模型保持精简、严格忠于需求与工作区代码、独立完成实现、分离常驻服务，并在所有明确要求满足后立即结束。额外的 `delivery-check` 提示默认关闭。若希望模型对照明确要求检查最终产物，可在自定义预设的 `model.prompt_sections` 原有列表末尾追加 `delivery-check`。该提示仅在有可用工具时出现，不授予任何权限。
+`minimal-code` 会报告有效 CPU 和内存限制。默认提示要求模型在探索、实现和验证阶段都遵守访问限制。复现已有流程时，保留基础输入解码。只有原始需求或文件明确指定的额外变换才可写入代码、导出数据或配置。对含噪声的输入，应检查参照样本是否有代表性，并排查需求范围内的异常变化。交付前应核对行为和字面格式，常驻服务应在最后一次修改后通过客户端验证。这些提示不会授予权限。`model.prompt_sections` 中的可选提醒 `delivery-check` 默认关闭。
 
 在无人值守的 `minimal-code` 会话中，只有在实际拥有 `full-access`、无需交互确认且无额外命令策略或角色限制时，发给模型的内置 `shell` 参数表才省略可选的 `description`。工具目录和执行端仍接受该参数。审批和沙箱规则保持不变。
 

@@ -160,10 +160,15 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       expect(byName.get('read')).toContain('artifact://')
       expect(byName.get('write')).not.toContain('8 KiB')
       expect(byName.get('edit')).not.toContain('8 KiB')
-      expect(request.system).toContain('Read a file before editing it.')
+      expect(request.system).toContain('Read files before editing.')
       expect(request.system).toContain('Prefer foreground commands.')
-      expect(request.system).toContain('Strict spec fidelity:')
-      expect(request.system).toContain('Test the smallest working slice first')
+      expect(request.system).toContain('use only the stated query interface')
+      expect(request.system).toContain('unless explicitly specified in the request or original files')
+      expect(request.system).toContain('When unspecified, decode only.')
+      expect(request.system).toContain('A test that repeats an assumption cannot validate it.')
+      expect(request.system).toContain('Investigate any mismatch within the stated constraints.')
+      expect(request.system).toContain('estimate full runtime from representative throughput')
+      expect(request.system).toContain('literal syntax, names, units and limits')
       expect(request.tools.find((t) => t.name === 'shell')?.parameters).toHaveProperty(
         'properties.description',
       )
@@ -206,7 +211,7 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       const shell = request.tools.find((t) => t.name === 'shell')?.description
       for (const name of ['job_list', 'job_output', 'job_kill']) expect(shell).not.toContain(name)
       expect(shell).toContain('timeoutToBackground:false')
-      expect(request.system).toContain('Check every shell exit status')
+      expect(request.system).toContain('Check command exit statuses')
       const params = request.tools.find((t) => t.name === 'shell')?.parameters
       expect(params).toHaveProperty('properties.command')
       if (allow === expected) expect(params).not.toHaveProperty('properties.description')
