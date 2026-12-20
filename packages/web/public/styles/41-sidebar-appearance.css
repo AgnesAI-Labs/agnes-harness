@@ -110,12 +110,12 @@
     body:not(.sidebar-collapsed) .sidebar .session-row[data-active="true"]::before {
       content: none;
     }
-    body:not(.sidebar-collapsed):has(#empty-state:not([hidden])) .sidebar-actions #new:not(:disabled) {
+    body:not(.sidebar-collapsed):not(:has(main[data-home-page])):has(#empty-state:not([hidden])) .sidebar-actions #new:not(:disabled) {
       color: var(--agnes-text-primary);
       background: var(--agnes-bg-selected);
       font-weight: var(--font-weight-medium);
     }
-    body:not(.sidebar-collapsed):has(#empty-state:not([hidden])) .sidebar-actions #new > .icon {
+    body:not(.sidebar-collapsed):not(:has(main[data-home-page])):has(#empty-state:not([hidden])) .sidebar-actions #new:not(:disabled) > .icon {
       color: currentColor;
     }
     body:not(.sidebar-collapsed) .sidebar #sessions {

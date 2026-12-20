@@ -115,11 +115,11 @@
     justify-content: flex-start;
     border: 1px solid transparent;
     border-radius: var(--radius-sm);
-    color: var(--agnes-text-primary);
+    color: var(--agnes-text-secondary);
     background: transparent;
     box-shadow: none;
     font-size: var(--font-size-body);
-    font-weight: var(--font-weight-medium);
+    font-weight: var(--font-weight-regular);
     transition:
       background-color var(--transition-fast),
       color var(--transition-fast);
