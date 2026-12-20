@@ -164,6 +164,9 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       expect(request.system).toContain('Prefer foreground commands.')
       expect(request.system).toContain('Strict spec fidelity:')
       expect(request.system).toContain('Test the smallest working slice first')
+      expect(request.tools.find((t) => t.name === 'shell')?.parameters).toHaveProperty(
+        'properties.description',
+      )
       expect(request.system).not.toContain('For a deliverable, identify the explicit constraints')
       expect(
         request.system.match(/tool_search|tool_describe|session_search|skill_read|available_deferred_tools/g),
@@ -176,13 +179,17 @@ it('limits minimal-code at discovery, dispatch and every model request without g
         cwd: dataDir,
         key: `tools-${allow.join('-')}`,
         preset: 'minimal-code',
+        permission: 'full-access',
       })
       if (allow !== expected) await session.setToolFilter({ allow })
       const catalog = session.toolCatalog().tools
       expect(catalog.map((t) => t.name).sort()).toEqual(allow)
       await session.enqueue('next-turn', {
         content: [{ type: 'text', text: 'Check the sample.' }],
-        actor: session.d.actor,
+        actor:
+          allow === expected
+            ? { ...session.d.actor, attrs: { ...session.d.actor.attrs, interaction: 'unattended' } }
+            : session.d.actor,
         kind: 'prompt',
       })
       expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
@@ -200,6 +207,11 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       for (const name of ['job_list', 'job_output', 'job_kill']) expect(shell).not.toContain(name)
       expect(shell).toContain('timeoutToBackground:false')
       expect(request.system).toContain('Check every shell exit status')
+      const params = request.tools.find((t) => t.name === 'shell')?.parameters
+      expect(params).toHaveProperty('properties.command')
+      if (allow === expected) expect(params).not.toHaveProperty('properties.description')
+      else expect(params).toHaveProperty('properties.description')
+      expect(catalog.find((t) => t.name === 'shell')?.parameters).toHaveProperty('properties.description')
       expect(request.system).not.toContain('For a deliverable, identify the explicit constraints')
       expect(request.system).not.toMatch(
         /session_(?:event|search|ref|recall)|skill_read|tool_search|tool_describe/,

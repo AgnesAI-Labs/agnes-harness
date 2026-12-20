@@ -14,6 +14,7 @@ import {
 } from '../../step/tool-argument-recovery.js'
 import { checkAction } from './action-evidence.js'
 import { currentCatalogTool, missingToolMessage } from './mcp-catalog.js'
+import { minimalShellParameters } from './request-tools.js'
 import { toolAvailability } from './tool-availability.js'
 import { discloseRefusedCall } from './tool-disclosure.js'
 
@@ -72,7 +73,11 @@ export function checkModelToolCall(
       events: [],
     }
   }
-  const check = recordToolArgumentCheck(s, def, toolArgumentError(def.parameters, call.args), toolUseId)
+  // Older clients can still submit an approval description. Only narrow hints after a real refusal.
+  const error = toolArgumentError(def.parameters, call.args)
+  const shown = error && def.name === 'shell' ? minimalShellParameters(s) : undefined
+  const hint = shown ? (toolArgumentError(shown, call.args) ?? error) : error
+  const check = recordToolArgumentCheck(s, def, hint, toolUseId)
   if (check.error) return { refusal: { code: 'TOOL_ARGS_INVALID', text: check.error }, events: check.events }
   try {
     const policy = resolveValidatedToolCallPolicy(def, call.args as JsonValue)

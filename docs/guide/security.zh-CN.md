@@ -105,6 +105,8 @@ node agnes.mjs --new --preset minimal-code --tools shell
 
 `minimal-code` 使用专用的精简提示分段（`minimal-persona`、`minimal-environment`、`tools-direct`、`shell-foreground`、`minimal-doctrine`），并在运行时上下文中报告有效 CPU 与内存限制。有可用工具时，默认提示要求模型保持精简、严格忠于需求与工作区代码、独立完成实现、分离常驻服务，并在所有明确要求满足后立即结束。额外的 `delivery-check` 提示默认关闭。若希望模型对照明确要求检查最终产物，可在自定义预设的 `model.prompt_sections` 原有列表末尾追加 `delivery-check`。该提示仅在有可用工具时出现，不授予任何权限。
 
+在无人值守的 `minimal-code` 会话中，只有在实际拥有 `full-access`、无需交互确认且无额外命令策略或角色限制时，发给模型的内置 `shell` 参数表才省略可选的 `description`。工具目录和执行端仍接受该参数。审批和沙箱规则保持不变。
+
 配方与权限各自授权：收窄 `presets` 不改变 `permissions`；没有配置权限块时，内置默认值是 `workspace-write`。省略权限、`--permission default` 与 `permission: 'default'` 均跟随部署默认值，包括明确指定配方的请求。
 
 旧的配方别名 `read-only`、`workspace-write`、`full-access` 已拒绝，`presets.allowed` 中也不能使用。请将 `agh --preset read-only` 改为 `agh --preset standard --permission read-only`。已退役 profile 须使用新的空 `AGH_HOME`，不会转换旧字节或沿用旧信任摘要。SQLite 格式拒绝另按[数据目录恢复](install.zh-CN.md#数据格式与升级)处理，保留 profiles。`--agent` 不能与 `--permission` 组合，由智能体自己的 launch 决定。

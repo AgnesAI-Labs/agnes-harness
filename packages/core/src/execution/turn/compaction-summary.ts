@@ -33,6 +33,7 @@ import { classify, recordSummaryIntent, thrownFailure } from './compaction-summa
 import { summaryInputTokens, summaryRequest, supportedThinking } from './compaction-summary-request.js'
 import { contextWindowFor } from './gate.js'
 import { assembleRequestPrefix, estimateTokens, resolveModel } from './inference.js'
+import { selectRequestTools } from './request-tools.js'
 import { type Issued, issueStructured, surfaceStamp } from './structured-compaction.js'
 
 export { summaryRequest } from './compaction-summary-request.js'
@@ -367,7 +368,9 @@ export async function primaryPrefix(s: SessionImpl, history?: ContextHistory): P
   const { view, ctx } = history ? inferenceAssembly(s, s.surface()) : { view: s, ctx: s.operationContext() }
   const { merged, disclosed, memoryRevision } = await assembleRequestPrefix(
     view,
-    ctx,
+    !history && s.preset.name === 'minimal-code'
+      ? { ...ctx, ...selectRequestTools(s, s.computerUseAllowed(ctx.model)) }
+      : ctx,
     op.meta.triggerSeq,
     history,
     history ? 'projection' : 'request',

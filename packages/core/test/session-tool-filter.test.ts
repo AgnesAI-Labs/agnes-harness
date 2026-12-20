@@ -1,8 +1,10 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
+import { ToolPolicyRegistry } from '@agnes/core-effects/effects/tool-providers'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
+import { primaryPrefix } from '../src/execution/turn/compaction-summary.js'
 import { Kernel } from '../src/kernel.js'
 import { directToolViews } from '../src/step/model-tools.js'
 import {
@@ -13,7 +15,7 @@ import {
   ToolFilterError,
 } from '../src/step/tool-filter.js'
 import { defaultLoops } from '../testkit/loops.js'
-import { fakeProvider, sent, textTurn, usage } from './helpers/fake-provider.js'
+import { fakeProvider, sent, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, noTimers, testFsOps, testWorkspaceInvocation } from './helpers/open-session.js'
 
@@ -295,6 +297,88 @@ describe('session tool filter: a live session', () => {
       }
       const projected = directToolViews(shellOnly, ['tools-direct'], ['shell', 'job_output'])
       expect(projected.byName.get('shell')?.description).toContain('No job controls are offered.')
+    } finally {
+      await k.close()
+    }
+  })
+
+  it.each([
+    'unattended',
+    'callback',
+    'attended',
+    'restricted',
+    'command-rule',
+    'outward-approval',
+    'different-owner',
+    'standard',
+  ])('keeps the approval description in the execution schema for %s Shell calls', async (mode) => {
+    const preset = presetDefaults()
+    preset.name = mode === 'standard' ? 'standard' : 'minimal-code'
+    preset.model.promptSections = ['tools-direct']
+    preset.permission = mode === 'restricted' ? 'workspace-write' : 'full-access'
+    preset.approval.policy = preset.permission
+    if (mode === 'command-rule')
+      preset.approval.commandTable = [{ tool: 'shell', argv: 'ls', action: 'require_approval' }]
+    const toolPolicies = new ToolPolicyRegistry()
+    toolPolicies.register('fixture', {
+      id: preset.permission,
+      version: '1.0.0',
+      decide: () => ({ effect: 'allow', reason: 'fixture' }),
+    })
+    const args = { command: 'pwd', description: 'Show directory' }
+    const provider = fakeProvider([
+      toolTurn('shell', { command: 'pwd', badField: true }),
+      toolTurn('shell', args),
+      textTurn('done'),
+    ])
+    const k = base({ provider, preset, toolPolicies })
+    const calls: unknown[] = []
+    try {
+      k.tools.add(
+        {
+          ...tool('shell', async (input) => {
+            calls.push(input)
+            return { content: [{ type: 'text', text: '/w' }] }
+          }),
+          parameters: Type.Object(
+            { command: Type.String(), description: Type.Optional(Type.String()) },
+            { additionalProperties: false },
+          ),
+        },
+        { ...own, packageIdentity: mode === 'different-owner' ? '@fixture/other' : '@agnes/base' },
+      )
+      const session = await k.session('shell-schema', {
+        ...sessionOpts,
+        ...(mode === 'outward-approval' ? { outwardCommandRules: true as const } : {}),
+      })
+      const attrs = {
+        ...actor.attrs,
+        ...(mode === 'attended' ? {} : { interaction: 'unattended' }),
+        ...(mode === 'callback' ? { clarificationCallback: 'available' } : {}),
+      }
+      await session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'go' }],
+        actor: { ...actor, attrs },
+      })
+      // Recovery can request a summary before sending the first primary request.
+      await session.acceptInput()
+      const prefix = await primaryPrefix(session)
+      expect((await run(session)).reason).toBe('completed')
+      expect(calls).toEqual([args])
+      const hint = JSON.stringify(
+        provider.requests[1]?.messages.find((m) => m.role === 'tool_result')?.content,
+      )
+      expect(hint).toContain('allowed fields: command')
+      if (mode === 'unattended') expect(hint).not.toContain('description')
+      else expect(hint).toContain('command, description')
+      if (preset.name === 'minimal-code') expect(prefix.tools).toEqual(provider.requests[0]?.tools)
+      for (const request of provider.requests) {
+        const params = request.tools.find((t) => t.name === 'shell')?.parameters
+        expect(params).toHaveProperty('properties.command')
+        if (mode === 'unattended') expect(params).not.toHaveProperty('properties.description')
+        else expect(params).toHaveProperty('properties.description')
+      }
+      await session.close()
     } finally {
       await k.close()
     }

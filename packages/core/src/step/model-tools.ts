@@ -116,12 +116,22 @@ function directShellDescription(controls: readonly string[]): string {
   ].join(' ')
 }
 
+/** Model-facing fields only. Approval, dispatch and replay still use the registered schema. */
+export function shellWithoutApprovalText(tool: RegisteredTool | undefined): ToolDef['modelParameters'] {
+  if (!isBuiltinBaseTool(tool, 'agnes/tools-core') || tool.name !== 'shell') return
+  const schema = tool.modelParameters ?? tool.parameters
+  if (!schema.properties?.description || schema.required?.includes('description')) return
+  const { description: _approvalText, ...properties } = schema.properties
+  return Object.freeze({ ...schema, properties: Object.freeze(properties) })
+}
+
 /** Project concise usage text for built-in direct tools. The shared registry, execution schema,
  * policy fingerprint and dispatcher stay untouched. Apply before the provider schema is hashed. */
 export function directToolViews(
   snapshot: RegistrySnapshot,
   sections: readonly string[] | undefined,
   names?: readonly string[],
+  shellParameters?: ToolDef['modelParameters'],
 ): RegistrySnapshot {
   if (!sections?.includes('tools-direct')) return snapshot
   const allowed = names ? new Set(names) : undefined
@@ -133,16 +143,23 @@ export function directToolViews(
     if (allowed && !allowed.has(def.name)) return def
     const registered = snapshot.byName.get(def.name)
     let description: string | undefined
+    let modelParameters = def.modelParameters
     if (isBuiltinBaseTool(registered, 'agnes/tools-core')) {
       description =
         def.name === 'shell' ? directShellDescription(controls) : DIRECT_CORE_DESCRIPTIONS.get(def.name)
+      if (def.name === 'shell' && shellParameters) modelParameters = shellParameters
     } else if (isBuiltinBaseTool(registered, 'agnes/jobs')) {
       description = DIRECT_JOB_DESCRIPTIONS.get(def.name)
     } else {
       return def
     }
-    if (!description || description === def.description) return def
-    const projected: RegisteredTool = Object.freeze({ ...registered, description })
+    if (!description || (description === def.description && modelParameters === def.modelParameters))
+      return def
+    const projected: RegisteredTool = Object.freeze({
+      ...registered,
+      description,
+      ...(modelParameters && { modelParameters }),
+    })
     byName ??= new Map(snapshot.byName)
     byName.set(def.name, projected)
     return projected
@@ -150,7 +167,13 @@ export function directToolViews(
   if (!byName) return snapshot
   const defs = Object.freeze(projectedDefs)
   const hash = sha256Hex(
-    canonicalJson(defs.map(({ name, description, parameters }) => ({ name, description, parameters }))),
+    canonicalJson(
+      defs.map(({ name, description, parameters, modelParameters }) => ({
+        name,
+        description,
+        parameters: modelParameters ?? parameters,
+      })),
+    ),
   )
   return Object.freeze({ ...snapshot, defs, byName, hash })
 }

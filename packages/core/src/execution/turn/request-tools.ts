@@ -4,12 +4,14 @@ import { usesLayeredAssembly } from '../../request/context-layers.js'
 import {
   directToolViews,
   modelVisibleTool,
+  shellWithoutApprovalText,
   toolNamesForModel,
   toolsForModel,
 } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
+import { hasClarificationCallback, isUnattended } from '../../step/turn-restore.js'
 import { currentCatalogSnapshot } from './mcp-catalog.js'
 import { disclosureRestriction } from './tool-availability.js'
 import { loadedToolNames } from './tool-disclosure.js'
@@ -24,6 +26,23 @@ export function discloseTools(s: SessionImpl): string[] {
       )
       .map((d) => d.name)
   return eager().filter((name) => !toolArgumentsDisabled(s, name) && !disclosureRestriction(s, { name }))
+}
+
+export function minimalShellParameters(s: SessionImpl): ReturnType<typeof shellWithoutApprovalText> {
+  const t = s.turn
+  if (
+    t &&
+    s.preset.name === 'minimal-code' &&
+    s.preset.model.promptSections?.includes('tools-direct') &&
+    isUnattended(t) &&
+    !hasClarificationCallback(t) &&
+    s.yolo &&
+    s.preset.permission === 'full-access' &&
+    s.preset.approval.policy === 'full-access' &&
+    !s.d.outwardCommandRules &&
+    !s.preset.approval.commandTable?.length
+  )
+    return shellWithoutApprovalText(t.snapshot.byName.get('shell'))
 }
 
 export function selectRequestTools(s: SessionImpl, computerUseAllowed: boolean, tools?: readonly string[]) {
@@ -59,7 +78,7 @@ export function selectRequestTools(s: SessionImpl, computerUseAllowed: boolean, 
   if (coreTools.some((name) => !active.byName.has(name)))
     throw new CoreError('E_ENVELOPE', 'Request names a tool outside the frozen turn catalog')
   return {
-    snapshot: directToolViews(snapshot, s.preset.model.promptSections, coreTools),
+    snapshot: directToolViews(snapshot, s.preset.model.promptSections, coreTools, minimalShellParameters(s)),
     disclosed: coreTools,
   }
 }
