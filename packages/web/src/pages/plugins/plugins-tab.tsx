@@ -172,6 +172,7 @@ export function PluginToolbar({
 }) {
   return (
     <SearchBar
+      className="plugin-catalog-toolbar"
       data-testid="plugin-toolbar"
       label={view.t('shell.search.aria')}
       placeholder={view.purposeText('search')}
@@ -210,8 +211,9 @@ export function PluginToolbar({
               />
             }
           >
-            <Button icon={<Icon name="sliders-horizontal" />} data-testid="plugin-filter">
-              {t('filter.label')}
+            <Button data-testid="plugin-filter">
+              {unknownKind?.selected ? unknownKind.label : view.t(view.kind ? `kind.${view.kind}` : 'kind.all')}
+              <Icon name="chevron-down" />
               <Count
                 value={Number(!!view.kind || unknownKind?.selected === true)}
                 label={t('filter.active')}
@@ -422,6 +424,7 @@ export function PluginSourceFilter({
           </option>
         ))}
       </SettingsSelect>
+      <Icon name="chevron-down" />
     </label>
   )
 }
