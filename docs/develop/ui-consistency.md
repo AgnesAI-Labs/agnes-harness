@@ -44,6 +44,16 @@ In marketplace card footers, capability metadata and the version control use 4px
 
 Dialog spacing is a shared component contract. `@agnes/web-ui` defines `--agh-dialog-inset` (20px by default), used by shared Dialog content/close controls and by the native settings shell through `--settings-gutter`. Settings navigation uses 16px horizontal item padding with 2px gaps; shared settings rows and values use 8px icon/text/chevron gaps. Other consumers of these shared components inherit the spacing. Preserve each dialog’s supported size and responsive presentation; the layered settings frame remains 640 × 560px.
 
+## Composer workspace and permission pickers
+
+The workspace chip uses the 16px Agnes Code folder icon and the shared down chevron. Center both icons vertically with the label. Opening the picker highlights the chip while its dimensions and chevron stay fixed.
+
+The workspace picker is nonmodal and aligns above the start of the trigger with viewport collision handling. Use a 242px outer width capped by the viewport, a 9px inset, a 16px surface radius and semantic border, surface and shadow tokens. Keep the search field 32px high and menu rows 40px high, with 4px row gaps. Let the list fit the visible results and scroll internally once it reaches its maximum height. Project actions belong below the list. Show the current choice with the shared brand check.
+
+Open the pickers without scale or spring motion. Focus workspace search without scrolling the page, preserve the trigger geometry and return focus to the trigger on Escape. Check pointer and keyboard opening at desktop and narrow widths.
+
+The composer permission menu uses the same surface. Apply `.composer-picker-popover` to an anchored picker to reuse its border, 16px round corners, and single shadow. Align the permission menu above the leading edge of its trigger with a 4px gap. Keep the rows compact and place the description tooltip to the right, with viewport collision handling. Expose the same description to assistive technology.
+
 ## Desktop workspace geometry
 
 The expanded global navigation is 288px wide; the right workspace takes the remaining width. New conversations centre the welcome block and composer together in that workspace, with 44px between the welcome content and input card. The composer and message content share a 776px maximum (`--chat-content-width: 776px`); `--composer-card-max-width` aliases it. Apply gutters outside the capped message column so padding does not subtract from its usable width. Narrow windows shrink these columns to the available space.

@@ -1532,16 +1532,13 @@
   }
 
   /* Approval mode list, inside the shared popover surface. */
-  .permission-picker-surface :is(.ant-popover-container, .ant-popover-inner) {
-    padding: 0.375rem;
-  }
   .permission-picker {
     display: flex;
     flex-direction: column;
     overflow-y: auto;
     overscroll-behavior-y: contain;
-    min-width: min(15rem, calc(100vw - 32px));
-    max-width: min(20rem, calc(100vw - 32px));
+    min-width: min(11.5rem, calc(100vw - 32px));
+    max-width: min(15rem, calc(100vw - 32px));
     max-height: min(24rem, calc(100vh - 96px));
   }
   .permission-picker-list {
@@ -1553,11 +1550,11 @@
   /* A row: the mode's own glyph, its name over one short line, and a check when it is current. */
   .permission-picker-option {
     display: grid;
-    grid-template-columns: 1.125rem minmax(0, 1fr) 1rem;
+    grid-template-columns: 1rem minmax(0, 1fr) 1rem;
     gap: var(--s8);
     align-items: center;
-    padding: var(--s8);
-    border-radius: var(--radius-menu-item);
+    padding: var(--s8) var(--s12);
+    border-radius: 12px;
     color: var(--agnes-text-primary);
     cursor: pointer;
   }
@@ -1583,7 +1580,7 @@
   }
   .permission-picker-label {
     font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-medium);
+    font-weight: var(--font-weight-regular);
     line-height: 1.25rem;
   }
   .permission-picker-hint {

@@ -1,3 +1,5 @@
+import { agnesPermissionIcons } from './agnes-permission-icons.js'
+import { agnesWorkspaceIcons } from './agnes-workspace-icons.js'
 import { type IconNode, icons as lucideSubset } from './icons.js'
 
 /**
@@ -117,5 +119,12 @@ const navigationIcons = {
 } as const
 
 /** The whole icon set the `Icon` primitive draws from. */
-export const icons = { ...lucideSubset, ...added, ...projectIcons, ...navigationIcons }
+export const icons = {
+  ...lucideSubset,
+  ...added,
+  ...projectIcons,
+  ...agnesWorkspaceIcons,
+  ...agnesPermissionIcons,
+  ...navigationIcons,
+}
 export type IconName = keyof typeof icons

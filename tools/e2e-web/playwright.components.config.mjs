@@ -12,6 +12,7 @@ export default defineConfig({
     '**/web-server/test/pdf-preview.spec.ts',
     '**/web/test/account-models.spec.ts',
     '**/web/test/model-picker.spec.ts',
+    '**/web/test/workspace-picker.spec.ts',
     '**/web-ui/test/button-contrast.spec.ts',
     '**/web-ui/test/primitives.spec.ts',
     '**/web-ui/test/switch.spec.ts',

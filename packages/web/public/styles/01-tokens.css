@@ -210,6 +210,11 @@
     --shadow-popover:
       0 0 0 var(--hairline) rgb(27 29 34 / 9%), 0 2px 6px rgb(27 29 34 / 6%), 0 14px 40px rgb(27 29 34 / 14%);
 
+    --agnes-composer-picker-border: color-mix(in srgb, var(--agnes-text-primary) 13%, var(--agnes-bg-popover));
+    --agnes-composer-tooltip-surface: var(--agnes-color-gray-900);
+    --agnes-composer-tooltip-text: var(--agnes-color-gray-0);
+    --shadow-composer-picker: 0 6px 14px -4px rgb(0 0 0 / 10%);
+
     /* Product-specific */
     --agnes-bg-app-sidebar: var(--agnes-color-gray-50);
     --agnes-bg-app-content: var(--agnes-bg-page);

@@ -3081,7 +3081,7 @@ describe('web session selection', () => {
     )
     // Choosing another workspace in the picker moves the address with it.
     const chip = document.getElementById('composer-workspace') as HTMLButtonElement
-    expect(chip.textContent).toContain(`/workspace/${expected}`)
+    expect(chip.textContent).toBe(expected)
     await vi.waitFor(() => expect(chip.disabled).toBe(false))
     chip.click()
     await vi.waitFor(() => expect(document.querySelector('.workspace-picker-panel')).not.toBeNull())
@@ -3091,7 +3091,7 @@ describe('web session selection', () => {
       [...document.querySelectorAll('.workspace-picker-panel .workspace-option-name')].map(
         (name) => name.textContent,
       ),
-    ).toEqual(['gone', 'first', 'linked'])
+    ).toEqual(['first', 'linked', 'gone'])
     ;[...document.querySelectorAll<HTMLButtonElement>('.workspace-picker-panel .workspace-option')]
       .find((button) => button.textContent?.includes(other))
       ?.click()
@@ -3100,10 +3100,12 @@ describe('web session selection', () => {
     expect(new URL(location.href).searchParams.get('workspaceId')).toBe(
       other === 'linked' ? linked : 'a'.repeat(64),
     )
-    // × leaves the workspace: the draft becomes a chat in the managed chats workspace.
-    document.querySelector<HTMLButtonElement>('.composer-workspace-clear')?.click()
+    // Leaving the project switches the draft to the managed chats workspace.
+    chip.click()
+    await vi.waitFor(() => expect(document.querySelector('.workspace-picker-leave')).not.toBeNull())
+    document.querySelector<HTMLButtonElement>('.workspace-picker-leave')?.click()
     await vi.waitFor(() => expect(chip.dataset.chats).toBe('true'))
-    expect(document.querySelector('.composer-workspace-clear')).toBeNull()
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
     expect(new URL(location.href).searchParams.get('workspaceId')).toBe('d'.repeat(64))
   })
 
