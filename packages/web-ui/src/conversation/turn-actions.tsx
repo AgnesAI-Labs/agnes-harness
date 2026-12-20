@@ -304,44 +304,38 @@ export function ConversationTurnActions({
         {leading}
         <Actions className="turn-actions" items={actions} />
         {extra}
-        <Disclosure
-          className="turn-usage"
-          hidden={!settled}
-          open={usageOpen}
-          onOpenChange={setUsageOpen}
-          dismissible
-          summaryRef={summary}
-          summaryProps={{
-            className: 'turn-meta',
-            'data-testid': 'turn-metadata',
-            'aria-label': t('turnactions.metaAria'),
-          }}
-          summary={
-            settled ? (
-              <span className="turn-meta-text">
-                {model && (
-                  <span className="turn-meta-model">
-                    <SharedIcon name="reply-model" />
-                    <span className="turn-meta-facts">{model}</span>
-                  </span>
-                )}
-                {endTime && <time dateTime={turn.endedAt}>{endTime}</time>}
-                {turn.inherited && <span>{t('turnactions.inherited')}</span>}
+        <div className="turn-meta-text">
+          <Disclosure
+            className="turn-usage"
+            hidden={!settled}
+            open={usageOpen}
+            onOpenChange={setUsageOpen}
+            dismissible
+            summaryRef={summary}
+            summaryProps={{
+              className: 'turn-meta',
+              'data-testid': 'turn-metadata',
+              'aria-label': t('turnactions.metaAria'),
+            }}
+            summary={
+              <span className="turn-meta-model">
+                <SharedIcon name="reply-model" />
+                {model && <span className="turn-meta-facts">{model}</span>}
               </span>
-            ) : (
-              ''
-            )
-          }
-        >
-          <TurnUsagePanel
-            ref={usage}
-            turn={turn}
-            model={model}
-            duration={duration}
-            settled={settled}
-            t={t}
-          />
-        </Disclosure>
+            }
+          >
+            <TurnUsagePanel
+              ref={usage}
+              turn={turn}
+              model={model}
+              duration={duration}
+              settled={settled}
+              t={t}
+            />
+          </Disclosure>
+          {endTime && <time dateTime={turn.endedAt}>{endTime}</time>}
+          {turn.inherited && <span>{t('turnactions.inherited')}</span>}
+        </div>
         {feedback?.id === turn.id && !copied ? (
           <StatusMessage
             kind="error"

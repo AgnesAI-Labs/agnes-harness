@@ -287,7 +287,7 @@
   }
   .turn-meta {
     min-width: 0;
-    padding-inline: 0;
+    padding-inline: var(--s8);
     border-width: 0;
     font-size: var(--font-size-xs);
     overflow: hidden;
@@ -300,6 +300,7 @@
   }
   .turn-usage > .agh-disclosure-summary {
     width: auto;
+    max-width: 100%;
   }
   .turn-usage > .agh-disclosure-summary > .agh-disclosure-marker,
   .turn-process > .agh-disclosure-summary > .agh-disclosure-marker {
@@ -560,9 +561,9 @@
     display: none;
   }
   .user .node-body {
-    padding: 0.6875rem 1.0625rem;
+    padding: var(--s8) var(--s12);
     border: 0;
-    border-radius: 1.125rem;
+    border-radius: var(--s12);
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-user-bubble);
     font-size: var(--font-size-body);

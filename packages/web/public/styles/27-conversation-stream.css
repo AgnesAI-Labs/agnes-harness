@@ -44,8 +44,8 @@
   }
   .agh-bubble-user > .ant-bubble-body > .ant-bubble-content {
     min-height: 0;
-    padding: 0.6875rem 1.0625rem;
-    border-radius: 1.125rem;
+    padding: var(--s8) var(--s12);
+    border-radius: var(--s12);
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-user-bubble, var(--agnes-bg-card));
     font-size: var(--font-size-body);
@@ -464,12 +464,15 @@
   .turn-footer .turn-action-slot:empty {
     display: none;
   }
+  .turn-footer :is(.turn-action, .turn-meta, .feedback-actions > .agh-btn) {
+    border-radius: var(--radius-control);
+    corner-shape: round;
+  }
   .turn-footer .feedback-actions > .agh-btn {
     width: var(--s32);
     min-width: var(--s32);
     height: var(--s32);
     padding: 0;
-    border-radius: 28px;
     color: var(--agnes-text-tertiary);
   }
   .turn-footer .feedback-actions > .agh-btn .icon {
@@ -480,12 +483,14 @@
     color: var(--agnes-text-emphasis);
     background: var(--agnes-bg-hover);
   }
-  /* The facts take the rest of the bar and shorten with an ellipsis; they never wrap to a line of their own. */
-  .turn-footer .turn-usage {
+  .turn-footer .turn-meta-text {
     order: 1;
-    /* The previous 32px hit area leaves 6px after its 20px icon, plus the 4px toolbar gap. */
-    margin-inline-start: var(--s10);
     flex: 1 1 0;
+    min-width: 0;
+    /* Preserve the 20px gap to the model icon after adding 8px of button padding. */
+    margin-inline-start: var(--s2);
+  }
+  .turn-meta-text > .turn-usage {
     min-width: 0;
   }
   .turn-footer .turn-feedback {
@@ -506,10 +511,11 @@
     margin-top: 0;
   }
   .turn-meta-text {
-    min-width: 0;
     display: flex;
     align-items: center;
-    gap: var(--s20);
+    gap: var(--s12);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
     white-space: nowrap;
   }
   .turn-meta-model {

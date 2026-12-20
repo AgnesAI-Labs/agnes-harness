@@ -34,6 +34,8 @@ Workspace/permission/agent chips and usage indicators use 8px internal gaps, as 
 
 Conversation pages use the 28px first-level step at the transcript top and bottom, between message-list rows, and between a user bubble and the assistant identity. The 28px user-copy toolbar occupies that separation rather than adding to it. Empty loose-node rows do not consume a list gap. When the session metadata row is absent, the populated conversation composer keeps at least 28px clearance from the workspace bottom, increased for the safe-area inset when needed. New-conversation centring and its 44px welcome gap retain their own geometry.
 
+User message bubbles use 12px corners, with 8px vertical and 12px horizontal padding.
+
 Within an assistant reply, leave 20px from the identity row to the body and 20px from the body to the action/metadata footer. The final Markdown block has no trailing bottom margin: the footer owns that terminal gap, while paragraphs within the reply retain their 20px spacing.
 
 Marketplace gallery cards use **16px padding on all four sides** and **16px horizontal/vertical grid gaps** (`--s16`). This applies to both native and community gallery cards through the shared card class. Keep the 28px separation between independent page sections distinct from card-grid spacing.
