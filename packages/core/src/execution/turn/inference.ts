@@ -1,4 +1,5 @@
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
+import { batchImageReads } from '../../request/inline-images.js'
 import { selectRequestTools } from './request-tools.js'
 import { rememberToolStep } from './tool-planning.js'
 
@@ -612,6 +613,7 @@ export async function prepareInferenceRequest(
     kind: 'turn',
     inlineImages: {
       model: inlineImageModel,
+      batchReads: batchImageReads(s.preset.name, inlineImageModel),
       persistOmissions: options.messages === undefined,
       fitOptionalToolImages: attempt === 0,
       selectedImageIndices: imageIndices,

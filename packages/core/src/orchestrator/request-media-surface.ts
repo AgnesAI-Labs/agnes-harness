@@ -16,6 +16,7 @@ import {
   isPreparedRequestMedia,
   type PreparedRequestMedia,
   prepareRequestMedia,
+  READ_BATCH_WINDOW,
   REQUEST_MEDIA_NODE_WINDOW,
   type RequestMediaCandidate,
   type RequestMediaLimits,
@@ -477,6 +478,7 @@ async function windowReferences(
 }
 
 type WindowCandidateInput = Readonly<{
+  batchReads?: boolean
   userImageBudget?: {
     remaining: number
     perMessage: number
@@ -494,11 +496,41 @@ type WindowCandidateInput = Readonly<{
   signal: AbortSignal
 }>
 
+/** File reads may return several images. Refill by surviving images, even within one result. */
+function readImageWindow(
+  nodes: readonly ImageNode[],
+  limit: number,
+  budget: WindowCandidateInput['userImageBudget'],
+  tried: Set<ImageSite>,
+  kept: readonly RequestMediaCandidate[],
+): ImageNode[] {
+  let room = Math.min(limit - kept.length, limit + RECLAIMED_EXTENSION_NODES - tried.size)
+  const batch: ImageNode[] = []
+  for (const entry of nodes) {
+    if (room <= 0) break
+    const seq = entry.node.seq
+    const slots = budget?.referenceSlots?.get(seq)
+    const available = (budget?.perMessage ?? Infinity) - kept.filter((c) => c.nodeSeq === seq).length
+    if (available <= 0) continue
+    const images = entry.images
+      .filter((image) => !tried.has(image) && (!slots || slots.has(image.blockIndex)))
+      .slice(-Math.min(room, available))
+    if (!images.length) continue
+    for (const image of images) tried.add(image)
+    batch.push({ node: entry.node, images })
+    room -= images.length
+  }
+  return batch
+}
+
 /**
  * First-send candidates: only the images of the newest image-bearing tool-result nodes (the node
  * window) are looked up, read, verified and returned. Older candidates are neither read nor listed.
  */
-async function windowCandidates(input: WindowCandidateInput): Promise<readonly RequestMediaCandidate[]> {
+async function windowCandidates(
+  input: WindowCandidateInput,
+  fit = false,
+): Promise<readonly RequestMediaCandidate[]> {
   const readArtifact = input.readArtifact
   if (typeof readArtifact !== 'function') fail('ARTIFACT_BYTES_MISSING', 'artifact reader is unavailable')
   const lookupToolCalls = input.lookupToolCalls
@@ -507,13 +539,35 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
   const media = requestMediaLimits(input.mediaLimits)
   const authority = snapshotReadAuthority(input.sessionKey, input.lane, input.signal)
   const found = scanNewestSegment([...input.surface], scan, input.onScanTruncated)
-  const newestFirst = [...found].sort((a, b) => b.node.seq - a.node.seq)
+  const readBatch = input.batchReads && found.every(({ node }) => node.event.origin === 'tool:read')
+  // Parallel results enter the ledger in completion order. Choose by source call, while
+  // preserving the actual result sequence for provenance, persisted headers and replay.
+  const calls = readBatch
+    ? new Map(
+        found.map(({ node }) => {
+          const sources = node.event.sourceEventSeqs
+          return [node.seq, sources?.length === 1 ? sources[0] : node.seq] as const
+        }),
+      )
+    : undefined
+  const rank = (seq: number) => calls?.get(seq) ?? seq
+  const newestFirst = [...found].sort((a, b) => rank(b.node.seq) - rank(a.node.seq))
   const maxEntries = Math.min(scan.maxManifestEntries, media.maxManifestEntries)
   const used = { bytes: 0, pixels: 0 }
   const out: RequestMediaCandidate[] = []
   const imagesIn = (nodes: typeof newestFirst) =>
     nodes.reduce((total, { images }) => total + images.length, 0)
-  let batch = newestFirst.slice(0, REQUEST_MEDIA_NODE_WINDOW)
+  const allowed = input.userImageBudget
+  const slots = Math.min(
+    allowed?.remaining ?? Infinity,
+    media.maxSelectedImages,
+    Math.floor(media.maxSelectedBlocks / 2),
+  )
+  const readLimit = Math.min(READ_BATCH_WINDOW, slots, maxEntries)
+  const tried = new Set<ImageSite>()
+  let batch = readBatch
+    ? readImageWindow(newestFirst, readLimit, allowed, tried, out)
+    : newestFirst.slice(0, REQUEST_MEDIA_NODE_WINDOW)
   // A manifest limit below the window's image count keeps the newest whole nodes that fit.
   while (batch.length > 1 && imagesIn(batch) > maxEntries) batch = batch.slice(0, -1)
   let next = batch.length
@@ -526,19 +580,17 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
       if (extensions > 0) break
       fail('MANIFEST_LIMIT', 'window image candidates exceed maxManifestEntries')
     }
-    const allowed = input.userImageBudget
-    let room = allowed
-      ? Math.min(allowed.remaining, media.maxSelectedImages, Math.floor(media.maxSelectedBlocks / 2)) -
-        out.length
-      : Infinity
+    let room = (allowed ? slots : Infinity) - out.length
     if (room <= 0) break
-    const eligible = batch.flatMap((entry) => {
-      const slots = allowed?.referenceSlots?.get(entry.node.seq)
-      const images = slots ? entry.images.filter((i) => slots.has(i.blockIndex)) : entry.images
-      const count = Math.min(room, allowed?.perMessage ?? Infinity, images.length)
-      room -= count
-      return count ? [{ ...entry, images: images.slice(0, count) }] : []
-    })
+    const eligible = readBatch
+      ? batch
+      : batch.flatMap((entry) => {
+          const slots = allowed?.referenceSlots?.get(entry.node.seq)
+          const images = slots ? entry.images.filter((i) => slots.has(i.blockIndex)) : entry.images
+          const count = Math.min(room, allowed?.perMessage ?? Infinity, images.length)
+          room -= count
+          return count ? [{ ...entry, images: images.slice(0, count) }] : []
+        })
     const references = await windowReferences(eligible, lookupToolCalls, scan)
     const picked = new Set(eligible.flatMap((n) => n.images.map((i) => `${n.node.seq}/${i.blockIndex}`)))
     for (const ref of references) {
@@ -561,6 +613,10 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
         }),
       )
     }
+    if (readBatch) {
+      batch = readImageWindow(newestFirst, readLimit, allowed, tried, out)
+      continue
+    }
     const emptied = batch.filter(
       ({ node }) => !out.some((candidate) => candidate.nodeSeq === node.seq),
     ).length
@@ -569,7 +625,7 @@ async function windowCandidates(input: WindowCandidateInput): Promise<readonly R
     next += batch.length
     extensions += batch.length
   }
-  return Object.freeze(out)
+  return Object.freeze(fit && allowed ? fitToolImages(out, slots, allowed.perMessage, media, rank) : out)
 }
 
 /** Window candidates handed out of Core carry no single-decode reuse: callers may mutate bytes. */
@@ -587,13 +643,14 @@ function fitToolImages(
   remaining: number,
   perMessage: number,
   limits: RequestMediaLimits,
+  rank: (seq: number) => number,
 ) {
   const chosen: RequestMediaCandidate[] = []
   const counts = new Map<number, number>()
   let bytes = limits.maxSelectedBytes,
     pixels = limits.maxSelectedPixels
   for (const candidate of [...candidates].sort(
-    (a, b) => b.nodeSeq - a.nodeSeq || a.blockIndex - b.blockIndex,
+    (a, b) => rank(b.nodeSeq) - rank(a.nodeSeq) || a.blockIndex - b.blockIndex,
   )) {
     const count = counts.get(candidate.nodeSeq) ?? 0
     const size = candidate.bytes?.length ?? 0
@@ -645,33 +702,27 @@ export async function prepareRequestMediaFromSurface(
   const candidates =
     input.userImageBudget?.remaining === 0 || input.mediaLimits.maxBytesPerImage === 0
       ? []
-      : await windowCandidates({
-          ...(input.render ? { render: input.render } : {}),
-          ...(input.userImageBudget ? { userImageBudget: input.userImageBudget } : {}),
-          surface: input.surface,
-          lookupToolCalls: input.lookupToolCalls,
-          ...(input.onScanTruncated ? { onScanTruncated: input.onScanTruncated } : {}),
-          readArtifact: input.readArtifact,
-          surfaceLimits: input.surfaceLimits,
-          mediaLimits: limits,
-          sessionKey,
-          lane: input.lane,
-          signal: input.signal,
-        })
+      : await windowCandidates(
+          {
+            batchReads: input.batchReads === true,
+            ...(input.render ? { render: input.render } : {}),
+            ...(input.userImageBudget ? { userImageBudget: input.userImageBudget } : {}),
+            surface: input.surface,
+            lookupToolCalls: input.lookupToolCalls,
+            ...(input.onScanTruncated ? { onScanTruncated: input.onScanTruncated } : {}),
+            readArtifact: input.readArtifact,
+            surfaceLimits: input.surfaceLimits,
+            mediaLimits: limits,
+            sessionKey,
+            lane: input.lane,
+            signal: input.signal,
+          },
+          true,
+        )
   return attestLedgerPreparedRequestMedia(
     prepareRequestMedia({
-      candidates: input.userImageBudget
-        ? fitToolImages(
-            candidates,
-            Math.min(
-              input.userImageBudget.remaining,
-              limits.maxSelectedImages,
-              Math.floor(limits.maxSelectedBlocks / 2),
-            ),
-            input.userImageBudget.perMessage,
-            limits,
-          )
-        : candidates,
+      batchReads: input.batchReads === true,
+      candidates,
       mainModelInput,
       auxiliaryVisionAvailable,
       limits,

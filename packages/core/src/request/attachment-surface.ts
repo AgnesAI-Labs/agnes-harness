@@ -25,7 +25,12 @@ import { attachmentIdentity, attachmentIndex } from './attachment-index.js'
 import { attachmentOperation } from './attachment-operation.js'
 
 import { pixelOnlyPng, renderImage } from './image-rendition.js'
-import { inlineImageMediaSurface, markUserImageNode } from './inline-images.js'
+import {
+  batchImageReads,
+  inlineImageMediaSurface,
+  markUserImageNode,
+  replayingReadImages,
+} from './inline-images.js'
 import { sanitizeToolRows } from './legacy-image-surface.js'
 
 const isUserImage = (block: ContentBlock) =>
@@ -189,21 +194,23 @@ export async function attachmentSurface(
     0,
   )
   const mediaLimits = session.d.requestMedia?.mediaLimits
+  const batchReads = batchImageReads(session.preset.name, model)
+  const slots = Math.max(
+    0,
+    cap - (batchReads && replayingReadImages(surface) ? retainedUserImages : freshCount),
+  )
   const maxToolImages = mediaLimits
-    ? Math.min(
-        Math.max(0, cap - freshCount),
-        mediaLimits.maxSelectedImages,
-        Math.floor(mediaLimits.maxSelectedBlocks / 2),
-      )
-    : Math.max(0, cap - freshCount)
+    ? Math.min(slots, mediaLimits.maxSelectedImages, Math.floor(mediaLimits.maxSelectedBlocks / 2))
+    : slots
   const maxMultiReadImages = Math.min(maxToolImages, Math.max(0, cap - retainedUserImages))
   surface = await sanitizeToolRows(
     session,
     surface,
     model,
-    cap - freshCount,
+    batchReads ? maxToolImages : slots,
     session.d.requestMedia && cap && choice?.history !== 'summary'
-      ? () => inlineImageMediaSurface(anchored.surface, required, maxToolImages, maxMultiReadImages)
+      ? () =>
+          inlineImageMediaSurface(anchored.surface, required, maxToolImages, maxMultiReadImages, batchReads)
       : undefined,
   )
   if (!nodes.length) return { surface: [...surface], imageIndices, requiredImageSeqs: required }

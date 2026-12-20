@@ -8,6 +8,8 @@ import { decodeSafeImageBytes, resolveImageDeliveryLimits, SafeImageError } from
 
 /** Hermes keeps the newest operation-before/during/after image-bearing tool result nodes. */
 export const REQUEST_MEDIA_NODE_WINDOW = 3
+/** Upper bound for one set of file reads. Model and deployment limits can be lower. */
+export const READ_BATCH_WINDOW = 8
 /** The provider compatibility floor frozen by the reference design. */
 const toolDelivery = resolveImageDeliveryLimits(undefined, 'tool')
 export const REQUEST_MEDIA_MIN_DIMENSION = toolDelivery.minDimension
@@ -215,10 +217,17 @@ function sortedCandidates(input: readonly RequestMediaCandidate[]): readonly Req
   return sorted
 }
 
-function latestNodeSet(candidates: readonly RequestMediaCandidate[]): ReadonlySet<number> {
+function latestNodeSet(
+  candidates: readonly RequestMediaCandidate[],
+  batchReads = false,
+): ReadonlySet<number> {
   const nodes: number[] = []
   for (const candidate of candidates) if (nodes.at(-1) !== candidate.nodeSeq) nodes.push(candidate.nodeSeq)
-  return new Set(nodes.slice(-REQUEST_MEDIA_NODE_WINDOW))
+  const window =
+    batchReads && candidates.every((c) => c.sourceTool === 'read')
+      ? READ_BATCH_WINDOW
+      : REQUEST_MEDIA_NODE_WINDOW
+  return new Set(nodes.slice(-window))
 }
 
 export function requestMediaRoute(
@@ -452,6 +461,7 @@ export function filterPreparedNativeMedia(
 export function prepareRequestMedia(
   input: Readonly<{
     candidates: readonly RequestMediaCandidate[]
+    batchReads?: boolean
     mainModelInput: readonly ('text' | 'image')[]
     auxiliaryVisionAvailable: boolean
     limits: RequestMediaLimits
@@ -461,7 +471,7 @@ export function prepareRequestMedia(
   if (input.candidates.length > limits.maxManifestEntries)
     fail('MANIFEST_LIMIT', 'request media candidates exceed manifest entry limit')
   const candidates = sortedCandidates(input.candidates)
-  const latest = latestNodeSet(candidates)
+  const latest = latestNodeSet(candidates, input.batchReads)
   const minimum = limits.minDimensionPerImage ?? REQUEST_MEDIA_MIN_DIMENSION
   const hasEligibleImage = candidates.some(
     (candidate) =>

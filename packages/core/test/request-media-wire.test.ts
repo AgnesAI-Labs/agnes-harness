@@ -221,6 +221,7 @@ function derive(
   mediaSessionKey = 'session-a',
   auxiliaryVision?: ReturnType<typeof prepareAuxiliaryVisionDerivedText>,
   userModel?: ModelRecord,
+  batchReads = false,
 ) {
   return deriveRequest({
     kind: 'turn',
@@ -237,6 +238,7 @@ function derive(
       ? {
           inlineImages: {
             model: userModel,
+            batchReads,
             canRead: true,
             requiredImageSeqs: new Set([3]),
             fitOptionalToolImages: true,
@@ -249,6 +251,30 @@ function derive(
 }
 
 describe('request media derive and provider wire', () => {
+  it('marks omitted file pixels even at a tight request byte limit', async () => {
+    const source = fixture({ sourceTool: 'read', origin: 'tool:read' })
+    const prepared = await media(source)
+    const full = derive(prepared, source.surface, 'session-a', undefined, imageModel, true)
+    const base = Buffer.byteLength(JSON.stringify(full.request))
+    for (const room of [0, 20, 100]) {
+      const maxRequestBytes = base + room
+      const result = derive(
+        prepared,
+        source.surface,
+        'session-a',
+        undefined,
+        { ...imageModel, inputLimits: { maxRequestBytes } },
+        true,
+      )
+      expect(result.header.media?.route).toBe('text-only')
+      const receipt = JSON.stringify(result.request.messages)
+      expect(receipt).toContain('captured')
+      expect(receipt).toContain(`artifact://${sha256}`)
+      expect(receipt).toContain(room === 0 ? '[no image artifact://' : 'image omitted')
+      expect(Buffer.byteLength(JSON.stringify(result.request))).toBeLessThanOrEqual(maxRequestBytes)
+    }
+  })
+
   it('keeps required user pixels when the wire budget has no space for an optional screenshot', async () => {
     const source = fixture()
     const image = {

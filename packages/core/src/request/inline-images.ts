@@ -8,6 +8,7 @@ import type { RequestBody, RequestMessage } from './mint.js'
 
 export type InlineImagePolicy = {
   model: ModelRecord | undefined
+  batchReads?: boolean
   fitOptionalToolImages?: boolean
   persistOmissions?: boolean
   canRead: boolean
@@ -28,20 +29,32 @@ function imageNote(ref: string, included: boolean, canRead: boolean): { type: 't
 }
 const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length
 
-const isToolImageBlock = (block: { type: string; name?: string; mimeType?: string }) =>
+type ToolBlock = { type: string; name?: string; mimeType?: string; uri?: string }
+const isToolImageBlock = (block: ToolBlock) =>
   block.type === 'image' ||
   (block.type === 'resource_link' && (block.name === 'image' || block.mimeType?.startsWith('image/')))
 
 const toolImageCount = (node: SurfaceNode): number =>
-  (
-    (originalToolNode(node).event.data as { content?: { type: string; name?: string; mimeType?: string }[] })
-      .content ?? []
-  ).filter(isToolImageBlock).length
+  ((originalToolNode(node).event.data as { content?: ToolBlock[] }).content ?? []).filter(isToolImageBlock)
+    .length
 
 const userImageCount = (node: SurfaceNode): number =>
   ((node.event.data as { content?: import('@agnes/protocol').ContentBlock[] }).content ?? []).filter(
     (b) => b.type === 'image' || (storedAttachment(b) && !!b.attachment.image),
   ).length
+
+export function batchImageReads(preset: string, model: ModelRecord | undefined): boolean {
+  return preset === 'minimal-code' && model?.input.includes('image') === true
+}
+
+/** A text follow-up must not resurrect omitted tool pixels at the expense of a retained upload. */
+export function replayingReadImages(surface: readonly SurfaceNode[]) {
+  const lastImage = surface.findLastIndex((n) => n.kind === 'tool_result' && toolImageCount(n) > 0)
+  return (
+    surface[lastImage]?.event.origin === 'tool:read' &&
+    lastImage < surface.findLastIndex((n) => n.kind === 'assistant' || n.kind === 'summary')
+  )
+}
 
 const projectedUserImages = new WeakSet<SurfaceNode>()
 
@@ -59,13 +72,15 @@ const hasUserImageOrigin = (node: SurfaceNode): boolean =>
  * Consecutive `tool:read` image results stay together in fixed epochs (up to
  * `REQUEST_MEDIA_NODE_WINDOW` nodes and `maxMultiReadImages` images) so successive `read` calls
  * keep earlier message prefixes intact for prompt caching and side-by-side inspection, flushing
- * whole epochs once the budget fills instead of mutating history on every read.
+ * whole epochs once the budget fills instead of mutating history on every read. With batchReads,
+ * restart at the current assistant step and allow that step alone to use the larger read window.
  */
 export function inlineImageMediaSurface(
   surface: readonly SurfaceNode[],
   requiredImageSeqs?: ReadonlySet<number>,
   maxToolImages = Infinity,
   maxMultiReadImages = maxToolImages,
+  batchReads = false,
 ): readonly SurfaceNode[] {
   const lastAssistant = surface.findLastIndex((n) => n.kind === 'assistant' || n.kind === 'summary')
   const userImageNodes = surface.filter(hasUserImageOrigin)
@@ -88,22 +103,27 @@ export function inlineImageMediaSurface(
     } else {
       const lastOtherSeq = imageNodes.findLast((n) => originOf(n) !== 'tool:read')?.seq ?? -Infinity
       const floor = Math.max(newestUpload, lastUserImageSeq, lastOtherSeq)
-      const eligibleReads = imageNodes.filter((n) => n.seq > floor && originOf(n) === 'tool:read')
       const multiCap = Math.min(maxToolImages, maxMultiReadImages)
       let epoch: SurfaceNode[] = []
       let epochImages = 0
-      for (const node of eligibleReads) {
+      let batchStart = 0
+      for (const node of surface) {
+        if (node.kind === 'assistant' || node.kind === 'summary') batchStart = epoch.length
+        if (node.seq <= floor || !imageSet.has(node) || originOf(node) !== 'tool:read') continue
         const count = toolImageCount(node)
         if (
-          epoch.length > 0 &&
+          (batchReads ? batchStart : epoch.length) > 0 &&
           (epoch.length >= REQUEST_MEDIA_NODE_WINDOW || epochImages + count > multiCap)
         ) {
-          epoch = []
-          epochImages = 0
+          // Evict previous steps together. A parallel read already added by this step stays.
+          epoch = batchReads ? epoch.slice(batchStart) : []
+          epochImages = epoch.reduce((n, row) => n + toolImageCount(row), 0)
+          batchStart = 0
         }
         epoch.push(node)
         epochImages += count
       }
+      // Leave spare candidates for preflight to replace reclaimed artifacts within this group.
       keptReadNodes = new Set(epoch)
     }
   }
@@ -121,6 +141,7 @@ export function toolImageBudget(
   surface: readonly SurfaceNode[],
   required: ReadonlySet<number> | undefined,
   model: ModelRecord | undefined,
+  batchReads: boolean,
 ) {
   const cap = model?.inputLimits?.images?.maxPerRequest ?? 8
   const count = surface.reduce(
@@ -140,7 +161,7 @@ export function toolImageBudget(
   return {
     userImageBudget: {
       ...legacyReferenceSlots(surface),
-      remaining: Math.max(0, cap - count),
+      remaining: Math.max(0, cap - (batchReads && replayingReadImages(surface) ? retainedUserImages : count)),
       perMessage: model?.inputLimits?.images?.maxPerMessage ?? Infinity,
     },
     multiReadRemaining: Math.max(0, cap - retainedUserImages),
@@ -158,6 +179,7 @@ export function selectRequestImages(
   body: RequestBody,
   policy: InlineImagePolicy | undefined,
   media: LedgerPreparedRequestMedia | undefined,
+  surface: readonly SurfaceNode[],
 ) {
   if (!policy) return { media }
   const model = policy.model
@@ -224,7 +246,23 @@ export function selectRequestImages(
         'E_ENVELOPE',
         'The current images exceed the selected model request limit. Use fewer or smaller images.',
       )
+  let cut = 0
+  function selectHistory() {
+    for (const m of [...users].reverse()) {
+      if (fresh.has(m)) continue
+      if (cut || (!recent.has(m) && !policy?.selectedImageIndices?.has(m.seq)) || !selectUser(m))
+        cut = Math.max(cut, m.seq)
+    }
+  }
+  const reserveHistory = policy.batchReads && replayingReadImages(surface)
+  if (reserveHistory) selectHistory()
   const references = media?.header.route === 'native-image' ? media.selected : []
+  // Tool receipts have already been put back into call order for the provider.
+  const positions =
+    policy.batchReads && references.length > 1
+      ? new Map(body.messages.map((m, index) => [m.seq, index]))
+      : undefined
+  const rank = (seq: number) => positions?.get(seq) ?? seq
   const tools = [
     ...references.map((image) => ({
       seq: image.nodeSeq,
@@ -250,7 +288,7 @@ export function selectRequestImages(
             : [],
         ),
       ),
-  ].sort((a, b) => Number(b.fixed) - Number(a.fixed) || b.seq - a.seq || a.index - b.index)
+  ].sort((a, b) => Number(b.fixed) - Number(a.fixed) || rank(b.seq) - rank(a.seq) || a.index - b.index)
   const toolCounts = new Map<number, number>()
   for (const item of tools) {
     const count = toolCounts.get(item.seq) ?? 0
@@ -264,12 +302,7 @@ export function selectRequestImages(
     bytes -= item.cost
     toolCounts.set(item.seq, count + 1)
   }
-  let cut = 0
-  for (const m of [...users].reverse()) {
-    if (fresh.has(m)) continue
-    if (cut || (!recent.has(m) && !policy.selectedImageIndices?.has(m.seq)) || !selectUser(m))
-      cut = Math.max(cut, m.seq)
-  }
+  if (!reserveHistory) selectHistory()
   for (const m of body.messages) {
     let i = 0
     m.content = m.content.flatMap((b): RequestMessage['content'] => {
@@ -284,5 +317,51 @@ export function selectRequestImages(
     policy.fitOptionalToolImages && media?.header.route === 'native-image'
       ? filterLedgerMedia(media, (image) => selected.has(image))
       : media
+  if (policy.batchReads && body.kind === 'turn') markReadOmissions(body, surface, kept, bytes)
   return { media: kept, ...(policy.persistOmissions && cut > 0 ? { omittedThrough: cut } : {}) }
+}
+
+/** Report missing pixels on the corresponding tool receipt, after provider byte fitting. */
+function markReadOmissions(
+  body: RequestBody,
+  surface: readonly SurfaceNode[],
+  media: LedgerPreparedRequestMedia | undefined,
+  remainingBytes: number,
+) {
+  const pending = new Map<number, { position: number; uri: string }[]>()
+  let found = false
+  for (let i = surface.length - 1; i >= 0; i--) {
+    const node = surface[i]
+    if (!node || hasUserImageOrigin(node)) break
+    if (found && (node.kind === 'assistant' || node.kind === 'summary')) break
+    if (node.kind !== 'tool_result' || !toolImageCount(node)) continue
+    if (node.event.origin !== 'tool:read') break
+    found = true
+    const { content } = node.event.data as { content?: ToolBlock[] }
+    const missing: { position: number; uri: string }[] = []
+    let ordinal = 0
+    for (const [index, block] of (content ?? []).entries()) {
+      if (block.type !== 'resource_link' || !isToolImageBlock(block) || !block.uri) continue
+      ordinal++
+      if (!media?.selected.some((image) => image.nodeSeq === node.seq && image.blockIndex === index))
+        missing.push({ position: ordinal, uri: block.uri })
+    }
+    if (missing.length) pending.set(node.seq, missing)
+  }
+  if (!pending.size) return
+  for (const message of body.messages) {
+    const missing = pending.get(message.seq)
+    const result = message.content[0]
+    if (!missing || result?.type !== 'tool_result') continue
+    const note = `\n[image omitted: ${missing.map((ref) => ref.position).join(', ')}]`
+    const cost = jsonBytes(note) - 2
+    if (cost <= remainingBytes) {
+      result.text += note
+      remainingBytes -= cost
+    } else {
+      // Same-width label preserves the receipt, its artifact URI and the untrusted envelope's byte count.
+      for (const { uri } of missing)
+        result.text = result.text.replaceAll(`[resource ${uri}]`, () => `[no image ${uri}]`)
+    }
+  }
 }

@@ -12,6 +12,7 @@ import {
   requestMediaCandidatesFromSurface,
   restoreRequestMediaFromLedger,
 } from '../src/orchestrator/request-media-surface.js'
+import { inlineImageMediaSurface } from '../src/request/inline-images.js'
 import { toolCallLookup } from './helpers/request-media-lookup.js'
 import { legacyPrepareRequestMediaFromSurface } from './helpers/request-media-surface-legacy.js'
 
@@ -744,6 +745,131 @@ async function legacy(
 }
 
 describe('request media node window', () => {
+  it.each(['count', 'pixels'])(
+    'keeps the last requested reads when completion order differs (%s)',
+    async (budget) => {
+      const images = Array.from({ length: 3 }, (_, i) => png(16, 16, i))
+      const artifacts = artifactStore(images)
+      // Last call completes first. Each result still carries its immutable source call sequence.
+      const surface = [3, 1, 2].map((call, i) => {
+        const result = node(call, [ref(images[call - 1] as Uint8Array)], 'tool:read')
+        const seq = 1001 + i
+        return { ...result, seq, event: { ...result.event, seq } }
+      })
+      const prepared = await prepareRequestMediaFromSurface({
+        sessionKey: 'session-a',
+        lane: 'main',
+        signal: new AbortController().signal,
+        ...routeInput('native-image'),
+        surface,
+        batchReads: true,
+        userImageBudget: { remaining: budget === 'count' ? 2 : 3, perMessage: 8 },
+        lookupToolCalls: toolCallLookup(ledgerEvents(surface, 'read')),
+        readArtifact: ({ sha256 }) => artifacts.get(sha256),
+        surfaceLimits,
+        mediaLimits: { ...mediaLimits, maxSelectedPixels: 2 * 16 * 16 },
+      })
+      expect(prepared.selected.map((img) => img.artifactUri).sort()).toEqual(
+        images
+          .slice(-2)
+          .map((bytes) => `artifact://${sha256Hex(bytes)}`)
+          .sort(),
+      )
+    },
+  )
+
+  it.each([4, 8])('fills all %i read slots when the newest image was reclaimed', async (limit) => {
+    const images = Array.from({ length: limit + 1 }, (_, i) => png(16, 16, i))
+    const artifacts = artifactStore(images)
+    const surface = images.map((bytes, i) => node(i + 1, [ref(bytes)], 'tool:read'))
+    const reclaimed = sha256Hex(images[limit] as Uint8Array)
+    const prepared = await prepareRequestMediaFromSurface({
+      sessionKey: 'session-a',
+      lane: 'main',
+      signal: new AbortController().signal,
+      ...routeInput('native-image'),
+      surface: inlineImageMediaSurface(surface, undefined, limit, limit, true),
+      batchReads: true,
+      userImageBudget: { remaining: limit, perMessage: limit },
+      lookupToolCalls: toolCallLookup(ledgerEvents(surface, 'read')),
+      readArtifact: ({ sha256 }) =>
+        sha256 === reclaimed ? REQUEST_MEDIA_ARTIFACT_RECLAIMED : artifacts.get(sha256),
+      surfaceLimits: wideSurfaceLimits,
+      mediaLimits: { ...wideMediaLimits, maxSelectedImages: limit, maxSelectedBlocks: limit * 2 },
+    })
+    expect(prepared.selected.map((img) => img.artifactUri)).toEqual(
+      images.slice(0, limit).map((bytes) => `artifact://${sha256Hex(bytes)}`),
+    )
+  })
+
+  it.each([false, true])('bounds file reads with multiple references (reclaimed: %s)', async (reclaim) => {
+    const images = Array.from({ length: 10 }, (_, i) => png(16, 16, i))
+    const artifacts = artifactStore(images)
+    const surface = [images.slice(0, 2), images.slice(2)].map((group, i) =>
+      node(
+        i + 1,
+        group.map((bytes) => ref(bytes)),
+        'tool:read',
+      ),
+    )
+    const unavailable = reclaim ? sha256Hex(images[4] as Uint8Array) : undefined
+    const prepared = await prepareRequestMediaFromSurface({
+      sessionKey: 'session-a',
+      lane: 'main',
+      signal: new AbortController().signal,
+      ...routeInput('native-image'),
+      surface,
+      batchReads: true,
+      userImageBudget: { remaining: 10, perMessage: 8 },
+      lookupToolCalls: toolCallLookup(ledgerEvents(surface, 'read')),
+      readArtifact: ({ sha256 }) =>
+        sha256 === unavailable ? REQUEST_MEDIA_ARTIFACT_RECLAIMED : artifacts.get(sha256),
+      surfaceLimits: wideSurfaceLimits,
+      mediaLimits: { ...wideMediaLimits, maxSelectedImages: 10, maxSelectedBlocks: 20 },
+    })
+    expect(prepared.selected.map((img) => img.artifactUri)).toEqual(
+      images
+        .filter((bytes) => sha256Hex(bytes) !== unavailable)
+        .slice(-8)
+        .map((bytes) => `artifact://${sha256Hex(bytes)}`),
+    )
+  })
+
+  it('restores a group of file images in order and preserves the separate screenshot window', async () => {
+    const images = Array.from({ length: 5 }, (_, i) => png(16, 16, i))
+    const artifacts = artifactStore(images)
+    for (const name of ['read', 'computer_use']) {
+      const surface = images.map((bytes, i) => node(i + 1, [ref(bytes)], `tool:${name}`))
+      const ledger = ledgerEvents(surface, name)
+      const options = {
+        sessionKey: 'session-a',
+        lane: 'main',
+        signal: new AbortController().signal,
+        readArtifact: ({ sha256 }: { sha256: string }) => artifacts.get(sha256),
+        surfaceLimits,
+        mediaLimits,
+      }
+      const first = await prepareRequestMediaFromSurface({
+        ...options,
+        ...routeInput('native-image'),
+        surface,
+        batchReads: true,
+        lookupToolCalls: toolCallLookup(ledger),
+      })
+      const restored = await restoreRequestMediaFromLedger({
+        ...options,
+        ledgerEvents: ledger,
+        header: first.header,
+      })
+      const expected = (name === 'read' ? images : images.slice(-3)).map(
+        (bytes) => `artifact://${sha256Hex(bytes)}`,
+      )
+      expect(first.selected.map((img) => img.artifactUri)).toEqual(expected)
+      expect(restored.selected).toEqual(first.selected)
+      expect(restored.hashMaterial).toEqual(first.hashMaterial)
+    }
+  })
+
   it.each([20, 50, 100, 150])(
     'reads and looks up only the window over ten sliding steps with %i image nodes',
     async (count) => {

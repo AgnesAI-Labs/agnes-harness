@@ -166,13 +166,13 @@ function mediaRegistry(toolName = 'computer_use', bytes = mediaPng, mime = 'imag
     {
       name: toolName,
       description: 'capture',
-      parameters: Type.Object({}),
+      parameters: toolName === 'read' ? Type.Object({ path: Type.String() }) : Type.Object({}),
       meta: {
         requiresImageInput: toolName === 'computer_use',
         isReadOnly: true,
         isDestructive: false,
         isConcurrencySafe: true,
-        isOpenWorld: true,
+        isOpenWorld: toolName !== 'read',
         replay: 'safe',
         costHint: undefined,
         deferLoading: undefined,
@@ -649,6 +649,95 @@ describe('Inference segment', () => {
     expect(ended.at(-1)?.data).toMatchObject({ reason: 'aborted' })
     expect(JSON.stringify(ended)).not.toContain('artifact-reader-secret')
   })
+
+  it.each([
+    { preset: 'minimal-code', reads: 2, limit: 4, sent: 2 },
+    { preset: 'minimal-code', reads: 5, limit: 4, sent: 4 },
+    { preset: 'minimal-code', reads: 4, limit: 4, upload: true, sent: 3 },
+    { preset: 'minimal-code', reads: 5, limit: 8, sent: 5 },
+    { preset: 'minimal-code', reads: 8, limit: 8, sent: 8 },
+    { preset: 'minimal-code', reads: 8, limit: 8, modelLimit: 4, sent: 4 },
+    { preset: 'minimal-code', reads: 9, limit: 10, sent: 8 },
+    { preset: 'standard', reads: 2, limit: 4, sent: 1 },
+  ])(
+    'delivers $preset read groups across the history window ($reads reads, limit $limit, $sent sent)',
+    async (row) => {
+      let index = 0
+      const batch = (size: number): Script => [
+        sent(),
+        ...Array.from({ length: size }, (_, ordinal) => ({
+          type: 'toolcall_end' as const,
+          call: { toolUseId: '', name: 'read', args: { path: `frame-${index++}.png` }, ordinal },
+          via: 'native' as const,
+        })),
+        usage(),
+        { type: 'done', reason: 'toolUse' },
+      ]
+      const provider = fakeProvider([batch(2), batch(row.reads), textTurn('done')])
+      provider.models = () => [
+        {
+          ...primaryModel(['text', 'image']),
+          contextWindow: 131072,
+          inputLimits: { images: { maxPerRequest: row.modelLimit ?? row.limit } },
+        },
+      ]
+      const preset = presetDefaults()
+      preset.name = row.preset
+      const { session } = await openSession({
+        preset,
+        provider,
+        registry: mediaRegistry('read'),
+        requestMedia: {
+          ...mediaRuntime,
+          mediaLimits: {
+            ...mediaRuntime.mediaLimits,
+            maxSelectedImages: row.limit,
+            maxSelectedBlocks: 2 * row.limit,
+          },
+        },
+        imageInputTokenFallback: ({ imageCount }) => ({ tokens: 128, imageCount }),
+      })
+      try {
+        const upload = {
+          type: 'image' as const,
+          mimeType: 'image/png',
+          data: Buffer.from(mediaPng).toString('base64'),
+        }
+        await session.enqueue('next-turn', {
+          content: [{ type: 'text', text: 'compare' }, ...(row.upload ? [upload] : [])],
+          actor,
+        })
+        const run = () => session.run({ until: 'turn-end', signal: new AbortController().signal })
+        expect((await run()).reason).toBe('completed')
+        const results = provider.requests[2]?.messages.filter((m) => m.role === 'tool_result') ?? []
+        if (row.upload) {
+          const users = provider.requests[2]?.messages.filter((m) => m.role === 'user')
+          expect(users?.flatMap((m) => m.content.filter((b) => b.type === 'image'))).toEqual([upload])
+        }
+        expect(results).toHaveLength(row.reads + 2)
+        expect(results.filter((m) => m.isError)).toEqual([])
+        const delivered = results.filter((m) => m.content.some((b) => b.type === 'image'))
+        expect(delivered).toHaveLength(row.sent)
+        expect(delivered).toEqual(results.slice(-row.sent))
+        const omissions = results.filter((m) =>
+          m.content.some((b) => b.type === 'text' && b.text.includes('image omitted')),
+        )
+        expect(omissions).toEqual(row.preset === 'minimal-code' ? results.slice(-row.reads, -row.sent) : [])
+        if (omissions.length) {
+          await session.enqueue('next-turn', { content: [{ type: 'text', text: 'explain' }], actor })
+          expect((await run()).reason).toBe('completed')
+          const next = provider.requests.at(-1)?.messages
+          if (row.upload) {
+            const users = next?.filter((m) => m.role === 'user')
+            expect(users?.flatMap((m) => m.content.filter((b) => b.type === 'image'))).toEqual([upload])
+          }
+          expect(next?.filter((m) => m.role === 'tool_result')).toEqual(results)
+        }
+      } finally {
+        await session.close()
+      }
+    },
+  )
 
   it('keeps auxiliary routing closed without the private P0 admission and sends text only', async () => {
     const provider = fakeProvider([toolTurn(auxiliaryMediaTool, {}), textTurn('done')])

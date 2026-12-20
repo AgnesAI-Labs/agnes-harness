@@ -23,6 +23,7 @@ import { renderDurableSections } from '../../request/durable-context.js'
 import { wrapNoteData } from '../../request/envelope.js'
 import { experienceNotes, experienceStamp, messageText, stampChanged } from '../../request/experience.js'
 import { historyLocationNote } from '../../request/history-locations.js'
+import { batchImageReads } from '../../request/inline-images.js'
 import { checkRequestBytes, fundedOutputLimit, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { projectionStamp, projectionSurfaceStamp } from '../../request/projected-primary.js'
@@ -346,6 +347,7 @@ export async function freezePrimary(
     envelopeNonceFor: (seq) => s.envelopeNonceFor(seq),
     inlineImages: {
       model: inlineImageModel,
+      batchReads: batchImageReads(s.preset.name, inlineImageModel),
       selectedImageIndices: imageIndices,
       ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
       canRead: !!runtime && offered.some((d) => d.name === 'read'),

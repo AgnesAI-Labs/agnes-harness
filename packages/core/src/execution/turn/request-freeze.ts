@@ -27,7 +27,7 @@ import {
 } from '../../request/auxiliary-vision-derived-text.js'
 import type { RequestHeaderData } from '../../request/derive.js'
 import { renderImage } from '../../request/image-rendition.js'
-import { inlineImageMediaSurface, toolImageBudget } from '../../request/inline-images.js'
+import { batchImageReads, inlineImageMediaSurface, toolImageBudget } from '../../request/inline-images.js'
 import { originalToolNode } from '../../request/legacy-image-surface.js'
 import { finishAborted } from '../../step/control.js'
 import { type ModelInput, requestModelInput } from '../../step/model-tools.js'
@@ -167,10 +167,12 @@ export async function freezeRequestMedia(
         .map((node) => originalToolNode(node).event)
       let truncation: RequestMediaScanTruncation | undefined
       try {
+        const batchReads = batchImageReads(s.preset.name, inlineImageModel)
         const { userImageBudget, multiReadRemaining } = toolImageBudget(
           surface,
           requiredImageSeqs,
           inlineImageModel,
+          batchReads,
         )
         const maxToolImages = Math.min(
           userImageBudget.remaining,
@@ -180,7 +182,14 @@ export async function freezeRequestMedia(
         const maxMultiReadImages = Math.min(maxToolImages, multiReadRemaining)
         requestMedia = await prepareRequestMediaFromSurface({
           sessionKey: s.key,
-          surface: inlineImageMediaSurface(surface, requiredImageSeqs, maxToolImages, maxMultiReadImages),
+          surface: inlineImageMediaSurface(
+            surface,
+            requiredImageSeqs,
+            maxToolImages,
+            maxMultiReadImages,
+            batchReads,
+          ),
+          batchReads,
           userImageBudget,
           lookupToolCalls: async (seqs) => {
             const rows = await Promise.all(
