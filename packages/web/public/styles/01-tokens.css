@@ -437,11 +437,9 @@
    不做别名（同名别名会构成 var 自引用）。
    ═══════════════════════════════════════════════════════════════════════ */
   :root {
-    /* System stack: SF on Apple platforms, Segoe UI on Windows, Inter where installed; CJK falls to
-     PingFang SC and its platform peers. No web font is downloaded. */
+    /* Platform UI fonts, with native CJK fallbacks. */
     --font-sans:
-      -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, "PingFang SC", "Hiragino Sans GB",
-      "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+      -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans CJK SC", system-ui, sans-serif;
     --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --font-size-xs: 0.75rem;
     --font-size-sm: 0.8125rem;

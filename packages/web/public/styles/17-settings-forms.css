@@ -1380,6 +1380,17 @@
     font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
   }
+  #model-settings-pane :is(.config-accounts-section, #settings-primary-default-model, .specialized-models-section, .config-advanced-models-section) > .agnes-settings-block-label > h3,
+  .config-accounts-actions #config-add-account {
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
+  }
+  #model-settings-pane :is(#settings-primary-default-model, .specialized-models-section) .agnes-settings-item-label,
+  #settings-primary-default-model .model-field-trigger,
+  .config-accounts-demo .agnes-ui-button {
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+  }
   .config-accounts-actions .icon {
     width: 1rem;
     height: 1rem;

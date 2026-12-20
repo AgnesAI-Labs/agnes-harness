@@ -41,19 +41,20 @@
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card h3 {
     font-size: 0.875rem;
-    line-height: 1.25rem;
+    font-weight: var(--font-weight-medium);
+    line-height: 1.5;
     letter-spacing: 0;
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card .plugins-page-card-title {
     min-height: 0;
-    line-height: 1.25rem;
   }
-  .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > header .agh-meta {
-    font-size: var(--font-size-sm);
-    line-height: 1rem;
+  .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card .agh-meta {
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
     color: var(--agnes-text-tertiary);
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > p {
+    font-size: var(--font-size-xs);
     line-height: 1.5;
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > footer {
@@ -85,6 +86,7 @@
     color: var(--agnes-brand-mark);
     background: var(--agnes-action-soft-bg);
     box-shadow: none;
+    font-weight: var(--font-weight-regular);
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > footer > .plugins-page-installed-label {
     padding: var(--s4) var(--s12);
@@ -92,7 +94,7 @@
     border-radius: var(--s8);
     background: var(--agnes-bg-fill);
     color: var(--agnes-text-tertiary);
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-xs);
     line-height: 1.5;
     white-space: nowrap;
     font-weight: 400;
@@ -105,6 +107,8 @@
   }
   .plugins-page-panel[data-plugin-tab="market"] [data-testid="plugin-toolbar"] :is(.plugin-source-filter > select, [data-testid="plugin-filter"]) {
     border-radius: var(--radius-pill);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card-footer-meta > .agh-meta {
     display: block;

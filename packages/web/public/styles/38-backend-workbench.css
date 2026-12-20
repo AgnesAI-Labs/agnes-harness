@@ -52,8 +52,8 @@
     border-radius: calc(var(--radius-sm) - 2px);
     color: var(--agnes-text-secondary);
     background: transparent;
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-medium);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
     transition:
       background-color var(--transition-fast),
       color var(--transition-fast),

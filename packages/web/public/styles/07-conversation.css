@@ -49,9 +49,6 @@
     max-width: 30rem;
     margin: 0;
     color: var(--agnes-text-primary);
-    font-size: 2rem;
-    font-weight: 500;
-    line-height: 2.5rem;
     text-wrap: balance;
   }
   .empty-state-copy {
@@ -60,10 +57,10 @@
     margin: 0;
     padding-inline-start: 0.18em;
     color: var(--agnes-text-primary);
-    font-size: var(--font-size-lg);
-    font-weight: var(--font-weight-semibold);
-    letter-spacing: 0.18em;
-    line-height: 1.6;
+    font-size: 1.75rem;
+    font-weight: var(--font-weight-medium);
+    letter-spacing: 0.0625rem;
+    line-height: 1.5;
     text-wrap: balance;
   }
   .empty-state-copy[data-phase="intro"] > span {

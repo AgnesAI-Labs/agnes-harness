@@ -554,10 +554,10 @@
     display: block;
     min-width: 0;
     color: var(--agnes-brand-mark);
-    font-size: var(--font-size-title);
+    font-size: 1.75rem;
     font-weight: var(--font-weight-semibold);
-    letter-spacing: -0.025em;
-    line-height: var(--line-title);
+    letter-spacing: 0.0625rem;
+    line-height: 1.5;
     white-space: nowrap;
   }
   /* One continuous colour band across the built-in mark and name. A supplied logo keeps its own colours. */

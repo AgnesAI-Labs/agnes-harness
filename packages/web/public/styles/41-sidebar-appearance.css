@@ -42,7 +42,7 @@
     body:not(.sidebar-collapsed) .sidebar .brand-wordmark-text {
       font-size: 0.875rem;
       line-height: 1.25rem;
-      font-weight: 600;
+      font-weight: var(--font-weight-bold);
     }
     body:not(.sidebar-collapsed) .sidebar .sidebar-close,
     body:not(.sidebar-collapsed) .sidebar-search #session-search {
@@ -101,7 +101,7 @@
     body:not(.sidebar-collapsed) .sidebar .home-entry[aria-current="page"] {
       color: var(--agnes-text-primary);
       background: var(--agnes-bg-selected);
-      font-weight: 600;
+      font-weight: var(--font-weight-medium);
     }
     body:not(.sidebar-collapsed) .sidebar .home-entry[aria-current="page"] > .icon {
       color: currentColor;
@@ -113,7 +113,7 @@
     body:not(.sidebar-collapsed):has(#empty-state:not([hidden])) .sidebar-actions #new:not(:disabled) {
       color: var(--agnes-text-primary);
       background: var(--agnes-bg-selected);
-      font-weight: 600;
+      font-weight: var(--font-weight-medium);
     }
     body:not(.sidebar-collapsed):has(#empty-state:not([hidden])) .sidebar-actions #new > .icon {
       color: currentColor;
@@ -131,7 +131,6 @@
       height: 1.75rem;
       min-height: 1.75rem;
       border-radius: var(--radius-pill);
-      font-size: 0.8125rem;
       box-shadow: none;
     }
     body:not(.sidebar-collapsed) .sidebar .workspace-heading {

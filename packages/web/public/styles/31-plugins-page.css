@@ -116,6 +116,23 @@
     min-height: 0;
     padding-block: var(--s16);
   }
+  .home-page-heading #home-page-plugins-title {
+    font-size: var(--font-size-xl);
+    line-height: 1.5rem;
+    letter-spacing: 0;
+  }
+  .plugins-page-tabs .agh-scroll-tabs-list > button {
+    font-size: var(--font-size-body);
+    line-height: 1.375rem;
+    font-weight: var(--font-weight-regular);
+  }
+  .plugins-page-tabs .agh-scroll-tabs-list > button[aria-selected="true"] {
+    font-weight: var(--font-weight-medium);
+  }
+  .plugins-page-action-slot .agnes-ui-button {
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+  }
   /* The plugins page: opaque sticky tabs stay reachable while browsing long lists and preserve scroll per tab. */
   .plugins-page-tabs {
     min-width: 0;

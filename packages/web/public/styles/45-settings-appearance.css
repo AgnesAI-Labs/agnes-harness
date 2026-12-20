@@ -26,6 +26,7 @@
     font-size: var(--font-size-body);
     line-height: 1.5;
     letter-spacing: 0;
+    font-weight: var(--font-weight-medium);
   }
   #config .settings-shell .settings-nav-group {
     flex: 0 0 auto;
@@ -62,7 +63,7 @@
   #config .settings-shell .settings-nav-item[aria-current="page"]:hover:not(:disabled) {
     color: var(--agnes-text-primary);
     background: var(--agnes-segment-track);
-    font-weight: 600;
+    font-weight: var(--font-weight-medium);
     box-shadow: none;
   }
   #config .settings-shell .settings-nav-item[aria-current="page"]::before {
