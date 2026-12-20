@@ -482,8 +482,8 @@
     justify-content: center;
     color: var(--agnes-text-emphasis);
   }
-  .model-field-trigger[aria-expanded="true"] {
-    outline: 1px solid var(--agnes-action-indicator);
+  .model-field-trigger:not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible, [aria-expanded="true"]) {
+    outline: 1px solid var(--agnes-brand-primary);
     outline-offset: -1px;
     box-shadow: none;
   }

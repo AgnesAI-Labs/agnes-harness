@@ -206,6 +206,7 @@ function AgentList({
               >
                 <Field label={t('runningMode')}>
                   <Select
+                    size="large"
                     value={chosenLoop ? `${chosenLoop.id}@${chosenLoop.version}` : undefined}
                     aria-label={t('runningMode')}
                     onChange={setLoop}

@@ -261,19 +261,12 @@
     margin-inline: 0;
     padding-inline: 0;
   }
-  .settings-shell .agnes-settings-section-tabs-track {
-    padding: 2px;
-  }
-  .settings-shell .agnes-settings-section-tabs-track[data-tab-indicator]::after {
-    inset-block: 2px;
-    border-radius: calc(var(--radius-segmented) - 2px);
-  }
   .settings-shell .agnes-settings-section-tabs button,
   .runtime-settings .agnes-settings-section-tabs button {
     min-height: 1.5rem;
     height: 1.5rem;
     padding: 0 var(--s10);
-    border-radius: calc(var(--radius-segmented) - 2px);
+    border-radius: var(--radius-segmented);
     font-size: var(--font-size-xs);
   }
   @media (min-width: 768px) {

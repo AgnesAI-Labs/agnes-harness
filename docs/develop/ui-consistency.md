@@ -94,6 +94,12 @@ Marketplace community details are a scoped exception to in-place detail navigati
 
 Switch tracks share green (`#15803D`) when on and muted gray (`#B1B1B1`) when off. The thumb is white in both states. The resting switch has no track or thumb outline. Use the shared switch tokens for all implementations.
 
+Horizontal page tabs use 54px height, 40px minimum width, 16px padding and an 8px gap on desktop. Text is 14px regular, with medium brand text and a 1px full-width underline on the selected tab. Narrow layouts keep the tab strip scrollable.
+
+Segmented selectors use a neutral track and a filled selection thumb, both with 12px corners and a 2px inset, with 13px regular labels and 13px medium selected labels at desktop size. Inline selectors fit their options, and full-width selectors distribute the available space.
+
+Dropdowns and filters use a neutral 1px border at rest. Hover, keyboard focus, and expanded states use a solid 1px brand border without a halo. An applied filter retains the brand border, text, and chevron. Focused text and search fields use the same solid 1px brand border.
+
 Native elements **inside web-ui** are legitimate component implementation: the current settings wrappers intentionally preserve native form semantics. Consumers must use the exports; a CSS class on a raw input is not a component migration. Do not force native-select controllers to use an antd value/event contract as a styling-only change. External UI dependencies remain confined to web-ui.
 
 Put a visible label above the control, followed by help text and any field error. Preserve `htmlFor`/ID, `aria-describedby`, `aria-invalid`, required/disabled state and stable test IDs. A placeholder does not replace a label. Keep schema limits, revision checks and credential references unchanged. Do not nest an independent label/interactive action inside `Field`'s label. Read-only text uses ordinary copy or `SettingsCode`, rather than a disabled editable control.
@@ -121,7 +127,7 @@ The authority is `packages/web/public/styles/01-tokens.css`; `packages/web-ui/sr
 | Spacing | `--s2`, `--s4`, `--s8`, `--s10`, `--s12`, `--s16`, `--s20`, `--s24`, `--s32`, `--s48` |
 | Type | `--font-sans`, `--font-mono`, `--font-size-xs` (12), `--font-size-sm` (13), `--font-size-body` (14), `--font-size-md` (16), `--font-size-lg` (18), `--font-size-xl` (20), `--font-size-2xl` (24 px at default scale) |
 | Line height | `--line-xs`, `--line-sm`, `--line-md`, `--line-lg` |
-| Controls | `--control-height`, `--control-height-form`, `--control-height-touch` |
+| Controls | `--control-height` (28px compact), `--control-height-form` (32px for desktop text, search and form select fields), `--control-height-touch` (44px touch target) |
 | Surface geometry | `--radius-*`, `--shadow-*`, `--admin-content-width`, `--dialog-max-height` |
 
 New code uses `--s4/8/12/16/24/32/48`, `--radius-control/card/surface/pill`, `--elevation-0/1/2`, three shared font weights and `--motion-fast/base/ease`; old scales remain aliases for existing callers. Prefer 8–12 px within a field/row, 16–24 px between sections, and 24–32 px for page insets, through the corresponding tokens. Reuse shared component spacing before adding CSS. Do not round specialized trace/diff geometry into this scale if that changes its behavior.
@@ -220,6 +226,8 @@ Use `SettingsInput`, `SettingsTextArea`, `SettingsSelect`, `Select` and `SearchB
 Segmented is only for **2–5 short labels**, with a fixed small option count, no descriptions or sub-text, and labels that fit one line in both Chinese and English. A `radiogroup` is a selection semantic, not a presentation requirement. Use the existing descriptive `SettingsChoice` radio option list for titles with descriptions, source/version/capabilities, or long labels; use `Select` for long lists. Runtime/plugin-driven choices use descriptive rows or a Select, never Segmented. Preserve all option information and existing save/confirmation behavior. Do not shorten labels or remove descriptions to make a group fit Segmented. The UI guard permits descriptive radio groups and rejects hand-written segmented presentation, dynamic counts and out-of-range fixed counts. Translation fit is reviewed in both locales.
 
 The expanded desktop sidebar follows the 288px reference: 16px horizontal gutters, 20px top clearance, 28px navigation rows with 2px gaps, 20px icons and neutral selected pills. CSS places the existing search control beside the brand and collapse control; its accessible label and event handler remain unchanged. The settings action stays at the footer’s trailing edge. Workspace groups retain their existing collapse behavior with an inset guide line. Compact rails and drawers retain their responsive styling. Account details come from the existing footer slot. An expanded sidebar in local mode shows a generic avatar and a localized local-user label when that slot is empty.
+
+In the default light theme, sidebar conversation and folder names use `#424656`, and section headings such as Projects use `#888A94`. Conversation names and section headings use 13px regular with 150% line height. Folder names use 13px medium with a 16px line height.
 
 Installed plugin cards share the centered 776px content cap. Cards use 16px insets and gaps, 12px icon/content and action gaps, 8px metadata gaps and 4px between title and description. Search keeps a 12px trailing icon inset. Full-width desktop tabs and search share a grid row; narrow layouts wrap the existing filters without changing search, switch or menu behavior.
 

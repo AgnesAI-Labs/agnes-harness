@@ -211,7 +211,7 @@ export function PluginToolbar({
               />
             }
           >
-            <Button data-testid="plugin-filter">
+            <Button data-testid="plugin-filter" data-filtered={!!view.kind || unknownKind?.selected === true}>
               {unknownKind?.selected ? unknownKind.label : view.t(view.kind ? `kind.${view.kind}` : 'kind.all')}
               <Icon name="chevron-down" />
               <Count
@@ -414,6 +414,7 @@ export function PluginSourceFilter({
       <SettingsSelect
         id={id}
         aria-label={t('source.label')}
+        data-filtered={value !== ''}
         value={value}
         onChange={(event) => onChange(pluginSourceValue(event.target.value))}
       >
