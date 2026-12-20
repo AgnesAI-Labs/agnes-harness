@@ -283,6 +283,12 @@ describe('the prompt operation', () => {
     expect(guarded).toContain('not explicitly present in the request, source code, or artifact metadata')
     expect(guarded).toContain('never add them based on heuristics or confidence scores')
     expect(guarded).toContain('use only the direct standard unit conversion')
+    const pacing = 'batch independent reads or checks into one response or script'
+    expect(guarded.split(pacing)).toHaveLength(2)
+    expect(guarded).toContain('one small fast synthetic generalization check')
+    expect(guarded).toContain('reuse still-valid evidence, and stop as soon as all requirements pass')
+    expect(dv).not.toContain(pacing)
+    expect(render('minimal-code', true)).not.toContain(pacing)
     expect(dv).not.toContain(contract)
     expect(render('minimal-code', true)).not.toContain(contract)
     expect(guarded).not.toContain(guidance)

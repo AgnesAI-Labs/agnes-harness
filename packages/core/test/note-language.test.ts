@@ -62,11 +62,16 @@ it.each([
     const first = JSON.stringify(provider.requests[0]?.messages)
     const near = JSON.stringify(provider.requests[1]?.messages)
     const dv = name === 'minimal-code-dv'
-    expect(first.includes('one focused end-to-end and boundary/generalization check')).toBe(dv && unattended)
+    expect(first.includes('one focused end-to-end check')).toBe(dv && unattended)
+    expect(first.includes('a small fast boundary/generalization check where needed')).toBe(dv && unattended)
     expect(first.includes('a literal check of paths, formats, and syntax')).toBe(dv && unattended)
     expect(first.includes('Finish the core deliverable first')).toBe(dv && !unattended)
-    expect(first.includes('Finishing early is expected')).toBe(!dv)
-    expect(near.includes('once verified, finish promptly')).toBe(dv && unattended)
+    expect(first.includes('Finishing early is expected')).toBe(!dv || unattended)
+    expect(first.includes('extra confidence sweeps, repeated re-runs, or unrequested refinements')).toBe(
+      dv && unattended,
+    )
+    expect(near.includes('once verified, end the turn immediately')).toBe(dv && unattended)
+    expect(near.includes('The time left is a ceiling, not a budget')).toBe(!dv || unattended)
     expect(near.includes('Prioritize any unchecked requirement and leave time to report')).toBe(
       dv && !unattended,
     )

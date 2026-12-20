@@ -143,7 +143,7 @@ export function limitNoteText(
   if (notice.level === 0 && dv)
     return withNoteLanguage(
       unattended
-        ? `${TITLE}\nTurn limits: ${all}. Deliver a working result first, run one focused end-to-end and boundary/generalization check plus a literal check of paths, formats, and syntax, then finish promptly once requirements pass instead of repeating redundant checks. Finish within all limits.`
+        ? `${TITLE}\nTurn limits: ${all}. Deliver a working result first, run one focused end-to-end check (plus a small fast boundary/generalization check where needed) and a literal check of paths, formats, and syntax, then end the turn promptly. Finishing early is expected: what is left of a limit is a ceiling, not a budget for extra confidence sweeps, repeated re-runs, or unrequested refinements. Finish within all limits.`
         : `${TITLE}\nTurn limits: ${all}. Finish the core deliverable first. Reserve time to run it, check boundaries and unseen inputs beyond one sample, and verify exact paths, formats, interfaces and numeric thresholds. Finish within all limits.`,
       language,
     )
@@ -236,7 +236,7 @@ export function turnTimeText(
   if (dv)
     return withNoteLanguage(
       unattended
-        ? `${formatDuration(step(used))} of this turn's ${total} time limit used, ${remaining} left. This replaces earlier estimates. Prioritize any unchecked requirement; once verified, finish promptly.`
+        ? `${formatDuration(step(used))} of this turn's ${total} time limit used, ${remaining} left. This replaces earlier estimates. The time left is a ceiling, not a budget: prioritize any unchecked requirement, and once verified, end the turn immediately.`
         : `${formatDuration(step(used))} of this turn's ${total} time limit used, ${remaining} left. This replaces earlier estimates. Prioritize any unchecked requirement and leave time to report.`,
       language,
     )
