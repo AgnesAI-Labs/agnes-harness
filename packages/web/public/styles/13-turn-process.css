@@ -257,11 +257,11 @@
   }
   .turn-action {
     width: var(--s32);
-    padding: 0.375rem;
+    padding: 0;
   }
   .turn-action .icon {
-    width: 0.9375rem;
-    height: 0.9375rem;
+    width: var(--s20);
+    height: var(--s20);
   }
   .turn-action:hover:not(:disabled),
   .turn-meta:hover:not(:disabled),
@@ -287,7 +287,9 @@
   }
   .turn-meta {
     min-width: 0;
-    margin-left: -0.375rem;
+    padding-inline: 0;
+    border-width: 0;
+    font-size: var(--font-size-xs);
     overflow: hidden;
     font-variant-numeric: tabular-nums;
     text-overflow: ellipsis;
