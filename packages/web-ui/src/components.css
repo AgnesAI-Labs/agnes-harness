@@ -1738,13 +1738,13 @@
     white-space: nowrap;
   }
   @media (prefers-reduced-motion: no-preference) {
-    .agh-completion[data-animated] {
+    :is(.agh-completion[data-animated], .settings-save-feedback) {
       animation:
         agh-completion-enter var(--motion-base) var(--ease-fluid-out),
         agh-completion-exit var(--motion-feedback-exit) var(--ease-fluid-in) var(--motion-feedback-hold)
         forwards;
     }
-    .agh-completion[data-animated] > .agh-icon :is(path, polyline) {
+    :is(.agh-completion[data-animated], .settings-save-feedback > .agh-completion) > .agh-icon :is(path, polyline) {
       stroke-dasharray: 24;
       animation: agh-completion-stroke var(--motion-base) var(--ease-fluid-out);
     }
