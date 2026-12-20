@@ -45,7 +45,7 @@ describe('resolved Computer Use profile', () => {
     expect(profile.computerUse.appAccess).toBe('all')
     expect(profile.computerUse.appAllowlist).toEqual([])
     expect(profile.computerUse.retention.maxRecentPerSession).toBe(100)
-    expect(profile.computerUse.capture.maxImagesPerModelRequest).toBe(4)
+    expect(profile.computerUse.capture.maxImagesPerModelRequest).toBe(8)
     expect(Object.isFrozen(profile.computerUse.capture)).toBe(true)
     expect(Object.isFrozen(profile.computerUse.retention)).toBe(true)
   })
@@ -140,6 +140,7 @@ describe('resolved Computer Use profile', () => {
     ['new app', { appAllowlist: [appB] }],
     ['all apps', { appAccess: 'all' }],
     ['larger image', { capture: { maxImageDimension: 1456 } }],
+    ['more images', { capture: { maxImagesPerModelRequest: 8 } }],
   ])('refuses workspace attempts to widen %s', async (_label, computerUse) => {
     const error = await refused({
       builtin: 'local-dev',
@@ -150,7 +151,7 @@ describe('resolved Computer Use profile', () => {
           enabled: true,
           appAccess: 'allowlist',
           appAllowlist: [appA],
-          capture: { maxImageDimension: 1024 },
+          capture: { maxImageDimension: 1024, maxImagesPerModelRequest: 4 },
         },
       },
       workspaceOverlay: { computerUse } as NonNullable<ProfileInputs['workspaceOverlay']>,
@@ -163,6 +164,7 @@ describe('resolved Computer Use profile', () => {
       { appAllowlist: [appA, appA] },
       { appAllowlist: [{ ...appA, publisherSha256: 'A'.repeat(64) }] },
       { capture: { maxBytesPerImage: 4 * 1024 * 1024 + 1 } },
+      { capture: { maxImagesPerModelRequest: 9 } },
       { retention: { ttlMs: 120_000, maxExtendedTtlMs: 60_000 } },
       { retention: { maxRecentPerSession: 101 } },
       { retention: { maxRecentPerSession: 0 } },
@@ -186,6 +188,17 @@ describe('resolved Computer Use profile', () => {
       env,
     )
     expect(profile.computerUse.retention.maxRecentPerSession).toBe(maxRecentPerSession)
-    expect(profile.computerUse.capture.maxImagesPerModelRequest).toBe(4)
+    expect(profile.computerUse.capture.maxImagesPerModelRequest).toBe(8)
+  })
+
+  it.each([4, 8])('honors an explicit per-request image limit of %i', async (maxImagesPerModelRequest) => {
+    const profile = await resolveProfile(
+      {
+        builtin: 'local-dev',
+        user: { name: 'local-dev', computerUse: { capture: { maxImagesPerModelRequest } } },
+      },
+      env,
+    )
+    expect(profile.computerUse.capture.maxImagesPerModelRequest).toBe(maxImagesPerModelRequest)
   })
 })

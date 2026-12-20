@@ -27,7 +27,7 @@ Batch independent reads, searches and status checks in one model response; read-
 
 A search path may name one file, including a readable file symlink; an explicit file ignores the grep glob. Directory walks do not follow symlinks. When the search executable cannot be launched, a bounded filesystem fallback uses the same workspace policy. Results name unreadable paths with bounded reasons and count binary skips; failure to search any readable text is an error, while an ordinary no-match result succeeds.
 
-In `minimal-code`, images read in one step stay together when they fit. User uploads, byte and pixel limits also take priority. If a group is too large, recent images are kept first. Missing images are identified in the tool receipt so you can read them separately.
+In `minimal-code`, images read in one step stay together when they fit. The CLI and Worker default to eight tool images per request. Set `computerUse.capture.maxImagesPerModelRequest` to a lower value to keep a smaller budget. A model may impose a lower limit. User uploads, byte and pixel limits also take priority. If a group is too large, recent images are kept first. Missing images are identified in the tool receipt so you can read them separately.
 
 <a id="path-references"></a>
 

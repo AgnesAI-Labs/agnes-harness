@@ -18,7 +18,7 @@ export const DEFAULT_COMPUTER_USE: Readonly<ResolvedComputerUseProfile> = Object
     maxBytesPerImage: 4 * 1024 * 1024,
     maxImagesPerResult: 1,
     maxImagesPerMutationResult: 2,
-    maxImagesPerModelRequest: 4,
+    maxImagesPerModelRequest: 8,
     maxCapturesPerHour: 120,
   }),
   retention: Object.freeze({
@@ -35,7 +35,7 @@ const CAPTURE_LIMITS = Object.freeze({
   maxBytesPerImage: { min: 1024, max: 4 * 1024 * 1024 },
   maxImagesPerResult: { min: 1, max: 1 },
   maxImagesPerMutationResult: { min: 1, max: 2 },
-  maxImagesPerModelRequest: { min: 1, max: 4 },
+  maxImagesPerModelRequest: { min: 1, max: 8 },
   maxCapturesPerHour: { min: 1, max: 120 },
 }) satisfies Record<Exclude<keyof ComputerUseCapturePolicy, 'allowFullDesktop'>, { min: number; max: number }>
 

@@ -7063,8 +7063,13 @@ const PROFILE_SAMPLES: Record<string, Sample> = {
     note: 'application authority uses one closed platform-specific stable identity',
   },
   ComputerUseCapturePolicy: {
-    valid: { maxImageDimension: 1456, maxBytesPerImage: 4 * 1024 * 1024 },
-    invalid: [{ maxImageDimension: 1457 }, { maxCapturesPerHour: 0 }, { extra: true }],
+    valid: { maxImageDimension: 1456, maxBytesPerImage: 4 * 1024 * 1024, maxImagesPerModelRequest: 8 },
+    invalid: [
+      { maxImageDimension: 1457 },
+      { maxImagesPerModelRequest: 9 },
+      { maxCapturesPerHour: 0 },
+      { extra: true },
+    ],
     note: 'capture policy is closed and cannot exceed the reviewed hard maxima',
   },
   ComputerUseRetentionPolicy: {
@@ -7098,7 +7103,7 @@ const PROFILE_SAMPLES: Record<string, Sample> = {
         maxBytesPerImage: 4 * 1024 * 1024,
         maxImagesPerResult: 1,
         maxImagesPerMutationResult: 2,
-        maxImagesPerModelRequest: 4,
+        maxImagesPerModelRequest: 8,
         maxCapturesPerHour: 120,
       },
       retention: {
