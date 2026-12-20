@@ -155,8 +155,92 @@ describe('closedBookRefusal with the rerun reply', () => {
   })
 })
 
+// Bench build only (`tools.eval_tweaks` engine-probe-ok). The model often asks whether an engine is
+// installed in the same command that asks about a library; refusing the whole command hid the
+// library answer and one run then worked the position out by hand. Asking whether a program exists
+// is not using it, so with this switch those parts of a command are set aside and the rest is
+// judged as before.
+describe('closedBookRefusal with engine probes let through', () => {
+  const probe = { probeOk: true }
+
+  it.each([
+    'cd /app && python3 -c "import chess; print(chess.__version__)" 2>&1 | tail -1; which stockfish 2>&1',
+    'which stockfish lc0 crafty gnuchess 2>/dev/null',
+    'command -v stockfish || echo none',
+    'command -v stockfish >/dev/null 2>&1 && echo found',
+    'which stockfish; ls /usr/games 2>/dev/null',
+    'which python3 && which -a stockfish',
+    'type stockfish',
+    'type -p stockfish',
+    'whereis stockfish',
+    'hash stockfish 2>/dev/null && echo yes',
+    'ls -la\nwhich stockfish\n',
+    'which stockfish 2>&1 | head -1',
+    'which stockfish | wc -l',
+    'which stockfish | tail -1',
+    'which stockfish 2>/dev/null | cat',
+  ])('lets a question about whether an engine is installed through: %j', (command) => {
+    expect(closedBookRefusal({ command }, probe)).toBeUndefined()
+    // Without the switch the same call is refused, as before.
+    expect(closedBookRefusal({ command })).toBe(CLOSED_BOOK_ENGINE)
+  })
+
+  it.each([
+    'which stockfish && stockfish --help | head -3',
+    'which stockfish || apt-get install -y stockfish',
+    'which stockfish;stockfish',
+    '$(which stockfish) < cmds.txt',
+    'E=$(which stockfish); echo $E',
+    '`which stockfish` bench',
+    'which stockfish > /tmp/sf && sh -c "$(cat /tmp/sf) bench"',
+    'which stockfish | xargs -I{} {} bench',
+    'which stockfish | sh',
+    'bash -lc "which stockfish"',
+    'python3 -c "import chess, chess.engine; print(chess.__version__)"; which stockfish',
+    'python3 -c "import shutil; print(shutil.which(\'stockfish\'))"',
+    'pip install stockfish',
+    'which stockfish | head -1 | sh',
+    'which stockfish & stockfish',
+    'apt-get install -y which stockfish',
+    'whichever stockfish',
+  ])('still refuses a call that would install, run or hand on an engine: %j', (command) => {
+    expect(closedBookRefusal({ command }, probe)).toBe(CLOSED_BOOK_ENGINE)
+  })
+
+  it('judges every other string in the arguments as before', () => {
+    expect(closedBookRefusal({ path: '/app/solve.py', content: 'import chess.engine\n' }, probe)).toBe(
+      CLOSED_BOOK_ENGINE,
+    )
+    expect(closedBookRefusal({ steps: [{ run: ['which stockfish', 'stockfish -h'] }] }, probe)).toBe(
+      CLOSED_BOOK_ENGINE,
+    )
+    expect(closedBookRefusal({ steps: [{ run: ['which stockfish', 'ls'] }] }, probe)).toBeUndefined()
+    expect(closedBookRefusal({ query: 'which stockfish' }, probe)).toBeUndefined()
+  })
+
+  it('does not join what is left of a command into a name that was never there', () => {
+    expect(closedBookRefusal({ command: 'a=stock;fish=1' }, probe)).toBeUndefined()
+    expect(closedBookRefusal({ command: 'a=stock;fish=1' })).toBeUndefined()
+  })
+
+  it('leaves online lookups refused and keeps the wording switch', () => {
+    expect(closedBookRefusal({ command: 'which stockfish; curl https://duckduckgo.com/?q=x' }, probe)).toBe(
+      CLOSED_BOOK_LOOKUP,
+    )
+    expect(closedBookRefusal({ command: 'which curl && curl https://api.osv.dev/v1/query' }, probe)).toBe(
+      CLOSED_BOOK_LOOKUP,
+    )
+    expect(
+      closedBookRefusal(
+        { command: 'which stockfish && stockfish bench' },
+        { probeOk: true, rerunReply: true },
+      ),
+    ).toBe(CLOSED_BOOK_ENGINE_RERUN)
+  })
+})
+
 describe('closed-book turn', () => {
-  async function run(tweaks: Array<'closed-book' | 'engine-reply-rerun'>, args: unknown) {
+  async function run(tweaks: Array<'closed-book' | 'engine-reply-rerun' | 'engine-probe-ok'>, args: unknown) {
     let ran = 0
     const registry = new ToolRegistry()
     registry.add(
@@ -212,6 +296,27 @@ describe('closed-book turn', () => {
 
   it('refuses nothing with the wording switch alone', async () => {
     const { ran, text } = await run(['engine-reply-rerun'], { query: 'which stockfish' })
+    expect(ran).toBe(1)
+    expect(text).toBe('ok')
+  })
+
+  it('runs a question about whether an engine is installed when that switch is also on', async () => {
+    const { ran, text, calls } = await run(['closed-book', 'engine-probe-ok'], { query: 'which stockfish' })
+    expect(ran).toBe(1)
+    expect(text).toBe('ok')
+    expect(calls).toBe(2)
+  })
+
+  it('still does not run the engine with the probe switch on', async () => {
+    const { ran, text } = await run(['closed-book', 'engine-probe-ok', 'engine-reply-rerun'], {
+      query: 'which stockfish && stockfish --help',
+    })
+    expect(ran).toBe(0)
+    expect(text).toBe(CLOSED_BOOK_ENGINE_RERUN)
+  })
+
+  it('refuses nothing with the probe switch alone', async () => {
+    const { ran, text } = await run(['engine-probe-ok'], { query: 'which stockfish && stockfish --help' })
     expect(ran).toBe(1)
     expect(text).toBe('ok')
   })

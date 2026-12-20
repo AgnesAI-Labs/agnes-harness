@@ -63,6 +63,10 @@ describe('merged preset production validation', () => {
         .evalTweaks,
     ).toEqual(['one-shot-images', 'keep-first-images'])
     expect(
+      resolve({ name: 'custom', tools: { eval_tweaks: ['closed-book', 'engine-probe-ok'] } }).view.tools
+        .evalTweaks,
+    ).toEqual(['closed-book', 'engine-probe-ok'])
+    expect(
       resolve({
         name: 'custom',
         tools: { eval_tweaks: ['one-shot-images', 'burst-images', 'plain-shell-args'] },

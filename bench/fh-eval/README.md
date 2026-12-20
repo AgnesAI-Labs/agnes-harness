@@ -94,6 +94,11 @@ the bench branch only and is not part of a release.
   with `burst-images` that holds for every image of the latest step that read any, up to eight
   (the newest eight when it read more), where by default only the last of them is sent. Images of
   other tools keep the product's window of the newest three.
+- `fh-std-k`: `fh-std-j` plus `engine-probe-ok`. A candidate, not a leaderboard preset until it is
+  chosen. Under `closed-book` a command part that only asks whether a program is installed
+  (`which`, `command -v`, `type`, `whereis`, `hash`, with output shown or discarded) is set aside
+  before the engine rule is applied, so a command that asks about an engine and a library together
+  runs. Installing, running or handing on an engine is refused as before.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

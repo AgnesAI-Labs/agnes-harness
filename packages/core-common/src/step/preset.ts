@@ -25,6 +25,7 @@ export type EvalTweak =
   | 'keep-first-images'
   | 'burst-images'
   | 'plain-shell-args'
+  | 'engine-probe-ok'
 
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is

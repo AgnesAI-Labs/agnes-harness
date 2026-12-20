@@ -155,7 +155,8 @@
                   "engine-reply-rerun",
                   "keep-first-images",
                   "burst-images",
-                  "plain-shell-args"
+                  "plain-shell-args",
+                  "engine-probe-ok"
                 ]
               },
               "description": "Bench build only: named eval-harness changes to turn on. Default none preserves existing behaviour."

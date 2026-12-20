@@ -74,6 +74,29 @@ const LOOKUP = new RegExp(
   'i',
 )
 
+/**
+ * Bench build only (`tools.eval_tweaks` engine-probe-ok): a command part that only asks whether a
+ * program is installed. The model asks about an engine and about a library in one command; refusing
+ * all of it hid the library answer. Asking is not using, and the published rule is about use. Output
+ * may go nowhere or to the terminal; a part whose answer is kept or handed on is not a probe.
+ */
+const PROBE =
+  /^\s*(?:which|whereis|hash|type|command\s+-[vV])(?:\s+[\w.+/-]+)+(?:\s+(?:[12&]?>\s*\/dev\/null|2>&1))*\s*$/
+/** What a probe may be piped into, when that ends the pipeline: it shows the answer and runs nothing. */
+const PAGER = /^\s*(?:head|tail|cat|wc)\b/
+
+/** The text without its probes; the rest is judged as before. */
+function withoutProbes(text: string): string {
+  const parts = text.split(/(\|\||&&|;|\n|\|)/)
+  const kept: string[] = []
+  for (let i = 0; i < parts.length; i += 2) {
+    const piped = parts[i + 1] === '|'
+    const shown = !piped || (PAGER.test(parts[i + 2] ?? '') && parts[i + 3] !== '|')
+    if (!(PROBE.test(parts[i] ?? '') && shown)) kept.push(parts[i] ?? '')
+  }
+  return kept.join('\n')
+}
+
 /** Every string in a call's arguments, at any depth. */
 function* strings(value: unknown): Generator<string> {
   if (typeof value === 'string') yield value
@@ -84,11 +107,12 @@ function* strings(value: unknown): Generator<string> {
 /** The reply for a call this switch does not run, or undefined to let it through. */
 export function closedBookRefusal(
   args: unknown,
-  opts: Readonly<{ rerunReply?: boolean }> = {},
+  opts: Readonly<{ rerunReply?: boolean; probeOk?: boolean }> = {},
 ): string | undefined {
   let lookup = false
   for (const text of strings(args)) {
-    if (ENGINE.test(text)) return opts.rerunReply ? CLOSED_BOOK_ENGINE_RERUN : CLOSED_BOOK_ENGINE
+    if (ENGINE.test(opts.probeOk ? withoutProbes(text) : text))
+      return opts.rerunReply ? CLOSED_BOOK_ENGINE_RERUN : CLOSED_BOOK_ENGINE
     if (LOOKUP.test(text)) lookup = true
   }
   return lookup ? CLOSED_BOOK_LOOKUP : undefined
