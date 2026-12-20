@@ -82,6 +82,8 @@ Marketplace community details are a scoped exception to in-place detail navigati
 | Overlay / anchored picker | `Dialog` / `Popover` | Escape, focus return, layering and cleanup |
 | Field | `Field`; `SchemaConfigForm` / `PluginSchemaFields` for declared schemas | Label, hint, error and authoritative caller-owned data |
 
+Switch tracks share green (`#15803D`) when on and muted gray (`#B1B1B1`) when off. The thumb is white in both states. The resting switch has no track or thumb outline. Use the shared switch tokens for all implementations.
+
 Native elements **inside web-ui** are legitimate component implementation: the current settings wrappers intentionally preserve native form semantics. Consumers must use the exports; a CSS class on a raw input is not a component migration. Do not force native-select controllers to use an antd value/event contract as a styling-only change. External UI dependencies remain confined to web-ui.
 
 Put a visible label above the control, followed by help text and any field error. Preserve `htmlFor`/ID, `aria-describedby`, `aria-invalid`, required/disabled state and stable test IDs. A placeholder does not replace a label. Keep schema limits, revision checks and credential references unchanged. Do not nest an independent label/interactive action inside `Field`'s label. Read-only text uses ordinary copy or `SettingsCode`, rather than a disabled editable control.

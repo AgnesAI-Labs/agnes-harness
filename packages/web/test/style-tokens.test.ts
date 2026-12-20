@@ -435,8 +435,7 @@ describe('style.css token 门禁', () => {
       ['--agnes-input-border-focus', '--agnes-input-surface-focus'],
       ['--agnes-switch-checked-knob', '--agnes-switch-checked-bg'],
       ['--agnes-switch-checked-bg', '--agnes-bg-surface'],
-      ['--agnes-switch-knob', '--agnes-switch-track'],
-      ['--agnes-switch-track', '--agnes-bg-surface'],
+      // The borderless off state uses the specified gray and white fills, asserted below.
       ['--agnes-brand-primary', '--agnes-bg-selected'],
       ['--agnes-menu-active-bg', '--agnes-bg-popover'],
     ]
@@ -451,6 +450,10 @@ describe('style.css token 门禁', () => {
     ]
     for (const palette of PALETTES) {
       for (const theme of ['light', 'dark'] as const) {
+        expect(resolveColor('--agnes-switch-checked-bg', theme, palette)?.rgb).toEqual([21, 128, 61])
+        expect(resolveColor('--agnes-switch-track', theme, palette)?.rgb).toEqual([177, 177, 177])
+        expect(resolveColor('--agnes-switch-knob', theme, palette)?.rgb).toEqual([255, 255, 255])
+        expect(resolveColor('--agnes-switch-checked-knob', theme, palette)?.rgb).toEqual([255, 255, 255])
         for (const [fg, bg] of focusPairs) {
           const ratio = contrast(fg, bg, theme, 1, '--agnes-bg-popover', palette)
           expect(ratio, `${palette}/${theme}: ${fg} on ${bg}`).not.toBeNull()

@@ -82,6 +82,8 @@
 | 模态/锚点弹层 | `Dialog` / `Popover` | Escape、焦点归还、层级及清理 |
 | 字段 | `Field`；声明式 schema 用 `SchemaConfigForm` / `PluginSchemaFields` | 标签、提示、错误与调用方权威数据 |
 
+开关轨道统一为开启绿色（`#15803D`）、关闭灰色（`#B1B1B1`），滑块在两种状态下均为白色。常态轨道与滑块均无描边。各实现共用开关颜色 token。
+
 **web-ui 内部**使用原生元素是合法实现：现有设置包装刻意保留原生表单语义。调用方必须使用出口，仅给普通 input 加 CSS 类不算组件迁移。不要把原生 select 控制器强行改为 antd 的 value/event 合同来实现纯样式修改。外部 UI 依赖仅位于 web-ui。
 
 标签在控件上方可见，随后是帮助与字段错误。保留 htmlFor/ID、aria-describedby、aria-invalid、必填/禁用状态及稳定 test ID。placeholder 不能替代标签。schema 上限、revision 检查、凭据引用不变。不要在 Field 的 label 内嵌独立标签或交互操作。只读内容使用普通文本或 `SettingsCode`，不用禁用输入框模拟。

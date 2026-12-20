@@ -97,8 +97,13 @@ for (const theme of ['light', 'dark'] as const)
       expect(await geometry(page, `small ${state}`), `small ${state}`).toEqual(standard)
       // Nothing else differs either: every computed property of the track, knob and inner text lane is the same.
       // (Pixels are not compared: the knob's antialiased edge differs by a unit where the two sit on the page.)
-      expect(differing(await styles(page, `small ${state}`), await styles(page, `default ${state}`))).toEqual(
-        [],
+      const standardStyles = await styles(page, `default ${state}`)
+      expect(standardStyles.track?.['background-color']).toBe(
+        state === 'on' ? 'rgb(21, 128, 61)' : 'rgb(177, 177, 177)',
       )
+      expect(standardStyles.knob?.['background-color']).toBe('rgb(255, 255, 255)')
+      expect(standardStyles.track?.['box-shadow']).toBe('none')
+      expect(standardStyles.knob?.['box-shadow']).not.toContain('inset')
+      expect(differing(await styles(page, `small ${state}`), standardStyles)).toEqual([])
     }
   })

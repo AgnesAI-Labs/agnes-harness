@@ -198,8 +198,6 @@
     /* The highlighted row of a menu or picker: an accent fill with its own content colour. */
     --agnes-menu-active-bg: var(--agnes-color-indigo-500);
     --agnes-menu-active-text: var(--agnes-color-gray-0);
-    --agnes-switch-track: color-mix(in srgb, var(--agnes-text-primary) 16%, transparent);
-    --agnes-switch-knob: var(--agnes-color-gray-0);
     --agnes-segment-track: var(--agnes-color-ink-a06);
     /* A raised control: secondary and popup buttons, the picked segment. */
     --agnes-bg-control: var(--agnes-color-gray-0);
@@ -371,8 +369,6 @@
     /* 深色的高亮行是亮靛蓝，其上的内容是近黑。 */
     --agnes-menu-active-bg: var(--agnes-color-indigo-300);
     --agnes-menu-active-text: var(--agnes-color-indigo-950);
-    --agnes-switch-track: color-mix(in srgb, var(--agnes-text-primary) 16%, transparent);
-    --agnes-switch-knob: var(--agnes-color-gray-125);
     --agnes-segment-track: var(--agnes-color-white-a06);
     --agnes-bg-control: var(--agnes-color-gray-650);
     --shadow-control: 0 0 0 var(--hairline) rgb(255 255 255 / 12%), 0 0.5px 1.5px rgb(0 0 0 / 40%);
