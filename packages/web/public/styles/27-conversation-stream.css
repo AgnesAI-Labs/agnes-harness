@@ -527,17 +527,20 @@
   }
   #empty-state .empty-state-welcome .ant-welcome-content-wrapper {
     align-items: center;
-    gap: var(--s12);
+    gap: var(--s4);
   }
   #empty-state .empty-state-welcome .ant-welcome-title {
+    display: flex;
+    justify-content: center;
     margin: 0;
   }
   #empty-state .empty-state-welcome .ant-welcome-description {
     color: var(--agnes-text-secondary);
   }
   /* The hero is a horizontal lockup: mark and wordmark on one line, centred as a unit, both in the
-   brand blue. The mark is sized to the wordmark's line so the two read as one logo. */
+   brand blue. */
   .empty-state-lockup {
+    --empty-brand-mark-size: 1.625rem;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -546,16 +549,19 @@
   }
   .empty-state-lockup .empty-brand-mark {
     flex: none;
-    width: 1.875rem;
-    height: 1.875rem;
+    width: var(--empty-brand-mark-size);
+    height: var(--empty-brand-mark-size);
     margin: 0;
+    color: var(--agnes-brand-mark);
+    translate: 0 2px;
   }
   .empty-state-heading {
     display: block;
     min-width: 0;
     color: var(--agnes-brand-mark);
+    font-family: var(--font-sans);
     font-size: 1.75rem;
-    font-weight: var(--font-weight-semibold);
+    font-weight: 590;
     letter-spacing: 0.0625rem;
     line-height: 1.5;
     white-space: nowrap;
@@ -587,7 +593,7 @@
         background-clip: text;
         color: transparent;
         /* Align the lettering with the mark across the gap. */
-        --brand-flow-offset: calc(1.875rem + var(--s12));
+        --brand-flow-offset: calc(var(--empty-brand-mark-size) + var(--s12));
       }
       @supports (mask-composite: exclude) {
         body:has(:where(#empty-state:not([hidden]) .agnes-mark.empty-brand-mark)) #composer::before {

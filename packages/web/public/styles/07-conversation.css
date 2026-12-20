@@ -55,7 +55,6 @@
     display: inline-block;
     max-width: 30rem;
     margin: 0;
-    padding-inline-start: 0.18em;
     color: var(--agnes-text-primary);
     font-size: 1.75rem;
     font-weight: var(--font-weight-medium);

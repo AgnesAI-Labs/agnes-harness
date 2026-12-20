@@ -24,6 +24,29 @@
     height: calc(100dvh - var(--agh-desktop-caption-inset) - var(--agh-workbench-block-margin, 0px));
   }
 
+  @media (min-width: 901px) {
+    /* The new conversation sheet extends behind the draggable caption. Its controls still start
+       below the caption, and the sidebar keeps the native window-control inset. */
+    html[data-agh-desktop-chrome="mac"]
+      body:has(> #agh-desktop-chrome:not([hidden]))
+      #app-root > #main-content:not([data-home-page]):has(#empty-state:not([hidden])) {
+      height: calc(100dvh - var(--agh-workbench-block-margin, 0px));
+      margin-top: calc(-1 * var(--agh-desktop-caption-inset));
+      border-top: var(--agh-desktop-caption-inset) solid transparent;
+    }
+
+    html[data-agh-desktop-chrome="mac"]
+      body:has(#app-root > #main-content:not([data-home-page]) #empty-state:not([hidden])) {
+      background-color: var(--agnes-bg-app-sidebar);
+    }
+
+    html[data-agh-desktop-chrome="mac"]
+      body:has(#app-root > #main-content:not([data-home-page]) #empty-state:not([hidden]))
+      #agh-desktop-chrome {
+      background: transparent;
+    }
+  }
+
   html[data-agh-desktop-chrome] body:has(> #agh-desktop-chrome:not([hidden])) .agh-top-progress {
     top: var(--agh-desktop-caption-inset);
   }

@@ -404,6 +404,7 @@ export function LoopPicker() {
         type="text"
         className="composer-agent"
         data-testid="composer-agent"
+        data-compact={state.loops.length < 2 ? true : undefined}
         hidden={!advancedAvailable}
         disabled={state.disabled}
         aria-expanded={open}

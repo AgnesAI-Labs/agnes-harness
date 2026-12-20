@@ -130,6 +130,97 @@
   body:has(#empty-state:not([hidden])) #composer-mount {
     margin-bottom: auto;
   }
+  main > .empty-state-disclaimer {
+    display: none;
+  }
+  main:not([data-home-page]):has(#empty-state:not([hidden]) .empty-state-welcome) > .empty-state-disclaimer {
+    display: block;
+    flex: none;
+    margin: 0;
+    padding: 0 var(--s16) max(var(--s24), env(safe-area-inset-bottom));
+    color: var(--agnes-text-auxiliary, var(--agnes-text-tertiary));
+    font-size: var(--font-size-xs);
+    line-height: 1rem;
+    text-align: center;
+  }
+  #main-content:not([data-home-page]):has(#empty-state:not([hidden])) {
+    @media (min-width: 541px) {
+      border-start-start-radius: 1.75rem;
+      border-end-start-radius: 1.75rem;
+      border-start-end-radius: 0;
+      border-end-end-radius: 0;
+
+      & #composer-mount {
+        padding-top: var(--s4);
+      }
+      & #composer {
+        width: min(calc(100% - 2.5rem), calc(var(--composer-card-max-width) - 0.5rem));
+        border-radius: 1.5rem;
+      }
+      & .composer-content {
+        min-height: 5.75rem;
+      }
+      & #prompt {
+        align-self: flex-start;
+      }
+      & .composer-footer {
+        padding: var(--s8);
+      }
+      & :is(#composer-attach, .composer-voice-button[data-testid="voice-mic"]) {
+        width: 1.875rem;
+        min-width: 1.875rem;
+        height: 1.875rem;
+        min-height: 1.875rem;
+        padding: 0;
+        border-radius: var(--radius-pill);
+      }
+      & :is(#composer-attach, [data-testid="voice-mic"]):not(:hover) {
+        background: transparent;
+        color: var(--agnes-icon-secondary);
+      }
+      & :is(#composer-attach, .agh-tooltip-anchor:has(> #composer-attach)) + .composer-permission {
+        margin-inline-start: calc(var(--s12) - var(--s16));
+      }
+      & :is(#composer-permission, #model) {
+        gap: var(--s8);
+        padding-inline: 0;
+      }
+      & :is(#composer-attach, #composer-permission, #model) .icon {
+        width: 1rem;
+        height: 1rem;
+      }
+      & #composer-permission:not([data-permission="full"]) [data-permission-label] {
+        color: var(--agnes-text-primary);
+        letter-spacing: 0.05em;
+      }
+      & :is(#send, .composer-voice-button[data-testid="voice-mic"]) .icon {
+        width: 1.25rem;
+        height: 1.25rem;
+      }
+      & #send {
+        width: 2.5rem;
+        min-width: 2.5rem;
+        height: 2.5rem;
+        min-height: 2.5rem;
+        border-radius: 1rem;
+      }
+      & .composer-meta {
+        min-height: 2.75rem;
+        margin-block: calc(-1 * var(--s4)) 0;
+        padding-block-start: var(--s4);
+        padding-inline: var(--s12);
+        z-index: 6;
+        border-end-start-radius: 1.5rem;
+        border-end-end-radius: 1.5rem;
+      }
+    }
+    & .composer-meta .composer-agent[data-compact] {
+      display: none;
+    }
+    & .composer-voice-button[data-testid="voice-wave"]:not([aria-pressed="true"]) {
+      display: none;
+    }
+  }
   /* 新会话时顶栏不成立：标题、状态都没有内容，页签也没有会话可切。容器降为不占流的
    透明浮层，只留下左上角的侧栏开关——窄屏和折叠态下它是唤出导航的唯一入口，不能
    跟着一起消失。连接异常由主区域顶部的连接状态条承担（见 .connection-bar）。 */
@@ -847,7 +938,9 @@
     color: var(--agnes-text-primary);
     background: transparent;
   }
-  #composer-pause[hidden] {
+  /* A hidden pause button must not leave an empty flex item between model and microphone. */
+  #composer-pause[hidden],
+  .composer-controls > .agh-tooltip-anchor:has(> #composer-pause[hidden]) {
     display: none;
   }
   #composer-pause[aria-pressed="true"]:not(:disabled) {
