@@ -46,7 +46,7 @@ async function renderUI(work: () => void | Promise<void>): Promise<void> {
   }
 }
 
-async function bootApp(entry: 'app' | 'cloud-bootstrap' = 'app'): Promise<void> {
+async function bootApp(entry: 'app' | 'bootstrap' = 'app'): Promise<void> {
   // Reload hints are independent of each case's admin/upload HTTP fixtures.
   const fetcher = globalThis.fetch
   vi.stubGlobal(
@@ -59,7 +59,7 @@ async function bootApp(entry: 'app' | 'cloud-bootstrap' = 'app'): Promise<void> 
     }),
   )
   await renderUI(async () => {
-    if (entry === 'cloud-bootstrap') await import('../src/bootstrap.js')
+    if (entry === 'bootstrap') await import('../src/bootstrap.js')
     else await import('../src/app.js')
     if (!releaseRuntime || !mountRelease) throw new Error('Client modules did not start')
     await mountRelease()
@@ -1695,8 +1695,19 @@ describe('web session selection', () => {
     20_000,
   )
 
-  it('starts a draft in the workspace chosen from its sidebar action', async () => {
+  it.each([
+    ['desktop', 'opens the draft composer at startup with existing sessions'],
+    ['web', 'starts a draft in the workspace chosen from its sidebar action'],
+  ])('%s %s', async (surface) => {
     installPublicFixture()
+    if (surface === 'desktop') {
+      history.replaceState(null, '', '/?desktop=1#test-launcher-token')
+      const meta = document.querySelector<HTMLMetaElement>('#agnes-config')
+      if (!meta) throw new Error('missing workbench configuration')
+      const origin = new URL(location.origin)
+      origin.port = origin.port === '4178' ? '4179' : '4178'
+      meta.dataset.cloudOrigin = origin.origin
+    }
     const alpha = {
       workspaceId: 'a'.repeat(64),
       path: '/workspace/alpha',
@@ -1761,7 +1772,18 @@ describe('web session selection', () => {
       offPermission: vi.fn(),
     }))
 
-    await bootApp()
+    await bootApp(surface === 'desktop' ? 'bootstrap' : 'app')
+    if (surface === 'desktop') {
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-session="old"]')).not.toBeNull()
+        expect(new URL(location.href).searchParams.get('new')).toBe('1')
+        expect(document.querySelector('.composer-workspace-picker')?.hasAttribute('hidden')).toBe(false)
+        expect(document.getElementById('session-usage')?.hidden).toBe(true)
+      })
+      expect(binding.loadWebSession).not.toHaveBeenCalled()
+      expect(create).not.toHaveBeenCalled()
+      return
+    }
     const betaMenuButton = await vi.waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>(
         'button[aria-label="项目操作「Beta」"], button[aria-label="Project actions for “Beta”"]',
@@ -2776,7 +2798,7 @@ describe('web session selection', () => {
       }
       sdk.createClient.mockReturnValue(client)
       try {
-        await bootApp('cloud-bootstrap')
+        await bootApp('bootstrap')
         await vi.waitFor(() =>
           expect(serviceInputs).toContainEqual({
             rowId: 'web:cloud-fixture',

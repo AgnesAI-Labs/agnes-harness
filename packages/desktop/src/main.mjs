@@ -358,11 +358,12 @@ async function launch() {
   void workbench.ended.then(({ code, signal }) => {
     fail(new Error(`The local Harness runtime stopped (${code ?? signal ?? 'unknown'})`))
   })
-  const origin = new URL(url).origin
+  const launchUrl = new URL(url)
+  launchUrl.searchParams.set('desktop', '1')
   windowConfig = {
-    url,
-    origin,
-    cloudFrameOrigin: isolatedCloudOrigin(cloudFrameOrigin, origin),
+    url: launchUrl.href,
+    origin: launchUrl.origin,
+    cloudFrameOrigin: isolatedCloudOrigin(cloudFrameOrigin, launchUrl.origin),
     icon: paths.icon,
     portFile: paths.portFile,
     port,
