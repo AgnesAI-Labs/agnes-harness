@@ -819,7 +819,6 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--s8);
-    font-weight: var(--font-weight-semibold);
   }
   .agnes-settings-modes .appearance-option:has(input:disabled) .appearance-option-name {
     color: var(--agnes-text-secondary);
@@ -1364,7 +1363,7 @@
   }
   .config-accounts-empty-copy {
     min-width: 0;
-    color: var(--agnes-text-secondary);
+    color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-regular);
     line-height: var(--line-sm);
@@ -1373,27 +1372,33 @@
     display: inline-flex;
   }
   .config-accounts-actions .agnes-ui-button {
-    min-height: var(--control-height-form);
-    padding-inline: var(--s10);
+    min-height: 26px;
+    height: auto;
+    padding: var(--s4) var(--s12);
     gap: var(--s8);
-    font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-medium);
-    line-height: var(--line-sm);
-  }
-  #model-settings-pane :is(.config-accounts-section, #settings-primary-default-model, .specialized-models-section, .config-advanced-models-section) > .agnes-settings-block-label > h3,
-  .config-accounts-actions #config-add-account {
-    font-size: var(--font-size-xs);
+    font-size: 13px;
     font-weight: var(--font-weight-regular);
+    line-height: 18px;
   }
-  #model-settings-pane :is(#settings-primary-default-model, .specialized-models-section) .agnes-settings-item-label,
+  .config-accounts-actions #config-add-account:not(:disabled) {
+    border: 0;
+    border-radius: var(--s8);
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
+    box-shadow: none;
+  }
+  .config-accounts-actions #config-add-account:hover:not(:disabled) {
+    background: var(--agnes-action-soft-hover);
+  }
   #settings-primary-default-model .model-field-trigger,
   .config-accounts-demo .agnes-ui-button {
+    color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-regular);
   }
   .config-accounts-actions .icon {
-    width: 1rem;
-    height: 1rem;
+    width: var(--s16);
+    height: var(--s16);
   }
   .config-auxiliary-disabled {
     opacity: 0.55;

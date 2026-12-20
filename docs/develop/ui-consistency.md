@@ -92,6 +92,8 @@ Marketplace community details are a scoped exception to in-place detail navigati
 | Overlay / anchored picker | `Dialog` / `Popover` | Escape, focus return, layering and cleanup |
 | Field | `Field`; `SchemaConfigForm` / `PluginSchemaFields` for declared schemas | Label, hint, error and authoritative caller-owned data |
 
+Switch tracks share green (`#15803D`) when on and muted gray (`#B1B1B1`) when off. The thumb is white in both states. The resting switch has no track or thumb outline. Use the shared switch tokens for all implementations.
+
 Native elements **inside web-ui** are legitimate component implementation: the current settings wrappers intentionally preserve native form semantics. Consumers must use the exports; a CSS class on a raw input is not a component migration. Do not force native-select controllers to use an antd value/event contract as a styling-only change. External UI dependencies remain confined to web-ui.
 
 Put a visible label above the control, followed by help text and any field error. Preserve `htmlFor`/ID, `aria-describedby`, `aria-invalid`, required/disabled state and stable test IDs. A placeholder does not replace a label. Keep schema limits, revision checks and credential references unchanged. Do not nest an independent label/interactive action inside `Field`'s label. Read-only text uses ordinary copy or `SettingsCode`, rather than a disabled editable control.
@@ -127,6 +129,23 @@ New code uses `--s4/8/12/16/24/32/48`, `--radius-control/card/surface/pill`, `--
 Consume semantic `--agnes-*` colors. `.dark` supplies theme overrides and `color-scheme`; do not add a second theme switch or runtime ConfigProvider palette. Use `--agnes-input-surface` for editable fields and preserve focused, hovered, disabled and validation states. Any newly needed semantic color must have both light and dark values and follow the existing public skin-token generation contract. Keep `data-agnes-region` hooks and their surface specificity. Honor reduced motion and retain keyboard focus indicators.
 
 All host-provided labels, help, empty states and errors have en and zh-CN entries. Format dates/numbers with the active locale; plugin/model identifiers, user content and protocol values remain literal.
+
+### Desktop typography
+
+Use `--font-sans` for interface copy. macOS uses San Francisco for English and PingFang SC for Simplified Chinese. Windows uses Segoe UI and Microsoft YaHei respectively. Use locally available system fallbacks and keep UI fonts free of bundled or downloaded custom families. Code and technical identifiers can use the system monospace stack `--font-mono`.
+
+| Size | Weight | Role |
+| --- | --- | --- |
+| 28px | Medium (500) | New conversation greeting |
+| 20px (`--font-size-xl`) | Semibold (600) | Main page heading |
+| 14px (`--font-size-body`) | Medium (500) | Card title, selected category tab, selected settings menu item, user name |
+| 14px (`--font-size-body`) | Regular (400) | Conversation body and input text, default category tab and settings menu item |
+| 13px (`--font-size-sm`) | Medium (500) | Selected sidebar item, project name, selected environment tab |
+| 13px (`--font-size-sm`) | Regular (400) | Default sidebar item, section heading, conversation history title, button label, filter, form text, settings item name |
+| 12px (`--font-size-xs`) | Regular (400) | Card description, helper copy, status badge, version information, conversation timestamp, composer auxiliary control |
+| 10px | Regular (400) | Account plan indicator and smallest badges |
+
+Use this table for desktop UI implementation and review. Choose shared components and typography tokens by text role. Preserve layout spacing and line height when aligning text styles.
 
 ## Documented native exceptions and acceptance
 
@@ -200,7 +219,7 @@ Use `SettingsInput`, `SettingsTextArea`, `SettingsSelect`, `Select` and `SearchB
 
 Segmented is only for **2–5 short labels**, with a fixed small option count, no descriptions or sub-text, and labels that fit one line in both Chinese and English. A `radiogroup` is a selection semantic, not a presentation requirement. Use the existing descriptive `SettingsChoice` radio option list for titles with descriptions, source/version/capabilities, or long labels; use `Select` for long lists. Runtime/plugin-driven choices use descriptive rows or a Select, never Segmented. Preserve all option information and existing save/confirmation behavior. Do not shorten labels or remove descriptions to make a group fit Segmented. The UI guard permits descriptive radio groups and rejects hand-written segmented presentation, dynamic counts and out-of-range fixed counts. Translation fit is reviewed in both locales.
 
-The expanded desktop sidebar follows the 288px reference: 16px horizontal gutters, 20px top clearance, 28px navigation rows with 2px gaps, 20px icons and neutral selected pills. CSS places the existing search control beside the brand and collapse control; its accessible label and event handler remain unchanged. The settings action stays at the footer’s trailing edge. Workspace groups retain their existing collapse behavior with an inset guide line. Compact rails and drawers retain their responsive styling. Account details, when supplied by an existing footer slot, remain owned by that slot; never synthesize the reference account in CSS.
+The expanded desktop sidebar follows the 288px reference: 16px horizontal gutters, 20px top clearance, 28px navigation rows with 2px gaps, 20px icons and neutral selected pills. CSS places the existing search control beside the brand and collapse control; its accessible label and event handler remain unchanged. The settings action stays at the footer’s trailing edge. Workspace groups retain their existing collapse behavior with an inset guide line. Compact rails and drawers retain their responsive styling. Account details come from the existing footer slot. An expanded sidebar in local mode shows a generic avatar and a localized local-user label when that slot is empty.
 
 Installed plugin cards share the centered 776px content cap. Cards use 16px insets and gaps, 12px icon/content and action gaps, 8px metadata gaps and 4px between title and description. Search keeps a 12px trailing icon inset. Full-width desktop tabs and search share a grid row; narrow layouts wrap the existing filters without changing search, switch or menu behavior.
 

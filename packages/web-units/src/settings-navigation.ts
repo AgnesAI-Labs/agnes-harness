@@ -82,6 +82,7 @@ export function settingsMoved(id: string): SettingsMoveTarget | undefined {
 export const SETTINGS_EVERYDAY_GROUPS = [
   'general',
   'accounts',
+  'run-configuration',
   'security',
   'cloud-connection',
   'application',

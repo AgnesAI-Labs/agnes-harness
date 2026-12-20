@@ -197,7 +197,7 @@ describe('migrated sidebar region', () => {
 
     expect(sidebar.querySelector('[data-testid=application-switch]')).toBeNull()
     expect(sidebar.querySelector('.application-footer')).toBeNull()
-    expect(sidebar.querySelector('.sidebar-footer')?.textContent?.trim()).toBe('设置')
+    expect(sidebar.querySelector('.sidebar-local-profile')?.textContent).toBe('本地用户')
     expect(sidebar.querySelector('[data-slot="ui:sidebar"]')).toBeTruthy()
     expect(sidebar.querySelectorAll('#new')).toHaveLength(1)
     expect(sidebar.querySelectorAll('#settings')).toHaveLength(1)
@@ -210,7 +210,7 @@ describe('migrated sidebar region', () => {
       committed,
     )
     expect(sidebar.querySelector('[data-testid=application-switch]')).toBeNull()
-    expect(sidebar.querySelector('.sidebar-footer')?.textContent?.trim()).toBe('Settings')
+    expect(sidebar.querySelector('.sidebar-local-profile')?.textContent).toBe('Local user')
     expect(sidebar.querySelector('#new')?.getAttribute('aria-label')).toBe('New conversation')
     expect(sidebar.querySelector<HTMLButtonElement>('#new')?.disabled).toBe(false)
     locale.setLocale('zh-CN')

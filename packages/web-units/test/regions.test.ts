@@ -257,9 +257,9 @@ describe('independent core web-unit implementations', () => {
       },
       {
         id: 'models',
-        group: 'advanced',
+        group: 'run-configuration',
         titleKey: 'Run configuration',
-        groupTitleKey: 'Advanced',
+        groupTitleKey: 'Run configuration',
         icon: 'agent',
         order: 80,
       },
@@ -300,7 +300,7 @@ describe('independent core web-unit implementations', () => {
     form.dataset.settingsView = 'detail'
     // A saved visibility preference does not hide the consolidated diagnostics entry.
     expect(host.querySelector('#settings-advanced')).not.toBeNull()
-    expect(host.querySelector('[data-testid="settings-nav-models"]')).toBeNull()
+    expect(host.querySelector('[data-testid="settings-nav-models"]')?.textContent).toContain('Run configuration')
     expect(host.querySelector('[data-testid="settings-nav-custom"]')?.textContent).toContain('Preferences')
     // A page that left settings is not opened here: its new home goes to the host.
     for (const id of ['search', 'skills', 'history'])
@@ -311,7 +311,7 @@ describe('independent core web-unit implementations', () => {
       { kind: 'session-search' },
     ])
     expect(form.dataset.settingsSection).toBe('model')
-    // An old link to an advanced page still opens it; the switch stays the reader's choice.
+    // An old link still opens Run configuration and selects its own navigation item.
     form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'context', bubbles: true }))
     expect(form.dataset.settingsSection).toBe('models')
     expect(new URL(location.href).searchParams.get('settings')).toBe('models')
@@ -321,7 +321,7 @@ describe('independent core web-unit implementations', () => {
     expect(host.querySelector('[data-testid="settings-advanced-switch"]')).toBeNull()
     const advanced = host.querySelector<HTMLElement>('#settings-advanced')
     expect(advanced?.querySelectorAll('button[data-settings-section]')).toHaveLength(1)
-    expect(host.querySelector('[data-testid="settings-nav-diagnostics"]')?.getAttribute('aria-current')).toBe(
+    expect(host.querySelector('[data-testid="settings-nav-models"]')?.getAttribute('aria-current')).toBe(
       'page',
     )
     // The hub's echo of its canonical page keeps the subsection that was asked for.
@@ -349,7 +349,7 @@ describe('independent core web-unit implementations', () => {
     expect(new URL(location.href).searchParams.get('settings')).toBe('models')
     host.querySelector<HTMLButtonElement>('#settings-back')?.click()
     expect(form.dataset.settingsView).toBe('list')
-    expect(document.activeElement?.getAttribute('data-settings-section')).toBe('diagnostics')
+    expect(document.activeElement?.getAttribute('data-settings-section')).toBe('models')
     // The new navigation does not overwrite the old browser preference.
     expect(localStorage.getItem(ADVANCED_SETTINGS_STORAGE_KEY)).toBe('0')
     // The `jobs` and `terminal` aliases still open the workbench terminal.
