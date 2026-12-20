@@ -1,4 +1,8 @@
 @layer app {
+  .sidebar-footer > [data-slot="sidebar.footer.action"][data-slot-state="empty"] {
+    display: none;
+  }
+
   /* Expanded desktop sidebar: the 288px design uses 16px gutters and 28px rows with 2px gaps.
      Keep the existing DOM, controls, state selectors and compact/drawer layouts. */
   @media (min-width: 901px) {
@@ -157,6 +161,38 @@
     }
     body:not(.sidebar-collapsed) .sidebar-footer {
       align-items: center;
+    }
+    body:not(.sidebar-collapsed) .sidebar-footer > [data-slot="sidebar.footer.action"][data-slot-state="empty"]:not([hidden]) {
+      display: block;
+      min-width: 0;
+    }
+    .sidebar-local-profile {
+      display: flex;
+      align-items: center;
+      gap: var(--s12);
+      min-width: 0;
+      color: var(--agnes-text-primary);
+      font-size: var(--font-size-body);
+      font-weight: var(--font-weight-medium);
+    }
+    .sidebar-local-profile > :last-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sidebar-local-avatar {
+      display: grid;
+      place-items: center;
+      flex: none;
+      width: var(--s28);
+      height: var(--s28);
+      border-radius: var(--radius-pill);
+      background: var(--agnes-bg-surface);
+      color: var(--agnes-icon-secondary);
+    }
+    .sidebar-local-avatar > .icon {
+      width: var(--s16);
+      height: var(--s16);
     }
     body:not(.sidebar-collapsed) .sidebar-footer > .agh-tooltip-anchor:has(#settings) {
       flex: 0 0 auto;
