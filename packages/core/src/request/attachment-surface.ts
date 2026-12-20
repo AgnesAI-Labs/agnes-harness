@@ -252,7 +252,11 @@ export async function attachmentSurface(
         }
         nodeBytes += image.bytes.length
         nodePixels += image.pixels
-        content.push({ type: 'image', data: encodeBase64(image.bytes), mimeType: image.mime })
+        content.push({
+          type: 'image',
+          data: Buffer.from(image.bytes).toString('base64'),
+          mimeType: image.mime,
+        })
         indices.push(index)
         continue
       }
@@ -432,12 +436,6 @@ async function deliveryImage(
     originalHeight: checked.height,
     pixels: image.pixels,
     bytes: bytes.length,
-    content: { type: 'image' as const, data: encodeBase64(bytes), mimeType: image.mime },
+    content: { type: 'image' as const, data: Buffer.from(bytes).toString('base64'), mimeType: image.mime },
   }
-}
-function encodeBase64(bytes: Uint8Array): string {
-  const parts: string[] = []
-  for (let at = 0; at < bytes.length; at += 16384)
-    parts.push(String.fromCharCode(...bytes.subarray(at, at + 16384)))
-  return btoa(parts.join(''))
 }
