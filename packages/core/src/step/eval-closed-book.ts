@@ -35,7 +35,8 @@ const ENGINE =
 /**
  * Search engines, code search, vulnerability databases, issue and pull-request pages, and the
  * repositories that hold the evaluation's own tasks. Package indexes, release archives and plain
- * clones are not here: a task may need them.
+ * clones are not here: a task may need them. The vulnerability entries name record services only;
+ * the distributions' package hosts (security.debian.org, security.ubuntu.com) stay reachable.
  */
 const LOOKUP = new RegExp(
   [
@@ -50,8 +51,14 @@ const LOOKUP = new RegExp(
     'sourcegraph\\.com',
     'nvd\\.nist\\.gov',
     'osv\\.dev',
-    'cve\\.mitre\\.org',
+    '\\bcve[\\w-]*\\.mitre\\.org',
     '\\bcve\\.org',
+    'cve\\.circl\\.lu',
+    'security-tracker\\.debian\\.org',
+    'access\\.redhat\\.com/security',
+    'ubuntu\\.com/security',
+    'exploit-db\\.com',
+    'vulners\\.com',
     'cvedetails',
     'vuldb',
     'snyk\\.io/vuln',

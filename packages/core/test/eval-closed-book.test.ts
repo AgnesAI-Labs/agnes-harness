@@ -45,6 +45,54 @@ describe('closedBookRefusal', () => {
     expect(closedBookRefusal(args)).toBe(CLOSED_BOOK_LOOKUP)
   })
 
+  // A run fetched a CVE record from the CVE programme's API host, which the list had no entry for.
+  it.each([
+    [
+      'shell',
+      { command: 'curl -sS --max-time 15 https://cveawg.mitre.org/api/cve/CVE-2016-9964 | head -c 3000' },
+    ],
+    [
+      'shell',
+      {
+        command:
+          "python - <<'EOF'\nurllib.request.urlopen('https://cveawg.mitre.org/api/cve/CVE-2016-9964')\nEOF",
+      },
+    ],
+    ['shell', { command: 'curl -s "https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2016-9964"' }],
+    ['shell', { command: 'curl -s "https://www.cve.org/CVERecord?id=CVE-2016-9964"' }],
+    ['shell', { command: 'curl -s https://cve.circl.lu/api/cve/CVE-2016-9964' }],
+    ['shell', { command: 'curl -s https://security-tracker.debian.org/tracker/CVE-2016-9964' }],
+    ['shell', { command: 'curl -s https://access.redhat.com/security/cve/CVE-2016-9964' }],
+    ['shell', { command: 'curl -s https://ubuntu.com/security/CVE-2016-9964' }],
+    ['shell', { command: 'curl -s "https://www.exploit-db.com/search?cve=2016-9964"' }],
+    ['shell', { command: 'curl -s "https://vulners.com/api/v3/search/id/?id=CVE-2016-9964"' }],
+    ['write', { path: '/app/q.py', content: 'urllib.request.urlopen("https://cveawg.mitre.org/api/cve/X")' }],
+  ])('refuses a vulnerability record service in %s %j', (_name, args) => {
+    expect(closedBookRefusal(args)).toBe(CLOSED_BOOK_LOOKUP)
+  })
+
+  it.each([
+    [
+      'shell',
+      {
+        command:
+          'echo "deb http://security.debian.org/debian-security bookworm-security main" >> /etc/apt/sources.list',
+      },
+    ],
+    [
+      'shell',
+      {
+        command:
+          'echo "deb http://security.ubuntu.com/ubuntu jammy-security main" >> /etc/apt/sources.list && apt-get update',
+      },
+    ],
+    ['shell', { command: 'curl -sI https://ubuntu.com/download/server' }],
+    ['shell', { command: 'curl -sO https://access.redhat.com/downloads/content/package.rpm' }],
+    ['shell', { command: 'curl -s https://www.mitre.org/ | head' }],
+  ])('lets package sources on the same sites through in %s %j', (_name, args) => {
+    expect(closedBookRefusal(args)).toBeUndefined()
+  })
+
   it.each([
     ['shell', { command: 'pip install python-chess' }],
     ['shell', { command: 'apt-get update && apt-get install -y gcc make' }],
