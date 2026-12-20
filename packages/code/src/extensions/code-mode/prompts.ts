@@ -218,10 +218,22 @@ export function createPromptOperation(deps: PromptDeps): Operation {
         )
       if (declared?.includes('channel-style'))
         sections.push(section('channel-style', loadPrompt('channel-style')))
+      const kept = declared
+        ? sections.filter((s) => declared.includes(s.id) || s.id === 'tools:sdk')
+        : sections
+      // Bench switch `spec-fidelity`: one more paragraph, placed by its registered order. The switch
+      // asks for it, so a preset's own section list does not filter it out.
+      const fidelity =
+        ctx.preset.tools?.evalTweaks?.includes('spec-fidelity') && ctx.disclosed.length
+          ? section('spec-fidelity', loadPrompt('spec-fidelity'))
+          : undefined
+      const at = fidelity ? kept.findIndex((s) => s.order > fidelity.order) : -1
       return {
-        promptSections: declared
-          ? sections.filter((s) => declared.includes(s.id) || s.id === 'tools:sdk')
-          : sections,
+        promptSections: !fidelity
+          ? kept
+          : at < 0
+            ? [...kept, fidelity]
+            : [...kept.slice(0, at), fidelity, ...kept.slice(at)],
         // Bench switch `minimal-harness`: Core states these as session-context entries instead of
         // sending the runtime snapshot.
         runtimeContext: ctx.preset.tools?.evalTweaks?.includes('minimal-harness')

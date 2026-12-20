@@ -99,6 +99,12 @@ the bench branch only and is not part of a release.
   (`which`, `command -v`, `type`, `whereis`, `hash`, with output shown or discarded) is set aside
   before the engine rule is applied, so a command that asks about an engine and a library together
   runs. Installing, running or handing on an engine is refused as before.
+- `fh-std-l`: `fh-std-k` plus `spec-fidelity`. A candidate, not a leaderboard preset until it is
+  chosen. The switch adds one paragraph to the system prompt after the working rules
+  (`packages/code/prompts/spec-fidelity.md`): carry over only the operations and constants written
+  in the request or the workspace files, and do not add an unwritten transform because a sample
+  input scores higher with it. This is text the model sees; a submission that uses it must say so.
+  Nothing else in the prompt changes, and no preset without the switch is affected.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

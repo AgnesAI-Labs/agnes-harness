@@ -1,8 +1,9 @@
-import { type Enforcement, type OpContext, readPreset } from '@agnes/core'
+import { type Enforcement, type OpContext, readPreset, ToolRegistry } from '@agnes/core'
 import { actor, fakeProvider, openSession, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it } from 'vitest'
 import { harnessFacts, platformText, sandboxText } from '../src/extensions/code-mode/prompts.js'
 import { createPromptOperation, loadPreset, loadPrompt, operations, PROMPT_SECTIONS } from '../src/index.js'
+import { tool } from './fixtures/sdk.js'
 
 const platform = {
   shell: () => 'posix',
@@ -23,6 +24,7 @@ function ctxFor(over: {
   presetName?: string
   enforcement?: Enforcement
   toolPolicy?: string
+  evalTweaks?: string[]
 }): OpContext {
   return {
     session: {
@@ -40,6 +42,7 @@ function ctxFor(over: {
       disclosure: over.disclosure ?? 'standard',
       approval: over.toolPolicy ? { policy: over.toolPolicy } : {},
       ...(over.promptSections ? { model: { promptSections: over.promptSections } } : {}),
+      ...(over.evalTweaks ? { tools: { evalTweaks: over.evalTweaks } } : {}),
     },
     state: null,
     snapshot: { defs: [], byName: new Map() },
@@ -421,6 +424,107 @@ describe('the command isolation fact', () => {
         'commandIsolation',
       )
     }
+  })
+})
+
+describe('the prompt operation under the spec-fidelity switch', () => {
+  const FIDELITY = loadPrompt('spec-fidelity')
+  const without = (ctx: OpContext) => contribute(ctx).filter((s) => s.id !== 'spec-fidelity')
+
+  it('adds one section after the working rules and leaves every other section as it was', () => {
+    const off = contribute(ctxFor({}))
+    const on = contribute(ctxFor({ evalTweaks: ['closed-book', 'spec-fidelity'] }))
+    expect(off.map((s) => s.id)).not.toContain('spec-fidelity')
+    expect(on.map((s) => s.id)).toEqual([
+      'persona',
+      'environment',
+      'tools-available',
+      'coding-doctrine',
+      'spec-fidelity',
+    ])
+    expect(on.filter((s) => s.id !== 'spec-fidelity')).toEqual(off)
+    expect(on.at(-1)).toEqual({ id: 'spec-fidelity', order: 133, text: FIDELITY, source: '@agnes/code' })
+    expect(FIDELITY).toContain(
+      'only the operations and constants that are written in the request or in those files',
+    )
+    expect(FIDELITY).toContain('normalization')
+    expect(FIDELITY).toContain('higher confidence on a sample input')
+  })
+
+  it('sits at its registered order when later sections follow it', () => {
+    for (const over of [
+      { disclosed: ['read', 'run_code'] },
+      { disclosure: 'hybrid' as const, disclosed: ['read', 'run_code'] },
+      { promptSections: ['persona', 'environment', 'tools-available', 'coding-doctrine', 'channel-style'] },
+    ]) {
+      const off = contribute(ctxFor(over))
+      const on = contribute(ctxFor({ ...over, evalTweaks: ['spec-fidelity'] }))
+      expect(off.at(-1)?.order).toBeGreaterThan(133)
+      expect(on.filter((s) => s.id !== 'spec-fidelity')).toEqual(off)
+      const at = on.findIndex((s) => s.id === 'spec-fidelity')
+      expect(on[at - 1]?.id).toBe('coding-doctrine')
+      expect(on[at + 1]?.order).toBeGreaterThan(133)
+      expect(on).toHaveLength(off.length + 1)
+    }
+  })
+
+  it('says nothing unless the preset names the switch', () => {
+    for (const evalTweaks of [undefined, [], ['closed-book', 'container-limits', 'minimal-harness']])
+      expect(contribute(ctxFor(evalTweaks ? { evalTweaks } : {})).map((s) => s.id)).not.toContain(
+        'spec-fidelity',
+      )
+  })
+
+  it('is not sent on a request that offers no tools', () => {
+    expect(
+      contribute(ctxFor({ evalTweaks: ['spec-fidelity'], disclosed: [] })).map((s) => s.id),
+    ).not.toContain('spec-fidelity')
+  })
+
+  it('is kept when the preset lists its own sections, and changes none of them', () => {
+    for (const promptSections of [
+      ['persona', 'environment', 'tools-available', 'coding-doctrine'],
+      ['persona', 'environment', 'tools-direct', 'coding-doctrine'],
+      ['persona'],
+    ]) {
+      const off = contribute(ctxFor({ promptSections }))
+      const on = contribute(ctxFor({ promptSections, evalTweaks: ['spec-fidelity'] }))
+      expect(on.filter((s) => s.id === 'spec-fidelity').map((s) => s.text)).toEqual([FIDELITY])
+      expect(without(ctxFor({ promptSections, evalTweaks: ['spec-fidelity'] }))).toEqual(off)
+      expect(on.map((s) => s.order)).toEqual([...on.map((s) => s.order)].sort((a, b) => a - b))
+    }
+    // A preset that declares no sections at all sends none, with or without the switch.
+    const none = createPromptOperation(deps).contribute?.(
+      ctxFor({ promptSections: [], evalTweaks: ['spec-fidelity'] }),
+    )
+    expect(none?.promptSections).toEqual([])
+  })
+
+  it('reaches the model as one more paragraph of the system text, which is otherwise unchanged', async () => {
+    const system = async (tweaks: string[]) => {
+      const provider = fakeProvider([textTurn('answer')])
+      const preset = readPreset({ tools: { eval_tweaks: tweaks } }, 'trial')
+      const registry = new ToolRegistry()
+      registry.add(tool('read'), { source: 'fixture/sdk', trust: 'trusted' })
+      const h = await openSession({ provider, preset, registry, operations: [createPromptOperation(deps)] })
+      try {
+        await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'port this model' }] })
+        expect(
+          (await h.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason,
+        ).toBe('completed')
+        expect(provider.requests[0]?.tools.length).toBeGreaterThan(0)
+        return provider.requests[0]?.system ?? ''
+      } finally {
+        await h.session.close()
+      }
+    }
+    const off = await system(['closed-book'])
+    const on = await system(['closed-book', 'spec-fidelity'])
+    expect(off).not.toContain(FIDELITY)
+    expect(on.split(FIDELITY)).toHaveLength(2)
+    expect(on.replace(`\n\n${FIDELITY}`, '')).toBe(off)
+    // It follows the working rules.
+    expect(on.indexOf(FIDELITY)).toBeGreaterThan(on.indexOf(loadPrompt('coding-doctrine')))
   })
 })
 

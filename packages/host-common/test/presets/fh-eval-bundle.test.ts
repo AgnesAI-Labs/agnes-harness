@@ -138,6 +138,14 @@ describe('fh-eval bundle: fh-mh', () => {
       from,
     )
   })
+  it('fh-std-l is fh-std-k with spec-fidelity, nothing else', () => {
+    const from = resolvePreset('fh-std-k', { standard, ...presets }).view
+    const { view } = resolvePreset('fh-std-l', { standard, ...presets })
+    expect(view.tools.evalTweaks).toEqual([...from.tools.evalTweaks, 'spec-fidelity'])
+    expect({ ...view, name: from.name, tools: { ...view.tools, evalTweaks: from.tools.evalTweaks } }).toEqual(
+      from,
+    )
+  })
   it('the thinking-level arms are fh-mh-t with one level changed and nothing else', () => {
     const base = resolvePreset('fh-mh-t', { standard, ...presets }).view
     expect(base.model.thinking.primary).toBe('max')

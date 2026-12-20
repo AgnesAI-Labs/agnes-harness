@@ -288,6 +288,14 @@ describe('standard.yaml', () => {
       expect(() => loadPreset(name)).toThrow(/Retired.*clean home/)
   })
 
+  // The bench switch that adds a paragraph to the system prompt is for the eval presets only.
+  it('ships no recipe that turns on the spec-fidelity bench switch', () => {
+    for (const name of PRESET_NAMES) {
+      const tweaks = (loadPreset(name).tools as { eval_tweaks?: string[] } | undefined)?.eval_tweaks ?? []
+      expect(tweaks, name).not.toContain('spec-fidelity')
+    }
+  })
+
   it('names only registered prompt sections, each supplied by a package that exists', () => {
     const registered = new Set(PROMPT_SECTIONS.map((s) => s.id))
     // Every recipe that names sections, not only this one: a typo names a section nobody registered

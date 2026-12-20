@@ -34,6 +34,7 @@ describe('prompt section order table', () => {
       ['jobs:oom', 127],
       ['coding-doctrine', 130],
       ['delivery-check', 132],
+      ['spec-fidelity', 133],
       ['code-doctrine', 140],
       ['tools:sdk', 150],
       ['skills', 160],
@@ -80,6 +81,7 @@ describe('prompt section order table', () => {
       'shell-foreground',
       'coding-doctrine',
       'delivery-check',
+      'spec-fidelity',
       'code-doctrine',
       'tools:sdk',
       'channel-style',
@@ -106,6 +108,7 @@ describe('prompt section order table', () => {
     'tools-direct.md': 'tools-direct',
     'tools-direct-short.md': 'tools-direct',
     'delivery-check.md': 'delivery-check',
+    'spec-fidelity.md': 'spec-fidelity',
   }
   // Loaded directly by renderTools() (code-mode/environment.ts), not registered in PROMPT_SECTIONS:
   // the renderer selects the available/none variant for the tools-available section.
@@ -145,6 +148,8 @@ const PROMPT_TEXT: Record<string, string> = {
     'Use only the tools offered here. Respect permissions and approvals. Report missing capabilities and continue independent work. Batch independent calls. If shell is available, combine steps that need no intermediate checks. Prefer foreground commands unless you can monitor and stop background work safely.',
   'delivery-check':
     'For a deliverable, identify the explicit constraints in the original request. Check the final result itself for exact wording and format, completeness, validity or running state as required. Execution alone cannot confirm format. Reuse reliable evidence and combine independent checks to cover only remaining gaps. Preserve the requested reply format.',
+  'spec-fidelity':
+    'Work from the request and the workspace files. When implementing, porting or reproducing existing code, a model or a pipeline, carry over only the operations and constants that are written in the request or in those files. Do not add preprocessing, standardization, normalization, rescaling, offsets or fallback heuristics that are not written there, neither in code nor in exported data or config files, and do not download outside datasets to guess undocumented behaviour. Weight statistics, output magnitudes or higher confidence on a sample input are not evidence that a transform belongs in the pipeline: rescaling an input can raise confidence without being part of it. Include a transform only when its formula or constants appear in the request or the workspace files.',
   'channel-style': [
     'You are answering in a chat channel.',
     '',
