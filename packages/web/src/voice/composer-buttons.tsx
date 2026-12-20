@@ -1,5 +1,5 @@
 import type { VoiceComposer, VoicePort, VoiceUnavailable } from '@agnes/web-client'
-import { Button, Icon, type IconName, Popover } from '@agnes/web-ui'
+import { Button, Icon, type IconName, Popover, Tooltip } from '@agnes/web-ui'
 import { type ReactElement, useEffect, useSyncExternalStore } from 'react'
 import { useVoiceText } from './voice-locale.js'
 
@@ -44,27 +44,27 @@ function VoiceButton({
       aria-label={label}
       aria-disabled={blocked || undefined}
       {...(pressed === undefined ? {} : { 'aria-pressed': pressed })}
-      title={reason ? undefined : label}
       icon={<Icon name={icon} size={16} className={spin ? 'composer-voice-spin' : undefined} />}
       onClick={() => {
         if (!blocked) onClick()
       }}
     />
   )
-  if (!reason) return button
+  if (!reason || !CONFIGURABLE.has(reason)) {
+    return <Tooltip title={reason ? t(`voice.reason.${reason}`) : label}>{button}</Tooltip>
+  }
   // A disabled control still explains itself on hover or click, with the way to fix it.
   return (
     <Popover
       trigger={['hover', 'click']}
+      rootClassName="composer-voice-hint"
       placement="top"
       content={
         <span className="voice-reason">
           <span>{t(`voice.reason.${reason}`)}</span>
-          {CONFIGURABLE.has(reason) && (
-            <Button appearance="link" size="small" data-testid="voice-configure" onClick={onConfigure}>
-              {t('voice.configure')}
-            </Button>
-          )}
+          <Button appearance="link" size="small" data-testid="voice-configure" onClick={onConfigure}>
+            {t('voice.configure')}
+          </Button>
         </span>
       }
     >

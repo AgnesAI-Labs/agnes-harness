@@ -1253,7 +1253,7 @@
   .account-quick-models-list .agh-btn:hover:not(:disabled) {
     border-color: var(--agnes-brand-primary);
     color: var(--agnes-brand-primary);
-    background: var(--agnes-brand-emphasis-soft);
+    background: var(--agnes-bg-hover);
   }
   /* Grouped inset action row at the foot of the account card: hairline separated, quiet neutral text. */
   .config-account-add.agnes-ui-button {
@@ -1388,7 +1388,7 @@
     box-shadow: none;
   }
   .config-accounts-actions #config-add-account:hover:not(:disabled) {
-    background: var(--agnes-action-soft-hover);
+    background: var(--agnes-bg-hover);
   }
   #settings-primary-default-model .model-field-trigger,
   .config-accounts-demo .agnes-ui-button {

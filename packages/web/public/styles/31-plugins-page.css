@@ -568,7 +568,7 @@
   }
   .plugins-page-install-pill.agh-btn:hover:not(:disabled) {
     border-color: transparent;
-    background: var(--agnes-action-soft-hover);
+    background: var(--agnes-bg-hover);
     color: var(--agnes-action-soft-text);
     box-shadow: none;
   }

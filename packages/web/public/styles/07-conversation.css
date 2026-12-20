@@ -467,7 +467,7 @@
   .new-content.agh-btn:hover:not(:disabled) {
     border-color: var(--agnes-line-emphasis);
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-surface);
+    background: var(--agnes-bg-hover);
   }
   .new-content .icon {
     width: 1rem;

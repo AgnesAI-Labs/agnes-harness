@@ -414,7 +414,15 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     fileInput.current?.click()
   }
   const addButton = (
-    <Tooltip title={imageHint}>
+    <Tooltip
+      title={
+        imageDisabled
+          ? imageHint
+          : attachmentsFull
+            ? t('composer.attachment.tooMany', { count: USER_MESSAGE_ATTACHMENT_LIMITS.maxCount })
+            : t('composer.attachment.add')
+      }
+    >
       <Button
         id="composer-attach"
         htmlType="button"
@@ -721,20 +729,23 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   <span className="visually-hidden">{view.cancel.label}</span>
                 </Button>
                 {!view.readOnly && slots?.beforeSend}
-                <Button
-                  id="send"
-                  hidden={view.readOnly}
-                  appearance="primary"
-                  htmlType="submit"
-                  disabled={view.send.disabled}
-                  data-mode={view.send.mode}
-                  aria-label={view.send.label}
-                  // The keyboard contract lives in the button's tooltip, not as chips inside the card.
+                <Tooltip
                   title={view.hint.kind === 'shortcut' ? view.hint.text : view.send.title}
+                  disabled={view.send.disabled && !view.readOnly}
                 >
-                  <span className="visually-hidden">{view.send.label}</span>
-                  <Icon name="arrow-up" size={18} />
-                </Button>
+                  <Button
+                    id="send"
+                    hidden={view.readOnly}
+                    appearance="primary"
+                    htmlType="submit"
+                    disabled={view.send.disabled}
+                    data-mode={view.send.mode}
+                    aria-label={view.send.label}
+                  >
+                    <span className="visually-hidden">{view.send.label}</span>
+                    <Icon name="arrow-up" size={18} />
+                  </Button>
+                </Tooltip>
               </div>
             }
           />
@@ -792,22 +803,26 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               {...(onWorkspaceRemove ? { onRemove: onWorkspaceRemove } : {})}
             />
           ) : (
-            <Button
-              id="composer-workspace"
-              className="composer-workspace"
-              appearance="ghost"
-              size="small"
-              hidden={!(view.workspace.visible ?? !view.hasSession)}
-              htmlType="button"
-              aria-haspopup="dialog"
-              title={view.workspace.title}
-              disabled={view.workspace.disabled}
-              onClick={onWorkspace}
+            <Tooltip
+              title={view.workspace.title || view.workspace.label}
+              disabled={view.workspace.disabled && (view.workspace.visible ?? !view.hasSession)}
             >
-              <Icon name="folder" />
-              <span data-workspace-label={true}>{view.workspace.label}</span>
-              <Icon name="chevron-down" className="model-chevron" />
-            </Button>
+              <Button
+                id="composer-workspace"
+                className="composer-workspace"
+                appearance="ghost"
+                size="small"
+                hidden={!(view.workspace.visible ?? !view.hasSession)}
+                htmlType="button"
+                aria-haspopup="dialog"
+                disabled={view.workspace.disabled}
+                onClick={onWorkspace}
+              >
+                <Icon name="folder" />
+                <span data-workspace-label={true}>{view.workspace.label}</span>
+                <Icon name="chevron-down" className="model-chevron" />
+              </Button>
+            </Tooltip>
           )}
         </div>
         <div className="composer-meta-end">{slots?.dock}</div>

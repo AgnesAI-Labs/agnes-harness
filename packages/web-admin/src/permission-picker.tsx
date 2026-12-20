@@ -138,31 +138,34 @@ export function PermissionPickerControl({ state, onSelect, onError }: Permission
         <PermissionPanel state={state} onSelect={onSelect} onError={onError} close={close} onBusy={setBusy} />
       }
     >
-      <Button
-        ref={trigger}
-        id="composer-permission"
-        className="composer-permission composer-picker-trigger"
-        appearance="ghost"
-        htmlType="button"
-        data-permission={state.selected ?? 'unknown'}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={open ? 'permission-listbox' : undefined}
-        aria-label={tr('settings.picker.aria')}
-        aria-busy={state.pending || busy}
-        title={[label, state.isolationNote].filter(Boolean).join(' · ')}
-        disabled={disabled}
-        onKeyDown={(event) => {
-          if (disabled || open || event.key !== 'ArrowDown') return
-          event.preventDefault()
-          setOpen(true)
-        }}
-      >
-        <Icon name={permissionIcon(state.selected)} />
-        <span data-permission-label={true}>{label}</span>
-        {state.isolationNote && <span data-isolation-note={true}>{state.isolationNote}</span>}
-        <Icon name="agnes-picker-chevron" className="workspace-picker-chevron" />
-      </Button>
+      <span className="composer-permission-anchor">
+        <Tooltip title={label} placement="top" rootClassName="composer-permission-tooltip">
+          <Button
+            ref={trigger}
+            id="composer-permission"
+            className="composer-permission composer-picker-trigger"
+            appearance="ghost"
+            htmlType="button"
+            data-permission={state.selected ?? 'unknown'}
+            aria-haspopup="listbox"
+            aria-expanded={open}
+            aria-controls={open ? 'permission-listbox' : undefined}
+            aria-label={tr('settings.picker.aria')}
+            aria-busy={state.pending || busy}
+            disabled={disabled}
+            onKeyDown={(event) => {
+              if (disabled || open || event.key !== 'ArrowDown') return
+              event.preventDefault()
+              setOpen(true)
+            }}
+          >
+            <Icon name={permissionIcon(state.selected)} />
+            <span data-permission-label={true}>{label}</span>
+            {state.isolationNote && <span data-isolation-note={true}>{state.isolationNote}</span>}
+            <Icon name="agnes-picker-chevron" className="workspace-picker-chevron" />
+          </Button>
+        </Tooltip>
+      </span>
     </Popover>
   )
 }

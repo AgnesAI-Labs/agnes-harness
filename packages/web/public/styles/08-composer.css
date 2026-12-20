@@ -166,7 +166,7 @@
       & .composer-footer {
         padding: var(--s8);
       }
-      & :is(#composer-attach, .composer-voice-button[data-testid="voice-mic"]) {
+      & .composer-voice-button[data-testid="voice-mic"] {
         width: 1.875rem;
         min-width: 1.875rem;
         height: 1.875rem;
@@ -178,7 +178,7 @@
         background: transparent;
         color: var(--agnes-icon-secondary);
       }
-      & :is(#composer-attach, .agh-tooltip-anchor:has(> #composer-attach)) + .composer-permission {
+      & :is(#composer-attach, .agh-tooltip-anchor:has(> #composer-attach)) + .composer-permission-anchor {
         margin-inline-start: calc(var(--s12) - var(--s16));
       }
       & :is(#composer-permission, #model) {
@@ -1238,7 +1238,6 @@
   }
   #composer-attach:hover {
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-hover);
   }
   #composer-attach[aria-disabled="true"] {
     opacity: 0.5;
@@ -1294,6 +1293,9 @@
     font-size: var(--font-size-xs);
     white-space: nowrap;
   }
+  .agh-tooltip-anchor:has(> #send[hidden]) {
+    display: none;
+  }
   #send,
   #cancel {
     flex: none;
@@ -1322,8 +1324,8 @@
   }
   #send:hover:not(:disabled) {
     border-color: transparent;
-    color: var(--agnes-text-inverse);
-    background: color-mix(in srgb, var(--agnes-text-primary) 86%, var(--agnes-bg-surface));
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
   }
   #send:disabled {
     border-color: transparent;
@@ -1371,16 +1373,16 @@
   }
   /* While the agent runs and there is nothing to send, Stop is a dark filled square: the accent is
    kept for "continue", which sits beside it once the session is paused. */
-  #composer[data-busy="true"] #cancel:not([hidden]):has(~ #send:disabled) {
+  #composer[data-busy="true"] #cancel:not([hidden]):has(~ .agh-tooltip-anchor:has(> #send:disabled)) {
     border-color: transparent;
     color: var(--agnes-text-inverse);
     background: var(--agnes-text-primary);
   }
-  #composer[data-busy="true"] #cancel:not([hidden]):has(~ #send:disabled):hover:not(:disabled) {
+  #composer[data-busy="true"] #cancel:not([hidden]):has(~ .agh-tooltip-anchor:has(> #send:disabled)):hover:not(:disabled) {
     color: var(--agnes-text-inverse);
     background: color-mix(in srgb, var(--agnes-text-primary) 85%, var(--agnes-bg-surface));
   }
-  #composer[data-busy="true"] #cancel:not([hidden]) ~ #send:disabled {
+  #composer[data-busy="true"] #cancel:not([hidden]) ~ .agh-tooltip-anchor:has(> #send:disabled) {
     display: none;
   }
   @media (prefers-reduced-motion: reduce) {

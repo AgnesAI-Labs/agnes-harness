@@ -48,28 +48,33 @@
       line-height: 1.25rem;
       font-weight: var(--font-weight-bold);
     }
-    body:not(.sidebar-collapsed) .sidebar .sidebar-close,
-    body:not(.sidebar-collapsed) .sidebar-search #session-search {
+    body:not(.sidebar-collapsed) .sidebar :is(.sidebar-head, .sidebar-search) > .agh-tooltip-anchor:has(> :is(.sidebar-close, #session-search)) {
       position: absolute;
-      top: var(--s20);
-      width: 1.25rem;
-      min-width: 1.25rem;
-      height: 1.25rem;
-      min-height: 1.25rem;
+      top: calc(var(--s20) - var(--s4));
+    }
+    body:not(.sidebar-collapsed) .sidebar-head > .agh-tooltip-anchor:has(> .sidebar-close) {
+      inset-inline-end: calc(var(--s16) - var(--s4));
+    }
+    body:not(.sidebar-collapsed) .sidebar-search > .agh-tooltip-anchor:has(> #session-search) {
+      inset-inline-end: calc(var(--s16) + var(--sidebar-icon-size) + var(--s12) - var(--s4));
+    }
+    body:not(.sidebar-collapsed) .sidebar :is(.sidebar-close, #session-search) {
+      width: var(--s28);
+      min-width: var(--s28);
+      height: var(--s28);
+      min-height: var(--s28);
       padding: 0;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       border: 0;
+      border-radius: var(--s12);
       color: var(--agnes-icon-secondary);
       background: transparent;
       box-shadow: none;
     }
-    body:not(.sidebar-collapsed) .sidebar .sidebar-close {
-      inset-inline-end: var(--s16);
-    }
-    body:not(.sidebar-collapsed) .sidebar-search #session-search {
-      inset-inline-end: calc(var(--s16) + var(--sidebar-icon-size) + var(--s12));
+    body:not(.sidebar-collapsed) .sidebar :is(.sidebar-close, #session-search):hover:not(:disabled) {
+      background: var(--agnes-bg-hover);
     }
     body:not(.sidebar-collapsed) .sidebar-search {
       padding: 0;

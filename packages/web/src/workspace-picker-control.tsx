@@ -1,5 +1,5 @@
 import type { Translate } from '@agnes/web-conversation/presentation'
-import { Button, Icon, Popover, SettingsInput } from '@agnes/web-ui'
+import { Button, Icon, Popover, SettingsInput, Tooltip } from '@agnes/web-ui'
 import type { WorkspacePickerProps } from '@agnes/web-units/shell'
 import { type ReactElement, useEffect, useRef, useState } from 'react'
 import { WorkspaceOptions } from './navigation.js'
@@ -106,24 +106,27 @@ export function WorkspacePickerControl({
         }}
         content={panel}
       >
-        <Button
-          ref={trigger}
-          id="composer-workspace"
-          className="composer-workspace"
-          appearance="ghost"
-          size="small"
-          hidden={hidden}
-          htmlType="button"
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          data-chats={workspace.chats ? 'true' : undefined}
-          title={workspace.title}
-          disabled={workspace.disabled}
-        >
-          <Icon name="agnes-workspace-folder" />
-          <span data-workspace-label={true}>{workspace.label}</span>
-          <Icon name="agnes-picker-chevron" className="workspace-picker-chevron" />
-        </Button>
+        <span className="composer-picker-anchor">
+          <Tooltip title={workspace.title || workspace.label} disabled={workspace.disabled && !hidden}>
+            <Button
+              ref={trigger}
+              id="composer-workspace"
+              className="composer-workspace"
+              appearance="ghost"
+              size="small"
+              hidden={hidden}
+              htmlType="button"
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              data-chats={workspace.chats ? 'true' : undefined}
+              disabled={workspace.disabled}
+            >
+              <Icon name="agnes-workspace-folder" />
+              <span data-workspace-label={true}>{workspace.label}</span>
+              <Icon name="agnes-picker-chevron" className="workspace-picker-chevron" />
+            </Button>
+          </Tooltip>
+        </span>
       </Popover>
     </span>
   )

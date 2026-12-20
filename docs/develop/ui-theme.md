@@ -16,6 +16,14 @@ The workbench, settings and standalone admin pages use Graphite by default. Ligh
 
 Components and plugins read semantic tokens only. The palette is the single place where colour values are written; stylesheet tests reject raw colours and palette references anywhere else.
 
+## Hover and tooltips
+
+- Use `--agnes-bg-hover` for neutral buttons, icon buttons, menu items, and actionable rows. It overlays the current surface with 12% slate in light mode and 8% white in dark mode. Follow the control radius and keep its layout stable. The attachment, permission, and model hover surfaces are 40px high with a 12px radius. Attachment is 40px square. Text buttons fit their content with 8px on each side. Use the focus ring for keyboard focus, `--agnes-bg-selected` for selection, and the corresponding semantic colors for primary and destructive actions.
+- Use the shared `Tooltip` or `IconButton` for brief control hints. Tooltips use a dark surface, white text, an 8px radius, 8px vertical and 12px horizontal padding, and a matching arrow. Set text at 12px with a 20px line height and wrap long text within the viewport.
+- Show a tooltip after 500ms of pointer hover or immediately on keyboard focus. Close it on pointer exit, blur, Escape, or when the trigger expands. Use `Popover` or `Menu` for overlays with choices or actions.
+
+Voice, send, workspace, sidebar search, and sidebar collapse also use the 12px hover radius and the standard tooltip. Anchor hints to the visible buttons and flip placement when space is limited. A disabled send button can still explain its shortcut or state.
+
 ## Colour roles
 
 | Role | Token | Light | Dark |

@@ -65,7 +65,7 @@
     [aria-disabled="true"]
   ) {
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-fill-hover);
+    background: var(--agnes-bg-hover);
     border-color: transparent;
   }
   :is(.agh-btn--primary, .primary-button):not(:disabled):not([aria-disabled="true"]) {
@@ -189,7 +189,7 @@
   }
   .agh-btn--secondary:hover:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-control-hover);
+    background: var(--agnes-bg-hover);
     border-color: var(--agnes-control-border-hover);
   }
   /* Keyboard hint: one small rounded keycap per key, a light fill and no outline, never the primary
@@ -679,17 +679,26 @@
   }
   /* Tooltips raised by vendor components share the surface of the Tooltip primitive. */
   :is(.agh-tooltip, .ant-tooltip) .ant-tooltip-inner,
-  :is(.agh-tooltip, .ant-tooltip) .ant-tooltip-container {
-    color: var(--agnes-text-primary);
-    background: var(--agnes-bg-popover);
+  :is(.agh-tooltip, .ant-tooltip) .ant-tooltip-container,
+  .composer-voice-hint .ant-popover-container {
+    min-height: 0;
+    max-width: min(26rem, calc(100vw - var(--s16)));
+    padding: var(--s8) var(--s12);
+    color: var(--agnes-composer-tooltip-text);
+    background: var(--agnes-composer-tooltip-surface);
     border: 0;
-    border-radius: var(--radius-control);
-    box-shadow: var(--elevation-1);
-    font-size: var(--font-size-sm);
-    line-height: 1.6;
+    border-radius: var(--radius-sm);
+    box-shadow: none;
+    font-size: var(--font-size-xs);
+    line-height: var(--s20);
+    overflow-wrap: anywhere;
   }
-  :is(.agh-tooltip, .ant-tooltip) .ant-tooltip-arrow {
-    --antd-arrow-background-color: var(--agnes-bg-popover);
+  :is(.agh-tooltip, .ant-tooltip, .composer-voice-hint.ant-popover) {
+    --ant-tooltip-arrow-background-color: var(--agnes-composer-tooltip-surface);
+    filter: none;
+  }
+  .composer-voice-hint .voice-reason .agh-btn--link:not(:disabled) {
+    color: inherit;
   }
   .agh-menu {
     display: grid;
@@ -4344,7 +4353,7 @@
     box-shadow: none;
   }
   .agh-btn.agh-btn--md.agh-btn--secondary:not(.agh-btn--icon):hover:not(:disabled):not([aria-disabled="true"]) {
-    background: var(--agnes-action-soft-hover);
+    background: var(--agnes-bg-hover);
   }
   .agh-btn.agh-btn--md.agh-btn--primary:not(.agh-btn--icon):not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-text-inverse);

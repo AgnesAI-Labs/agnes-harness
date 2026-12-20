@@ -67,7 +67,6 @@
     --agnes-bg-code: #f5f5f5;
     --agnes-bg-fill: #f1f1f2;
     --agnes-bg-user-bubble: #e6e8f2;
-    --agnes-bg-hover: #f1f1f2;
     --agnes-bg-selected: #e0e0e3;
     --agnes-bg-fill-hover: #e7e7e7;
     --agnes-bg-scrim: rgb(25 26 25 / 34%);
@@ -203,7 +202,6 @@
     --agnes-bg-code: #151615;
     --agnes-bg-fill: #272927;
     --agnes-bg-user-bubble: #2a2d2a;
-    --agnes-bg-hover: rgb(255 255 255 / 5.5%);
     --agnes-bg-selected: #333632;
     --agnes-bg-fill-hover: rgb(255 255 255 / 9%);
     --agnes-bg-scrim: rgb(8 9 8 / 68%);

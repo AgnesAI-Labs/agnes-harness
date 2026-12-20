@@ -257,52 +257,57 @@
     background: var(--agnes-bg-popover);
     box-shadow: var(--shadow-composer-picker);
   }
-  .composer-picker-tooltip.agh-tooltip {
-    max-width: min(26rem, calc(100vw - var(--s32)));
-  }
-  .composer-picker-tooltip.agh-tooltip :is(.ant-tooltip-inner, .ant-tooltip-container) {
-    padding: var(--s8) var(--s12);
-    border-radius: var(--radius-sm);
-    color: var(--agnes-composer-tooltip-text);
-    background: var(--agnes-composer-tooltip-surface);
-    font-size: var(--font-size-xs);
-    line-height: var(--s20);
-  }
-  .composer-picker-tooltip.agh-tooltip .ant-tooltip-arrow {
-    --antd-arrow-background-color: var(--agnes-composer-tooltip-surface);
-  }
   .permission-picker-list > .agh-tooltip-anchor {
     display: block;
   }
   .workspace-picker-surface :is(.ant-popover-container, .ant-popover-inner) {
     width: min(242px, calc(100vw - 32px));
   }
-  #composer-permission.composer-picker-trigger {
+  :is(.composer-permission-anchor, .composer-picker-anchor) {
+    display: inline-flex;
+    flex: none;
+  }
+  /* Keep the painted hover surface 40px high for all three toolbar controls. */
+  :is(#composer-attach, #model, #composer-permission.composer-picker-trigger) {
     position: relative;
     isolation: isolate;
     height: var(--s32);
     min-height: var(--s32);
     gap: var(--s8);
     padding-inline: 0;
+    border: 0;
     overflow: visible;
     scale: none;
     transform: none;
+    background: transparent;
+  }
+  :is(#composer-attach, #model, #composer-permission.composer-picker-trigger):is(:hover, [aria-expanded="true"]) {
+    background: transparent;
+  }
+  #composer-attach {
+    width: var(--s32);
+    min-width: var(--s32);
+  }
+  #composer-permission.composer-picker-trigger {
     font-size: var(--font-size-sm);
     letter-spacing: normal;
   }
-  #composer-permission.composer-picker-trigger:is(:hover:not(:disabled), [aria-expanded="true"]) {
-    background: transparent;
-  }
-  .composer-picker-trigger::before {
+  :is(#composer-attach, #model, #composer-permission.composer-picker-trigger)::before {
     content: "";
     position: absolute;
     inset: calc(-1 * var(--s4)) calc(-1 * var(--s8));
     z-index: -1;
     pointer-events: none;
-    border-radius: var(--radius-control);
+    border-radius: var(--s12);
+    corner-shape: round;
   }
-  .composer-picker-trigger:is(:hover:not(:disabled), [aria-expanded="true"])::before {
-    background: var(--agnes-bg-selected);
+  .composer-controls #composer-attach::before {
+    inset-inline: calc(-1 * var(--s4));
+  }
+  :is(#composer-attach, #model, #composer-permission.composer-picker-trigger):is(
+      :hover:not(:disabled):not([aria-disabled="true"]), [aria-expanded="true"]
+    )::before {
+    background: var(--agnes-bg-hover);
   }
   #composer-permission.composer-picker-trigger:focus-visible {
     outline: none;
@@ -425,5 +430,16 @@
     justify-content: flex-start;
     gap: var(--s10);
     color: var(--agnes-text-primary);
+  }
+  #composer :is(#composer-attach, #model, .composer-voice-button, #send),
+  .composer-meta #composer-workspace {
+    border-radius: var(--s12);
+  }
+  #composer .composer-voice-button:hover:not(:disabled):not([aria-disabled="true"]),
+  .composer-meta #composer-workspace:is(:hover:not(:disabled), [aria-expanded="true"]) {
+    background: var(--agnes-bg-hover);
+  }
+  .agh-tooltip-anchor > :is(#send, #model, #composer-workspace):disabled {
+    pointer-events: none;
   }
 }

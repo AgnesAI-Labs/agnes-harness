@@ -119,7 +119,7 @@
     --agnes-bg-card: var(--agnes-bg-subtle);
     --agnes-bg-code: var(--agnes-bg-subtle);
     --agnes-bg-selected: var(--agnes-color-ink-a08);
-    --agnes-bg-hover: var(--agnes-color-ink-a06);
+    --agnes-bg-hover: rgb(103 109 131 / 12%);
     /* Soft neutral fill of text fields, secondary buttons and icon tiles: no border needed. */
     --agnes-bg-fill: var(--agnes-bg-subtle);
     --agnes-bg-fill-hover: var(--agnes-color-ink-a08);
@@ -209,7 +209,7 @@
       0 0 0 var(--hairline) rgb(27 29 34 / 9%), 0 2px 6px rgb(27 29 34 / 6%), 0 14px 40px rgb(27 29 34 / 14%);
 
     --agnes-composer-picker-border: color-mix(in srgb, var(--agnes-text-primary) 13%, var(--agnes-bg-popover));
-    --agnes-composer-tooltip-surface: var(--agnes-color-gray-900);
+    --agnes-composer-tooltip-surface: #1f2329;
     --agnes-composer-tooltip-text: var(--agnes-color-gray-0);
     --shadow-composer-picker: 0 6px 14px -4px rgb(0 0 0 / 10%);
 
@@ -220,7 +220,7 @@
     /* Trace 时序图和类型标记的语义色；组件层只消费这些角色，不保留具体色值。 */
     --agnes-trace-track: rgb(127 127 127 / 8%);
     --agnes-trace-row-current: rgb(127 127 127 / 10%);
-    --agnes-trace-row-hover: rgb(127 127 127 / 7%);
+    --agnes-trace-row-hover: var(--agnes-bg-hover);
     /* 搜索命中的标记：浅色下用琥珀底配深琥珀字，非当前命中再给整行一层弱底。 */
     --agnes-trace-mark-bg: var(--agnes-status-warning-bg);
     --agnes-trace-mark-text: var(--agnes-status-warning-text);
@@ -307,7 +307,7 @@
     --agnes-bg-card: var(--agnes-color-white-a04);
     --agnes-bg-code: var(--agnes-color-white-a04);
     --agnes-bg-selected: var(--agnes-color-white-a09);
-    --agnes-bg-hover: var(--agnes-color-white-a06);
+    --agnes-bg-hover: rgb(255 255 255 / 8%);
     --agnes-bg-fill: var(--agnes-color-white-a06);
     --agnes-bg-fill-hover: var(--agnes-color-white-a09);
     --agnes-bg-group: var(--agnes-color-white-a04);
@@ -388,7 +388,7 @@
     /* 保留 Trace 类型的稳定识别色；透明背景自然与深色表面合成。 */
     --agnes-trace-track: rgb(127 127 127 / 8%);
     --agnes-trace-row-current: rgb(127 127 127 / 10%);
-    --agnes-trace-row-hover: rgb(127 127 127 / 7%);
+    --agnes-trace-row-hover: var(--agnes-bg-hover);
     /* 深色下行底本来就是深色，命中标记改用亮琥珀字加低透明琥珀底才看得见。 */
     --agnes-trace-mark-bg: color-mix(in srgb, var(--agnes-status-warning-text) 24%, transparent);
     --agnes-trace-mark-text: var(--agnes-status-warning-text);

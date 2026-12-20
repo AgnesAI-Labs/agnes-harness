@@ -2317,8 +2317,6 @@ describe('web session selection', () => {
     expect(send.disabled).toBe(true)
     await vi.waitFor(() => expect(send.dataset.mode).toBe('idle'))
     expect(send.getAttribute('aria-label')).toBe('发送')
-    // The send button's tooltip carries the shortcut hint while the composer is idle.
-    expect(send.title).toBe('Enter 发送，Shift+Enter 换行')
     expect(document.getElementById('composer-hint')?.dataset.kind).toBe('shortcut')
     expect(model.tagName).toBe('BUTTON')
     expect(model.querySelector('[data-model-label]')?.textContent).toBe('选择模型')
@@ -3375,7 +3373,6 @@ describe('web session selection', () => {
     await vi.waitFor(() => expect(fresh.prompt).toHaveBeenCalledTimes(2))
     await vi.waitFor(() => expect(composer.disabled).toBe(false))
     expect(document.querySelector('[data-workspace-label]')?.textContent).toBe('agnes')
-    expect(document.getElementById('composer-workspace')?.title).toBe(workspace.path)
 
     const locale = document.querySelector<HTMLSelectElement>('#locale-select')
     if (!locale) throw new Error('locale control missing')
@@ -3444,7 +3441,6 @@ describe('web session selection', () => {
 
     await vi.waitFor(() => expect(send.dataset.mode).toBe('busy'))
     expect(send.getAttribute('aria-label')).toBe('排队消息')
-    expect(send.title).toBe('排队消息（Enter）')
     expect(hint.dataset.kind).toBe('state')
     // When queued messages arrive is said by the queue tray, not by a line under the input.
     expect(hint.textContent).toBe('')

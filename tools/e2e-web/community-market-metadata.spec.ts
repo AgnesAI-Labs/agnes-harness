@@ -363,7 +363,8 @@ async function openMarket(page: Page, runtime: Runtime, daemonProxy: DaemonProxy
   await expect(guide).toBeVisible()
   await page.getByTestId('first-run-skip').click()
   await expect(guide).toBeHidden()
-  await expect(page.locator('#composer-workspace')).toHaveAttribute('title', runtime.workspace)
+  await page.locator('#composer-workspace').hover()
+  await expect(page.getByRole('tooltip')).toHaveText(runtime.workspace)
   daemonProxy.beginMarketplace()
   await homePage(page, 'plugins', 'market')
 }
