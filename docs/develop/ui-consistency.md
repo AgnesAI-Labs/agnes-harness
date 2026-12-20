@@ -118,6 +118,23 @@ Consume semantic `--agnes-*` colors. `.dark` supplies theme overrides and `color
 
 All host-provided labels, help, empty states and errors have en and zh-CN entries. Format dates/numbers with the active locale; plugin/model identifiers, user content and protocol values remain literal.
 
+### Desktop typography
+
+Use `--font-sans` for interface copy. macOS uses San Francisco for English and PingFang SC for Simplified Chinese. Windows uses Segoe UI and Microsoft YaHei respectively. Use locally available system fallbacks and keep UI fonts free of bundled or downloaded custom families. Code and technical identifiers can use the system monospace stack `--font-mono`.
+
+| Size | Weight | Role |
+| --- | --- | --- |
+| 28px | Medium (500) | New conversation greeting |
+| 20px (`--font-size-xl`) | Semibold (600) | Main page heading |
+| 14px (`--font-size-body`) | Medium (500) | Card title, selected category tab, selected settings menu item, user name |
+| 14px (`--font-size-body`) | Regular (400) | Conversation body and input text, default category tab and settings menu item |
+| 13px (`--font-size-sm`) | Medium (500) | Selected sidebar item, project name, selected environment tab |
+| 13px (`--font-size-sm`) | Regular (400) | Default sidebar item, section heading, conversation history title, button label, filter, form text, settings item name |
+| 12px (`--font-size-xs`) | Regular (400) | Card description, helper copy, status badge, version information, conversation timestamp, composer auxiliary control |
+| 10px | Regular (400) | Account plan indicator and smallest badges |
+
+Use this table for desktop UI implementation and review. Choose shared components and typography tokens by text role. Preserve layout spacing and line height when aligning text styles.
+
 ## Documented native exceptions and acceptance
 
 The composer uses `SettingsInput` for its hidden browser file chooser (`attachment-file-input`), retaining its native upload and accessibility contract. Approval, queue, turn and tool actions use `Button`. The turn-action clipboard fallback uses the shared control factory and removes its temporary textarea in `finally`. Native controls inside shared primitives remain implementation details.
