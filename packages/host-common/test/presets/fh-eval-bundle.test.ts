@@ -146,6 +146,18 @@ describe('fh-eval bundle: fh-mh', () => {
       from,
     )
   })
+  it('fh-std-l2 is fh-std-k with spec-fidelity-2, nothing else, and does not carry the first wording', () => {
+    const from = resolvePreset('fh-std-k', { standard, ...presets }).view
+    const { view } = resolvePreset('fh-std-l2', { standard, ...presets })
+    // Declared on fh-std-k itself, not on fh-std-l: a later change to the first wording's preset
+    // must not reach this one.
+    expect(presets['fh-std-l2']?.extends).toBe('fh-std-k')
+    expect(view.tools.evalTweaks).toEqual([...from.tools.evalTweaks, 'spec-fidelity-2'])
+    expect(view.tools.evalTweaks).not.toContain('spec-fidelity')
+    expect({ ...view, name: from.name, tools: { ...view.tools, evalTweaks: from.tools.evalTweaks } }).toEqual(
+      from,
+    )
+  })
   it('the thinking-level arms are fh-mh-t with one level changed and nothing else', () => {
     const base = resolvePreset('fh-mh-t', { standard, ...presets }).view
     expect(base.model.thinking.primary).toBe('max')

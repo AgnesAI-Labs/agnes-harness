@@ -27,6 +27,7 @@ export type EvalTweak =
   | 'plain-shell-args'
   | 'engine-probe-ok'
   | 'spec-fidelity'
+  | 'spec-fidelity-2'
 
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is

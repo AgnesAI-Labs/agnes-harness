@@ -157,7 +157,8 @@
                   "burst-images",
                   "plain-shell-args",
                   "engine-probe-ok",
-                  "spec-fidelity"
+                  "spec-fidelity",
+                  "spec-fidelity-2"
                 ]
               },
               "description": "Bench build only: named eval-harness changes to turn on. Default none preserves existing behaviour."

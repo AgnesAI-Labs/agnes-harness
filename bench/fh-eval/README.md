@@ -105,6 +105,14 @@ the bench branch only and is not part of a release.
   in the request or the workspace files, and do not add an unwritten transform because a sample
   input scores higher with it. This is text the model sees; a submission that uses it must say so.
   Nothing else in the prompt changes, and no preset without the switch is affected.
+- `fh-std-l2`: `fh-std-k` plus `spec-fidelity-2`, a second wording of the same section
+  (`packages/code/prompts/spec-fidelity-2.md`, two paragraphs in the same place). A candidate, not
+  a leaderboard preset until it is chosen. It does not extend `fh-std-l`, so the first wording is
+  not sent; a preset that names both switches sends only the second. The second wording adds what
+  to do when a step is needed but not specified: do the plain conversion the file format and the
+  framework's default loader imply, say which one was used, and do not fill the gap with a
+  remembered convention or by which variant scores higher on a sample. This is text the model
+  sees; a submission that uses it must say so.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

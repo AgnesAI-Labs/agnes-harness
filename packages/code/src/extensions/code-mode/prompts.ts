@@ -221,12 +221,18 @@ export function createPromptOperation(deps: PromptDeps): Operation {
       const kept = declared
         ? sections.filter((s) => declared.includes(s.id) || s.id === 'tools:sdk')
         : sections
-      // Bench switch `spec-fidelity`: one more paragraph, placed by its registered order. The switch
-      // asks for it, so a preset's own section list does not filter it out.
-      const fidelity =
-        ctx.preset.tools?.evalTweaks?.includes('spec-fidelity') && ctx.disclosed.length
-          ? section('spec-fidelity', loadPrompt('spec-fidelity'))
+      // Bench switches `spec-fidelity` and `spec-fidelity-2`: one more section, placed by its
+      // registered order. A switch asks for it, so a preset's own section list does not filter it
+      // out. The two switches are two wordings of the same section; the second wins when a preset
+      // names both, so the section is never sent twice.
+      const tweaks = ctx.preset.tools?.evalTweaks
+      const wording = tweaks?.includes('spec-fidelity-2')
+        ? 'spec-fidelity-2'
+        : tweaks?.includes('spec-fidelity')
+          ? 'spec-fidelity'
           : undefined
+      const fidelity =
+        wording && ctx.disclosed.length ? section('spec-fidelity', loadPrompt(wording)) : undefined
       const at = fidelity ? kept.findIndex((s) => s.order > fidelity.order) : -1
       return {
         promptSections: !fidelity

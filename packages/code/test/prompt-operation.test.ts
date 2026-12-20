@@ -427,6 +427,25 @@ describe('the command isolation fact', () => {
   })
 })
 
+// The system text one real session sends for a preset with these switches, on a request that offers a tool.
+async function systemTextUnder(tweaks: string[]): Promise<string> {
+  const provider = fakeProvider([textTurn('answer')])
+  const preset = readPreset({ tools: { eval_tweaks: tweaks } }, 'trial')
+  const registry = new ToolRegistry()
+  registry.add(tool('read'), { source: 'fixture/sdk', trust: 'trusted' })
+  const h = await openSession({ provider, preset, registry, operations: [createPromptOperation(deps)] })
+  try {
+    await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'port this model' }] })
+    expect((await h.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      'completed',
+    )
+    expect(provider.requests[0]?.tools.length).toBeGreaterThan(0)
+    return provider.requests[0]?.system ?? ''
+  } finally {
+    await h.session.close()
+  }
+}
+
 describe('the prompt operation under the spec-fidelity switch', () => {
   const FIDELITY = loadPrompt('spec-fidelity')
   const without = (ctx: OpContext) => contribute(ctx).filter((s) => s.id !== 'spec-fidelity')
@@ -501,30 +520,90 @@ describe('the prompt operation under the spec-fidelity switch', () => {
   })
 
   it('reaches the model as one more paragraph of the system text, which is otherwise unchanged', async () => {
-    const system = async (tweaks: string[]) => {
-      const provider = fakeProvider([textTurn('answer')])
-      const preset = readPreset({ tools: { eval_tweaks: tweaks } }, 'trial')
-      const registry = new ToolRegistry()
-      registry.add(tool('read'), { source: 'fixture/sdk', trust: 'trusted' })
-      const h = await openSession({ provider, preset, registry, operations: [createPromptOperation(deps)] })
-      try {
-        await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'port this model' }] })
-        expect(
-          (await h.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason,
-        ).toBe('completed')
-        expect(provider.requests[0]?.tools.length).toBeGreaterThan(0)
-        return provider.requests[0]?.system ?? ''
-      } finally {
-        await h.session.close()
-      }
-    }
-    const off = await system(['closed-book'])
-    const on = await system(['closed-book', 'spec-fidelity'])
+    const off = await systemTextUnder(['closed-book'])
+    const on = await systemTextUnder(['closed-book', 'spec-fidelity'])
     expect(off).not.toContain(FIDELITY)
     expect(on.split(FIDELITY)).toHaveLength(2)
     expect(on.replace(`\n\n${FIDELITY}`, '')).toBe(off)
     // It follows the working rules.
     expect(on.indexOf(FIDELITY)).toBeGreaterThan(on.indexOf(loadPrompt('coding-doctrine')))
+  })
+})
+
+describe('the prompt operation under the spec-fidelity-2 switch', () => {
+  const FIRST = loadPrompt('spec-fidelity')
+  const SECOND = loadPrompt('spec-fidelity-2')
+  const fidelity = (ctx: OpContext) => contribute(ctx).filter((s) => s.id === 'spec-fidelity')
+
+  it('sends the second wording as the same section, in the same place, and nothing else changes', () => {
+    const off = contribute(ctxFor({}))
+    const on = contribute(ctxFor({ evalTweaks: ['closed-book', 'spec-fidelity-2'] }))
+    expect(on.map((s) => s.id)).toEqual([
+      'persona',
+      'environment',
+      'tools-available',
+      'coding-doctrine',
+      'spec-fidelity',
+    ])
+    expect(on.filter((s) => s.id !== 'spec-fidelity')).toEqual(off)
+    expect(on.at(-1)).toEqual({ id: 'spec-fidelity', order: 133, text: SECOND, source: '@agnes/code' })
+    expect(SECOND).not.toBe(FIRST)
+    // What the second wording adds: the default for a step nobody specified, and which side wins.
+    expect(SECOND).toContain('When a step is needed but not specified there')
+    expect(SECOND).toContain(
+      "do the plain conversion that the file format and the framework's default loader imply",
+    )
+    expect(SECOND).toContain('what is written wins over what is likely')
+    expect(SECOND.split('\n\n')).toHaveLength(2)
+  })
+
+  it('sends one paragraph, the second wording, when a preset names both switches', () => {
+    for (const evalTweaks of [
+      ['spec-fidelity', 'spec-fidelity-2'],
+      ['spec-fidelity-2', 'spec-fidelity'],
+    ])
+      expect(fidelity(ctxFor({ evalTweaks })).map((s) => s.text)).toEqual([SECOND])
+  })
+
+  it('leaves the first wording to its own switch', () => {
+    expect(fidelity(ctxFor({ evalTweaks: ['spec-fidelity'] })).map((s) => s.text)).toEqual([FIRST])
+    expect(fidelity(ctxFor({ evalTweaks: ['closed-book'] }))).toEqual([])
+  })
+
+  it('follows the same sending rules as the first wording', () => {
+    // Not on a request that offers no tools.
+    expect(fidelity(ctxFor({ evalTweaks: ['spec-fidelity-2'], disclosed: [] }))).toEqual([])
+    // Kept under a preset's own section list, which it does not disturb; at its order when sections follow.
+    for (const over of [
+      { promptSections: ['persona', 'environment', 'tools-available', 'coding-doctrine'] },
+      { promptSections: ['persona'] },
+      { promptSections: ['persona', 'environment', 'tools-available', 'coding-doctrine', 'channel-style'] },
+      { disclosed: ['read', 'run_code'] },
+    ]) {
+      const off = contribute(ctxFor(over))
+      const on = contribute(ctxFor({ ...over, evalTweaks: ['spec-fidelity-2'] }))
+      expect(on.filter((s) => s.id === 'spec-fidelity').map((s) => s.text)).toEqual([SECOND])
+      expect(on.filter((s) => s.id !== 'spec-fidelity')).toEqual(off)
+      expect(on.map((s) => s.order)).toEqual([...on.map((s) => s.order)].sort((a, b) => a - b))
+    }
+    // A preset that declares no sections at all sends none.
+    expect(
+      createPromptOperation(deps).contribute?.(
+        ctxFor({ promptSections: [], evalTweaks: ['spec-fidelity-2'] }),
+      )?.promptSections,
+    ).toEqual([])
+  })
+
+  it('reaches the model as these two paragraphs and no trace of the first wording', async () => {
+    const off = await systemTextUnder(['closed-book'])
+    const on = await systemTextUnder(['closed-book', 'spec-fidelity-2'])
+    expect(on.split(SECOND)).toHaveLength(2)
+    expect(on.replace(`\n\n${SECOND}`, '')).toBe(off)
+    expect(on).not.toContain(FIRST)
+    expect(on.indexOf(SECOND)).toBeGreaterThan(on.indexOf(loadPrompt('coding-doctrine')))
+    // Both switches: still one copy of the second wording, none of the first.
+    const both = await systemTextUnder(['closed-book', 'spec-fidelity', 'spec-fidelity-2'])
+    expect(both).toBe(on)
   })
 })
 
