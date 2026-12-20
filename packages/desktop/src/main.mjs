@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, systemPreferences } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, systemPreferences } from 'electron'
 import { prepareWorkbench, rememberPort, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
 
 const APP_NAME = 'Agnes Harness'
@@ -338,6 +338,26 @@ function installMenu() {
   ipcMain.on(CAPTION_CHANNEL, receiveCaptionAction)
 }
 
+function setMacDockIcon(iconPath) {
+  const icon = nativeImage.createFromPath(iconPath)
+  if (icon.isEmpty()) return
+
+  // The Web favicon fills its canvas. Give the Dock a transparent margin without changing
+  // that asset or the window icon used on Windows.
+  const { width, height } = icon.getSize()
+  const inset = Math.round(Math.max(width, height) / 16)
+  const canvasWidth = width + 2 * inset
+  const canvasHeight = height + 2 * inset
+  const bitmap = icon.toBitmap()
+  const stride = width * 4
+  const padded = Buffer.alloc(canvasWidth * canvasHeight * 4)
+  for (let row = 0; row < height; row++) {
+    const destination = ((row + inset) * canvasWidth + inset) * 4
+    bitmap.copy(padded, destination, row * stride, (row + 1) * stride)
+  }
+  app.dock?.setIcon(nativeImage.createFromBitmap(padded, { width: canvasWidth, height: canvasHeight }))
+}
+
 async function launch() {
   const paths = workbenchPaths({
     appPath: app.getAppPath(),
@@ -350,7 +370,7 @@ async function launch() {
   await prepareWorkbench(paths, port)
   if (shuttingDown) return
 
-  if (macOS) app.dock?.setIcon(paths.icon)
+  if (macOS) setMacDockIcon(paths.icon)
   workbench = startWorkbench(paths, port, app.getLocale().startsWith('zh') ? 'zh-CN' : 'en')
   const { url, cloudFrameOrigin } = await workbench.ready
   if (shuttingDown) return
