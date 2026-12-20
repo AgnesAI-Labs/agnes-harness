@@ -129,10 +129,6 @@
   .plugins-page-tabs .agh-scroll-tabs-list > button[aria-selected="true"] {
     font-weight: var(--font-weight-medium);
   }
-  .plugins-page-action-slot .agnes-ui-button {
-    font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-regular);
-  }
   /* The plugins page: opaque sticky tabs stay reachable while browsing long lists and preserve scroll per tab. */
   .plugins-page-tabs {
     min-width: 0;
@@ -265,7 +261,7 @@
   .plugins-page-action-slot > *,
   .plugins-page-action-slot .agh-menu-anchor,
   .plugins-page-action-slot .agnes-ui-button {
-    inline-size: 100%;
+    inline-size: auto;
   }
   .plugins-page-skill-action-slot:not([hidden]) {
     display: contents;
