@@ -335,6 +335,7 @@ export function buildToolContext(
     dispatchSeq?: Seq
     deliveryShell?: 'batch' | 'single'
     restrictDeliveryLookup?: boolean
+    compactReadImage?: boolean
     name: string
     /** Host-granted port fitted before binding; only invoke starts an effect. */
     sideCall?: ToolContext['sideCall']
@@ -349,11 +350,8 @@ export function buildToolContext(
   const publicFetch = d.publicFetch
   // Every call gets one: a memory write and a Host-owned port can both prove a refusal before effect.
   const effects = new ToolEffectScope()
-  const { checkpoints, checkpointWrite, workspaceFiles, writeVersioned } = checkpointedFiles(
-    d,
-    effects,
-    call.signal,
-  )
+  const workspace = checkpointedFiles(d, effects, call.signal)
+  const { checkpoints, checkpointWrite, workspaceFiles, writeVersioned } = workspace
   const memory = d.memory
   let approvalRequested = false
   const memorySource = Object.freeze({ sessionKey: d.sessionKey, turn: d.turn, toolUseId: call.toolUseId })
@@ -790,11 +788,12 @@ export function buildToolContext(
   const resource = (path: string) => d.boundResources?.get(path) ?? path
   const remove = files.remove?.bind(files)
   const replaceExact = files.replaceExact?.bind(files)
-  // Private behaviour marker for the opt-in delivery preset, never an execution permit.
+  // Private behaviour markers for the opt-in delivery preset, never an execution permit.
   const mode = call.deliveryShell
   const bound = effects.bind({
     ...(mode ? { [Symbol.for('agnes.context.deliveryShell.v1')]: mode } : {}),
     ...(call.restrictDeliveryLookup ? { [Symbol.for('agnes.context.restrictDeliveryLookup.v1')]: true } : {}),
+    ...(call.compactReadImage ? { [Symbol.for('agnes.context.compactReadImage.v1')]: true } : {}),
     ...(call.sideCall ? { sideCall: effects.guard(call.sideCall, ['invoke']) } : {}),
     ...effects.guard(context, ['exec', 'requestCompaction']),
     ...(files.recall ? { memory: Object.freeze({ recall: (query) => files.recall!(query) }) } : {}),

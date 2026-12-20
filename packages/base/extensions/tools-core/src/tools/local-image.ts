@@ -103,6 +103,38 @@ function bounded<T>(work: Promise<T>, signal: AbortSignal, deadline: number): Pr
   })
 }
 
+const COMPACT_PNG_THRESHOLD_BYTES = 384 * 1024
+
+async function smallerOpaqueJpeg(
+  sharp: Codec,
+  png: Buffer,
+  hasAlpha: boolean,
+  signal: AbortSignal,
+  deadline: number,
+): Promise<Buffer | undefined> {
+  // Inspect the resized pixels. Sharp's stats() ignores pending transforms.
+  const decode = () =>
+    sharp(png, { limitInputPixels: MAX_IMAGE_INPUT_PIXELS, failOn: 'warning' }).timeout({
+      seconds: Math.max(1, Math.ceil((deadline - performance.now()) / 1000)),
+    })
+  try {
+    if (hasAlpha) {
+      const { channels } = await decode().stats()
+      check(signal, deadline)
+      if (channels.at(-1)?.min !== 255) return
+    }
+    const jpeg = await decode()
+      .toColourspace('srgb')
+      .flatten({ background: { r: 255, g: 255, b: 255 } })
+      .jpeg({ quality: 85 })
+      .toBuffer()
+    return jpeg.length < png.length ? jpeg : undefined
+  } catch {
+    // Optional encoding can fail without invalidating an already prepared PNG.
+    return
+  }
+}
+
 /** Only bytes from the workspace port reach the codec; there is no path-based second open. */
 export async function readLocalImage(
   bytes: Uint8Array,
@@ -195,13 +227,21 @@ export async function readLocalImage(
           .rotate()
           .resize({ width: targetWidth, height: targetHeight, fit: 'inside', withoutEnlargement: true })
           .timeout({ seconds: Math.max(1, Math.ceil((deadline - performance.now()) / 1000)) })
-        const output = await (mimeType === 'image/png'
+        const prepared = await (mimeType === 'image/png'
           ? resized.png()
           : resized.jpeg({ quality: 85 })
         ).toBuffer()
         check(ctx.signal, deadline)
+        const compact =
+          mimeType === 'image/png' &&
+          prepared.length > COMPACT_PNG_THRESHOLD_BYTES &&
+          Reflect.get(ctx, Symbol.for('agnes.context.compactReadImage.v1')) === true
+            ? await smallerOpaqueJpeg(sharp, prepared, metadata.hasAlpha, ctx.signal, deadline)
+            : undefined
+        check(ctx.signal, deadline)
+        const output = compact ?? prepared
         if (output.length <= policy.maxBytes)
-          return ctx.session.imageInput!({ bytes: output, mimeType, name })
+          return ctx.session.imageInput!({ bytes: output, mimeType: compact ? 'image/jpeg' : mimeType, name })
         targetWidth = Math.floor(targetWidth * 0.7)
         targetHeight = Math.floor(targetHeight * 0.7)
       }

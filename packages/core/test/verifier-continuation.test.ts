@@ -99,7 +99,7 @@ describe('automatic verifier recovery', () => {
           for (const part of [
             'command prefixes, exit statements',
             'never drop required syntax',
-            'remove any undeclared preprocessing or magic constants',
+            'for model/pipeline numeric inputs remove any undeclared extra normalization, centering, or magic rescaling constants',
             'not present in the request, code, or artifact metadata',
             'synthetic shifted, lengthened, scaled, or boundary input',
             'predict expected behavior independently',

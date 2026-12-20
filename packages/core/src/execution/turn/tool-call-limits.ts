@@ -37,6 +37,9 @@ export function toolCallLimits(
     ...(delivery && call.name === 'shell' && s.preset.name === 'minimal-code-dv' && t && isUnattended(t)
       ? { restrictDeliveryLookup: true }
       : {}),
+    ...(call?.name === 'read' && s.preset.name === 'minimal-code-dv' && t && isUnattended(t)
+      ? { compactReadImage: true }
+      : {}),
     timeoutMs:
       left !== undefined
         ? Math.min(timeoutMs, left, Math.max(DEADLINE_FLOOR_MS, left - DEADLINE_MARGIN_MS))

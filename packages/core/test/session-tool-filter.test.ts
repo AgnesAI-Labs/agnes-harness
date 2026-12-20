@@ -202,10 +202,11 @@ describe('session tool filter: a live session', () => {
       preset.name = name
       const dv = name === 'minimal-code-dv'
       preset.model.promptSections = enabled ? ['tools-direct', 'delivery-review'] : ['tools-direct']
-      const provider = fakeProvider([batch('shell', 'shell'), batch('shell'), textTurn('ok')])
+      const provider = fakeProvider([batch('shell', 'shell'), batch('shell'), batch('read'), textTurn('ok')])
       const k = base({ preset, provider })
       const routes: unknown[] = []
       const guarded: unknown[] = []
+      const compact: unknown[] = []
       try {
         const commands = ['read', 'edit', 'write', 'shell', 'job_kill', 'job_output', 'job_list']
         for (const name of commands)
@@ -213,6 +214,7 @@ describe('session tool filter: a live session', () => {
             tool(name, async (_args, ctx) => {
               routes.push(Reflect.get(ctx, Symbol.for('agnes.context.deliveryShell.v1')))
               guarded.push(Reflect.get(ctx, Symbol.for('agnes.context.restrictDeliveryLookup.v1')))
+              compact.push(Reflect.get(ctx, Symbol.for('agnes.context.compactReadImage.v1')))
               return { content: [{ type: 'text', text: 'ok' }] }
             }),
             {
@@ -230,8 +232,10 @@ describe('session tool filter: a live session', () => {
         else await prompt(s)
         expect((await run(s)).reason).toBe('completed')
         const sent = provider.requests[0]!.tools
-        expect(guarded).toEqual(Array(3).fill(dv && unattended ? true : undefined))
-        expect(routes).toEqual(enabled ? ['batch', 'batch', 'single'] : [undefined, undefined, undefined])
+        const optedIn = dv && unattended ? true : undefined
+        expect(compact).toEqual([undefined, undefined, undefined, optedIn])
+        expect(guarded).toEqual([optedIn, optedIn, optedIn, undefined])
+        expect(routes).toEqual(enabled ? ['batch', 'batch', 'single', undefined] : Array(4).fill(undefined))
         for (const name of commands) {
           const item = sent.find((t) => t.name === name)
           expect(item).toBeDefined()

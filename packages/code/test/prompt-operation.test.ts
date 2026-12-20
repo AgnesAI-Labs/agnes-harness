@@ -278,11 +278,11 @@ describe('the prompt operation', () => {
     expect(guarded).toContain(loadPrompt('delivery-first'))
     expect(guarded).toContain('never query web/code search engines')
     expect(guarded).toContain('never install or invoke a specialized external solver')
-    const contract = 'Treat any undeclared preprocessing'
+    const contract = 'When feeding numeric, image, or tensor inputs to an existing model or pipeline'
     expect(guarded).toContain(contract)
     expect(guarded).toContain('not explicitly present in the request, source code, or artifact metadata')
-    expect(guarded).toContain('never add it based on heuristics or confidence scores')
-    expect(guarded).toContain('use only the direct standard conversion')
+    expect(guarded).toContain('never add them based on heuristics or confidence scores')
+    expect(guarded).toContain('use only the direct standard unit conversion')
     expect(dv).not.toContain(contract)
     expect(render('minimal-code', true)).not.toContain(contract)
     expect(guarded).not.toContain(guidance)

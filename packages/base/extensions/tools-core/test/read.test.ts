@@ -1,4 +1,4 @@
-import { checkToolDef } from '@agnes/extension-api'
+import { checkToolDef, type ToolContext } from '@agnes/extension-api'
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 import { type FakeToolContext, fakeToolContext } from '../../../testkit/tool-context.js'
@@ -520,6 +520,114 @@ it('reads session images through the session port and fails closed on older runt
     content,
   })
   expect(ctx.calls.read).toEqual([])
+})
+
+describe('compact image reads', () => {
+  const maxBytes = 4 * 1024 * 1024
+  const threshold = 384 * 1024
+
+  // Repeatable independent noise in the middle half of the intensity range.
+  function pixels(edge: number, seed: number, binary = false) {
+    const data = Buffer.alloc(edge * edge * 3)
+    let state = seed
+    for (let i = 0; i < data.length; i++) {
+      state ^= state << 13
+      state ^= state >>> 17
+      state ^= state << 5
+      data[i] = binary ? (state & 1) * 255 : 64 + (state & 127)
+    }
+    return sharp(data, { raw: { width: edge, height: edge, channels: 3 } })
+  }
+
+  async function read(bytes: Buffer, compact = true) {
+    const base = ctxOf({ cwd: '/w', files: { '/w/frame.png': bytes } })
+    const session: ToolContext['session'] = {
+      ...base.session,
+      imageInputPolicy: async () => ({
+        supported: true,
+        maxWidth: 1456,
+        maxHeight: 1456,
+        maxPixels: 1456 ** 2,
+        maxBytes,
+      }),
+      imageInput: async ({ bytes, mimeType, name }) => {
+        const ref = await base.artifacts.put(bytes, { mime: mimeType, name })
+        return { content: [{ type: 'image', ref, mime: mimeType }] }
+      },
+    }
+    const ctx = {
+      ...base,
+      session,
+      ...(compact ? { [Symbol.for('agnes.context.compactReadImage.v1')]: true } : {}),
+    }
+    const result = await readTool.execute({ path: 'frame.png' }, ctx)
+    const image = result.content[0]
+    if (image?.type !== 'image') throw new Error('expected a prepared image')
+    const output = await base.artifacts.get(image.ref)
+    const meta = await sharp(output, { failOn: 'warning' }).metadata()
+    expect(image.mime).toBe(`image/${meta.format}`)
+    expect(image.ref.size).toBe(output.byteLength)
+    return { ...meta, size: output.byteLength, output }
+  }
+
+  it('fits eight large opaque RGB and RGBA images in a single read window', async () => {
+    let total = 0
+    for (let i = 1; i <= 8; i++) {
+      const frame = pixels(845, i)
+      const source = await (i % 2 ? frame : frame.ensureAlpha()).png().toBuffer()
+      expect(source.length).toBeGreaterThan(1.7 * 1024 * 1024)
+      const image = await read(source)
+      expect(image.format).toBe('jpeg')
+      expect(image.width).toBe(845)
+      expect(image.height).toBe(845)
+      expect(image.size).toBeLessThan(source.length / 3)
+      total += image.size
+    }
+    expect(total).toBeLessThan(3 * 1024 * 1024)
+  }, 30_000)
+
+  it('tries compact encoding before reducing resolution for a byte limit', async () => {
+    const source = await pixels(1300, 8).png().toBuffer()
+    expect(source.length).toBeGreaterThan(maxBytes)
+    const { format, width, height } = await read(source)
+    expect({ format, width, height }).toEqual({ format: 'jpeg', width: 1300, height: 1300 })
+  })
+
+  it('preserves PNG without opt-in, for small images, or for one non-opaque pixel', async () => {
+    const frame = pixels(560, 2)
+    const large = await frame.clone().png().toBuffer()
+    expect(large.length).toBeGreaterThan(threshold)
+    expect((await read(large, false)).format).toBe('png')
+    const small = await pixels(256, 7).png().toBuffer()
+    expect(small.length).toBeLessThan(threshold)
+    expect((await read(small)).format).toBe('png')
+    const data = await frame.ensureAlpha().raw().toBuffer()
+    data[3] = 254
+    const transparent = await sharp(data, { raw: { width: 560, height: 560, channels: 4 } })
+      .png()
+      .toBuffer()
+    const { format, output } = await read(transparent)
+    expect(format).toBe('png')
+    expect((await sharp(output).raw().toBuffer())[3]).toBe(254)
+  })
+
+  it('checks the actual alpha channel for grayscale PNGs', async () => {
+    const frame = pixels(900, 1).toColourspace('b-w')
+    for (const alpha of [1, 0.5]) {
+      const source = await frame.clone().ensureAlpha(alpha).png().toBuffer()
+      expect((await sharp(source).metadata()).channels).toBe(2)
+      expect(source.length).toBeGreaterThan(threshold)
+      expect((await read(source)).format).toBe(alpha === 1 ? 'jpeg' : 'png')
+    }
+  })
+
+  it('retains a large lossless image when JPEG would be bigger', async () => {
+    const source = await pixels(1100, 9, true).png().toBuffer()
+    const jpeg = await sharp(source).jpeg({ quality: 85 }).toBuffer()
+    expect(source.length).toBeGreaterThan(threshold)
+    expect(jpeg.length).toBeGreaterThan(source.length)
+    expect((await read(source)).format).toBe('png')
+  })
 })
 
 it('reads confined local PNG/JPEG bytes as model images, downsizes them, and falls back honestly for text models', async () => {
