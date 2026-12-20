@@ -230,6 +230,8 @@
   body:has(#empty-state:not([hidden])) main:not([data-home-page]) {
     background: var(--agnes-empty-glow), var(--agnes-bg-canvas);
   }
+  /* Use the floating bar while the conversation unit is still mounting. */
+  main:not([data-home-page]):has(> .workbench-split > #conversation-shell:empty) > .topbar-row,
   body:has(#empty-state:not([hidden])) .topbar-row {
     position: absolute;
     inset: 0 0 auto 0;
@@ -243,6 +245,8 @@
     padding-top: 3.5rem;
   }
   /* A bound channel already has a conversation identity before its first message. */
+  main:not([data-home-page]):has(> .workbench-split > #conversation-shell:empty)
+    :is(.topbar .task-heading, .session-tabs-bar),
   body:has(#empty-state:not([hidden])) .topbar .task-heading:not(:has(> .session-channel-mark)),
   body:has(#empty-state:not([hidden])) .session-tabs-bar {
     display: none;
