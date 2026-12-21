@@ -289,11 +289,12 @@ describe('standard.yaml', () => {
   })
 
   // The bench switch that adds a paragraph to the system prompt is for the eval presets only.
-  it('ships no recipe that turns on a spec-fidelity bench switch, in either wording', () => {
+  it('ships no recipe that turns on a bench switch that adds a paragraph to the system prompt', () => {
     for (const name of PRESET_NAMES) {
       const tweaks = (loadPreset(name).tools as { eval_tweaks?: string[] } | undefined)?.eval_tweaks ?? []
       expect(tweaks, name).not.toContain('spec-fidelity')
       expect(tweaks, name).not.toContain('spec-fidelity-2')
+      expect(tweaks, name).not.toContain('delivery-check-2')
     }
   })
 

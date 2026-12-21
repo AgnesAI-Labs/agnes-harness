@@ -113,6 +113,15 @@ the bench branch only and is not part of a release.
   framework's default loader imply, say which one was used, and do not fill the gap with a
   remembered convention or by which variant scores higher on a sample. This is text the model
   sees; a submission that uses it must say so.
+- `fh-std-l2-dc2`: `fh-std-l2` plus `delivery-check-2`. A candidate, not a leaderboard preset
+  until it is chosen. The switch sends a second wording of the product's delivery check
+  (`packages/code/prompts/delivery-check-2.md`, one paragraph after the working rules and ahead of
+  the spec-fidelity paragraphs): before the final reply, read the request again, compare each
+  delivered file character for character with the forms the request writes out literally, taken
+  from the request and not from a check written earlier, and use the written form even where
+  another spelling behaves the same. A preset whose section list also names `delivery-check`
+  sends this wording once, in place of the first. This is text the model sees; a submission that
+  uses it must say so.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

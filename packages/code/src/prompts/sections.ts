@@ -61,6 +61,7 @@ export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSection
   { id: 'jobs:container-limits', order: 126, source: 'dynamic', owner: 'base' },
   { id: 'jobs:oom', order: 127, source: 'dynamic', owner: 'base' },
   { id: 'coding-doctrine', order: 130, source: 'file', owner: 'code' },
+  // Sent when a preset lists it; in the bench build the `delivery-check-2` switch sends a second wording.
   { id: 'delivery-check', order: 132, source: 'dynamic', owner: 'code' },
   // Bench build only: sent when a preset names the `spec-fidelity` or `spec-fidelity-2` switch.
   { id: 'spec-fidelity', order: 133, source: 'dynamic', owner: 'code' },

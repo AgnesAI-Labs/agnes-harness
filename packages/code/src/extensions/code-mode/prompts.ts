@@ -221,25 +221,32 @@ export function createPromptOperation(deps: PromptDeps): Operation {
       const kept = declared
         ? sections.filter((s) => declared.includes(s.id) || s.id === 'tools:sdk')
         : sections
-      // Bench switches `spec-fidelity` and `spec-fidelity-2`: one more section, placed by its
-      // registered order. A switch asks for it, so a preset's own section list does not filter it
-      // out. The two switches are two wordings of the same section; the second wins when a preset
-      // names both, so the section is never sent twice.
+      // Bench switches that ask for a section: each is placed by its registered order, and because
+      // a switch asks for it, a preset's own section list does not filter it out. `spec-fidelity`
+      // and `spec-fidelity-2` are two wordings of one section; the second wins when a preset names
+      // both. `delivery-check-2` sends a second wording of the delivery check, in place of the
+      // first when the preset's list also names that section. No section is ever sent twice.
       const tweaks = ctx.preset.tools?.evalTweaks
       const wording = tweaks?.includes('spec-fidelity-2')
         ? 'spec-fidelity-2'
         : tweaks?.includes('spec-fidelity')
           ? 'spec-fidelity'
           : undefined
-      const fidelity =
-        wording && ctx.disclosed.length ? section('spec-fidelity', loadPrompt(wording)) : undefined
-      const at = fidelity ? kept.findIndex((s) => s.order > fidelity.order) : -1
+      const asked = ctx.disclosed.length
+        ? [
+            ...(tweaks?.includes('delivery-check-2')
+              ? [section('delivery-check', loadPrompt('delivery-check-2'))]
+              : []),
+            ...(wording ? [section('spec-fidelity', loadPrompt(wording))] : []),
+          ]
+        : []
+      const placed = asked.reduce((list, extra) => {
+        const rest = list.filter((s) => s.id !== extra.id)
+        const at = rest.findIndex((s) => s.order > extra.order)
+        return at < 0 ? [...rest, extra] : [...rest.slice(0, at), extra, ...rest.slice(at)]
+      }, kept)
       return {
-        promptSections: !fidelity
-          ? kept
-          : at < 0
-            ? [...kept, fidelity]
-            : [...kept.slice(0, at), fidelity, ...kept.slice(at)],
+        promptSections: placed,
         // Bench switch `minimal-harness`: Core states these as session-context entries instead of
         // sending the runtime snapshot.
         runtimeContext: ctx.preset.tools?.evalTweaks?.includes('minimal-harness')

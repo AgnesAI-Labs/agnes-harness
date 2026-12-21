@@ -158,6 +158,17 @@ describe('fh-eval bundle: fh-mh', () => {
       from,
     )
   })
+  it('fh-std-l2-dc2 is fh-std-l2 with delivery-check-2, nothing else', () => {
+    const from = resolvePreset('fh-std-l2', { standard, ...presets }).view
+    const { view } = resolvePreset('fh-std-l2-dc2', { standard, ...presets })
+    // Declared on the preset the full rounds used, so the two differ by this switch alone.
+    expect(presets['fh-std-l2-dc2']?.extends).toBe('fh-std-l2')
+    expect(view.tools.evalTweaks).toEqual([...from.tools.evalTweaks, 'delivery-check-2'])
+    expect(from.tools.evalTweaks).not.toContain('delivery-check-2')
+    expect({ ...view, name: from.name, tools: { ...view.tools, evalTweaks: from.tools.evalTweaks } }).toEqual(
+      from,
+    )
+  })
   it('the thinking-level arms are fh-mh-t with one level changed and nothing else', () => {
     const base = resolvePreset('fh-mh-t', { standard, ...presets }).view
     expect(base.model.thinking.primary).toBe('max')

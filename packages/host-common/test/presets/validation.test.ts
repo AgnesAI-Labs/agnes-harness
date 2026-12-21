@@ -80,6 +80,10 @@ describe('merged preset production validation', () => {
       resolve({ name: 'custom', tools: { eval_tweaks: ['closed-book', 'spec-fidelity-2'] } }).view.tools
         .evalTweaks,
     ).toEqual(['closed-book', 'spec-fidelity-2'])
+    expect(
+      resolve({ name: 'custom', tools: { eval_tweaks: ['spec-fidelity-2', 'delivery-check-2'] } }).view.tools
+        .evalTweaks,
+    ).toEqual(['spec-fidelity-2', 'delivery-check-2'])
     for (const near of [
       'burst-image',
       'plain-shell-arg',
@@ -87,6 +91,9 @@ describe('merged preset production validation', () => {
       'spec_fidelity',
       'spec-fidelity-3',
       'spec-fidelity2',
+      'delivery-check',
+      'delivery-check-3',
+      'delivery_check_2',
     ])
       expect(() => resolve({ name: 'custom', tools: { eval_tweaks: [near] } })).toThrow(
         /E_PRESET_UNSUPPORTED/,
