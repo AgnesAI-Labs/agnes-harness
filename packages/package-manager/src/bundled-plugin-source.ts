@@ -23,7 +23,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'plugin-helper',
     id: '@agnes/plugin-helper',
-    version: '0.2.53',
+    version: '0.2.55',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/plugin-helper',
   },
@@ -128,6 +128,21 @@ export const DEFAULT_ENABLED_BUNDLED_PACKAGES: readonly (BundledPackage & {
     sourcePath: 'package-manager/bundled-plugins/superagent',
     build: 'pnpm --filter @agnes/package-manager build:superagent-payload',
     freshOnly: false,
+    optionalUnderCeiling: true,
+    removable: true,
+  },
+  {
+    name: 'fusion-x',
+    id: '@agnes/fusion-x',
+    version: '0.1.19',
+    license: 'Apache-2.0',
+    ref: 'file:./bundled-plugins/fusion-x',
+    // The entry and skills are generated from packages/fusion-x. Only new profiles get it;
+    // existing profiles install it from the built-in catalogue. The fusion-x bundle itself is
+    // never activated globally — sessions opt in per session with the bundle reference.
+    sourcePath: 'package-manager/bundled-plugins/fusion-x',
+    build: 'pnpm --filter @agnes/package-manager build:fusion-x-payload',
+    freshOnly: true,
     optionalUnderCeiling: true,
     removable: true,
   },

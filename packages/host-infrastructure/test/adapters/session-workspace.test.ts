@@ -131,6 +131,7 @@ describe('session workspace adapters', () => {
     const skillRoot = await realpath(await mkdtemp(join(tmpdir(), 'agnes-ws-skill-')))
     roots.push(rootA, rootB, skillRoot)
     const attachment = join(skillRoot, 'attachment.txt')
+    let enabled = true
     await writeFile(attachment, 'shared skill attachment')
     const run = vi.fn<ExecAdapter['run']>(async () => ({
       code: 0,
@@ -142,7 +143,7 @@ describe('session workspace adapters', () => {
     const factory = createSessionWorkspaceAdapterFactory({
       platform: createPlatform(),
       exec: { run, killAll: async () => undefined },
-      skillReadRoots: (sessionKey) => (sessionKey === 'a' ? [skillRoot] : []),
+      skillReadRoots: (sessionKey) => (enabled && sessionKey === 'a' ? [skillRoot] : []),
     })
     const handleA = await factory.openWorkspace(new CliWorkspaceAuthority(rootA).bind('a'))
     const handleB = await factory.openWorkspace(new CliWorkspaceAuthority(rootB).bind('b'))
@@ -165,12 +166,20 @@ describe('session workspace adapters', () => {
         sandbox: { policyDigest: 'b'.repeat(64), backend: 'none' },
       }),
     ).rejects.toThrow('SANDBOX_UNAVAILABLE')
+    expect(fenceA.fs.maySearch!(skillRoot)).toBe(true)
+    expect(fenceA.fs.maySearch!(attachment)).toBe(true)
+    expect(fenceA.fs.maySearch!(attachment, true)).toBe(true)
+    expect(fenceB.fs.maySearch!(attachment)).toBe(false)
+    await expect(fenceA.fs.write(attachment, new Uint8Array())).rejects.toMatchObject({ code: 'E_FS_DENIED' })
     const reads = await Promise.allSettled([fenceA.fs.read(attachment), fenceB.fs.read(attachment)])
     expect(reads[0]).toMatchObject({
       status: 'fulfilled',
       value: new TextEncoder().encode('shared skill attachment'),
     })
     expect(reads[1]).toMatchObject({ status: 'rejected', reason: { code: 'E_FS_DENIED' } })
+    enabled = false
+    expect(fenceA.fs.maySearch!(attachment)).toBe(false)
+    await expect(fenceA.fs.read(attachment)).rejects.toMatchObject({ code: 'E_FS_DENIED' })
     await fenceA.fs.write('window.txt', new TextEncoder().encode('0123456789'))
     await expect(fenceA.fs.read('window.txt', { unit: 'bytes', offset: 2, limit: 3 })).resolves.toEqual(
       new TextEncoder().encode('234'),

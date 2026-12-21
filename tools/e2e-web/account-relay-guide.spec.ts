@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import { expect, test } from './fixtures.js'
-import { chooseWorkspace, preferences, settings } from './ui.js'
+import { chooseWorkspace, preferences, selectValue, settings } from './ui.js'
 
 async function startMockGateway(): Promise<{
   url: string
@@ -22,7 +22,13 @@ async function startMockGateway(): Promise<{
           data: [
             { id: 'gpt-4o', object: 'model' },
             { id: 'deepseek-embed', object: 'model' },
-            { id: 'deepseek-chat', object: 'model' },
+            {
+              id: 'deepseek-chat',
+              object: 'model',
+              ...(req.url === '/a/v1/models'
+                ? { reasoning: true, reasoning_levels: ['low', 'high', 'max'] }
+                : {}),
+            },
           ],
         }),
       )
@@ -130,7 +136,10 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
 
     // Filling a trailing-dot reserved .invalid. URL keeps Save disabled; filling a valid new URL must NOT auto-probe.
     const saveButton = page.locator('#config-save')
-    await page.getByTestId('compatible-quick-model-deepseek-chat').click()
+    const manager = page.locator('#config-account-model-manager')
+    await manager.getByTestId('account-add-model').click()
+    await manager.locator('input[aria-label="模型 ID"]:not([readonly])').fill('deepseek-chat')
+    await manager.getByRole('button', { name: '添加到列表', exact: true }).click()
     await expect(saveButton).toBeDisabled()
     await baseUrl.fill('https://local.endpoint.invalid./v1')
     await expect(saveButton).toBeDisabled()
@@ -152,26 +161,47 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await expect(baseUrl).toHaveValue('')
     await expect(page.locator('#config-state')).toContainText('已保留')
 
-    // Valid reachable mock gateway probes models only on explicit Test, skips deepseek-embed, auto-picks deepseek-chat.
+    // Valid reachable mock gateway probes models only on explicit discovery, skips deepseek-embed, and selects deepseek-chat.
     await baseUrl.fill(gateway.url)
     await page.waitForTimeout(1150)
     expect(gateway.hits()).toBe(0)
     await expect(page.locator('#config-state')).toContainText('已保留')
-    await page.locator('#config-test').click()
+    const discovery = page.getByRole('dialog', { name: '选择模型', exact: true })
+    await manager.getByTestId('compatible-fetch-models').click()
+    await expect(discovery).toBeVisible()
+    await discovery.getByRole('button', { name: '全选', exact: true }).click()
+    await discovery.getByRole('button', { name: '更新列表', exact: true }).click()
+    await expect(discovery).toBeHidden()
     await expect(page.locator('#config-model')).toHaveValue('deepseek-chat')
     expect(gateway.hits()).toBeGreaterThanOrEqual(1)
+    await manager.locator('[data-model-id="deepseek-chat"] .account-model-toggle').click()
+    await expect(
+      manager.locator('[data-model-id="deepseek-chat"]').getByRole('switch', { name: '支持推理' }),
+    ).not.toBeChecked()
 
-    // After explicit Test on Endpoint X, editing Base URL to a DIFFERENT origin Endpoint Y must NOT auto-probe.
+    // After explicit discovery on Endpoint X, editing Base URL to a DIFFERENT origin Endpoint Y must NOT auto-probe.
     await baseUrl.fill(gateway.altUrl)
     await baseUrl.blur()
     await page.waitForTimeout(1250)
     expect(gateway.altHits()).toBe(0)
     await expect(page.locator('#config-state')).toContainText('已保留')
 
-    // Explicit Test on Endpoint Y authorizes Endpoint Y and unlocks Save.
-    await page.locator('#config-test').click()
+    // Explicit discovery on Endpoint Y authorizes Endpoint Y, imports reasoning levels, and unlocks Save.
+    await manager.getByTestId('compatible-fetch-models').click()
+    await expect(discovery).toBeVisible()
+    await discovery.getByRole('button', { name: '全选', exact: true }).click()
+    await discovery.getByRole('button', { name: '更新列表', exact: true }).click()
+    await expect(discovery).toBeHidden()
     await expect(page.locator('#config-model')).toHaveValue('deepseek-chat')
     expect(gateway.altHits()).toBeGreaterThanOrEqual(1)
+    const chatRow = manager.locator('[data-model-id="deepseek-chat"]')
+    await chatRow.locator('.account-model-toggle').click()
+    await expect(chatRow.getByRole('switch', { name: '支持推理' })).toBeChecked()
+    const effortSelect = chatRow.locator('.model-editor-effort select')
+    await expect(effortSelect.locator('option[value="medium"]')).toHaveCount(0)
+    const effortId = await effortSelect.getAttribute('id')
+    if (!effortId) throw new Error('Expected id on reasoning effort select')
+    await selectValue(page, effortId, 'low')
     await expect(saveButton).toBeEnabled()
     await saveButton.click()
     const summary = page.getByTestId('accounts-primary-summary')
@@ -187,7 +217,9 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await page.locator('.account-key-field .account-input button').click()
     await expect(keyInput).toHaveAttribute('type', 'text')
     await baseUrl.fill('http://127.0.0.1:9/v1')
-    await page.getByTestId('compatible-quick-model-deepseek-chat').click()
+    await manager.getByTestId('account-add-model').click()
+    await manager.locator('input[aria-label="模型 ID"]:not([readonly])').fill('deepseek-chat')
+    await manager.getByRole('button', { name: '添加到列表', exact: true }).click()
     await expect(saveButton).toBeEnabled()
     await saveButton.click()
     await expect(page.locator('#config-accounts')).toBeVisible()
@@ -232,6 +264,11 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
       await freshRow.locator('.config-account-select').click()
       const client = await runtime.connect()
       const snap = await client.config.get()
+      const verified = snap.accounts?.find((row) => row.baseUrl === gateway.altUrl)
+      expect(verified?.models.find((model) => model.id === 'deepseek-chat')).toMatchObject({
+        thinkingLevelMap: { low: 'low', high: 'high', max: 'max' },
+        defaultSettings: { thinking: 'low' },
+      })
       const targetAcct = snap.accounts?.find((row) => row.baseUrl.includes('127.0.0.1:9'))
       expect(targetAcct).toBeDefined()
       await client.config.save({

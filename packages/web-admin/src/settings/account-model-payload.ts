@@ -25,8 +25,13 @@ function declaration(model: ConfigModel): ConfigModel {
   if (model.inputUserOverride !== undefined) next.inputUserOverride = model.inputUserOverride
   if (model.mediaCapabilities) next.mediaCapabilities = model.mediaCapabilities
   if (model.mediaWire) next.mediaWire = model.mediaWire
-  const efforts = model.thinkingEfforts ?? model.thinkingLevelMap
-  if (efforts !== undefined) next.thinkingEfforts = efforts
+  if (model.thinkingEfforts !== undefined) next.thinkingEfforts = model.thinkingEfforts
+  else if (model.thinkingLevelMap) {
+    // Standard catalogue efforts are refreshed by Host. Only a nonstandard preview needs adoption.
+    const entries = Object.entries(model.thinkingLevelMap)
+    if (entries.every(([level]) => level === 'off') || entries.some(([level, wire]) => level !== wire))
+      next.thinkingEfforts = model.thinkingLevelMap
+  }
   if (model.defaultSettings?.thinking) next.defaultSettings = { thinking: model.defaultSettings.thinking }
   return next
 }

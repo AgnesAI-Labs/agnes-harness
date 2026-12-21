@@ -1,6 +1,7 @@
 import { basename, relative, sep } from 'node:path'
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
+import { WORKSPACE_SECRET_DIRS } from '@agnes/protocol'
 import { fsFailure, scrubFeedback, toolFailure } from '../../../tools-core/src/guards/feedback.js'
 import {
   cutHead,
@@ -23,6 +24,7 @@ import {
   DENIED_PATHS,
   GREP_META,
   globToRegExp,
+  memoryPath,
   SEARCH_META,
   searchPathError,
   searchRoot,
@@ -38,6 +40,15 @@ const unavailable = (error: unknown) =>
   ['ENOENT', 'EACCES', 'MODULE_NOT_FOUND', 'SANDBOX_UNAVAILABLE'].includes(
     String((error as { code?: string })?.code),
   )
+
+// A granted external directory may be invisible to the shell. Memory reads must use
+// the provider's current turn snapshot even if the process can see the files on disk.
+function filesystemOnly(ctx: ToolContext, root: string) {
+  return (
+    memoryPath(ctx, root) ||
+    (!ctx.session.fullAccess && !normalizeWorkspacePath(root, ctx.session.workspaceRoot).inside)
+  )
+}
 
 // A home directory or a disk root can hold millions of files. The listing is bounded in time, depth
 // and count, and what it found by then is searched and called partial, instead of the call running
@@ -57,7 +68,8 @@ async function files(
   const namedFile = kind === 'file' || kind === 'symlink'
   if (namedFile) return { paths: [root], notes: [], namedFile, partial: false }
   // --no-ignore preserves the existing tool's explicit skips; never follow symlinks.
-  const globs = [...new Set([...DEFAULT_SKIP, ...DENIED_PATHS])].flatMap((p) => [
+  const excluded = ctx.fs.maySearch ? WORKSPACE_SECRET_DIRS : DENIED_PATHS
+  const globs = [...new Set([...DEFAULT_SKIP, ...excluded])].flatMap((p) => [
     '--glob',
     `!${p}/**`,
     '--glob',
@@ -94,7 +106,7 @@ async function files(
     deepest = 0
   for (const path of entries) {
     const abs = normalizeWorkspacePath(path, ctx.cwd).abs
-    if (!allowed(ctx, abs)) {
+    if (!allowed(ctx, abs, 'process')) {
       denied++
       continue
     }
@@ -117,7 +129,7 @@ async function files(
   if (tooDeep)
     notes.push(`[directories more than ${MAX_DEPTH} levels below the search root were not searched]`)
   if (r.stderr) notes.push(`[listing incomplete: ${r.stderr.slice(0, 2000).trim()}]`)
-  return { paths, notes, namedFile, partial: cut || overCount || tooDeep || r.stderr !== '' }
+  return { paths, notes, namedFile, partial: cut || overCount || tooDeep || denied > 0 || r.stderr !== '' }
 }
 
 /**
@@ -208,6 +220,7 @@ export const ripgrepFindTool = defineTool({
     const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'find', root)
     if (denied) return denied
+    if (filesystemOnly(ctx, root)) return fallbackFind.execute({ ...args, path: root }, ctx)
     try {
       const listing = await files(ctx, root)
       const re = globToRegExp(args.pattern)
@@ -243,7 +256,7 @@ export const ripgrepFindTool = defineTool({
         page.map((p) => p.rel),
       )
     } catch (e) {
-      if (unavailable(e)) return fallbackFind.execute(args, ctx)
+      if (unavailable(e)) return fallbackFind.execute({ ...args, path: root }, ctx)
       return fsFailure(ctx, 'find', args.path ?? ctx.cwd, e)
     }
   },
@@ -260,6 +273,7 @@ export const ripgrepGrepTool = defineTool({
     const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'grep', root)
     if (denied) return denied
+    if (filesystemOnly(ctx, root)) return artifactGrep.execute({ ...args, path: root }, ctx)
     const deadline = Date.now() + SEARCH_MS
     try {
       const listing = await files(ctx, root)
@@ -373,7 +387,7 @@ export const ripgrepGrepTool = defineTool({
       )
       return failed ? { ...response, isError: true, details: { code: 'FS_SEARCH_UNREADABLE' } } : response
     } catch (e) {
-      if (unavailable(e)) return artifactGrep.execute(args, ctx)
+      if (unavailable(e)) return artifactGrep.execute({ ...args, path: root }, ctx)
       return fsFailure(ctx, 'grep (check pattern or use literal=true)', args.path ?? ctx.cwd, e)
     }
   }),

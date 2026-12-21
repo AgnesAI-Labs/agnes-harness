@@ -25,8 +25,9 @@ import { tt } from '../tui/locale-extended.js'
 import type { TuiResourceController } from '../tui/resource-controller.js'
 import { freshTuiSessionKey } from '../tui/session-key.js'
 import { type InputStream, NodeTerminal, type OutputStream } from '../tui/terminal.js'
-import type { Booted, ParsedArgs } from '../types.js'
+import { type Booted, FUSION_X_PRESET, type ParsedArgs } from '../types.js'
 import { resolveAppendSystemPrompt, verifyAppendApplied } from './append-system-prompt.js'
+import { refuseFusionPrimaryModelChange } from './fusion-resume.js'
 import { type Breadcrumb, refuseWhatCannotBeHonoured, sessionToOpen } from './print.js'
 import { promptWords } from './prompt-input.js'
 import { applyToolFilter } from './tool-filter.js'
@@ -103,6 +104,7 @@ export async function runTui(
   io.registerCancel(async () => leaveScreen())
   try {
     const resumeId = await sessionToOpen(booted, p, io.cwd, io.breadcrumb)
+    if (resumeId !== undefined) await refuseFusionPrimaryModelChange(booted.client, resumeId, p.model)
     if (resumeId === undefined) await booted.client.workspace.add(io.cwd)
     const extraDirs =
       resumeId === undefined && p.addDir
@@ -116,6 +118,7 @@ export async function runTui(
             ...extraDirs,
             sessionKey: freshTuiSessionKey(booted.profileName),
             ...(p.preset ? { preset: p.preset } : {}),
+            ...(p.bundles ? { bundles: p.bundles } : {}),
             ...(p.permission !== undefined || !p.agent ? { permission: p.permission ?? 'default' } : {}),
             ...(p.loop ? { loop: p.loop } : {}),
             ...(p.agent ? { agent: p.agent } : {}),
@@ -135,7 +138,9 @@ export async function runTui(
     // Resume keeps the historical session's own model and does not read the preference file.
     const inherited =
       resumeId === undefined && !p.agent
-        ? await inheritFreshSession(session, io.composerSelectionPath, p.model, resolveLocale(io.env))
+        ? await inheritFreshSession(session, io.composerSelectionPath, p.model, resolveLocale(io.env), {
+            preserveModel: p.preset === FUSION_X_PRESET,
+          })
         : undefined
     // Rendering is bounded by BrandingCache: a slow or unavailable control plane yields the shared
     // default after at most 1.5 s, while a profile-specific override can replace it when available.

@@ -2,11 +2,10 @@ import type { TurnEndReason } from '@agnes/protocol'
 import type { Session } from '@agnes/sdk'
 import type { TuiApp } from './app.js'
 import type { SessionChoice, SlashResult } from './commands.js'
-import { inheritFreshSession } from './composer-memory.js'
+import { createTuiSession, inheritCreatedSession } from './fusion-session.js'
 import { tt } from './locale-extended.js'
 import type { NotifyEvent } from './notify.js'
 import { oneLine } from './session-commands.js'
-import { freshTuiSessionKey } from './session-key.js'
 import { signalsFor } from './terminal-signals.js'
 import type { NoticeTone } from './views/status-bar.js'
 
@@ -88,25 +87,27 @@ export async function bgSlash(app: TuiApp, line: string): Promise<SlashResult> {
   if (prompt.length > MAX_PROMPT) return { text: tt('bg.tooLong', locale, { max: MAX_PROMPT }) }
   if (entries.filter(live).length >= MAX_RUNNING)
     return { text: tt('bg.tooMany', locale, { max: MAX_RUNNING }) }
-  const created = await s.client.session.new({ cwd: app.cwd, sessionKey: freshTuiSessionKey(app.profile) })
-  await inheritFreshSession(created, app.composerSelectionPath, undefined, locale)
+  const created = await createTuiSession(app, { cwd: app.cwd })
+  await inheritCreatedSession(app, created, locale)
   // The remembered "full access" choice is for sessions the user opens; a background one never exceeds this session.
   const [here, there] = await Promise.all([
     s.projectUIOpening({ surface: 'tui' }),
-    created.projectUIOpening({ surface: 'tui' }),
+    created.session.projectUIOpening({ surface: 'tui' }),
   ])
-  if (there.timeline.yolo && !here.timeline.yolo) await created.setYolo(false)
+  if (there.timeline.yolo && !here.timeline.yolo) await created.session.setYolo(false)
   const entry: Entry = {
     n: entries.length + 1, // no await from here to the push below, so two /bg never share a number
-    session: created,
+    session: created.session,
     title: [...oneLine(prompt)].slice(0, TITLE).join(''),
     startedAt: Date.now(),
     state: 'running',
   }
   entries.push(entry)
-  created.prompt(prompt).then(
+  created.session.prompt(prompt).then(
     (result) => finish(app, entry, stateOf(result.reason)),
     () => finish(app, entry, 'error'),
   )
-  return { text: tt('bg.started', locale, { n: entry.n, id: oneLine(created.id), title: entry.title }) }
+  return {
+    text: tt('bg.started', locale, { n: entry.n, id: oneLine(created.session.id), title: entry.title }),
+  }
 }

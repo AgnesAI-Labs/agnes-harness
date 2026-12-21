@@ -45,8 +45,18 @@ it('business consent: narrowing before commit and revocation inside SQLite roll 
         responseSchema: { type: 'string', const: 'I approve release.' },
         presentation: { en: { title: 'Release', fields: [], responseValue: 'I approve release.' } },
       })
+      const pending = await port.get(handle)
+      expect(pending.result).toBeNull()
+      await session.decisions.answer(
+        {
+          handle,
+          revision: pending.revision,
+          commandId: 'sign-release',
+          response: { option: 'allowed-once', value: 'I approve release.' },
+        },
+        { actor: session.d.actor, category: 'human', authorize() {} },
+      )
       expect((await port.get(handle)).result).toMatchObject({
-        code: 'full-access',
         answeredBy: { id: session.d.actor.id, role: session.d.actor.role },
       })
       const admission = await port.admit!(handle)
@@ -286,8 +296,18 @@ it('round6: nested signed writes retain admission until the outer SQLite commit'
         responseSchema: { type: 'string', const: 'I approve release.' },
         presentation: { en: { title: 'Release', fields: [], responseValue: 'I approve release.' } },
       })
+      const pending = await port.get(handle)
+      expect(pending.result).toBeNull()
+      await session.decisions.answer(
+        {
+          handle,
+          revision: pending.revision,
+          commandId: 'sign-release',
+          response: { option: 'allowed-once', value: 'I approve release.' },
+        },
+        { actor: session.d.actor, category: 'human', authorize() {} },
+      )
       expect((await port.get(handle)).result).toMatchObject({
-        code: 'full-access',
         answeredBy: { id: session.d.actor.id, role: session.d.actor.role },
       })
       const admission = await port.admit!(handle)

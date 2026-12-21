@@ -193,6 +193,8 @@ describe('5.x major API', () => {
     const refused = ranges.filter(([, range]) => range === undefined || !satisfiesApiRange(range))
     expect(refused).toEqual([])
     expect(ranges.filter(([, range]) => range !== '^5.0.0')).toEqual([
+      ['package-manager/bundled-plugins/fusion-x/ ext:agnes.fusion-x/main', '^5.23.0'],
+      ['package-manager/bundled-plugins/fusion-x/ hostProvidedExternals', '^5.23.0'],
       ['package-manager/bundled-plugins/judgment/ ext:agnes.judgment/main', '^5.28.0'],
       ['package-manager/bundled-plugins/judgment/ hostProvidedExternals', '^5.28.0'],
       ['package-manager/bundled-plugins/knowledge/ ext:agnes.knowledge/main', '^5.29.0'],

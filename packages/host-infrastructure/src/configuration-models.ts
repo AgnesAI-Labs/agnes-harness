@@ -19,8 +19,8 @@ export function normalizeModelSettings(value: unknown): ModelSettings | undefine
   return { ...value } as ModelSettings
 }
 
-/** Decode both legacy model rows and the current capability/default projection. */
-export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
+/** Validate a model draft before reconciling its adapter-owned capabilities. */
+export function normalizeConfigModelFields(value: unknown): ConfigModel | undefined {
   if (
     !object(value) ||
     Object.keys(value).some(
@@ -115,8 +115,13 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
     return undefined
   if ('defaultSettings' in value && normalizeModelSettings(value.defaultSettings) === undefined)
     return undefined
-  const model = structuredClone(value) as ConfigModel
-  if (model.defaultSettings && !supportsModelSettings(model, model.defaultSettings)) return undefined
+  return structuredClone(value) as ConfigModel
+}
+
+/** Decode both legacy model rows and the current capability/default projection. */
+export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
+  const model = normalizeConfigModelFields(value)
+  if (model?.defaultSettings && !supportsModelSettings(model, model.defaultSettings)) return undefined
   return model
 }
 

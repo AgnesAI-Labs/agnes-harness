@@ -7,6 +7,41 @@ const MODEL_ID = /^[^\p{Cc}\p{Z}\s]{1,256}$/u
 
 type CatalogueError = NonNullable<ConfigTestResult['catalogueError']>
 
+/** A verified listing replaces discovered capability, never an explicit override. */
+function refreshedModel(previous: ConfigModel, listed: ConfigModel | undefined): ConfigModel {
+  if (
+    listed &&
+    !previous.inputUserOverride &&
+    previous.thinkingEfforts === undefined &&
+    !previous.defaultSettings
+  )
+    return listed
+  if (
+    !listed &&
+    previous.reasoning === undefined &&
+    !previous.thinkingLevelMap &&
+    !previous.defaultSettings?.thinking
+  )
+    return previous
+  const next = { ...(listed ?? previous) }
+  if (!listed) {
+    delete next.reasoning
+    delete next.thinkingLevelMap
+  } else if (previous.inputUserOverride && previous.input) {
+    next.input = previous.input
+    next.inputUserOverride = true
+  }
+  if (previous.thinkingEfforts !== undefined) next.thinkingEfforts = previous.thinkingEfforts
+  if (previous.defaultSettings) next.defaultSettings = previous.defaultSettings
+  const thinking = next.defaultSettings?.thinking
+  const map = next.thinkingEfforts ?? next.thinkingLevelMap
+  if (thinking && (!map || !Object.hasOwn(map, thinking))) {
+    next.defaultSettings = { ...next.defaultSettings }
+    delete next.defaultSettings.thinking
+  }
+  return next
+}
+
 /** Why the endpoint listed nothing, in the reader's words; 404 is usually a missing `/v1`. */
 export function catalogueErrorText(error: CatalogueError): string {
   if (error.reason === 'http' && (error.status === 401 || error.status === 403))
@@ -23,8 +58,7 @@ export function catalogueErrorText(error: CatalogueError): string {
  * a listing that failed says why and leaves hand-typed ids possible.
  */
 export function compatibleModelsPanel(host: HTMLElement | undefined, changed: () => void, fetch: () => void) {
-  const known = new Map<string, ConfigModel>()
-  const savedKnown = new Map<string, ConfigModel>()
+  let known = new Map<string, ConfigModel>()
   let listed: string[] = []
   let chosen: string[] = []
   let manualIds = new Set<string>()
@@ -132,7 +166,6 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     },
     changeConnection() {
       known.clear()
-      savedKnown.clear()
       probeVerified = false
       listed = []
       error = undefined
@@ -141,11 +174,7 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     /** A new draft: the saved account's models are chosen, nothing is listed yet. */
     reset(saved: readonly ConfigModel[]): void {
       known.clear()
-      savedKnown.clear()
-      for (const model of saved) {
-        known.set(model.id, model)
-        savedKnown.set(model.id, model)
-      }
+      for (const model of saved) known.set(model.id, model)
       chosen = saved.map((model) => model.id)
       manualIds = new Set(chosen)
       listed = []
@@ -161,7 +190,6 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     restoreManual(ids: readonly string[], valid = endpointValid): void {
       const clean = [...new Set(ids.filter((id) => MODEL_ID.test(id)))]
       known.clear()
-      savedKnown.clear()
       for (const id of clean) known.set(id, { id, name: id })
       chosen = clean
       manualIds = new Set(clean)
@@ -179,10 +207,8 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
         error !== undefined ||
         probeVerified ||
         known.size > 0 ||
-        savedKnown.size > 0 ||
         kept.length !== chosen.length
       known.clear()
-      savedKnown.clear()
       for (const id of kept) known.set(id, { id, name: id })
       listed = []
       error = undefined
@@ -201,21 +227,16 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
         chosen = chosen.filter((id) => !excluded.has(id))
         for (const id of excluded) {
           known.delete(id)
-          savedKnown.delete(id)
           manualIds.delete(id)
         }
       }
-      for (const model of result.models) {
-        const saved = savedKnown.get(model.id)
-        // An omitted capability is no longer advertised. Only user declarations survive a refresh.
-        known.set(
-          model.id,
-          saved?.inputUserOverride && saved.input
-            ? { ...model, input: [...saved.input], inputUserOverride: true }
-            : model,
-        )
+      if (result.verified) {
+        const fresh = new Map<string, ConfigModel>()
+        for (const model of result.models) fresh.set(model.id, model)
+        for (const [id, previous] of known) fresh.set(id, refreshedModel(previous, fresh.get(id)))
+        known = fresh
       }
-      listed = result.models.map((model) => model.id)
+      listed = result.verified ? result.models.map((model) => model.id) : []
       error = result.catalogueError
       probeVerified = Boolean(result.verified && result.models.length > 0)
       // A draft with nothing chosen offers everything the endpoint listed: the account is ready to
@@ -235,22 +256,25 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     hasVerifiedProbe(): boolean {
       return probeVerified
     },
-    /** The declared models: chosen ids, carrying what the listing or the saved account knew. */
-    models(
-      readSettings?: ((modelId: string) => ModelSettings | undefined) | ReadonlyMap<string, ModelSettings>,
-    ): ConfigModel[] {
-      const lookup =
-        typeof readSettings === 'function'
-          ? readSettings
-          : readSettings
-            ? (id: string) => readSettings.get(id)
-            : undefined
+    /** Keep edits with the connection's models so refresh can retire unsupported choices before save. */
+    settings(id: string): ModelSettings | undefined {
+      return known.get(id)?.defaultSettings
+    },
+    setSettings(id: string, defaultSettings: ModelSettings): void {
+      known.set(id, { ...(known.get(id) ?? { id, name: id }), defaultSettings })
+    },
+    models(): ConfigModel[] {
       return chosen.map((id) => {
-        const model = structuredClone(known.get(id)) ?? { id, name: id }
-        const defaultSettings = lookup?.(id)
-        return defaultSettings === undefined
-          ? model
-          : { ...model, defaultSettings: structuredClone(defaultSettings) }
+        const model: ConfigModel = structuredClone(known.get(id)) ?? { id, name: id }
+        // The legacy settings form reads only thinkingLevelMap. These derived fields are not saved.
+        if (model.thinkingEfforts) {
+          model.reasoning = true
+          model.thinkingLevelMap = model.thinkingEfforts
+        } else if (model.thinkingEfforts === false) {
+          model.reasoning = false
+          delete model.thinkingLevelMap
+        }
+        return model
       })
     },
     tested(): ConfigTestResult {

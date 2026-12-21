@@ -2168,11 +2168,15 @@ it('canonicalizes a temporary profiles root while preserving profile and symlink
 
 it('bootstraps a fresh daemon profile through PackageManager snapshotPolicy before serving real package install', async () => {
   let packageAdmin: PackageAdminService | undefined
+  let bootProfileHash: string | undefined
+  let bootBundleCount = 0
   await runAgnesd(
     { home: root, workspace: root, dataDir: join(root, 'daemon-data'), profile },
     {
       startProduction: async (options) => {
         packageAdmin = options.packageAdmin?.service
+        bootProfileHash = options.profile.hash
+        bootBundleCount = Object.keys(options.profile.bundleCatalog ?? {}).length
         return {
           socketPath: join(root, 'daemon-data', 'daemon', 'test.sock'),
           owner: { pid: process.pid, generation: 1 },
@@ -2187,6 +2191,8 @@ it('bootstraps a fresh daemon profile through PackageManager snapshotPolicy befo
   if (!packageAdmin) throw new Error('PackageAdmin was not composed')
   const bootstrapped = readLock(join(root, 'profiles', profile), { profile, agnesVersion: '0.0.0' })
   expect(bootstrapped.resolvedProfileHash).toMatch(/^sha256-[a-f0-9]{64}$/)
+  expect(bootstrapped.resolvedProfileHash).toBe(bootProfileHash)
+  expect(bootBundleCount).toBeGreaterThan(0)
   expect(Object.keys(bootstrapped.seams).length).toBeGreaterThan(0)
 
   const inspection = packageAdmin.call(

@@ -391,6 +391,12 @@ it.each(['directory', 'worktree', 'submodule'] as const)(
         expect(status.entries.some((entry) => entry.name === '.git')).toBe(false)
       }
       await expectStatus()
+      const nested = join(workspace, 'project [1]')
+      mkdirSync(nested)
+      writeFileSync(join(nested, 'tracked.txt'), 'nested\n')
+      const child = await listWorkspace(nested, '', authority)
+      expect(child.gitStatus).toBe('available')
+      expect(child.entries).toMatchObject([{ name: 'tracked.txt', git: 'untracked' }])
       git(workspace, ['config', 'extensions.worktreeConfig', 'true'])
       git(workspace, ['config', '--worktree', 'core.fsmonitor', command])
       await expectStatus()

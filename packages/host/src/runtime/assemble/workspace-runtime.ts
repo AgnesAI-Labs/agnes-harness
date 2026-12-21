@@ -90,6 +90,7 @@ function workspaceSandboxPolicy(
   pkgs: PackageSet,
   proc: ProcessServices,
   preset: PresetDoc,
+  ordinaryFullAccess: boolean,
 ) {
   const { adapters } = proc
   const localProvider = sandboxProviderIdFrom(ctx.profile) === RELEASE_DEFAULTS.sandboxProvider
@@ -98,19 +99,35 @@ function workspaceSandboxPolicy(
     !adapters.transport && localProvider
       ? localSandboxImplementation(ctx.profile, pkgs.modules, adapters.platform.os)
       : 'unknown'
-  const unconfined =
-    implementation === 'unimplemented' &&
+  // A local Full Access selection keeps L0 even with memory installed. File tools still use
+  // the compiled path policy. Never turn a custom provider or a restrictive recipe into L0.
+  const direct =
+    ordinaryFullAccess &&
+    localProvider &&
+    !adapters.transport &&
+    requestedSandbox.access === 'full-access' &&
+    requestedSandbox.level === 'L0' &&
     !requestedSandbox.required &&
-    ((requestedSandbox.level === 'L1' && requestedSandbox.onUnavailable === 'allow-if-unimplemented') ||
-      (requestedSandbox.level === 'L0' && requestedSandbox.onUnavailable === 'allow'))
-  const memoryIsolation = memoryFileIsolation(
-    ctx.live.pluginTree
-      .get()
-      .root.providers.catalog()
-      .some((entry) => entry.kind === 'memory'),
-    implementation,
-    requestedSandbox,
-  )
+    requestedSandbox.onUnavailable === 'allow' &&
+    !requestedSandbox.denyPaths.length &&
+    !requestedSandbox.networkAllow.length &&
+    !requestedSandbox.loopbackServe
+  const unconfined =
+    direct ||
+    (implementation === 'unimplemented' &&
+      !requestedSandbox.required &&
+      ((requestedSandbox.level === 'L1' && requestedSandbox.onUnavailable === 'allow-if-unimplemented') ||
+        (requestedSandbox.level === 'L0' && requestedSandbox.onUnavailable === 'allow')))
+  const memoryIsolation = direct
+    ? 'none'
+    : memoryFileIsolation(
+        ctx.live.pluginTree
+          .get()
+          .root.providers.catalog()
+          .some((entry) => entry.kind === 'memory'),
+        implementation,
+        requestedSandbox,
+      )
   // Preferred isolation still requests L1 so an available OS boundary denies the memory tree; only
   // required isolation refuses execution when that boundary is missing.
   const requiresFileIsolation = memoryIsolation === 'required'
@@ -123,7 +140,7 @@ function workspaceSandboxPolicy(
             requestedSandbox.level === 'L1' ? requestedSandbox.onUnavailable : ('allow' as const),
         }
       : requestedSandbox
-  return { implementation, unconfined, requiresFileIsolation, sandboxConfig }
+  return { implementation, direct, unconfined, requiresFileIsolation, sandboxConfig }
 }
 
 export type WorkspaceRuntimeFactory = Readonly<{
@@ -168,12 +185,8 @@ export function createWorkspaceRuntimeFactory(
       ? presets.defaultPreset
       : undefined,
   ): Promise<SessionWorkspaceRuntime> => {
-    const { implementation, unconfined, requiresFileIsolation, sandboxConfig } = workspaceSandboxPolicy(
-      ctx,
-      pkgs,
-      proc,
-      preset,
-    )
+    const { implementation, direct, unconfined, requiresFileIsolation, sandboxConfig } =
+      workspaceSandboxPolicy(ctx, pkgs, proc, preset, origin?.ordinaryFullAccess === true && !ceiling)
     let savedPlan: Awaited<ReturnType<typeof compileWorkspacePolicy>> | undefined
     let fence: SessionWorkspaceFence | undefined
     let posture: WorkspacePosture | undefined
@@ -191,6 +204,7 @@ export function createWorkspaceRuntimeFactory(
         workspaceId: binding.workspaceId,
         implementation,
         requestedLevel: sandboxConfig.level,
+        ordinaryFullAccess: direct,
         ...(windowsHost
           ? {
               windows: {

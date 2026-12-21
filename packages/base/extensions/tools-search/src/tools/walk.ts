@@ -10,11 +10,7 @@ import { MAX_READ_BYTES } from '../../../tools-core/src/tools/read.js'
 // tells the caller there was nothing in it.
 export const DEFAULT_SKIP = new Set(['node_modules', '.git', 'dist', '.agnes-tmp'])
 
-// Workspace-relative paths a deployment's defaults refuse to open: the secret store, the seam
-// tables, the audit log and the session database. A tool that walks a tree has to keep out of them
-// by itself. The kernel's own check compares the string it was handed against these names, so a
-// walker that reaches them by absolute path never meets it, and one denial there is a credential
-// or an audit trail handed to a model.
+// Older filesystem providers cannot identify their data directory. Keep their conservative defaults.
 export const DENIED_PATHS = ['.git', ...WORKSPACE_SECRET_DIRS, 'secrets', 'tables', 'audit', 'sessions.db']
 
 // The meta the three search tools share. All eight keys are written out here rather than in each
@@ -43,8 +39,26 @@ export function toolError(text: string, code = 'FS_SEARCH_FAILED'): ToolResult {
   return { content: [{ type: 'text', text }], isError: true, details: { code } }
 }
 
+/** The memory provider can return a different view of a file than a direct disk read. */
+export function memoryPath(ctx: ToolContext, abs: string) {
+  const memoryRoot = (ctx.fs as Record<symbol, unknown>)[Symbol.for('agnes.fs.memoryRoot')]
+  if (typeof memoryRoot !== 'string') return
+  const path = ctx.platform.fs.caseSensitive
+    ? normalizeWorkspacePath(abs, memoryRoot)
+    : normalizeWorkspacePath(abs.toLowerCase(), memoryRoot.toLowerCase())
+  return path.inside ? path : undefined
+}
+
 /** Lexical precheck only; the filesystem port independently enforces the session's access scope. */
-export function allowed(ctx: ToolContext, abs: string): boolean {
+export function allowed(
+  ctx: ToolContext,
+  abs: string,
+  source: 'root' | 'listed' | 'process' = 'root',
+): boolean {
+  const memory = memoryPath(ctx, abs)
+  // Only the provider may list the flat Markdown directory or read its turn snapshot.
+  if (memory) return source !== 'process' && !memory.rel.includes('/')
+  if (ctx.fs.maySearch) return ctx.fs.maySearch(abs, source === 'listed')
   const w = normalizeWorkspacePath(abs, ctx.session.workspaceRoot)
   if (!w.inside) return ctx.session.fullAccess === true
   return !DENIED_PATHS.some((d) => w.rel === d || w.rel.startsWith(`${d}/`))
@@ -58,7 +72,7 @@ export async function searchRoot(ctx: ToolContext, path?: string) {
 
 export function searchPathError(ctx: ToolContext, tool: string, path: string): ToolResult | undefined {
   if (allowed(ctx, path)) return undefined
-  if (!normalizeWorkspacePath(path, ctx.session.workspaceRoot).inside)
+  if (!ctx.session.fullAccess && !normalizeWorkspacePath(path, ctx.session.workspaceRoot).inside)
     return toolError(
       `${tool} refused: path is outside the workspace. Select the target directory as the workspace (选择目标目录作为工作区) or ask the user to switch to Full permissions (完全权限).`,
       'FS_OUTSIDE_WORKSPACE',
@@ -190,7 +204,7 @@ export async function* walk(
       }
       const childRel = rel === '' ? e.name : `${rel}/${e.name}`
       const abs = `${base}/${childRel}`
-      if (!allowed(ctx, abs)) {
+      if (!allowed(ctx, abs, 'listed')) {
         report.denied++
         continue
       }

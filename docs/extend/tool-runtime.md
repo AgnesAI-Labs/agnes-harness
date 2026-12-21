@@ -67,6 +67,8 @@ An agent's non-empty `profile.tools` selection, or a session's explicit `tools.a
 
 Set `meta.discoveryGroup` to a one-line label (at most 120 characters) to list deferred tools that belong together as a single line with their count, such as `"Earlier sessions (search, read and trace past sessions)"`. `tool_search` also matches that label. Without it, each deferred tool gets its own line.
 
+Search tools can use the optional `ctx.fs.maySearch(path, listed)` to filter paths before traversal. Pass `true` only for a name returned by the current directory listing. This lexical check grants no access. Use the file port for reads so the Host checks the resolved destination and current grants.
+
 ## Model-assisted policies
 
 The official `@agnes/base` policy registers `auto-review` alongside `default`. Select it with `providers.tool-policy: { provider: auto-review }` in a preset or the profile, or enable its Web policy card when the selected base policy is `default`. Trusted profiles can select `approvals.mode: auto-review`. The settings card does not replace custom, read-only or full-access policies.

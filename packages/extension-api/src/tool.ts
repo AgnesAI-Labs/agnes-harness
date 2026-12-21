@@ -11,9 +11,15 @@ import type {
   Seq,
   SessionRef,
 } from './common.js'
-import { type BoundRefReader, isResultPolicy, type ResultPolicy } from './context-pipeline.js'
+import {
+  type BoundHistoryView,
+  type BoundRefReader,
+  isResultPolicy,
+  type ResultPolicy,
+} from './context-pipeline.js'
 import type { DecisionPort } from './decisions.js'
 import type { ProjectionReader } from './projections.js'
+import type { SessionModelControlPort } from './session-model.js'
 import { authenticationProblem, parameterObject } from './tool-authentication.js'
 
 export type ReplayPolicy = 'safe' | 'never' | 'idempotent'
@@ -322,9 +328,9 @@ export interface ActionDispatch {
 export interface ToolContext {
   readonly actionDispatch?: ActionDispatch
   readonly refReader?: BoundRefReader
-  readonly authorizeHistory?: (
-    signal?: AbortSignal,
-  ) => Promise<import('./context-pipeline.js').BoundHistoryView>
+  readonly authorizeHistory?: (signal?: AbortSignal) => Promise<BoundHistoryView>
+  /** Invocation-scoped model control, present only with Host authorization. */
+  readonly sessionModel?: SessionModelControlPort
   /** Invocation-scoped side calls, present only with Host authorization. */
   readonly sideCall?: import('./side-call.js').SideCallPort
   /** Read-only session resource access. Each operation acquires a fresh workspace invocation;
@@ -422,6 +428,9 @@ export interface ToolContext {
     create?(path: string, data: Bytes): Promise<{ size: number; sha256: string }>
     list(path: string): Promise<FsEntry[]>
     stat(path: string): Promise<FsStat>
+    /** Lexical filter only. Pass listed only for a name just returned by fs.list on its parent.
+     * Actual stat, list and read independently enforce the canonical path policy. */
+    maySearch?(path: string, listed?: boolean): boolean
     /** Revision of a snapshot-backed read, when the filesystem supplies one. */
     resolveResource?(path: string): Promise<string | undefined>
     revision?(path: string): Promise<string | undefined>

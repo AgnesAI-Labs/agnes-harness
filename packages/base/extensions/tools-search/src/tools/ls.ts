@@ -31,7 +31,7 @@ export const lsTool = defineTool({
       return fsFailure(ctx, 'ls', dir, e)
     }
     const kept = entries
-      .filter((e) => allowed(ctx, `${abs}/${e.name}`))
+      .filter((e) => allowed(ctx, `${abs}/${e.name}`, 'listed'))
       // Code points, not the machine's collation, so the same directory always lists the same way.
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     const lines = kept.slice(0, args.limit ?? DEFAULT_LIMIT).map((e) => `${e.name}${MARK[e.kind]}`)

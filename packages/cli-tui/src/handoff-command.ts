@@ -1,10 +1,9 @@
-import type { Session } from '@agnes/sdk'
 import type { TuiApp } from './app.js'
 import { listSessionChoices, type SlashResult } from './commands.js'
 import { escapeControl } from './component.js'
+import { type CreatedTuiSession, createTuiSession } from './fusion-session.js'
 import { tt } from './locale-extended.js'
 import { oneLine } from './session-commands.js'
-import { freshTuiSessionKey } from './session-key.js'
 import { applySwitch, beginSwitch, endSwitch } from './session-switch.js'
 
 /** The /btw question limit. */
@@ -55,21 +54,21 @@ async function open(app: TuiApp, oldId: string, oldTitle: string, summary: strin
   if (old.id !== oldId || app.refuseSwitch()) return
   const ticket = beginSwitch(app)
   const client = old.client
-  let created: Session
+  let created: CreatedTuiSession
   try {
     await client.workspace.add(app.cwd)
-    created = await client.session.new({ cwd: app.cwd, sessionKey: freshTuiSessionKey(app.profile) })
+    created = await createTuiSession(app, { cwd: app.cwd })
   } catch (error) {
     endSwitch(app, ticket)
     throw error
   }
-  if (!(await applySwitch(app, created, ticket))) return
+  if (!(await applySwitch(app, created.session, ticket))) return
   app.statusBar.setNotice(tt('handoff.sent', locale, { id: escapeControl(oneLine(oldId)) }), 'success')
   await client.session
-    .rename(created.id, `${tt('handoff.titlePrefix', locale)}${oldTitle}`)
+    .rename(created.session.id, `${tt('handoff.titlePrefix', locale)}${oldTitle}`)
     .catch((error: unknown) => app.showError(error))
-  app.prompted.add(created.id)
-  void created
+  app.prompted.add(created.session.id)
+  void created.session
     .prompt(`${tt('handoff.intro', locale, { id: oldId })}\n\n${summary}`)
     .catch((error: unknown) => app.showError(error))
   if (!app.stopped) app.renderer.requestRender()

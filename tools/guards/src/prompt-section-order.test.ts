@@ -40,7 +40,7 @@ const root = repoRoot()
 const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   id: string
   order: number
-  owner: 'code' | 'base' | 'core' | 'superagent' | 'knowledge'
+  owner: 'code' | 'base' | 'core' | 'superagent' | 'knowledge' | 'fusion-x'
 }> = [
   // packages/core/src/request/envelope.ts's UNTRUSTED_RULE_SECTION. Prepended ahead of every sorted
   // section rather than sorted in with them, but it still occupies order 0 in the same numbering
@@ -89,6 +89,11 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   // packages/superagent's context hook: its prompt section after channel style, and its one live note right after it.
   { id: 'superagent:policy', order: 180, owner: 'superagent' },
   { id: 'superagent-notices', order: 181, owner: 'superagent' },
+  // packages/fusion-x's context hook: its protocol and worker sections after Superagent's, and its
+  // live nudge note right after them.
+  { id: 'fusion-x:protocol', order: 184, owner: 'fusion-x' },
+  { id: 'fusion-x:worker', order: 185, owner: 'fusion-x' },
+  { id: 'fusion-x:nudge', order: 186, owner: 'fusion-x' },
   { id: 'loop:system', order: 1000, owner: 'core' },
   // A context hook's additionalContext travels as a tail note, not a section.
 ]
@@ -177,6 +182,27 @@ describe('prompt section order table has one claimant per order, across both con
     },
   )
 
+  it('packages/fusion-x registers its prompt sections at the orders the table gives them', () => {
+    const byId = new Map(CANONICAL_PROMPT_SECTIONS.map((s) => [s.id, s]))
+    const seen = new Set<string>()
+    for (const f of listSourceFiles(join(root, 'packages/fusion-x/src'))) {
+      if (isTestFile(f)) continue
+      const text = readFileSync(f, 'utf8')
+      for (const { id, order } of extract(HOOK_SECTION_RE, text)) {
+        const row = byId.get(id)
+        expect(
+          row?.owner,
+          `${relative(root, f)} writes section '${id}' that the table does not give it`,
+        ).toBe('fusion-x')
+        expect(order, `${relative(root, f)} writes '${id}' at order ${order}`).toBe(row?.order)
+        seen.add(id)
+      }
+    }
+    // The scan must keep finding all three of fusion-x's literal sections, or it checks nothing.
+    for (const s of CANONICAL_PROMPT_SECTIONS)
+      if (s.owner === 'fusion-x') expect(seen.has(s.id), s.id).toBe(true)
+  })
+
   it('every literal section in packages/core/src claims its canonical row', () => {
     const byId = new Map(CANONICAL_PROMPT_SECTIONS.map((s) => [s.id, s]))
     const seen = new Set<string>()
@@ -194,7 +220,7 @@ describe('prompt section order table has one claimant per order, across both con
       expect(seen.has(id), id).toBe(true)
   })
 
-  it('the two extractors are not dead regexes: each matches its own file shape and not the other', () => {
+  it('the extractors are not dead regexes: each matches its own file shape and not the other', () => {
     const codeLiteral = "{ id: 'persona', order: 1, source: 'file', owner: 'code' },"
     const hookLiteral =
       "{\n        id: 'example-section',\n        order: 999,\n        content: 'x',\n      }"

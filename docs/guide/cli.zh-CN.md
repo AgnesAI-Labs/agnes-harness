@@ -41,6 +41,16 @@ node agnes.mjs -p --prompt "--help 也是提示词的一部分"
 
 `AGH_TIMING=1 node agnes.mjs -p "hello"` 会向 stderr 写入 `agh-timing PHASE MILLISECONDS` 启动阶段标记。数值从启动器／进程的时间原点累计，不是各阶段耗时。stdout 保持选定的文本／JSON 格式；未设置 `AGH_TIMING=1` 时不输出标记。
 
+## Fusion：双模型协作
+
+用 `node agnes.mjs --preset fusion-x -p "审查改动并运行相关测试"` 新建会话。CLI 仅为本次会话补上 `--bundle @agnes/fusion-x#fusion-x`。Planner 负责决策和复核，Worker 处理边界明确的任务。两个模型都可能收到任务内容并产生费用。子任务共用工作区，并行编辑时请分配不同文件。
+
+主会话可在规划复杂任务时按需读取 `subagent-coordination` Skill。Fusion 不要求每个任务都派发子任务。如果自行限制工具，请保留 `skill_read`，以便模型读取编排规则。
+
+至少接入两个不同的、支持工具调用的对话模型。同一模型的多条路由只算一个。聚合服务只计入账号所选模型及 `extraCandidateModels` 明确列出的模型。Auto 参考内置离线榜单和已知价格或模型档位，不提供实时报价。
+
+在终端用 `/fusion status` 查看状态，用 `/fusion on` 或 `/fusion off` 设置后续新会话。用 `/fusion models auto` 自动选模，或用 `/fusion models 路由/模型 路由/模型` 指定 Planner 和 Worker（Planner 在前），再用 `/new` 新建会话。在 Web 输入区打开模型菜单，点 **Fusion** 即可启用推荐组合并立即在菜单内展开 Planner 与 Worker 配置，分别为两个角色选择自动或指定模型，并通过分段滑轨独立调节各自的思考强度（Thinking）。发送前可选择普通模型退出。模型组合在建会话时锁定，更换组合需新建会话。
+
 ## 交互式终端
 
 ```sh

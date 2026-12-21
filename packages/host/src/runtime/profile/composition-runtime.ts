@@ -228,8 +228,13 @@ export async function createCompositionHost(
           options.agnesVersion ?? '0.0.0',
           options.runtimePluginSources,
         )
+      const bundleCatalog =
+        displayedBundles || binding.profile.bundleCatalog
+          ? { ...(displayedBundles ?? {}), ...(binding.profile.bundleCatalog ?? {}) }
+          : undefined
       const deployment = {
         ...binding.profile,
+        ...(bundleCatalog ? { bundleCatalog } : {}),
         ...(sources ? { packages: generationPackages(binding.profile, sources) } : {}),
         provider: modelProfile.provider,
         adapters: { ...binding.profile.adapters, secrets: modelProfile.adapters.secrets },
@@ -245,6 +250,7 @@ export async function createCompositionHost(
             ...(binding.sessionKey ? { session: binding.sessionKey } : {}),
           },
           compositionPin: binding.tree,
+          compositionProfileHash: binding.legacy ? undefined : binding.profile.hash,
           ...(pinned && binding.sessionKey ? { retainedModelBootstrap: true } : {}),
           ...(reason !== 'boot' ? { profileAuthorityPublication: 'retained' as const } : {}),
           ...(target && !pinned

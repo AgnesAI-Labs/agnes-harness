@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { safeAuthoringDiagnostics } from '@agnes/error-sanitization'
 import { API_VERSION, checkManifest, ProviderError, satisfiesApiRange } from '@agnes/extension-api'
 import {
@@ -37,6 +37,7 @@ import {
   parseAgnesPluginProvides,
 } from './plugin-manifest.js'
 import { checkCancelled } from './ports.js'
+import { readBundleMainSkill } from './skill-source.js'
 import { resolveSkins } from './skin-assets.js'
 import { type FetchedSource, hashDirectory, type PackageSource } from './sources.js'
 
@@ -454,7 +455,15 @@ export function inspectVerifiedTree(
       })
     invalid(preflight.reasons.join('; '))
   }
-  const agents = Object.values(parsePackageBundleContract(String(pkg.name), bundles))
+  const definitions = parsePackageBundleContract(String(pkg.name), bundles)
+  const entries = Object.values(definitions)
+  for (const name of new Set(entries.flatMap(({ document }) => document.mainSkills ?? []))) {
+    const file = resolve(input.dir, 'skills', name, 'SKILL.md')
+    if (contributions.some((c) => c.kind === 'skill' && resolve(input.dir, c.path) === file))
+      invalid('bundle-skill-also-global')
+    readBundleMainSkill(input.dir, name)
+  }
+  const agents = entries
     .flatMap((entry) => (entry.document.launch ? [{ ref: entry.id, launch: entry.document.launch }] : []))
     .sort((a, b) => compare(a.ref, b.ref))
 
@@ -463,7 +472,7 @@ export function inspectVerifiedTree(
     const parsed = parseApplicationContract(
       metadata.application,
       String(pkg.name),
-      parsePackageBundleContract(String(pkg.name), bundles),
+      definitions,
       fetched.dependencies,
       contributions,
     )
