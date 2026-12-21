@@ -483,9 +483,10 @@ async function additiveSidebarFixture(
   }
   const catalog = { en: { title: label }, 'zh-CN': { title: `侧栏测试 ${number}` } }
   const registration = { ...homeEntries[0], titleKey: 'title', icon: 'file', order: 10 - number }
-  const module = `export function apply(ctx) {
+  const module = `import { createElement } from 'react';
+export function apply(ctx) {
   ctx.locale.register('sidebar-fixture', ${JSON.stringify(catalog)});
-  ctx.homeEntries.register({ ...${JSON.stringify(registration)}, component: () => ${JSON.stringify(content)} });
+  ctx.homeEntries.register({ ...${JSON.stringify(registration)}, component: () => createElement('main', null, ${JSON.stringify(content)}) });
 }\n`
   await mkdir(directory, { recursive: true })
   await Promise.all([
@@ -508,10 +509,14 @@ function sidebarRows(nav: Locator) {
       if (!box.height || !box.width) return []
       // Some official entries only mount when there is work to review and do not have a test ID.
       const id = button.dataset.testid ?? button.getAttribute('aria-controls') ?? button.textContent
-      return [{ id, full: box.top >= top - 0.5 && box.bottom <= bottom + 0.5 }]
+      return [{ id, box, full: box.top >= top - 0.5 && box.bottom <= bottom + 0.5 }]
     })
     return {
       ids: rows.map(({ id }) => id),
+      gaps: rows.flatMap(({ box }, index) => {
+        const previous = rows[index - 1]
+        return previous ? [box.top - previous.box.bottom] : []
+      }),
       visible: rows.filter(({ full }) => full).map(({ id }) => id),
       offset: element.scrollTop,
       remaining: element.scrollHeight - element.clientHeight - element.scrollTop,
@@ -579,7 +584,7 @@ test.describe('official additive sidebar', () => {
     await settled(page)
     const nav = page.getByTestId('home-entries')
     const layout = () => sidebarRows(nav)
-    const official = (await layout()).ids
+    const { ids: official, gaps: officialGaps } = await layout()
     const visibleLimit = 8
     const entryId = (id: string) => `home-entry-${id}`
     const entry = (id: string) => nav.getByTestId(entryId(id))
@@ -620,7 +625,9 @@ test.describe('official additive sidebar', () => {
           offset: 0,
         })
         await expect(entry(fixture.id)).toHaveAccessibleName(fixture.label)
-        const { remaining } = await layout()
+        const { gaps, remaining } = await layout()
+        expect(gaps.slice(0, officialGaps.length)).toEqual(officialGaps)
+        expect(Math.min(...gaps)).toBeGreaterThan(0)
         expect(remaining > 1).toBe(ids.length > visibleLimit)
       }
     })
@@ -789,7 +796,11 @@ test.describe('official additive sidebar', () => {
     const openPage = detail.getByRole('button', { name: `Open ${sidebarOnly.id}`, exact: true })
     await expect(openPage).toBeVisible()
     await openPage.click()
-    await expect(page.getByText(sidebarOnly.content, { exact: true })).toBeVisible()
+    const pluginPage = page.getByText(sidebarOnly.content, { exact: true })
+    await expect(pluginPage).toBeVisible()
+    // The workbench frame belongs to the shell, even when a plugin renders its own main.
+    await expect(pluginPage).toHaveCSS('margin-top', '0px')
+    await expect(pluginPage).toHaveCSS('border-top-width', '0px')
     await expect(page.getByTestId(`home-entry-${sidebarOnly.id}`)).toHaveAttribute('aria-current', 'page')
 
     await settings(page)

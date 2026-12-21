@@ -13,9 +13,11 @@
       var(--home-visible-rows) *
       var(--home-entry-height) +
       (var(--home-visible-rows) - 1) *
-      var(--s2)
+      var(--s2) +
+      var(--home-group-spacing)
     );
-    grid-auto-rows: var(--home-entry-height);
+    /* Each button owns its height. The first secondary row also needs its group margin. */
+    grid-auto-rows: max-content;
     overscroll-behavior-y: contain;
   }
   /* 30px macOS HIG sidebar rows with a 15px icon and unified translucent active pill. */
