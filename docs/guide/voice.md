@@ -58,7 +58,7 @@ On SiliconFlow, a voice is named `<speech model>:<name>`; typing only the name, 
 
 ## Dictate
 
-Two buttons sit beside the send button. They are also on the blank new-chat page: the first recording opens the session for you, as attaching a file does.
+Two buttons sit beside the send button. They are also on the blank new-chat page: the first recording opens the session for you, as attaching a file does. Cloud sessions hide the dictation and voice-conversation buttons in the composer; see [cloud workbench integration](remote-frontend.md).
 
 1. Click the microphone. The button shows the elapsed seconds and the volume. The browser asks for microphone access the first time.
 2. Click it again to stop, or let it stop on its own when the longest recording is reached. Press Esc to cancel; Esc then does not also close the side panel.

@@ -81,8 +81,10 @@ validation. Unknown targets fail closed. The browser preserves page package iden
 
 The standard takeover roles are `navigation`, `conversation`, `composer`, `goal`, `interaction` and
 `deliverables`. A referenced client must have an explicit stable `client.id`, `lifetime: "profile"`
-and `presentationRoles: ["navigation"]` (as appropriate) in its descriptor. That optional static
-field expands the descriptor from 16 to 17 fields; the manifest backbone remains 29. Inspect,
+and `presentationRoles: ["navigation"]` (as appropriate) in its descriptor. `ClientContribution` now
+has 19 fields (including `presentationRoles`, `supportsAdditiveUi`, and `handoffs`). The author
+manifest defines 11 `agnes` package-envelope keys, 15 `agnes.plugins[]` keys, and 6 `agnes.bundles.*`
+keys. Inspect,
 immutable snapshots, trust hashing and the browser roster preserve these declarations. The current
 application or explicit user choice filters product candidates **before** priority election. An
 unselected application's lower priority cannot take over. Ordinary pages, settings, cards and slots
@@ -176,6 +178,8 @@ Do not declare presentation roles, slots, legacy row IDs, or example pages on th
 Approval leaves the current application, navigation choices, skin, and defaults in place. Approved additive sidebar entries remain visible in the sidebar alongside any adopted application, placed after the adopted application's entries and host built-in entries, and are unaffected by `hideBuiltin`. Clearing an application or its interface roles does not revoke these approvals.
 
 Manage sidebar-only plugins that omit `agnes.application` from install review and plugin details. For a qualifying installed package that declares a minimal `agnes.application`, its **Agents** card opens the workbench once its interface is available, or opens plugin details for review before that. To adopt a full application, use **Settings → Application**.
+
+From Extension API 5.31.0, an additive UI profile client can also declare reviewed task handoffs in `ClientContribution.handoffs`. The browser calls `ctx.profile.handoffs.start(actionId, { taskRef }, { operationId })` and `ctx.profile.handoffs.readOperation(actionId, operationId)` over the admin `_agnes/v1/clientModules.handoff` RPC, and uses `_agnes/v1/workspace.ensure` to prepare the target workspace. Only the declared server-admitted start effect receives `ServiceContext.handoff` with the verified `sessionId`, `taskRef`, and `bindWake()` for that session's first system input. Caller parameters cannot create the port, change the target session, or authorize later writes.
 
 ## Before starting Acme
 

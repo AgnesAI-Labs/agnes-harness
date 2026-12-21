@@ -47,18 +47,23 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | 主题 | 你会学到 |
 | --- | --- |
 | [CLI 与 TUI](guide/cli.zh-CN.md) | 运行终端任务、使用交互会话、处理审批 |
+| [Fusion 双模型协作](guide/cli.zh-CN.md#fusion) | 在 CLI、TUI 和 Web 中为单个会话组合 Planner 与 Worker 模型 |
 | [输入框引用](extend/references.zh-CN.md) | 选择工作区文件和可读历史会话，注入有界上下文 |
 | [默认上下文](guide/context.zh-CN.md) | 查看实时仓库规则、时间上下文与自定义 Skill 目录 |
 | [反馈与人工评审成长](guide/feedback.zh-CN.md) | 评价消息并起草待人工评审的 Skill |
 | [学习记忆](guide/memory.zh-CN.md) | 管理文件偏好、审批与隐私 |
 | [任务经验（RSI）](guide/refinement.zh-CN.md) | 让后台复盘为会话之后的轮次留下经验，撤回经验，查看费用 |
-| [官方默认工具](reference/default-tools.zh-CN.md) | 搜索、问答、交付文件、管理后台任务及修改已读取文件 |
+| [官方默认工具](reference/default-tools.zh-CN.md) | 搜索、问答、计划模式、媒体生成、交付文件、管理后台任务及修改已读取文件 |
 | [Web 工作台](guide/web.zh-CN.md) | 创建任务、查看历史、管理模型与扩展 |
+| [桌面端](guide/install.zh-CN.md#desktop) | 构建、启动和打包 Windows、macOS 与 Linux 桌面工作台 |
 | [内置浏览器](guide/browser.zh-CN.md) | 与 AGH 共用网页、测试本地项目和人工接管 |
 | [程序化工具与工作流](guide/code-workflows.zh-CN.md) | TypeScript cell 与持久并行子任务工作流 |
 | [代码诊断（LSP）](guide/lsp.zh-CN.md) | 编辑后的语言服务器错误；需要安装的服务器与安全限制 |
 | [会话与恢复](guide/sessions.zh-CN.md) | 继续任务、导出记录、处理中断 |
 | [插件生命周期](guide/packages.zh-CN.md) | 安装、信任、启用、更新与移除插件 |
+| [MCP 接入](guide/mcp.zh-CN.md) | 添加、信任、启用和隔离外部 MCP 工具服务 |
+| [Skills](guide/skills.zh-CN.md) | 发现、安装、创建与管理可复用的 Skill 指令 |
+| [MCP 与 Skills 支持](guide/mcp-skills-support.zh-CN.md) | 查看协议兼容性、导入来源与当前支持边界 |
 | [通用凭据](guide/credentials.zh-CN.md) | 保存只写 API key 并管理配置引用 |
 | [自动化](guide/web.zh-CN.md#定时任务) | 创建定时任务、查看运行历史并收取结果 |
 | [Webhook 触发器](guide/webhooks.zh-CN.md) | 通过认证的业务事件创建普通业务 Agent 会话 |
@@ -100,7 +105,8 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 ## 构建与深入了解
 
 - **场景与方法**：[FDE 与应用场景](guide/why-agh.zh-CN.md)。
-- **精确接口**：[命令参考](reference/cli.zh-CN.md) · [配置参考](reference/configuration.zh-CN.md) · [API 与 Schema](reference/api.zh-CN.md)。
+- **架构与合同**：[系统架构](develop/architecture.zh-CN.md) · [插件架构](develop/architecture-plugins.zh-CN.md) · [源码地图](develop/source-map.zh-CN.md) · [v0.1 合同](develop/contracts-v0.1.zh-CN.md)。
+- **精确接口**：[命令参考](reference/cli.zh-CN.md) · [配置参考](reference/configuration.zh-CN.md) · [API 与 Schema](reference/api.zh-CN.md) · [插件作者 API](reference/plugin-author-api.zh-CN.md) · [协议分层](reference/protocol-tiers.zh-CN.md)。
 - **决策模型调用**：[Agnes Sys1 判断](guide/judgment.zh-CN.md#配置判断模型再打开检测) · [TypeSafe Jev 适配器](guide/typesafe-jev.zh-CN.md) · [Jev Agent Loop](guide/jev-loop.zh-CN.md) · [语音输入与朗读](guide/voice.zh-CN.md) · [编写循环插件](develop/plugins.zh-CN.md)。
 - **支持与反馈**：[支持范围](reference/limitations.zh-CN.md) · [反馈与开发协作](develop/contributing.zh-CN.md) · [安全报告](../SECURITY.md)。
 - **更多开发主题**：[皮肤开发](develop/skins.zh-CN.md) · [主题](develop/ui-theme.zh-CN.md) · [构建恢复](guide/build-recovery.zh-CN.md) · [能力清单](reference/capabilities.zh-CN.md)。
@@ -115,8 +121,8 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 
 ## 维护与许可
 
-[文档维护](maintainers/maintenance.zh-CN.md) · [发布检查](maintainers/release.zh-CN.md) · [版本管理](maintainers/versioning.zh-CN.md) · [验证记录](maintainers/verification.zh-CN.md) · [许可说明](maintainers/provenance.zh-CN.md) · [Apache-2.0](../LICENSE) · [NOTICE](../NOTICE)
+[文档维护](maintainers/maintenance.zh-CN.md) · [发布检查](maintainers/release.zh-CN.md) · [首次 npm 发布](maintainers/first-npm-release.zh-CN.md) · [版本管理](maintainers/versioning.zh-CN.md) · [验证记录](maintainers/verification.zh-CN.md) · [许可说明](maintainers/provenance.zh-CN.md) · [Apache-2.0](../LICENSE) · [NOTICE](../NOTICE)
 
 前端维护：[UI 一致性](develop/ui-consistency.zh-CN.md)、[UI 注册接口](develop/ui-extension-registries.zh-CN.md)、[UI 能力覆盖](develop/ui-coverage.zh-CN.md)、[术语表](develop/ui-glossary.zh-CN.md)。
 
-开发者合同（待实现）：[Intelligent UI 合同](develop/intelligent-ui.zh-CN.md)，其中包括 [UI 数据源](develop/ui-data-source.zh-CN.md)。
+开发者合同：[Intelligent UI 合同](develop/intelligent-ui.zh-CN.md)，其中包括 [UI 数据源](develop/ui-data-source.zh-CN.md)。

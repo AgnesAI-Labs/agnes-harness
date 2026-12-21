@@ -167,9 +167,11 @@ Composition 发布是**独立收敛**，不是全局原子事务。Runtime-targe
 | `agnes.plugins[].export`、`apiRange` | 必需导出名称与已测试合同范围；不兼容在代码导入前拒绝 |
 | `id`、`runtime`、`default`、`config` | 可选 row id（默认 `ext:<package-id>/<export>`，`web:` 保留）；runtime 默认 `in-process`；default-enabled 声明默认 true；detached JSON config；声明不能绕过包 enablement |
 | `provide`、`inject`、`optionalInject`、`services` | 可选、有界且唯一的 service 名称列表。`inject` 是插件注入内容的唯一声明（在进程内导出若重复列出，必须一致），`optionalInject` 标出其中非必需的子集；`provide` 须与 export 一致；Surface service 名在 dispatch 时再次检查 |
-| `agnes.provides` | 可选唯一值 `tool`、`loop`、`model-adapter`、`mcp`、`skills`、`ui`、`bundle`、`service`；这些展示标签不参与授权 |
+| `agnes.provides` | 可选唯一值 `tool`、`loop`、`model-adapter`、`mcp`、`skills`、`ui`、`bundle`、`service`、`channel`（共 9 个值）；这些展示标签不参与授权 |
 | `agnes.plugins[].capabilities` | 可选 network/exec/secrets/credentials scope 数组、filesystem read/write 数组、model/childAgents/ui/device 布尔值，以及 `uiData` 精确能力名列表（无通配；每一项成为 atom `uiData:<permission>` 并计入能力哈希）；能力 atoms 经审阅及 allow/deny ceilings，deny 优先；省略是未声明，不证明无效果 |
-| `agnes.application` | 最小 `{id, defaultAgent?, agents?}` 声明；不含执行模板或展示运行时，品牌与展示字段待定。 |
+| `agnes.plugins[].uiEntries` | 可选的宿主渲染插件 UI 入口（`settings`、`sidebar`、`workbench.right`、`workbench.bottom`），每行最多 8 个、每包最多 32 个；由工作台直接渲染，不加载插件浏览器 JS 或 CSS |
+| `agnes.sharedTools` | 可选的包级工具白名单（1 到 128 个唯一工具名），针对注入工具的插件 `capabilities.tools` 静态校验并封入 `capabilityHash`；即使包的任何 bundle 都未激活，所声明的共享工具仍在会话工具范围中保持可见（5.31.0 新增） |
+| `agnes.application` | 经校验的应用声明，涵盖 `id`、`defaultAgent`、`agents`、`brand`、`presentation`（`home`、`navigation`、`skin`、`roles`）、`workbench`（`tabs`、`actions`）、`delegableAgents` 与 `delegatedFullAccess` |
 | `agnes.hostProvidedExternals` | 受控 external 依赖兼容声明，不能替代 row `apiRange` |
 | `agnes.bundles` | 静态命名文档 `extends/profile/presets/launch`；launch 不继承；引用不安装 companion packages |
 | `agnes.contributions`、`surfaces`、`clientDescriptors` | 声明资产/API surfaces/浏览器贡献；loader 校验路径/schema/containment/允许服务；不可变 public client config 不得含凭据 |
@@ -273,3 +275,5 @@ Extension API 5.17.0 新增可选的 `self.sideModels.subscribe(listener)`，提
 Extension API 5.22.0 新增可选的 `ProfileManagedInit.bundledApp`（`BundledAppGrant`：`stateDirectory`、主人级本地 SDK `client`、`channels` 与 `assertCurrent()`）。只有发布装配白名单内、安装载荷与随包摘要一致的随包插件才会获得；插件代码、清单与配置都不能申请或替换。停用插件或替换其激活后授予失效、客户端关闭。
 
 Extension API 5.22.0 还为渠道新增可选的 `Sender.kind`（`user` 或 `bot`；缺省视为用户，会话路由忽略机器人发送者）、`ChannelCapabilities.read`，以及 `ChannelAdapter` 上五个可选的游标分页读取方法：`fetchMessages`、`listThread`、`listHistory`、`listChats`、`listMembers`。适配器在运行时由 `capabilities()` 声明各项读取；清单 schema 不变，未声明的读取不会被调用。读取结果与实时消息事件同形。不实现这些方法的适配器行为不变。`BundledAppGrant.channels` 接入主人正在运行的渠道实例：`subscribe` 独占认领群聊，`send` 按会话回复的方式分段与限流，读取使用适配器已声明的读取方法；错误为 `CAPABILITY_DENIED`（授权已失效或读取未声明）、`SEMANTIC_REJECTED` 的 `CHANNEL_UNAVAILABLE`（渠道行运行后重试）或 `CHANNEL_CHAT_CLAIMED`、读取错误与 `INVALID_PARAMS`。`claimInstance({ pluginId, instanceId }, onEvent)` 按渠道插件的行 id 认领整个实例：它的群聊和私聊只交给认领方，不进会话路由、私聊配对与配对回执，直到 `release()`、停用或中止；实例已有别的使用方（认领方、按群订阅方、主人配对或已绑定会话）时以 `CHANNEL_CLAIMED` 拒绝，对已整个认领的实例调用 `subscribe` 同样被拒。
+
+Extension API 5.25.0 至 5.32.0 陆续新增：按修订号删除主人记忆主题（5.25.0）；v2 profile 级渠道实例、`provides: ['channel']`、交互式 `startAuth`、按实例隔离的 `checkpoint` / `onStateChange`、`channelConformance`，以及面向声明 `wake: true` 且经账本准入的会话效果服务的 `ServiceContext.wake`（5.26.0）；被动回复渲染 `ChannelAdapter.renderPassiveReply`（5.27.0）；`tool_result` 结构化 `reminder`、`ToolContext.fs.writeVersioned` 的第四个词法路径参数与 `x-agnes-authentication` 注解（5.28.0）；`ExtensionContext.info.stateDir` 与 `SessionRef.principal`（5.29.0）；`agnes.sharedTools`、`NavigationCardPayload`（`BoundWakeInput.navigationCard`、`BoundWakes.supportsNavigationCard`）以及面向已审核追加界面任务交接的 `ServiceContext.handoff`（5.31.0）；只读自定义 Intelligent UI 导航卡及 `BoundWakes.supportsCustomNavigationCard` 与失败关闭的 `UNDECLARED_CUSTOM_COMPONENT` 降级信号（5.32.0）。对应的 daemon RPC 方法包括 `_agnes/v1/workspace.ensure`、`_agnes/v1/additiveUi.*`（`preview`、`confirm`、`approve`、`list`、`revoke`）、`_agnes/v1/clientModules.handoff` 与 `_agnes/v1/session.navigationCards`。

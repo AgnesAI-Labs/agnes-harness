@@ -83,3 +83,9 @@ structured: {
 等待中的会话卡片是唯一确认入口；待签署页签显示状态并跳转到该卡片。
 
 内置 `shell` 工具还支持可选的 `description` 参数，用一句话说明本次操作、涉及的文件或范围和目的，在批准前展示；精确命令保留在详情中。
+
+## 只读内联导航卡片
+
+从 Extension API 5.31.0 起，工具与绑定唤醒可附带只读 `NavigationCardPayload`（`{ surface, navigation }`，其中 `navigation` 为包含 `label`、`pageId` 与可选 `selection` 的 `NavigationCardTarget`），引导用户跳转到已声明的插件页面。工具将负载放在 `ToolResult.details.navigationCard`，托管 profile 服务将其放在 `BoundWakeInput.navigationCard`。发出唤醒卡片前，先检查 `BoundWakes.supportsNavigationCard` 与 `BoundWakes.supportsCustomNavigationCard` 能力探针。
+
+卡片支持内置 `detail-card` 组件，或从 Extension API 5.32.0 起支持已声明的只读自定义 Intelligent UI 组件。自定义卡片组件必须声明 `actionIds: []`、空的 `surface.actions: []` 以及按清单 `fallback`、`propsSchema`、`maxPropsBytes` 校验的静态字面数据。未声明的自定义组件会以 `UNDECLARED_CUSTOM_COMPONENT` fail-closed 降级处理，同时不丢弃唤醒投递。

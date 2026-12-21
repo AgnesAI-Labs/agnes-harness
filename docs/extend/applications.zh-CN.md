@@ -77,7 +77,7 @@ WebP、GIF、ICO；拒绝符号链接、路径穿越、URL 和 SVG。从已核�
 
 标准接管角色为 `navigation`、`conversation`、`composer`、`goal`、`interaction`、`deliverables`。
 目标 client descriptor 必须有显式稳定 `client.id`、`lifetime: "profile"`，以及相应
-`presentationRoles: ["navigation"]`。新增可选静态字段使 descriptor 从 16 字段增至 17，manifest 主干仍为 29。
+`presentationRoles: ["navigation"]`。`ClientContribution` 现有 19 个字段（包含 `presentationRoles`、`supportsAdditiveUi` 和 `handoffs`）；作者 manifest 定义 11 个 `agnes` 包封套键、15 个 `agnes.plugins[]` 键和 6 个 `agnes.bundles.*` 键。
 inspect、不可变快照、信任哈希和浏览器 roster 全程保留声明。产品接管先按当前应用或用户显式选择筛选，
 再执行 priority 选举；未选应用不能靠低 priority 抢占。普通页面、设置、卡片和 slots 保留原有作用域及语义。
 
@@ -136,6 +136,8 @@ URL 不授予权限，写操作仍经认证 BFF 与 admin 校验。**`agh app cl
 单独批准界面不会改变当前应用、导航选择、皮肤或默认项。已批准的追加侧栏条目在采用任意应用时仍保留在侧栏中，排在已采用应用条目与宿主内置条目之后，且不受 `hideBuiltin` 影响。清除应用或其界面角色不会撤销这些批准。
 
 省略 `agnes.application` 的仅侧栏插件可在安装审阅与插件详情中完成批准、打开页面和撤销。对保留最小 `agnes.application` 的已安装插件，界面载入后仍可从 **智能体** 的卡片打开工作台；界面尚未载入时，卡片会打开插件详情，不会采用整套应用。若要采用完整应用，请前往 **设置 → 应用**。
+
+从 Extension API 5.31.0 起，追加界面 profile 客户端还可在 `ClientContribution.handoffs` 中声明经过审阅的任务交接。浏览器通过管理端 RPC `_agnes/v1/clientModules.handoff` 调用 `ctx.profile.handoffs.start(actionId, { taskRef }, { operationId })` 与 `ctx.profile.handoffs.readOperation(actionId, operationId)`，并通过 `_agnes/v1/workspace.ensure` 准备目标工作区。只有声明且经服务端准入的启动 effect 会收到 `ServiceContext.handoff`（包含经校验的 `sessionId`、`taskRef` 与用于该会话首条系统输入的 `bindWake()`）；调用参数无法构造该端口、篡改目标会话或授权后续写入。
 
 ## 启动 Acme 的前置条件
 

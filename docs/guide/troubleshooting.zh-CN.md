@@ -38,7 +38,7 @@ Web 会话诊断 ZIP 会遮盖云 Key 和云连接路径里的票据段，导出
 | Origin/Host 不匹配 | 地址与 `AGNES_WEB_ORIGIN` 严格一致，不混用 localhost/127.0.0.1；旧后台不同配置时显式停止对应实例 |
 | 页面问 token/文档要求复制 token | 检查是否混用旧 build/旧说明；当前本地 Web 打印普通 URL |
 | 缺 Provider / 非法 route/model | 运行 config 或 Web 设置，测试保存后从当前目录选模型；新默认不修改旧会话 |
-| 升级后 Qwen 账户没有可用模型 | 如果该账户仍选用 `qwen4-max-preview`，请在**设置 → 模型与账户**中重新测试已保存的账户。选择测试列出的可用模型（例如 `qwen4-max`），然后保存。AGH 会保留账户和 API Key，不会调用已退役的模型或自动替换它。旧会话如果仍固定在该模型，请先换成可用模型，再发起下一轮。 |
+| 升级后 Qwen 账户没有可用模型 | 如果该账户仍选用 `qwen4-max-preview`，请在**设置 → 模型与账号**中重新测试已保存的账户。选择测试列出的可用模型（例如 `qwen4-max`），然后保存。AGH 会保留账户和 API Key，不会调用已退役的模型或自动替换它。旧会话如果仍固定在该模型，请先换成可用模型，再发起下一轮。 |
 | `--model` 返回 `E_MODEL_UNSUPPORTED` | 运行中的配置没有该 route/model。若错误说明改动需重启后台才生效，说明账户或模型改动以 `restart-required` 保存：运行 `agh daemon stop` 后重试，下一条命令会以已保存的配置启动后台。否则运行 `agh doctor provider` 并选择列出的路由 |
 | `COMPACTION_UNAVAILABLE` / 压缩后仍提示上下文已满 | 核对 `cost/ledger` 中 `purpose: compaction` 的实际模型与凭据；切换对话模型不会替换已经固定的压缩模型。当前内置预设未单独选择压缩模型时会跟随会话主模型；旧会话保留已有选择，可用 `session.setModel` 将 `compaction` 槽位改为可用的文本模型后重试，或修正默认模型后新建会话。诊断包里的 `TRANSPORT` 本身不能确定 HTTP 错误原因 |
 | `TOOL_ARGS_INVALID` | 按错误中的参数路径补齐符合工具定义的参数再重试。`write` 必须同时传入 `path` 和 `content`；被拒绝的调用不会写文件 |
@@ -83,7 +83,7 @@ macOS daemon identity 使用内核 boot-session UUID、PID 和进程保存的启
 
 Linux daemon 身份绑定 `/proc/sys/kernel/random/boot_id`、PID 与 `/proc/<pid>/stat` 启动 tick，日历时钟调整不影响身份，PID 复用或重启会改变身份。不可读或格式异常的记录保持 unknown。僵尸或死亡任务保留 PID，但不能运行 daemon，因此报告为 dead。不得仅匹配 PID 或删除锁来修复 unknown 身份。
 
-缺少原生 helper 时，使用匹配 Node 的头文件与 C 工具链重建。浏览器启动失败时，在 gate 之前运行 `playwright install --with-deps chromium` 准备依赖，不要在测试中下载浏览器。当前 Computer Use 会拒绝 Linux 平台准入；仅安装桌面不能建立驱动证据，不应注入虚假的桌面能力。
+缺少原生 helper 时，需要针对当前 Node 和架构使用匹配的头文件与 C 工具链重建。Linux 开发构建使用宿主编译器，便携构建须显式设置 `AGNES_NATIVE_BUILDER=glibc228` 并准备 Docker，参见 [Linux 构建](install.zh-CN.md#linux-build)。`system-node` 的 GLIBC 加载失败表明原生模块不兼容，应安装兼容构建，不要就地升级系统 libc。浏览器启动失败时，在 gate 之前运行 `playwright install --with-deps chromium` 准备依赖，不要在测试中下载浏览器。当前 Computer Use 会拒绝 Linux 平台准入；仅安装桌面不能建立驱动证据，不应注入虚假的桌面能力。
 
 ## 首次运行检查
 
@@ -103,7 +103,7 @@ Linux daemon 身份绑定 `/proc/sys/kernel/random/boot_id`、PID 与 `/proc/<pi
 
 ## 检查运行状态与版本
 
-打开 **设置 → 运行诊断 → 状态检查**。四宫格顶部的通栏行仅显示当前构建内嵌提交号与版本检查状态，并沿用四宫格的状态灯样式，不显示检查时间，不再提供独立版本卡片和检查更新按钮。修改源码工作目录不会改变已运行 daemon 的构建身份；缺少 Git 元数据的构建明确显示提交未知。
+打开 **设置 → 高级与诊断 → 状态检查**。四宫格顶部的通栏行仅显示当前构建内嵌提交号与版本检查状态，并沿用四宫格的状态灯样式，不显示检查时间，不再提供独立版本卡片和检查更新按钮。修改源码工作目录不会改变已运行 daemon 的构建身份；缺少 Git 元数据的构建明确显示提交未知。
 
 点击 **检查**，同时执行状态检查，并将完整运行提交号与官方 `AgnesAI-Labs/agnes-harness` 的 `main` 提交比较。本机后端通过 Git 的 HTTPS 引用发现协议匿名读取分支信息，检查无需安装 Git 或配置 GitHub Token，也不调用 GitHub REST API；网络故障和 Git 服务侧限制仍可能发生。两项检查独立执行，一项失败不会遮住另一项结果，统一按钮等待两项结束后恢复可点击。版本结果直接显示在顶部通栏行；仅提交不同、提交未知或检查失败时，在提示同一行显示 **前往官方仓库** 链接，未检查和检查一致时隐藏。不再提供更新说明弹窗或凭据选择框。不同只提示版本不同，不识别开发分支或判定升级方向。
 

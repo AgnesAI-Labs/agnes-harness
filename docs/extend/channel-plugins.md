@@ -9,7 +9,7 @@ plugin; installing Harness alone does not connect to any IM account.
 
 Import the public adapter types, `channelKind` and `CHANNEL_CONFIG_SCHEMA` from
 `@agnes/plugin-runtime/channel-contract`. Declare that module as a Host-provided external so
-its kind token is shared with the Host. Extension API 5.5 adds the optional
+its kind token is shared with the Host. Extension API 5.11.0 adds the optional
 `ctx.profileRuntime.registerChannel(provider, { instances: [] })` author entry.
 
 The provider has `id`, `version`, a validated protocol `ChannelManifest`, and `create({ config })`

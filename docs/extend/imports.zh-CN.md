@@ -31,11 +31,13 @@
 | 通过 kind token 使用 Host 服务 | 下表中的所属合同包 | 从 `@agnes/extension-api` 导入类型 `BindableKind`、`LoopServiceReader` | 专用合同。使用实际提供的服务端口；导入 token 不会安装、选择或授权 provider。 |
 | 测试工具、Skills、Loop 和适配器 | `@agnes/host/author-testkit` | `createPluginTestHost`、`driveLoop`、`scriptedModel`、`runModelAdapter` | 作者面，仅测试文件。自动提供 Host 注册桥；轻量合同测试可显式提供服务替身。 |
 | 测试会话、代际绑定、模型回放或 HTTP/SSE 故障 | `@agnes/host/author-testkit` | `createAuthorTestkit`、`recordModelFixture`、`replayModelFixture`、`startModelFaultServer`、`ScriptedProvider`、`fakeModel`、`fakeRequest` | 作者面，仅测试文件；[测试指南](testing.zh-CN.md)解释 fixture 的边界与清理。 |
-| 检查专用 provider 生命周期合同 | `@agnes/extension-api/testkit` | `runProviderConformance`、`loopConformance`、`modelAdapterConformance`、`compactionConformance`、`toolRuntimeConformance`、`toolPolicyConformance`、`persistenceConformance`、`sandboxConformance`、`childAgentConformance`、`memoryParagraphConformance` | 专用合同。需要真实 Host 注册/会话 probe，不是第二套 starter testkit。可选 Vitest 持久化 suites 位于 `@agnes/extension-api/testkit/persistence-contract`。 |
+| 检查专用 provider 生命周期合同 | `@agnes/extension-api/testkit` | `runProviderConformance`、`loopConformance`、`modelAdapterConformance`、`compactionConformance`、`toolRuntimeConformance`、`toolPolicyConformance`、`persistenceConformance`、`sandboxConformance`、`childAgentConformance`、`memoryParagraphConformance`、`channelConformance` | 专用合同。需要真实 Host 注册/会话 probe，不是第二套 starter testkit。可选 Vitest 持久化 suites 位于 `@agnes/extension-api/testkit/persistence-contract`。 |
 
 profile 页面从 `react` 导入 React，通过 `ctx.profile.services.query/effect/readOperation` 调用已声明的后端服务，参见[浏览器作者参考](../reference/plugin-author-api.zh-CN.md)和可运行的[面板模板](../../templates/tool-with-panel/)。Node DOM 测试从 `@agnes/web-client/testkit` 导入 `createClientPanelTestHost`，仅替换 `profileCaller` 参数。`createPluginTestHost` 支持隔离的 `storeDir` 验证重建后的持久化，`invokeProfileService` 验证已注册 handler 的合同；原生准入和审批不在此轻量 fixture 范围内。
 
 `await getModelCatalogueFacts(api, baseUrl, { byId: true })` 返回独立的只读模型事实快照，仅含 `input`、`contextWindow`、`maxTokens`。它仅读取 Core 已安装目录，不联网、不读取凭据或用户配置。精确匹配 API 与地址时优先使用该目录；否则按完全相同的模型 ID 取输入类型交集及容量最小值。`byId` 默认 `true`，设为 `false` 时只允许精确地址匹配；未知 ID 不补值、不猜别名，也不推断 `reasoning` 或思考档位。插件须与实际授权的模型列表取交集，不能据此增加可用模型。
+
+Extension API 5.29.0 至 5.32.0 通过 `@agnes/extension-api`（以及 `@agnes/plugin-runtime` 再导出）新增了 `ExtensionContext.info.stateDir`（插件在当前 profile 下的私有持久化目录，跨版本保持不变）、`SessionRef.principal`（Host 解析的可选会话所有者），以及转出的 `NavigationCardPayload` 与 `NavigationCardTarget` 类型。
 
 ## Kind token
 
@@ -44,9 +46,9 @@ IM 适配器作者使用 `@agnes/plugin-runtime/channel-contract` 和底座持�
 
 kind 是用 `defineKind` 创建的同一种 token，自己声明支持 `ctx.providers.register`、`ctx.providers.bindOwn` 还是两者都支持（带 `bind` 选项即可绑定）。`ctx.providers.register(kind, provider)` 与 `ctx.providers.bindOwn(kind)` 接受同一种 token 类型，Host 会拒绝 kind 未声明的操作。
 
-Host 安装的 provider kind 由 `@agnes/extension-api` 导出（`@agnes/plugin-runtime` 同样再导出）：`loopKind`、`modelAdapterKind`、`compactionKind`、`persistenceKind`、`sandboxKind`、`toolRuntimeKind`、`toolPolicyKind`、`childAgentKind`、`referenceResolverKind`、`memoryKind`、`systemPromptKind`、`webhookTriggerKind`、`channelKind`；七个 seam kind（`approvalKind`、`principalsKind`、`billingKind`、`checkpointKind`、`artifactsKind`、`verifierKind`、`repairKind`）来自 `@agnes/extension-api/seams`。
+Host 安装的 provider kind 由 `@agnes/extension-api` 导出（`@agnes/plugin-runtime` 同样再导出）：`loopKind`、`modelAdapterKind`、`compactionKind`、`persistenceKind`、`sandboxKind`、`toolRuntimeKind`、`toolPolicyKind`、`childAgentKind`、`referenceResolverKind`、`memoryKind`、`systemPromptKind`、`webhookTriggerKind`、`channelKind`、`schedulingKind`、`workspaceStateKind`；七个 seam kind（`approvalKind`、`principalsKind`、`billingKind`、`checkpointKind`、`artifactsKind`、`verifierKind`、`repairKind`）来自 `@agnes/extension-api/seams`。
 
-Host 提供的公开作者命名空间共有以下六个可绑定 kind。请从准确的所属路径导入，以保留重载时的 token 身份；不要复制 token 或用 `defineKind` 重建它。
+Host 提供的公开作者命名空间共有以下八个可绑定 kind。请从准确的所属路径导入，以保留重载时的 token 身份；不要复制 token 或用 `defineKind` 重建它。
 
 | 服务 | 导入包 | 导出 token | 合同源码 |
 | --- | --- | --- | --- |
@@ -56,6 +58,8 @@ Host 提供的公开作者命名空间共有以下六个可绑定 kind。请从�
 | Git worktree | `@agnes/git-worktree-contract` | `gitWorktreeKind` | [index](../../packages/git-worktree-contract/src/index.ts) |
 | 延迟工具队列 | `@agnes/plugin-runtime/deferred-contract` | `deferredQueueKind` | [contract](../../packages/plugin-runtime/src/deferred-contract.ts) |
 | 延迟调用 producer | `@agnes/plugin-runtime/deferred-contract` | `deferredProducerKind` | [contract](../../packages/plugin-runtime/src/deferred-contract.ts) |
+| 定时调度 | `@agnes/extension-api` | `schedulingKind` | [scheduling](../../packages/extension-api/src/scheduling.ts) |
+| 工作区状态 | `@agnes/extension-api` | `workspaceStateKind` | [workspace-state](../../packages/extension-api/src/workspace-state.ts) |
 
 当提供了该端口时，`ctx.providers.bindOwn(kind)` 绑定已准入 owner 的实例。Loop 使用可选的 `LoopContext.services.get(kind)` reader，并必须处理服务缺失。普通插件通过 `ctx.providers.register(kind, provider)` 注册，通过 `ctx.providers.bindOwn(kind)` 绑定；两者都受 Host 准入、owner 和来源包校验约束。部分 token 属于 Host 自有服务；出现在公共命名空间不代表任意插件均可调用其所有实例。
 

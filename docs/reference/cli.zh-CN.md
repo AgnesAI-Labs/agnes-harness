@@ -13,8 +13,12 @@
 | 语法 | 用途/注意 |
 | --- | --- |
 | `agh run --bundle ID_OR_PATH --input FILE_OR_DASH --json [--batch]` | 新会话无界面运行和版本化 JSONL，见[指南](../guide/headless.zh-CN.md) |
+| `agh batch start\|status\|follow\|results\|resume\|cancel\|list\|export ...` | 启动与管理多条目后台批处理（`agh batch --help` 列出 `--prompt`、`--budget`、`--item-budget`、`--schema`、`--concurrency`、`--item-timeout`、`--max-edge`、`--out` 和 `--operation`） |
 | `agh [prompt]` | TTY 为 TUI；非 TTY 为 print |
+| `agh [--worktree[=<name>]] [--add-dir <dir>]...` | 仅用于新建非 ACP 会话（无子命令）。`--worktree` 在独立 git worktree 中启动会话（`--worktree=名称` 指定名称；与 `--connect` 或 `AGNES_CONNECT` 同用会被拒绝）。`--add-dir` 可重复传入最多 8 个额外目录（使用 `--connect` 或 `AGNES_CONNECT` 时须传绝对路径） |
+| `agh [--tools <a,b>] [--disallowed-tools <c,d>]` | 将新建或恢复的非 ACP 会话限制在（或排除）最多 128 个逗号分隔的精确工具名（仅限字母、数字和下划线，不支持通配符）。每个标志最多出现一次；会话只能收窄工具范围 |
 | `agh -p [prompt]` / `agh -p --prompt TEXT` | 一次性任务，读取管道输入；除非用 `--continue`、`--resume ID` 或 `--session ID` 选择已有会话，每次运行都新建会话。`--prompt` 原样读取下一个参数，提示词可以以短横线开头；以短横线开头、且在任何 `=` 之前含空格的参数也按提示词读取 |
+| `agh -p [--max-budget <credits>] [--max-turns <1-1000>] [--timeout <seconds>] [--output-file <file>] [--keep-background-jobs]` | 打印模式上限与生命周期参数（`-p` 或 `--mode text\|json\|stream-json`）。`--max-budget` 限制额度，`--max-turns` 限制步数（1 到 1000），`--timeout` 限制墙钟时长（最高 `86400` 秒），`--output-file` 将最终输出写入文件。`--keep-background-jobs` 在退出后保留后台作业，仅支持连接 daemon 的打印会话（与 `--standalone` 或 `--ephemeral` 互斥） |
 | `agh -p --output-schema FILE` | 要求最终回复是一个符合 `FILE` 里 JSON Schema（2020-12，最大 64 KiB）的 JSON 值并加以校验；不符合时退出码 6，文件不可用时退出码 2 |
 | `agh --mode text\|json\|stream-json` | 自动 print（`stream-json`：每个事件一行，最后是结果行）；ACP 为单独模式 |
 | `agh --model main=ROUTE/MODEL` | 显式槽位与运行目录中的路由/模型 |
@@ -63,27 +67,32 @@
 | 语法 | 用途 |
 | --- | --- |
 | `agh config` | 模型/账号配置交互 |
+| `agh config dump [--profile NAME] [--preset NAME]` | 以 JSON 输出已解析的本地组合与预设配置（仅限本地 profile，与 `--connect` 互斥） |
 | `agh daemon start\|status\|stop` | 显式后台生命周期 |
-| `agh serve [--home DIR] [--profile NAME] [--cwd DIR] [--port N]` | 本地 Web |
+| `agh serve\|web\|start [--home DIR] [--profile NAME] [--cwd DIR] [--data-dir DIR] [--port N]` | 本地 Web 服务（`web` 与 `start` 为 `serve` 别名） |
+| `agh home info [--json]` | 只读检查版本化 home 布局（由 `AGH_HOME` 指定） |
+| `agh runtime reconcile <resource> --extension <row-id> [--operation <id>] [--answer allow\|reject]` | 协调运行时资源扩展行（同时接受 `--profile` 和 `--json`） |
 | `agh profile list` / `inspect NAME --resolved` / `trust DEPLOY_DIR` | 配置检查与部署信任 |
 | `agh doctor [platform\|network\|provider\|storage\|credentials\|profile\|extensions\|daemon\|binary\|code-runtime] --json` | 诊断 |
 | `agh doctor credentials --json` | 只读检查目标、权限模式与安全状态；不读取凭据内容、不修改权限 |
 | `agh doctor provider --probe` | 明确发起最小推理，可能计费 |
 | `agh doctor subagents [--repair] --json` | 子 agent 检查；repair 会修改状态 |
+| `agh doctor windows-acl [confirm-replaced] --cwd <root> [--json] [--repair]` | 检查 AGH 在工作区上的 Windows ACL 授权（`--repair` 移除授权；`confirm-replaced` 信任已被替换的工作区目录） |
 | `agh consent DISABLED\|LOCAL\|ANON\|FULL` | 保存遥测同意档位；不等于已验证所有外部采集 |
 | `agh completion bash\|zsh\|fish` | 把 shell 补全脚本打印到 stdout（见 [CLI 指南](../guide/cli.zh-CN.md#shell-补全)）；隐藏命令 `agh __complete sessions [前缀]` 是它的辅助，从不启动 daemon |
+| `agh stats cache [--session KEY] [--since ISO] [--json]` | 提示词缓存统计 |
 | `agh stats deviation --json` | 偏差统计 |
 | `agh conformance gateway --json` | 网关一致性检查入口 |
 
-`daemon/mcp/resources/skills/serve` 将剩余参数交给各自解析器，不可任意混用普通运行参数。`--data-dir` 在普通 parser 中只对 `computer-use rescue` 开放，不作为一般 daemon 选择捷径。
+转发子命令（`daemon`、`mcp`、`resources`、`skills`、`serve`、`web`、`start`、`app`、`home`、`app-server`、`run`、`batch`、`runtime`、`plugin`、`ext`）将剩余参数交给各自解析器，不可任意混用普通运行参数。在普通解析器中，`--data-dir` 只对 `computer-use rescue` 开放；`serve`/`web`/`start` 在各自解析器中接受 `--data-dir`，`daemon` 在其解析器中接受 `--home`、`--profile`、`--workspace` 和 `--data-dir`。
 
 ## 包、资源与 Computer Use
 
 包：`package status|list|catalog|inspect|add|trust|enable|disable|rollback|remove|operation|cancel|source-policy`（最后一个显示允许的包来源）；`install SOURCE` 是 add 别名；`packages pins inspect|release` 管理保留引用。更新走 Web、TUI `/package update ID SOURCE INTEGRITY` 或 SDK；TUI update 直接提交所指定摘要，先 inspect，不声称它有额外 preview/confirm 向导。
 
-资源：`resources list|get|operation|cancel|enable|disable`；`skills refresh|trust`；`mcp list|get|add|update|remove|test|trust|enable|disable|status|reconnect|tools|login|logout`（`mcp login|logout <id>` 用 OAuth 登录或登出 HTTP 服务）。变更操作通常要求 expected revision 与交互确认，详见[Skills](../guide/skills.zh-CN.md)、[MCP](../guide/mcp.zh-CN.md)。
+资源：`resources list|get|operation|cancel|enable|disable`；`skills list|refresh|trust`（`skills list [--workspace-id <id>] [--cursor <cursor>]`）；`mcp list|get|add|update|remove|test|trust|enable|disable|status|reconnect|tools|login|logout`（`mcp add [<id>] --preset playwright [--sandbox-workspace <absolute-path>] [--yes]` 添加 Playwright 连接模板，`mcp login|logout <id>` 用 OAuth 登录或登出 HTTP 服务）。变更操作通常要求 expected revision 与交互确认，详见[Skills](../guide/skills.zh-CN.md)、[MCP](../guide/mcp.zh-CN.md)。
 
-当前源码包含的 Skills 永久删除/优先级动作使用 Web 或 Node SDK；shell/TUI 的 Skills 语法仍是 refresh/trust 等既有命令，不能执行猜测的 `skills remove` 或 `skills priority`。见[Skills 指南](../guide/skills.zh-CN.md)。
+当前源码包含的 Skills 永久删除/优先级动作使用 Web 或 Node SDK；shell/TUI 的 Skills 语法仍是 `list`/`refresh`/`trust` 等既有命令，不能执行猜测的 `skills remove` 或 `skills priority`。见[Skills 指南](../guide/skills.zh-CN.md)。
 
 Computer Use：`status`、`install [--upgrade]`、`restart`、`operation [ID]`、`cancel ID`、`permissions status|grant`、`rescue status|install|repair`。诊断用 `doctor computer-use [--include CHECK] [--skip CHECK] --json`。有写入/安装/权限副作用的命令不能当作普通只读 doctor 自动运行。
 
@@ -99,7 +108,9 @@ Computer Use：`status`、`install [--upgrade]`、`restart`、`operation [ID]`�
 | --- | --- |
 | `agh --new -p PROMPT` | 与 `agh -p PROMPT` 相同：每次打印运行本来就新建会话；仍接受 `--new`，但不改变行为 |
 | `agh tools [--session KEY] [--json]` | 查看准入工具及能力来源 |
-| `agh plugins add SOURCE [--yes]` / `pack FOLDER [OUTPUT]` | 审阅后获取；不执行代码地打包分发 |
+| `agh plugin test [folder] [-- <test-runner args>]` | 在隔离 home 中运行插件作者测试，不继承模型密钥且不启动后台 |
+| `agh plugins add SOURCE [--yes]` / `pack FOLDER [OUTPUT]` / `trust\|enable <id> [--yes]` | 审阅后获取；不执行代码地打包分发；信任或启用已安装插件 |
+| `agh plugins skill-import prepare <source> [subdirectory]` / `commit <proposalId> <digest>` / `status\|cancel <proposalId>` | 准备、提交、查询或取消 Skill 导入提案 |
 | `agh dev FOLDER` / `plugins reload [ID]` | 授权本地开发 / 向新会话发布修改后的本地代码 |
 | `agh plugins candidates list\|show\|approve\|reject` | 读取与审阅 Agent 候选；批准/拒绝绑定候选与审阅摘要 |
 | `agh plugins config get ID [--json]` | 显示插件配置行：当前值、schema 摘要和是否有效。secret 与凭据字段显示为 `[redacted]`，`--json` 也一样 |
@@ -109,7 +120,7 @@ Computer Use：`status`、`install [--upgrade]`、`restart`、`operation [ID]`�
 | `agh plugins provenance ID [--json]` | 读取安装来源及信任证据 |
 | `agh plugins publication-status [--json]` | 查看每个容器的发布收敛结果 |
 | `agh plugins grants [list [PACKAGE]]` / `grants grant\|revoke PACKAGE WORKSPACE [--json]` | 列出/授权/撤销插件[托管会话](../extend/managed-sessions.zh-CN.md#授权工作区)可以使用的已登记工作区；只有主人能改，插件不能 |
-| `agh sessions migrate KEY [--json]` | 显式迁移已关闭且兼容的会话，拒绝打开中的会话 |
+| `agh sessions migrate KEY [--json] [<pinned seam kind>...]` | 显式迁移已关闭且兼容的会话；可选 seam 种类用于替换已固定的 seam 实现；拒绝打开中的会话 |
 | `agh app show [--json]` / `app preview 插件#应用` | 显示当前应用与候选/采纳前的同意预览 |
 | `agh app adopt 插件#应用 [--yes]` | 采纳应用；不带 `--yes` 只打印预览，不发请求 |
 | `agh app clear [--profile NAME] [--json]` | 在插件启动前清除当前应用及全部界面角色选择，复用配置 CAS |
@@ -122,6 +133,6 @@ Computer Use：`status`、`install [--upgrade]`、`restart`、`operation [ID]`�
 
 `node agnes.mjs --agent '@acme/kit#review' -p '检查这个工作区'` 通过后端解析该 Bundle 自己声明的 `launch`，选择精确的 Loop、会话 Bundle 和必填 preset。`--agent` 不能与 `--loop`、`--preset`、`--bundle`、`--permission` 或恢复选项组合。只有 Loop 的插件仍可使用 `--loop id@version`。
 
-新建会话时可重复传入 `--bundle 包名#ID`，每个会话 Bundle 指定一次。`--preset fusion-x` 自动包含 `@agnes/fusion-x#fusion-x`。恢复会话时沿用已锁定的组合。该会话选项不同于 `agh run --bundle ID_OR_PATH`，后者选择无界面运行环境。
+新建会话时可重复传入 `--bundle 包名#ID`，每个会话 Bundle 指定一次。`--preset fusion-x` 自动包含 `@agnes/fusion-x#fusion-x`；传入 `--bundle @agnes/fusion-x#fusion-x` 会自动选择 `--preset fusion-x`，并拒绝其他 `--preset`。`--preset fusion-x` 拒绝与 `--model` 同用。恢复会话时沿用已锁定的组合。该会话选项不同于 `agh run --bundle ID_OR_PATH`，后者选择无界面运行环境。
 
 目标必须已信任、已启用且可启动；引用、依赖或严格模型/权限准入失败会拒绝创建，不会退回普通会话。草稿提示词不会自动发送。

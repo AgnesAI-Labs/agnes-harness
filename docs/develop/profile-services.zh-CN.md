@@ -6,12 +6,6 @@
 
 Profile 服务不依赖聊天会话。后端服务声明 `scope: 'profile'`，所属客户端模块的 `services` 列表声明准确服务名。既有服务默认属于 session，原来的调用接口仍必须传入 `sessionId`。
 
-Profile 客户端可通过 `ctx.sessionStreams.open(name, input, options)` 绑定当前就绪会话的画面。切换会话会取消待建立和已建立的流。Session 流声明 `readService`，指向本插件检查资源归属的 session 查询，并将流名和服务名加入客户端白名单；网关先按已认证的会话权限调用该查询。客户端不能借此访问任意会话。
-
-使用 `ctx.agnes.services.effect(name, input, { operationId })` 调用 session effect。连接失败、结果不明时，沿用原编号和完全相同的参数核对；原生授权、审批、记录和拒绝规则保持有效，必须存在当前就绪会话和准确服务白名单。
-
-Session effect 声明 `controlLeaseMs` 后，可声明不短于租约且最多 300,000 毫秒的 `controlSessionMs`。处理器通过 `context.controlGrant` 获得本次授权；只有处理器、输出校验和审计成功后，原生临时权限才可使用。可信网关通过 `Host.authorizeServiceControl` 续发短租约，绑定原请求、完整操作者、来源、参数、会话和后端登记版本，不能超过原控制时限。重启、撤销、过期后必须重新授权；恢复历史回执不会恢复控制权限。
-
 ```ts
 ctx.services.register({
   name: 'reports.publish', scope: 'profile', kind: 'effect',
@@ -54,6 +48,14 @@ Profile 上下文没有 session、workspace、子任务取消、进程或任意 
 经审核的 effect 可以声明 `priority: 'urgent'`，使用独立、有界的执行队列，但审批要求不变。建立临时控制的 effect 可声明 1–30,000 毫秒的 `controlLeaseMs`；Host 将绑定主体的 grant 和过期时间与 dispatch 原子记录，并通过 `context.admission.controlGrant` 提供给 handler。可信 stream 网关使用该操作授权控制前，必须携带已认证来源凭据调用 `Host.profileServices.authorizeControl`。资源限制、释放、过期处理和安全停止仍由插件负责。
 
 查询会话所属记录时，可通过 `query(name, input, { sessionReads: [sessionId] })` 请求读取范围。已认证入口逐项复用现有持久 session-owner gate 校验；这些 id 是访问请求，不是授权证明。handler 在使用此类过滤条件前必须调用 `context.sessionAccess.requireRead(sessionId)`，缺失、越权或未请求的 id 都会被拒绝。最多准入 16 个 id，且只适用于 query，不打开会话或提供会话修改接口。Node `callScoped` 使用同名 `sessionReads` 请求；可信 embedding 必须从其已认证的所有权检查取得范围。
+
+## 会话展示与控制
+
+Profile 客户端可通过 `ctx.sessionStreams.open(name, input, options)` 绑定当前就绪会话的画面。切换会话会取消待建立和已建立的流。Session 流声明 `readService`，指向本插件检查资源归属的 session 查询，并将流名和服务名加入客户端白名单；网关先按已认证的会话权限调用该查询。客户端不能借此访问任意会话。
+
+使用 `ctx.agnes.services.effect(name, input, { operationId })` 调用 session effect。连接失败、结果不明时，沿用原编号和完全相同的参数核对；原生授权、审批、记录和拒绝规则保持有效，必须存在当前就绪会话和准确服务白名单。
+
+Session effect 声明 `controlLeaseMs` 后，可声明不短于租约且最多 300,000 毫秒的 `controlSessionMs`。处理器通过 `context.controlGrant` 获得本次授权；只有处理器、输出校验和审计成功后，原生临时权限才可使用。可信网关通过 `Host.authorizeServiceControl` 续发短租约，绑定原请求、完整操作者、来源、参数、会话和后端登记版本，不能超过原控制时限。重启、撤销、过期后必须重新授权；恢复历史回执不会恢复控制权限。
 
 ## Owner 状态和通知
 

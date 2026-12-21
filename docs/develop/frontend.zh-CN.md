@@ -7,7 +7,7 @@
 
 使用 [client-panel/v1](../../examples/packages/client-panel/v1/package.json) 示例学习声明和实现浏览器贡献。测试载入示例后，它会在 `workbench.panel` 位置显示版本文字。这与在 Host 中通过 `ctx.slots` 注册槽位是两条不同的路径。
 
-官方工作台只会载入两类原生 JavaScript 和 CSS：当前 AGH 版本随包发布并验证过的客户端，以及通过[应用采用或呈现角色选择](../extend/applications.zh-CN.md)单独批准的确切客户端。随包发布的导航、对话及输入框、目标、交互和交付物客户端无需另行批准。安装、信任并启用第三方插件不会批准其原生界面。工具、后端服务、配置和可读的会话历史仍遵循各自原有的权限。Intelligent UI 渲染器继续在隔离的 iframe 中运行。
+官方工作台只会通过三类路径载入原生 JavaScript 和 CSS：当前 AGH 版本随包发布并验证过的客户端、通过[应用采用或呈现角色选择](../extend/applications.zh-CN.md)单独批准的确切客户端，以及经批准的追加界面（`supportsAdditiveUi: true`、`_agnes/v1/additiveUi.*`、`documentAdmission.kind === 'approved-additive'`），用于在官方工作台或已采用应用旁加载经审查的追加侧栏页面与右侧按需工作台面板。随包发布的导航、对话及输入框、目标、交互和交付物客户端无需另行批准。安装、信任并启用第三方插件不会批准其原生界面。工具、后端服务、配置和可读的会话历史仍遵循各自原有的权限。Intelligent UI 渲染器继续在隔离的 iframe 中运行。
 
 ## 声明由宿主渲染的插件入口
 

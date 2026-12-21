@@ -8,7 +8,7 @@ English | [简体中文](web.zh-CN.md)
 
 The Web workbench brings tasks, history, and administration into one local interface. Configure a model using the [quickstart](quickstart.md), then use this guide to understand task state, everyday management, and connections.
 
-The [built-in browser](browser.md) plugin adds a switchable live Browser panel for web tasks and local-project testing. AGH and the panel operate the same backend page, with session isolation and explicit human takeover.
+The [built-in browser](browser.md) plugin adds a switchable live Browser panel for web tasks and local-project testing. AGH and the panel operate the same backend page, with session isolation and explicit human takeover. Cloud sessions hide the Browser workbench tab and composer voice controls; see the [cloud workbench integration preview](remote-frontend.md).
 
 <a id="启动与连接"></a>
 
@@ -83,7 +83,7 @@ The sidebar groups **Plugins**, **Agents**, and **Scheduled tasks** above the ad
 
 Both uploads are off by default when the daemon detects CI, Vitest, or a container. For an intentional telemetry test in one of these environments, set `AGH_TELEMETRY_DISABLED=0` or `AGH_TELEMETRY_DISABLED=false` on the daemon. `DO_NOT_TRACK=1` always disables both uploads.
 
-In **Settings → Application → Advanced interface choices**, preview and choose individual navigation,
+In **Settings → Interface & apps → Advanced interface choices**, preview and choose individual navigation,
 conversation, composer, goal, interaction or deliverables implementations from trusted enabled plugins.
 Rows show **Default / Application / Your choice**. **Restore default** removes just one role override.
 Unavailable choices remain unresolved and fall back to the application or host. `/?admin` and
@@ -100,6 +100,8 @@ Resource updates discovered during startup are prepared while the worker is idle
 
 A failed turn shows a localized explanation and any safe HTTP status/request ID. Transient failures offer **Retry**; rejected credentials or missing models offer account/model settings instead. Retry submits that turn's original user content through the normal send path, without replacing the current draft. It is unavailable while offline, opening, stopping or already running. Context, workspace, budget and step-limit failures require the indicated correction. Expand **Technical details** to copy the recorded code, reason, message and turn/session identifiers.
 
+Completed turns can also display navigation cards below the reply to open approved additive sidebar pages. AGH provides a built-in `detail-card` layout and supports package-verified read-only custom Intelligent UI navigation cards.
+
 Type `/` at the start of an empty draft to see the commands available in the composer. Use ↑ or ↓ to select a command, Tab or Enter to complete it, or Esc to close the menu. `/plan` asks for a plan before changing files. `/goal` sets or manages a long-running goal when the goal plugin is active in an open session. `/refine` reviews an open top-level conversation for lessons. After completing `/refine`, send it as is or add a focus or a save option.
 
 ### Ask a side question
@@ -110,13 +112,13 @@ The answer appears above the composer. Close the card or switch sessions to disc
 
 ### Continue a conversation in WeChat
 
-Install and enable a WeChat channel plugin that supports QR session binding. Go to **Plugins → Channels → WeChat** and select **Bind WeChat**. Approve the request in AGH, then scan the QR code with your phone and confirm in WeChat. When binding finishes, select **Enter conversation** on the bot's card to open its new conversation. The first message you send in WeChat appears in that conversation, even if you have yet to open it in AGH.
+Install and enable a WeChat channel plugin that supports QR session binding. Go to **Plugins → Messaging channels → WeChat** and select **Bind WeChat**. Approve the request in AGH, then scan the QR code with your phone and confirm in WeChat. When binding finishes, select **Enter conversation** on the bot's card to open its new conversation. The first message you send in WeChat appears in that conversation, even if you have yet to open it in AGH.
 
 Installing any IM channel plugin reveals **Channel chats** below **Chats** in the sidebar. Bot conversations use the same managed Chats workspace. Their channel logo appears beside the sidebar title and in the conversation header.
 
 If authorization expires, select **Reauthorize** on the bot's connection. Scan as the original user to restore the same bot's connection to its existing conversation. If you unlink the bot and bind it again, AGH creates a fresh conversation. The original conversation remains in history.
 
-Use **Plugins → Channels** to bind and manage robots. Select **Unbind bot** to stop forwarding and keep the conversation in history. A plugin must support verified QR bot binding to add a new robot from the workbench.
+Use **Plugins → Messaging channels** to bind and manage robots. Select **Unbind bot** to stop forwarding and keep the conversation in history. A plugin must support verified QR bot binding to add a new robot from the workbench.
 
 New Feishu and Lark bindings open their new conversations when the binding completes. The bot card's **Enter conversation** link is also available, including when you leave the binding dialog before it finishes.
 
@@ -154,6 +156,8 @@ The composer, model settings, scheduled tasks and RSI use the same model list co
 
 Open the model picker beside the composer. Models are grouped by account, with each model's capacity on the right. As you scroll through multiple accounts, the current account stays at the top of the list. The number beside it shows how many models in that account match your search. The “This session” rows show the current reasoning level, context window and auxiliary models. Open a row to edit it inside the same popover; Enter or Right opens it, Escape or Left returns, and Escape from the main panel closes it. Reasoning choices come from the current model. For context, choose automatic sizing, a capacity-valid preset or Custom. The custom field has a fixed K unit: `100` means 100,000 tokens. Clear it to restore automatic sizing. A choice applies immediately and closes the menu; a typed budget is committed on Enter or when leaving the field. Validation enforces the model's capacity. Settings apply to later requests and survive reopening.
 
+When `@agnes/fusion-x` is enabled, the composer model picker includes a **Fusion** option for dual-model orchestration. Selecting **Fusion** opens separate **Planner** and **Worker** selectors (Auto or manual) with stepped **Thinking** sliders for each role. Once a session starts with a `lockPreset: true` bundle such as `fusion-x`, the composer replaces the interactive model picker with a read-only locked indicator showing the locked Planner and Worker pair.
+
 Auxiliary model selects apply immediately to the current session, with a confirmation toast. “Follow defaults” names the actual default model; the Settings link opens Models & accounts → Auxiliary models. Defaults apply to new sessions; existing sessions keep their saved choices.
 
 With no saved language choice, the interface follows the browser’s preferred language when supported (English or Simplified Chinese), otherwise English. A saved choice in Settings → General → Language takes precedence. Switching language also retranslates existing platform error and recovery notices; recorded tool output keeps its original text. Automatic titles use the language the model identifies in your first message: sending “Hi” produces an English title even in the Chinese interface. If the language is unclear, including mixed languages without a clear primary language or input consisting only of code, identifiers, numbers, or emoji, the model uses the interface language captured when that message was submitted. These language rules are prompt instructions; output is checked for format, without replacing its language or making another model request. Switching the interface language does not translate existing titles or overwrite manual names.
@@ -170,7 +174,7 @@ On narrow screens, select timeline events from the record list. The chart remain
 
 <a id="日常管理"></a>
 
-For [voice input, voice conversation and read-aloud](voice.md), open **Settings → General → Voice** and add a voice model under **Voice models**. Speech uses that account’s provider; the conversation still uses its selected chat model.
+For [voice input, voice conversation and read-aloud](voice.md), open **Settings → General → Voice** and add a voice model under **Voice models**. Speech uses that account’s provider; the conversation still uses its selected chat model. Composer voice controls are hidden in cloud sessions; see the [cloud workbench integration preview](remote-frontend.md).
 
 [Task experience](refinement.md) is off by default. Save the company service key, confirm the review model and turn on learning on the sidebar’s **RSI** page, and it applies to the sessions opened from then on. In such a session, `/refine [focus]` in the message box asks for a background review of the session, and each review gets a status line in the conversation. Expand an applied review to see the changed entries or **Withdraw** the review. Next to a memory, prompt or skill entry, choose **Save to workspace**. Memory and prompt entries also offer **Save to user memory**. Use `/refine --workspace [focus]` or `/refine --user [focus]` to request the corresponding saves when starting the review. Each save gets its own line. Saves that wait for approval appear in **Needs attention** under **Task experience**, saved paragraphs are managed in **Settings → General → Personalization → Memory → Memory files**, and saved skills under **Saved skills** on the **RSI** page.
 
@@ -279,7 +283,7 @@ A saved web-search service can be ready without being the default. The search se
 
 ## Reply suggestions
 
-The built-in **Reply suggestions** plugin is enabled by default. Toggle it in **Plugins → Built-in** using the normal plugin controls. After a successful live reply, it uses the configured **Auxiliary model (fast)** to suggest one short next question as grey text inside the empty composer. Press **Tab** to fill it and edit before sending; typing hides it, **Escape** dismisses it for that turn, and empty **Enter** never sends it. Suggestions disappear on a new turn, session switch or reload. They are never added to the transcript or model context. Without an auxiliary model, or if generation fails or exceeds five seconds, no suggestion appears. Auxiliary usage is accounted for normally. Brand-new sessions retain the catalog task hints.
+The built-in **Reply suggestions** plugin is enabled by default. Toggle it in **Plugins → Installed** (which also hosts built-in capabilities) using the normal plugin controls. After a successful live reply, it uses the configured **Auxiliary model (fast)** to suggest one short next question as grey text inside the empty composer. Press **Tab** to fill it and edit before sending; typing hides it, **Escape** dismisses it for that turn, and empty **Enter** never sends it. Suggestions disappear on a new turn, session switch or reload. They are never added to the transcript or model context. Without an auxiliary model, or if generation fails or exceeds five seconds, no suggestion appears. Auxiliary usage is accounted for normally. Brand-new sessions retain the catalog task hints.
 
 ## Side-review heads-up
 
