@@ -2341,6 +2341,163 @@ describe('dynamic channels tab visibility and recovery', () => {
   })
 })
 
+it('opens displayed pages from plugin detail for a sidebar-only additive plugin without application metadata', async () => {
+  const { PluginAdminApi } = await import('@agnes/web-admin/admin/plugins/api')
+  const { ADMIN_FEATURES } = await import('@agnes/web-admin/admin/plugins/types')
+  const { homeEntries, homeNavigation } = await import('@agnes/web-client')
+  const { PluginsPage } = await import('../src/pages/plugins-page.js')
+  const previousLanguage = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  const approval = {
+    approvalId: 'approval-sidebar-1',
+    approvedAt: '2026-12-14T00:00:00.000Z',
+    packageId: '@fixture/sidebar-only',
+    moduleClientId: 'sidebar-panel',
+    rowId: 'web:@fixture/sidebar-only:sidebar-panel',
+  }
+  const sidebarPlugin: PackageInstalledDescriptor = {
+    id: approval.packageId,
+    version: '1.0.0',
+    source: { type: 'file', ref: 'file:./sidebar-only.tgz' },
+    integrity: `sha256-${'a'.repeat(64)}`,
+    capabilityHash: 'b'.repeat(64),
+    trusted: true,
+    desired: 'enabled',
+    actual: 'running',
+    blockers: [],
+    contributions: [],
+    additiveUiEligible: true,
+    metadata: {
+      displayName: 'Sidebar Only Plugin',
+      summary: 'Adds a sidebar page without an application declaration.',
+      description: 'Sidebar only.',
+    },
+  }
+  const adminContext = {
+    profile: 'local-dev',
+    clientId: 'web-sidebar-test',
+    permissions: ['packages.read' as const, 'packages.activate' as const],
+    features: [ADMIN_FEATURES.additiveUi],
+    readOnly: false,
+  }
+  const runtimeState = new Map([
+    [
+      approval.rowId,
+      {
+        rowId: approval.rowId,
+        packageId: sidebarPlugin.id,
+        phase: 'active' as const,
+        revision: sidebarPlugin.integrity,
+      },
+    ],
+  ])
+  const disposeOwnPage = homeEntries.registerAdditive(
+    sidebarPlugin.id,
+    {
+      id: 'sidebar-page',
+      icon: 'puzzle',
+      titleKey: 'Sidebar page',
+      order: 10,
+      placement: 'primary',
+      component: () => null,
+    },
+    { approvedAt: approval.approvedAt, owner: approval.rowId, index: 0 },
+    () => {},
+  )
+  const disposeOtherPage = homeEntries.registerAdditive(
+    '@fixture/other-plugin',
+    {
+      id: 'other-page',
+      icon: 'puzzle',
+      titleKey: 'Other page',
+      order: 20,
+      placement: 'primary',
+      component: () => null,
+    },
+    { approvedAt: approval.approvedAt, owner: 'web:@fixture/other-plugin:other-panel', index: 0 },
+    () => {},
+  )
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+  vi.spyOn(PluginAdminApi, 'context').mockResolvedValue(adminContext)
+  vi.spyOn(PluginAdminApi, 'overview').mockResolvedValue({
+    context: adminContext,
+    inventory: { packages: [sidebarPlugin] },
+  })
+  vi.spyOn(PluginAdminApi.prototype, 'list').mockResolvedValue({ packages: [sidebarPlugin] } as never)
+  vi.spyOn(PluginAdminApi.prototype, 'treeList').mockResolvedValue({ nodes: [] } as never)
+  vi.spyOn(PluginAdminApi.prototype, 'surfaceLinks').mockResolvedValue({ surfaces: [] })
+  vi.spyOn(PluginAdminApi.prototype, 'runtime').mockRejectedValue(new Error('optional'))
+  vi.spyOn(PluginAdminApi.prototype, 'composition').mockRejectedValue(new Error('optional'))
+  vi.spyOn(PluginAdminApi.prototype, 'catalog').mockResolvedValue({ items: [], nextCursor: null })
+  vi.spyOn(PluginAdminApi.prototype, 'candidatesList').mockResolvedValue({ candidates: [] } as never)
+  vi.spyOn(PluginAdminApi.prototype, 'listAdditiveUiApprovals').mockResolvedValue({
+    approvals: [approval],
+  })
+  for (const id of ['plugin-detail', 'source-dialog', 'plugin-confirm']) {
+    const dialog = document.createElement('dialog')
+    dialog.id = id
+    document.body.append(dialog)
+  }
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () =>
+      root.render(
+        createElement(PluginsPage, {
+          context: {
+            t: (key: string) => key,
+            selection: { tab: 'plugins' },
+            data: {
+              call: async (method: string) =>
+                method === 'channels.availability' ? { providers: [], installedChannels: [] } : {},
+              sessionId: () => undefined,
+              openSettings() {},
+              startDraft() {},
+              plugins: {
+                runtime: {
+                  snapshot: () => runtimeState,
+                  subscribe: () => () => undefined,
+                  reconcileNow: async () => {},
+                  invalidate: async () => {},
+                },
+              },
+            },
+          },
+        }),
+      ),
+    )
+    await vi.waitFor(() =>
+      expect(host.querySelector(`[data-plugin-id="${sidebarPlugin.id}"]`)).not.toBeNull(),
+    )
+    const openDetailButton = [
+      ...host.querySelectorAll<HTMLButtonElement>(`[data-plugin-id="${sidebarPlugin.id}"] button`),
+    ].find((button) => button.textContent?.includes('Sidebar Only Plugin'))
+    if (!openDetailButton) throw new Error('Missing sidebar-only plugin detail trigger')
+    await act(async () => openDetailButton.click())
+    const openPageButton = () =>
+      [...document.querySelectorAll<HTMLButtonElement>('[data-testid="additive-ui-detail"] button')].find(
+        (button) => button.textContent === 'Open sidebar-page',
+      )
+    await vi.waitFor(() => expect(openPageButton()).toBeDefined())
+    expect(document.querySelector('[data-testid="additive-ui-detail"]')?.textContent).not.toContain(
+      'Open other-page',
+    )
+    await act(async () => openPageButton()?.click())
+    expect(homeNavigation.getSnapshot()).toEqual({
+      id: 'sidebar-page',
+      pageRef: `${sidebarPlugin.id}#sidebar-page`,
+    })
+  } finally {
+    await act(async () => root.unmount())
+    disposeOwnPage()
+    disposeOtherPage()
+    homeNavigation.close()
+    document.documentElement.lang = previousLanguage
+    fetcher.mockRestore()
+    vi.restoreAllMocks()
+  }
+})
+
 it('binds market wheel scroll motion even when the catalog transitions from loading/empty to populated rows', async () => {
   const scrollport = document.createElement('div')
   scrollport.id = 'home-page'

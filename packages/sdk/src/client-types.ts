@@ -77,6 +77,12 @@ export type CreateClientOptions = {
   transportFactories?: Partial<Record<TransportOption['kind'], (opt: TransportOption) => TransportFactory>>
 }
 
+export type InitializeResponseBody = {
+  protocolVersion: number
+  agentCapabilities?: Record<string, unknown>
+  _meta?: { agnes?: { agnesVersion?: string; platform?: string; features?: unknown } }
+}
+
 export type InitializeInfo = {
   agnesVersion: string
   /** Features advertised by the connected daemon, absent on older daemons. */

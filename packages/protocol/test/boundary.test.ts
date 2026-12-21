@@ -195,6 +195,8 @@ describe('protocol src boundary', () => {
         'isSessionDefaultsSnapshot',
         'parseLoopSelection',
         'parseLoopSpecifier',
+        'parseNavigationCardPayload',
+        'parseNavigationCardProjection',
         'pluginFailureHelp',
         'decodeAttachmentData',
         'decodeOriginalImage',
@@ -238,6 +240,7 @@ describe('protocol src boundary', () => {
         'validateSurfaceInstance',
         'validateSurfacePackageMetadata',
         'validateSurfaceServiceGrant',
+        'PACKAGE_ADDITIVE_UI_HEADER',
         'PACKAGE_ADMIN_METHODS',
         'PACKAGE_ADMIN_PERMISSIONS',
         'PACKAGE_DOCS_CONTEXT_HEADER',
@@ -328,6 +331,8 @@ describe('protocol src boundary', () => {
         'MAX_RUNTIME_TARGET_ARTIFACT_BASE64_LENGTH',
         'META_KEY',
         'METHODS',
+        'NAVIGATION_CARD_LIMITS',
+        'NAVIGATION_CARD_PAGE_ID_PATTERN',
         'OFFERED_OPTION_KINDS',
         'SESSION_FORMAT',
         'SLOT_NAMES',
@@ -386,6 +391,7 @@ describe('protocol src boundary', () => {
         'isWebClientModuleSlotName',
         'listMigrations',
         'normalize',
+        'projectAdditiveClientModuleRows',
         'projectClientModuleRows',
         'registerMigration', // was named register, which collided semantically with extension-api's four register*
         'rpcError',
@@ -541,6 +547,8 @@ describe('protocol src boundary', () => {
                 'Schedule',
                 'JobSpec',
                 'JobStatus',
+                'SessionNavigationCardsParams',
+                'SessionNavigationCardsResult',
                 // SessionSetModelParams.slot $refs model.json's SlotName rather than retyping its
                 // seven-value enum a second time; SlotName is already on the surface via model.ts.
                 'SlotName',
@@ -613,6 +621,7 @@ describe('Task20 generated type exports', () => {
     'jobs',
     'surface',
     'intelligent-ui',
+    'navigation-card',
     'package-admin',
     'resource-control',
   ])('%s owns every non-alias type on the root surface', (file) => {

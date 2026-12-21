@@ -1,0 +1,64 @@
+// generated from schema by tools/gen.ts — do not edit
+import { Type, type Static, type TImport, type TModule, type TProperties } from '@sinclair/typebox'
+
+export const JsonValue = Type.Recursive((This) => Type.Union([Type.Null(), Type.Boolean(), Type.Number(), Type.String(), Type.Array(This), Type.Record(Type.String(), This)]))
+export type JsonValue = Static<typeof JsonValue>
+
+export const NavigationCardSchema = Type.Module({
+  "NavigationCardTarget": Type.Object({ "label": Type.String({ minLength: 1, maxLength: 128 }), "pageId": Type.String({ pattern: "^[a-z][a-z0-9.-]{0,127}$" }), "selection": Type.Optional(JsonValue) }, { additionalProperties: false }),
+  "NavigationCardPayload": Type.Object({ "surface": Type.Ref('UiSurface'), "navigation": Type.Ref('NavigationCardTarget') }, { additionalProperties: false }),
+  "NavigationCardSource": Type.Union([Type.Object({ "kind": Type.Literal('tool'), "toolUseId": Type.String({ minLength: 1, maxLength: 256 }), "callSeq": Type.Integer({ minimum: 1 }) }, { additionalProperties: false }), Type.Object({ "kind": Type.Literal('wake'), "commandId": Type.String({ minLength: 1, maxLength: 256 }), "messageId": Type.String({ minLength: 1, maxLength: 256 }) }, { additionalProperties: false })]),
+  "SessionNavigationCard": Type.Object({ "seq": Type.Integer({ minimum: 1 }), "completedSeq": Type.Integer({ minimum: 1 }), "turnId": Type.String({ minLength: 1, maxLength: 256 }), "packageId": Type.String({ minLength: 1, maxLength: 256 }), "source": Type.Ref('NavigationCardSource'), "surface": Type.Ref('UiSurface'), "navigation": Type.Ref('NavigationCardTarget') }, { additionalProperties: false }),
+  "SessionNavigationCardsParams": Type.Object({ "sessionId": Type.String({ minLength: 1, maxLength: 512 }), "afterSeq": Type.Optional(Type.Integer({ minimum: 0 })), "limit": Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })) }, { additionalProperties: false }),
+  "SessionNavigationCardsResult": Type.Object({ "sessionId": Type.String({ minLength: 1, maxLength: 512 }), "upto": Type.Integer({ minimum: 0 }), "items": Type.Array(Type.Ref('SessionNavigationCard'), { maxItems: 100 }), "nextAfterSeq": Type.Optional(Type.Integer({ minimum: 0 })) }, { additionalProperties: false }),
+  "UiKey": Type.String({ minLength: 1, maxLength: 64, pattern: "^[A-Za-z][A-Za-z0-9_.-]{0,63}$" }),
+  "UiRevision": Type.Integer({ minimum: 1, maximum: 9007199254740991 }),
+  "UiJsonSchema": Type.Union([Type.Boolean(), Type.Record(Type.String(), JsonValue)]),
+  "UiPlacement": Type.Union([Type.Object({ "inline": Type.Literal(true), "workbench": Type.Boolean(), "preferred": Type.Optional(Type.Union([Type.Literal('inline'), Type.Literal('workbench')])) }, { additionalProperties: false }), Type.Object({ "inline": Type.Boolean(), "workbench": Type.Literal(true), "preferred": Type.Optional(Type.Union([Type.Literal('inline'), Type.Literal('workbench')])) }, { additionalProperties: false })]),
+  "UiColumn": Type.Object({ "key": Type.Ref('UiKey'), "label": Type.String({ minLength: 1, maxLength: 256 }), "format": Type.Optional(Type.Union([Type.Literal('text'), Type.Literal('number'), Type.Literal('currency'), Type.Literal('date'), Type.Literal('status')])) }, { additionalProperties: false }),
+  "UiChartSeries": Type.Object({ "key": Type.Ref('UiKey'), "label": Type.String({ minLength: 1, maxLength: 256 }) }, { additionalProperties: false }),
+  "UiCustomComponent": Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.String({ minLength: 5, maxLength: 256, pattern: "^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)+@[1-9][0-9]*$" }), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "dataKey": Type.Ref('UiKey'), "fallback": Type.String({ minLength: 1, maxLength: 4096 }), "actionIds": Type.Array(Type.Ref('UiKey'), { maxItems: 16, uniqueItems: true }) }, { additionalProperties: false }),
+  "UiComponent": Type.Union([Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('artifact-file'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "dataKey": Type.Ref('UiKey') }, { additionalProperties: false }), Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('form'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "dataKey": Type.Ref('UiKey'), "schema": Type.Ref('UiJsonSchema'), "actionIds": Type.Optional(Type.Array(Type.Ref('UiKey'), { minItems: 0, maxItems: 16 })) }, { additionalProperties: false }), Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('table'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "dataKey": Type.Ref('UiKey'), "rowKey": Type.Ref('UiKey'), "columns": Type.Array(Type.Ref('UiColumn'), { minItems: 1, maxItems: 32 }), "selection": Type.Union([Type.Literal('none'), Type.Literal('single'), Type.Literal('multiple')]), "rowActionIds": Type.Optional(Type.Array(Type.Ref('UiKey'), { minItems: 0, maxItems: 16 })) }, { additionalProperties: false }), Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('chart'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "dataKey": Type.Ref('UiKey'), "chartType": Type.Union([Type.Literal('bar'), Type.Literal('line'), Type.Literal('pie')]), "categoryKey": Type.Ref('UiKey'), "series": Type.Array(Type.Ref('UiChartSeries'), { minItems: 1, maxItems: 8 }) }, { additionalProperties: false }), Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('button-group'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "actionIds": Type.Array(Type.Ref('UiKey'), { minItems: 1, maxItems: 16 }) }, { additionalProperties: false }), Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('text'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "dataKey": Type.Ref('UiKey') }, { additionalProperties: false }), Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('status'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "dataKey": Type.Ref('UiKey') }, { additionalProperties: false }), Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('detail-card'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "dataKey": Type.Ref('UiKey'), "fields": Type.Array(Type.Ref('UiColumn'), { minItems: 1, maxItems: 32 }), "statusKey": Type.Optional(Type.Ref('UiKey')), "secondaryKey": Type.Optional(Type.Ref('UiKey')) }, { additionalProperties: false }), Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('tabs'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "tabs": Type.Array(Type.Object({ "id": Type.Ref('UiKey'), "label": Type.String({ minLength: 1, maxLength: 256 }), "componentIds": Type.Array(Type.Ref('UiKey'), { minItems: 1, maxItems: 16, uniqueItems: true }) }, { additionalProperties: false }), { minItems: 1, maxItems: 8 }) }, { additionalProperties: false }), Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('steps'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "dataKey": Type.Ref('UiKey') }, { additionalProperties: false }), Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('progress'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "dataKey": Type.Ref('UiKey') }, { additionalProperties: false }), Type.Object({ "id": Type.Ref('UiKey'), "kind": Type.Literal('image'), "title": Type.Optional(Type.String({ minLength: 1, maxLength: 256 })), "dataKey": Type.Ref('UiKey'), "alt": Type.String({ minLength: 1, maxLength: 1024 }) }, { additionalProperties: false }), Type.Ref('UiCustomComponent')]),
+  "UiArgument": Type.Union([Type.Object({ "literal": JsonValue }, { additionalProperties: false }), Type.Object({ "from": Type.Union([Type.Literal('data'), Type.Literal('input'), Type.Literal('row'), Type.Literal('selection')]), "key": Type.Ref('UiKey'), "pointer": Type.Optional(Type.String({ maxLength: 256, pattern: "^(?:/(?:[^~]|~[01])*)*$" })) }, { additionalProperties: false })]),
+  "UiAction": Type.Object({ "id": Type.Ref('UiKey'), "label": Type.String({ minLength: 1, maxLength: 256 }), "tool": Type.String({ minLength: 1, maxLength: 128 }), "argsTemplate": Type.Record(Type.String({ pattern: '^[A-Za-z][A-Za-z0-9_.-]{0,63}$' }), Type.Ref('UiArgument'), { additionalProperties: false, maxProperties: 32 }), "paramsSchema": Type.Ref('UiJsonSchema'), "confirm": Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })), "style": Type.Optional(Type.Union([Type.Literal('primary'), Type.Literal('secondary'), Type.Literal('danger')])) }, { additionalProperties: false }),
+  "UiSurface": Type.Object({ "id": Type.Ref('UiKey'), "revision": Type.Ref('UiRevision'), "titleKey": Type.Optional(Type.String({ minLength: 1, maxLength: 128 })), "title": Type.String({ minLength: 1, maxLength: 256 }), "summary": Type.Optional(Type.String({ maxLength: 1024 })), "placement": Type.Ref('UiPlacement'), "components": Type.Array(Type.Ref('UiComponent'), { minItems: 1, maxItems: 32 }), "data": Type.Record(Type.String({ pattern: '^[A-Za-z][A-Za-z0-9_.-]{0,63}$' }), JsonValue, { additionalProperties: false, maxProperties: 64 }), "actions": Type.Array(Type.Ref('UiAction'), { minItems: 0, maxItems: 32 }) }, { additionalProperties: false }),
+})
+
+export type NavigationCardSchemaDefinitions = typeof NavigationCardSchema extends TModule<TProperties, infer Definitions> ? Definitions : never
+
+export const NavigationCardTarget: TImport<NavigationCardSchemaDefinitions, 'NavigationCardTarget'> = NavigationCardSchema.Import('NavigationCardTarget')
+export type NavigationCardTarget = Static<typeof NavigationCardTarget>
+export const NavigationCardPayload: TImport<NavigationCardSchemaDefinitions, 'NavigationCardPayload'> = NavigationCardSchema.Import('NavigationCardPayload')
+export type NavigationCardPayload = Static<typeof NavigationCardPayload>
+export const NavigationCardSource: TImport<NavigationCardSchemaDefinitions, 'NavigationCardSource'> = NavigationCardSchema.Import('NavigationCardSource')
+export type NavigationCardSource = Static<typeof NavigationCardSource>
+export const SessionNavigationCard: TImport<NavigationCardSchemaDefinitions, 'SessionNavigationCard'> = NavigationCardSchema.Import('SessionNavigationCard')
+export type SessionNavigationCard = Static<typeof SessionNavigationCard>
+export const SessionNavigationCardsParams: TImport<NavigationCardSchemaDefinitions, 'SessionNavigationCardsParams'> = NavigationCardSchema.Import('SessionNavigationCardsParams')
+export type SessionNavigationCardsParams = Static<typeof SessionNavigationCardsParams>
+export const SessionNavigationCardsResult: TImport<NavigationCardSchemaDefinitions, 'SessionNavigationCardsResult'> = NavigationCardSchema.Import('SessionNavigationCardsResult')
+export type SessionNavigationCardsResult = Static<typeof SessionNavigationCardsResult>
+export const UiKey: TImport<NavigationCardSchemaDefinitions, 'UiKey'> = NavigationCardSchema.Import('UiKey')
+export type UiKey = Static<typeof UiKey>
+export const UiRevision: TImport<NavigationCardSchemaDefinitions, 'UiRevision'> = NavigationCardSchema.Import('UiRevision')
+export type UiRevision = Static<typeof UiRevision>
+export const UiJsonSchema: TImport<NavigationCardSchemaDefinitions, 'UiJsonSchema'> = NavigationCardSchema.Import('UiJsonSchema')
+export type UiJsonSchema = Static<typeof UiJsonSchema>
+export const UiPlacement: TImport<NavigationCardSchemaDefinitions, 'UiPlacement'> = NavigationCardSchema.Import('UiPlacement')
+export type UiPlacement = Static<typeof UiPlacement>
+export const UiColumn: TImport<NavigationCardSchemaDefinitions, 'UiColumn'> = NavigationCardSchema.Import('UiColumn')
+export type UiColumn = Static<typeof UiColumn>
+export const UiChartSeries: TImport<NavigationCardSchemaDefinitions, 'UiChartSeries'> = NavigationCardSchema.Import('UiChartSeries')
+export type UiChartSeries = Static<typeof UiChartSeries>
+export const UiCustomComponent: TImport<NavigationCardSchemaDefinitions, 'UiCustomComponent'> = NavigationCardSchema.Import('UiCustomComponent')
+export type UiCustomComponent = Static<typeof UiCustomComponent>
+export const UiComponent: TImport<NavigationCardSchemaDefinitions, 'UiComponent'> = NavigationCardSchema.Import('UiComponent')
+export type UiComponent = Static<typeof UiComponent>
+export const UiArgument: TImport<NavigationCardSchemaDefinitions, 'UiArgument'> = NavigationCardSchema.Import('UiArgument')
+export type UiArgument = Static<typeof UiArgument>
+export const UiAction: TImport<NavigationCardSchemaDefinitions, 'UiAction'> = NavigationCardSchema.Import('UiAction')
+export type UiAction = Static<typeof UiAction>
+export const UiSurface: TImport<NavigationCardSchemaDefinitions, 'UiSurface'> = NavigationCardSchema.Import('UiSurface')
+export type UiSurface = Static<typeof UiSurface>
+export const Root = NavigationCardPayload
+export type Root = NavigationCardPayload

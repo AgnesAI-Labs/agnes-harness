@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type BuildResult, build } from 'esbuild'
+import { buildMermaidPreview } from '../../../tools/mermaid-preview-build.mjs'
 import { buildPdfPreview, copyPdfPreviewNotice } from '../../../tools/pdf-preview-build.mjs'
 import { buildPresentations } from '../../../tools/presentation-build.mjs'
 import { collectThirdPartyNotices } from '../../../tools/third-party-notices.mjs'
@@ -210,6 +211,7 @@ export async function buildWeb(
     `\n${inCssLayer(`${core}\n${light}\n${dark}`, 'vendor')}\n${overrides}`,
   )
   metafiles.push(await buildPdfPreview(out))
+  metafiles.push(await buildMermaidPreview(out))
   await collectThirdPartyNotices(root, out, metafiles)
   await copyPdfPreviewNotice(out)
   return metafiles

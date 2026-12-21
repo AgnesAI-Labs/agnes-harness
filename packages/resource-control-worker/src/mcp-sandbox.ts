@@ -220,6 +220,19 @@ export async function sandboxMcpConfig(
   return budget.prepare(signal, (signal) => confinedMcpConfig(config, context, signal, budget.remaining))
 }
 
+/** Endpoint reverse DNS is synchronous in Node reports and can stall the shared worker.
+ * Sandbox preparation only needs loaded libraries; restore the caller's report preference. */
+function runtimeLibraryReport() {
+  const report = process.report as typeof process.report & { excludeNetwork: boolean }
+  const previous = report.excludeNetwork
+  try {
+    report.excludeNetwork = true
+    return report.getReport()
+  } finally {
+    report.excludeNetwork = previous
+  }
+}
+
 async function confinedMcpConfig(
   config: McpServerConfig,
   context: McpSandboxContext | undefined,
@@ -260,7 +273,7 @@ async function confinedMcpConfig(
   // files only for the Host's own runtime; never grant its installation directory wholesale.
   const nodeLibraries: string[] = []
   if (executable === (await realpath(process.execPath))) {
-    const report = process.report.getReport()
+    const report = runtimeLibraryReport()
     if (typeof report === 'object' && 'sharedObjects' in report && Array.isArray(report.sharedObjects)) {
       for (const file of report.sharedObjects)
         if (typeof file === 'string' && isAbsolute(file) && existsSync(file)) nodeLibraries.push(file)

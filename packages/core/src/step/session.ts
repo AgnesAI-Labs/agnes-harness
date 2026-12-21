@@ -179,7 +179,7 @@ import {
 } from './control.js'
 import { askApprovalAnswer } from './decision-delivery.js'
 import { DecisionCommands, type DecisionSource } from './decisions.js'
-import { claimedInputEvents, claimedTurnState } from './delivery-marker.js'
+import * as delivery from './delivery-marker.js'
 import { assertCurrentDomainDecisions } from './domain-decision.js'
 import { sysEvent } from './events.js'
 import { appendExtensionEvent, prepareExtensionEvent } from './ext-events.js'
@@ -187,7 +187,14 @@ import { compactionSettingsFor, contextWindowFor } from './gate.js'
 import { createChildTraceCache, exportVerifiedRlaf } from './history.js'
 import { claimFrom, type EnqueueMsg, inboxEvent, inputTainted, TRIGGER } from './inbox.js'
 import { discloseTools, resolveModel, runInference } from './inference.js'
-import { enqueueInput, observeInputAdmission, removeQueuedInput } from './input-admission.js'
+import {
+  enqueueInput,
+  type FirstInput,
+  firstQueuedInput,
+  type InputAdmissionOptions,
+  observeInputAdmission,
+  removeQueuedInput,
+} from './input-admission.js'
 import { LoopScope, stepWithinLoopDeadline } from './loop-deadline.js'
 import { resolvedModelInput, supportsComputerUse, toolNamesForModel, toolsForModel } from './model-tools.js'
 import type { OperationCommon } from './operation-common.js'
@@ -445,7 +452,7 @@ export type TurnOutcome = { reason: TurnEndReason; lastSeq: Seq; error?: RunErro
 
 export interface SessionDeps
   extends ContextPorts,
-    Pick<SessionOptions, 'outwardCommandRules' | 'scopedPermission'>,
+    Pick<SessionOptions, 'outwardCommandRules' | 'scopedPermission' | 'uiComponentDeclarations'>,
     SessionMemoryDeps {
   roleDelegation?: RoleDelegation
   childRoles?: ChildRolePort
@@ -462,6 +469,7 @@ export interface SessionDeps
   log: SessionLogImpl
   tracker: StateTracker
   surface: SurfaceCache
+  inputAdmission?: (commandId: string | undefined, first: boolean) => Promise<void>
   ui: UIProjectionCell
   /** Fresh registry runner for inline tool cards. Explicit dynamic fills override it. */
   slotFills?: () => import('@agnes/core-ledger/project/ui').SlotFillRunner
@@ -1518,6 +1526,10 @@ export class SessionImpl {
     return this.d.log.append([this.ev(`x/core/${name}`, data, { ignorable: true })]).catch(() => undefined)
   }
 
+  inspectFirstInput(): Promise<FirstInput | undefined> {
+    return this.locked(() => firstQueuedInput(this))
+  }
+
   /**
    * Under the same lock as the phase edges. It is a public entry point a channel adapter calls from
    * another task, and it appends to a register cell it read a moment earlier: outside the lock, two
@@ -1527,7 +1539,7 @@ export class SessionImpl {
   enqueue(
     target: 'next-turn' | 'next-step',
     msg: EnqueueMsg,
-    options: { dedupeByCommandId?: boolean; skipIf?: () => boolean | Promise<boolean> } = {},
+    options: InputAdmissionOptions = {},
   ): Promise<Seq> {
     return enqueueInput(this, target, msg, options)
   }
@@ -1627,10 +1639,11 @@ export class SessionImpl {
       const turn = this.lastTurnNumber() + 1
       const budget = await inboxBudget(this, item.itemId)
       const { stepCap, timeLimit } = await inboxTurnCaps(this, item.itemId)
+      const claimedInput = await delivery.claimedInputWithNavigationCard(this, item, this.lane)
       await this.d.log.append(
         [
           inboxEvent(this.lane, this.d.actor, rest),
-          ...(await claimedInputEvents(this, item, this.lane)),
+          ...claimedInput.preTurn,
           await linkedTurnStart(this, {
             turn,
             trigger: TRIGGER[item.kind ?? 'prompt'],
@@ -1640,10 +1653,11 @@ export class SessionImpl {
             ? [this.controls.fact('steer', 'delivered', item.actor, { itemId: item.itemId })]
             : []),
           ...turnOverrideEvents(this.d.actor, turn, budget, stepCap, timeLimit),
+          ...claimedInput.postTurnStart,
         ],
         {
           expectedRegisterSeq: { register: 'op.state', key: this.lane, seq: this.opSeq() },
-          opStateAt: (firstSeq) => claimedTurnState(this, turn, firstSeq),
+          opStateAt: (firstSeq) => delivery.claimedTurnState(this, turn, firstSeq),
         },
       )
       this.hooks.resetTurn?.()

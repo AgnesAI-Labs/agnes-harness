@@ -1,8 +1,13 @@
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import { deliverer, inboxDeliveredByEvent } from '@agnes/core-ledger/log/delivery-marker'
+import {
+  type InboxNavigationCard,
+  inboxNavigationCardEvent,
+  isValidNavigationCardPackageId,
+} from '@agnes/core-ledger/log/navigation-card'
 import { SCAN_PAGE_MAX } from '@agnes/core-ledger/log/storage'
-import type { Actor } from '@agnes/protocol'
+import { type Actor, parseNavigationCardProjection } from '@agnes/protocol'
 import {
   budgetOverrideEvent,
   type EnqueueMsg,
@@ -168,6 +173,21 @@ export function validateTurnOverrides(
  * a time limit's deadline is counted from there, as the client's is. An app's delivery marker goes here too, never on
  * the item (see delivery-marker.ts).
  */
+function validInboxNavigationCard(
+  msg: Pick<EnqueueMsg, 'commandId' | 'navigationCard'>,
+  itemId: string,
+): InboxNavigationCard | undefined {
+  const nav = msg.navigationCard
+  if (!nav || !isValidNavigationCardPackageId(nav.packageId)) return undefined
+  const parsed = parseNavigationCardProjection(nav.card)
+  if (!parsed.ok) return undefined
+  const commandId =
+    typeof msg.commandId === 'string' && msg.commandId.length >= 1 && msg.commandId.length <= 256
+      ? msg.commandId
+      : itemId
+  return { packageId: nav.packageId, commandId, card: structuredClone(parsed.value) }
+}
+
 export function inboxOverrideEvents(
   actor: Actor,
   itemId: string,
@@ -180,12 +200,17 @@ export function inboxOverrideEvents(
     | 'hardTimeLimit'
     | 'wrapUpOnMaxSteps'
     | 'deliveredBy'
+    | 'commandId'
+    | 'navigationCard'
   >,
   now: number,
+  lane?: string,
 ): EventInput[] {
   const deliveredBy = deliverer(msg.deliveredBy)
+  const navigationCard = validInboxNavigationCard(msg, itemId)
   return [
-    ...(deliveredBy ? [inboxDeliveredByEvent(actor, itemId, deliveredBy)] : []),
+    ...(deliveredBy ? [inboxDeliveredByEvent(actor, itemId, deliveredBy, lane)] : []),
+    ...(navigationCard ? [inboxNavigationCardEvent(actor, itemId, navigationCard, lane)] : []),
     ...(msg.budget === undefined
       ? []
       : [

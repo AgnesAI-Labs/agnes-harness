@@ -1,4 +1,5 @@
 import {
+  HANDOFF_SESSION_PREFIX,
   type Host,
   type HostSession,
   sameWorkspaceBindingAuthority,
@@ -253,6 +254,7 @@ export class HostedSessions {
       const opening = this.options.channel.run(frame.sessionKey, async () => {
         const session = await this.options.host
           .createSession({
+            ...this.inputAdmission(frame.sessionKey),
             key: frame.sessionKey,
             ...history,
             ...(frame.params.resumePermission
@@ -552,6 +554,7 @@ export class HostedSessions {
     const woken = this.options.channel.run(key, async () => {
       const session = await this.options.host.createSession({
         key,
+        ...this.inputAdmission(key),
         binding: stub.binding,
         context: this.context(stub.binding),
         preset: stub.preset,
@@ -584,6 +587,22 @@ export class HostedSessions {
     )
     void woken.catch(() => undefined).finally(() => this.waking.delete(key))
     return woken
+  }
+
+  private inputAdmission(key: string): Pick<Parameters<Host['createSession']>[0], 'inputAdmission'> {
+    if (!key.startsWith(HANDOFF_SESSION_PREFIX)) return {}
+    return {
+      inputAdmission: async (commandId, first) => {
+        const allowed = await this.options.channel.run(key, () =>
+          this.options.channel.request(
+            'handoff-input-admission',
+            { first, ...(commandId ? { commandId } : {}) },
+            AbortSignal.timeout(10_000),
+          ),
+        )
+        if (allowed !== true) throw rpcError('SEMANTIC_REJECTED', { reason: 'HANDOFF_FIRST_INPUT_RESERVED' })
+      },
+    }
   }
 
   private adopt(key: string, session: HostSession): HostedSession {

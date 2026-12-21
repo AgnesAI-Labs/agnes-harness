@@ -67,34 +67,61 @@ export function profileServiceRelay(input: {
     if (
       !body ||
       !Object.keys(body).every((key) =>
-        ['rowId', 'service', 'input', 'operationId', 'read', 'sessionReads'].includes(key),
+        [
+          'rowId',
+          'service',
+          'input',
+          'operationId',
+          'read',
+          'sessionReads',
+          'bindingDigest',
+          'includeApprovalStatus',
+        ].includes(key),
       ) ||
-      typeof body.rowId !== 'string'
+      typeof body.rowId !== 'string' ||
+      (body.bindingDigest !== undefined &&
+        (typeof body.bindingDigest !== 'string' || !/^[a-f0-9]{64}$/.test(body.bindingDigest)))
     ) {
       input.reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
       return true
     }
     try {
       await input.initialize()
-      const roster = await input.client.clientModules.list(input.profile)
-      const row = roster.rows?.find(
+      const digest = body.bindingDigest
+      const roster =
+        digest === undefined
+          ? await input.client.clientModules.list(input.profile)
+          : await input.client.clientModules.listAdditive(input.profile)
+      if ('additiveAuthority' in roster && roster.additiveAuthority === 'unavailable')
+        throw new Error('unavailable additive authority')
+      const row = roster.rows.find(
         (candidate) =>
           candidate.rowId === body.rowId &&
           candidate.enabled &&
           candidate.phase === 'ready' &&
-          candidate.services?.includes(String(body.service)),
+          candidate.services?.includes(String(body.service)) &&
+          (digest === undefined
+            ? candidate.documentAdmission?.kind !== 'approved-additive'
+            : candidate.documentAdmission?.kind === 'approved-additive' &&
+              candidate.documentAdmission.bindingDigest === digest &&
+              candidate.binding?.availability === 'active' &&
+              candidate.binding.profileId === input.profile),
       )
       if (!row?.extIds?.includes(row.moduleName)) throw new Error('unavailable row')
       const params = {
         extension: row.moduleName,
         service: body.service,
+        ...(digest === undefined ? {} : { clientModule: { rowId: row.rowId, bindingDigest: digest } }),
         ...(body.operationId !== undefined ? { operationId: body.operationId } : {}),
       }
       const method =
         body.read === true ? '_agnes/v1/extension.readOperation' : '_agnes/v1/extension.callScoped'
       const call =
         body.read === true
-          ? params
+          ? {
+              ...params,
+              ...(body.includeApprovalStatus === true ? { includeApprovalStatus: true } : {}),
+            }
           : {
               ...params,
               input: body.input ?? {},
@@ -102,6 +129,8 @@ export function profileServiceRelay(input: {
             }
       if (
         (body.read !== undefined && body.read !== true) ||
+        (body.includeApprovalStatus !== undefined &&
+          (body.read !== true || body.includeApprovalStatus !== true)) ||
         (body.read && (body.input !== undefined || body.sessionReads !== undefined)) ||
         !validateMethod(method, 'params', call).ok
       ) {

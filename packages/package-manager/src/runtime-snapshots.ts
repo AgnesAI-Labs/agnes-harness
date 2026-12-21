@@ -230,6 +230,7 @@ function* verifyRecordSteps(
     ...(checkedRecord.metadata ? { metadata: structuredClone(checkedRecord.metadata) } : {}),
     ...(checkedRecord.agents ? { agents: structuredClone(checkedRecord.agents) } : {}),
     ...(checkedRecord.application ? { application: structuredClone(checkedRecord.application) } : {}),
+    ...(checkedRecord.sharedTools ? { sharedTools: [...checkedRecord.sharedTools] } : {}),
   })
 }
 function verifyRecord(s: RuntimeSnapshotStore, record: SnapshotRecord, directory: string): RuntimeSnapshot {

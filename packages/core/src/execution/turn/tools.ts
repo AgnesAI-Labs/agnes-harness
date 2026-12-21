@@ -68,6 +68,7 @@ import { submittedForCall } from './deferred.js'
 import { deferredMarker } from './deferred-marker.js'
 import { catalogDispatch, searchCatalogAdmission, visibleCatalog } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
+import { snapshotToolNavigationCard, toolNavigationCardRows } from './navigation-card.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
 import { type NestedPark, parkOutcome } from './nested-parks.js'
 import { approvalContinuation } from './parked.js'
@@ -1509,6 +1510,7 @@ export async function approveAndExecute(
       result = channelResult(observation.result, toolChannel(call.name, meta))
     }
     if (history && s.d.log.contextIdentity) bindDelivery(result, () => history.checkReplayRead(history.deps))
+    const navigationCardSnapshot = snapshotToolNavigationCard(result)
     const terminalSignal = AbortSignal.any([parent, s.ac.signal])
     const verdict = await s.d.runtime.verify('tool', await toolVerifyInput(s, call, true), terminalSignal)
     // A transform hook: an extension may override the result surfaced to the ledger and to the
@@ -1570,6 +1572,9 @@ export async function approveAndExecute(
       settledDispatchPhase,
       deferred,
       cancelled,
+      ...(!result.isError && navigationCardSnapshot.present
+        ? { navigationRows: () => toolNavigationCardRows(s, def, call, navigationCardSnapshot) }
+        : {}),
       stopped: () => parent.aborted || s.ac.signal.aborted || !!stopRequestedBy(s),
       reminders: { rows: () => toolReminderRows(s, call, reminders), signal: terminalSignal },
     }

@@ -165,6 +165,18 @@ uses online CAS; otherwise an atomic write uses the shared configuration lock an
 
 The [Acme reference application](../../examples/acme/README.md) supplies a tool, a default-Loop agent, raster identity assets, an additional page and executable SDK preview/adoption commands.
 
+## Offer pages without application adoption
+
+To add native sidebar pages and session panels without taking over the workbench or appearing in **Settings → Application**, omit `agnes.application` and set `supportsAdditiveUi: true` on one published profile client descriptor. Declare its stable `client.id`, `lifetime: "profile"`, and a non-empty list of unique `homeEntries`. No other client in the package may set `supportsAdditiveUi: true` or reuse those `homeEntries` IDs.
+
+Existing packages that keep a minimal `agnes.application` with only `id` and `presentation.navigation.entries` remain supported. Every navigation entry must match that single client's `homeEntries` using owner-qualified `package#page` references. Full applications that declare brand, home, skin, roles, workbench, or agents do not qualify for additive UI approval.
+
+Do not declare presentation roles, slots, legacy row IDs, or example pages on that client. Register the reviewed pages with `ctx.homeEntries.register` and optional session panels with `ctx.workbenchPanels.register`. The host admits these contributions after separate review. The declaration alone does not authorize code, and editable sources do not qualify. See [adding and revoking plugin interfaces](../guide/packages.md#add-plugin-interface).
+
+Approval leaves the current application, navigation choices, skin, and defaults in place. Approved additive sidebar entries remain visible in the sidebar alongside any adopted application, placed after the adopted application's entries and host built-in entries, and are unaffected by `hideBuiltin`. Clearing an application or its interface roles does not revoke these approvals.
+
+Manage sidebar-only plugins that omit `agnes.application` from install review and plugin details. For a qualifying installed package that declares a minimal `agnes.application`, its **Agents** card opens the workbench once its interface is available, or opens plugin details for review before that. To adopt a full application, use **Settings → Application**.
+
 ## Before starting Acme
 
 With the same home and profile, start Web at the selected origin before installing the application, or run `node agnes.mjs daemon stop` after installation and before starting Web. `plugins add` may itself start a daemon. If its origin differs, `serve --port 4198` refuses with `local daemon Web origin does not match the selected origin`. Stop this home’s daemon and retry the same `serve` command. See the complete [Acme deployment steps](../../examples/acme/README.md#deployer-adoption).

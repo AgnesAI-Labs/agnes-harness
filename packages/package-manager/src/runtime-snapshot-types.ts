@@ -27,6 +27,7 @@ export type RuntimeSnapshot = Readonly<{
   directory: string
   agents?: NonNullable<LockEntry['agents']>
   application?: NonNullable<LockEntry['application']>
+  sharedTools?: readonly string[]
   metadata?: PluginMetadata
   contributions: readonly PackageContributionSummary[]
   /** Sealed with capabilityHash at trust or development load. Pins leave these unset. */
@@ -88,6 +89,7 @@ export type SnapshotRecord = {
   dependencies: Record<string, string>
   agents?: NonNullable<LockEntry['agents']>
   application?: NonNullable<LockEntry['application']>
+  sharedTools?: string[]
   metadata?: PluginMetadata
   contributions: PackageContributionSummary[]
   declaredCapabilities?: NonNullable<LockEntry['declaredCapabilities']>

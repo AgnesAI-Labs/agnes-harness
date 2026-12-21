@@ -26,6 +26,28 @@ export function sessionBundleCatalog(
   }
 }
 
+/** Replace installed boot-time sharedTools while retaining builtin and explicit transient declarations. */
+export function sessionPackageSharedTools(
+  profile: ResolvedProfile,
+  published?: Readonly<Record<string, readonly string[]>>,
+  runtimePackages: ReadonlySet<string> = new Set(),
+): Readonly<Record<string, readonly string[]>> | undefined {
+  const installed = new Map(profile.packages.map((pkg) => [pkg.id, pkg.trust]))
+  const merged: Record<string, readonly string[]> = published
+    ? {
+        ...Object.fromEntries(
+          Object.entries(profile.packageSharedTools ?? {}).filter(
+            ([packageId]) =>
+              (!installed.has(packageId) && !runtimePackages.has(packageId)) ||
+              installed.get(packageId) === 'builtin',
+          ),
+        ),
+        ...published,
+      }
+    : { ...(profile.packageSharedTools ?? {}) }
+  return Object.keys(merged).length > 0 ? merged : undefined
+}
+
 const routeName = (value: unknown): unknown =>
   value && typeof value === 'object' ? (value as { route?: unknown }).route : value
 
@@ -61,7 +83,11 @@ export function admitSessionBundlePresets<P extends ResolvedProfile>(
   /** The session's own profile, carrying the bundle presets it may use. */
   profile: P
   /** What the composition compiler reads from that profile beside the deployment's own fields. */
-  scope: { bundleCatalog: BundleCatalog; presets: ResolvedProfile['presets'] }
+  scope: {
+    bundleCatalog: BundleCatalog
+    packageSharedTools?: Readonly<Record<string, readonly string[]>>
+    presets: ResolvedProfile['presets']
+  }
   preset: PresetDoc
 } {
   const served = new Set((admission.provider.routes ?? []).map((route) => route.route))
@@ -95,7 +121,11 @@ export function admitSessionBundlePresets<P extends ResolvedProfile>(
     })
   return {
     profile,
-    scope: { bundleCatalog: profile.bundleCatalog ?? {}, presets: profile.presets },
+    scope: {
+      bundleCatalog: profile.bundleCatalog ?? {},
+      ...(profile.packageSharedTools ? { packageSharedTools: profile.packageSharedTools } : {}),
+      presets: profile.presets,
+    },
     preset: resolvePreset(preset, merged(host.presets), { limits: admission.limits }).doc,
   }
 }

@@ -8,11 +8,15 @@ A deployment execution profile assembles runtime capabilities from plugins. A Bu
 
 ## Session tool visibility
 
-Enabling a package that publishes bundles makes its providers available for selection. Its tools are disclosed and executable only in sessions selecting a bundle from that package (including inherited bundles), or the exact loop declared by that bundle. Default sessions retain official tools and explicitly enabled general plugins. Tool allow/deny, read-only, package and MCP filters still apply; naming a tool in an allowlist does not grant a different bundle's tools.
+Enabling a package that publishes bundles makes its providers available for selection. By default, its tools are disclosed and executable only in sessions selecting a bundle from that package (including inherited bundles), or the exact loop declared by that bundle. Default sessions retain official tools and explicitly enabled general plugins.
 
-The compiled ownership scope is pinned with the composition and code generation. Live resources retain their existing filters. Older saved bindings keep their prior scope; create a new session to apply isolation. The resolved profile adds the optional Host-generated `compositionToolScope` field; this is not a user manifest setting.
+A bundle-bearing plugin package may also declare package-level `agnes.sharedTools` (a non-empty list of up to 128 unique tool names matching `^[A-Za-z_][A-Za-z0-9_]{0,63}$`, subject to any declared `capabilities.tools` prefix or name bounds). Tools listed in `agnes.sharedTools` are visible and callable in ordinary sessions whenever the package is trusted and enabled, while undeclared tools from the same package remain isolated to sessions selecting that package's bundle or declared loop. Declaring `agnes.sharedTools` relaxes only `bundle-ownership` for tools owned by the declaring package itself: `readOnly`, `toolPolicy.allow`/`deny`, session tool filters, `package-enabled`, MCP filters, role delegation ceilings, and model-input checks still apply, and listing another package's or built-in tool name never bypasses another package's isolation or widens access.
+
+The compiled ownership scope (`toolScope`, including optional `sharedTools` when non-empty) is sealed with the package's lock/snapshot metadata and pinned with the composition and code generation. Packages installed, updated, disabled, or uninstalled after startup update `sharedTools` on new sessions without restarting the daemon, while existing pinned sessions keep their prior scope. Live resources retain their existing filters. Older saved bindings without `toolScope` or without `toolScope.sharedTools` restore cleanly with their prior scope; create a new session to apply updated isolation. The resolved profile adds the optional Host-generated `compositionToolScope` field; this is not a user manifest setting.
 
 In Web Settings, go to **Advanced & diagnostics → Default bundles for new sessions → Technical details**. The session information lists active tool groups and why they are active. Demo fixture readers identify their packaged sources. For workspace questions, use the workspace file reader.
+
+Shared tools appear under `enabled-plugin` in ordinary sessions. With a bundle or its loop selected, their source is `bundle` or `selected-loop`.
 
 ## Publish a bundle
 

@@ -395,12 +395,19 @@ export function installWorkbenchHistory(options: {
       setCurrentLocalRoute(route)
     }
     const target = route ?? url
-    const merged = { ...(isRecord(state) ? state : {}), aghLocalRoute: options.localRoute.current }
+    const merged = isRecord(state)
+      ? { ...state, aghLocalRoute: options.localRoute.current }
+      : state == null
+        ? { ...(isRecord(history.state) ? history.state : {}), aghLocalRoute: options.localRoute.current }
+        : { aghLocalRoute: options.localRoute.current }
     if (options.cloudActive()) {
-      rawReplace(
-        { ...(isRecord(history.state) ? history.state : {}), aghLocalRoute: options.localRoute.current },
-        '',
-      )
+      const cloudState: Record<string, unknown> = isRecord(history.state) ? { ...history.state } : {}
+      if (isRecord(state)) {
+        Object.assign(cloudState, state)
+        if (!Object.hasOwn(state, 'aghHomeSelection')) delete cloudState.aghHomeSelection
+      }
+      cloudState.aghLocalRoute = options.localRoute.current
+      rawReplace(cloudState, '')
       return
     }
     if (operation === 'push' && options.coalesceNextPush.current) {

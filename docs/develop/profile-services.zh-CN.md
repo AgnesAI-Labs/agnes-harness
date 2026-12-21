@@ -38,6 +38,15 @@ ctx.services.register({
 
 Effect 返回 `approval-required`、`running`、`completed`、`refused`、`cancelled` 或 `unknown` 回执。需要审批时返回既有持久化 DecisionRequest 的 handle。在 Web 左侧栏底部打开**操作审批**，没有选中会话也可使用；宿主审批卡显示不可变主体，提供**允许一次**和**拒绝**。批准后，用同一个操作 id 重试原 effect。插件自己的确认弹窗不授予执行权限。Profile 审批复用原生持久化决定，并采用保守的人工风险策略，不继承某个聊天会话的 full-access 设置。
 
+仅查询本次待审批操作时，使用
+`ctx.profile.services.readOperation(name, operationId, { includeApprovalStatus: true })`。
+`approval-required` 回执的 `approvalStatus` 可以是 `pending`、`allowed`、`rejected`、`expired` 或
+`withdrawn`。只有 `allowed` 才能尝试重放原请求；宿主仍会在派发时复核并消费决定。
+没有明确状态时不要重试，也不要根据全局审批列表推断结果。
+已批准的追加界面收到 `refused / OPERATION_NOT_RECORDED` 时，表示原生账本未记录当前身份下的该笔操作。
+不要后台提交。用户明确选择继续时，使用完全相同的服务、输入和操作 ID。
+账本暂不可读或请求被拒绝，都不能证明该操作尚未记录。
+
 审批消费与 dispatch intent 在既有账本中原子提交。已完成回执直接重放，不重复执行；dispatch 后缺少终态回执，重启后变为 `unknown`，即使声明幂等也不会自动重发。先核对外部结果，再决定是否发起新操作。相同 id、不同参数会被拒绝。禁用、撤销信任、行配置变化和更换包会撤销旧权限；恢复 pinned 会话不会发布全局 activation，也不会恢复控制授权。
 
 Profile 上下文没有 session、workspace、子任务取消、进程或任意 jobs 端口；文件系统和 artifact 变更接口拒绝访问。网络仍受包声明及部署白名单限制；query 网络只允许没有 body 的 GET/HEAD。

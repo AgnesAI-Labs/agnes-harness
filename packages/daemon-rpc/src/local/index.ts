@@ -47,6 +47,7 @@ import {
   WorkspaceCatalog as WorkspaceCatalogImpl,
 } from '@agnes/daemon-foundation/storage/workspaces'
 import {
+  additiveServiceGuard,
   type ConfigurationService,
   type ExtensionActivationBarrier,
   type Host,
@@ -672,7 +673,7 @@ export function createLocalEndpoint(
           ? localWebSkinReadAuthority
           : denyPackageAdminAuthority
     const authority = opts.packageAdmin.authority ?? defaultAuthority
-    registerPackageAdmin(ep, opts.packageAdmin.service, authority)
+    registerPackageAdmin(ep, opts.packageAdmin.service, authority, cx.auth.config.transport === 'unix')
     registerSessionSelection(
       ep,
       sessionSelectionProvider(opts.configuration, () => hostSessionCatalog(host)),
@@ -696,6 +697,26 @@ export function createLocalEndpoint(
           if (!host.profileServices) throw rpcError('CAPABILITY_DENIED')
           return host.profileServices.readOperation(...args)
         },
+        async callAdditive(params, credential, signal, authority) {
+          await authority.revalidate()
+          signal.throwIfAborted()
+          if (!host.profileServices) throw rpcError('CAPABILITY_DENIED')
+          return host.profileServices.call(params, credential, signal, {
+            rowId: authority.proof.rowId,
+            bindingDigest: authority.proof.bindingDigest,
+            guard: additiveServiceGuard(host, authority.proof),
+          })
+        },
+        async readAdditiveOperation(params, credential, signal, authority) {
+          await authority.revalidate()
+          signal.throwIfAborted()
+          if (!host.profileServices) throw rpcError('CAPABILITY_DENIED')
+          return host.profileServices.readOperation(params, credential, {
+            rowId: authority.proof.rowId,
+            bindingDigest: authority.proof.bindingDigest,
+            guard: additiveServiceGuard(host, authority.proof),
+          })
+        },
         listDecisions: (...args) => {
           if (!host.profileServices) throw rpcError('CAPABILITY_DENIED')
           return host.profileServices.listDecisions(...args)
@@ -708,6 +729,13 @@ export function createLocalEndpoint(
       undefined,
       host.activationBarrier,
       requireSessionOwner(cx),
+      cx.auth.config.transport === 'unix'
+        ? (input) => {
+            const admin = opts.packageAdmin?.service
+            if (!admin?.authorizeAdditiveClient) throw rpcError('CAPABILITY_DENIED')
+            return admin.authorizeAdditiveClient({ ...input, profile: host.profile.name })
+          }
+        : undefined,
     )
   registerExtensions(ep, {
     activationBarrier: cx.activationBarrier,

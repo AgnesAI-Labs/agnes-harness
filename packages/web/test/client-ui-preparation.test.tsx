@@ -32,6 +32,7 @@ it.each(['en', 'zh-CN'] as const)(
       invalidate: invalidation,
       reload: async () => {},
       retirePending() {},
+      suspendAdditive() {},
       subscribe: () => () => {},
       snapshot: () => new Map(),
     } satisfies ClientReconciler

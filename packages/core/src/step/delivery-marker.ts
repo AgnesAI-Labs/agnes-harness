@@ -1,8 +1,13 @@
 import { newOpState } from '@agnes/core-common/step/op-state'
 import type { EventInput, Seq } from '@agnes/core-common/types'
 import { deliverer, inputDeliveredByEvent } from '@agnes/core-ledger/log/delivery-marker'
+import {
+  inboxNavigationCardEvent,
+  isValidNavigationCardPackageId,
+  turnNavigationCardEvent,
+} from '@agnes/core-ledger/log/navigation-card'
 import type { InboxItem } from '@agnes/core-ledger/reduce/shapes'
-import type { InputDeliverer } from '@agnes/protocol'
+import { type InputDeliverer, parseNavigationCardProjection } from '@agnes/protocol'
 import { inputMessageEvents } from './inbox.js'
 import type { SessionImpl } from './session.js'
 
@@ -56,6 +61,53 @@ export async function claimedInputEvents(
       deliveredBy,
     ),
   ]
+}
+
+export type ClaimedInputBatch = {
+  preTurn: EventInput[]
+  postTurnStart: EventInput[]
+}
+
+export async function claimedInputWithNavigationCard(
+  s: SessionImpl,
+  item: InboxItem,
+  lane: string,
+): Promise<ClaimedInputBatch> {
+  const preTurn = await claimedInputEvents(s, item, lane)
+  const pendingCard = await s.d.log.navigationCards.get(item.itemId)
+  if (!pendingCard || !isValidNavigationCardPackageId(pendingCard.packageId))
+    return { preTurn, postTurnStart: [] }
+  const parsed = parseNavigationCardProjection(pendingCard.card)
+  if (!parsed.ok) return { preTurn, postTurnStart: [] }
+  const messageIndex = preTurn.findIndex((row) => row.type === 'user/message')
+  if (messageIndex === -1) return { preTurn, postTurnStart: [] }
+  const firstMessage = preTurn[messageIndex]
+  if (!firstMessage) return { preTurn, postTurnStart: [] }
+  const messageId =
+    typeof firstMessage.id === 'string' && firstMessage.id.length > 0 ? firstMessage.id : s.d.ids.ulid()
+  const updatedPreTurn =
+    firstMessage.id === messageId
+      ? preTurn
+      : preTurn.map((row, index) => (index === messageIndex ? { ...row, id: messageId } : row))
+  return {
+    preTurn: updatedPreTurn,
+    postTurnStart: [
+      turnNavigationCardEvent(s.d.actor, lane, {
+        packageId: pendingCard.packageId,
+        source: { kind: 'wake', commandId: pendingCard.commandId, messageId },
+        card: structuredClone(parsed.value),
+      }),
+    ],
+  }
+}
+
+export async function clearInboxNavigationCardEvents(
+  s: SessionImpl,
+  itemId: string,
+  lane = s.lane,
+): Promise<EventInput[]> {
+  const pending = await s.d.log.navigationCards.get(itemId)
+  return pending ? [inboxNavigationCardEvent(s.d.actor, itemId, undefined, lane)] : []
 }
 
 export function claimedTurnState(s: SessionImpl, turn: number, firstSeq: Seq) {
