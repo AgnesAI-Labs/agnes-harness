@@ -1,7 +1,6 @@
 @layer app {
   /* Home entries: the pages a person opens from the sidebar, above the workspace list. */
   .home-entries {
-    --home-entry-height: 1.875rem;
     min-height: 0;
     max-height: 60dvh;
     overflow-y: auto;
@@ -10,7 +9,6 @@
     margin: var(--s2) 0 0;
   }
   .home-entries--additive {
-    --home-visible-rows: 8;
     max-height: calc(
       var(--home-visible-rows) *
       var(--home-entry-height) +
@@ -25,8 +23,8 @@
     position: relative;
     width: 100%;
     min-width: 0;
-    height: var(--home-entry-height, 1.875rem);
-    min-height: var(--home-entry-height, 1.875rem);
+    height: var(--home-entry-height);
+    min-height: var(--home-entry-height);
     justify-content: flex-start;
     gap: 0.5625rem;
     padding: 0 0.625rem 0 0.75rem;
