@@ -18,7 +18,7 @@
 
 普通会话中的共享工具标记为 `enabled-plugin`。选择组合或其循环后，来源标记为 `bundle` 或 `selected-loop`。
 
-## 格式与选择
+## 发布 Bundle
 
 在 `package.json` 声明 `agnes.provides: ["bundle"]` 和 `agnes.bundles`。标识为 `<package-id>#<bundle-name>`，名称以小写字母开头，可包含小写字母、数字和连字符。每个文档接受 `extends`、`profile`、`presets`、`launch`、`mainSkills` 和 `lockPreset`。参见 [research 示例](../../examples/bundles/research/README.md)。
 
@@ -45,22 +45,24 @@
 }
 ```
 
+Host 只读取已启用、已信任且完整性校验通过的已安装包。包引用不会自动下载、信任或启用依赖。本版本不支持发现工作区组合包。当组合包自身的 `presets` 定义了 `launch.preset` 时，额外声明 `"lockPreset": true` 可禁止活动会话中途切入或切出该 preset；未声明 `"lockPreset": true` 的组合包保持原有的 preset 切换行为。
+
 ### 主会话专用 Skill
 
 在组合包中声明 `"mainSkills": ["team-routing"]`，并在同一个包中提供 `skills/team-routing/SKILL.md`。名称使用小写字母、数字和连字符，不能重复。YAML 文件头只填写同名的 `name` 和非空的 `description`，下方写 Markdown 正文。不要再把这个文件声明为全局贡献。
 
 选择组合包后，主会话的原生 Skill 目录会列出该描述，模型需要时通过 `skill_read` 按名称读取正文。它不替换其他 Skill，也不授予额外的文件读取权限。子会话和未选择该组合包的会话无法读取这项贡献。主会话切换模型不改变 Skill 范围。
 
-在用户 profile 中选择：
+## 选择与修补
+
+在用户 profile 中选择组合包并按需修补：
 
 ```yaml
-bundles: ["@agnes-example/research-bundle#research"]
+bundles: ["acme/research#research"]
 composition:
   toolPolicy:
-    readOnly: true
+    deny: ["network_search"]
 ```
-
-Host 只读取已启用、已信任且完整性校验通过的已安装包。包引用不会自动下载、信任或启用依赖。本版本不支持发现工作区组合包。当组合包自身的 `presets` 定义了 `launch.preset` 时，额外声明 `"lockPreset": true` 可禁止活动会话中途切入或切出该 preset；未声明 `"lockPreset": true` 的组合包保持原有的 preset 切换行为。
 
 编译顺序是父 bundle、子 bundle、直接 profile composition、根 persistence/sandbox 选择、preset、admin、session。每个继承基包只应用一次；循环与未知标识会报错。后选的 bundle 覆盖前面的选择。admin 选择独立保存，带 revision 校验，重启后用于装配。
 

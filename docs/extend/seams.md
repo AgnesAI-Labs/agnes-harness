@@ -70,7 +70,7 @@ All seven keys are required. A selection that no installed package registers fai
 
 ## Pinning, upgrades and resuming
 
-`approval`, `principals`, `billing`, `checkpoint` and `artifacts` are pinned per session. A session records the provider id, version, source package and package integrity it was first bound to (the pin record, which carries a format version), and the generation it runs in records the selections it was built from. Changing `seams.*` or upgrading a provider package therefore reaches new sessions only; an existing session resumes on what it was bound to, even after a restart. `verifier` and `repair` follow the generation.
+`approval`, `principals`, `billing`, `checkpoint` and `artifacts` are pinned per session. A session records the provider id, version, source package and package integrity it was first bound to (the pin record, which carries a format version), and the generation it runs in records the selections it was built from. Changing `providers.*` or upgrading a provider package therefore reaches new sessions only; an existing session resumes on what it was bound to, even after a restart. `verifier` and `repair` follow the generation.
 
 A session that cannot continue is refused in one of three directions, each with its own code, the session id and where its raw ledger lives:
 

@@ -8,7 +8,7 @@
 
 [插件托管会话](managed-sessions.zh-CN.md) · [让插件服务接收渠道私聊](channel-targets.zh-CN.md) · [工具运行时与权限策略](tool-runtime.zh-CN.md) · [循环事件](loop-events.zh-CN.md) · [业务工作流](workflow-loops.zh-CN.md)
 
-选择负责目标行为的最小模板。五个[模板](../../templates/)都是独立包，提供构建与测试脚本，只通过公开包出口导入。SDK 目前仍为源码预览；入门指南提供正式包发布前的本地 SDK 连接方式。
+选择负责目标行为的最小模板。六个[模板](../../templates/)（`tool`、`tool-with-panel`、`mcp-skills`、`model-adapter`、`loop`、`channel`）都是独立包，提供构建与测试脚本，只通过公开包出口导入。SDK 目前仍为源码预览；入门指南提供正式包发布前的本地 SDK 连接方式。
 
 | 类型 | 模板 | 提供的能力 |
 | --- | --- | --- |
@@ -17,9 +17,10 @@
 | MCP 与 Skills | [mcp-skills](../../templates/mcp-skills/) | MCP 定义与通过 Skills 服务注册的包内 Skill |
 | 模型适配器 | [model-adapter](../../templates/model-adapter/) | 通过 `ctx.providers.register` 注册的结构化适配器 |
 | 循环 | [loop](../../templates/loop/) | 官方分阶段业务工作流、确认与 checkpoint 恢复 |
+| 渠道 | [channel](../../templates/channel/) | 带清单、一致性测试与 `registerChannel` 桥接的 IM 渠道适配器 |
 | 压缩引擎 | [sliding-window](../../examples/compaction/sliding-window/) | 通过 `ctx.providers.register` 替换上下文；参阅[压缩引擎](compaction-engines.zh-CN.md) |
 | Seam 提供方 | [Seam](seams.zh-CN.md) | 通过 `ctx.providers.register` 提供审批、身份、计费、检查点、产物、验证器和修复策略 |
-| 子代理 | [ACP 子代理](../../examples/child-agents/acp/) | 通过 `childAgents` 使用可继续的子代理；参阅[子代理提供者](child-agents.zh-CN.md) |
+| 子代理 | [ACP 子代理](../../examples/child-agents/acp/) | 通过 `providers`（`ctx.providers.register(childAgentKind, provider)`）注册可继续的子代理；参阅[子代理提供者](child-agents.zh-CN.md) |
 | 持久化 | [JSONL](../../examples/persistence/) | 无 SQL 的完整 Host 持久化；参见[持久化提供器](persistence.zh-CN.md) |
 
 工具为已有循环增加操作。循环通过 [LoopContext](../../packages/extension-api/src/loop.ts) 端口负责调度与状态。适配器把线协议转换为[模型适配器合同](../../packages/extension-api/src/model-adapter.ts)的事件。前端面板有独立浏览器生命周期，通过客户端描述文件声明插槽。
@@ -59,9 +60,13 @@ Host 必须提供对应注册服务，循环或适配器插件才能加载。安
 
 通过[插件管理](../guide/packages.zh-CN.md)检查、安装、信任和启用构建后的包。作者测试使用确定性端口，不能证明真实模型行为、远程 MCP 连通性或浏览器渲染。
 
-## 本地创作
+## 社区示例
 
-在仓库根目录运行 `pnpm release:external-examples --keep`，打包公开作者 API、测试工具依赖和 Harness，并在仓库外验证作者示例。`--author-only` 跳过 Harness 构建，适合轻量检查。该脚本与 `pnpm release:npx-smoke` 均使用锁定的 tsx。
+[社区示例](../../examples/community/)是独立包，在仓库外安装预览 tarball 后可独立构建并运行测试，使用隔离 HOME 且无工作区链接。可从 [tool-panel](../../examples/community/tool-panel/) 入手了解 schema、配置与工具结果客户端插槽，或参考 [mcp-skills](../../examples/community/mcp-skills/) 了解本地 stdio MCP 服务器、资源与打包 Skill。[dag-loop-adapter](../../examples/community/dag-loop-adapter/) 结合了带检查点的 DAG 驱动与确定性模型适配器，并记录了匹配的新会话 Loop 与模型选择。各示例的 README 覆盖安装、启用、新会话验证与清理。
+
+在仓库根目录运行 `pnpm release:external-examples --keep`，打包公开作者 API、测试工具依赖和 Harness，并在仓库外验证作者路径。`--author-only` 跳过 Harness 构建，适合轻量检查。该脚本与 `pnpm release:npx-smoke` 均使用锁定的 tsx。
+
+## 本地创作
 
 将源码放入[本地插件目录](local-plugins.zh-CN.md)，或[让 Agent 创建插件](agent-built-plugins.zh-CN.md)。两条路径复用包状态和不可变源码快照。
 [组合包与配置](bundles-and-profiles.zh-CN.md)介绍可复用的配置补丁、preset 和选择来源。

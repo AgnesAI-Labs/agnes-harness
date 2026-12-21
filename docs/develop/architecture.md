@@ -16,7 +16,7 @@ Clients present state, the daemon manages sessions and the control plane, Host a
 
 Business Loops, tools, model adapters and personas are replaceable plugins composed by Host. The official default Loop lives in [loop-default](../../packages/loop-default/src/index.ts), using public LoopContext ports; Core owns authorization, durable facts and recovery. [File memory](../guide/memory.md) stores learned preferences, while the ledger retains execution history.
 
-Jev remains an exploratory structured-decision integration, without an installed Jev adapter.
+For structured-decision runs, `@agnes/ai` includes the built-in `typesafe-systemone` (`JevAdapter`) payload-only adapter, and `@agnes/jev-loop` ([loop-jev](../../packages/loop-jev/src) and [bundled jev-loop](../../packages/package-manager/bundled-plugins/jev-loop)) ships as an optional bundled plugin.
 
 ## Runtime request path
 

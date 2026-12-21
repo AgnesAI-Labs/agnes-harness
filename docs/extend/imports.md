@@ -31,11 +31,13 @@ Names marked “type” use `import type`. Registration methods are supplied by 
 | Use a Host service by kind token | Owning contract package in the table below | Types `BindableKind`, `LoopServiceReader` from `@agnes/extension-api` | Specialist. Use the actual supplied service port; importing a token does not install, select or authorize its provider. |
 | Test tools, Skills, Loops and adapters | `@agnes/host/author-testkit` | `createPluginTestHost`, `driveLoop`, `scriptedModel`, `runModelAdapter` | Author, test files only. The Host registration bridge is automatic. Supply explicit service doubles for lightweight contracts. |
 | Test sessions, generation pins, model replay or HTTP/SSE faults | `@agnes/host/author-testkit` | `createAuthorTestkit`, `recordModelFixture`, `replayModelFixture`, `startModelFaultServer`, `ScriptedProvider`, `fakeModel`, `fakeRequest` | Author, test files only; [testing guide](testing.md) explains fixture limits and cleanup. |
-| Check specialist provider lifecycle contracts | `@agnes/extension-api/testkit` | `runProviderConformance`, `loopConformance`, `modelAdapterConformance`, `compactionConformance`, `toolRuntimeConformance`, `toolPolicyConformance`, `persistenceConformance`, `sandboxConformance`, `childAgentConformance`, `memoryParagraphConformance` | Specialist. Requires a real Host registration/session probe; this is not a second starter testkit. Optional Vitest persistence suites live at `@agnes/extension-api/testkit/persistence-contract`. |
+| Check specialist provider lifecycle contracts | `@agnes/extension-api/testkit` | `runProviderConformance`, `loopConformance`, `modelAdapterConformance`, `compactionConformance`, `toolRuntimeConformance`, `toolPolicyConformance`, `persistenceConformance`, `sandboxConformance`, `childAgentConformance`, `memoryParagraphConformance`, `channelConformance` | Specialist. Requires a real Host registration/session probe; this is not a second starter testkit. Optional Vitest persistence suites live at `@agnes/extension-api/testkit/persistence-contract`. |
 
 For profile pages, import React from `react` and call your declared backend through `ctx.profile.services.query/effect/readOperation`; see the [browser author reference](../reference/plugin-author-api.md) and working [panel template](../../templates/tool-with-panel/). For Node DOM tests, import `createClientPanelTestHost` from `@agnes/web-client/testkit` and stub only its `profileCaller` argument. `createPluginTestHost` accepts an isolated `storeDir` for restart retention and exposes `invokeProfileService` for registered handler contracts; native admission/approvals are outside this lightweight fixture.
 
 `await getModelCatalogueFacts(api, baseUrl, { byId: true })` returns an independent read-only snapshot containing only `input`, `contextWindow` and `maxTokens`. It reads installed Core catalogues without network, credentials or user configuration. An exact API and endpoint match takes precedence; otherwise exact model IDs agree on the input intersection and smallest capacity. `byId` defaults to `true`; `false` allows exact endpoints only. Unknown IDs gain no facts or guessed aliases, and reasoning or thinking levels are never inferred. Intersect these facts with the models actually authorized by the endpoint; catalogue facts do not authorize additional models.
+
+Extension API 5.29.0 through 5.32.0 add `ExtensionContext.info.stateDir` (private profile-scoped plugin directory persisted across versions), `SessionRef.principal` (optional Host-resolved session owner), and re-exported `NavigationCardPayload` and `NavigationCardTarget` types from `@agnes/extension-api` (and `@agnes/plugin-runtime`).
 
 ## Kind tokens
 
@@ -44,9 +46,9 @@ IM adapter authors use `@agnes/plugin-runtime/channel-contract` and the backend-
 
 A kind is one token made with `defineKind`. It declares whether it supports `ctx.providers.register`, `ctx.providers.bindOwn`, or both (a `bind` option adds binding). `ctx.providers.register(kind, provider)` and `ctx.providers.bindOwn(kind)` take the same token type, and the Host refuses an operation the kind does not declare.
 
-Host-installed provider kinds are exported by `@agnes/extension-api` (and re-exported by `@agnes/plugin-runtime`): `loopKind`, `modelAdapterKind`, `compactionKind`, `persistenceKind`, `sandboxKind`, `toolRuntimeKind`, `toolPolicyKind`, `childAgentKind`, `referenceResolverKind`, `memoryKind`, `systemPromptKind`, `webhookTriggerKind`, `channelKind`; the seven seam kinds (`approvalKind`, `principalsKind`, `billingKind`, `checkpointKind`, `artifactsKind`, `verifierKind`, `repairKind`) come from `@agnes/extension-api/seams`.
+Host-installed provider kinds are exported by `@agnes/extension-api` (and re-exported by `@agnes/plugin-runtime`): `loopKind`, `modelAdapterKind`, `compactionKind`, `persistenceKind`, `sandboxKind`, `toolRuntimeKind`, `toolPolicyKind`, `childAgentKind`, `referenceResolverKind`, `memoryKind`, `systemPromptKind`, `webhookTriggerKind`, `channelKind`, `schedulingKind`, `workspaceStateKind`; the seven seam kinds (`approvalKind`, `principalsKind`, `billingKind`, `checkpointKind`, `artifactsKind`, `verifierKind`, `repairKind`) come from `@agnes/extension-api/seams`.
 
-These are the six bindable kinds in the Host-provided public author namespaces. Import the exact owning path so reloads preserve token identity; do not copy a token or recreate it with `defineKind`.
+These are the eight bindable kinds in the Host-provided public author namespaces. Import the exact owning path so reloads preserve token identity; do not copy a token or recreate it with `defineKind`.
 
 | Service | Import package | Exported token | Contract source |
 | --- | --- | --- | --- |
@@ -56,6 +58,8 @@ These are the six bindable kinds in the Host-provided public author namespaces. 
 | Git worktree | `@agnes/git-worktree-contract` | `gitWorktreeKind` | [index](../../packages/git-worktree-contract/src/index.ts) |
 | Deferred tool queue | `@agnes/plugin-runtime/deferred-contract` | `deferredQueueKind` | [contract](../../packages/plugin-runtime/src/deferred-contract.ts) |
 | Deferred invocation producer | `@agnes/plugin-runtime/deferred-contract` | `deferredProducerKind` | [contract](../../packages/plugin-runtime/src/deferred-contract.ts) |
+| Scheduling | `@agnes/extension-api` | `schedulingKind` | [scheduling](../../packages/extension-api/src/scheduling.ts) |
+| Workspace state | `@agnes/extension-api` | `workspaceStateKind` | [workspace-state](../../packages/extension-api/src/workspace-state.ts) |
 
 `ctx.providers.bindOwn(kind)` binds the admitted owner's instance when that port is available. A Loop uses its optional `LoopContext.services.get(kind)` reader and must handle an absent service. Ordinary plugins register through `ctx.providers.register(kind, provider)` and bind through `ctx.providers.bindOwn(kind)`. Host admission, owner and source-package checks apply to both. Some tokens are for Host-owned services; their presence in a public namespace does not make every instance callable by every plugin.
 

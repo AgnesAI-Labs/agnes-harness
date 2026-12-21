@@ -109,7 +109,7 @@ export const example = {
 | --- | --- | --- |
 | 普通 Cordis Context | 插件、服务、事件、effect 生命周期 | 进程内服务，不自动变成跨进程 RPC |
 | `ctx.tools` | `register(tool)`，由调用插件生命周期清理 | 与官方工具共用验证和权限边界 |
-| `ctx.hooks`、`ctx.eventLog`、`ctx.self` | `hooks.register(event, handler)` 覆盖全部 16 类 hook、写入插件自己命名空间的账本事件、插件身份/日志/信号 | 观察类事件忽略 handler 返回值；结果仍受运行时权限与顺序约束 |
+| `ctx.hooks`、`ctx.eventLog`、`ctx.self` | `hooks.register(event, handler)` 覆盖全部 17 种钩子事件、写入插件自己命名空间的账本事件、插件身份/日志/信号 | 观察类事件忽略 handler 返回值；结果仍受运行时权限与顺序约束 |
 | `ctx.skills` | 运行时 Skill 贡献与 provider | 不能读取/枚举其他 Skill；与磁盘治理分离 |
 | `ctx.services` / `ctx.slots` / `ctx.projections` / `ctx.resources` | 注册对应贡献，随插件清理 | 不是无条件全局对象；服务调用仍受身份、会话和客户端 allow-list 约束 |
 | 浏览器 ClientContext | 已声明槽位、前端服务/命令与受限 backend service relay | 没有 Host Context、Node 系统能力或 daemon 管理凭据 |

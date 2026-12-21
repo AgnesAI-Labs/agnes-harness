@@ -88,3 +88,9 @@ already support localized `DecisionSpec.presentation`. The waiting conversation 
 place to confirm; the signatures tab shows status and jumps to that card.
 
 The built-in `shell` tool also accepts an optional `description` describing the action, affected files or scope, and purpose for that call. This is shown before approval; exact command text remains in details.
+
+## Read-only inline navigation cards
+
+From Extension API 5.31.0, tools and bound wakes can attach a read-only `NavigationCardPayload` (`{ surface, navigation }`, where `navigation` is a `NavigationCardTarget` with `label`, `pageId`, and optional `selection`) to jump users to a declared plugin page. Tools attach the payload at `ToolResult.details.navigationCard`, and managed profile services attach it at `BoundWakeInput.navigationCard`. Probe `BoundWakes.supportsNavigationCard` and `BoundWakes.supportsCustomNavigationCard` before emitting wake cards.
+
+Cards accept either the built-in `detail-card` component or, from Extension API 5.32.0, a declared read-only custom Intelligent UI component. Custom card components must declare `actionIds: []`, empty `surface.actions: []`, and literal static data validated against the manifest's `fallback`, `propsSchema`, and `maxPropsBytes`. Undeclared custom components fail closed with `UNDECLARED_CUSTOM_COMPONENT` and downgrade safely without dropping wake delivery.

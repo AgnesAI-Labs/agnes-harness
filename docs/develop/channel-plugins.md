@@ -21,7 +21,7 @@ Each instance owns its SDK journal and outbound references. The instance id name
 keys so two installations of the same IM do not share conversations. Existing session authorization,
 participant binding and approval replay checks remain in the runner and daemon.
 
-This adds an optional author API in Extension API 5.5. Existing plugins and the generic runner
+This adds an optional author API in Extension API 5.11.0. Existing plugins and the generic runner
 remain compatible. Legacy external DingTalk YAML files are not automatically imported: operators
 create AGH credentials and configure the corresponding references. No migration deletes old data.
 
@@ -35,7 +35,7 @@ Profile activation publication lives in `assemble/profile-publication.ts`; extra
 owner operation keeps the runtime-target assembler within its stage budget. The architecture
 guard records the exact moved `RuntimeTarget` references rather than relaxing any size ceiling.
 
-Extension API 5.6 adds channel configuration and management services. Configuration uses native
+Extension API 5.11.0 adds channel configuration and management services. Configuration uses native
 `channel.configure` approval and provider `configSchema` describes non-sensitive options.
 Packages must declare `channelServiceCapabilities()` for Host-owned session query/bind/unbind services.
 Only authenticated, observed chat targets in the session's canonical workspace can be bound.
@@ -92,3 +92,10 @@ Channel retirement must confirm external cleanup before replacement. A failed or
 Extension API 5.12.0 adds channel targets. A managed service that declares `channelTargets` receives `init.channels`; the Host-owned `ChannelTargets` store in `host-extensions/profile/channel-targets.ts` keeps pairings and the delivery ledger in the profile metadata namespace `host:channel-targets`, and each channel row reaches it through a bridge keyed by its package and row. The runner offers each inbound event to the bridge's target router before session routing; a pairing code or a paired chat stops there, after the runner's dedupe claim. Minting a code requires a person's approval: `core/channel-pairing` is a Host-owned decision owner in the profile decision journal, and `createChannelPairingApprovals` holds the single mint authorization function. The admin method `_agnes/v1/channels.pairing` lists targets, mints and revokes. Removing either package releases its pairings in `clearChannelState`.
 
 Extension API 5.13.0 extends them. The router copies `MessageEvent.quotedMessageId` to the service's message event. A `cardAction` in a paired chat always stops at the router, so it never reaches the session approval or slot handlers. It reaches the service as an `action` event only when the clicker is the paired owner in the same chat and the bridge's delivery ledger shows the clicked message was sent by that pairing's service. A service send with `actions` becomes a `card` block; `Outbound.sendDirect` passes it through `degrade`, so a channel without cards receives numbered text. The bridge checks the composed card against `cardBytes` only when the adapter renders cards.
+
+Later Extension API releases extend the channel contract as optional additions:
+
+- **5.15.0**: adds native question forms via `ChannelSurfaceBlock` and `onSurfaceAction`, plus scoped child-session observation and message edits via `ManagedChannelTargets.watchSession` and `ManagedChannelTargets.update`.
+- **5.22.0**: adds `Sender.kind` (`user` or `bot`), `ChannelCapabilities.read`, five optional cursor-paged `ChannelAdapter` read methods (`fetchMessages`, `listThread`, `listHistory`, `listChats`, `listMembers`), and `BundledAppGrant.channels` for release-whitelisted bundled packages.
+- **5.26.0**: adds decoupled v2 `ChannelInstance` fields (`label`, `mode`, `allowedWorkspaces`, `unboundPolicy`, optional `workspace` and `agent`), first-class `provides: ['channel']`, declarative interactive authentication (`startAuth`), bounded per-instance `checkpoint` storage, real-time `onStateChange` transport reporting, outbound attachment bounds (`maxAttachmentBytes`, `allowedAttachmentMimes`), and the `channelConformance` testkit runner.
+- **5.27.0**: adds `ChannelAdapter.renderPassiveReply` and `canSendPassiveReply` so providers can reply only to completed turns started by a single inbound direct-chat input.
