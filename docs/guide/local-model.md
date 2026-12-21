@@ -81,7 +81,7 @@ Discovery refuses redirects, userinfo/query/fragment in the URL, invalid/duplica
 
 Add `compat.recordFile: /absolute/responses.jsonl` to record the local adapter's model replies for [replay](headless.md). The file must not exist. One adapter instance writes one file; use one route when the trace will be replayed. A model record's zero cost denotes local billing configuration, not missing token usage: runtime usage events still populate metrics.
 
-Known Agnes image/video generation, agnes-sys1 and jev side-model IDs are excluded from conversation model lists, including relay accounts. They cannot be saved as chat defaults or auxiliary chat models. If an older account selected one, choose a chat-capable model before starting a session or schedule. Image-input chat models remain available.
+Known Agnes image/video generation, agnes-sys1, jev side-model, speech/TTS/STT, OpenAI image, embedding, and moderation model IDs are excluded from conversation model lists, including relay accounts. They cannot be saved as chat defaults or auxiliary chat models. If an older account selected one, choose a chat-capable model before starting a session or schedule. Image-input chat models remain available.
 
 ### Image-capable models
 

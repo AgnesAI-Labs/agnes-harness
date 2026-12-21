@@ -76,9 +76,9 @@ disconnection or geometry changes. The model uses bounded AI snapshots; it can a
 for another snapshot window when `hasMore` is true. Snapshots retain page hierarchy,
 values and link destinations. `inspect` accepts an optional literal `query` for
 case-insensitive search with ancestor context, or a current `ref` and `pageEpoch`
-to read only that region. Optional `depth` limits relative levels (root is 0).
-Use the returned `cursor` with the same filters for more nodes, and the new
-`scopeRef` to continue a local read. Every inspection refreshes the page and expires
+to read only that region. Optional `depth` limits relative levels (root is 0). Each snapshot returns at
+most 100 refs and 20,000 characters of text. Use the returned `cursor` with the
+same filters for more nodes, and the new `scopeRef` to continue a local read. Every inspection refreshes the page and expires
 earlier refs. `truncated`, `depthLimited` and `scanLimited` report incomplete views;
 an empty limited result does not prove content is absent. Screenshots remain
 available for canvas/unloaded content.
