@@ -62,7 +62,7 @@ Rules that keep the theme coherent:
 | Size | `--font-size-xs` … `--font-size-2xl`, `--font-size-caption`, `--font-size-title` | 12, 13, 14 (base), 16, 18, 20, 24 px; 12.5px group labels and row descriptions; the 26px bold page title (`--font-weight-bold`, `--tracking-title`, never tightened for CJK). |
 | Reading | `--font-size-prose`, `--line-height-prose`, `--measure-prose` | 14px, 1.7, 72ch for conversation prose; code and tables use the full width. |
 | Body line height | `--line-height-body` | 1.6, the floor for CJK body text. |
-| Radius | `--radius-chip`, `--radius-control`, `--radius-segmented`, `--radius-tile`, `--radius-card`, `--radius-surface`, `--radius-modal`, `--radius-popover`, `--radius-menu-item`, `--radius-composer`, `--radius-pill` | The scale is 8 / 10 / 14 / 20. 8px chips, buttons, inputs, popup buttons, menu rows and navigation items; 10px segmented tracks and icon tiles; 14px grouped cards, panels, menus and popovers; 20px dialogs; the 24px composer card; pills for badges and switches only. Where the engine supports `corner-shape: squircle`, the shared surfaces draw continuous corners and widen their radius by `--corner-scale` (1.3); elsewhere they keep the plain radius. |
+| Radius | `--radius-*` | See [Corner radius](ui-consistency.md#corner-radius) for roles, examples and acceptance checks. |
 | Control size | `--control-height`, `--control-height-sm`, `--control-height-xs`, `--control-height-form`, `--control-height-touch`, `--menu-item-height`, `--row-min-height`, `--switch-width`, `--switch-height`, `--switch-knob` | 28px buttons, popup buttons and icon buttons; 24px compact buttons and segments; 32px text fields, rising to the 44px touch target at phone widths; 26px menu rows; 46px minimum setting rows; a 38×22 switch with an 18px knob. |
 | Rhythm | `--space-section`, `--space-page-top`, `--hairline` | 28px between sections, 36px above a page title; dividers and control outlines are one device pixel on dense screens (0.5px at 2x), 1px elsewhere. |
 | Icons | `--icon-stroke`, `--icon-stroke-strong` | 1.5 for every 16px line icon; 1.75 inside a primary button and on the selected navigation item or tab. |
@@ -83,7 +83,7 @@ The browser's own surfaces follow the theme: `color-scheme` is set with the mode
 | --- | --- |
 | Page header (`PageHeader`, `.agh-page-title`, `.agh-page-description`) | 26px bold title, one 13px line of description, page actions on the right. |
 | Group label (`SettingsSection` heading, `.agh-group-label`) | 12.5px semibold, secondary grey, above the upper left of its group. |
-| Button | 28px high, 8px radius. Secondary is a raised neutral surface with a hairline ring; primary has a lit top edge; icon buttons are rounded squares. |
+| Button | Height follows the control size. Action buttons use 12px corners. Secondary is a raised neutral surface with a hairline ring; primary has a lit top edge; icon buttons are rounded squares. |
 | Switch (`StateSwitch`, `LabeledSwitch`, `Switch`) | 38×22 track, 18px knob that settles on the spring. |
 | Segmented control (`Segmented`) | A rounded-rectangle track with a raised block on the picked option; native radios, so arrow keys and form semantics hold. Use it for two to six short choices. |
 | Popup button (`Select`, `SettingsSelect`, the settings picker) | A raised surface that ends in an accent block with up/down chevrons: it picks one of a set. A searchable or multiple `Select` stays a field. |

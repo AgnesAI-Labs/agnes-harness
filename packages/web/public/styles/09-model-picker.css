@@ -496,7 +496,6 @@
     min-height: 2.125rem;
     padding-inline: var(--s8);
     gap: var(--s4);
-    border-radius: 0.375rem;
   }
   .model-picker[data-field] .model-picker-option + .model-picker-option {
     margin-block-start: var(--s2);

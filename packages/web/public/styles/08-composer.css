@@ -155,7 +155,6 @@
       }
       & #composer {
         width: min(calc(100% - 2.5rem), calc(var(--composer-card-max-width) - 0.5rem));
-        border-radius: 1.5rem;
       }
       & .composer-content {
         min-height: 5.75rem;
@@ -172,7 +171,6 @@
         height: 1.875rem;
         min-height: 1.875rem;
         padding: 0;
-        border-radius: var(--radius-pill);
       }
       & :is(#composer-attach, [data-testid="voice-mic"]):not(:hover) {
         background: transparent;
@@ -202,7 +200,6 @@
         min-width: 2.5rem;
         height: 2.5rem;
         min-height: 2.5rem;
-        border-radius: 1rem;
       }
       & .composer-meta {
         min-height: 2.75rem;
@@ -210,8 +207,8 @@
         padding-block-start: var(--s4);
         padding-inline: var(--s12);
         z-index: 6;
-        border-end-start-radius: 1.5rem;
-        border-end-end-radius: 1.5rem;
+        border-end-start-radius: var(--radius-composer);
+        border-end-end-radius: var(--radius-composer);
       }
     }
     & .composer-meta .composer-agent[data-compact] {
@@ -275,7 +272,7 @@
   [data-agnes-region="composer"] {
     /* 输入卡的 backdrop-filter 必须声明在区域钩子上，供皮肤覆盖（R1 不变量）。 */
     border: 0;
-    border-radius: 1.375rem;
+    border-radius: var(--radius-composer);
     background: var(--agnes-bg-surface);
     /* Weightless macOS Sequoia multi-layer lift with whisper hairline perimeter. */
     box-shadow: var(--shadow-composer);

@@ -212,6 +212,7 @@ function installWindowPolicy(window, origin, cloudFrameOrigin) {
 function fail(error) {
   if (shuttingDown) return
   startupFailed = true
+  if (!app.isPackaged) process.stderr.write(`${error.message}\n`)
   const title = app.getLocale().startsWith('zh')
     ? 'Agnes Harness 无法运行'
     : 'Agnes Harness could not continue'

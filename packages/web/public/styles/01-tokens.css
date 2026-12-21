@@ -464,8 +464,8 @@
     --line-sm: 1.25rem;
     --line-md: 1.5rem;
     --line-lg: 1.75rem;
-    /* One radius scale for the whole product: 8px chips inside rows, 10px controls and rows,
-     14px grouped cards and popovers, 20px dialogs. */
+    /* Shared roles use 8px for navigation and menu rows, 12px for cards and controls,
+     and 24px for dialogs and the composer. Keep intermediate sizes for specialized surfaces. */
     --radius-xs: 4px;
     --radius-sm: 8px;
     --radius-md: 10px;
@@ -473,20 +473,17 @@
     --radius-xl: 20px;
     --radius-2xl: 24px;
     --radius-main-page: var(--radius-modal);
-    --radius-modal: var(--radius-xl);
+    --radius-modal: var(--radius-2xl);
     --radius-full: 9999px;
-    /* Roles: chips, buttons, inputs, popup buttons, menu rows and navigation items 8px; segmented
-     tracks and their selected segments 12px, icon tiles 10px; grouped cards, menus and popovers 14px; dialogs and drawers 20px;
-     pills only for badges and switches. Nested radii never exceed their parent. */
     --radius-chip: var(--radius-sm);
-    --radius-control: var(--radius-sm);
+    --radius-control: 12px;
     --radius-segmented: 12px;
-    --radius-tile: var(--radius-md);
+    --radius-tile: 12px;
     /* Continuous corners where the engine draws them: the listed shared surfaces switch to a
      squircle and widen their radius by this factor so the corner reads the same size. */
     --corner-shape: round;
     --corner-scale: 1;
-    --radius-card: var(--radius-lg);
+    --radius-card: 12px;
     --radius-surface: var(--radius-lg);
     /* Menus and popovers: a soft floating surface, with rows that round inside it. */
     --radius-popover: var(--radius-lg);

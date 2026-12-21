@@ -49,6 +49,9 @@ for (const locale of ['en', 'zh-CN']) {
       page.getByTestId('sandbox-security-status').or(page.getByTestId('sandbox-status-unavailable')),
     ).toBeVisible()
     await page.setViewportSize({ width: 375, height: 812 })
+    const settingsDialog = page.locator('#config')
+    await expect(settingsDialog).toHaveCSS('width', '327px')
+    await expect(settingsDialog).toHaveCSS('border-radius', '24px')
     await expect(page.getByTestId('settings-navigation')).toBeHidden()
     await page.getByTestId('settings-back').click()
     await expect(page.getByTestId('settings-nav-security')).toBeVisible()

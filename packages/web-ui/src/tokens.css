@@ -23,7 +23,6 @@
     --agnes-switch-knob: #ffffff;
     --agnes-switch-checked-bg: #15803d;
     --agnes-switch-checked-knob: var(--agnes-switch-knob);
-    --radius-card: 12px;
     --measure-prose: 70ch;
     --motion-fast: 140ms;
     --ease-fluid-out: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -684,7 +683,6 @@
     --ant-font-size-lg: var(--font-size-lg);
     --ant-font-family: var(--font-sans);
     --ant-font-family-code: var(--font-mono);
-    /* Controls 8px, menus and cards 14px. X doubles the control radius for its sender card (16px). */
     --ant-border-radius: var(--radius-control);
     --ant-border-radius-xs: var(--radius-xs);
     --ant-border-radius-sm: var(--radius-sm);

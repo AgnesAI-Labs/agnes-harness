@@ -106,30 +106,9 @@
     background: var(--agnes-line-hairline);
   }
   /* A squircle of the same radius reads tighter than an arc, so each role widens with it.
-   Pills, switches and round marks keep their arcs. */
+   Apply it to specialized floating surfaces and feedback. */
   @supports (corner-shape: squircle) {
     :is(
-        .agh-btn:not(.agh-btn--link),
-        .agnes-ui-button,
-        .primary-button,
-        .secondary-button,
-        .icon-button,
-        .agnes-settings-input:not([type="checkbox"], [type="radio"]),
-        .agnes-ui-select.ant-select,
-        .select-picker-trigger,
-        .agh-menu-item
-      ) {
-      corner-shape: var(--corner-shape);
-      border-radius: calc(var(--radius-control) * var(--corner-scale));
-    }
-    :is(.agh-icon-tile, .agh-list-row-icon) {
-      corner-shape: var(--corner-shape);
-      border-radius: calc(var(--radius-tile) * var(--corner-scale));
-    }
-    :is(
-        .agnes-settings-card,
-        .config-card,
-        .agnes-settings-group,
         .agnes-doctor-card,
         .agh-banner,
         .agh-toast,
@@ -141,12 +120,6 @@
       ) {
       corner-shape: var(--corner-shape);
       border-radius: calc(var(--radius-card) * var(--corner-scale));
-    }
-    :where(dialog:not(.agh-drawer):not([data-presentation="page"])),
-    .agh-dialog .ant-modal-container,
-    .agh-dialog .ant-modal-content {
-      corner-shape: var(--corner-shape);
-      border-radius: calc(var(--radius-modal) * var(--corner-scale));
     }
   }
 

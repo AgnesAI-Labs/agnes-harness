@@ -37,6 +37,19 @@
     box-shadow: 0 0 0 var(--s4) var(--agnes-bg-composer-frame);
   }
   @media (min-width: 541px) {
+    :root:not(.dark) #main-content:not([data-home-page]):has(#empty-state:not([hidden])) #composer {
+      box-shadow: none;
+    }
+    /* Draw the frame outside the 1px input border with its own corner radius. */
+    :root:not(.dark) #main-content:not([data-home-page]):has(#empty-state:not([hidden])) #composer::after {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      border-radius: inherit;
+      box-shadow: 0 0 0 var(--s4) var(--agnes-bg-composer-frame);
+      clip-path: inset(calc(-1 * var(--s4)) round var(--radius-composer));
+      pointer-events: none;
+    }
     :root:not(.dark) #main-content:not([data-home-page]):has(#empty-state:not([hidden]))
       .composer-meta::before {
       content: "";

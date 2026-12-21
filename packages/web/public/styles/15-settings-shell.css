@@ -12,7 +12,7 @@
     height: min(560px, calc(100dvh - 48px));
     max-height: calc(100dvh - 48px);
     border: 1px solid var(--agnes-line-subtle);
-    border-radius: 16px;
+    border-radius: var(--radius-modal);
     background: transparent;
     box-shadow: var(--shadow-dialog);
   }
@@ -110,10 +110,6 @@
     .application-work-actions,
     .composer-meta {
       width: calc(100% - 1rem);
-    }
-    /* 区域规则紧跟在同一媒体查询内、同一层叠位置：挪到文件末尾会反过来压掉这条响应式覆盖。 */
-    [data-agnes-region="composer"] {
-      border-radius: var(--radius-xl);
     }
   }
   .admin-main {

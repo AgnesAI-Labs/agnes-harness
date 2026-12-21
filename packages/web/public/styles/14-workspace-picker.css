@@ -431,9 +431,9 @@
     gap: var(--s10);
     color: var(--agnes-text-primary);
   }
-  #composer :is(#composer-attach, #model, .composer-voice-button, #send),
+  #composer :is(#composer-attach, #composer-permission, #model, .composer-voice-button, #send, #cancel),
   .composer-meta #composer-workspace {
-    border-radius: var(--s12);
+    border-radius: var(--radius-control);
   }
   #composer .composer-voice-button:hover:not(:disabled):not([aria-disabled="true"]),
   .composer-meta #composer-workspace:is(:hover:not(:disabled), [aria-expanded="true"]) {

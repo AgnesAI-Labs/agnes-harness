@@ -3,7 +3,6 @@
      the existing hidden panels, scrolling, focus handling and navigation actions. */
   #config:has(.settings-shell) {
     border: 0;
-    border-radius: var(--s24);
     background: var(--agnes-bg-page);
   }
   #config-form.settings-shell {
@@ -43,7 +42,7 @@
     gap: var(--s8);
     padding-inline: var(--s16);
     border: 0;
-    border-radius: var(--s8);
+    border-radius: var(--radius-menu-item);
     background: transparent;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-body);
@@ -81,7 +80,7 @@
   }
   #config .settings-shell :is(.config-card, .agnes-settings-card, .agnes-settings-list, .agnes-settings-group) {
     border-color: var(--agnes-line-subtle);
-    border-radius: var(--s12);
+    border-radius: var(--radius-card);
     background: transparent;
     box-shadow: none;
   }
@@ -90,6 +89,9 @@
     border: 0;
     background: transparent;
     box-shadow: none;
+  }
+  #config .settings-shell .agh-push-crumb {
+    border-radius: var(--radius-control);
   }
   :root:not(.dark) #config .settings-shell .settings-nav-item:not([aria-current="page"]):not(:disabled):not(:hover) {
     color: var(--agnes-text-sidebar);

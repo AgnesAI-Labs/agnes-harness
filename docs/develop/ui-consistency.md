@@ -12,6 +12,20 @@ The workbench layout belongs to `AppShell`. Its controller snapshots and replace
 
 Every controller region has a `RegionErrorBoundary`, including separate workbench right/bottom portal boundaries; failures show a translated retry inside that region and enter the redacted browser diagnostic log. Existing plugin boundaries inside `SlotOutlet` continue to own plugin failures. The `--agh-z-*` baselines are dropdown 1000, drawer 1100, modal 1200, tooltip 1300 and notification 1400. `getOverlayContainer` supplies the shared shell outlet and modal-local popup scopes; custom/Radix portals should use the same exported policy so nested menus remain within the active focus trap.
 
+## Corner radius
+
+All values are CSS pixels. Apply the radius by component role across Desktop and Web, including components without individual design annotations.
+
+| Radius | Component role | Examples and tokens |
+| --- | --- | --- |
+| **24px** | Large dialog frames and the conversation composer | Settings dialog (`--radius-modal`), composer input and its surrounding workspace frame (`--radius-composer`) |
+| **12px** | Settings group containers, action buttons, icon tiles and segmented controls | Model accounts, new-conversation defaults and specialized models (`--radius-card`), Install or create and Send (`--radius-control`), plugin and model icons (`--radius-tile`), Local / Cloud track and selection (`--radius-segmented`) |
+| **8px** | Sidebar navigation and settings menu rows | New conversation and Plugins in the sidebar (`--radius-sm`), settings navigation, drill rows and provider choices (`--radius-menu-item`) |
+
+Apply each radius to the visible surface and match its hover and selected backgrounds. A settings group's 12px outline surrounds independently interactive 8px menu rows. The composer input and its surrounding frame each use 24px. The segmented track and selection each use 12px.
+
+Check computed styles on the new-conversation screen, the installed plugins page and Models & accounts. Include the selected state, hover state and desktop and narrow layouts where the control is visible. Anchored popovers, badges and switches follow their own component rules.
+
 ## Spacing hierarchy
 
 Use the spacing scale **28, 24, 20, 16, 12, 8, 4, 2px** for page hierarchy. The first-level step is **28px** (`--s28`): it separates independent functional blocks. In the plugin marketplace, use it between the page header and tabs/filter area, and before the card grid. Keep component-internal spacing at its appropriate smaller step; do not apply 28px to every card gap or control. Explicit geometry such as the 60px page inset and 44px welcome-to-composer gap keeps its own contract.

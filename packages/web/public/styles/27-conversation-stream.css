@@ -621,7 +621,7 @@
           position: absolute;
           inset: -1px;
           padding: 1px;
-          border-radius: calc(1.375rem + 1px);
+          border-radius: inherit;
           pointer-events: none;
           mask:
             linear-gradient(white 0 0) content-box,

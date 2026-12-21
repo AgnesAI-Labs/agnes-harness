@@ -1347,8 +1347,8 @@
     width: min(720px, calc(100vw - var(--s32)));
   }
   @media (max-width: 767px) {
-    /* Native hosts retain their IDs and controllers; dimensions supersede desktop ID widths. */
-    dialog:not(.agh-drawer):not(.lightbox):not([data-presentation="page"])[open] {
+    /* The settings frame owns its size at every viewport. Other native hosts use sheets. */
+    dialog:not(#config, .agh-drawer, .lightbox, [data-presentation="page"])[open] {
       --dialog-max-height: min(46rem, calc(100dvh - var(--s16) - var(--control-height-touch)));
       display: flex;
       flex-direction: column;
@@ -2817,7 +2817,7 @@
   .agnes-settings-drill {
     width: 100%;
     border: 0;
-    border-radius: 0;
+    border-radius: var(--radius-menu-item);
     color: inherit;
     background: transparent;
     font: inherit;
@@ -2834,16 +2834,6 @@
   .agnes-settings-drill:disabled {
     cursor: default;
     opacity: 0.6;
-  }
-  .agnes-settings-group > :first-child > .agnes-settings-drill,
-  .agnes-settings-group > .agnes-settings-drill:first-child {
-    border-start-start-radius: var(--radius-card);
-    border-start-end-radius: var(--radius-card);
-  }
-  .agnes-settings-group > :last-child > .agnes-settings-drill:last-of-type,
-  .agnes-settings-group > .agnes-settings-drill:last-child {
-    border-end-start-radius: var(--radius-card);
-    border-end-end-radius: var(--radius-card);
   }
   .agnes-settings-value {
     display: inline-flex;
@@ -3986,7 +3976,6 @@
   .agh-disclosure[data-variant="card"].agnes-settings-technical > .agh-disclosure-summary > .agh-icon-tile {
     width: 24px;
     height: 24px;
-    border-radius: var(--radius-xs);
   }
 }
 

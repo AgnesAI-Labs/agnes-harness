@@ -557,7 +557,7 @@
     height: var(--control-height-sm);
     min-height: var(--control-height-sm);
     padding: 0;
-    border-radius: var(--radius-full);
+    border-radius: var(--radius-control);
   }
 
   /* Consecutive section cards read as one run: half the page rhythm between them. */
@@ -672,7 +672,7 @@
       max-width: none;
       margin: 0;
       padding: 0 var(--s8);
-      border-radius: var(--radius-sm);
+      border-radius: var(--radius-control);
       color: var(--agnes-text-primary);
       font-size: var(--font-size-sm);
       font-weight: var(--font-weight-medium);
