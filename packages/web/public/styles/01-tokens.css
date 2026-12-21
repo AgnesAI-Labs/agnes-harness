@@ -522,6 +522,7 @@
     --control-height-form: 2rem;
     --menu-item-height: 1.625rem;
     --home-entry-height: 1.875rem;
+    --home-group-spacing: 0px;
     --home-visible-rows: 8;
     --row-min-height: 2.875rem;
     --switch-width: 2.375rem;

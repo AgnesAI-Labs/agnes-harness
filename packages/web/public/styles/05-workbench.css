@@ -1,5 +1,6 @@
 @layer app {
-  main {
+  /* Only the shell owns the viewport. Plugin pages may render their own main. */
+  :where(body, #app-root) > main {
     height: 100dvh;
     min-width: 0;
     min-height: 0;
@@ -7,12 +8,12 @@
     flex-direction: column;
     background: var(--agnes-bg-page);
   }
-  main:not([data-home-page]) {
+  :where(body, #app-root) > main:not([data-home-page]) {
     background: var(--agnes-bg-canvas);
   }
   /* Desktop floating macOS Sequoia window-in-window content sheet. */
   @media (min-width: 901px) {
-    body[data-agnes-region="app"]:not([data-agh-backend-frame="cloud"]) main {
+    body[data-agnes-region="app"]:not([data-agh-backend-frame="cloud"]) > :where(#app-root) > main {
       --agh-workbench-block-margin: calc(2 * var(--s8));
       height: calc(100dvh - var(--agh-workbench-block-margin));
       margin: var(--s8) var(--s8) var(--s8) 0;
