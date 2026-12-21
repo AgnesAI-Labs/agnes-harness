@@ -607,7 +607,7 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
         providers: vi.fn(async () => ({ providers: [] })),
       },
       clientModules: {
-        list: vi.fn(async (_profile: string, _sessionId: string | undefined) => ({
+        listAdditive: vi.fn(async (_profile: string, _sessionId: string | undefined) => ({
           revision: 'r1',
           modules: [],
           statuses: [],
@@ -660,7 +660,7 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
       page,
       retry,
       groups: client.session.groups,
-      roster: client.clientModules.list,
+      roster: client.clientModules.listAdditive,
       request: client.request,
     }
   }
@@ -2761,7 +2761,7 @@ describe('web session selection', () => {
           load: vi.fn(),
         },
         clientModules: {
-          list: vi.fn(async () => ({
+          listAdditive: vi.fn(async () => ({
             revision: 'cloud-r1',
             modules: [],
             statuses: [],
@@ -4964,7 +4964,9 @@ it.each([false, true])(
       request,
       apis: vi.fn(async () => ({ profile: { models: [{ route: 'local', id: 'model-a' }] } })),
       config: { get: config, providers: vi.fn(async () => ({ providers: [] })) },
-      clientModules: { list: vi.fn(async () => ({ revision: 'r1', modules: [], statuses: [], rows: [] })) },
+      clientModules: {
+        listAdditive: vi.fn(async () => ({ revision: 'r1', modules: [], statuses: [], rows: [] })),
+      },
       skins: { list: skins },
       workspace: { list: vi.fn(async () => ({ items: [] })) },
       session: {
