@@ -765,9 +765,11 @@ it.each(DEFAULT_ENABLED_BUNDLED_PACKAGES)(
     payloads.set(helper.ref, { root: s.root, path: `release/${helper.name}` })
     const file = join(payload, 'package.json')
     const manifest = JSON.parse(readFileSync(file, 'utf8'))
-    const oldVersion = helper.freshOnly ? '0.1.0-alpha.0' : '0.1.0'
-    const nextVersion = helper.freshOnly ? oldVersion : '0.2.0'
-    const parentRange = helper.freshOnly ? oldVersion : '>=0.1.0 <1.0.0'
+    // The prerelease test fixture keeps its version; shipped helpers move to a newer release.
+    const prerelease = helper.id === '@agnes/test-console'
+    const oldVersion = prerelease ? '0.1.0-alpha.0' : '0.1.0'
+    const nextVersion = prerelease ? oldVersion : '0.2.0'
+    const parentRange = prerelease ? oldVersion : '>=0.1.0 <1.0.0'
     manifest.version = oldVersion
     writeFileSync(file, JSON.stringify(manifest))
     await initializeDefaultHelpers(s)
