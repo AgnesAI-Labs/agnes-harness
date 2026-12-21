@@ -6,7 +6,7 @@ import {
   type SlotRegistry,
   SlotsProvider,
 } from '@agnes/web-client'
-import { createRegionRenderer, Icon } from '@agnes/web-ui'
+import { createRegionRenderer } from '@agnes/web-ui'
 import {
   EMPTY_SIDEBAR_STATE,
   type SessionListMark,
@@ -169,20 +169,7 @@ export function SidebarDshFrame({
             {outlet('sidebar.panellist')}
           </>
         ),
-        footerAction: (
-          <SlotOutlet
-            name={'sidebar.footer.action' as never}
-            hideWhenEmpty={projection?.active === 'cloud'}
-            fallback={
-              <div className="sidebar-local-profile">
-                <span className="sidebar-local-avatar" aria-hidden="true">
-                  <Icon name="user" />
-                </span>
-                <span>{dependencies.translate('sidebar.localProfile')}</span>
-              </div>
-            }
-          />
-        ),
+        footerAction: outlet('sidebar.footer.action'),
         settings: outlet('sidebar.settings'),
         workspaces: (
           <span className="sidebar-slot-group">
