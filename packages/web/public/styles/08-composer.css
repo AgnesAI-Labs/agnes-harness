@@ -166,10 +166,10 @@
         padding: var(--s8);
       }
       & .composer-voice-button[data-testid="voice-mic"] {
-        width: 1.875rem;
-        min-width: 1.875rem;
-        height: 1.875rem;
-        min-height: 1.875rem;
+        width: 2.5rem;
+        min-width: 2.5rem;
+        height: 2.5rem;
+        min-height: 2.5rem;
         padding: 0;
       }
       & :is(#composer-attach, [data-testid="voice-mic"]):not(:hover) {

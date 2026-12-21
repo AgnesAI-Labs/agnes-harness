@@ -263,6 +263,10 @@
   .plugins-page-action-slot .agnes-ui-button {
     inline-size: auto;
   }
+  .plugins-page-action-slot .plugins-page-primary {
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+  }
   .plugins-page-skill-action-slot:not([hidden]) {
     display: contents;
   }

@@ -221,7 +221,7 @@
   .composer-meta #composer-workspace {
     gap: var(--s8);
     padding-inline: var(--s8);
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-xs);
     font-weight: var(--font-weight-regular);
     line-height: 20px;
     scale: none;
@@ -289,7 +289,8 @@
     min-width: var(--s32);
   }
   #composer-permission.composer-picker-trigger {
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
     letter-spacing: normal;
   }
   :is(#composer-attach, #model, #composer-permission.composer-picker-trigger)::before {

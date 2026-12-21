@@ -118,6 +118,9 @@ for (const locale of ['zh-CN', 'en'])
           }
         }
         await screen('home-empty')
+        await expect(page.locator('#composer-permission')).toHaveCSS('font-size', '12px')
+        await expect(page.locator('#composer-permission')).toHaveCSS('font-weight', '400')
+        await expect(page.locator('#composer-workspace')).toHaveCSS('font-size', '12px')
         await expect(page.locator('#new')).toHaveCSS('border-radius', '8px')
         await expect(page.locator('#composer')).toHaveCSS('border-radius', '24px')
         await expect(page.locator('.composer-meta')).toHaveCSS('border-bottom-right-radius', '24px')
@@ -250,6 +253,9 @@ for (const locale of ['zh-CN', 'en'])
             await expect(page.getByTestId('general-agent')).toBeVisible()
             await expect(cards).toHaveCount(0)
             await section(page, 'discover')
+            const installOrCreate = page.getByTestId('plugin-add-more')
+            await expect(installOrCreate).toHaveCSS('font-size', '13px')
+            await expect(installOrCreate).toHaveCSS('font-weight', '400')
             // Before installation the marketplace does not advertise the teaching examples.
             await expect(
               page.locator('[data-testid="market-card"][data-plugin-id^="@agnes-fde/"]'),
