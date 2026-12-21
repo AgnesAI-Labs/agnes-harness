@@ -106,22 +106,22 @@ the bench branch only and is not part of a release.
   input scores higher with it. This is text the model sees; a submission that uses it must say so.
   Nothing else in the prompt changes, and no preset without the switch is affected.
 - `fh-std-l2`: `fh-std-k` plus `spec-fidelity-2`, a second wording of the same section
-  (`packages/code/prompts/spec-fidelity-2.md`, two paragraphs in the same place). A candidate, not
-  a leaderboard preset until it is chosen. It does not extend `fh-std-l`, so the first wording is
+  (`packages/code/prompts/spec-fidelity-2.md`, two paragraphs in the same place). The fourth
+  version of the leaderboard preset. It does not extend `fh-std-l`, so the first wording is
   not sent; a preset that names both switches sends only the second. The second wording adds what
   to do when a step is needed but not specified: do the plain conversion the file format and the
   framework's default loader imply, say which one was used, and do not fill the gap with a
   remembered convention or by which variant scores higher on a sample. This is text the model
   sees; a submission that uses it must say so.
-- `fh-std-l2-dc2`: `fh-std-l2` plus `delivery-check-2`. A candidate, not a leaderboard preset
-  until it is chosen. The switch sends a second wording of the product's delivery check
-  (`packages/code/prompts/delivery-check-2.md`, one paragraph after the working rules and ahead of
-  the spec-fidelity paragraphs): before the final reply, read the request again, compare each
-  delivered file character for character with the forms the request writes out literally, taken
-  from the request and not from a check written earlier, and use the written form even where
-  another spelling behaves the same. A preset whose section list also names `delivery-check`
-  sends this wording once, in place of the first. This is text the model sees; a submission that
-  uses it must say so.
+- `fh-std-l2-dc2`: `fh-std-l2` plus `delivery-check-2`. The fifth version of the leaderboard
+  preset: the fourth version plus one paragraph. The switch sends a second wording of the product's
+  delivery check (`packages/code/prompts/delivery-check-2.md`, one paragraph after the working
+  rules and ahead of the spec-fidelity paragraphs): before the final reply, read the request again,
+  compare each delivered file character for character with the forms the request writes out
+  literally, taken from the request and not from a check written earlier, and use the written form
+  even where another spelling behaves the same. A preset whose section list also names
+  `delivery-check` sends this wording once, in place of the first. This is text the model sees; a
+  submission that uses it must say so.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default
