@@ -70,7 +70,7 @@ export function toolsForModel(snapshot: RegistrySnapshot, computerUseAllowed: bo
   return narrowSnapshot(snapshot, (definition) => modelVisibleTool(definition, computerUseAllowed))
 }
 
-const DIRECT_TOOL_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
+const DIRECT_CORE_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
   [
     'read',
     'Read a file with line numbers (use offset/limit to page). Also reads artifact:// truncated outputs, local PNG/JPEG images (as vision input when supported; use max_edge to downscale), and session-file:// or session-image:// references.',
@@ -85,15 +85,30 @@ const DIRECT_TOOL_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
   ],
 ])
 
-function isBuiltinCoreTool(tool: RegisteredTool | undefined): tool is RegisteredTool {
+const DIRECT_JOB_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
+  [
+    'job_output',
+    'Read captured output and status of a background job by jobId. Pass waitMs (up to 300000) to wait without stopping it, and cursor for new output only.',
+  ],
+  ['job_list', "List this session's background shell jobs and their status."],
+  ['job_kill', 'Stop a background shell job and its process group by jobId.'],
+])
+
+function isBuiltinBaseTool(tool: RegisteredTool | undefined, source: string): tool is RegisteredTool {
   return (
     tool?.source.trust === 'builtin' &&
-    tool.source.source === 'agnes/tools-core' &&
+    tool.source.source === source &&
     tool.packageIdentity === '@agnes/base'
   )
 }
 
 function directShellDescription(controls: readonly string[]): string {
+  if (controls.length === 3) {
+    return [
+      'Run a command in the session shell. Long output may be truncated. Set timeoutMs within the deployment limit; foreground timeouts stop the process group (exit 124) unless timeoutToBackground:true.',
+      'Use background:true or timeoutToBackground:true for long jobs, and job_output/job_list/job_kill to monitor or stop them. Foreground calls can reuse interpreter state; use persistent:false for a fresh command.',
+    ].join(' ')
+  }
   return [
     'Run a command in the session shell. Long output may be truncated. Prefer foreground commands with timeoutToBackground:false. Set timeoutMs within the deployment limit. A foreground timeout stops the process group and returns exit code 124.',
     'Background commands and commands set to continue after a timeout may keep running. Foreground calls can reuse interpreter state. Use persistent:false for a fresh command.',
@@ -117,13 +132,15 @@ export function directToolViews(
   const projectedDefs = snapshot.defs.map((def) => {
     if (allowed && !allowed.has(def.name)) return def
     const registered = snapshot.byName.get(def.name)
-    if (!isBuiltinCoreTool(registered)) return def
-    const description =
-      def.name === 'shell'
-        ? controls.length < 3
-          ? directShellDescription(controls)
-          : undefined
-        : DIRECT_TOOL_DESCRIPTIONS.get(def.name)
+    let description: string | undefined
+    if (isBuiltinBaseTool(registered, 'agnes/tools-core')) {
+      description =
+        def.name === 'shell' ? directShellDescription(controls) : DIRECT_CORE_DESCRIPTIONS.get(def.name)
+    } else if (isBuiltinBaseTool(registered, 'agnes/jobs')) {
+      description = DIRECT_JOB_DESCRIPTIONS.get(def.name)
+    } else {
+      return def
+    }
     if (!description || description === def.description) return def
     const projected: RegisteredTool = Object.freeze({ ...registered, description })
     byName ??= new Map(snapshot.byName)

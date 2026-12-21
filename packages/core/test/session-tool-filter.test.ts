@@ -239,10 +239,15 @@ describe('session tool filter: a live session', () => {
     const provider = fakeProvider([textTurn('ok'), textTurn('ok'), textTurn('ok')])
     const k = base({ preset, provider })
     try {
-      for (const name of ['read', 'write', 'edit', 'shell', 'job_output', 'job_list', 'job_kill'])
+      for (const name of ['read', 'write', 'edit', 'shell'])
         k.tools.add(
           { ...tool(name), description: `Original ${name} description.` },
           { ...own, packageIdentity: '@agnes/base' },
+        )
+      for (const name of ['job_output', 'job_list', 'job_kill'])
+        k.tools.add(
+          { ...tool(name), description: `Original ${name} description.` },
+          { source: 'agnes/jobs', trust: 'builtin' as const, packageIdentity: '@agnes/base' },
         )
       for (const allow of [
         ['edit', 'read', 'shell', 'write'],
@@ -260,12 +265,17 @@ describe('session tool filter: a live session', () => {
           expect(byName.get(name)).toBe(catalog.find((t) => t.name === name)?.description)
         const shell = byName.get('shell') ?? ''
         if (allow.includes('job_kill')) {
-          expect(shell).toBe('Original shell description.')
+          expect(shell).toContain('job_output/job_list/job_kill')
+          expect(shell).toContain('timeoutToBackground:true')
+          expect(byName.get('job_output')).toContain('waitMs (up to 300000)')
+          expect(byName.get('job_list')).toContain('background shell jobs')
+          expect(byName.get('job_kill')).toContain('process group by jobId')
           expect(byName.get('write')).toContain('allowShrink:true')
           expect(byName.get('edit')).toContain('edits:[{oldText,newText}]')
         } else if (allow.includes('job_output')) {
           expect(shell).toContain('timeoutToBackground:false')
           expect(shell).toContain('Available job controls: job_output.')
+          expect(byName.get('job_output')).toContain('waitMs (up to 300000)')
         } else {
           expect(shell).toContain('timeoutToBackground:false')
           expect(shell).toContain('No job controls are offered.')
