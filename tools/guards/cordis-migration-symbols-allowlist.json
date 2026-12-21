@@ -31,6 +31,7 @@
       "packages/package-manager/src/runtime-snapshots-generations.ts": 2,
       "packages/plugin-runtime/src/host/index.ts": 1,
       "packages/plugin-runtime/src/runtime-target.ts": 8,
+      "packages/worker-runtime/src/profile-stream-authority.ts": 2,
       "packages/worker-runtime/src/runtime-target-artifact.ts": 2,
       "packages/worker-runtime/src/runtime-target-probe.ts": 2,
       "packages/worker-runtime/src/runtime-target-slot.ts": 3,

@@ -1,11 +1,20 @@
 import { createHash } from 'node:crypto'
 import type { PluginWakeBinding } from '@agnes/host-extensions/profile/wakes'
-import type { BoundWakeEnqueueParams, BoundWakeReceipt } from '@agnes/protocol'
-import { inspectJsonData, jcs, rpcError, validateAgainst } from '@agnes/protocol'
+import type { BoundWakeEnqueueParams, BoundWakeReceipt, NavigationCardPayload } from '@agnes/protocol'
+import {
+  inspectJsonData,
+  jcs,
+  parseNavigationCardPayload,
+  parseNavigationCardProjection,
+  rpcError,
+  validateAgainst,
+} from '@agnes/protocol'
+import type { UiComponentDeclaration } from '@agnes/protocol/gen/extension-manifest'
 import { BoundWakeEnqueueParams as EnqueueSchema } from '@agnes/protocol/gen/extension-service'
 import type { JobRow, JobsRepo } from './repo.js'
 
 export type BoundWakeTarget = { binding: PluginWakeBinding; active: boolean }
+export type CommitHandoffWake = (transition: () => void) => void
 /** A narrow producer port over the ordinary durable jobs queue; no arbitrary prompt/command. */
 export class BoundWakeService {
   constructor(
@@ -14,6 +23,16 @@ export class BoundWakeService {
       profileHash: string
       clock(): number
       resolve(bindingId: string, credential: unknown): Promise<BoundWakeTarget>
+      uiComponentDeclarations?: (
+        sessionId: string,
+        packageId: string,
+      ) => Promise<readonly UiComponentDeclaration[]> | readonly UiComponentDeclaration[]
+      enqueueHandoff?(
+        binding: PluginWakeBinding,
+        wakeId: string,
+        credential: unknown,
+        commit: CommitHandoffWake,
+      ): Promise<void>
     },
   ) {}
   async enqueue(raw: BoundWakeEnqueueParams, credential: unknown): Promise<BoundWakeReceipt> {
@@ -21,12 +40,45 @@ export class BoundWakeService {
     if (!checked.ok || !validateAgainst(EnqueueSchema, checked.value).ok) throw rpcError('INVALID_PARAMS')
     const input = JSON.parse(jcs(checked.value)) as BoundWakeEnqueueParams
     const { binding, active } = await this.deps.resolve(input.target.bindingId, credential)
+    let navigationCard: NavigationCardPayload | undefined
+    if (input.navigationCard !== undefined) {
+      const projected = parseNavigationCardProjection(input.navigationCard)
+      if (!projected.ok) {
+        throw rpcError('INVALID_PARAMS', { reason: projected.reason })
+      }
+      const component = projected.value.surface.components[0]
+      const isCustom = Boolean(component && 'fallback' in component)
+      let parsed: ReturnType<typeof parseNavigationCardPayload>
+      if (!isCustom) {
+        parsed = parseNavigationCardPayload(input.navigationCard)
+      } else {
+        let declarations: readonly UiComponentDeclaration[] = []
+        if (binding.producerPackageId && this.deps.uiComponentDeclarations) {
+          try {
+            declarations = await this.deps.uiComponentDeclarations(
+              binding.sessionId,
+              binding.producerPackageId,
+            )
+          } catch {
+            declarations = []
+          }
+        }
+        parsed = parseNavigationCardPayload(input.navigationCard, { declarations })
+      }
+      if (!parsed.ok) {
+        throw rpcError('INVALID_PARAMS', {
+          reason: parsed.reason,
+          ...(parsed.code ? { code: parsed.code } : {}),
+        })
+      }
+      navigationCard = parsed.value
+    }
     const wakeId = `wake:${createHash('sha256')
       .update(jcs({ owner: binding.producerOwner, bindingId: binding.bindingId, key: input.idempotencyKey }))
       .digest('hex')}`
     const previous = this.deps.repo.get(wakeId)
     const now = this.deps.clock()
-    this.deps.repo.insert({
+    const job: JobRow = {
       idempotencyKey: wakeId,
       sessionKey: binding.sessionId,
       profileHash: previous?.profileHash ?? this.deps.profileHash,
@@ -35,6 +87,7 @@ export class BoundWakeService {
           bindingId: binding.bindingId,
           event: input.event,
           delivery: input.delivery ?? 'next-turn',
+          ...(navigationCard ? { navigationCard } : {}),
         },
       },
       schedule: { kind: 'once' },
@@ -48,7 +101,13 @@ export class BoundWakeService {
       ...(active ? {} : { result: { reason: 'refused', code: 'TARGET_REVOKED' } }),
       createdAt: now,
       updatedAt: now,
-    })
+    }
+    if (binding.handoff) {
+      if (!this.deps.enqueueHandoff) throw rpcError('CAPABILITY_DENIED')
+      await this.deps.enqueueHandoff(binding, wakeId, credential, (transition) =>
+        this.deps.repo.insertHandoffWake(job, transition),
+      )
+    } else this.deps.repo.insert(job)
     return this.read(wakeId, credential)
   }
   async read(wakeId: string, credential: unknown): Promise<BoundWakeReceipt> {
@@ -81,6 +140,7 @@ export async function deliverBoundWake(
       commandId: string,
       event: { name: string; summary: string; data?: import('@agnes/protocol').JsonValue },
       signal: AbortSignal,
+      navigationCard?: NavigationCardPayload,
     ): Promise<number>
   },
 ): Promise<{ reason: string; seq?: number; code?: string }> {
@@ -96,9 +156,12 @@ export async function deliverBoundWake(
   }
   if (binding.sessionId !== job.sessionKey) return { reason: 'refused', code: 'TARGET_CHANGED' }
   signal.throwIfAborted()
+  const parsedCard =
+    payload.navigationCard === undefined ? undefined : parseNavigationCardProjection(payload.navigationCard)
+  const navigationCard = parsedCard?.ok ? parsedCard.value : undefined
   try {
     // Delivery always falls back to next-turn. A notification never becomes a user approval.
-    const seq = await deps.deliver(binding, job.idempotencyKey, payload.event, signal)
+    const seq = await deps.deliver(binding, job.idempotencyKey, payload.event, signal, navigationCard)
     return { reason: 'delivered', seq }
   } catch (error) {
     const code = (error as { data?: { code?: string } })?.data?.code

@@ -37,6 +37,9 @@ The [protocol tier list](protocol-tiers.md) enumerates the current client and ad
 | Steering | `session.steer(content)` | `_agnes/v1/submit`, kind `steer` |
 | Follow-up | `session.followUp(content)` | `_agnes/v1/submit`, kind `followUp` |
 | Edit queued input | `session.editQueued(itemId, content)` | `_agnes/v1/submit`, kind `editQueued` |
+| Remove queued input | `session.removeQueued(itemId)` | `_agnes/v1/submit`, kind `removeQueued` |
+| Send queued input now | `session.sendNow(itemId)` | `_agnes/v1/submit`, kind `sendNow` |
+| Promote queued input | `session.promoteQueued(itemId)` | `_agnes/v1/submit`, kind `control` (`payload.action: "promote"`) |
 
 Keep `clientId` and `commandId` stable across retries, with optional `generation` on the submit envelope. The remaining native `_agnes/v1/session.control` wrapper also uses submit admission and journaling. Shared command DTOs remain protocol contracts.
 

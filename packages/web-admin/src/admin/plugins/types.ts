@@ -1,4 +1,5 @@
 import type {
+  AdditiveUiReview,
   PackageAdminContext,
   PackageAdminError,
   PackageAdminPermission,
@@ -24,6 +25,7 @@ export type AdminContext = Readonly<
 >
 
 export const ADMIN_FEATURES = Object.freeze({
+  additiveUi: 'packages.additive-ui.v1',
   compositeActivation: 'packages.composite-activation.v1',
   runtimeIdentity: 'packages.runtime-identity.v1',
   rollbackTarget: 'packages.rollback-target.v1',
@@ -118,4 +120,10 @@ export type InstallReviewState = Readonly<{
   enableAfter: boolean
   busy: boolean
   error: AdminError | undefined
+  additiveUi?: Readonly<{
+    review: AdditiveUiReview
+    profile: string
+    checked: boolean
+    onChange(checked: boolean): void
+  }>
 }>

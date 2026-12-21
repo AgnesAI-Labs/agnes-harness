@@ -107,7 +107,9 @@ The plugin's primary state describes its current version. A failed retained gene
 
 ## Built-in helper plugins
 
-AGH includes four official helpers. On each startup, missing release defaults that the profile has never been offered are automatically installed, trusted, enabled and activated without a network download:
+AGH ships **15** bundled plugins in three groups. On each startup, missing backfilled release defaults that the profile has never been offered are automatically installed, trusted, enabled and activated without a network download:
+
+- **10 default-enabled backfilled helpers and UI packages:**
 
 | Plugin | Purpose |
 | --- | --- |
@@ -115,14 +117,19 @@ AGH includes four official helpers. On each startup, missing release defaults th
 | `@agnes/mcp-helper` | Prepare MCP integrations and query actual connection state |
 | `@agnes/plugin-helper` | Create tool or Skill plugins, inspect packages, and install/enable them after confirmation |
 | `@agnes/document-reader` | Read PDF text and page images, scanned PDF, DOC, DOCX, and selected ZIP entries; OCR runs offline |
+| `@agnes/deliverables-ui`, `@agnes/goal-ui`, `@agnes/interaction-ui`, `@agnes/navigation-ui`, `@agnes/conversation-ui` | Default file, goal, interaction, navigation, and conversation UI presentations |
+| `@agnes/browser` | Built-in live browser panel and browser automation tools |
 
-The distribution also includes `@agnes/deliverables-ui`, `@agnes/goal-ui` and `@agnes/interaction-ui` as the default file, goal and interaction presentations. Startup also adds these presentations to existing profiles that have never been offered them. If the profile's capability ceiling blocks an optional UI package, AGH records it as offered and omitted, so later startups do not retry it automatically; other verification failures still stop initialization.
+- **2 additional default-enabled packages:** `@agnes/superagent` (backfilled on existing profiles, removable) and `@agnes/fusion-x` (`freshOnly: true`, auto-installed on new profiles only; existing profiles install it from **Plugins → Plugin marketplace** or the built-in catalog).
+- **3 optional bundled packages** (shipped in discovery, never auto-installed): `@agnes/jev-loop`, `@agnes/judgment`, and `@agnes/knowledge`.
+
+If the profile's capability ceiling blocks an optional-under-ceiling bundled package, AGH records it as offered and omitted, so later startups do not retry it automatically; other verification failures still stop initialization.
 
 At startup, enabled and trusted release defaults refresh from the bundled source when their capability grant is unchanged. Moving or re-cloning the application also updates their recorded source location when the bytes are identical. Existing session pins keep their snapshots; disabled, removed, differently sourced or untrusted defaults are not automatically reactivated. A release that changes capabilities requires explicit review in Plugin management.
 
 For other installed packages, run `agh plugins add <new-source>` and confirm the reviewed source change. An identical content hash and capability hash reuse existing trust without another trust prompt. The normal update changes the current source metadata while preserving installed bytes, the existing rollback record (including its provenance), and session pins.
 
-They appear under Plugins → Plugins and can be disabled or removed. Later startups and upgrades respect that choice. Removing a helper does not delete plugins, Skills, or MCP services it previously created or integrated. Installing third-party capabilities still requires the relevant confirmation.
+They appear under **Plugins → Installed** and can be disabled or removed. Later startups and upgrades respect that choice. Removing a helper does not delete plugins, Skills, or MCP services it previously created or integrated. Installing third-party capabilities still requires the relevant confirmation.
 
 Before removing a running package, run `agh plugins disable <id>` and wait for it to stop and release its resources, then run `agh plugins remove <id>`. A refusal reports the running or pending-cleanup blocker and a recovery hint; dependency and session-generation references must also be resolved before removal.
 
@@ -140,6 +147,20 @@ The bootstrap receipt remembers offered defaults, including ones omitted under t
 | Update or remove | Whether the new version is active and old capabilities were removed |
 
 A successful ordinary installation starts disabled. Internally, AGH also records the reviewed version and capability scope before activation. `desired` is the requested state; `actual` is the runtime state. Inspect both to distinguish a request from an available capability.
+
+<a id="add-plugin-interface"></a>
+
+### Add a plugin's interface without adopting an application
+
+For an eligible release, the Web install review offers **Add this plugin’s interface to the current workbench**. The option starts selected for a first install. Review the exact package, version, client, profile, and pages. Native JavaScript and declared styles run in the workbench document, not in a sandbox.
+
+- Leave the option selected and choose **Install and enable, and allow this plugin UI to run** to approve that version's interface after successful activation.
+- Clear the option to install and enable the plugin without approving its interface. **Install only** never approves an interface.
+- For an eligible plugin that is already active, open its details and choose **Review and add interface**. You do not need to reinstall it. An update does not inherit approval. If an update can activate the reviewed release, the review offers the option again with the checkbox cleared.
+
+On the official workbench, scroll the page list to reach more than eight entries. Sidebar-only plugins that omit `agnes.application` stay out of **Settings → Interface & apps**, and you can open their displayed pages from the sidebar or from plugin details. Approved additive sidebar pages always appear in the sidebar alongside an adopted application and are unaffected by `hideBuiltin`.
+
+The plugin can run even if AGH does not approve its interface. Check the plugin details for the approval and whether this tab has loaded the interface. To remove only the interface approval, choose **Revoke interface approval** in plugin details or open the separate `/?admin` recovery page. Reload affected workbench tabs after revoking; native code already running cannot be fully removed from an open document. Revoking does not disable the plugin, clear an [adopted application](../extend/applications.md), or change session data.
 
 <a id="安装后端示例"></a>
 
@@ -159,7 +180,7 @@ An installed plugin that still needs trust is labeled **Awaiting trust** with a 
 
 The plugin list and overview show one primary status: Ready, Needs setup, Blocked, After restart, History only, Disabled or Awaiting trust. The reason and next action come from the backend. Trust revocation takes priority over disabling. “History only” means only existing session versions are available, including open sessions; new sessions do not yet have a ready version. Expand **Status dimensions** for trust, requested enablement, observed runtime, browser modules and generation/session counts. “Running” means the plugin runtime is available, not that a tool is executing. Catalog `active` still means selected in configuration. A restart action opens instructions; it does not claim to restart the service.
 
-A plugin whose agents need MCP connections (`profile.mcp`) lists them on the install review (in the CLI too) with whether each needs setup or repair; this never blocks installing. Once installed, trusted and enabled, whether running or idle until a session needs it, it shows **Needs setup** while any of them needs attention, naming the IDs in the package details. Its agents stay listed. Launch is refused for an agent whose bundle requires an affected connection (see [MCP](mcp.md)). **Set up MCP connections** opens **Plugins → Connections (MCP)**; adding, trusting, enabling or disabling a connection there updates the status. A change made elsewhere (the CLI, a conversation or another tab) shows the next time the plugin list is read.
+A plugin whose agents need MCP connections (`profile.mcp`) lists them on the install review (in the CLI too) with whether each needs setup or repair; this never blocks installing. Once installed, trusted and enabled, whether running or idle until a session needs it, it shows **Needs setup** while any of them needs attention, naming the IDs in the package details. Its agents stay listed. Launch is refused for an agent whose bundle requires an affected connection (see [MCP](mcp.md)). **Set up MCP connections** opens **Plugins → External tools**; adding, trusting, enabling or disabling a connection there updates the status. A change made elsewhere (the CLI, a conversation or another tab) shows the next time the plugin list is read.
 
 The retained-generation summary counts backend-reported installed plugin bindings and distinct sessions. Its details preserve names, versions and generation identifiers; removed package bindings remain inspectable in runtime diagnostics. Pending cleanup alone does not imply old-version use. Frontend failures remain visible separately from backend state, with a retry action where supported.
 
@@ -192,7 +213,7 @@ Git source inspection reports a fixed reason when the repository cannot be downl
 
 When source inspection resolves to an already installed package ID, Web reviews it as an update and uses the existing update checks, including when the source was opened from a community repository. No update is submitted before confirmation; blocked previews cannot be installed or updated.
 
-The Plugins page has Plugins, Skills, Connections (MCP), To review and Marketplace tabs. Marketplace supports source/type filters and groups available versions by package; it links to Agents for launchable agents. The row menu contains settings (when declared), details and lifecycle actions. Details group the existing information into Overview, Settings, Permissions and Versions. Versions shows ongoing sessions using the previous generation; their work continues without interruption. Technical IDs, sources and integrity values are under Technical details.
+The Plugins page has six tabs: **Installed**, **Plugin marketplace**, **Skills**, **External tools**, **Messaging channels**, and **To review**. **Plugin marketplace** supports source/type filters and groups available versions by package; it links to Agents for launchable agents. The row menu contains settings (when declared), details and lifecycle actions. Details group the existing information into Overview, Settings, Permissions and Versions. Versions shows ongoing sessions using the previous generation; their work continues without interruption. Technical IDs, sources and integrity values are under Technical details.
 
 ### GitHub community discovery cache
 
@@ -202,9 +223,9 @@ Synchronization starts about 10–30 seconds after package-runtime initializatio
 
 There is no repository-count cutoff or 256 KiB list truncation. Index input retains a 2 MiB byte limit. The derived snapshot, cache, and catalog response have a separate 8 MiB limit, and each remote request has a 20-second timeout. Oversized or invalid input fails without replacing the last complete snapshot.
 
-Community entries share a gallery with official and local entries. Scroll to the bottom to load the next batch. A community card shows the first version in the index. With v3 discovery, the capability filter matches any type that version declares. **All capabilities** includes indexed plugins without type metadata. **Unknown type** shows only those indexed plugins. Filters use the card's version even after you select another version in the drawer.
+Community entries share a gallery with official and local entries. Scroll to the bottom to load the next batch. A community card shows the first version in the index. Installed community plugins show an **Installed** badge; when a newer compatible version is available, the card displays an **Update {version}** tag and an **Update** button, or a **Newer version incompatible** warning tag when the newer version is not compatible with this AGH release. With v3 discovery, the capability filter matches any type that version declares. **All capabilities** includes indexed plugins without type metadata. **Unknown type** shows only those indexed plugins. Filters use the card's version even after you select another version in the drawer.
 
-Select **View** to open the read-only drawer. Select a version to see its declared types, AGH compatibility, version commit time, source repository, and full pinned commit. The daemon compares the author's range with its own AGH release. A matching declaration does not mean the plugin passed an installation check. The commit time comes from the catalog's Git record, not its listing date. The Releases link is for browsing. **Check installation** inspects the selected version's exact Git commit and keeps the normal permission, review, and trust checks. Filtering and selecting a version do not fetch data from GitHub.
+Select **View** to open the read-only drawer. Select a version to see its declared types, AGH compatibility, version commit time, source repository, and full pinned commit. For installed plugins, the drawer also shows **Installed version**, indicates **Current version installed** when the selected version matches, and offers **Check for update** for another version. The daemon compares the author's range with its own AGH release. A matching declaration does not mean the plugin passed an installation check. The commit time comes from the catalog's Git record, not its listing date. The Releases link is for browsing. **Check installation** inspects the selected version's exact Git commit and keeps the normal permission, review, and trust checks. Filtering and selecting a version do not fetch data from GitHub.
 
 The cache and next attempt survive daemon restarts. Failed, rate-limited, or malformed index reads retain the last complete snapshot and retry with backoff, respecting server retry times. Successful updates replace the cached list, including removals. An empty index clears the cached list. Older v4 caches remain readable without type, time, or compatibility facts until the next successful sync. The v2 client and daemon can still show pinned versions, but both ends need v3 for version metadata. Marketplace does not expose internal cache counts or schedules. The daemon owns the timer and cancels in-flight requests on shutdown.
 
@@ -236,7 +257,7 @@ Release-owned bundled defaults (the helpers and default presentations) follow th
 
 Startup hashes unchanged bundled content without copying it into a candidate staging directory. Installed inventory is rechecked after updates and before building one complete runtime target for the refresh. The target is probed and published once; an interrupted update or failed publication is retried on the next start, without publishing intermediate combinations. Package admission, dependency, trust and runtime snapshot checks remain in force.
 
-If capabilities change or ordinary dependency/reference checks block refresh, **Plugins → Built-in → Versions** shows **Update available**, the installed → shipped versions, and **Review update**. This opens the normal content and capability review before updating. Copied release payloads preserve each package’s declared version. Only `0.0.0` placeholders receive the distribution version (the declared public candidate for private workspace builds). An explicit release version may raise a package version, but never lower it; copied examples pin the resulting parent version. Equal version labels still compare integrity.
+If capabilities change or ordinary dependency/reference checks block refresh, **Plugins → Installed → Versions** shows **Update available**, the installed → shipped versions, and **Review update**. This opens the normal content and capability review before updating. Copied release payloads preserve each package’s declared version. Only `0.0.0` placeholders receive the distribution version (the declared public candidate for private workspace builds). An explicit release version may raise a package version, but never lower it; copied examples pin the resulting parent version. Equal version labels still compare integrity.
 
 An installed dependent blocks a parent update only when its declared range does not admit the candidate version. The preview names those dependents. **Review parent and dependent updates together** inspects their current distribution sources and shows each candidate's version and capabilities before **Update together**. The request binds every installed and candidate digest; unavailable, stale or incompatible candidates leave the installed combination intact. The package lock commits the reviewed set together, and one runtime target publishes the combination. Disabled dependents remain disabled. Active references and source policy still apply.
 
@@ -258,6 +279,8 @@ The shell shows the retained version, integrity and capability hash before askin
 An activated rollback validates the current plugin configuration against the retained version before switching. If the retained version rejects it, save a compatible configuration before retrying.
 
 Rollback depends on the retained previous version and current authorization. AGH rebuilds the target package's runtime rows from the restored installation and preserves the current rows of unrelated packages. Retention is bounded and is not a repository of arbitrary past versions. Revoked, deleted, or unverifiable snapshots cannot be automatically revived. A failed candidate may trigger fallback, but inspect the operation and actual state rather than inferring success from a submitted request.
+
+Before returning to an AGH version that does not support **Add interface**, use the current AGH to remove packages that declare `supportsAdditiveUi`. Updating or rolling back to an unmarked package release is not enough if the marked release remains in its rollback slot or is pinned by a session. If AGH blocks removal because of a dependency or pin, keep the current AGH version. Do not edit the lock or delete saved archives or pins to force a downgrade.
 
 <a id="禁用撤信任与删除"></a>
 
@@ -297,7 +320,7 @@ The shipped local-dev and enterprise templates explicitly admit the modern decla
 
 The Web plugin page checks its administrative context when opened. It can reuse a recent inventory for 30 seconds when that context is unchanged. Returning focus does not repeatedly reload fresh data; plugin change notifications and the refresh button still trigger a read. A background refresh retains the displayed list. Backend authorization and operation previews remain authoritative.
 
-Open **Settings → Advanced → Run diagnostics → Plugin file cleanup** to inspect unused retention records. This check runs when you open the cleanup panel, independently of the plugin list. A failed check displays a retry action, not a claim that records exist. Clearing a record requires confirmation and the removal permission; the backend rechecks usage and skips records that are in use again. Releasing retention records allows files to be reclaimed; it does not promise immediate disk-space recovery.
+Open **Settings → Advanced & diagnostics → Run diagnostics → Plugin file cleanup** to inspect unused retention records. This check runs when you open the cleanup panel, independently of the plugin list. A failed check displays a retry action, not a claim that records exist. Clearing a record requires confirmation and the removal permission; the backend rechecks usage and skips records that are in use again. Releasing retention records allows files to be reclaimed; it does not promise immediate disk-space recovery.
 
 On Windows, an unused snapshot whose directory cannot yet be renamed because it is busy stays tracked for a later collection. Its contents and recovery journal are verified before deferring cleanup; damaged snapshots and other errors still fail explicitly. Temporary directory contention does not turn a successful publication into an activation failure.
 

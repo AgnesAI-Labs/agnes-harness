@@ -46,6 +46,7 @@ import { bindDeferredInvocations } from './deferred-invocations.js'
 import { attachIntelligentUiTrace } from './intelligent-ui-trace.js'
 import { releaseAcquiredSession, retirePermissionInput } from './permission-resume.js'
 import { replaySwitchesOnOpen, validateModelSwitch } from './session-switch.js'
+import { readPackageUiComponentDeclarations } from './ui-component-declarations.js'
 
 /**
  * What opening a session reported putting right. Taken from the method rather than pinned by name,
@@ -90,6 +91,8 @@ export type CreateSessionOptions = {
   writerRunId?: string
   historySignal?: AbortSignal
   onHistoryProgress?: (progress: { verifiedSeq: number; lastSeq: number }) => void
+  /** Set only by the worker opening a server-owned initial-input reservation. */
+  inputAdmission?: (commandId: string | undefined, first: boolean) => Promise<void>
   lane?: string
   /** Pinned seams are chosen by registered provider and repin only; a session cannot bring its own object. */
   seams?: Partial<Omit<SeamImplementations, PinnedSeamKind>>
@@ -567,8 +570,16 @@ export async function createSession(
 
   // 5 open: core takes the writer lease and writes session/start. `writerRunId` is required and
   // nothing upstream mints it, so it is minted here when the caller did not bring one.
+  const profileDir = a.intelligentUi?.profileDir
   const session = await a.kernel.session(key, {
     ...(context ? { context } : {}),
+    ...(profileDir
+      ? {
+          uiComponentDeclarations: (packageId) =>
+            readPackageUiComponentDeclarations(profileDir, key, packageId),
+        }
+      : {}),
+    ...(opts.inputAdmission ? { inputAdmission: opts.inputAdmission } : {}),
     ...(opts.resumePermission ? { scopedPermission: true } : {}),
     ...(opts.roleDelegation
       ? {

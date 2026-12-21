@@ -11,6 +11,8 @@ import {
 import type {
   DeliverablesRead,
   DeliverablesReadResult,
+  NavigationCardsRead,
+  NavigationCardsReadResult,
   ToolDetailRead,
   ToolDetailReadResult,
 } from '@agnes/worker-runtime'
@@ -321,8 +323,20 @@ export class RemoteSession {
     return this.link.command('fileUpload', input)
   }
 
-  deliverSystemInput(params: Record<string, unknown>): Promise<number> {
+  deliverSystemInput(
+    params: Record<string, unknown> & {
+      navigationCard?: { packageId: string; card: import('@agnes/protocol').NavigationCardPayload }
+    },
+  ): Promise<number> {
     return this.link.command('deliverSystemInput', params) as Promise<number>
+  }
+
+  async inspectHandoffInput(): Promise<{ seq: number; commandId?: string; pending: boolean } | null> {
+    return (await this.link.command('inspectHandoffInput', {})) as {
+      seq: number
+      commandId?: string
+      pending: boolean
+    } | null
   }
 
   /** Whether the session's live policy holds outward calls for a person (see `outwardCheckpointEnforced`). */
@@ -543,6 +557,9 @@ export class RemoteSession {
   }
   readDeliverablesPage(input: DeliverablesRead): Promise<DeliverablesReadResult> {
     return this.link.command('readDeliverables', input) as Promise<DeliverablesReadResult>
+  }
+  readNavigationCardsPage(input: NavigationCardsRead): Promise<NavigationCardsReadResult> {
+    return this.link.command('readNavigationCardsPage', input) as Promise<NavigationCardsReadResult>
   }
 
   /**

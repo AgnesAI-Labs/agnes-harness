@@ -1,6 +1,35 @@
 @import "../layers.css";
 
 @layer ui {
+  .conversation-markdown .mermaid-preview {
+    padding: var(--s8);
+    background: var(--agnes-bg-surface);
+    border-bottom: 1px solid var(--agnes-line-primary);
+  }
+
+  .conversation-markdown .mermaid-preview iframe {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    border: 0;
+  }
+
+  .conversation-markdown .mermaid-preview p {
+    margin: var(--s8);
+    color: var(--agnes-text-secondary);
+  }
+
+  .conversation-markdown .mermaid-source > .agh-disclosure-summary {
+    padding: var(--s8) var(--s16);
+    cursor: pointer;
+    color: var(--agnes-text-secondary);
+  }
+
+  .conversation-markdown .mermaid-source > .agh-disclosure-summary:focus-visible {
+    outline: var(--focus-outline);
+    outline-offset: -2px;
+  }
+
   /* Appended after the pinned XMarkdown core and both themes. All rules stay within this root. */
   .conversation-markdown.x-markdown-light,
   .conversation-markdown.x-markdown-dark,

@@ -54,6 +54,8 @@ init.channels.onPairingChange(async () => console.log(await init.channels.pairin
 | `onEvent(handler)` | 接收主人事件：`message`（渠道报告了它回复或引用的消息时带 `quotedMessageId`），或点击产生的 `action`。服务未运行时到达的事件会保留：机器人告诉主人服务恢复后会自动转交（十分钟内最多提醒一次），服务注册处理函数时宿主再投递。处理函数抛错时，一次投递在约十秒内共尝试三次；之后宿主重投，累计五次投递失败后停放（见[回执](#回执)）。 |
 | `onPairingChange(handler)` | 配对建立、撤销或删除后调用。 |
 | `send(pairingId, { deliveryKey, text, title?, actions? })` | 向已配对私聊发一条消息，返回平台消息 id。`deliveryKey`（1–256 个字符）让重试安全：已送达的键直接返回同一个消息 id，不会重发。不带 `actions` 时发文字，`title` 作为加粗首行；带 `actions` 时发卡片，不支持卡片的渠道收到同样内容的编号文字。 |
+| `watchSession(pairingId, sessionId)` | 5.15.0 新增。监听本服务所拥有会话的原生人工提问与审批。 |
+| `update(pairingId, messageId, input)` | 5.15.0 新增。用 `{ text, title?, actions? }` 替换本服务已发送到当前配对的消息，不接受新的目标地址。 |
 | `delivery(pairingId, deliveryKey)` | 返回 `delivered`（带消息 id）、发送进行中时的 `pending`，或没有确认结果时的 `unknown`：这个键从未发送、发送未获确认，或记录已超过七天。`failed` 是类型里为明确失败保留的状态，当前渠道桥不会返回。 |
 | `unpair(pairingId)` | 解除配对。 |
 
@@ -90,4 +92,4 @@ init.channels.onPairingChange(async () => console.log(await init.channels.pairin
 
 - 配对属于注册该服务的插件包和插件行，跨重启和升级保留。删除插件包会删除它的配对和送达记录；之后以同一 id 重新安装的包从未配对状态开始。
 - 修改机器人的凭据引用或平台账号会结束它的配对。删除渠道插件也会结束它的配对。
-- 服务停止或停用期间配对保留，但期间发来的消息不会保留。
+- 服务停止或停用期间配对保留，期间到达的事件会持久记录为 `pending` 回执，待服务启动并注册 `onEvent` 后重新投递。

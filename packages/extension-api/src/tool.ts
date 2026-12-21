@@ -161,7 +161,12 @@ export type ToolResult = CommandReceipt & {
     | { type: 'ref'; ref: ArtifactRef; mime?: string }
   >
   isError?: boolean
-  details?: JsonValue // for the UI and slots only; never enters the model's view
+  /**
+   * For the UI and slots only; never enters the model's view.
+   * Tools may attach a read-only inline navigation card (built-in `detail-card` or a declared
+   * read-only custom component) under `details.navigationCard` matching `NavigationCardPayload`.
+   */
+  details?: JsonValue
   terminate?: boolean // end the turn after this call
   structured?: unknown // machine-readable payload alongside content; mirrors tool/result.data.structured on the wire
 }

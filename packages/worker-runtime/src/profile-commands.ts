@@ -1,14 +1,35 @@
 import { join } from 'node:path'
 import {
+  additiveServiceGuard,
   agnesHome,
   enqueueSystemInput,
   type Host,
   type HostSession,
+  isValidNavigationCardPackageId,
   SessionEnvironmentStore,
 } from '@agnes/host'
-import { type Actor, parseSessionEnvironment, rpcError, sha256Hex } from '@agnes/protocol'
+import {
+  type Actor,
+  type NavigationCardPayload,
+  parseNavigationCardProjection,
+  parseSessionEnvironment,
+  rpcError,
+  sha256Hex,
+} from '@agnes/protocol'
 import type { WorkerCommandFrame } from './frames.js'
 import { profileStreamEndpoint } from './profile-stream-server.js'
+
+function parseBoundNavigationCard(
+  raw: unknown,
+): { packageId: string; card: NavigationCardPayload } | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const proto = Object.getPrototypeOf(raw)
+  if (proto !== Object.prototype && proto !== null) return undefined
+  const record = raw as { packageId?: unknown; card?: unknown }
+  if (!isValidNavigationCardPackageId(record.packageId)) return undefined
+  const parsed = parseNavigationCardProjection(record.card)
+  return parsed.ok ? { packageId: record.packageId, card: parsed.value } : undefined
+}
 
 export async function deliverBoundSystemInput(
   session: HostSession,
@@ -23,12 +44,16 @@ export async function deliverBoundSystemInput(
     p.generationId !== (host.sessionGeneration?.(session.key) ?? host.profile.hash)
   )
     throw rpcError('CAPABILITY_DENIED')
+  const navigationCard = parseBoundNavigationCard(p.navigationCard)
   return enqueueSystemInput(
     session,
     String(p.commandId),
     p.system as import('@agnes/protocol').SystemInput,
     p.actor as Actor,
     new AbortController().signal,
+    'next-turn',
+    false,
+    navigationCard,
   )
 }
 
@@ -170,7 +195,7 @@ export async function profileServiceCommand(
     }
     case 'profileStreams.endpoint':
       if (!host) throw rpcError('CAPABILITY_DENIED')
-      return profileStreamEndpoint(host, String(p.origin))
+      return profileStreamEndpoint(host, String(p.origin), p.additive)
     case 'boundWake.resolve':
       if (!host?.profileServices) throw rpcError('CAPABILITY_DENIED')
       return host.profileServices.resolveWake(String(p.bindingId), p.credential)
@@ -204,10 +229,29 @@ export async function profileServiceCommand(
           p.call as import('@agnes/protocol').ProfileDecisionAnswerParams,
           p.credential,
         )
+      const proof = p.additiveUi
+      const approvalScope = (() => {
+        if (proof === undefined) return
+        if (
+          !proof ||
+          typeof proof !== 'object' ||
+          !('rowId' in proof) ||
+          typeof proof.rowId !== 'string' ||
+          !('bindingDigest' in proof) ||
+          typeof proof.bindingDigest !== 'string'
+        )
+          throw rpcError('CAPABILITY_DENIED')
+        return {
+          rowId: proof.rowId,
+          bindingDigest: proof.bindingDigest,
+          guard: additiveServiceGuard(host, proof),
+        }
+      })()
       if (method === 'readOperation')
         return host.profileServices.readOperation(
           p.call as import('@agnes/protocol').ProfileServiceOperationParams,
           p.credential,
+          approvalScope,
         )
       const callId = String(p.callId)
       if (!callId || aborts.has(callId)) throw rpcError('CAPABILITY_DENIED')
@@ -218,6 +262,7 @@ export async function profileServiceCommand(
           p.call as import('@agnes/protocol').ProfileServiceCallParams,
           p.credential,
           controller.signal,
+          approvalScope,
         )
       } finally {
         aborts.delete(callId)

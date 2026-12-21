@@ -403,6 +403,7 @@ export function createIntelligentUiBridge(input: {
     },
   }
   return {
+    profileDir: input.profileDir,
     enabled,
     view(session: HostSession):
       | {

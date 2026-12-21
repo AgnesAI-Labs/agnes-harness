@@ -433,9 +433,10 @@ export function createSidebarPagination(
       id: string,
       cwd?: string,
       workspaces: readonly { path: string; workspaceId?: string }[] = [],
+      workspaceId?: string,
     ) {
       mutations++
-      const groupId = workspaces.find((row) => row.path === cwd)?.workspaceId ?? 'unassigned'
+      const groupId = workspaceId ?? workspaces.find((row) => row.path === cwd)?.workspaceId ?? 'unassigned'
       for (const group of groups)
         if (group.groupId === groupId || group.items.some((row) => row.sessionId === id)) {
           invalidate(group)

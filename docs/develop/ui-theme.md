@@ -77,7 +77,7 @@ The browser's own surfaces follow the theme: `color-scheme` is set with the mode
 | Group label (`SettingsSection` heading, `.agh-group-label`) | 12.5px semibold, secondary grey, above the upper left of its group. |
 | Button | 28px high, 8px radius. Secondary is a raised neutral surface with a hairline ring; primary has a lit top edge; icon buttons are rounded squares. |
 | Switch (`StateSwitch`, `LabeledSwitch`, `Switch`) | 38×22 track, 18px knob that settles on the spring. |
-| Segmented control (`Segmented`) | A rounded-rectangle track with a raised block on the picked option; native radios, so arrow keys and form semantics hold. Use it for two to six short choices. |
+| Segmented control (`Segmented`) | A rounded-rectangle track with a raised block on the picked option; native radios, so arrow keys and form semantics hold. Use it for two to five short choices. |
 | Popup button (`Select`, `SettingsSelect`, the settings picker) | A raised surface that ends in an accent block with up/down chevrons: it picks one of a set. A searchable or multiple `Select` stays a field. |
 | Menu and option list | The only translucent surface: 94% opaque over a backdrop blur. The pointed or keyboard-current row takes the accent fill with its own content colour (light: 5.54:1, dark: 6.58:1). |
 

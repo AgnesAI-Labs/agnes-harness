@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import { ConversationMarkdown, type ConversationMarkdownProps } from '@agnes/web-ui/conversation'
+import type { Window as HappyWindow } from 'happy-dom'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -8,7 +9,11 @@ import { zhT } from './locale.js'
 
 let host: HTMLDivElement
 let root: Root
+let previousIframeLoading: boolean
 beforeEach(() => {
+  const settings = (window as unknown as HappyWindow).happyDOM.settings
+  previousIframeLoading = settings.disableIframePageLoading
+  settings.disableIframePageLoading = true
   Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, value: true })
   host = document.createElement('div')
   document.body.append(host)
@@ -19,6 +24,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   vi.restoreAllMocks()
+  ;(window as unknown as HappyWindow).happyDOM.settings.disableIframePageLoading = previousIframeLoading
 })
 const render = async (source: string, streaming = true, props: Partial<ConversationMarkdownProps> = {}) =>
   act(async () =>
@@ -72,6 +78,22 @@ it('appends to a paragraph, closes code, resolves a late reference and preserves
   await render('```ts\nnew code\n```', false)
   expect(host.querySelector('pre code')?.textContent).toBe('new code\n')
   expect(host.querySelector('.code-copy')).not.toBeNull()
+})
+
+it('waits for a complete Mermaid fence and retains the chart while later prose streams', async () => {
+  await render('```mermaid\nflowchart LR\n A --> B')
+  expect(host.querySelector('iframe')).toBeNull()
+  expect(host.querySelector('pre')?.textContent).toContain('A --> B')
+  const closed = '```mermaid\nflowchart LR\n A --> B\n```'
+  await render(closed)
+  const frame = host.querySelector('iframe')
+  expect(frame).not.toBeNull()
+  await render(`${closed}\n\nMore context`)
+  expect(host.querySelector('iframe')).toBe(frame)
+  await render('```mermaid\nflowchart LR\n A --> C\n```', false)
+  expect(host.querySelector('iframe')).not.toBe(frame)
+  await render('```mermaid\nflowchart LR\n A --> C', false)
+  expect(host.querySelector('iframe')).toBeNull()
 })
 
 it('retains a stable code control and its feedback when an earlier reference changes inline structure', async () => {

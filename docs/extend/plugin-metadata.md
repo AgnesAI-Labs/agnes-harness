@@ -19,7 +19,7 @@ A plugin package declares optional display text in `agnes.metadata` and capabili
 }
 ```
 
-`provides` accepts a unique set of `tool`, `loop`, `model-adapter`, `mcp`, `skills`, `ui`, `bundle`, and `service`. It is optional; a Loop-only plugin needs no Bundle or agent. This package label set is separate from an extension's `provides` seam declaration and a row's `provide` service names. `metadata.category` and `agnes.kinds` are rejected; there is no old-manifest compatibility layer.
+`provides` accepts a unique set of `tool`, `loop`, `model-adapter`, `mcp`, `skills`, `ui`, `bundle`, `service`, and `channel`. It is optional; a Loop-only plugin needs no Bundle or agent. This package label set is separate from an extension's `provides` seam declaration and a row's `provide` service names. `metadata.category` and `agnes.kinds` are rejected; there is no old-manifest compatibility layer.
 
 When metadata is present, `displayName`, `summary`, and `description` are required. Their limits are 80, 240, and 1,200 Unicode code points; text must be trimmed, printable and single-line. Optional `docsUrl` is credential-free HTTPS, at most 2,048 code points. `locales.en` and `locales.zh-CN` may override those fields independently. Missing translations fall back per field. A complete metadata block is limited to 24 KiB of UTF-8 JSON. Optional `samplePrompt` has required English fallback and optional Chinese text, at most 600 code points each; `experimental` is a boolean. Author text is rendered as text, and links open only on an explicit click.
 
@@ -93,4 +93,4 @@ This release **does not distribute or adopt execution profile templates**. An ap
 
 See [Applications](applications.md) for the complete identity, raster asset, presentation role and explicit adoption contracts. Installing an application only creates a candidate; presentation selection stays outside execution resolution.
 
-The fixed author backbone has 29 slots: 9 package-envelope fields, 14 plugin-row fields, 2 client-binding fields and 4 Bundle fields. Relative to the prior 27: remove `agnes.kinds`; add `agnes.provides`, `agnes.application`, and `bundles.*.launch`. Nested metadata and launch fields are outside this denominator. The first tool and first Loop need no new required steps.
+The author manifest defines 11 `agnes` package-envelope keys (including `sharedTools`), 15 `agnes.plugins[]` keys (including `optionalInject` and `uiEntries`), 2 client-binding keys, and 6 `agnes.bundles.*` keys (including `mainSkills` and `lockPreset`). Nested metadata and launch fields are outside this denominator. The first tool and first Loop need no new required steps.

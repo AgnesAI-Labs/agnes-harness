@@ -33,7 +33,7 @@ function updateSessionLocation(id: string): void {
   const settingsHash =
     url.searchParams.has('settings') && url.hash.startsWith('#settings-subsection-') ? url.hash : ''
   url.hash = settingsHash
-  history.replaceState(null, '', preserveRouteParams(url))
+  history.replaceState(history.state, '', preserveRouteParams(url))
 }
 
 export function createSessionController(

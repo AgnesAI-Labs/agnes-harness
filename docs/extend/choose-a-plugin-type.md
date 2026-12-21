@@ -46,6 +46,8 @@ Capability filters use author-declared `agnes.provides`. Runtime registration is
 | MCP connections | `mcp` |
 | Interface and skins | `ui` |
 | Execution and providers | `loop`, `model-adapter` |
+| Profile and session services | `service` |
+| IM channel adapters | `channel` |
 
 “Includes” labels use `PackagePresentation.includes`, which the backend derives without running your code. To have a number shown next to a kind, state it in package data: list tool names under a plugin's `capabilities.tools.names`, declare skills as `skill` contributions, and declare bundles under `agnes.bundles`. A kind with no stated number is shown by name alone. See [Plugin purpose metadata](plugin-metadata.md#what-a-package-includes).
 

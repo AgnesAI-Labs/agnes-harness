@@ -604,7 +604,18 @@ it.each(['en', 'zh-CN'] as const)(
         expiresAt: '2099-10-21T12:30:00Z',
         spec: {
           prompt: 'Approve aero.decide?',
-          subject: { input, presentation: { input, revision: 2, warning: 'Synthetic' } },
+          subject: {
+            input,
+            presentation: {
+              input,
+              revision: 2,
+              warning: 'Synthetic',
+              reviewFields: [
+                { label: { en: 'Batch', 'zh-CN': '批次' }, value: 'A-12' },
+                { label: 'invalid', value: {} },
+              ],
+            },
+          },
           options: ['allowed-once', 'rejected'],
         },
       },
@@ -697,6 +708,8 @@ it.each(['en', 'zh-CN'] as const)(
       )
       expect(panel()?.querySelector('time')?.getAttribute('datetime')).toBe('2099-10-21T12:30:00Z')
       expect(panel()?.querySelector('time')?.textContent).toContain('2099')
+      expect(panel()?.querySelector('dt')?.textContent).toBe(language === 'en' ? 'Batch' : '批次')
+      expect(panel()?.querySelector('dd')?.textContent).toBe('A-12')
       expect(panel()?.querySelector('.approval-summary-text')?.textContent).not.toMatch(
         /aero\.decide|Approve /,
       )

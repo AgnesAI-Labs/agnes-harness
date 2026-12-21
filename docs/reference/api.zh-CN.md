@@ -22,8 +22,8 @@ Union 诊断使用兼容分支的字段错误，或所有兼容分支共有的�
 | Node 客户端 | `@agnes/sdk` 的 Node 条件出口 | createClient、session、config、packages、resources、skills、mcp |
 | 浏览器宿主 | `@agnes/sdk/browser` | 会话与浏览器允许的协议，未提供 Node 管理能力 |
 | 浏览器插件 | 宿主传入的 ClientContext | slots、session、theme、locale、commands、agnes.services |
-| 后端 Cordis 插件行 | `@agnes/plugin-runtime` / Cordis Context | Config、inject/provide、effect、ctx.extension、ctx.skills、已验证行上的 ctx.services/slots/projections/resources |
-| 插件 context facet | `@agnes/extension-api` 的 `PluginContextFacets` | 工具、hooks（16 类全部）、账本事件、服务、槽位、投影、资源、providers 与插件自身身份 |
+| 后端 Cordis 插件行 | `@agnes/plugin-runtime` / Cordis Context | Config、inject/provide、effect，以及 `tools`/`hooks`/`projections`/`services`/`slots`/`resources`/`eventLog`/`providers`/`profileRuntime`/`sessionWork`/`self` facet（含仅声明的 `sideCall`） |
+| 插件 context facet | `@agnes/extension-api` 的 `PluginContextFacets` | 工具、hooks（17 类全部）、投影、服务、槽位、资源、账本事件（`eventLog`）、providers、`profileRuntime`、`sessionWork`、插件自身身份（`self`）与仅声明的 `sideCall` |
 
 SDK 的现行 Node 出口：[index.node.ts](../../packages/sdk/src/index.node.ts)；浏览器出口：[index.browser.ts](../../packages/sdk/src/index.browser.ts)。应用只能使用各包 exports 暴露的入口；源码深链接用于解释，不是鼓励消费者深导入。
 
@@ -94,7 +94,9 @@ Web 创建 SDK 连接时设置 `sessionRestoreHistory: 'none'`，使保留了工
 
 读取完整工具记录时，使用 `_agnes/v1/session.readToolDetail` 按需读取工具调用及其匹配的结果。传入 `sessionId`，并把工具节点的 `seq` 作为 `callSeq`；有 `resultSeq` 时一并传入。可选的 `offset` 和 `maxBytes` 按 UTF-8 字节分页，单次响应最多 262,144 字节。响应包含 base64 编码的 `data`、`totalBytes` 和 `nextOffset`（最后一块为 `null`）。先解码并拼接各块，再解析 `{call, result?}` JSON。daemon 读取事件前会校验会话访问权限。RPC 和 SDK 的 `Session.readToolDetail(callSeq, resultSeq?)` 都将完整序列化记录限制在 64 MiB；分页不能读取更大的记录。超限时 RPC 返回 `INVALID_PARAMS`，原因是 `detail-too-large`。常规 UI 投影仍使用长度受限的预览，工具节点新增可选 `resultSeq`。
 
-读取已交付文件时，使用 `_agnes/v1/session.deliverables` 获取交付物视图所需的来源，而不必拉取完整 UI 投影：即已有结果的 `present` 工具调用。传入 `sessionId`、不含边界的 `afterSeq`（默认 0）和 `limit`（1–200，默认 100）。每一项包含 `callSeq`、`resultSeq`、`toolUseId`、序号范围包含该调用的投影回合 `turnId`（有时才返回），以及 `structured`，即结果中按原样记录的结构化数据（结果没有时省略）；请像校验 `readToolDetail` 的结果一样校验它。调用与结果的配对方式与 UI 投影在会话主 lane 上配对工具节点完全一致，包括续写回合和分叉继承的回合；daemon 只读取工具行和回合行来查找它们。各项按 `resultSeq` 升序排列，`upto` 是本页覆盖到的账本序号。 被截断的页在结果边界停止，配对、结果替换和回合归属均截至该页的 `upto`；同一调用在后页出现新结果时会再次返回。重复结果也计入单页读取预算，因此一页可能少于 `limit` 项。单页最多 `limit` 项、JSON 不超过 262,144 字节；还有剩余时返回 `nextAfterSeq`（等于 `upto`），作为下一页的起点。要获取之后的新结果，把上一页的 `upto` 作为 `afterSeq` 传入：结果被替换的调用会带着新结果再次返回，因此请按 `callSeq` 保存各项。daemon 读取前会校验会话所有者。`afterSeq` 超过会话最后序号时返回 `INVALID_PARAMS`，原因是 `after-seq-out-of-range`；单项超过一页时原因是 `deliverable-too-large`，这类结果请改用 `readToolDetail` 读取。SDK 方法是 `Session.deliverables({ afterSeq?, limit? })`。
+读取会话交付物时，使用 `_agnes/v1/session.deliverables` 获取交付物视图所需的来源，而不必拉取完整 UI 投影：即已有结果的 `present`、`generate_image` 和 `generate_video` 工具调用。传入 `sessionId`、不含边界的 `afterSeq`（默认 0）和 `limit`（1–200，默认 100）。每一项包含 `callSeq`、`resultSeq`、`toolUseId`、序号范围包含该调用的投影回合 `turnId`（有时才返回），以及 `structured`，即结果中按原样记录的结构化数据（结果没有时省略）；请像校验 `readToolDetail` 的结果一样校验它。调用与结果的配对方式与 UI 投影在会话主 lane 上配对工具节点完全一致，包括续写回合和分叉继承的回合；daemon 只读取工具行和回合行来查找它们。各项按 `resultSeq` 升序排列，`upto` 是本页覆盖到的账本序号。 被截断的页在结果边界停止，配对、结果替换和回合归属均截至该页的 `upto`；同一调用在后页出现新结果时会再次返回。重复结果也计入单页读取预算，因此一页可能少于 `limit` 项。单页最多 `limit` 项、JSON 不超过 262,144 字节；还有剩余时返回 `nextAfterSeq`（等于 `upto`），作为下一页的起点。要获取之后的新结果，把上一页的 `upto` 作为 `afterSeq` 传入：结果被替换的调用会带着新结果再次返回，因此请按 `callSeq` 保存各项。daemon 读取前会校验会话所有者。`afterSeq` 超过会话最后序号时返回 `INVALID_PARAMS`，原因是 `after-seq-out-of-range`；单项超过一页时原因是 `deliverable-too-large`，这类结果请改用 `readToolDetail` 读取。SDK 方法是 `Session.deliverables({ afterSeq?, limit? })`。
+
+读取会话导航卡片时，使用 `_agnes/v1/session.navigationCards` 按页获取不含边界的 `afterSeq`（默认 0）之后记录的只读内联导航卡片（内置 `detail-card` 或已声明的只读自定义 Intelligent UI 组件），单页最多 `limit`（1–100，默认 100）项。每项包含 `seq`、`completedSeq`、`turnId`、`packageId`、`source`（`tool` 或 `wake`）、`surface` 和 `navigation`（`label`、`pageId`、可选 `selection`），按序号升序返回，并附带 `upto` 以及仍有剩余时的 `nextAfterSeq`。
 
 写操作通常通过 clientId/commandId、expected revision/integrity 返回持久化 operation receipt，再查询最终状态。不要收到 receipt 就记录效果成功；不要未知结果后换 commandId 重做外部效果。
 
@@ -120,7 +122,7 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 | 工具/扩展/hook | [tooldef](../../packages/protocol/schema/tooldef.json)、[extension-manifest](../../packages/protocol/schema/extension-manifest.json)、[hooks](../../packages/protocol/schema/hooks.json) |
 | 扩展服务/投影 | [extension-service](../../packages/protocol/schema/extension-service.json)、[projection](../../packages/protocol/schema/projection.json) |
 | 包/资源控制 | [package-admin](../../packages/protocol/schema/package-admin.json)、[resource-control](../../packages/protocol/schema/resource-control.json)、[lockfile](../../packages/protocol/schema/lockfile.json) |
-| 身份/部署/Surface | [authz](../../packages/protocol/schema/authz.json)、[deploy-manifest](../../packages/protocol/schema/deploy-manifest.json)、[surface](../../packages/protocol/schema/surface.json) |
+| 身份/部署/Surface | [authz](../../packages/protocol/schema/authz.json)、[deploy-manifest](../../packages/protocol/schema/deploy-manifest.json)、[surface](../../packages/protocol/schema/surface.json)、[navigation-card](../../packages/protocol/schema/navigation-card.json) |
 | ACP 差异与来源 | [UPSTREAM](../../packages/protocol/schema/acp/UPSTREAM.md)、[DEVIATIONS](../../packages/protocol/schema/acp/DEVIATIONS.md) |
 
 生成类型在[gen/ts](../../packages/protocol/gen/ts)。Schema 通过只证明形状，跨对象关联、授权、事务和实际执行仍由相应实现验证。

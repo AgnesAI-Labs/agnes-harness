@@ -30,6 +30,7 @@ import type { ExtensionActivationBarrier } from '@agnes/host-extensions/ext-host
 import type { ExtensionStatus } from '@agnes/host-extensions/ext-host/index'
 import {
   markServicePreDispatchFailure,
+  type ServiceDispatchGuard,
   type ServiceEffectAdmission,
   type ServiceInspection,
 } from '@agnes/host-extensions/ext-host/service-invocation'
@@ -175,6 +176,7 @@ export interface Host extends HostManagement {
     credential: unknown,
     signal?: AbortSignal,
     admission?: ServiceEffectAdmission,
+    guard?: ServiceDispatchGuard,
   ): Promise<ExtensionCallResult>
   inspectService(
     params: ExtensionCallParams,
@@ -355,7 +357,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
       const binding = a.serviceBinding(names)
       return binding && { ...binding, workspaceRoot: session.workspaceRoot }
     },
-    callService: (params, credential, signal, effectAdmission) => {
+    callService: (params, credential, signal, effectAdmission, guard) => {
       if (closed) throw markServicePreDispatchFailure(new HostError('E_HOST_CLOSED', 'host is closed'))
       let entered = false
       let pending: Promise<ExtensionCallResult>
@@ -368,7 +370,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
               entered = true
               const activation = a.activationBarrier.admit('service')
               return activation.run(() =>
-                a.callPreparedService(prepared, credential, view, signal, effectAdmission),
+                a.callPreparedService(prepared, credential, view, signal, effectAdmission, guard),
               )
             },
           }

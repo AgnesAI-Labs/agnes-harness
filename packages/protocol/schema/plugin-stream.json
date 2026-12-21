@@ -152,6 +152,12 @@
           "additionalProperties": false,
           "required": ["rowId", "revision", "contentDigest"],
           "properties": {
+            "bindingDigest": {
+              "description": "Current document binding. Required for an additive approval, never a grant by itself.",
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[a-f0-9]{64}$"
+            },
             "rowId": {
               "type": "string",
               "minLength": 1,

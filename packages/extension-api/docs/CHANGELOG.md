@@ -4,6 +4,12 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ## Unreleased
 
+Journal-admitted session effect services of a plugin row declaring `wake: true` receive
+`ServiceContext.wake`. Its target is bound by the Host to the invocation's session, actor,
+producer activation and generation. Queries and profile services receive no binding port;
+retained ports expire when the invocation ends. Subsequent delivery uses the existing durable
+system-input wake path, without owner-identity input or additional approval authority.
+
 - A command provider that reports execution supplies `exitCode`, `signal`, `timedOut` and
   `providerExecuted: true` together. Tools without an execution receipt omit all four keys.
   Use `ToolResult & { ... }` when adding plugin-specific fields to the result union.
@@ -55,6 +61,38 @@ API additions require a minor version; removals or semantic changes require a ma
   with reason `legacySourceUnknown` have been removed. Supply a recorded receipt
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
+
+## 5.32.0
+
+- Extended read-only inline navigation cards to accept declared read-only custom Intelligent UI
+  components (with empty `actionIds` and `actions`, literal static data, and exact manifest
+  `fallback`/`propsSchema`/`maxPropsBytes` validation) alongside native `detail-card`.
+- Added optional `supportsCustomNavigationCard?: true` capability probe to `BoundWakes`.
+- Added fail-closed `UNDECLARED_CUSTOM_COMPONENT` validation signal so undeclared custom
+  navigation cards downgrade safely without dropping wake delivery.
+
+## 5.31.0
+
+- Re-exported `NavigationCardPayload` and `NavigationCardTarget` from `@agnes/protocol` for read-only
+  inline detail-card navigation cards.
+- Added optional `navigationCard?: NavigationCardPayload` to `BoundWakeInput` and optional
+  `supportsNavigationCard?: true` capability probe to `BoundWakes`.
+- Documented the optional `ToolResult.details.navigationCard` convention while preserving
+  `ToolResult.details?: JsonValue`.
+
+- Bundle-bearing plugin packages may declare optional package-level `agnes.sharedTools` (1 to 128
+  unique tool names matching `^[A-Za-z_][A-Za-z0-9_]{0,63}$`). Declared shared tools are statically
+  validated against tool-injecting plugin capability declarations, sealed into `capabilityHash`,
+  persisted across lockfile and runtime snapshots, and remain visible in session tool scopes even
+  when none of the package's bundles are active.
+- Built-in `skill_read` and `skill_read_file` tools return structured JSON outputs alongside their
+  readable text.
+
+- Reviewed additive UI task handoffs provide optional `ServiceContext.handoff` only to the
+  declared, server-admitted start effect. It carries the verified task reference and target
+  ordinary session, plus `bindWake()` for that session's first system input. Caller parameters
+  cannot create the port, change its target or authorize later writes. Other service invocations
+  receive no handoff port. Use matching Host and client builds for the reviewed handoff declaration.
 
 ## 5.30.0
 

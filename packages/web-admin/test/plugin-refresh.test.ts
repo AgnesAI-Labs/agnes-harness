@@ -225,13 +225,24 @@ it.each(['new-content', 'same-content', 'blocked', 'trusted'] as const)(
       expect(page.viewContext().state.previewMode).toBe('update')
       await page.confirmReview()
       if (mode === 'blocked') expect(update).not.toHaveBeenCalled()
-      else if (mode === 'trusted')
-        expect(update).toHaveBeenCalledWith(row.id, source, preview.integrity, {
-          expectedInstalledIntegrity: row.integrity,
-          expectedActiveIntegrity: null,
-          trust: { integrity: preview.integrity, capabilityHash: preview.capabilityHash },
-        })
-      else expect(update).toHaveBeenCalledWith(row.id, source, preview.integrity, undefined)
+      else {
+        const activation =
+          mode === 'trusted'
+            ? {
+                expectedInstalledIntegrity: row.integrity,
+                expectedActiveIntegrity: null,
+                trust: { integrity: preview.integrity, capabilityHash: preview.capabilityHash },
+              }
+            : undefined
+        expect(update).toHaveBeenCalledWith(
+          row.id,
+          source,
+          preview.integrity,
+          activation,
+          undefined,
+          undefined,
+        )
+      }
       expect(install).not.toHaveBeenCalled()
     } finally {
       finishRefresh?.()

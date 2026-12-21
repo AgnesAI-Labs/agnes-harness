@@ -439,7 +439,9 @@ export class WorkerLink {
                     }
                   : frame.method === 'skill-install'
                     ? skillInstallReplyError(error)
-                    : ((frame.method === 'managed-session' ? managedSessionReplyError(error) : undefined) ?? {
+                    : ((frame.method === 'managed-session' || frame.method === 'bound-wake'
+                        ? managedSessionReplyError(error)
+                        : undefined) ?? {
                         code: 'E_REQUEST',
                         message: String(error),
                       }),

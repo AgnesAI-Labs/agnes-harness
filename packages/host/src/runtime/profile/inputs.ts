@@ -6,7 +6,7 @@ import { dataDir as defaultDataDir } from '@agnes/host-common/paths'
 import { demoProvider } from '@agnes/host-common/profile/demo'
 import { mergeIsolation } from '@agnes/host-common/profile/isolation'
 import type { LockState, ProfileInputs, RuntimeProfileManifest } from '@agnes/host-common/profile/types'
-import { readInstalledBundlesAsync } from '@agnes/host-providers/profile/bundles-reader'
+import { readInstalledBundleCatalogAsync } from '@agnes/host-providers/profile/bundles-reader'
 import { AGH_DIR } from '@agnes/protocol'
 import { parse as parseYaml } from 'yaml'
 import { readBundleSelection } from './bundle-selection.js'
@@ -136,14 +136,20 @@ export async function readConfigurationProfileInputs(
       : configuredDataDir.startsWith('~/')
         ? join(options.home, configuredDataDir.slice(2))
         : configuredDataDir
-  const bundleCatalog = installedLock
-    ? await readInstalledBundlesAsync(installedLock, dataDir, profile)
+  const installedBundles = installedLock
+    ? await readInstalledBundleCatalogAsync(installedLock, dataDir, profile)
     : undefined
+  const bundleCatalog = installedBundles?.bundles
+  const packageSharedTools =
+    installedBundles && Object.keys(installedBundles.packageSharedTools).length > 0
+      ? installedBundles.packageSharedTools
+      : undefined
 
   return {
     builtin: profile,
     adminBundles,
     ...(bundleCatalog ? { bundleCatalog } : {}),
+    ...(packageSharedTools ? { packageSharedTools } : {}),
     ...(userLayer === undefined ? {} : { user: userLayer }),
     ...(local === undefined ? {} : { local }),
     ...(lock === undefined ? {} : { lock }),

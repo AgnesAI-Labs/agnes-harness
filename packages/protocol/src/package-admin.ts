@@ -6,6 +6,7 @@ export { PLUGIN_UI_ENTRIES_MAX_BYTES } from './admin-contract.js'
 export { type PackageAdminDataName, validatePackageAdminData } from './package-admin-data.js'
 export { validatePackageCatalogSnapshotVersion } from './package-catalog.js'
 
+export const PACKAGE_ADDITIVE_UI_HEADER = 'x-agnes-additive-ui'
 export const PACKAGE_DOCS_CONTEXT_HEADER = 'X-Agnes-Package-Docs'
 export const PACKAGE_DOCS_FEATURE = 'packages.docs.v1'
 export const PACKAGE_DOCS_MAX_BYTES = 65_536
@@ -201,7 +202,41 @@ function copyUiComponents(items: readonly P.UiComponentDeclaration[]): P.UiCompo
  * runtime artifact, so config/credential references cannot cross the SDK/daemon boundary.
  */
 export function projectClientModuleRows(result: P.ClientModuleListResult): P.ClientModuleListResult {
-  const modules: P.ClientModuleListResult['modules'] = result.modules.map((source) => ({
+  return projectClientModuleRoster(result, false)
+}
+
+export function projectAdditiveClientModuleRows(
+  result: P.ClientModuleListAdditiveResult,
+): P.ClientModuleListAdditiveResult {
+  const unavailable = result.additiveAuthority === 'unavailable'
+  return {
+    ...projectClientModuleRoster(result, !unavailable),
+    ...(unavailable ? { additiveAuthority: 'unavailable' } : {}),
+  }
+}
+
+function projectClientModuleRoster(
+  result: P.ClientModuleListResult,
+  includeAdditive: boolean,
+): P.ClientModuleListResult & { rows: P.ClientModuleRosterRow[] } {
+  let additiveRowIds: Set<string> | undefined
+  let additivePackages: Set<string> | undefined
+  for (const row of result.rows ?? []) {
+    if (row.documentAdmission?.kind !== 'approved-additive') continue
+    additiveRowIds ??= new Set()
+    additiveRowIds.add(row.rowId)
+    if (row.packageId !== undefined) {
+      additivePackages ??= new Set()
+      additivePackages.add(row.packageId)
+    }
+  }
+  const legacyModules =
+    additiveRowIds === undefined
+      ? result.modules
+      : result.modules.filter(({ rowId, packageId }) =>
+          rowId === undefined ? !additivePackages?.has(packageId) : !additiveRowIds?.has(rowId),
+        )
+  const modules: P.ClientModuleListResult['modules'] = legacyModules.map((source) => ({
     ...(source.rowId === undefined ? {} : { rowId: source.rowId }),
     packageId: source.packageId,
     revision: source.revision,
@@ -232,7 +267,9 @@ export function projectClientModuleRows(result: P.ClientModuleListResult): P.Cli
         }),
   }))
 
-  const safeResult = (rows: P.ClientModuleRosterRow[]): P.ClientModuleListResult => ({
+  const safeResult = (
+    rows: P.ClientModuleRosterRow[],
+  ): P.ClientModuleListResult & { rows: P.ClientModuleRosterRow[] } => ({
     revision: result.revision,
     serverTime: result.serverTime,
     ...(result.presentationAuthority === 'unavailable' ? { presentationAuthority: 'unavailable' } : {}),
@@ -241,7 +278,9 @@ export function projectClientModuleRows(result: P.ClientModuleListResult): P.Cli
       ? {}
       : {
           rowAliases: Object.fromEntries(
-            Object.entries(result.rowAliases).sort(([left], [right]) => left.localeCompare(right)),
+            Object.entries(result.rowAliases)
+              .filter(([, target]) => !additiveRowIds?.has(target))
+              .sort(([left], [right]) => left.localeCompare(right)),
           ),
         }),
     modules,
@@ -252,7 +291,14 @@ export function projectClientModuleRows(result: P.ClientModuleListResult): P.Cli
   // trust boundary too: an internal producer must not accidentally turn this helper into a raw
   // artifact/config pass-through when the protocol grows additional fields.
   if (result.rows !== undefined) {
-    const rows = result.rows.map((source) => {
+    const rows: P.ClientModuleRosterRow[] = []
+    for (const source of result.rows) {
+      const admission = source.documentAdmission
+      if (
+        admission?.kind === 'approved-additive' &&
+        (!includeAdditive || !/^[a-f0-9]{64}$/.test(admission.bindingDigest))
+      )
+        continue
       const row: P.ClientModuleRosterRow = {
         rowId: source.rowId,
         moduleName: source.moduleName,
@@ -275,7 +321,6 @@ export function projectClientModuleRows(result: P.ClientModuleListResult): P.Cli
       }
       if (source.packageId !== undefined) row.packageId = source.packageId
       if (source.revision !== undefined) row.revision = source.revision
-      const admission = source.documentAdmission
       if (admission && /^[a-f0-9]{64}$/.test(admission.bindingDigest)) {
         if (admission.kind === 'release' && !('presentationRevision' in admission))
           row.documentAdmission = { kind: admission.kind, bindingDigest: admission.bindingDigest }
@@ -290,6 +335,13 @@ export function projectClientModuleRows(result: P.ClientModuleListResult): P.Cli
             presentationRevision: admission.presentationRevision,
           }
         }
+        if (admission.kind === 'approved-additive') {
+          row.documentAdmission = {
+            kind: admission.kind,
+            bindingDigest: admission.bindingDigest,
+            approvedAt: admission.approvedAt,
+          }
+        }
       }
       if (source.rendererDataUrl !== undefined) row.rendererDataUrl = source.rendererDataUrl
       if (source.entryUrl !== undefined) row.entryUrl = source.entryUrl
@@ -300,11 +352,13 @@ export function projectClientModuleRows(result: P.ClientModuleListResult): P.Cli
       if (source.extIds !== undefined) row.extIds = [...source.extIds]
       if (source.services !== undefined) row.services = [...source.services]
       if (source.streams !== undefined) row.streams = [...source.streams]
+      if (row.documentAdmission?.kind === 'approved-additive' && source.handoffActions !== undefined)
+        row.handoffActions = [...source.handoffActions]
       if (source.intelligentComponents !== undefined)
         row.intelligentComponents = copyUiComponents(source.intelligentComponents)
       if (source.publicConfig !== undefined) row.publicConfig = { ...source.publicConfig }
-      return row
-    })
+      rows.push(row)
+    }
     return safeResult(rows)
   }
 
@@ -367,9 +421,34 @@ export const PACKAGE_ADMIN_PERMISSIONS = Object.freeze([
 export type PackageAdminAccessPolicy = Readonly<{
   execution: 'read' | 'effect' | 'unblock'
   permission: P.PackageAdminPermission
-  identity: 'none' | 'principal-client-command'
+  identity: 'none' | 'principal-client-command' | 'principal-operation'
 }>
 export const PACKAGE_ADMIN_METHODS = Object.freeze({
+  '_agnes/v1/additiveUi.preview': contract(
+    P.AdditiveUiPreviewParams,
+    P.AdditiveUiPreviewResult,
+    'effect',
+    'packages.activate',
+  ),
+  '_agnes/v1/additiveUi.confirm': contract(
+    P.AdditiveUiConfirmParams,
+    P.AdditiveUiConfirmResult,
+    'effect',
+    'packages.activate',
+  ),
+  '_agnes/v1/additiveUi.approve': contract(
+    P.AdditiveUiApproveParams,
+    P.AdditiveUiApproval,
+    'effect',
+    'packages.activate',
+  ),
+  '_agnes/v1/additiveUi.list': contract(P.PackageListParams, P.AdditiveUiListResult, 'read', 'packages.read'),
+  '_agnes/v1/additiveUi.revoke': contract(
+    P.AdditiveUiRevokeParams,
+    P.AdditiveUiRevokeResult,
+    'effect',
+    'packages.activate',
+  ),
   '_agnes/v1/applications.get': contract(P.PackageListParams, P.ApplicationState, 'read', 'packages.read'),
   '_agnes/v1/applications.preview': contract(
     P.ApplicationPreviewParams,
@@ -481,6 +560,12 @@ export const PACKAGE_ADMIN_METHODS = Object.freeze({
     'read',
     'packages.read',
   ),
+  '_agnes/v1/clientModules.listAdditive': contract(
+    P.ClientModuleListParams,
+    P.ClientModuleListAdditiveResult,
+    'read',
+    'packages.read',
+  ),
   '_agnes/v1/clientModules.uiEntries': contract(
     P.PackageListParams,
     P.PluginUiEntriesResult,
@@ -516,6 +601,13 @@ export const PACKAGE_ADMIN_METHODS = Object.freeze({
     P.ClientModuleEffectCallResult,
     'effect',
     'extensions.execute',
+  ),
+  '_agnes/v1/clientModules.handoff': contract(
+    P.ClientModuleHandoffParams,
+    P.ClientModuleHandoffResult,
+    'effect',
+    'extensions.execute',
+    'principal-operation',
   ),
   '_agnes/v1/packages.inspect': contract(
     P.PackageInspectParams,

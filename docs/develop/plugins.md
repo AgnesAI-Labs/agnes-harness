@@ -123,7 +123,7 @@ When fitted, `LoopContext.children` is the parent-bound `ChildAgentSessionServic
 | --- | --- | --- |
 | Ordinary Cordis Context | Plugins, services, events, and effect lifecycle | In-process services do not automatically become cross-process RPC |
 | `ctx.tools` | `register(tool)`, owned by the calling plugin lifecycle | Uses the same validation and permission boundary as official tools |
-| `ctx.hooks`, `ctx.eventLog`, `ctx.self` | `hooks.register(event, handler)` for all 16 hook events, ledger events in the plugin's own namespace, and the plugin's identity/logger/signal | Observe-only events ignore handler results; runtime permissions and ordering still apply |
+| `ctx.hooks`, `ctx.eventLog`, `ctx.self` | `hooks.register(event, handler)` for all 17 hook events, ledger events in the plugin's own namespace, and the plugin's identity/logger/signal | Observe-only events ignore handler results; runtime permissions and ordering still apply |
 | `ctx.skills` | Runtime Skill contributions and providers | Cannot read/enumerate other Skills; separate from disk governance |
 | `ctx.services` / `ctx.slots` / `ctx.projections` / `ctx.resources` | Corresponding contributions, cleaned up with the plugin | Not unconditional global objects; service calls still require identity, session, and client allow-list checks |
 | Browser ClientContext | Declared slots, frontend services/commands, and constrained backend service relay | No Host Context, Node system capabilities, or daemon management credentials |

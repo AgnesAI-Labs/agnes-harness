@@ -26,10 +26,14 @@ import {
   type ManagerOptions,
   packageDir,
   parseSource,
+  readDevelopmentPlugin,
   readLock,
+  runtimePluginSnapshotsFromInventory,
   withLock,
   writeLock,
 } from '../src/index.js'
+import { recordEntry, recordFromEntry } from '../src/runtime-snapshot-entry.js'
+import { validateRecord } from '../src/runtime-snapshot-validation.js'
 import * as sourceModule from '../src/sources.js'
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -1066,6 +1070,85 @@ it.each(['single', 'batch'] as const)('rechecks warmed installed bytes before a 
   ).rejects.toThrow()
   expect(await m.listRuntimePins(profile)).toEqual([])
   expect(readFileSync(file, 'utf8')).toContain('v2-json')
+})
+
+it('roundtrips sharedTools across lock, snapshot record, runtime snapshot, and validates legacy and tampered records', async () => {
+  const legacyMgr = await installTrusted()
+  const legacyLock = readLock(profile, { profile: 'local-dev', agnesVersion: '0.1.0' }).packages[id]
+  if (!legacyLock) throw new Error('missing legacy lock entry')
+  expect('sharedTools' in legacyLock).toBe(false)
+  const legacyRecord = recordFromEntry(id, legacyLock)
+  expect('sharedTools' in legacyRecord).toBe(false)
+  expect(validateRecord(legacyRecord)).toEqual(legacyRecord)
+  expect('sharedTools' in recordEntry(legacyRecord)).toBe(false)
+
+  const manifestFile = join(sourceDir, 'package.json')
+  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'))
+  manifest.version = '2.0.0'
+  manifest.agnes.plugins[0].inject = ['tools']
+  manifest.agnes.plugins[0].capabilities = {
+    tools: { prefix: 'snap_', names: ['snap_alpha', 'snap_beta'] },
+  }
+  manifest.agnes.bundles = { work: { profile: { toolPolicy: { readOnly: true } } } }
+  manifest.agnes.sharedTools = ['snap_beta', 'snap_alpha']
+  writeFileSync(manifestFile, JSON.stringify(manifest))
+
+  const preview = await legacyMgr.inspect(profile, source)
+  expect(preview.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+  await legacyMgr.update(profile, id, source, { expectedIntegrity: preview.integrity })
+  const row = (await legacyMgr.inventory(profile)).packages[0]
+  if (!row?.entry.treeIntegrity) throw new Error('missing updated package')
+  await legacyMgr.trust(profile, id, { integrity: row.entry.integrity, capabilityHash: row.capabilityHash })
+
+  const fromInventory = runtimePluginSnapshotsFromInventory(await legacyMgr.inventory(profile))
+  expect(fromInventory[0]?.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+
+  const dev = await readDevelopmentPlugin(sourceDir, 'local-dev')
+  expect(dev.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+
+  const record = recordFromEntry(id, row.entry)
+  expect(record.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+  expect(validateRecord(record).sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+  expect(recordEntry(record).sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+
+  for (const bad of [[], ['1invalid'], ['snap_alpha', 'snap_alpha'], 'snap_alpha']) {
+    expect(() => validateRecord({ ...record, sharedTools: bad })).toThrow()
+  }
+  expect(() => validateRecord({ ...record, sharedTools: ['snap_alpha'] })).toThrow()
+
+  const pinId = activeRuntimePinId({ packageId: id, integrity: row.entry.integrity })
+  const pinned = await legacyMgr.pinRuntimeSnapshot(profile, {
+    pinId,
+    operationId: pinId,
+    packageId: id,
+    purpose: 'active',
+    selector: {
+      kind: 'installed',
+      expectedIntegrity: row.entry.integrity,
+      expectedTreeIntegrity: row.entry.treeIntegrity,
+    },
+  })
+  expect(pinned.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+  const workerSnapshots = await legacyMgr.runtimePluginSnapshots(profile)
+  expect(workerSnapshots[0]?.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+
+  manifest.version = '3.0.0'
+  manifest.agnes.sharedTools = ['snap_alpha']
+  writeFileSync(manifestFile, JSON.stringify(manifest))
+  const v3Preview = await legacyMgr.inspect(profile, source)
+  await legacyMgr.update(profile, id, source, { expectedIntegrity: v3Preview.integrity })
+  const v3Row = (await legacyMgr.inventory(profile)).packages[0]
+  if (!v3Row) throw new Error('missing v3 package')
+  await legacyMgr.trust(profile, id, {
+    integrity: v3Row.entry.integrity,
+    capabilityHash: v3Row.capabilityHash,
+  })
+  const v3Inventory = await legacyMgr.inventory(profile)
+  expect(v3Inventory.packages[0]?.verifiedRollbackTarget?.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+  const v3Sources = runtimePluginSnapshotsFromInventory(v3Inventory)
+  expect(v3Sources).toHaveLength(2)
+  expect(v3Sources[0]?.snapshot.sharedTools).toEqual(['snap_alpha'])
+  expect(v3Sources[1]?.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
 })
 
 it.each([

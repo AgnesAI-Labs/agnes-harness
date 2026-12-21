@@ -15,6 +15,7 @@ import {
   useUiText,
 } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
+import { AdditiveUiDisclosure } from './additive-ui-review.js'
 import { PreviewTechnicalFacts } from './admin/confirms.js'
 import {
   capabilityRequests,
@@ -214,7 +215,7 @@ export function PluginInstallReview({
   onReviewDependents?(): void
 }) {
   const { t: adminText, locale } = useUiText(ADMIN_LOCALE_NAMESPACE, adminLocaleCatalog)
-  const { preview, mode, current, combined, enables, enableAfter, busy, error } = review
+  const { preview, mode, current, combined, enables, enableAfter, busy, error, additiveUi } = review
   const description = resolvePluginMetadata(preview.metadata, locale)?.description?.trim()
   const describe = mode === 'install' ? mode : combined ? 'update-combined' : 'update-compatible'
   const action = combined
@@ -316,16 +317,25 @@ export function PluginInstallReview({
       recordedSource={recordedSource}
       warnings={bannerWarnings.map((warning) => warningText(warning, t))}
       notices={
-        blocked ? (
-          <Banner tone="error" data-testid="install-review-blocked">
-            {preview.blockers.map((blocker) => blockerText(blocker, adminText)).join(t('review.separator'))}
-            {onReviewDependents && preview.blockers.some((blocker) => blocker.code === 'dependency') && (
-              <Button data-testid="review-dependent-updates" disabled={busy} onClick={onReviewDependents}>
-                {t('update.dependents.review')}
-              </Button>
-            )}
-          </Banner>
-        ) : undefined
+        <>
+          {blocked && (
+            <Banner tone="error" data-testid="install-review-blocked">
+              {preview.blockers.map((blocker) => blockerText(blocker, adminText)).join(t('review.separator'))}
+              {onReviewDependents && preview.blockers.some((blocker) => blocker.code === 'dependency') && (
+                <Button data-testid="review-dependent-updates" disabled={busy} onClick={onReviewDependents}>
+                  {t('update.dependents.review')}
+                </Button>
+              )}
+            </Banner>
+          )}
+          {additiveUi && (
+            <AdditiveUiDisclosure
+              review={additiveUi.review}
+              profile={additiveUi.profile}
+              optIn={{ ...additiveUi, disabled: busy }}
+            />
+          )}
+        </>
       }
       technical={
         <PreviewTechnicalFacts
@@ -355,7 +365,9 @@ export function PluginInstallReview({
             disabled={busy || blocked}
             onClick={() => onConfirm(enables)}
           >
-            {t(`preview.action.${action}`)}
+            {additiveUi?.checked
+              ? t(mode === 'install' ? 'additive.install' : 'additive.update')
+              : t(`preview.action.${action}`)}
           </Button>
         </>
       }

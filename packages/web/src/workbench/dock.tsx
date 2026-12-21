@@ -224,10 +224,12 @@ export function Dock({ context }: { context: UiExtensionContext }) {
   const remote = Boolean(selectedRemoteOrigin())
   const panels = useMemo(() => {
     void registryVersion
-    // Filter before selection and navigation so a saved browser tab cannot reopen in the cloud.
-    return [...workbenchPanels.entries(), ...applicationPanels]
-      .filter((panel) => !remote || panel.edge !== 'right' || panel.id !== 'browser')
-      .sort((a, b) => a.order - b.order)
+    const registered = workbenchPanels.entries()
+    const legacy = [...registered.filter((panel) => !workbenchPanels.isAdditive(panel)), ...applicationPanels]
+    return [
+      ...legacy.sort((a, b) => a.order - b.order),
+      ...registered.filter((panel) => workbenchPanels.isAdditive(panel)),
+    ].filter((panel) => !remote || panel.edge !== 'right' || panel.id !== 'browser')
   }, [registryVersion, applicationPanels, remote])
   const getPanel = useCallback((id: string) => panels.find((panel) => panel.id === id), [panels])
   // A tab count changes without the dock's context changing (a poll, a session client update).
