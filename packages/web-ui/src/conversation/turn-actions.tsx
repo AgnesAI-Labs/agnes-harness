@@ -293,7 +293,7 @@ export function ConversationTurnActions({
           disabled={pendingId === turn.id || !turn.forkable || !onFork}
           onClick={fork}
         >
-          <SharedIcon name="git-branch" />
+          <SharedIcon name="reply-fork" />
         </Button>
       ),
     },
