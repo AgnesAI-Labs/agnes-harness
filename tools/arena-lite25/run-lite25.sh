@@ -40,13 +40,15 @@ LITE_25_TASKS=(
 
 summarize_job() {
   local job_dir="$1"
-  python3 - "$job_dir" <<'PY'
+  local check_mode="${2:-}"
+  python3 - "$job_dir" "$check_mode" <<'PY'
 import glob
 import json
 import os
 import sys
 
 job_dir = sys.argv[1]
+check_mode = sys.argv[2] if len(sys.argv) > 2 else ""
 results = sorted(glob.glob(os.path.join(job_dir, "*", "result.json")))
 if not results:
     print(f"No trial result.json files found under: {job_dir}")
@@ -99,7 +101,16 @@ for task in sorted(per_task):
     extra = f" (ungraded={u})" if u else ""
     print(f"  {task:<30} {p}/{s}{extra}")
 
-if scored > 0 and reasoning == 0:
+if check_mode == "smoke":
+    print("")
+    if scored == 1 and passes == 1 and reasoning > 0:
+        print(f"SMOKE OK: pass=1/1, reasoning_tokens={reasoning:,} — ready to run 'full'.")
+    elif scored == 1 and passes == 1 and reasoning == 0:
+        print("SMOKE WARNING: pass=1/1, but reasoning_tokens=0 (check if gateway disabled thinking or stripped reasoning_content).")
+    else:
+        print(f"SMOKE FAILED: pass={passes}/{scored} — inspect {job_dir} before running 'full'.")
+        sys.exit(1)
+elif scored > 0 and reasoning == 0:
     print("")
     print("WARNING: reasoning tokens = 0. Check whether your gateway/model endpoint has thinking disabled")
     print("or strips `reasoning_content` from responses.")
@@ -130,10 +141,14 @@ if ! command -v "$HARBOR_BIN" >/dev/null 2>&1; then
   exit 1
 fi
 
-ARTIFACT="${ARTIFACT:-$HERE/out/agh-linux-x64.tar.gz}"
+DEFAULT_ARTIFACT="$HERE/out/agh-linux-x64.tar.gz"
+ARTIFACT="${ARTIFACT:-$DEFAULT_ARTIFACT}"
+if [ "${REBUILD:-false}" = "true" ] || { [ ! -f "$ARTIFACT" ] && [ "$ARTIFACT" = "$DEFAULT_ARTIFACT" ]; }; then
+  echo "Building AGH Linux artifact ($ARTIFACT)..."
+  bash "$HERE/build.sh"
+fi
 if [ ! -f "$ARTIFACT" ]; then
   echo "ERROR: AGH Linux artifact not found at $ARTIFACT" >&2
-  echo "Run: bash tools/arena-lite25/build.sh" >&2
   exit 1
 fi
 
@@ -225,4 +240,4 @@ echo ""
   --job-name "$JOB_NAME" \
   "${EXTRA_ARGS[@]}"
 
-summarize_job "$JOBS_DIR/$JOB_NAME"
+summarize_job "$JOBS_DIR/$JOB_NAME" "$MODE"
