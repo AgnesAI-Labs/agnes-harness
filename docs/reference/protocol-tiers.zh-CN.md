@@ -56,6 +56,7 @@
 - `_agnes/v1/participant.list`
 - `_agnes/v1/workspace.list`
 - `_agnes/v1/workspace.add`
+- `_agnes/v1/workspace.ensure`
 - `_agnes/v1/workspace.reveal`
 - `_agnes/v1/workspace.remove`
 
@@ -265,6 +266,7 @@
 - `_agnes/v1/clientModules.frontendPublication`
 - `_agnes/v1/clientModules.callService`
 - `_agnes/v1/clientModules.callEffect`
+- `_agnes/v1/clientModules.handoff`
 
 ### 资源控制
 
