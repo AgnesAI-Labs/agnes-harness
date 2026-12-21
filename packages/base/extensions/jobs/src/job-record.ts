@@ -26,6 +26,10 @@ export interface Job {
   finish(code: number | null): void
   endForeground(code: number): void
   stop(): Promise<void>
+  /** Let go of the job's own process without stopping it, where the Host supports that. */
+  release?(): Promise<void>
+  /** Let go of at session close: no completion is reported for it afterwards. */
+  released?: boolean
   refreshChild?: () => Promise<ChildJobListing | undefined>
   /** The child's newest message as last read; a child reports one message, never a stream. */
   childText?: string

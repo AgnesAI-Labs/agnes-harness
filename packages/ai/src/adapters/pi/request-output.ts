@@ -31,10 +31,18 @@ export function wireCompat(api: string, baseUrl: string, record: ModelRecord): M
     (typeof record.compat !== 'object' || record.compat === null || Array.isArray(record.compat))
   )
     return record.compat
+  const parsed = URL.parse(baseUrl)
+  const host = parsed?.hostname.toLowerCase()
   const native =
-    URL.parse(baseUrl)?.origin === 'https://api.openai.com' &&
-    /^(?:o[134]|gpt-[56])(?:[.-]|$)/i.test(record.id)
-  return { maxTokensField: native ? 'max_completion_tokens' : 'max_tokens', ...record.compat }
+    parsed?.origin === 'https://api.openai.com' && /^(?:o[134]|gpt-[56])(?:[.-]|$)/i.test(record.id)
+  const baseten =
+    parsed?.protocol === 'https:' && (host === 'baseten.co' || host?.endsWith('.baseten.co') === true)
+  const explicitMode = (record.compat as { promptCacheKeyMode?: unknown } | undefined)?.promptCacheKeyMode
+  return {
+    maxTokensField: native ? 'max_completion_tokens' : 'max_tokens',
+    ...record.compat,
+    ...(baseten && explicitMode === undefined ? { promptCacheKeyMode: 'enabled' } : {}),
+  }
 }
 
 /** The declared record, in the shape the wire library reads it. */

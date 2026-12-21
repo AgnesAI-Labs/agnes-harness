@@ -14,6 +14,7 @@ import {
   upsertChildProjection,
 } from './child-jobs.js'
 import { copy, copySummary, type Job, JobCapacity, jobView, outputPage, recentJobs } from './job-record.js'
+import { KeptJobs, stopJob } from './kept-jobs.js'
 import { legacyProcess } from './legacy-process.js'
 import { stopNestedJobs } from './nested-jobs.js'
 import { OutputCapture } from './output-capture.js'
@@ -65,6 +66,9 @@ export class ShellJobs {
   /** Per owner, the ended jobs the model has been told about, by a tool result or a notice. */
   private readonly told = new Map<string, Set<string>>()
   private readonly closing = new Set<string>()
+  private readonly closes = new Map<string, Promise<void>>()
+  /** Jobs an unattended turn listed as left running: session close lets them go (see KeptJobs). */
+  readonly kept = new KeptJobs()
   private readonly starting = new Map<string, Set<Promise<SandboxProcess>>>()
   private disposed = false
   private disposal: Promise<void> | undefined
@@ -114,7 +118,7 @@ export class ShellJobs {
         foreground()
       },
       finish: (code) => {
-        if (view.status !== 'running' && view.status !== 'killed') return
+        if (job.released || (view.status !== 'running' && view.status !== 'killed')) return
         if (view.code !== null) return
         job.finishedAt = Date.now()
         view.code = code ?? -1
@@ -246,13 +250,22 @@ export class ShellJobs {
     if (prior) return copy(this.get(ctx, prior))
     const mark = `AGH_FG_${randomUUID().slice(0, 8)}:`
     const posix = shell ? shell !== 'pwsh' : ctx.platform.shell === 'posix'
-    const argv = oneShotArgv(command, shell, posix)
+    // Models write bash. A one-shot command uses the same interpreter as the persistent path, and
+    // falls back to sh only where bash is not installed.
+    const preferBash = !shell && posix
+    const argv = preferBash ? shellArgv('bash', false) : oneShotArgv(command, shell, posix)
     const body = posix ? oneShotScript(command, mark) : undefined
     // A sealed launch may execute before open returns. Admit the job before sending its script.
     const releaseSlot = this.capacity.reserve(this.table(ctx), 1)
     let handle: SandboxProcess
     try {
-      handle = await this.open(ctx, argv, cwd, undefined, body)
+      try {
+        handle = await this.open(ctx, argv, cwd, undefined, body)
+      } catch (error) {
+        // A missing executable never ran the script, so starting again with sh is safe.
+        if (!preferBash || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        handle = await this.open(ctx, oneShotArgv(command, shell, posix), cwd, undefined, body)
+      }
     } finally {
       releaseSlot()
     }
@@ -263,6 +276,7 @@ export class ShellJobs {
       await handle.close()
       throw error
     }
+    if (handle.release) job.release = () => handle.release!()
     if (handle.pid) job.view.pid = handle.pid
     this.calls.set(call, job.view.id)
     let deliveryFailed = false
@@ -329,6 +343,7 @@ export class ShellJobs {
       throw error
     }
     if (handle.pid) job.view.pid = handle.pid
+    if (handle.release) job.release = () => handle.release!()
     this.processes.set(job.view.id, handle)
     const off = handle.onOutput((chunk) => this.append(job, chunk))
     let escalation: ReturnType<typeof setTimeout> | undefined
@@ -378,6 +393,7 @@ export class ShellJobs {
       throw error
     }
     if (handle.pid) job.view.pid = handle.pid
+    if (handle.release) job.release = () => handle.release!()
     this.processes.set(job.view.id, handle)
     if (pty) job.pty = new PtyInteraction(handle)
     const off = handle.onOutput((chunk) => this.append(job, chunk))
@@ -687,6 +703,7 @@ export class ShellJobs {
   }
   async kill(ctx: JobOwner, id: string): Promise<ShellJobView> {
     const job = this.get(ctx, id)
+    this.kept.deleteJob(owner(ctx), id)
     if (job.readOnly)
       throw new Error('CAPABILITY_DENIED: read-only child job cannot be stopped from this session')
     if (job.view.status === 'running' || job.cleanupPending || job.childIdle) {
@@ -738,46 +755,39 @@ export class ShellJobs {
     if (!process) throw new Error('process is closed')
     await process.signal(signal)
   }
-  async closeSession(key: string, lane?: string): Promise<void> {
+  private async closeOwner(ownerKey: string, releaseKept: boolean): Promise<void> {
+    const jobs = this.sessions.get(ownerKey)
+    this.closing.add(ownerKey)
+    await Promise.allSettled([...(this.starting.get(ownerKey) ?? [])])
+    await this.kept.drainOwner(ownerKey, jobs, releaseKept)
+    this.sessions.delete(ownerKey)
+    this.directChildren.delete(ownerKey)
+    this.descendants.delete(ownerKey)
+    this.notifications.delete(ownerKey)
+    this.told.delete(ownerKey)
+    this.kept.delete(ownerKey)
+    this.starting.delete(ownerKey)
+    for (const key of this.preferred.keys()) if (key.startsWith(ownerKey + '\0')) this.preferred.delete(key)
+    for (const call of this.calls.keys()) if (call.startsWith(`${ownerKey}\0`)) this.calls.delete(call)
+    this.closing.delete(ownerKey)
+  }
+  async closeSession(key: string, lane?: string, opts?: { releaseKept?: boolean }): Promise<void> {
     const ownerKeys = new Set([
       ...this.sessions.keys(),
       ...this.directChildren.keys(),
       ...this.descendants.keys(),
+      ...this.closes.keys(),
     ])
     for (const ownerKey of ownerKeys) {
       if (lane === undefined ? !ownerKey.startsWith(`${key}\0`) : ownerKey !== `${key}\0${lane}`) continue
-      const jobs = this.sessions.get(ownerKey)
-      this.closing.add(ownerKey)
-      await Promise.allSettled([...(this.starting.get(ownerKey) ?? [])])
-      const failures = await Promise.allSettled(
-        [...(jobs?.values() ?? [])]
-          .filter((job) => (job.view.status === 'running' || job.cleanupPending) && job.view.kind !== 'child')
-          .map(async (job) => {
-            job.view.status = 'killed'
-            try {
-              await job.stop()
-              job.cleanupPending = false
-              job.finish(-1)
-            } catch (error) {
-              job.view.status = 'running'
-              throw error
-            }
-          }),
-      )
-      if (failures.some((result) => result.status === 'rejected'))
-        throw new AggregateError(
-          failures.filter((result) => result.status === 'rejected').map((result) => result.reason),
-          'job shutdown failed',
+      let pending = this.closes.get(ownerKey)
+      if (!pending) {
+        pending = this.closeOwner(ownerKey, opts?.releaseKept === true).finally(() =>
+          this.closes.delete(ownerKey),
         )
-      this.sessions.delete(ownerKey)
-      this.directChildren.delete(ownerKey)
-      this.descendants.delete(ownerKey)
-      this.notifications.delete(ownerKey)
-      this.told.delete(ownerKey)
-      this.starting.delete(ownerKey)
-      for (const key of this.preferred.keys()) if (key.startsWith(ownerKey + '\0')) this.preferred.delete(key)
-      for (const call of this.calls.keys()) if (call.startsWith(`${ownerKey}\0`)) this.calls.delete(call)
-      this.closing.delete(ownerKey)
+        this.closes.set(ownerKey, pending)
+      }
+      await pending
     }
   }
   async closeTerminals(): Promise<void> {
@@ -785,17 +795,7 @@ export class ShellJobs {
       [...this.sessions.values()].flatMap((jobs) =>
         [...jobs.values()]
           .filter((job) => job.view.kind === 'pty' && job.view.status === 'running')
-          .map(async (job) => {
-            job.view.status = 'killed'
-            try {
-              await job.stop()
-              job.cleanupPending = false
-              job.finish(-1)
-            } catch (error) {
-              job.view.status = 'running'
-              throw error
-            }
-          }),
+          .map((job) => stopJob(job)),
       ),
     )
   }

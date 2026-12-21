@@ -3,7 +3,7 @@ import type { InferenceEvent, RequestBody } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { createSessionTasks } from '../src/runtime/sessions/session-tasks.js'
 
-function fixture(configured = true, verifier = false) {
+function fixture(configured = true, verifier = false, backgroundRequests?: 'off') {
   const ref = { key: 'synthetic', lane: 'main', workspaceRoot: '/synthetic' }
   const rows: Event[] = []
   const listeners = new Set<(events: Event[]) => void>()
@@ -34,6 +34,7 @@ function fixture(configured = true, verifier = false) {
       model: {
         route: { fast: configured ? 'fake' : undefined, verifier: verifier ? 'fake' : undefined },
         id: { fast: configured ? 'fast' : undefined, verifier: verifier ? 'strong' : undefined },
+        ...(backgroundRequests ? { backgroundRequests } : {}),
       },
       budget: { perRequestCap: null },
       treeBudgetCredits: null,
@@ -142,6 +143,13 @@ it('uses the fake fast model and ordinary auxiliary accounting without transcrip
     missing.tasks.generate(missing.ref, input, new AbortController().signal),
   ).resolves.toBeUndefined()
   expect(missing.infer).not.toHaveBeenCalled()
+  // `model.background_requests: off` sends no request and writes no cost row.
+  const off = fixture(true, false, 'off')
+  off.append('turn/start', { turn: 1 })
+  off.append('turn/end', { reason: 'completed', lastAssistantSeq: 1 })
+  await expect(off.tasks.generate(off.ref, input, new AbortController().signal)).resolves.toBeUndefined()
+  expect(off.infer).not.toHaveBeenCalled()
+  expect(off.rows.map((r) => r.type)).toEqual(['turn/start', 'turn/end'])
   f.append('turn/start', { turn: 2 })
   await expect(f.tasks.generate(f.ref, input, new AbortController().signal)).resolves.toBeUndefined()
   expect(f.calls).toHaveLength(1)

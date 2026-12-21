@@ -232,6 +232,11 @@ export function jobHooks(jobs: ShellJobs) {
       if (!running.length) return { action: 'stop' }
       for (const job of running) seen.add(job.id)
       listed.set(key, seen)
+      // The note says required services / listed jobs stay running after the answer; session close keeps that promise.
+      jobs.kept.add(
+        key,
+        running.map((job) => job.id),
+      )
       const items = running.map((job) => `${job.id} (${job.command.slice(0, 120)})`).join(', ')
       if (foreground.has(key))
         return {
@@ -243,8 +248,8 @@ export function jobHooks(jobs: ShellJobs) {
         note: `Before you finish: ${running.length === 1 ? 'this background job is' : 'these background jobs are'} still running, and nobody will stop ${running.length === 1 ? 'it' : 'them'} after your answer: ${items}. Stop with job_kill each one the task does not need; leave running only what the task asks to stay up, such as a server it serves from. Then give your final answer.`,
       }
     },
-    async shutdown(_payload: HookPayloadMap['shutdown'], ctx: HookContext): Promise<void> {
-      await jobs.closeSession(ctx.session.key, ctx.session.lane)
+    async shutdown(payload: HookPayloadMap['shutdown'], ctx: HookContext): Promise<void> {
+      await jobs.closeSession(ctx.session.key, ctx.session.lane, { releaseKept: payload.reason === 'close' })
       notices.delete(keyOf(ctx))
       listed.delete(keyOf(ctx))
       foreground.delete(keyOf(ctx))

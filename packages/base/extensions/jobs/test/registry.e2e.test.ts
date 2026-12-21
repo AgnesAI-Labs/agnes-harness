@@ -9,7 +9,7 @@ import { validateMethod } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createShellTool } from '../../tools-core/src/tools/shell.js'
-import { createJobTools } from '../src/index.js'
+import { createJobTools, jobHooks } from '../src/index.js'
 import { legacyProcess } from '../src/legacy-process.js'
 import { createPtyTools } from '../src/pty-tools.js'
 import { ShellJobs } from '../src/registry.js'
@@ -37,7 +37,7 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
         throw new Error('expected session-owned process')
       },
       openProcess: async (argv, options) => {
-        expect(argv).toEqual(['sh', '-s'])
+        expect(argv).toEqual(['bash', '--noprofile', '--norc', '-s'])
         expect(options.stdin).toContain('printf sealed')
         expect(options.sandbox.policy?.network.mode).toBe('loopback-serve')
         const handle = await openLocalProcess({ argv, cwd: options.cwd, stdin: options.stdin! })
@@ -282,6 +282,100 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       expect(plain.details).toMatchObject({ status: 'failed', code: 1 })
     } finally {
       await jobs.dispose()
+    }
+  })
+  it('releases listed unattended jobs on normal session close while still stopping unlisted or revoked ones', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('kept')
+    ctx.sandbox.openProcess = (request) => openLocalProcess({ ...request, cwd: request.cwd ?? ctx.cwd })
+    const fgCtx = context('kept-fg')
+    fgCtx.sandbox.openProcess = (request) => openLocalProcess({ ...request, cwd: request.cwd ?? fgCtx.cwd })
+    const revokeCtx = context('kept-revoke')
+    revokeCtx.sandbox.openProcess = (request) =>
+      openLocalProcess({ ...request, cwd: request.cwd ?? revokeCtx.cwd })
+    const dir = mkdtempSync(join(tmpdir(), 'agh-kept-'))
+    const shell = createShellTool(jobs)
+    const hooks = jobHooks(jobs)
+    const hook = { session: ctx.session, signal: new AbortController().signal, unattended: true }
+    const fgHook = { session: fgCtx.session, signal: new AbortController().signal, unattended: true }
+    const revokeHook = { session: revokeCtx.session, signal: new AbortController().signal, unattended: true }
+    const pid = (name: string) => Number(readFileSync(join(dir, name), 'utf8'))
+    const alive = (value: number) => {
+      try {
+        process.kill(value, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const pids: number[] = []
+    try {
+      await shell.execute({ command: `nohup sleep 300 >/dev/null 2>&1 & echo $! > ${dir}/a.pid` }, ctx)
+      Object.assign(ctx.session, { toolUseId: 'b' })
+      await shell.execute(
+        {
+          command: `(while :; do echo tick; sleep 0.1; done) & echo $! > ${dir}/b.pid; wait`,
+          background: true,
+        },
+        ctx,
+      )
+      Object.assign(ctx.session, { toolUseId: 'd' })
+      await shell.execute(
+        {
+          command: `exec >/dev/null; (while :; do echo err >&2; sleep 0.1; done) & echo $! > ${dir}/d.pid; wait`,
+          background: true,
+        },
+        ctx,
+      )
+      await shell.execute({ command: `nohup sleep 300 >/dev/null 2>&1 & echo $! > ${dir}/fg.pid` }, fgCtx)
+      await shell.execute(
+        { command: `sleep 300 & echo $! > ${dir}/revoke.pid; wait`, background: true },
+        revokeCtx,
+      )
+      await vi.waitFor(() =>
+        expect(
+          pid('a.pid') && pid('b.pid') && pid('d.pid') && pid('fg.pid') && pid('revoke.pid'),
+        ).toBeGreaterThan(0),
+      )
+      pids.push(pid('a.pid'), pid('b.pid'), pid('d.pid'), pid('fg.pid'), pid('revoke.pid'))
+      const stopping = { turn: 1, step: 2, proposedReason: 'completed' as const }
+      expect(await hooks.turn_stopping(stopping, hook as never)).toMatchObject({ action: 'continue' })
+      await hooks.context(
+        { sections: [{ id: 'shell-foreground', source: '@agnes/code', text: '' }] } as never,
+        fgHook as never,
+      )
+      expect(await hooks.turn_stopping(stopping, fgHook as never)).toMatchObject({
+        action: 'continue',
+        note: expect.stringContaining('Keep required services running'),
+      })
+      expect(await hooks.turn_stopping(stopping, revokeHook as never)).toMatchObject({ action: 'continue' })
+      Object.assign(ctx.session, { toolUseId: 'c' })
+      await shell.execute({ command: `sleep 300 & echo $! > ${dir}/c.pid; wait`, background: true }, ctx)
+      await vi.waitFor(() => expect(pid('c.pid')).toBeGreaterThan(0))
+      pids.push(pid('c.pid'))
+      await hooks.shutdown({ reason: 'close' } as never, hook as never)
+      await hooks.shutdown({ reason: 'close' } as never, fgHook as never)
+      await hooks.shutdown({ reason: 'revoke' } as never, revokeHook as never)
+      expect(jobs.list(ctx)).toEqual([])
+      expect(jobs.list(fgCtx)).toEqual([])
+      expect(jobs.list(revokeCtx)).toEqual([])
+      await vi.waitFor(() => expect([alive(pid('c.pid')), alive(pid('revoke.pid'))]).toEqual([false, false]))
+      await new Promise((done) => setTimeout(done, 1500))
+      expect([alive(pid('a.pid')), alive(pid('b.pid')), alive(pid('d.pid')), alive(pid('fg.pid'))]).toEqual([
+        true,
+        true,
+        true,
+        true,
+      ])
+    } finally {
+      for (const value of pids)
+        try {
+          process.kill(value, 'SIGKILL')
+        } catch {
+          /* already gone */
+        }
+      await jobs.dispose()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
   // A daemon such as nginx forks, moves to its own session and keeps the command's stderr. The

@@ -608,13 +608,31 @@ it('closes an idle persistent shell and an idle terminal, but not a busy shell o
   }
 })
 
+it('falls back to sh for a model command where bash is not installed', async () => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj') })
+  const opened = fakeProcesses(tool)
+  const open = tool.sandbox.openProcess!
+  tool.sandbox.openProcess = async (request) => {
+    if (request.argv[0] === 'bash') throw Object.assign(new Error('spawn bash ENOENT'), { code: 'ENOENT' })
+    return open(request)
+  }
+  try {
+    await jobs.start('echo ok', tool.cwd, tool)
+    expect(opened.map((entry) => entry.argv)).toEqual([['sh', '-s']])
+    expect(opened.at(-1)?.script).toContain("eval 'echo ok' </dev/null")
+  } finally {
+    await jobs.dispose()
+  }
+})
+
 it('runs a model command with its input at /dev/null, so a prompt fails instead of hanging', async () => {
   const jobs = new ShellJobs(),
     tool = fakeToolContext({ cwd: resolve('/work/proj') })
   const opened = fakeProcesses(tool)
   try {
     await jobs.start('npm init', tool.cwd, tool)
-    expect(opened.at(-1)?.argv).toEqual(['sh', '-s'])
+    expect(opened.at(-1)?.argv).toEqual(['bash', '--noprofile', '--norc', '-s'])
     expect(opened.at(-1)?.script).toContain("eval 'npm init' </dev/null")
   } finally {
     await jobs.dispose()

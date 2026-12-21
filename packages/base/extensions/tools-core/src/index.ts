@@ -55,9 +55,11 @@ export function createToolsCoreExtension(
       ]
       const disposers = tools.map((t) => plugin.tools.register(t))
       disposers.push(
-        plugin.hooks.register('shutdown', async (_payload, ctx) => {
+        plugin.hooks.register('shutdown', async (payload, ctx) => {
           forgetShellActivity(ctx.session.key)
-          await jobs.closeSession(ctx.session.key, ctx.session.lane)
+          await jobs.closeSession(ctx.session.key, ctx.session.lane, {
+            releaseKept: payload.reason === 'close',
+          })
         }),
       )
       const dispose: Disposer = async () => {

@@ -3,3 +3,4 @@ name: minimal-code-dv
 extends: minimal-code
 model:
   prompt_sections: [persona, environment, tools-direct, shell-foreground, coding-doctrine, delivery-first, delivery-review]
+  background_requests: off

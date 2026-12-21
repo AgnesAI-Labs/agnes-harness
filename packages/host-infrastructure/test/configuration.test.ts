@@ -770,7 +770,7 @@ it('connects an OpenAI-compatible endpoint with its own model ids, with or witho
     id: 'hand-typed',
     api: 'openai-completions',
     reasoning: false,
-    input: ['text'],
+    input: ['text', 'image'],
     toolCallFormats: ['native'],
     thinkingReplay: 'drop',
     contextWindow: 128000,
@@ -1569,6 +1569,39 @@ it("a declared thinkingEfforts object overrides the installed catalogue's reason
   const overlay = await reloaded.profileInput()
   const resolved = overlay.provider?.routes?.[0]?.models?.find((m) => m.id === model)
   expect(resolved).toMatchObject({ reasoning: true, thinkingLevelMap: { high: 'high' } })
+})
+
+it('replays the reasoning of a declared model under a name the known-model table does not have', async () => {
+  const server = await fixture('gateway-alias')
+  const root = await home()
+  const service = createConfigurationService({ home: root, profile: 'local-dev' })
+  await service.save({
+    providerId: 'openai-compatible',
+    accountId: 'bench',
+    label: 'bench gateway',
+    baseUrl: server.baseUrl,
+    model: 'gateway-alias',
+    models: [{ id: 'gateway-alias', name: 'gateway-alias' }],
+  } as never)
+  const resolved = async () =>
+    (await createConfigurationService({ home: root, profile: 'local-dev' }).profileInput()).provider?.routes
+      ?.flatMap((route) => route.models ?? [])
+      .find((m) => m.id === 'gateway-alias')
+  // Without thinking levels it is not a reasoning model and nothing changes.
+  expect(await resolved()).toMatchObject({
+    reasoning: false,
+    thinkingReplay: 'drop',
+    input: ['text', 'image'],
+  })
+
+  const configPath = await savedModelPath(root)
+  const stored = JSON.parse(await readFile(configPath, 'utf8')) as {
+    accounts: Array<{ models: Array<{ id: string; thinkingEfforts?: unknown }> }>
+  }
+  for (const account of stored.accounts)
+    for (const row of account.models) if (row.id === 'gateway-alias') row.thinkingEfforts = { max: 'max' }
+  await writeFile(configPath, JSON.stringify(stored))
+  expect(await resolved()).toMatchObject({ reasoning: true, thinkingReplay: 'native' })
 })
 
 it('a declared thinkingEfforts: false forces off reasoning even for a catalogue model that claims it', async () => {
@@ -2559,7 +2592,7 @@ it('follows compatible input removal after an ordinary save while preserving an 
   expect(
     (await service.profileInput()).provider?.routes?.find((r) => r.route !== 'account-second')?.models?.[0]
       ?.input,
-  ).toEqual(['text'])
+  ).toEqual(['text', 'image'])
   await service.account({
     accountId: 'second',
     action: 'remove',

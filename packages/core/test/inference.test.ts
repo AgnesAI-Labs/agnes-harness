@@ -587,6 +587,89 @@ describe('Inference segment', () => {
     expect(JSON.stringify(ended)).not.toContain('artifact-reader-secret')
   })
 
+  it('sizes an image request for a thinking model and safe wire compat through the host fallback instead of ending the turn', async () => {
+    const provider = fakeProvider([toolTurn('computer_use', {}), textTurn('done')])
+    const thinking: ModelRecord = {
+      ...primaryModel(['text', 'image']),
+      reasoning: true,
+      thinkingLevelMap: { low: 'low', high: 'high', max: 'max' },
+      compat: { promptCacheKeyMode: 'enabled' },
+    }
+    Object.assign(provider, { models: () => [thinking] })
+    const asked: number[] = []
+    const preset = presetDefaults()
+    const { session } = await openSession({
+      provider,
+      preset: {
+        ...preset,
+        model: { ...preset.model, thinking: { ...preset.model.thinking, primary: 'max' } },
+      },
+      registry: mediaRegistry(),
+      requestMedia: mediaRuntime,
+      imageInputTokenFallback: ({ imageCount }) => {
+        asked.push(imageCount)
+        return { tokens: 128, imageCount }
+      },
+      hostToolDispatch: {
+        dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }),
+      },
+    })
+    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'capture' }], actor })
+    await session.acceptInput()
+    expect(await session.runInference()).toEqual({ phase: 'tools' })
+    expect(await session.runToolsPhase()).toEqual({ phase: 'checkpoint' })
+    expect(await session.runInference()).toEqual({ phase: 'checkpoint' })
+    expect(asked).toEqual([1])
+    expect(provider.requests[1]?.sampling?.thinking).toBe('max')
+    expect(
+      provider.requests[1]?.messages.some((message) => message.content.some((b) => b.type === 'image')),
+    ).toBe(true)
+    // Unsafe compat values, Object.prototype keys, non-plain compat prototypes, and non-plain thinking maps fail closed on charged models.
+    for (const bad of [
+      { compat: { promptCacheKeyMode: 'bogus' } },
+      { compat: { toString: 'x' } },
+      { compat: Object.assign(Object.create({ chatTemplateKwargs: { a: 'b' } }), {}) },
+      { thinkingLevelMap: Object.assign(Object.create({ extra: 'x' }), { max: 'max' }) },
+    ]) {
+      const refusedProvider = fakeProvider([toolTurn('computer_use', {}), textTurn('done')])
+      Object.assign(refusedProvider, { models: () => [{ ...thinking, ...bad }] })
+      const refused = await openSession({
+        provider: refusedProvider,
+        registry: mediaRegistry(),
+        requestMedia: mediaRuntime,
+        imageInputTokenFallback: ({ imageCount }) => ({ tokens: 128, imageCount }),
+        hostToolDispatch: {
+          dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }),
+        },
+      })
+      await refused.session.enqueue('next-turn', { content: [{ type: 'text', text: 'capture' }], actor })
+      await refused.session.acceptInput()
+      expect(await refused.session.runInference()).toEqual({ phase: 'tools' })
+      expect(await refused.session.runToolsPhase()).toEqual({ phase: 'checkpoint' })
+      expect(await refused.session.runInference()).toEqual({ phase: 'terminal', reason: 'budget' })
+    }
+    // An unpriced model with no hard budget cap is admitted on the host estimate even with custom gateway compat.
+    const unpricedProvider = fakeProvider([toolTurn('computer_use', {}), textTurn('done')])
+    Object.assign(unpricedProvider, {
+      models: () => [{ ...thinking, compat: { customGatewayFlag: 'on' } }],
+      catalogPricing: () => undefined,
+    })
+    const unpriced = await openSession({
+      provider: unpricedProvider,
+      registry: mediaRegistry(),
+      requestMedia: mediaRuntime,
+      imageInputTokenFallback: ({ imageCount }) => ({ tokens: 128, imageCount }),
+      hostToolDispatch: {
+        dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }),
+      },
+    })
+    await unpriced.session.enqueue('next-turn', { content: [{ type: 'text', text: 'capture' }], actor })
+    await unpriced.session.acceptInput()
+    expect(await unpriced.session.runInference()).toEqual({ phase: 'tools' })
+    expect(await unpriced.session.runToolsPhase()).toEqual({ phase: 'checkpoint' })
+    expect(await unpriced.session.runInference()).toEqual({ phase: 'checkpoint' })
+  })
+
   it('keeps auxiliary routing closed without the private P0 admission and sends text only', async () => {
     const provider = fakeProvider([toolTurn(auxiliaryMediaTool, {}), textTurn('done')])
     Object.assign(provider, { models: () => [primaryModel(['text'])] })
