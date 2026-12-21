@@ -476,11 +476,11 @@
     --radius-modal: var(--radius-xl);
     --radius-full: 9999px;
     /* Roles: chips, buttons, inputs, popup buttons, menu rows and navigation items 8px; segmented
-     tracks and icon tiles 10px; grouped cards, menus and popovers 14px; dialogs and drawers 20px;
+     tracks and their selected segments 12px, icon tiles 10px; grouped cards, menus and popovers 14px; dialogs and drawers 20px;
      pills only for badges and switches. Nested radii never exceed their parent. */
     --radius-chip: var(--radius-sm);
     --radius-control: var(--radius-sm);
-    --radius-segmented: var(--radius-md);
+    --radius-segmented: 12px;
     --radius-tile: var(--radius-md);
     /* Continuous corners where the engine draws them: the listed shared surfaces switch to a
      squircle and widen their radius by this factor so the corner reads the same size. */
@@ -562,8 +562,6 @@
     --motion-feedback-hold: 1.6s;
     --motion-feedback-exit: 240ms;
     --motion-breathe: 2.4s;
-    --agh-scroll-tab-width: 9rem;
-    --agh-scroll-tab-width-zh: 6.5rem;
     --ease-fluid-out: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-fluid-spring: cubic-bezier(0.32, 0.72, 0, 1);
     --ease-fluid-in: cubic-bezier(0.4, 0, 1, 1);

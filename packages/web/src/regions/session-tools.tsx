@@ -120,6 +120,8 @@ export function SessionListTools({ t }: { t: Translate }) {
     <span className="sidebar-session-tools">
       <Menu
         label={t('sidebar.view.label')}
+        popupClassName="sidebar-view-menu"
+        tone="neutral"
         selectedLabel={t('sidebar.view.selected')}
         trigger={
           <IconButton

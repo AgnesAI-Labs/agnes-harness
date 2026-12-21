@@ -570,7 +570,7 @@ export function SchedulesPage({
             />
           )}
           {visible.length > 0 && (
-            <SettingsList>
+            <SettingsList className="automation-task-list">
               {visible.map((row) => {
                 const live = row.status === 'active' || row.status === 'paused'
                 const result = controlResult?.id === row.id ? controlResult : undefined
@@ -649,7 +649,8 @@ export function SchedulesPage({
                           {api?.control && (
                             <Button
                               size="small"
-                              appearance="ghost"
+                              appearance="secondary"
+                              className="automation-run-action"
                               data-testid="schedules-run-now"
                               disabled={
                                 row.status !== 'active' ||

@@ -805,14 +805,14 @@
     --ant-tabs-item-selected-color: var(--agnes-text-primary);
     --ant-tabs-item-hover-color: var(--agnes-text-primary);
     --ant-tabs-item-active-color: var(--agnes-text-primary);
-    --ant-input-active-border-color: var(--agnes-input-border-focus);
+    --ant-input-active-border-color: var(--agnes-brand-primary);
     --ant-input-hover-border-color: var(--agnes-input-border-emphasis);
     --ant-input-active-bg: var(--agnes-input-surface-focus);
     --ant-input-hover-bg: var(--agnes-input-surface);
     --ant-input-addon-bg: var(--agnes-bg-card);
-    --ant-input-active-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
-    --ant-input-error-active-shadow: 0 0 0 3px var(--agnes-status-danger-bg);
-    --ant-input-warning-active-shadow: 0 0 0 3px var(--agnes-status-warning-bg);
+    --ant-input-active-shadow: none;
+    --ant-input-error-active-shadow: none;
+    --ant-input-warning-active-shadow: none;
 
     /* Ant Design X component variables. The components themselves are restyled by their owners;
      this block only guarantees that no X surface keeps a library light-theme colour. */
@@ -1004,7 +1004,6 @@
     min-height: var(--control-height-form);
     /* The text line is centred in the control height, less the 1px border on each side. */
     padding: calc((var(--control-height-form) - var(--line-sm)) / 2 - 1px) var(--s12);
-    /* Recessed pearl fill + whisper top-bevel hairline; lifts cleanly on focus with Apple halo. */
     border: 1px solid var(--agnes-input-border);
     border-radius: var(--radius-control);
     background: var(--agnes-input-surface);
@@ -1027,9 +1026,9 @@
   }
   .agnes-settings-input:focus-visible {
     outline: none;
-    border-color: var(--agnes-input-border-focus);
+    border-color: var(--agnes-brand-primary);
     background-color: var(--agnes-input-surface-focus);
-    box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
+    box-shadow: none;
   }
   .agnes-settings-input:disabled {
     border-color: var(--agnes-line-primary);
@@ -1270,18 +1269,18 @@
     align-items: center;
     gap: var(--s2);
     max-width: 100%;
-    padding: 3px;
+    padding: var(--s2);
     border-radius: var(--radius-segmented);
     background: var(--agnes-segment-track);
     box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-hairline);
   }
   .agnes-settings-section-tabs-track[data-tab-indicator]::after {
     position: absolute;
-    inset-block: 3px;
+    inset-block: var(--s2);
     inset-inline-start: 0;
     z-index: 0;
     width: var(--tab-indicator-width);
-    border-radius: calc(var(--radius-segmented) - 3px);
+    border-radius: var(--radius-segmented);
     background: var(--agnes-bg-control);
     box-shadow: var(--shadow-control);
     content: "";
@@ -1298,7 +1297,7 @@
     height: auto;
     padding: 0.25rem var(--s12);
     border: 0;
-    border-radius: calc(var(--radius-segmented) - 3px);
+    border-radius: var(--radius-segmented);
     background: transparent;
     color: var(--agnes-text-secondary);
     font: inherit;

@@ -80,16 +80,6 @@ function positionUsage(meta: HTMLElement, usage: HTMLElement): void {
   }
 }
 
-function Icon({ paths }: { paths: readonly string[] }) {
-  return (
-    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
-      {paths.map((path) => (
-        <path key={path} d={path} />
-      ))}
-    </svg>
-  )
-}
-
 /** React owns the footer and feedback; Web injects only the optional fork operation. */
 export function ConversationTurnActions({
   turn,
@@ -261,15 +251,10 @@ export function ConversationTurnActions({
     }
   }
 
-  const facts = [
-    turn.inherited ? t('turnactions.inherited') : undefined,
-    turn.endedAt
-      ? new Intl.DateTimeFormat(localeTag, { hour: '2-digit', minute: '2-digit' }).format(
-          new Date(turn.endedAt),
-        )
-      : undefined,
-    latestModel(turn),
-  ].filter(Boolean)
+  const model = latestModel(turn)
+  const endTime = turn.endedAt
+    ? new Intl.DateTimeFormat(localeTag, { hour: '2-digit', minute: '2-digit' }).format(new Date(turn.endedAt))
+    : undefined
   // The bar names when and with which model; tokens, cost and time live in its panel.
   const duration = durationLabel(turn.durationMs, t)
 
@@ -291,16 +276,7 @@ export function ConversationTurnActions({
           disabled={!finalText}
           onClick={copy}
         >
-          <Icon
-            paths={
-              copied
-                ? ['m5 12.5 4.5 4.5L19 7.5']
-                : [
-                    'M9 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z',
-                    'M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2',
-                  ]
-            }
-          />
+          <SharedIcon name={copied ? 'check' : 'reply-copy'} />
         </Button>
       ),
     },
@@ -317,7 +293,7 @@ export function ConversationTurnActions({
           disabled={pendingId === turn.id || !turn.forkable || !onFork}
           onClick={fork}
         >
-          <SharedIcon name="split" />
+          <SharedIcon name="git-branch" />
         </Button>
       ),
     },
@@ -328,37 +304,38 @@ export function ConversationTurnActions({
         {leading}
         <Actions className="turn-actions" items={actions} />
         {extra}
-        <Disclosure
-          className="turn-usage"
-          hidden={!settled}
-          open={usageOpen}
-          onOpenChange={setUsageOpen}
-          dismissible
-          summaryRef={summary}
-          summaryProps={{
-            className: 'turn-meta',
-            'data-testid': 'turn-metadata',
-            'aria-label': t('turnactions.metaAria'),
-          }}
-          summary={
-            settled ? (
-              <span className="turn-meta-text">
-                <span className="turn-meta-facts">{facts.join(' · ')}</span>
+        <div className="turn-meta-text">
+          <Disclosure
+            className="turn-usage"
+            hidden={!settled}
+            open={usageOpen}
+            onOpenChange={setUsageOpen}
+            dismissible
+            summaryRef={summary}
+            summaryProps={{
+              className: 'turn-meta',
+              'data-testid': 'turn-metadata',
+              'aria-label': t('turnactions.metaAria'),
+            }}
+            summary={
+              <span className="turn-meta-model">
+                <SharedIcon name="reply-model" />
+                {model && <span className="turn-meta-facts">{model}</span>}
               </span>
-            ) : (
-              ''
-            )
-          }
-        >
-          <TurnUsagePanel
-            ref={usage}
-            turn={turn}
-            model={latestModel(turn)}
-            duration={duration}
-            settled={settled}
-            t={t}
-          />
-        </Disclosure>
+            }
+          >
+            <TurnUsagePanel
+              ref={usage}
+              turn={turn}
+              model={model}
+              duration={duration}
+              settled={settled}
+              t={t}
+            />
+          </Disclosure>
+          {endTime && <time dateTime={turn.endedAt}>{endTime}</time>}
+          {turn.inherited && <span>{t('turnactions.inherited')}</span>}
+        </div>
         {feedback?.id === turn.id && !copied ? (
           <StatusMessage
             kind="error"

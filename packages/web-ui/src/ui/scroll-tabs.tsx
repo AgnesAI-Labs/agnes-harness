@@ -1,5 +1,4 @@
 import {
-  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
@@ -152,11 +151,6 @@ export function ScrollTabs<Key extends string>({
             if (!event.currentTarget.contains(event.relatedTarget)) setTabStop(undefined)
           }}
         >
-          <span
-            aria-hidden="true"
-            className="agh-scroll-tabs-ink"
-            style={{ '--agh-scroll-tab-index': Math.max(selected, 0) } as CSSProperties}
-          />
           {items.map(({ key, label }, index) => (
             <button
               key={key}

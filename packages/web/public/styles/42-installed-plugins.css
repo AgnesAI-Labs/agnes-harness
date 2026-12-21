@@ -117,13 +117,6 @@
     .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]) > [data-testid="plugin-toolbar"] .agh-search-bar-field {
       flex: 1 1 0;
     }
-    .plugins-page-tabs:has(.plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden])) .agh-scroll-tabs-list:lang(zh) {
-      --agh-scroll-tab-width: 5rem;
-    }
-    .plugins-page-tabs:has(.plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden])) .agh-scroll-tabs-list > button[aria-selected="true"] {
-      color: var(--agnes-brand-mark);
-      background: transparent;
-    }
     .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]) [data-testid="plugin-toolbar"] .agh-search-bar-filters {
       flex: 0 0 auto;
       flex-wrap: nowrap;
@@ -185,6 +178,13 @@
     appearance: none;
     padding-inline-end: calc(2 * var(--s16) + var(--s8));
   }
+  .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
+    :is([data-testid="plugin-filter"], .plugin-source-filter > select):not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"], [data-filtered="true"]) {
+    border-color: var(--agnes-brand-primary);
+    color: var(--agnes-brand-primary);
+    outline: none;
+    box-shadow: none;
+  }
   .plugin-catalog-toolbar [data-testid="plugin-filter"] > .icon {
     width: var(--s16);
     height: var(--s16);
@@ -224,9 +224,15 @@
   .plugin-catalog-toolbar:has(.agh-search-bar-field:focus-within) .agh-search-bar-filters {
     display: none;
   }
-  .plugin-catalog-toolbar .agh-search-bar-field > input:focus-visible {
-    outline: var(--focus-outline);
-    outline-offset: var(--s2);
+  .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] .agh-search-bar-field:focus-within > input {
+    outline: none;
+    border-color: var(--agnes-brand-primary);
+    box-shadow: none;
+  }
+
+  .plugin-catalog-toolbar [data-testid="plugin-filter"][data-filtered="true"] > .icon,
+  .plugin-catalog-toolbar .plugin-source-filter > select[data-filtered="true"] + .icon {
+    color: var(--agnes-brand-primary);
   }
 
   .plugin-catalog-toolbar .plugin-source-filter {

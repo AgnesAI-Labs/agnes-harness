@@ -1,5 +1,5 @@
 import type { FeedbackItem, FeedbackTarget } from '@agnes/protocol/gen/app-server'
-import { Button, Popover, reportSuccess, SettingsCheckbox, SettingsTextArea } from '@agnes/web-ui'
+import { Button, Icon, Popover, reportSuccess, SettingsCheckbox, SettingsTextArea } from '@agnes/web-ui'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import {
   FeedbackRequestError,
@@ -303,12 +303,7 @@ export function MessageFeedback({
               aria-busy={pending > 0 || undefined}
               onClick={() => rate(value)}
             >
-              <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  transform={value === 'down' ? 'rotate(180 12 12)' : undefined}
-                  d="M7 10v11H3V10ZM7 10l5-7c2 0 2 2 2 3l-1 4h6a2 2 0 0 1 2 2l-2 7a2 2 0 0 1-2 2H7"
-                />
-              </svg>
+              <Icon name={value === 'up' ? 'reply-like' : 'reply-dislike'} />
             </Button>
           </Popover>
         ))}

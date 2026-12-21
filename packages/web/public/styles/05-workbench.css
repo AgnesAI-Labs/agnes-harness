@@ -46,7 +46,6 @@
     gap: var(--s8);
     min-height: 3.5rem;
     padding: 0 var(--s12) 0 var(--s16);
-    border-bottom: var(--hairline) solid var(--agnes-line-hairline);
     background: var(--agnes-bg-canvas);
   }
   .topbar {
@@ -177,13 +176,6 @@
   .topbar-actions .workbench-toggle[aria-pressed="true"] {
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-selected);
-  }
-  .topbar-actions::before {
-    content: "";
-    width: var(--hairline);
-    height: 18px;
-    margin-inline-end: var(--s4);
-    background: var(--agnes-line-primary);
   }
   .workbench-toggle-icon {
     position: relative;

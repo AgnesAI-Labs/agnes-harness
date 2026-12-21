@@ -117,15 +117,14 @@
         .agnes-settings-input:not([type="checkbox"], [type="radio"]),
         .agnes-ui-select.ant-select,
         .select-picker-trigger,
-        .agh-menu-item,
-        .agh-segmented-option
+        .agh-menu-item
       ) {
       corner-shape: var(--corner-shape);
       border-radius: calc(var(--radius-control) * var(--corner-scale));
     }
-    :is(.agh-segmented, .agh-icon-tile, .agh-list-row-icon) {
+    :is(.agh-icon-tile, .agh-list-row-icon) {
       corner-shape: var(--corner-shape);
-      border-radius: calc(var(--radius-segmented) * var(--corner-scale));
+      border-radius: calc(var(--radius-tile) * var(--corner-scale));
     }
     :is(
         .agnes-settings-card,
@@ -263,7 +262,7 @@
     transition: transform var(--motion-base) var(--ease-fluid-spring);
   }
 
-  /* Segmented control: a rounded-rectangle track with a raised block on the picked option. */
+  /* Segmented control: a rounded track with a filled thumb on the selected option. */
   .agh-segmented {
     line-height: calc(var(--line-sm) + var(--s2));
     --agh-segment-thumb-left: 2px;
@@ -276,7 +275,6 @@
     padding: var(--s2);
     border-radius: var(--radius-segmented);
     background: var(--agnes-segment-track);
-    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-hairline);
   }
   .agh-segmented:not(:has([data-selected="true"])) > .agh-segmented-thumb {
     visibility: hidden;
@@ -286,9 +284,8 @@
     inset-block: var(--s2);
     left: var(--agh-segment-thumb-left);
     width: var(--agh-segment-thumb-width);
-    border-radius: calc(var(--radius-segmented) - var(--s2));
+    border-radius: var(--radius-segmented);
     background: var(--agnes-bg-control);
-    box-shadow: var(--shadow-control);
     transition:
       left var(--motion-base) var(--ease-fluid-spring),
       width var(--motion-base) var(--ease-fluid-spring);
@@ -301,11 +298,11 @@
     height: auto;
     padding: 0 var(--s12);
     border: 0;
-    border-radius: calc(var(--radius-segmented) - var(--s2));
+    border-radius: var(--radius-segmented);
     color: var(--agnes-text-secondary);
     background: transparent;
     font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-medium);
+    font-weight: var(--font-weight-regular);
     white-space: nowrap;
   }
   .agh-segmented > .agh-segmented-option:hover {
@@ -316,11 +313,12 @@
   .agh-segmented > .agh-segmented-option[data-selected="true"] {
     border-color: currentColor;
     color: var(--agnes-text-primary);
-    font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-medium);
     background: transparent;
     box-shadow: none;
   }
   .agh-segmented {
+    inline-size: fit-content;
     max-width: 100%;
     min-width: 0;
     margin: 0;
@@ -328,6 +326,7 @@
   }
   .agh-segmented[data-block="true"] {
     display: flex;
+    inline-size: 100%;
   }
   .agh-segmented[data-block="true"] > .agh-segmented-option {
     flex: 1 1 0;
@@ -731,22 +730,22 @@
     inline-size: max-content;
     min-inline-size: 100%;
     grid-auto-flow: column;
-    grid-auto-columns: var(--agh-scroll-tab-width);
-    border-block-end: var(--hairline) solid var(--agnes-line-primary);
-  }
-  .agh-scroll-tabs-list:lang(zh) {
-    --agh-scroll-tab-width: var(--agh-scroll-tab-width-zh);
+    grid-auto-columns: max-content;
+    gap: var(--s8);
+    border-block-end: 1px solid var(--agnes-line-subtle);
   }
   .agh-scroll-tabs-list > button[role="tab"] {
-    min-block-size: var(--control-height-touch);
-    padding-inline: var(--s8);
+    min-inline-size: 40px;
+    min-block-size: 54px;
+    padding: var(--s16);
     border: 0;
     border-radius: var(--radius-control) var(--radius-control) 0 0;
     background: transparent;
     color: var(--agnes-text-secondary);
     font: inherit;
-    font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-medium);
+    font-size: var(--font-size-body);
+    line-height: 1.5;
+    font-weight: var(--font-weight-regular);
     white-space: nowrap;
     transition:
       color var(--transition-fast),
@@ -757,26 +756,12 @@
     background: var(--agnes-bg-hover);
   }
   .agh-scroll-tabs-list > button[role="tab"][aria-selected="true"] {
-    color: var(--agnes-action-soft-text);
-    background: var(--agnes-action-soft-bg);
-    font-weight: var(--font-weight-semibold);
+    color: var(--agnes-brand-primary);
+    font-weight: var(--font-weight-medium);
+    box-shadow: inset 0 -1px 0 var(--agnes-brand-primary);
   }
   .agh-scroll-tabs-list > button[role="tab"]:focus-visible {
     outline-offset: calc(-1 * var(--s2));
-  }
-  .agh-scroll-tabs-ink {
-    position: absolute;
-    inset-block-end: 0;
-    inset-inline-start: 0;
-    inline-size: var(--agh-scroll-tab-width);
-    block-size: 2px;
-    border-radius: var(--radius-pill);
-    background: var(--agnes-action-indicator);
-    translate: calc(var(--agh-scroll-tab-index) * 100%) 0;
-    pointer-events: none;
-  }
-  .agh-scroll-tabs-ink:dir(rtl) {
-    translate: calc(var(--agh-scroll-tab-index) * -100%) 0;
   }
   @media (max-width: 760px) {
     .agh-scroll-tabs[data-overflow-start="true"]::before,
@@ -810,17 +795,8 @@
       white-space: nowrap;
       padding-inline: var(--s12);
     }
-    .agh-scroll-tabs-list > button[role="tab"][aria-selected="true"] {
-      box-shadow: inset 0 -2px 0 0 var(--agnes-brand-primary);
-    }
-    .agh-scroll-tabs-ink {
-      display: none;
-    }
   }
   @media (prefers-reduced-motion: no-preference) {
-    .agh-scroll-tabs-ink {
-      transition: translate var(--motion-medium) var(--ease-fluid-spring);
-    }
     .agh-scroll-tabs-panel:not([hidden]) {
       animation: agh-tab-fade var(--motion-layer-exit) var(--ease-fluid-out) both;
     }
@@ -935,22 +911,32 @@
         transparent calc(50% + 0.75px)
       );
   }
-  :is(.agnes-settings-input, .select-picker-trigger):focus-visible,
-  .agnes-ui-select.ant-select-focused:not(.ant-select-disabled),
-  .select-picker-trigger[aria-expanded="true"] {
+  .agnes-settings-input:not(select, [type="checkbox"], [type="radio"]):focus-visible {
     outline: none;
-    border-color: var(--agnes-input-border-focus);
+    border-color: var(--agnes-brand-primary);
     background-color: var(--agnes-input-surface-focus);
-    box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
+    box-shadow: none;
   }
   :is(.agnes-ui-select.ant-select, select.agnes-settings-input, .select-picker-trigger) {
-    --agnes-input-border-focus: var(--agnes-action-indicator);
-    --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-action-indicator) 22%, transparent);
+    --agnes-input-border-focus: var(--agnes-brand-primary);
+    --ant-select-hover-border-color: var(--agnes-input-border-focus);
+    --ant-select-active-border-color: var(--agnes-input-border-focus);
+    --ant-select-active-outline-color: transparent;
+    box-shadow: none;
+  }
+  :is(.agnes-ui-select.ant-select, select.agnes-settings-input, .select-picker-trigger):where(
+    :not(:disabled, .ant-select-disabled, [aria-disabled="true"], [readonly], [aria-readonly="true"], [data-readonly="true"])
+  ):is(:hover, :focus-visible, .ant-select-focused, .ant-select-open, [aria-expanded="true"]) {
+    outline: none;
+    border-color: var(--agnes-input-border-focus);
+    box-shadow: none;
   }
   :is(.agnes-settings-input, .agnes-ui-select.ant-select, .select-picker-trigger)[aria-invalid="true"],
   .agnes-ui-select.ant-select-status-error {
+    --agnes-input-border-focus: var(--agnes-status-danger-text);
     --ant-color-border: var(--agnes-status-danger-text);
     --ant-select-hover-border-color: var(--agnes-status-danger-text);
+    --ant-select-active-border-color: var(--agnes-status-danger-text);
     border-color: var(--agnes-status-danger-text);
   }
   :is(.agnes-settings-input, .select-picker-trigger)[readonly],

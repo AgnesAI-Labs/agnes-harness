@@ -396,7 +396,10 @@
     gap: var(--s4);
     padding: 0;
     color: var(--agnes-text-tertiary);
-    font-size: var(--font-size-xs);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+    line-height: 1.5;
+    letter-spacing: 0;
   }
   .sidebar-section > .workspace-heading-row .workspace-heading:hover:not(:disabled) {
     color: var(--agnes-text-secondary);
@@ -521,6 +524,10 @@
   /* The name takes the room before the count; its text still starts at the left edge. */
   .workspace-heading .workspace-name {
     flex: 1;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: 1rem;
+    letter-spacing: 0;
     min-width: 0;
     text-align: start;
     overflow: hidden;
@@ -627,19 +634,17 @@
   }
   .session .session-title {
     min-width: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+    line-height: 1.5;
+    letter-spacing: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .session-row[data-active="true"] .session-title {
-    color: var(--agnes-text-primary);
-    font-weight: var(--font-weight-medium);
-  }
   .session-row[data-active="true"] .session-time {
     color: var(--agnes-text-secondary);
-  }
-  body:has(main[data-home-page]) .session-row[data-active="true"] .session-title {
-    font-weight: var(--font-weight-regular);
   }
   /* Serene centered typography without a boxed icon tile. */
   .session-list-empty {
@@ -814,8 +819,9 @@
   }
   .sidebar-section-heading .section-label {
     margin: 0;
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-medium);
+    line-height: 1.5;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
   }
   /* The grouped list: three peer sections (置顶 / 项目 / 临时会话), each folding its own body. */
   .sidebar-section {

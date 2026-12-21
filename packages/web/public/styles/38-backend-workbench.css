@@ -35,7 +35,7 @@
     width: 100%;
     gap: var(--s2);
     padding: var(--s2);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-segmented);
     background: var(--agnes-segment-track);
     box-shadow: none;
   }
@@ -49,7 +49,7 @@
     justify-content: center;
     margin: 0;
     padding-block: 0;
-    border-radius: calc(var(--radius-sm) - 2px);
+    border-radius: var(--radius-segmented);
     color: var(--agnes-text-secondary);
     background: transparent;
     font-size: var(--font-size-sm);
@@ -64,7 +64,7 @@
   }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active {
     background: var(--agnes-bg-control);
-    box-shadow: var(--shadow-raised);
+    box-shadow: none;
   }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
     color: var(--agnes-text-primary);
