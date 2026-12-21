@@ -37,6 +37,15 @@ const roots: string[] = []
 const fixtureIdentities = new Set<string>()
 const fixtureName = /^(?:acme\/(?:panel|second)|@agnes-examples\/client-panel|@acme\/panel)$/
 
+// Promise.withResolvers is ES2024; the repository compiles against ES2023.
+const deferred = () => {
+  let resolve = (): void => undefined
+  const promise = new Promise<void>((done) => {
+    resolve = () => done()
+  })
+  return { promise, resolve }
+}
+
 function createClientModuleRegistry(options: Parameters<typeof createRegistry>[0]) {
   const registry = createRegistry({
     releaseEvidence: (tree, archive) => {
@@ -530,14 +539,6 @@ describe('client module immutable snapshots', () => {
       const sessionInput = { ...profileInput, sessionId: 'old-session' }
       const notices: ClientModulesChanged[] = []
       registry.subscribe((event) => notices.push(event))
-      // Promise.withResolvers is ES2024; the repository compiles against ES2023.
-      const deferred = () => {
-        let resolve = (): void => undefined
-        const promise = new Promise<void>((done) => {
-          resolve = () => done()
-        })
-        return { promise, resolve }
-      }
       const raceArchive = async (outcome: 'withdrawn' | 'unavailable') => {
         consent = 'current'
         const { promise: checked, resolve: signalCheck } = deferred()
@@ -1943,6 +1944,48 @@ describe('client module immutable snapshots', () => {
     const style = { ...input, path: path('index.css') }
     return { registry, input, entry, style }
   }
+
+  it('shares only queued roster reads with the same inventory and authority mode', async () => {
+    const { registry, input } = batchFixture()
+    const started = deferred()
+    const release = deferred()
+    const observed = new Set<number>()
+    const list = (id: number, hash = input.inventory.hash) =>
+      registry.list({
+        ...input,
+        inventory: { ...input.inventory, hash },
+        actual: async () => {
+          observed.add(id)
+          started.resolve()
+          await release.promise
+          return undefined
+        },
+      })
+    try {
+      const first = list(1)
+      await started.promise
+      const same = [2, 3, 4, 5].map((id) => list(id))
+      const changed = list(6, 'changed')
+      release.resolve()
+      const results = await Promise.all(same)
+      expect(await first).not.toBe(results[0])
+      for (const result of results) expect(result).toBe(results[0])
+      expect(await changed).not.toBe(results[0])
+      expect(observed).toEqual(new Set([1, 2, 6]))
+      const [legacy, additive] = await Promise.all([
+        registry.list(input),
+        registry.list({ ...input, additive: async () => ({ kind: 'unavailable' }) }),
+      ])
+      expect(legacy).not.toBe(additive)
+      const sessions = await Promise.all(
+        ['first', 'second'].map((sessionId) => registry.list({ ...input, sessionId })),
+      )
+      expect(sessions[0]).not.toBe(sessions[1])
+    } finally {
+      release.resolve()
+      registry.close()
+    }
+  })
 
   it.each([1, 2])('shares queued checks, not late arrivals (gate %i)', async (gate) => {
     const { registry, input, entry, style } = batchFixture()

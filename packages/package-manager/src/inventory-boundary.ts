@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
+import type { InstalledInventory } from './inventory.js'
 
 // Small policy/lock files are change sentinels ONLY for joining a pending scan, never authority
 // for skipping byte verification. A scan itself always reads current policy; installed bytes are
@@ -19,3 +20,77 @@ export const readBoundary = (
       }
     })
     .join('|')
+
+type ReadOptions = Readonly<{ fresh?: boolean; purpose?: 'asset-delivery' }>
+type Read = {
+  boundary: string
+  directory: string
+  promise: Promise<InstalledInventory>
+  queued?: { purpose: ReadOptions['purpose'] }
+}
+
+/** Ordinary observations may join a running scan. Fresh ones must precede its first locked read. */
+export function createInventoryReads() {
+  const pending = new Map<string, Read>()
+  const settled = new Map<string, { boundary: string; inventory: InstalledInventory }>()
+  // Only settled callers can reuse a completed scan. Never publish one across an invalidation.
+  let epoch = 0
+  function forget(key: string) {
+    pending.delete(key)
+    settled.delete(key)
+    epoch++
+  }
+  return {
+    forget,
+    cut: (key: string) => pending.delete(key),
+    settled(key: string, directory: string) {
+      const kept = settled.get(key)
+      return kept && kept.boundary === readBoundary(directory) ? kept.inventory : undefined
+    },
+    read(
+      key: string,
+      directory: string,
+      opts: ReadOptions,
+      start: (onLock: () => void, clear: () => void) => Promise<InstalledInventory>,
+    ) {
+      const prior = pending.get(key)
+      const boundary = readBoundary(directory)
+      if (
+        prior?.boundary === boundary &&
+        prior.directory === directory &&
+        (!opts.fresh || (prior.queued && prior.queued.purpose === opts.purpose))
+      )
+        return prior.promise
+      if (opts.fresh) forget(key)
+      const atStart = epoch
+      // withLock may enter before start returns. Close only this scan's fresh admission.
+      let started = false
+      let read: Read | undefined
+      const onLock = () => {
+        started = true
+        if (read) delete read.queued
+      }
+      const clear = () => {
+        if (pending.get(key) === read) pending.delete(key)
+      }
+      const reading = start(onLock, clear).finally(clear)
+      read = { directory, boundary, promise: reading }
+      if (opts.fresh && !started) read.queued = { purpose: opts.purpose }
+      pending.set(key, read)
+      reading.then(
+        (inventory) => {
+          try {
+            if (atStart === epoch && boundary === readBoundary(directory))
+              settled.set(key, { boundary, inventory })
+          } catch {
+            // An unreadable boundary leaves nothing to reuse.
+          }
+        },
+        () => {
+          if (atStart === epoch) settled.delete(key)
+        },
+      )
+      return reading
+    },
+  }
+}

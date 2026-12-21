@@ -63,6 +63,7 @@ import {
 } from './client-asset-reads.js'
 import { clientAssetPaths, clientResourceFiles } from './client-asset-references.js'
 import { createClientGenerations } from './client-generations.js'
+import { createClientModuleQueue } from './client-module-queue.js'
 import {
   clientAssetRecords,
   digest,
@@ -385,10 +386,10 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
   if (options.changed) listeners.add(options.changed)
   const lastRevision = new Map<string, { legacy?: string; additive?: string }>()
   const additiveSuspended = new Set<string>()
-  const tails = new Map<string, Promise<void>>()
   const queuedReads = new Map<string, ReadBatch>()
   const pendingReads = new Set<PendingRead>()
   let closed = false
+  const { tails, serialize, list, clearLists } = createClientModuleQueue(() => closed)
   const inputs = new Map<string, Parameters<ClientModuleRegistry['list']>[0]>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const resourceFailures = new Map<string, boolean>()
@@ -437,24 +438,6 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     if (!revisions) emit({ profile, revision, reason: 'rebuilt' })
     else if (resourcesChanged) emit({ profile, revision, reason: 'resources' })
     else if (previous !== undefined && previous !== revision) emit({ profile, revision, reason: 'inventory' })
-  }
-
-  const serialize = async <T>(profile: string, task: () => Promise<T>): Promise<T> => {
-    const previous = tails.get(profile) ?? Promise.resolve()
-    let release!: () => void
-    const next = new Promise<void>((resolvePromise) => {
-      release = resolvePromise
-    })
-    const queued = previous.then(() => next)
-    tails.set(profile, queued)
-    await previous
-    try {
-      if (closed) throw new Error('Client module registry is closed')
-      return await task()
-    } finally {
-      release()
-      if (tails.get(profile) === queued) tails.delete(profile)
-    }
   }
 
   const scheduleExpiry = (profile: string, state: ProfileState): void => {
@@ -1421,8 +1404,8 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
   }
 
   return {
-    list: async (input) => {
-      return serialize(input.profile, async () => {
+    list: (input) => {
+      return list(input, async () => {
         await pruneGenerationAssets(input)
         inputs.set(input.profile, input)
         const pin = input.sessionId
@@ -1527,6 +1510,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     },
     close() {
       closed = true
+      clearLists()
       for (const read of pendingReads) settleRead(read)
       generations.close()
       for (const timer of timers.values()) clearTimeout(timer)

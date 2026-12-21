@@ -528,6 +528,58 @@ it('carries only the verified installed annotation and leaves the lock-derived i
   })
 })
 
+it('shares fresh verification only while waiting for the lock and for the same purpose', async () => {
+  const f = await currentFixture()
+  const fresh = () => f.manager.inventory(f.profileDir, { fresh: true })
+  const queued = await withLock(f.profileDir, async () => [
+    ...Array.from({ length: 5 }, fresh),
+    f.manager.inventory(f.profileDir, { fresh: true, purpose: 'asset-delivery' }),
+  ])
+  const [first, ...rest] = await Promise.all(queued)
+  expect(rest.pop()).not.toBe(first)
+  for (const result of rest) expect(result).toBe(first)
+  expect(await fresh()).not.toBe(first)
+
+  const file = join(f.directory, 'index.mjs')
+  const original = readFileSync(file)
+  writeFileSync(file, 'invalid')
+  const failed = await withLock(f.profileDir, async () => [fresh(), fresh()])
+  const [one, two] = await Promise.allSettled(failed)
+  expect(one).toMatchObject({ status: 'rejected', reason: { code: 'E_PACKAGE_INTEGRITY' } })
+  if (one?.status !== 'rejected' || two?.status !== 'rejected') throw Error('expected both reads to fail')
+  expect(two.reason).toBe(one.reason)
+  writeFileSync(file, original)
+  expect(await fresh()).toEqual(first)
+})
+
+it.each([false, true])('rejects a late fresh reader after hashing old bytes (queued: %s)', async (queued) => {
+  const f = await currentFixture()
+  const hashed = deferred<void>()
+  const release = deferred<void>()
+  const hash = sources.hashDirectoryAsync
+  const spy = vi.spyOn(sources, 'hashDirectoryAsync').mockImplementation(async (directory, options) => {
+    const digest = await hash(directory, options)
+    if (directory === f.directory) {
+      hashed.resolve()
+      await release.promise
+    }
+    return digest
+  })
+  const fresh = () => f.manager.inventory(f.profileDir, { fresh: true })
+  try {
+    const [first] = queued ? await withLock(f.profileDir, async () => [fresh()]) : [fresh()]
+    await hashed.promise
+    writeFileSync(join(f.directory, 'index.mjs'), 'changed after hashing')
+    const late = fresh()
+    release.resolve()
+    await first
+    await expect(late).rejects.toMatchObject({ code: 'E_PACKAGE_INTEGRITY' })
+  } finally {
+    release.resolve()
+    spy.mockRestore()
+  }
+})
+
 it('cuts read boundaries on mutations, fresh verification and administrator policy changes', async () => {
   const f = await currentFixture()
   const before = f.manager.inventory(f.profileDir)
