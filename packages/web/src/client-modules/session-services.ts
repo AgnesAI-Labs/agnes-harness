@@ -1,5 +1,4 @@
-import { validateAgainst } from '@agnes/protocol'
-import { ClientModuleHandoffResult } from '@agnes/protocol/gen/package-admin'
+import { type ClientModuleHandoffResult, PACKAGE_ADMIN_METHODS, validateAgainst } from '@agnes/protocol'
 import { JsonRpcError } from '@agnes/sdk/browser'
 import type { ClientEffectCaller, ClientHandoffCaller, ClientServiceCaller } from '@agnes/web-client'
 import type { Translate } from '@agnes/web-conversation/presentation'
@@ -73,7 +72,7 @@ export function clientSessionServices(t: Translate) {
     })
     if (!response.ok) throw new Error(t('app.plugin.serviceUnavailable'))
     const result = validateAgainst<ClientModuleHandoffResult>(
-      ClientModuleHandoffResult,
+      PACKAGE_ADMIN_METHODS['_agnes/v1/clientModules.handoff'].result,
       await response.json(),
     )
     if (!result.ok) throw new Error(t('app.plugin.serviceUnavailable'))
