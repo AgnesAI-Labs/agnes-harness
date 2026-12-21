@@ -1972,6 +1972,23 @@ describe('client module immutable snapshots', () => {
       for (const result of results) expect(result).toBe(results[0])
       expect(await changed).not.toBe(results[0])
       expect(observed).toEqual(new Set([1, 2, 6]))
+      // Editable plugin failures are projected after computing the lock-derived hash.
+      const failed = {
+        ...input.inventory,
+        packages: input.inventory.packages.map((row) => ({
+          ...row,
+          localFailure: 'Plugin capability policy blocked activation.',
+          blockers: [{ code: 'incompatible' as const, references: ['reserved-row-id:web:'] }],
+        })),
+      }
+      const [before, blocked, restored] = await Promise.all([
+        registry.list(input),
+        registry.list({ ...input, inventory: failed, refreshInventory: async () => failed }),
+        registry.list(input),
+      ])
+      expect(before.modules).toHaveLength(1)
+      expect(blocked.modules).toHaveLength(0)
+      expect(restored.modules).toHaveLength(1)
       const [legacy, additive] = await Promise.all([
         registry.list(input),
         registry.list({ ...input, additive: async () => ({ kind: 'unavailable' }) }),

@@ -350,7 +350,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
     const cut = (): void => {
       if (ordinaryRead) return
       if (changesInventory) inventoryReads.forget(key)
-      else inventoryReads.cut(key)
+      else if (!op.onLock) inventoryReads.cut(key) // Scans clear only their own pending entry.
     }
     cut()
     return withPackageAdmission(op.admission, () =>

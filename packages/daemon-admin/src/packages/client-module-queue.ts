@@ -3,6 +3,10 @@ import type { ClientModuleRegistry } from './client-modules.js'
 type Input = Parameters<ClientModuleRegistry['list']>[0]
 type Result = ReturnType<ClientModuleRegistry['list']>
 
+// Editable failures and pending reloads are projected after the inventory is hashed.
+const hasLocalState = (inventory: Input['inventory']) =>
+  inventory.packages.some((row) => row.localFailure !== undefined || row.localReloadRequired)
+
 export function createClientModuleQueue(closed: () => boolean) {
   const tails = new Map<string, Promise<void>>()
   const pending = new Map<string, { input: Input; result: Result }>()
@@ -37,6 +41,8 @@ export function createClientModuleQueue(closed: () => boolean) {
       input.sessionId === prior.input.sessionId &&
       input.inventory.profile === prior.input.inventory.profile &&
       input.inventory.hash === prior.input.inventory.hash &&
+      (input.inventory === prior.input.inventory ||
+        (!hasLocalState(input.inventory) && !hasLocalState(prior.input.inventory))) &&
       Boolean(input.additive) === Boolean(prior.input.additive) &&
       Boolean(input.presentation) === Boolean(prior.input.presentation)
     )

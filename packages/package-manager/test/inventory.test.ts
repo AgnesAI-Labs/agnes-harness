@@ -540,6 +540,14 @@ it('shares fresh verification only while waiting for the lock and for the same p
   for (const result of rest) expect(result).toBe(first)
   expect(await fresh()).not.toBe(first)
 
+  // Finishing a scan must leave the next waiting batch available to join.
+  const running = fresh()
+  const waiting = fresh()
+  await running
+  const [joining] = await withLock(f.profileDir, async () => [fresh()])
+  const [next, joined] = await Promise.all([waiting, joining])
+  expect(joined).toBe(next)
+
   const file = join(f.directory, 'index.mjs')
   const original = readFileSync(file)
   writeFileSync(file, 'invalid')
