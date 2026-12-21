@@ -31,6 +31,9 @@
 | 指引 | `session.steer(content)` | `_agnes/v1/submit`，kind 为 `steer` |
 | Follow-up | `session.followUp(content)` | `_agnes/v1/submit`，kind 为 `followUp` |
 | 修改排队输入 | `session.editQueued(itemId, content)` | `_agnes/v1/submit`，kind 为 `editQueued` |
+| 删除排队输入 | `session.removeQueued(itemId)` | `_agnes/v1/submit`，kind 为 `removeQueued` |
+| 立即发送排队输入 | `session.sendNow(itemId)` | `_agnes/v1/submit`，kind 为 `sendNow` |
+| 提升排队输入 | `session.promoteQueued(itemId)` | `_agnes/v1/submit`，kind 为 `control`（`payload.action: "promote"`） |
 
 重试保持 `clientId` 与 `commandId` 稳定；可选 `generation` 放在 submit envelope 上。保留的 native `_agnes/v1/session.control` 包装同样走 submit 接纳和 journal。共享命令 DTO 继续作为协议合同保留。
 
