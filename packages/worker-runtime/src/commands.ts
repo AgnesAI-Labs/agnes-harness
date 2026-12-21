@@ -329,8 +329,8 @@ export async function handleCommand(
   },
 ): Promise<unknown> {
   const p = cmd.params
-  if (cmd.method in GRANT_COMMANDS) return grantCommand(o.host, session, cmd)
-  if (cmd.method in RECORD_READ_COMMANDS) return recordReadCommand(session, cmd)
+  if (Object.hasOwn(GRANT_COMMANDS, cmd.method)) return grantCommand(o.host, session, cmd)
+  if (Object.hasOwn(RECORD_READ_COMMANDS, cmd.method)) return recordReadCommand(session, cmd)
   if (Object.hasOwn(SIDE_CALL_COMMANDS, cmd.method)) return workerSideCall(session, cmd, o.aborts)
   switch (cmd.method) {
     case 'ui.action': {
